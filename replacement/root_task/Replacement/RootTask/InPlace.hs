@@ -25,6 +25,8 @@ module Replacement.RootTask.InPlace
   , input
   , clocks
   , adc
+  , clockChip
+  , lamps
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -239,6 +241,31 @@ adc = Unit
   , unitEntries = [0x649070, 0x6490dc, 0x6495b8]
   , unitGuarded = [], unitReliesOn = []
   , unitPointers = [(0x7a1fd0, 0x649393)]
+  , unitExcludes = [] }
+
+-- | The companion chip, the date from its counter, and the pads' start and release (`//replacement/clock_chip:in-place-image`).
+-- The word at @0x6a59b8@ is the persistence guard's branch, which comes back to the next. The pointers are the return
+-- addresses its two lists of admitted writes name.
+clockChip :: Unit
+clockChip = Unit
+  { unitCode = [(0x656788, 0x656a34), (0x6a5634, 0x6a59b8), (0x6a59bc, 0x6a6124)]
+  , unitState = [(0x89f814, 0x89f830)]
+  , unitEntries = [ 0x656788, 0x6568ec, 0x6a5634, 0x6a564c, 0x6a5664, 0x6a567c, 0x6a5694, 0x6a56ac, 0x6a56dc, 0x6a570c, 0x6a5724, 0x6a5920, 0x6a59bc, 0x6a5be8
+                  , 0x6a5c08, 0x6a5ce8, 0x6a5ed0, 0x6a5ff0, 0x6a602c, 0x6a6050, 0x6a6074, 0x6a60b4 ]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0xaf049c, 0x6a5c90), (0xaf04ac, 0x6a5b34), (0xaf0e5c, 0x6a5c90), (0xaf0e6c, 0x6a5b34), (0xaf0f1c, 0x6a5c00)]
+  , unitExcludes = [] }
+
+-- | The status lamp and the front light (`//replacement/lamps:in-place-image`). The pointers are stock's tables of lights and
+-- of timer handlers, which only the retired code reads.
+lamps :: Unit
+lamps = Unit
+  { unitCode = [(0x69c77c, 0x69c9f8), (0x6a4660, 0x6a5634)]
+  , unitState = [(0x916560, 0x916624)]
+  , unitEntries = [0x6a4c20, 0x6a4c94, 0x6a4d84, 0x6a561c]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0x7c96e8 + 56 * row + 8, 0x69c77c) | row <- [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13]]
+      ++ zip [0x828538, 0x82853c ..] [0x6a4a8c, 0x6a4a70, 0x6a4a54, 0x6a4a38, 0x6a4a1c, 0x6a4a1c]
   , unitExcludes = [] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).

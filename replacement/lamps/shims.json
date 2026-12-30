@@ -1,0 +1,68 @@
+{
+  "unit": "lamps",
+  "summary": "The status lamp's two colours, the front light and the light on pin 15.1 over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lamps-01",
+      "shim": "The entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, display output, capture, service and key code",
+      "owned": "partly",
+      "removal": "every caller uses the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lamps:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_lamps_initialize",
+            "xm1_lamps_nothing",
+            "xm1_lamps_start",
+            "xm1_lamps_stop"
+          ],
+          "contract": "replacement/lamps/in-place.ld",
+          "requirement": "The four entries stock callers branch to, with stock's arguments and results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lamps-02",
+      "shim": "The timer, output, configuration, task and log calls in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74",
+      "owned": "partly",
+      "removal": "the driver links the time crate and an owned timer output",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lamps:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lamps_configuration",
+            "xm1_lamps_current_task",
+            "xm1_lamps_log",
+            "xm1_lamps_output_allocate",
+            "xm1_lamps_output_release",
+            "xm1_lamps_output_start",
+            "xm1_lamps_output_stop",
+            "xm1_lamps_timer_cancel",
+            "xm1_lamps_timer_start"
+          ],
+          "contract": "replacement/lamps/in-place.ld",
+          "requirement": "The nine at their stock entries, whichever bodies the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

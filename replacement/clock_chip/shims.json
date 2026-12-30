@@ -1,6 +1,105 @@
 {
   "unit": "clock_chip",
-  "summary": "The hardware-free part of the owned clock and power unit: the companion chip's transactions, the calendar, the start rules and the power switch. A crate without unsafe code that no image links; it presents no stock shape.",
-  "classification": "module",
-  "rows": []
+  "summary": "The companion chip with the clock and the power state, its calendar, the start and switch rules and the pads' start and release: a crate without unsafe code, and its image over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "clock_chip-01",
+      "shim": "The entries in `image/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, switch-off, calendar, settings, sleep, lamp and flash code, the owned key driver, and the persistence guard's return",
+      "owned": "partly",
+      "removal": "every caller uses the crate's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clock_chip:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_clock_chip_announce_sleep",
+            "xm1_clock_chip_answers",
+            "xm1_clock_chip_bus_done_0",
+            "xm1_clock_chip_bus_done_1",
+            "xm1_clock_chip_configure_ports",
+            "xm1_clock_chip_date_part",
+            "xm1_clock_chip_guard_return",
+            "xm1_clock_chip_read",
+            "xm1_clock_chip_release_ports",
+            "xm1_clock_chip_set_date",
+            "xm1_clock_chip_start_kind",
+            "xm1_clock_chip_switch_off",
+            "xm1_clock_chip_wait_bus_0",
+            "xm1_clock_chip_wait_bus_1"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments and results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "clock_chip-02",
+      "shim": "The serial entries in `image/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c",
+      "owned": "partly",
+      "removal": "the driver links the serial port's crate",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clock_chip:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clock_chip_serial_close",
+            "xm1_clock_chip_serial_open",
+            "xm1_clock_chip_serial_receive",
+            "xm1_clock_chip_serial_send",
+            "xm1_clock_chip_serial_start",
+            "xm1_clock_chip_serial_status",
+            "xm1_clock_chip_serial_stop"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The serial port's seven entries at their stock addresses, whichever bodies the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "clock_chip-03",
+      "shim": "The configuration, interrupt mask, yield and guarded write in `image/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8",
+      "owned": "partly",
+      "removal": "the settings and kernel crates are linked, and the guard's rows are the crate's own `PowerWrite`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clock_chip:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clock_chip_configuration",
+            "xm1_clock_chip_guarded_write",
+            "xm1_clock_chip_mask",
+            "xm1_clock_chip_unmask",
+            "xm1_clock_chip_yield"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The five at their stock entries. The write goes through the persistence guard."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
 }

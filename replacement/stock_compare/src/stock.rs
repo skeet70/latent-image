@@ -42,6 +42,7 @@ const MOST_INSTRUCTIONS: usize = 40_000_000;
 
 const PAGE: u32 = 0x1000;
 
+#[derive(Debug)]
 pub struct Fault(pub String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +96,17 @@ impl Stock {
         }
         stock.write(0, &memory[..0x0200_0000]);
         stock
+    }
+
+    /// Writes the loaded bytes of a little-endian ELF32 to their physical addresses.
+    pub(crate) fn place(&self, elf: &[u8]) {
+        let half = |at: usize| usize::from(u16::from_le_bytes(elf[at..at + 2].try_into().unwrap()));
+        let word = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+        const LOAD: u32 = 1;
+        for header in (0..half(44)).map(|index| word(28) as usize + index * half(42)).filter(|&header| word(header) == LOAD) {
+            let from = word(header + 4) as usize;
+            self.write(word(header + 12), &elf[from..from + word(header + 16) as usize]);
+        }
     }
 
     /// Every device page has to be here before the first call.

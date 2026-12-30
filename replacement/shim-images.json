@@ -320,6 +320,33 @@
       "expected_sha256": "c06e506aae164257692e98e4687177eb976ce6711714c28162b475d97bcdafc4"
     },
     {
+      "id": "//replacement/clock_chip:in-place-image",
+      "elf": "replacement/clock_chip/in-place-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "4d71681fa034971ce0503cb34fd34804fabe63b918a4603edc8496dca7082654"
+    },
+    {
       "id": "//replacement/clocks:in-place-image",
       "elf": "replacement/clocks/in-place-image.elf",
       "units": [
@@ -998,6 +1025,30 @@
         "xm1_kernel_cache"
       ],
       "expected_sha256": "de6da2ed2024f77acbe97221d9bb47a0625f16fa901e2b093325b47853317dfb"
+    },
+    {
+      "id": "//replacement/lamps:in-place-image",
+      "elf": "replacement/lamps/in-place-image.elf",
+      "units": [
+        "lamps"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lamps/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lamps_configuration",
+        "xm1_lamps_current_task",
+        "xm1_lamps_log",
+        "xm1_lamps_output_allocate",
+        "xm1_lamps_output_release",
+        "xm1_lamps_output_start",
+        "xm1_lamps_output_stop",
+        "xm1_lamps_timer_cancel",
+        "xm1_lamps_timer_start"
+      ],
+      "expected_sha256": "989cf7fd793a2df9de1cb50f057cf1081646573c32b35565dabb6f466c4e9c49"
     },
     {
       "id": "//replacement/lens_transport:actor",

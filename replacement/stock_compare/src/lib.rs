@@ -41,21 +41,54 @@ pub struct Case<Refusal> {
 
 /// Name, comparison and its usual number of cases.
 pub type Check<Refusal> = (&'static str, fn(&mut Random, &Stock) -> Case<Refusal>, u32);
+/// The same with the machine that has the owned link over stock's code as the last argument.
+pub type PlacedCheck<Refusal> = (&'static str, fn(&mut Random, &Stock, &Stock) -> Case<Refusal>, u32);
 
 /// Runs `COMMAND MEMORY SEED [CHECK=COUNT ...]`. MEMORY is a copy of the camera's memory from address 0.
 ///
 /// `prepare` sees each check's machine before its first case.
 pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -> ExitCode {
     let arguments: Vec<String> = std::env::args().collect();
-    let [command, memory, seed, wanted @ ..] = &arguments[..] else {
+    let [_, memory, seed, wanted @ ..] = &arguments[..] else {
         eprintln!("{} MEMORY SEED [CHECK=COUNT ...]", arguments[0]);
         return ExitCode::from(2);
     };
     let memory = std::fs::read(memory).expect("MEMORY is readable");
+    run_checks(checks, seed, wanted, |check| {
+        let mut stock = Stock::new(&memory);
+        prepare(&mut stock);
+        move |random| check(random, &stock)
+    })
+}
+
+/// Runs `COMMAND MEMORY ELF SEED [CHECK=COUNT ...]`: stock's functions and those of the ELF's image, both in Unicorn.
+pub fn run_placed<Refusal: Debug>(checks: &[PlacedCheck<Refusal>], prepare: fn(&mut Stock)) -> ExitCode {
+    let arguments: Vec<String> = std::env::args().collect();
+    let [_, memory, elf, seed, wanted @ ..] = &arguments[..] else {
+        eprintln!("{} MEMORY ELF SEED [CHECK=COUNT ...]", arguments[0]);
+        return ExitCode::from(2);
+    };
+    let memory = std::fs::read(memory).expect("MEMORY is readable");
+    let elf = std::fs::read(elf).expect("ELF is readable");
+    run_checks(checks, seed, wanted, |check| {
+        let [mut stock, mut owned] = [(); 2].map(|()| Stock::new(&memory));
+        owned.place(&elf);
+        prepare(&mut stock);
+        prepare(&mut owned);
+        move |random| check(random, &stock, &owned)
+    })
+}
+
+fn run_checks<Compare: Copy, Refusal: Debug, Run: FnMut(&mut Random) -> Case<Refusal>>(
+    checks: &[(&'static str, Compare, u32)],
+    seed: &str,
+    wanted: &[String],
+    mut machine: impl FnMut(Compare) -> Run,
+) -> ExitCode {
     let seed: u64 = seed.parse().expect("SEED is a number");
     let wanted: BTreeMap<&str, u32> =
         wanted.iter().map(|check| check.split_once('=').expect("CHECK=COUNT")).map(|(name, count)| (name, count.parse().expect("COUNT is a number"))).collect();
-    assert!(wanted.keys().all(|name| checks.iter().any(|(check, ..)| check == name)), "{command}: unknown check");
+    assert!(wanted.keys().all(|name| checks.iter().any(|(check, ..)| check == name)), "unknown check");
 
     let mut different = 0;
     for &(name, check, usual) in checks {
@@ -64,11 +97,10 @@ pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -
             continue;
         }
         let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let mut stock = Stock::new(&memory);
-        prepare(&mut stock);
+        let mut run = machine(check);
         let (mut equal, mut refused, mut both, mut wrong) = (0, 0, 0, 0);
         for _ in 0..count {
-            let case = check(&mut random, &stock);
+            let case = run(&mut random);
             match (&case.owned, &case.stock) {
                 (Ok(owned), Ok(stock)) if owned == stock => equal += 1,
                 (Err(_), Ok(_)) => refused += 1,

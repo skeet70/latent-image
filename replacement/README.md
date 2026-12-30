@@ -1042,18 +1042,29 @@ bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T05035
 
 ## Clock and power chip
 
-`replacement/clock_chip` (crate `xm1_clock_chip`) is the hardware-free part of the owned clock and power unit (#188). No image links it yet.
+`replacement/clock_chip` (crate `xm1_clock_chip`) is the owned clock and power unit (#188). `:in-place-image` puts it over stock's bodies in `[0x656788, 0x656a34)` and `[0x6a5634, 0x6a6124)`, with `image/stock.rs` as the binding; the stage step is `cold-clock-chip`. The persistence guard's word at `0x6a59b8` stays in front of its writes.
 
-- `chip.rs` has the chip's transactions with a time limit, stock `0x6a5750` and `0x6a57e4`: status, clock, setting the clock, the start's acknowledgement and the switch-off's announcement. The settings header cannot be written through it. A clock reading counts when two in a row agree.
+- `chip.rs` has the chip's transactions, stock `0x6a5750` and `0x6a57e4`: status, clock, setting the clock, and the nine writes at a start and at its end. The settings header cannot be written through it. The link under it is the serial port's; in the image each transfer has 20 ms. A clock reading counts when two in a row agree.
+- `ports.rs` sets the pads' functions at the start and releases the pads and the power hold at the end, stock `0x656788` and `0x6568ec`.
 - `calendar.rs` turns the counter into a date and back, stock `0x6a5ce8` and `0x6a5ed0`, for 2000 to 2050, and applies the time difference, stock `0x6b1770`.
 - `start.rs` says what the chip's status asks of a start, stock `0x6a5aac` and `0x69cfa4`.
 - `requests.rs` has the two things that ask for a switch-off: the switch after four equal scans, stock `0x6a2fa8` and `0x6a30e0`, and the auto-off timer.
 
-`clock-chip-compare` runs stock's functions in Unicorn and compares results and every register write in its order. The arguments are those of `player-compare`.
+`clock-chip-compare` runs stock's functions in Unicorn and compares results and every request to the serial port in its order. The arguments are those of `player-compare`. `clock-chip-image-compare` runs the linked image beside stock and takes its ELF as the second argument.
 
 ```sh
 devenv shell -- host-build build //replacement/clock_chip:all
 bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+bazel-bin/replacement/clock_chip/clock-chip-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/clock_chip/in-place-image.elf 7
+```
+
+## Lamps
+
+`replacement/lamps:in-place-image` is the status lamp's green and red, the front light and the light on pin 15.1, over stock's bodies in `[0x6a4660, 0x6a5634)` and `[0x69c77c, 0x69c9f8)`; the stage step is `cold-lamps`. `lamps-image-compare` gives stock and the image the same random requests and timer ends and compares every store and call. Its arguments are those of `clock-chip-image-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/lamps:all
+bazel-bin/replacement/lamps/lamps-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/lamps/in-place-image.elf 7
 ```
 
 ## DCF numbering

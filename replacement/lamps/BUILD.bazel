@@ -1,0 +1,43 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_lamps",
+    data = _MODULES,
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_lamps_start",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+stock_compare(
+    name = "lamps-image-compare",
+    main = "compare/image.rs",
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "in-place.ld", "shims.json", "unsafe-boundary.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)

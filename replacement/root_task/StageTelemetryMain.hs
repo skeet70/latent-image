@@ -3143,7 +3143,7 @@ stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath 
 -- must come from.
 data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [FilePath]
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldSerialPort, coldInput, coldClocks, coldAdc :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) ["cold-time-services-sd.json", "cold-task-creation-sd.json"]
@@ -3152,6 +3152,8 @@ coldSerialPort = ColdUnit "cold-serial-port-sd.json" InPlace.serialPort (const s
 coldInput = ColdUnit "cold-input-sd.json" InPlace.input (const sameStock) []
 coldClocks = ColdUnit "cold-clocks-sd.json" InPlace.clocks (const sameStock) []
 coldAdc = ColdUnit "cold-adc-sd.json" InPlace.adc (const sameStock) []
+coldClockChip = ColdUnit "cold-clock-chip-sd.json" InPlace.clockChip (const sameStock) []
+coldLamps = ColdUnit "cold-lamps-sd.json" InPlace.lamps (const sameStock) []
 
 sameStock :: B.ByteString -> Either String InPlace.Stock
 sameStock image4 = Right (InPlace.Stock image4 image4)
@@ -4099,6 +4101,10 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldClocks image4 elf root parentBoot parentSys twin
   ["cold-adc", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldAdc image4 elf root parentBoot parentSys twin
+  ["cold-clock-chip", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldClockChip image4 elf root parentBoot parentSys twin
+  ["cold-lamps", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLamps image4 elf root parentBoot parentSys twin
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
@@ -4213,7 +4219,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
