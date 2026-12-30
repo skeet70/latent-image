@@ -54,6 +54,7 @@ pub enum Unit {
     StartUp = 0x24,
     /// The message, handle and delay wrappers.
     KernelWrappers = 0x25,
+    CalculationMessages = 0x26,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
