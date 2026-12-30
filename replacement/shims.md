@@ -1349,6 +1349,15 @@ Classification: `module`. [Declarations](trace/shims.json).
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
 
+## ui_commit
+
+Decides which of the display's two buffers is drawn, when it is shown and when the old one is free. Portable; the display, the frame lock and the frame interrupt come in through a trait.
+
+Classification: `module`. [Declarations](ui_commit/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_control
 
 The owned interface's screen changes: which screen is up and what a key, a dial or the shutter button does there. It presents no stock shape and names no stock address.
@@ -1363,6 +1372,15 @@ Classification: `module`. [Declarations](ui_control/shims.json).
 Shapes, text and partial repaint of the owned interface. It presents no stock shape and names no stock address.
 
 Classification: `module`. [Declarations](ui_drawing/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_measure
+
+Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+
+Classification: `module`. [Declarations](ui_measure/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |

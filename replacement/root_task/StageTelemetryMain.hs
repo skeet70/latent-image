@@ -3006,6 +3006,23 @@ stageColdUiTestScreen elfPath bootPath sysPath twinPath = do
   stageColdChanges "cold-ui-test-screen-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
     (fmap ((,) [] . (controlMarker :)) . UiTestScreen.testScreenChanges elf) bootPath sysPath twinPath
 
+-- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
+stageColdUiMeasure :: UiTestScreen.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha parent == uiMeasureParent) "the parent is not the measurement's pinned image"
+  let changes = UiTestScreen.measureChanges use elf
+      fields = ["elf_sha256" .= sha linked]
+  case use of
+    UiTestScreen.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
+    UiTestScreen.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
+
+-- | The second composition's KD3b image.
+uiMeasureParent :: String
+uiMeasureParent = "e2fdaccc680488d1deb227b959461c9ab974725879dc2a4f1c66a9c65031ad83"
+
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
 stageColdProperty :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3727,6 +3744,8 @@ main = getArgs >>= \args -> case args of
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
+  ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiTestScreen.StripClear elf parentBoot parentSys twin
+  ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiTestScreen.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
