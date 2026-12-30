@@ -1,5 +1,6 @@
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::AtomicU32;
+use xm1_settings_keeper::Wake;
 
 const APPLICATION_TASK: u8 = 1;
 const MEDIA_MESSAGE_TASK: u8 = 0x65;
@@ -24,13 +25,22 @@ unsafe extern "C" {
     fn xm1_stock_timer(milliseconds: u32, repeats: u32, callback: extern "C" fn(), handle: *const AtomicU32) -> i32;
 }
 
-/// Callable from the timer's callback too.
-pub fn tell_application() {
+pub static WAKE: Wake = Wake::new();
+
+fn send_look() -> bool {
     // Code, argument and 17 words more.
     let mut posted = [0; 19];
     posted[0] = LOOK;
     let message = Message { code: 0, sender: 0, receiver: APPLICATION_TASK, bytes: size_of_val(&posted) as u32, payload: posted.as_mut_ptr() };
-    unsafe { xm1_stock_send(APPLICATION_TASK.into(), &message) };
+    unsafe { xm1_stock_send(APPLICATION_TASK.into(), &message) == 0 }
+}
+
+pub fn tell_application() {
+    WAKE.now(send_look);
+}
+
+pub fn look_after_change() {
+    WAKE.changed(send_look);
 }
 
 pub fn tell_media() -> bool {
@@ -39,17 +49,12 @@ pub fn tell_media() -> bool {
 }
 
 static TIMER: AtomicU32 = AtomicU32::new(0);
-static TIMER_RUNS: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn timer_ended() {
-    TIMER_RUNS.store(false, Relaxed);
-    tell_application();
+    WAKE.timer_ended(send_look);
 }
 
 pub fn tell_application_later() {
     const LATER_MS: u32 = 1000;
-    if !TIMER_RUNS.swap(true, Relaxed) && unsafe { xm1_stock_timer(LATER_MS, 0, timer_ended, &TIMER) } != 0 {
-        // The next message tries again.
-        TIMER_RUNS.store(false, Relaxed);
-    }
+    WAKE.later(|| unsafe { xm1_stock_timer(LATER_MS, 0, timer_ended, &TIMER) } == 0);
 }

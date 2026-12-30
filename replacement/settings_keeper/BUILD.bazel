@@ -4,6 +4,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
 _SOURCES = [
     "src/desk.rs",
     "src/keeper.rs",
+    "src/wake.rs",
 ]
 
 xm1_rust_rlib(

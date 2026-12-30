@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::{Body, Desk, Event, Keeper};
+use crate::{Body, Desk, Event, Keeper, Wake};
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::raw::{Card, Raw};
@@ -213,20 +213,46 @@ fn a_change_during_the_write_is_written_after_it() {
 }
 
 #[test]
-fn the_start_waits_only_for_a_card_that_is_on_its_way() {
+fn a_card_put_in_after_the_start_is_neither_read_nor_written() {
+    for pin_first in [false, true] {
+        let card = prepared();
+        card.borrow_mut().present = false;
+        let mut session = Session::started(&card);
+        assert_eq!((session.hands.slept, session.hands.sign), (0, Some(NotKept::Absent)));
+        session.commit(FILM, VELVIA);
+        session.hands.tick += 1000;
+        card.borrow_mut().present = true;
+        if pin_first {
+            session.desk.card_moved();
+        }
+        session.mount();
+        (0..5).for_each(|_| session.second(true));
+        session.desk.card_moved();
+        (0..5).for_each(|_| session.second(true));
+        assert_eq!((session.hands.applied.len(), card.borrow().writes), (0, 0));
+        session.step();
+        assert_eq!(session.hands.sign, Some(NotKept::OtherCard));
+    }
+}
+
+#[test]
+fn a_card_mounted_during_the_start_is_read() {
     let card = prepared();
     card.borrow_mut().present = false;
-    let mut without = Session::started(&card);
-    assert_eq!((without.hands.slept, without.hands.sign), (0, Some(NotKept::Unread)));
-
+    let mut session = Session::new(&card);
+    session.mount();
     card.borrow_mut().present = true;
-    without.mount();
-    without.step();
-    assert_eq!((without.hands.applied.len(), without.hands.sign), (0, Some(NotKept::TooLate)));
+    session.mount();
+    session.start();
+    assert_eq!(session.hands.sign, None);
+}
 
-    let mut slow = Session::new(&card);
-    slow.start();
-    assert_eq!(slow.hands.slept, 100);
+#[test]
+fn the_start_waits_a_second_for_the_media_task() {
+    let card = prepared();
+    let mut session = Session::new(&card);
+    session.start();
+    assert_eq!(session.hands.slept, 100);
 }
 
 #[test]
@@ -252,10 +278,10 @@ fn a_hold_a_refusal_and_a_deaf_media_task_only_delay_the_write() {
     let card = prepared();
     let mut session = Session::started(&card);
     session.commit(FILM, VELVIA);
-    session.keeper.half_pressed(true);
+    session.desk.half_pressed(true);
     (0..5).for_each(|_| session.second(true));
     assert_eq!(session.hands.told, 0);
-    session.keeper.half_pressed(false);
+    session.desk.half_pressed(false);
     session.hands.holds.pictures_open = true;
     (0..5).for_each(|_| session.second(true));
     assert_eq!(session.hands.told, 0);
@@ -300,14 +326,14 @@ fn after_the_card_moved_nothing_is_asked_for_any_more() {
     let card = prepared();
     let mut session = Session::started(&card);
     session.commit(FILM, VELVIA);
-    session.keeper.card_moved();
+    session.desk.card_moved();
     session.step();
     (0..5).for_each(|_| session.second(true));
     assert_eq!((session.hands.told, card.borrow().writes, session.hands.sign, session.hands.wakes), (0, 0, Some(NotKept::OtherCard), 0));
 
     let mut early = Session::new(&card);
     early.start();
-    early.keeper.card_moved();
+    early.desk.card_moved();
     early.mount();
     early.step();
     assert_eq!((early.hands.applied.len(), early.hands.sign), (0, Some(NotKept::OtherCard)));
@@ -336,4 +362,107 @@ fn a_restore_takes_a_kept_value_back() {
     session.step();
     (0..2).for_each(|_| session.second(true));
     assert_eq!(film_at_next_start(&card), Some(film_simulation::PROVIA));
+}
+
+#[test]
+fn what_happens_between_the_request_and_the_write_stops_it() {
+    let asked = |card| {
+        let mut session = Session::started(card);
+        session.commit(FILM, VELVIA);
+        session.hands.tick += 200;
+        session.step();
+        assert_eq!(session.hands.told, 1);
+        session
+    };
+
+    let card = prepared();
+    let mut moved = asked(&card);
+    moved.desk.card_moved();
+    moved.step();
+    (0..5).for_each(|_| moved.second(true));
+    assert_eq!((card.borrow().writes, moved.hands.sign), (0, Some(NotKept::OtherCard)));
+
+    let mut pressed = asked(&card);
+    pressed.desk.half_pressed(true);
+    (0..5).for_each(|_| pressed.second(true));
+    assert_eq!((card.borrow().writes, pressed.hands.sign), (0, None));
+    pressed.desk.half_pressed(false);
+    (0..12).for_each(|_| pressed.second(true));
+    assert_eq!(card.borrow().writes, 1);
+
+    // The camera becomes busy while the slots are read.
+    let card = prepared();
+    let session = asked(&card);
+    let Session { desk, mut raw, .. } = session;
+    let asks = std::cell::Cell::new(0);
+    let free = || asks.replace(asks.get() + 1) == 0;
+    assert!(unsafe { desk.serve(&mut raw, Event::Asked, || (BODY, BuildId(1)), free) });
+    assert_eq!((card.borrow().writes, asks.get()), (0, 2));
+}
+
+#[test]
+fn another_card_of_this_body_is_not_written() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    (0..2).for_each(|_| session.second(true));
+    session.commit(FILM, film_simulation::ASTIA);
+    session.hands.tick += 200;
+    session.step();
+    card.replace(prepared().into_inner());
+    session.second(true);
+    assert_eq!((card.borrow().writes, session.hands.sign), (0, Some(NotKept::OtherCard)));
+}
+
+#[test]
+fn any_mix_of_old_and_new_sectors_gives_the_old_or_the_new_value() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    (0..2).for_each(|_| session.second(true));
+    let old = card.borrow().sectors.clone();
+    session.commit(FILM, film_simulation::ASTIA);
+    (0..3).for_each(|_| session.second(true));
+    let new = card.borrow().sectors.clone();
+    let changed: Vec<u32> = new.keys().copied().filter(|at| old[at] != new[at]).collect();
+    for cut in 0..1u32 << changed.len() {
+        for foreign in [None].into_iter().chain(changed.iter().copied().map(Some)) {
+            let torn = prepared();
+            for (bit, at) in changed.iter().enumerate() {
+                let content = if foreign == Some(*at) { [0xa5; 512] } else if cut >> bit & 1 != 0 { new[at] } else { old[at] };
+                torn.borrow_mut().sectors.insert(*at, content);
+            }
+            for at in old.keys().filter(|at| !changed.contains(at)) {
+                torn.borrow_mut().sectors.insert(*at, old[at]);
+            }
+            let whole = cut + 1 == 1 << changed.len() && foreign.is_none();
+            let expected = if whole { film_simulation::ASTIA } else { VELVIA };
+            assert_eq!(film_at_next_start(&torn), Some(expected), "{cut:#x} {foreign:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wake_that_cannot_be_sent_or_timed_is_made_up_at_the_next_message() {
+    let wake = Wake::new();
+    wake.later(|| true);
+    wake.later(|| panic!("a timer runs"));
+    wake.timer_ended(|| false);
+    assert_eq!([wake.take(), wake.take()], [true, false]);
+    wake.later(|| false);
+    assert!(wake.take());
+    let started = std::cell::Cell::new(false);
+    wake.later(|| { started.set(true); true });
+    assert!(started.get());
+}
+
+#[test]
+fn many_changes_send_one_message_until_the_next_look() {
+    let wake = Wake::new();
+    let sent = std::cell::Cell::new(0);
+    let send = || { sent.set(sent.get() + 1); true };
+    (0..3).for_each(|_| wake.changed(send));
+    assert_eq!((sent.get(), wake.take()), (1, true));
+    wake.changed(send);
+    assert_eq!(sent.get(), 2);
 }

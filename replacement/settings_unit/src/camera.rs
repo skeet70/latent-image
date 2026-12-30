@@ -72,7 +72,7 @@ fn usb_session() -> bool {
     unsafe { !matches!(stock::<u32>(MODE), 3 | 4) || stock::<u32>(NEXT_MODE) != 0 }
 }
 
-/// The media task looks again before it writes. The shutter button is the application task's to know.
+/// The media task looks again before it writes. The shutter button is the desk's to know.
 pub fn holds() -> Busy {
     Busy { pictures_open: pictures_open(), armed: armed(), half_pressed: false, usb_session: usb_session() }
 }

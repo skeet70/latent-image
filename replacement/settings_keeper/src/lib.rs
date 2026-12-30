@@ -3,9 +3,11 @@
 
 mod desk;
 mod keeper;
+mod wake;
 
 pub use desk::{Desk, Event};
 pub use keeper::{Body, Keeper};
+pub use wake::Wake;
 
 #[cfg(test)]
 mod tests;

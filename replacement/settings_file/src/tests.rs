@@ -617,7 +617,7 @@ impl<'a> Session<'a> {
     }
 
     fn tick(&mut self, now: Tick) -> Option<Result<(), MediumError>> {
-        let answer = self.raw.replace(&self.store.begin(&mut self.notes, FREE, now, false)?);
+        let answer = self.raw.replace(&self.store.begin(&mut self.notes, FREE, now, false)?, || true);
         self.store.finished(&mut self.notes, answer, now);
         Some(answer)
     }

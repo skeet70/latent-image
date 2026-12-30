@@ -1,5 +1,5 @@
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use xm1_settings_file::raw::{Card, Raw};
 use xm1_settings_file::record::{BodyIdentity, BuildId};
 use xm1_settings_file::store::{MediumError, Reading, Store};
@@ -10,7 +10,8 @@ use xm1_settings_file::store::{MediumError, Reading, Store};
 enum Turn {
     /// The media task's, to read the slots.
     Start,
-    /// As `Start`, after it found no card.
+    /// The first one's that takes it, after `Start` found no card: the media task's at a mount, the settings task's at the
+    /// end of the start. No card is read after that.
     NoCard,
     /// The media task's, for the write the store has begun.
     Asked,
@@ -42,6 +43,8 @@ pub(crate) struct Shared {
 pub struct Desk {
     turn: AtomicU32,
     shared: UnsafeCell<Shared>,
+    card_moved: AtomicBool,
+    half_pressed: AtomicBool,
 }
 
 // SAFETY: `turn` says which of the two tasks may use `shared`. Each hands it on with its last access.
@@ -50,7 +53,12 @@ unsafe impl Sync for Desk {}
 impl Desk {
     pub const fn new() -> Self {
         let store = Store::new(BodyIdentity([0; 16]), BuildId(0));
-        Self { turn: AtomicU32::new(Turn::Start as u32), shared: UnsafeCell::new(Shared { store, answer: Answer::None }) }
+        Self {
+            turn: AtomicU32::new(Turn::Start as u32),
+            shared: UnsafeCell::new(Shared { store, answer: Answer::None }),
+            card_moved: AtomicBool::new(false),
+            half_pressed: AtomicBool::new(false),
+        }
     }
 
     fn is(&self, turn: Turn) -> bool {
@@ -61,50 +69,69 @@ impl Desk {
         self.turn.store(turn as u32, Release);
     }
 
+    fn take(&self, from: Turn, to: Turn) -> bool {
+        self.turn.compare_exchange(from as u32, to as u32, Acquire, Relaxed).is_ok()
+    }
+
+    /// The card pin moved. Until the next start no card is read or written.
+    pub fn card_moved(&self) {
+        self.card_moved.store(true, Relaxed);
+    }
+
+    pub(crate) fn has_card_moved(&self) -> bool {
+        self.card_moved.load(Relaxed)
+    }
+
+    pub fn half_pressed(&self, down: bool) {
+        self.half_pressed.store(down, Relaxed);
+    }
+
+    pub(crate) fn is_half_pressed(&self) -> bool {
+        self.half_pressed.load(Relaxed)
+    }
+
     /// The slots are still to be read.
     pub(crate) fn starting(&self) -> bool {
         self.is(Turn::Start)
     }
 
     /// After each mount and each request. The first one that finds a card has its slots read; a write is carried out only on
-    /// request, unless `free` says that the card is in use. Whether there is an answer.
+    /// request and while `free` says that the card is not in use. Whether there is an answer.
     ///
     /// # Safety
     /// Only the media task calls this.
-    pub unsafe fn serve<C: Card>(&self, raw: &mut Raw<C>, event: Event, identity: impl FnOnce() -> (BodyIdentity, BuildId), free: impl FnOnce() -> bool) -> bool {
-        let reads = self.is(Turn::Start) || self.is(Turn::NoCard);
+    pub unsafe fn serve<C: Card>(&self, raw: &mut Raw<C>, event: Event, identity: impl FnOnce() -> (BodyIdentity, BuildId), free: impl Fn() -> bool) -> bool {
+        let reads = self.is(Turn::Start) || self.take(Turn::NoCard, Turn::Start);
         if !reads && !(self.is(Turn::Asked) && event == Event::Asked) {
             return false;
         }
         // SAFETY: it is the media task's turn.
         let shared = unsafe { &mut *self.shared.get() };
+        let mut next = Turn::Answered;
         shared.answer = if reads {
             let (body, build) = identity();
             shared.store.identify(body, build);
-            match raw.read_candidates(shared.store.candidates()) {
-                Err(MediumError::Absent) => {
-                    self.give(Turn::NoCard);
-                    return false;
-                }
-                answer => Answer::Read(answer),
+            let candidates = shared.store.candidates();
+            let answer = if self.has_card_moved() { Err(MediumError::NotOurs) } else { raw.read_candidates(candidates) };
+            if answer == Err(MediumError::Absent) {
+                next = Turn::NoCard;
             }
+            Answer::Read(answer)
         } else {
             let Some(replace) = shared.store.replacing() else { return false };
-            Answer::Written(if free() { raw.replace(&replace) } else { Err(MediumError::Busy) })
+            Answer::Written(raw.replace(&replace, || free() && !self.has_card_moved() && !self.is_half_pressed()))
         };
-        self.give(Turn::Answered);
+        self.give(next);
         true
     }
 
-    /// The store while it is the settings task's.
+    /// The store while it is the settings task's. From the end of the start on.
     ///
     /// # Safety
     /// Only the settings task calls this, and it holds one at a time.
     pub(crate) unsafe fn settings_side(&self) -> Option<&mut Shared> {
-        (self.is(Turn::Answered) || self.is(Turn::Free)).then(|| {
-            self.turn.store(Turn::Free as u32, Relaxed);
-            unsafe { &mut *self.shared.get() }
-        })
+        let has = self.is(Turn::Free) || self.take(Turn::Answered, Turn::Free) || self.take(Turn::NoCard, Turn::Free);
+        has.then(|| unsafe { &mut *self.shared.get() })
     }
 
     /// Hands the store to the media task for the write it has begun.

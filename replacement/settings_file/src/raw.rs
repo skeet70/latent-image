@@ -139,7 +139,11 @@ impl<C: Card> Raw<C> {
         self.session(|session| session.confirm(held).map(|_| ()))
     }
 
-    pub fn replace(&mut self, replace: &Replace) -> Result<(), MediumError> {
+    /// Asks `free` before the first transfer and once more before the write.
+    pub fn replace(&mut self, replace: &Replace, free: impl Fn() -> bool) -> Result<(), MediumError> {
+        if !free() {
+            return Err(MediumError::Busy);
+        }
         if self.0.locked() {
             return Err(MediumError::Locked);
         }
@@ -147,6 +151,9 @@ impl<C: Card> Raw<C> {
             let place = Place { card: session.confirm(&replace.over)?, unit: replace.side.into() };
             session.admit(&place, replace.over.record, replace.tried)?;
             place.encode(replace.record, session.card.page());
+            if !free() {
+                return Err(MediumError::Busy);
+            }
             session.transfer(|card| card.write(place.unit.first()))?;
             if place.holds(session.slot(place.unit)?, replace.record) {
                 Ok(())

@@ -35,8 +35,6 @@ const DIALLED: [PropertyId; 7] = [exposure_compensation::ID, aperture_manual::ID
 pub struct Keeper<const N: usize> {
     table: &'static Table<N>,
     notes: Notes<N>,
-    half_pressed: bool,
-    card_out: bool,
     /// The camera has started. What is read from now on is not applied.
     started: bool,
     late: bool,
@@ -45,7 +43,7 @@ pub struct Keeper<const N: usize> {
 
 impl<const N: usize> Keeper<N> {
     pub const fn new(table: &'static Table<N>) -> Self {
-        Self { table, notes: Notes::new(), half_pressed: false, card_out: false, started: false, late: false, not_kept: Some(NotKept::Unread) }
+        Self { table, notes: Notes::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
     }
 
     /// Before the settings task takes its first message. It has the slots read and applies them.
@@ -80,25 +78,17 @@ impl<const N: usize> Keeper<N> {
         self.notes.bank_restored(self.table, |id| body.ordinary(id), body.now());
     }
 
-    pub fn half_pressed(&mut self, down: bool) {
-        self.half_pressed = down;
-    }
-
-    /// The card pin moved.
-    pub fn card_moved(&mut self) {
-        self.card_out = true;
-    }
-
     /// After each message and at each wake.
     ///
     /// # Safety
     /// See `start`.
     pub unsafe fn step(&mut self, desk: &Desk, body: &mut impl Body) {
         let now = body.now();
-        let mut writes = !self.card_out;
+        let card_moved = desk.has_card_moved();
+        let mut writes = !card_moved;
         if let Some(shared) = unsafe { desk.settings_side() } {
             let store = &mut shared.store;
-            if self.card_out {
+            if card_moved {
                 store.card_out();
             }
             match core::mem::replace(&mut shared.answer, Answer::None) {
@@ -110,7 +100,7 @@ impl<const N: usize> Keeper<N> {
                     }
                 }
             }
-            let busy = Busy { half_pressed: self.half_pressed, ..body.holds() };
+            let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
             let asks = store.begin(&mut self.notes, busy, now, false).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
@@ -126,7 +116,7 @@ impl<const N: usize> Keeper<N> {
         } else if self.notes.overdue(now) {
             self.not_kept = Some(NotKept::Overdue);
         }
-        body.show(if self.card_out { Some(NotKept::OtherCard) } else { self.not_kept.or(self.late.then_some(NotKept::TooLate)) });
+        body.show(if card_moved { Some(NotKept::OtherCard) } else { self.not_kept.or(self.late.then_some(NotKept::TooLate)) });
         if writes && self.notes.any() {
             body.wake_later();
         }
