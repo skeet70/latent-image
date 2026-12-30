@@ -1,4 +1,4 @@
-use crate::{Action::{self, *}, CardError, Ending, ExposureFailure, Fault, FrameEvent::{self, *}, Input, LimitError, Limits, Notice, Refusal, Request, RequestId, Sequence, Tick, Ticks};
+use crate::{Action::{self, *}, CardError, Ending, ExposureFailure, Fault, FrameEvent::{self, *}, Input, LimitError, Limits, NextName, Notice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
 const ID: RequestId = RequestId(0x2381);
 const NEXT: RequestId = RequestId(0x2382);
@@ -8,11 +8,11 @@ fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 /// Made up: shutter 100, taking 200, live view 100, file 1000, free space 50, end 40.
 fn limits() -> Limits { Limits::new(ticks(100), ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits") }
 
-struct Camera { sequence: Sequence, now: Tick, done: Vec<Action> }
+struct Camera { sequence: Sequence, now: Tick, shutter: ShutterWord, done: Vec<Action> }
 
 impl Camera {
     fn new() -> Self { Self::starting_at(0) }
-    fn starting_at(tick: u32) -> Self { Self { sequence: Sequence::new(limits()), now: Tick(tick), done: Vec::new() } }
+    fn starting_at(tick: u32) -> Self { Self { sequence: Sequence::new(limits()), now: Tick(tick), shutter: ShutterWord::Clear, done: Vec::new() } }
     fn pressed() -> Self { let mut camera = Self::new(); camera.press(ID, 2); camera }
     /// Up to the open file, live view running.
     fn developing() -> Self {
@@ -27,7 +27,7 @@ impl Camera {
         self.done.extend(&actions);
         actions
     }
-    fn press(&mut self, id: RequestId, exposure: u32) -> Vec<Action> { self.give(Input::Request(Request { id, exposure: ticks(exposure) })) }
+    fn press(&mut self, id: RequestId, exposure: u32) -> Vec<Action> { self.give(Input::Request(Request { id, exposure: ticks(exposure), next_name: NextName::Free })) }
     fn frame(&mut self, event: FrameEvent) -> Vec<Action> { self.give(Input::Frame(event)) }
     fn frames(&mut self, events: &[FrameEvent]) { events.iter().for_each(|event| { self.frame(*event); }); }
 
@@ -36,8 +36,7 @@ impl Camera {
         let end = Tick(self.now.0.wrapping_add(time));
         while let Some(due) = self.sequence.deadline().filter(|due| due.left(self.now) <= end.left(self.now)) {
             self.now = due;
-            let actions = self.sequence.expire(due).expect("a limit that is due ends a wait");
-            self.done.extend(actions.iter());
+            self.done.extend(self.sequence.expire(due, self.shutter).into_iter().flat_map(|actions| actions.iter()));
         }
         self.now = end;
     }
@@ -50,7 +49,7 @@ fn card_error() -> CardError { CardError::new(2).expect("a status other than 0")
 #[test]
 fn a_jpeg_goes_through_stock_s_recorded_order() {
     let mut camera = Camera::new();
-    assert_eq!(camera.press(ID, 2), [Notify(Notice::Accepted), TakePicture, HoldFlashCharge]);
+    assert_eq!(camera.press(ID, 2), [Notify(Notice::Accepted), RefreshRecord, TakePicture, HoldFlashCharge]);
     assert_eq!(camera.frame(Accepted), []);
     assert_eq!(camera.frame(ExposureSent), [Notify(Notice::ExposureSent)]);
     assert_eq!(camera.frame(ExposureEnded), []);
@@ -110,7 +109,7 @@ fn without_a_raw_frame_no_further_picture_is_taken() {
     camera.wait(201);
     assert_eq!(camera.endings(), []);
     camera.wait(1);
-    assert_eq!(camera.done[4..], [Notify(Notice::Ended(Ending::GivenUp)), Notify(Notice::RestartNeeded)]);
+    assert_eq!(camera.done.last(), Some(&Notify(Notice::Ended(Ending::GivenUp(Fault::NoRawFrame)))));
     assert_eq!(camera.frame(RawTaken(ID)), []);
     assert_eq!(camera.press(NEXT, 2), [Notify(Notice::Refused)]);
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::NoRawFrame)));
@@ -121,17 +120,17 @@ fn a_reported_exposure_failure_ends_the_picture_at_once_and_only_once() {
     let mut camera = Camera::pressed();
     camera.frame(Accepted);
     let failed = Input::ExposureFailed(ExposureFailure::AfterMovement);
-    assert_eq!(camera.give(failed), [Notify(Notice::Ended(Ending::GivenUp)), Notify(Notice::RestartNeeded)]);
+    assert_eq!(camera.give(failed), [Notify(Notice::Ended(Ending::GivenUp(Fault::NoRawFrame)))]);
     camera.give(failed);
     camera.wait(1000);
-    assert_eq!(camera.endings(), [Ending::GivenUp]);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::NoRawFrame)]);
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::NoRawFrame)));
 }
 
 #[test]
 fn an_exposure_that_never_started_allows_the_next_picture_once_live_view_runs() {
     let mut camera = Camera::pressed();
-    camera.frames(&[Accepted, ExposureSent]);
+    camera.frame(Accepted);
     assert_eq!(camera.give(Input::ExposureFailed(ExposureFailure::NotStarted)), [ReleaseHalfPress]);
     assert_eq!(camera.press(NEXT, 2), [Notify(Notice::Refused)]);
     assert_eq!(camera.give(Input::LiveViewRuns), [Notify(Notice::Ended(Ending::NotTaken)), AllowFlashCharge]);
@@ -143,16 +142,43 @@ fn an_exposure_that_never_started_still_needs_live_view_back() {
     let mut camera = Camera::pressed();
     camera.give(Input::ExposureFailed(ExposureFailure::NotStarted));
     camera.wait(100);
-    assert_eq!(camera.endings(), [Ending::GivenUp]);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::LiveViewLost)]);
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::LiveViewLost)));
 }
 
 #[test]
-fn not_started_after_a_finished_exposure_is_not_believed() {
+fn not_started_is_not_believed_once_the_capture_command_is_out() {
     let mut camera = Camera::pressed();
-    camera.frames(&[Accepted, ExposureSent, ExposureEnded]);
+    camera.frames(&[Accepted, ExposureSent]);
     camera.give(Input::ExposureFailed(ExposureFailure::NotStarted));
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::NoRawFrame)));
+}
+
+#[test]
+fn a_picture_is_not_given_up_while_the_shutter_s_word_is_set() {
+    let mut camera = Camera::pressed();
+    camera.shutter = ShutterWord::Set;
+    camera.wait(500);
+    assert_eq!(camera.endings(), []);
+    camera.shutter = ShutterWord::Clear;
+    camera.wait(1);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::NoRawFrame)]);
+}
+
+#[test]
+fn a_raw_frame_that_comes_late_under_a_set_word_still_becomes_a_picture() {
+    let mut camera = Camera::pressed();
+    camera.shutter = ShutterWord::Set;
+    camera.wait(500);
+    assert_eq!(camera.frame(RawTaken(ID)), [CountTaken, Notify(Notice::Taken), AllowDevelopment]);
+}
+
+#[test]
+fn without_a_free_name_no_picture_is_taken_and_the_next_press_is_heard() {
+    let mut camera = Camera::new();
+    let request = Request { id: ID, exposure: ticks(2), next_name: NextName::NotFree };
+    assert_eq!(camera.give(Input::Request(request)), [Notify(Notice::Refused)]);
+    assert_eq!(camera.press(NEXT, 2)[0], Notify(Notice::Accepted));
 }
 
 #[test]
@@ -162,7 +188,7 @@ fn a_long_exposure_is_not_given_up_while_it_runs() {
     camera.wait(3199);
     assert_eq!(camera.endings(), []);
     camera.wait(1);
-    assert_eq!(camera.endings(), [Ending::GivenUp]);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::NoRawFrame)]);
 }
 
 #[test]
@@ -171,7 +197,7 @@ fn a_still_processor_that_never_answers_ends_the_picture_and_refuses_the_next() 
     camera.wait(999);
     assert_eq!(camera.endings(), []);
     camera.wait(1);
-    assert_eq!(camera.endings(), [Ending::GivenUp]);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::FileOverdue)]);
     assert_eq!(camera.press(NEXT, 2), [Notify(Notice::Refused)]);
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::FileOverdue)));
 }
@@ -183,7 +209,7 @@ fn lost_live_view_does_not_cost_the_file() {
     camera.wait(500);
     assert_eq!(camera.endings(), []);
     assert_eq!(camera.frame(Saved(ID)), [CountStored, AskFreeSpace, Notify(Notice::FileClosed)]);
-    assert_eq!(camera.give(Input::FreeSpaceRead), [ShowFreeSpace, Notify(Notice::Ended(Ending::GivenUp)), Notify(Notice::RestartNeeded)]);
+    assert_eq!(camera.give(Input::FreeSpaceRead), [ShowFreeSpace, Notify(Notice::Ended(Ending::GivenUp(Fault::LiveViewLost)))]);
     assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::LiveViewLost)));
 }
 
@@ -192,13 +218,13 @@ fn a_missing_answer_after_the_file_ends_the_picture_too() {
     let mut camera = Camera::developing();
     camera.frame(Saved(ID));
     camera.wait(50);
-    assert_eq!((camera.endings(), camera.sequence.admits()), (vec![Ending::GivenUp], Err(Refusal::Fault(Fault::FreeSpaceOverdue))));
+    assert_eq!((camera.endings(), camera.sequence.admits()), (vec![Ending::GivenUp(Fault::FreeSpaceOverdue)], Err(Refusal::Fault(Fault::FreeSpaceOverdue))));
 
     let mut camera = Camera::developing();
     camera.frame(Saved(ID));
     camera.give(Input::FreeSpaceRead);
     camera.wait(40);
-    assert_eq!((camera.endings(), camera.sequence.admits()), (vec![Ending::GivenUp], Err(Refusal::Fault(Fault::EndOverdue))));
+    assert_eq!((camera.endings(), camera.sequence.admits()), (vec![Ending::GivenUp(Fault::EndOverdue)], Err(Refusal::Fault(Fault::EndOverdue))));
 }
 
 #[test]
@@ -230,7 +256,7 @@ fn limits_hold_across_the_tick_s_wrap() {
     camera.wait(201);
     assert_eq!(camera.endings(), []);
     camera.wait(1);
-    assert_eq!(camera.endings(), [Ending::GivenUp]);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::NoRawFrame)]);
 }
 
 #[test]

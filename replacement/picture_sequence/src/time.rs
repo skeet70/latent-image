@@ -17,6 +17,7 @@ pub struct Ticks(NonZeroU32);
 impl Ticks {
     /// Twenty minutes.
     const LONGEST: u32 = 120_000;
+    pub(crate) const ONE: Self = Self(NonZeroU32::MIN);
     pub const fn new(ticks: u32) -> Option<Self> {
         match NonZeroU32::new(ticks) {
             Some(count) if ticks <= Self::LONGEST => Some(Self(count)),
