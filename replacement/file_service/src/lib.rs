@@ -12,6 +12,9 @@ mod journal_probe;
 #[cfg(file_service_journal_write_probe)]
 #[allow(unsafe_code)]
 mod journal_writer;
+#[cfg(file_service_journal_startup_probe)]
+#[allow(unsafe_code)]
+mod journal_area;
 pub mod journal_rows;
 pub mod completion;
 pub mod counts;

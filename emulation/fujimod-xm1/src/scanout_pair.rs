@@ -1189,13 +1189,15 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
     }
-    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
-    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
-        let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
+    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT[,FIRST:COUNT...]` writes those card sectors as the route left them, the first
+    // range to `card-sectors.bin`, each other to `card-sectors-FIRST.bin`.
+    let ranges = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()).unwrap_or_default();
+    for (index, spec) in ranges.split(',').filter(|spec| !spec.is_empty()).enumerate() {
+        let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT[,...]")?;
         let count = fujimod_xm1::sd_host::SectorCount::try_from(count)?;
         let bytes = machine.session.board.inspect_device::<fujimod_xm1::sd_host::SdHost, _>(machine.session.node(&machine.document.sd.0)?,
             |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
-        write(&output.join("card-sectors.bin"), &bytes)?;
+        write(&output.join(if index == 0 { "card-sectors.bin".into() } else { format!("card-sectors-{first}.bin") }), &bytes)?;
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.

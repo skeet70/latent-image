@@ -1,7 +1,7 @@
 //! Our area on a card: sectors 64 to 127, behind a GUID table's 1 to 33 and before the first partition.
 //! `recovery/CardArea.hs` lays it out.
 
-use crate::record::{crc32, u32_at, CardNumber, Record, Side, RECORD_BYTES};
+use crate::record::{crc32, CardNumber, Record, Side, RECORD_BYTES};
 
 pub const SECTOR_BYTES: usize = 512;
 pub const SLOT_SECTORS: usize = 8;
@@ -61,29 +61,32 @@ const ACCEPTED: [u8; 6] = [0x04, 0x06, 0x07, 0x0b, 0x0c, 0x0e];
 /// entry, so that one must be in use.
 pub fn leaves_the_area_free(sector: &SectorPage) -> bool {
     // The boot ROM takes a sector 0 with these letters for a volume without a table.
-    let volume = [54, 82].iter().any(|&at| sector[at..at + 2] == *b"FA");
-    let mut entries = sector[TABLE_AT..SECTOR_BYTES - 2].chunks_exact(TABLE_ENTRY_BYTES);
-    let free = |entry: &[u8]| {
-        entry[0] & 0x7f == 0 && ACCEPTED.contains(&entry[4]) && u32_at(entry, 8) >= AREA_END && u32_at(entry, 12) != 0
+    let volume = sector[54..56] == *b"FA" || sector[82..84] == *b"FA";
+    let (entries, _) = sector[TABLE_AT..SECTOR_BYTES - 2].as_chunks::<TABLE_ENTRY_BYTES>();
+    let free = |entry: &[u8; TABLE_ENTRY_BYTES]| {
+        entry[0] & 0x7f == 0
+            && ACCEPTED.contains(&entry[4])
+            && u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) >= AREA_END
+            && entry[12..] != [0; 4]
     };
     sector[SECTOR_BYTES - 2..] == [0x55, 0xaa]
         && !volume
-        && entries.next().is_some_and(free)
-        && entries.all(|entry| entry[4] == UNUSED || free(entry))
+        && entries.iter().enumerate().all(|(at, entry)| (at != 0 && entry[4] == UNUSED) || free(entry))
 }
 
 const MARKER_MAGIC: [u8; 8] = *b"XM1AREA1";
 const MARKER_CARD_AT: usize = 8;
 const MARKER_MAP_AT: usize = 16;
 
+const MARKER_MAP: [Unit; 4] = [Unit::SettingsA, Unit::SettingsB, Unit::JournalA, Unit::JournalB];
+
 /// The card number of a whole marker with this map.
 pub fn read_marker(sector: &SectorPage) -> Option<CardNumber> {
     let card = CardNumber(*sector[MARKER_CARD_AT..].first_chunk()?);
-    let mut words = sector[MARKER_MAP_AT..PAYLOAD_BYTES].chunks_exact(4).map(|word| u32_at(word, 0));
-    let map = [Unit::SettingsA, Unit::SettingsB, Unit::JournalA, Unit::JournalB].map(|unit| unit.first().0);
+    let (words, _) = sector[MARKER_MAP_AT..PAYLOAD_BYTES].as_chunks::<4>();
+    let word = |at: usize| MARKER_MAP.get(at).map_or(0, |unit| unit.first().0);
     (sector[..MARKER_CARD_AT] == MARKER_MAGIC
-        && map.into_iter().all(|first| words.next() == Some(first))
-        && words.all(|word| word == 0)
+        && words.iter().enumerate().all(|(at, bytes)| u32::from_le_bytes(*bytes) == word(at))
         && Place { card, unit: Unit::Marker }.tagged(0, sector))
     .then_some(card)
 }
@@ -97,40 +100,70 @@ pub struct Place {
 }
 
 impl Place {
-    fn crc(&self, position: usize, sector: &[u8]) -> [u8; 4] {
+    fn crc(&self, position: usize, sector: &SectorPage) -> [u8; 4] {
         let number = (self.unit.first().0 + position as u32).to_le_bytes();
         crc32(&[&self.card.0, &number, &[self.unit as u8, position as u8], &sector[..CRC_AT]]).to_le_bytes()
     }
 
-    fn tagged(&self, position: usize, sector: &[u8]) -> bool {
+    fn tagged(&self, position: usize, sector: &SectorPage) -> bool {
         sector[PAYLOAD_BYTES..CRC_AT] == self.card.0[..4] && sector[CRC_AT..] == self.crc(position, sector)
     }
 
     /// Whether every sector was written by us for this place on this card, by one write or several.
     pub fn wrote(&self, page: &SlotPage) -> bool {
-        page.chunks_exact(SECTOR_BYTES).enumerate().all(|(position, sector)| self.tagged(position, sector))
+        sectors(page).iter().enumerate().all(|(position, sector)| self.tagged(position, sector))
     }
 
     pub fn encode(&self, record: &Record, page: &mut SlotPage) {
-        for (position, (sector, payload)) in page.chunks_exact_mut(SECTOR_BYTES).zip(record.chunks_exact(PAYLOAD_BYTES)).enumerate() {
+        for (position, (sector, payload)) in page.as_chunks_mut::<SECTOR_BYTES>().0.iter_mut().zip(record.chunks_exact(PAYLOAD_BYTES)).enumerate() {
             sector[..PAYLOAD_BYTES].copy_from_slice(payload);
-            sector[PAYLOAD_BYTES..CRC_AT].copy_from_slice(&self.card.0[..4]);
-            let crc = self.crc(position, sector);
-            sector[CRC_AT..].copy_from_slice(&crc);
+            self.tag(position, sector);
         }
+    }
+
+    /// `encode` for a record that stands at the page's front.
+    pub fn encode_in_place(&self, page: &mut SlotPage) {
+        for at in (PAYLOAD_BYTES..RECORD_BYTES).rev() {
+            move_byte(page, at, on_card(at));
+        }
+        for (position, sector) in page.as_chunks_mut().0.iter_mut().enumerate() {
+            self.tag(position, sector);
+        }
+    }
+
+    fn tag(&self, position: usize, sector: &mut SectorPage) {
+        sector[PAYLOAD_BYTES..CRC_AT].copy_from_slice(&self.card.0[..4]);
+        let crc = self.crc(position, sector);
+        sector[CRC_AT..].copy_from_slice(&crc);
     }
 
     /// Whether `page` is `record` as `encode` writes it.
     pub fn holds(&self, page: &SlotPage, record: &Record) -> bool {
-        self.wrote(page) && page.chunks_exact(SECTOR_BYTES).map(|sector| &sector[..PAYLOAD_BYTES]).eq(record.chunks_exact(PAYLOAD_BYTES))
+        self.wrote(page) && sectors(page).iter().map(|sector| &sector[..PAYLOAD_BYTES]).eq(record.chunks_exact(PAYLOAD_BYTES))
+    }
+}
+
+fn sectors(page: &SlotPage) -> &[SectorPage] {
+    page.as_chunks().0
+}
+
+/// Where the record's byte `at` stands in the slot.
+fn on_card(at: usize) -> usize {
+    at + at / PAYLOAD_BYTES * TAG_BYTES
+}
+
+/// The black box keeps the loops from becoming a call to `memmove`, which the bank does not hold.
+fn move_byte(page: &mut SlotPage, from: usize, to: usize) {
+    let byte = core::hint::black_box(page.get(from).copied());
+    if let (Some(byte), Some(to)) = (byte, page.get_mut(to)) {
+        *to = byte;
     }
 }
 
 /// Moves the sectors' payloads together at the page's front.
 pub fn decode(page: &mut SlotPage) -> &Record {
-    for position in 1..SLOT_SECTORS {
-        let from = position * SECTOR_BYTES;
-        page.copy_within(from..from + PAYLOAD_BYTES, position * PAYLOAD_BYTES);
+    for at in PAYLOAD_BYTES..RECORD_BYTES {
+        move_byte(page, on_card(at), at);
     }
     let Some(record) = page.first_chunk() else { unreachable!() };
     record

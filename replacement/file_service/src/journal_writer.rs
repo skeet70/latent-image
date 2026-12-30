@@ -8,6 +8,8 @@ use crate::cold_receipt;
 use crate::completion::{self, ClientStatus, Media, ReadinessMode};
 use crate::handles::Tag;
 #[cfg(file_service_journal_startup_probe)]
+use crate::journal_area;
+#[cfg(file_service_journal_startup_probe)]
 use crate::journal_rows::copy_rows;
 use crate::media_io::{Device, Sectors};
 #[cfg(file_service_journal_startup_probe)]
@@ -34,7 +36,7 @@ const SEED_HEADER: &[u8; 16] = b"XM1JNL01BOOTJ001";
 const SEED_HEADER: &[u8; 16] = HEADER;
 const BYTES: usize = 4096;
 const CRC_AT: usize = BYTES - 4;
-const SECTORS: Sectors = Sectors(8);
+pub(crate) const SECTORS: Sectors = Sectors(8);
 #[cfg(file_service_journal_startup_probe)]
 const PARTITION_BOOT: Lba = Lba(2048);
 const DEVICE: Device = Device(0);
@@ -49,7 +51,7 @@ const OPEN_REQUEST: u16 = 0x2c17;
 const CAPACITY_REQUEST: u16 = 0x2c26;
 
 #[derive(Clone, Copy)]
-struct Lba(u32);
+pub(crate) struct Lba(pub(crate) u32);
 
 #[cfg(file_service_journal_startup_probe)]
 #[no_mangle]
@@ -489,7 +491,7 @@ extern "C" {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Volume {
+pub(crate) struct Volume {
     registration: u32,
     capacity: Sectors,
 }
@@ -771,7 +773,7 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
     receipt.write_next.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
     if passed {
-        found.restore();
+        copied(found, 2, completion.sample.build, &card, card.next, expected, Some(lane));
         let first_volume = &XM1_JOURNAL_RING.first_volume;
         first_volume[0].store(expected.registration, Relaxed);
         first_volume[1].store(expected.capacity.0, Relaxed);
@@ -813,12 +815,29 @@ fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step
     };
     step.write_status.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
-    if passed { found.restore(); }
+    if passed { copied(found, step.generation, completion.sample.build, &card, write_slot, expected, lane); }
     passed
 }
 
+/// The copy in the card area, then the attach state as it was found unless one of its transfers failed.
 #[cfg(file_service_journal_startup_probe)]
-fn read_pages(page: u32, first: Lba, count: Sectors, status: Option<&AtomicU32>, expected: Volume, lane: Option<&Lane>) -> bool {
+fn copied(found: FoundAttachState, generation: u32, build: u32, card: &Card, source: Lba, expected: Volume, lane: Option<&Lane>) {
+    if journal_area::copy(&journal_area::Written { generation, build, source }, card.page, expected, lane) { found.restore(); }
+}
+
+/// Writes the page's slot.
+#[cfg(file_service_journal_startup_probe)]
+pub(crate) fn write_pages(page: u32, first: Lba, expected: Volume, lane: Option<&Lane>) -> bool {
+    write_word(ATTACH_STATE, u32::MAX);
+    let service = file_service_write_pages as usize as u32;
+    if let Some(lane) = lane { lane.retained_enter(site::JOURNAL, service); }
+    let raw = unsafe { file_service_write_pages(DEVICE.0, first.0, SECTORS.0, page) };
+    if let Some(lane) = lane { lane.retained_return(site::JOURNAL, service, raw); }
+    raw == 0 && volume() == Some(expected)
+}
+
+#[cfg(file_service_journal_startup_probe)]
+pub(crate) fn read_pages(page: u32, first: Lba, count: Sectors, status: Option<&AtomicU32>, expected: Volume, lane: Option<&Lane>) -> bool {
     if volume() != Some(expected) { return false; }
     write_word(ATTACH_STATE, u32::MAX);
     let raw = match lane {
@@ -1238,7 +1257,8 @@ fn encode_summary(bytes: &mut [u8]) {
 }
 
 #[cfg(file_service_journal_startup_probe)]
-fn is_generation(bytes: &[u8; BYTES], generation: u32, build: u32) -> bool {
+#[inline(never)]
+pub(crate) fn is_generation(bytes: &[u8; BYTES], generation: u32, build: u32) -> bool {
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     let ringHeader = (RECORDS_OFFSET - RING_HEADER_BYTES) as usize;
     &bytes[..16] == HEADER && word(16) == generation && word(20) == build

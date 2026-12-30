@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::area::{Sector, SectorPage, SlotPage, Unit};
+use crate::area::{decode, Place, Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
 use xm1_settings_table::{Codes, PropertyId, Setting, StoredCode, Table};
 
@@ -1195,4 +1195,19 @@ fn the_sign_names_an_unreadable_slot_on_either_side() {
         card.borrow_mut().unreadable = Some((unit, 2));
         assert_eq!(Session::on(&card).not_kept(), Some(NotKept::Unread));
     }
+}
+
+#[test]
+fn a_record_encoded_in_place_is_the_one_encoded_from_elsewhere() {
+    let mut record = empty(CARD);
+    for (at, byte) in record.iter_mut().enumerate() {
+        *byte = (at * 7 + at / 251) as u8;
+    }
+    let place = Place { card: CARD, unit: Unit::JournalB };
+    let (mut apart, mut in_place) = ([0; 4096], [0xee; 4096]);
+    place.encode(&record, &mut apart);
+    in_place[..RECORD_BYTES].copy_from_slice(&record);
+    place.encode_in_place(&mut in_place);
+    assert!(in_place == apart && place.wrote(&in_place));
+    assert!(*decode(&mut in_place) == record);
 }

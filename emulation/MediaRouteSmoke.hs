@@ -2050,7 +2050,7 @@ fileBoundaryCalls ledger hits service = do
 
 checkFileServiceGuest :: Bridge -> Journal -> Maybe StartupJournalPlan -> FS.ColdFileService -> IO ()
 checkFileServiceGuest bridge journal plan service = do
-  let spans = FS.coldBody service : FS.coldRetired service
+  let spans = FS.coldBody service : FS.coldAreaCode service ++ FS.coldRetired service
       layout = FS.journalPlanAddress =<< FS.coldJournalProbe service
   forM_ spans $ \(FS.Span address expected) -> do
     actual <- readGuest bridge address (B.length expected)

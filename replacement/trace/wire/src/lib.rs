@@ -108,6 +108,16 @@ pub mod journal {
     /// The slot's CRC32 of every byte before it.
     pub const CRC_OFFSET: u32 = SLOT_BYTES - 4;
 
+    /// The copy in the card area: the same record without the summary's last `GAP_BYTES`, which only more rows than any
+    /// recorded run had would reach, with its own tag and CRC.
+    pub mod area {
+        pub const TAG: [u8; 16] = *b"XM1JNL01BOOTJ004";
+        pub const RECORD_BYTES: u32 = 4032;
+        pub const CRC_OFFSET: u32 = RECORD_BYTES - 4;
+        pub const GAP_BYTES: u32 = super::SLOT_BYTES - RECORD_BYTES;
+        pub const GAP_OFFSET: u32 = super::STACK_OFFSET - GAP_BYTES;
+    }
+
     /// The startup-state block, read-only samples taken as each generation is encoded, from `STATE_OFFSET` to the
     /// CRC. Offsets are from `STATE_OFFSET`; every field is a little-endian word.
     pub mod state {
@@ -306,24 +316,60 @@ pub mod journal_rows {
     /// `core1_regions`' settled record `[DONE, SAMPLED)`, written by core 1 through the uncached alias.
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
-    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
-    /// three single words, the core-1 settled record's head, the backup guard's request count and the start-up status.
-    pub const WINDOWS: [[u32; 2]; 10] = [
+    /// The counter pages of domain B's owned kernel families.
+    pub const DOMAIN_B_PAGES: [u32; 2] = [ALIAS | 0xb2_4600, ALIAS | 0xb2_5000];
+    /// Domain B's kernel cells: two lock words, the reschedule word, then running, dispatch enabled and selected.
+    pub const B_KERNEL: [[u32; 2]; 3] = [[0x400e_4580, 0x400e_4588], [0x400e_4698, 0x400e_469c], [0x400e_4720, 0x400e_472c]];
+    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page to the end of K9's and the pages after it. Then the
+    /// three single words, the core-1 settled record's head, the backup guard's request count, the start-up status and domain B's.
+    pub const WINDOWS: [[u32; 2]; 14] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
-        [ALIAS | super::helper_progress::BASE, ALIAS | (super::scheduler_progress::BASE + super::scheduler_progress::BYTES)],
+        [ALIAS | super::helper_progress::BASE, ALIAS | 0xb2_1000],
         [VFP_OWNER_A, VFP_OWNER_A + 4],
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
         [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
         [ALIAS | super::guard_progress::BACKUP_REQUESTS, (ALIAS | super::guard_progress::BACKUP_REQUESTS) + 4],
         [ALIAS | super::guard_progress::START_STATUS, (ALIAS | super::guard_progress::START_STATUS) + 4],
+        DOMAIN_B_PAGES,
+        B_KERNEL[0],
+        B_KERNEL[1],
+        B_KERNEL[2],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;
     pub const ROWS_END: u32 = super::journal::CRC_OFFSET;
     const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
+}
+
+/// The journal's copies in the card area, written by Task 28 through the uncached alias.
+pub mod journal_area_progress {
+    pub const BASE: u32 = 0xb2_0c00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Bit n: generation n's copy was written. Bit 16 + n: it was not.
+    pub const COPIES: u32 = BASE;
+    pub const FAILED_SHIFT: u32 = 16;
+    /// The last failure: the generation from bit 8, and the `Step` it ended in.
+    pub const LAST_FAILURE: u32 = BASE + 4;
+    pub const LAST_GENERATION_SHIFT: u32 = 8;
+    pub const BYTES: u32 = 8;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Step {
+        /// Sector 0 did not read, or a partition starts in the area.
+        Table = 1,
+        /// The marker did not read or is not whole.
+        Marker = 2,
+        /// The slot to be written did not read, or holds a sector that is not ours.
+        Target = 3,
+        /// The record just written to the file did not read back.
+        Source = 4,
+        Write = 5,
+    }
+    const _: () = assert!(BASE >= super::scheduler_progress::BASE + super::scheduler_progress::BYTES);
 }
 
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
