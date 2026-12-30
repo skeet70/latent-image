@@ -743,10 +743,15 @@ struct Receipt {
     #[serde(default)] bus_omitted: u64,
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] power_off: Option<PowerOff>,
     #[serde(default)] retired: Option<RetiredReceipt>,
     /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
     #[serde(default)] thumb: Vec<Thumb>,
 }
+
+/// The ticks of the power switch and of the run's end, and whether core 0 stood at stock's power-off terminal then.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct PowerOff { switched: u64, ended: u64, terminal: bool }
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -903,6 +908,24 @@ impl Run<'_> {
                 (self.machine.instructions().checked_add(bound).ok_or("route budget overflow")?, Some(tick))
             }
         };
+        self.run_to(target, until)?;
+        match until {
+            None => require(self.machine.instructions() == target, "route instruction endpoint differs")?,
+            Some(tick) => require(self.machine.session.board.now() >= tick, "route tick endpoint not reached within its instruction bound")?,
+        }
+        let tick = self.machine.session.board.now();
+        if let (Some(Schedule { ticks, .. }), Some(_)) = (&self.inputs.schedule, frame) {
+            let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
+            self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
+        }
+        self.drain(true)?;
+        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?),
+            vector: Some(self.vector) });
+        Ok(())
+    }
+
+    /// Runs the hooks until `target` instructions or tick `until`.
+    fn run_to(&mut self, target: u64, until: Option<u64>) -> Result<(), String> {
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
             let left = target - self.machine.instructions();
@@ -944,19 +967,21 @@ impl Run<'_> {
                 .flat_map(|site| [site, site ^ ALIAS]).filter(|site| armed.insert(*site)).map(|site| (site, LABEL.into())).collect();
             if !new.is_empty() { self.machine.traces.add_sites(&self.machine.session, new)?; }
         }
-        match until {
-            None => require(self.machine.instructions() == target, "route instruction endpoint differs")?,
-            Some(tick) => require(self.machine.session.board.now() >= tick, "route tick endpoint not reached within its instruction bound")?,
-        }
-        let tick = self.machine.session.board.now();
-        if let (Some(Schedule { ticks, .. }), Some(_)) = (&self.inputs.schedule, frame) {
-            let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
-            self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
-        }
-        self.drain(true)?;
-        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?),
-            vector: Some(self.vector) });
         Ok(())
+    }
+
+    /// Turns the power switch off and runs to stock's power-off terminal, or for `limit` ticks. No route point is taken.
+    fn power_off(&mut self, limit: u64) -> Result<PowerOff, String> {
+        let switched = self.machine.session.board.now();
+        self.machine.switch_power_off()?;
+        loop {
+            let now = self.machine.session.board.now();
+            let terminal = self.machine.at_power_off_terminal()?;
+            if terminal || now >= switched + limit { return Ok(PowerOff { switched, ended: now, terminal }); }
+            let until = (now + TICKS_PER_MS).min(switched + limit);
+            self.run_to(self.machine.instructions() + self.machine.hold_bound(until - now + 1), Some(until))?;
+            self.drain(true)?;
+        }
     }
 
     fn key(&mut self, key: RouteKey) -> Result<(), String> {
@@ -1224,6 +1249,16 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
+    // `XM1_SCANOUT_POWER_OFF=MILLISECONDS` turns the power switch off after the route and runs at most that long.
+    let power_off = match std::env::var("XM1_SCANOUT_POWER_OFF") {
+        Ok(limit) if result.is_ok() => Some(limit.parse::<u64>().map_err(|error| format!("XM1_SCANOUT_POWER_OFF: {error}")).and_then(|limit| run.power_off(limit * TICKS_PER_MS))),
+        _ => None,
+    };
+    let (result, power_off) = match power_off {
+        Some(Err(error)) => (Err(format!("power-off: {error}")), None),
+        Some(Ok(power_off)) => (result, Some(power_off)),
+        None => (result, None),
+    };
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
@@ -1302,7 +1337,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
         bus_omitted: observer.bus_omitted,
-        forced_selections,
+        forced_selections, power_off,
         retired: Some(machine.retired.receipt()),
         thumb,
     };
