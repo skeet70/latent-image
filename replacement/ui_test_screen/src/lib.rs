@@ -148,17 +148,18 @@ extern "C" fn xm1_ui_receive(queue: u32, message: *mut Message, _forever: u32) -
     // SAFETY: the interface task alone calls this.
     let interface = unsafe { &mut *(&raw mut INTERFACE) };
     loop {
+        interface.step();
         let wait = if interface.waits_for_frame() { POLL_MS } else { FOREVER };
         let result = unsafe { xm1_stock_receive(queue, message, wait) };
-        interface.step();
         // SAFETY: a received message is complete.
         let own = result == 0 && unsafe { read_volatile(&raw const (*message).code) } == CHANGED;
         if own || result == TIMED_OUT {
             continue;
         }
+        // No new frame begins until stock's handler has the message.
         while interface.waits_for_frame() {
             unsafe { xm1_stock_sleep(POLL_MS) };
-            interface.step();
+            interface.committer.poll(&mut interface.panel, ui_panel::now());
         }
         return result;
     }

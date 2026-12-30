@@ -29,6 +29,7 @@ unsafe extern "C" {
     /// Fills the empty ones of six slots, which the next commit interrupt clears and calls after it wrote the registers.
     fn xm1_stock_queue_presentation(callbacks: *const CommitCallbacks);
     fn xm1_stock_switch_rectangle(plane: u32, slot: u32, on: u32);
+    fn xm1_stock_sleep(milliseconds: u32);
 }
 
 fn word(address: u32) -> u32 {
@@ -95,8 +96,10 @@ impl Display for Panel {
             if !STOCK_STEP.load(Ordering::Relaxed) {
                 return;
             }
-            // Task 73 is more urgent than the interface's task on the same core, so its step comes next.
-            unsafe { xm1_stock_frame_unlock() };
+            unsafe {
+                xm1_stock_frame_unlock();
+                xm1_stock_sleep(10);
+            }
         }
     }
     fn unlock(&mut self) {

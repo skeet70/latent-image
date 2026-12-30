@@ -120,8 +120,14 @@ impl Committer {
     }
 
     /// The output is ready; both buffers will be painted whole.
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self, display: &mut impl Display) {
         if matches!(self.state, State::Suspended) {
+            // The suspended frame may never have reached the display.
+            if let Some(shown) = display.scanned() {
+                display.lock();
+                display.set_front(shown);
+                display.unlock();
+            }
             self.renderer.forget();
             self.state = State::Rest;
         }

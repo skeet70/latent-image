@@ -229,6 +229,21 @@ fn stock_gets_the_display_back_when_the_buffers_are_free() {
 }
 
 #[test]
+fn a_frame_lost_in_a_change_of_output_does_not_turn_the_buffers_round() {
+    let (mut panel, mut committer) = taken();
+    panel.takes_hand_offs = false;
+    committer.show(&mut panel, START, &screen(BLUE, GREEN));
+    committer.suspend(&mut panel);
+    panel.takes_hand_offs = true;
+    committer.resume(&mut panel);
+    let on_show = panel.on_show().clone();
+    assert_eq!(committer.show(&mut panel, START, &screen(BLUE, GREEN)), Shown::Accepted);
+    assert!(panel.on_show() == &on_show);
+    panel.frame_interrupt();
+    assert!(panel.on_show() == &picture(BLUE, GREEN));
+}
+
+#[test]
 fn a_change_of_output_finds_the_lock_free_and_gets_whole_screens_afterwards() {
     for polls in 0..3 {
         let (mut panel, mut committer) = taken();
@@ -242,7 +257,7 @@ fn a_change_of_output_finds_the_lock_free_and_gets_whole_screens_afterwards() {
         assert_eq!(committer.show(&mut panel, START, &screen(RED, GREEN)), Shown::Busy);
         panel.frame_interrupt();
         panel.buffers = [blank(), blank()];
-        committer.resume();
+        committer.resume(&mut panel);
         assert_eq!(committer.show(&mut panel, START, &screen(BLUE, GREEN)), Shown::Accepted);
         panel.frame_interrupt();
         assert!(panel.on_show() == &picture(BLUE, GREEN));
