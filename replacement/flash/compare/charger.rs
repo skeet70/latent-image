@@ -91,7 +91,7 @@ const FRAME: u32 = 0x7000_0000;
 const PROBE: u32 = 0x00b3_5c00;
 const STACK_TOP: u32 = 0x701f_0000;
 const STACK_BYTES: u32 = 0x400;
-const UNTOUCHED: u8 = 0x5b;
+const UNTOUCHED: u32 = 0x5b5b_5b5b;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Service {
@@ -103,6 +103,8 @@ struct Machine {
     stock: Stock,
     /// Whether a store to the pin came with interrupts on. Stock's does.
     unmasked: std::cell::Cell<bool>,
+    /// What every word below the stack's top holds before a call.
+    stack: std::cell::Cell<u32>,
 }
 
 type Rows = BTreeMap<String, Result<Vec<u32>, String>>;
@@ -131,7 +133,7 @@ impl Machine {
         // pop {r4-r11, pc}; .word FRAME
         let to_tick = 0xeb00_0000 | (Entry::Tick.address().wrapping_sub(PROBE + 12 + 8) >> 2 & 0x00ff_ffff);
         stock.write_words(PROBE, &[0xe92d_4ff0, 0xe59f_e014, 0xe89e_1fff, to_tick, 0xe59f_e008, 0xe28e_e040, 0xe88e_1fff, 0xe8bd_8ff0, FRAME]);
-        Self { stock, unmasked: false.into() }
+        Self { stock, unmasked: false.into(), stack: UNTOUCHED.into() }
     }
 
     fn reset(&self) {
@@ -157,7 +159,7 @@ impl Machine {
     fn at(&self, address: u32, arguments: &[u32]) -> Result<(), String> {
         self.stock.set_mode(SUPERVISOR);
         self.stock.set_saved_registers(SAVED);
-        self.stock.write(STACK_TOP - STACK_BYTES, &[UNTOUCHED; STACK_BYTES as usize]);
+        self.stock.write_words(STACK_TOP - STACK_BYTES, &[self.stack.get(); STACK_BYTES as usize / 4]);
         self.stock.call(address, arguments).map_err(|fault| fault.0)?;
         if self.stock.mode() == SUPERVISOR && self.stock.saved_registers() == SAVED { Ok(()) } else { Err("the call changed the mode, the mask or a saved register".into()) }
     }
@@ -248,6 +250,22 @@ fn limited(mut row: Vec<u32>, first: u32) -> Vec<u32> {
     row
 }
 
+/// A start whose limit word answers `value` whatever is stored: the pin stays low, and the state after it.
+fn limit_reads(memory: &[u8], code: &[u32], word: u32, value: u32) -> Result<Vec<u32>, String> {
+    let mut machine = Machine::new(memory, code, Service::Sound);
+    machine.reset();
+    machine.stock.replace_by_devices(WORDS & !0xfff);
+    for (offset, value) in [(wire::LEAVES, ALL[0]), (wire::LEAVES + 4, ALL[1]), (wire::STATE, State::Waiting as u32), (wire::BUDGET, LIMIT)] {
+        machine.stock.set_register(WORDS + offset, value);
+    }
+    machine.stock.fix_register(word, value);
+    machine.call(Entry::Start, &[10, WAIT_TICKS])?;
+    let writes = machine.stock.take_writes();
+    let mut outcome: Vec<u32> = writes.iter().filter(|store| store.address == registers::PORT_7_OUTPUT).map(|store| store.value).collect();
+    outcome.push(machine.stock.register(WORDS + wire::STATE));
+    Ok(outcome)
+}
+
 /// What each row has to give, beside the stock comparison.
 fn wanted() -> Rows {
     let after = |state: State, left| [state as u32, left, NOW];
@@ -295,6 +313,9 @@ fn wanted() -> Rows {
         ("a leave goes during the wait", waited(off(LENS_1_GONE, before(State::Waiting), false))),
         ("the flash closes during the wait", waited([&[registers::PORT_3_LEVEL, !registers::FLASH_OPEN], &off(ALL, before(State::Waiting), false)[..]].concat())),
         ("tasks outside the type while a charge waits", low(ALL, before(State::Waiting), false)),
+        ("the first limit reads otherwise", vec![0x10_0000, State::LimitRefused as u32]),
+        ("the second limit reads otherwise", vec![0x10_0000, State::LimitRefused as u32]),
+        ("a pause outside the type", low(ALL, before(State::Waiting), false)),
         ("the state changes during the wait", waited([&PULSE_OFF[..], &low(ALL, before(State::Idle), false)].concat())),
     ]);
     let mut rows: Rows = rows.map(|(name, row)| (name.to_owned(), Ok(row))).collect();
@@ -375,6 +396,10 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     for percent in [1, 10, 30, 99] {
         row(&format!("charge at {percent}"), m.charge(percent));
     }
+    // Stock's timer service links the timer to another when that field of the pulse is 1.
+    m.stack.set(1);
+    row("charge over a stack of ones", m.charge(10));
+    m.stack.set(UNTOUCHED);
     row("charging: a tick before the limit", charging(m, || m.tick(NOW + 1)));
     row("charging: the last tick before the limit", charging(m, || m.tick(NOW + LIMIT - 1)));
     row("charging: a poll before full", charging(m, || m.run(Task::Poll)));
@@ -483,6 +508,15 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     for (name, outcome) in matrix(m) {
         row(&name, outcome);
     }
+    row("the first limit reads otherwise", limit_reads(memory, code, WORDS + wire::FIRST_LIMIT, 1 << 31 | 9000));
+    row("the second limit reads otherwise", limit_reads(memory, code, SECOND_LIMIT, 0));
+    row("a pause outside the type", {
+        m.reset();
+        m.leaves()
+            .and_then(|()| m.run(Task::Request))
+            .and_then(|()| [0, 41, u32::MAX].into_iter().try_for_each(|pause| m.call(Entry::Start, &[10, pause])))
+            .map(|()| m.outcome())
+    });
     row("the pulse timer is not programmed", refused(&Machine::new(memory, code, Service::ProgramFails), || {}));
     row("the wait fails", refused(m, || m.stock.write_words(IN_WAIT, &[1])));
     row("a leave goes during the wait", refused(m, || m.stock.write_words(IN_WAIT, &[0, WORDS + wire::LEAVES, LENS_1_GONE[0]])));
@@ -506,12 +540,46 @@ fn tick_stack(memory: &[u8], code: &[u32]) -> Result<u32, String> {
     for now in [NOW + 1, NOW + LIMIT] {
         machine.start(10)?;
         machine.tick(now)?;
-        let untouched = machine.stock.bytes(bottom, STACK_BYTES as usize).iter().take_while(|&&byte| byte == UNTOUCHED).count() as u32;
+        let untouched = 4 * machine.stock.words(bottom, STACK_BYTES as usize / 4).iter().take_while(|&&word| word == UNTOUCHED).count() as u32;
         // The probe's own frame is nine words.
         most = most.max(STACK_BYTES - untouched - 36);
     }
     Ok(most)
 }
+
+/// The words whose loss no row notices, each with its reason. A new link needs a new list.
+const UNNOTICED: [(u32, u32, &str); 26] = [
+    (0xb2_7228, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_7268, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7288, 0xf57f_f04f, BARRIER),
+    (0xb2_72b4, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_72c4, 0x23e0_2000, "saturates the time used, which wraps after 2^32 - 1 ticks with the pin high"),
+    (0xb2_733c, 0x258d_2004, "a time left above the longest: r1 already holds Damaged for this call, and the next call reads the same word and finds it again"),
+    (0xb2_7380, 0xea00_0061, "falls into the compares of r1 with 8 and 2: r1 is 1, the leaves' address or their second word, whose bytes are 0 or 0xa5"),
+    (0xb2_740c, 0xf57f_f04f, BARRIER),
+    (0xb2_7468, 0xe28d_0004, STATE_STANDS),
+    (0xb2_7470, 0xe59d_1004, "only whether r1 is 2 counts: the call at 0xb2746c leaves 0, the load gives 6 or 8"),
+    (0xb2_7478, 0x1300_4001, "r4 is not 0 already, and the caller tests only that"),
+    (0xb2_7490, 0xe28d_0004, STATE_STANDS),
+    (0xb2_7494, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb27384"),
+    (0xb2_749c, 0xea00_001a, "falls into the compare of r1 with 2: the call at 0xb27498 leaves 0 or 4"),
+    (0xb2_7564, 0xe1a0_000d, "r0 stays 8, and the word at address 8 of this memory selects the same last step"),
+    (0xb2_757c, 0xe354_0000, NO_SLOT),
+    (0xb2_7580, 0x0a00_0005, NO_SLOT),
+    (0xb2_7594, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
+    (0xb2_75ac, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_766c, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7684, 0xe7d2_0000, "the table gives each sender its own number"),
+    (0xb2_7694, 0xf57f_f04f, BARRIER),
+    (0xb2_76fc, 0xe58d_6004, "stock's take stores the handle when it answers 0, and else the word is not used"),
+    (0xb2_7704, 0xe350_0000, "stock's take returns with the flags of the same compare, 0x64fc5c"),
+    (0xb2_7708, 0x1a00_0014, "a refused take leaves the handle 0, which the test at 0xb27710 catches"),
+    (0xb2_7714, 0x0a00_0011, "stock's take never answers 0 with a handle of 0"),
+];
+const BARRIER: &str = "a barrier: Unicorn has no store buffer";
+const FRAME_POINTER: &str = "sets up the frame pointer, which this function does not read";
+const STATE_STANDS: &str = "the state stored by the call is the one that stands; the store goes to the caller's step, which is not read again";
+const NO_SLOT: &str = "stock's stop and free refuse a handle of 0";
 
 fn main() -> ExitCode {
     let path = std::env::args().nth(1).expect("charger-compare MEMORY");
@@ -574,17 +642,18 @@ fn main() -> ExitCode {
         .flatten()
         .collect();
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
-    let missed: Vec<String> = std::thread::scope(|scope| {
+    let mut missed: Vec<(u32, u32, u32)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|worker| {
                 let (faults, code, memory, sound) = (&faults, &code, &memory, &sound);
                 scope.spawn(move || {
                     let mut missed = Vec::new();
                     for &(at, fault) in faults.iter().skip(worker).step_by(threads) {
+                        let code_word = code[at];
                         let mut code = code.clone();
                         code[at] = fault;
                         if rows(memory, &code, identity) == *sound {
-                            missed.push(format!("{:#010x}: {:08x} as {fault:08x}", CODE + 4 * at as u32, linked_word(at)));
+                            missed.push((CODE + 4 * at as u32, code_word, fault));
                         }
                     }
                     missed
@@ -593,12 +662,29 @@ fn main() -> ExitCode {
             .collect();
         workers.into_iter().flat_map(|worker| worker.join().expect("a worker ends")).collect()
     });
+    missed.sort_unstable();
     let found = faults.len() - missed.len();
-    println!("single-word faults: {found} found, {} missed", missed.len());
-    missed.iter().for_each(|fault| println!("  {fault}"));
-    ExitCode::SUCCESS
-}
-
-fn linked_word(at: usize) -> u32 {
-    u32::from_le_bytes(LINKED[4 * at..4 * at + 4].try_into().unwrap())
+    let mut unsound = 0;
+    let mut lines = Vec::new();
+    println!("single-word faults: {found} noticed, {} not", missed.len());
+    for &(address, word, fault) in &missed {
+        let reason = UNNOTICED.iter().find(|known| (known.0, known.1) == (address, word)).map(|known| known.2);
+        unsound += usize::from(reason.is_none());
+        println!("  {address:#010x}: {word:08x} as {fault:08x}: {}", reason.unwrap_or("NO REASON"));
+        lines.push(format!("{{\"address\":\"{address:#010x}\",\"word\":\"{word:08x}\",\"as\":\"{fault:08x}\",\"reason\":\"{}\"}}", reason.unwrap_or("")));
+    }
+    for known in UNNOTICED.iter().filter(|known| !missed.iter().any(|fault| (fault.0, fault.1) == (known.0, known.1))) {
+        unsound += 1;
+        println!("  {:#010x}: {:08x} has a reason and is noticed", known.0, known.1);
+    }
+    if let Some(result) = std::env::var_os("XM1_RUN_RESULT").map(std::path::PathBuf::from) {
+        let rows: Vec<String> = wanted.keys().map(|name| format!("\"{name}\"")).collect();
+        let record = format!(
+            "{{\"holds\":{},\"levels_equal_to_stock\":99,\"rows\":[{}],\"faults_noticed\":{found},\"faults_not_noticed\":[\n{}\n]}}\n",
+            unsound == 0, rows.join(","), lines.join(",\n")
+        );
+        std::fs::write(result.join("charger-compare.json"), record).expect("the result is writable");
+        std::fs::write(result.join("charger.bin"), LINKED).expect("the result is writable");
+    }
+    ExitCode::from(u8::from(unsound != 0))
 }

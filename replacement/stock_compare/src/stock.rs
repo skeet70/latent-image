@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn uc_open(architecture: c_int, mode: c_int, engine: *mut *mut c_void) -> c_int;
     fn uc_close(engine: *mut c_void) -> c_int;
     fn uc_mem_map(engine: *mut c_void, address: u64, size: usize, permissions: u32) -> c_int;
+    fn uc_mem_unmap(engine: *mut c_void, address: u64, size: usize) -> c_int;
     fn uc_mmio_map(
         engine: *mut c_void,
         address: u64,
@@ -55,6 +56,8 @@ pub struct DeviceWrite {
 #[derive(Default)]
 struct Devices {
     registers: BTreeMap<u32, u32>,
+    /// Words that answer this whatever is written.
+    fixed: BTreeMap<u32, u32>,
     writes: Vec<DeviceWrite>,
     masks: Vec<u32>,
 }
@@ -73,7 +76,8 @@ pub struct Stock {
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
     let page = unsafe { &*page.cast::<DevicePage>() };
-    page.devices.borrow().registers.get(&(page.base + offset as u32)).copied().unwrap_or(0).into()
+    let (address, devices) = (page.base + offset as u32, page.devices.borrow());
+    devices.fixed.get(&address).or_else(|| devices.registers.get(&address)).copied().unwrap_or(0).into()
 }
 
 unsafe extern "C" fn write_device(_: *mut c_void, offset: u64, _: c_uint, value: u64, page: *mut c_void) {
@@ -109,6 +113,16 @@ impl Stock {
         let data = (&raw const *page).cast_mut().cast();
         sound(unsafe { uc_mmio_map(self.engine, base.into(), PAGE as usize, Some(read_device), data, Some(write_device), data) });
         self.pages.push(page);
+    }
+
+    /// Makes a page of memory registers that keep what is written to them, cleared.
+    pub fn replace_by_devices(&mut self, base: u32) {
+        sound(unsafe { uc_mem_unmap(self.engine, base.into(), PAGE as usize) });
+        self.add_devices(base);
+    }
+
+    pub fn fix_register(&self, address: u32, value: u32) {
+        self.devices.borrow_mut().fixed.insert(address, value);
     }
 
     pub fn set_register(&self, address: u32, value: u32) {

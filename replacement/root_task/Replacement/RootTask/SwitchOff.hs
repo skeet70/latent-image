@@ -7,7 +7,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Numeric (showHex)
-import Replacement.RootTask.NandGuards (Change (..), branchTarget, call, jump, wordAt)
+import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
 
 data Run = Entries | Tails | Body | Core1 | Ticks deriving (Eq, Show, Enum, Bounded)
 
@@ -114,23 +114,22 @@ switchOffChanges linked boot = do
       unless (word `shiftR` 24 == condition && to >= 0xb25000 && to < 0xb26000) (Left ("the word at 0x" ++ showHex at " is not the witness's call"))
       pure to
 
--- | Where core 0's tick goes after the path's check, in an image that has the path of this link whole: every run, the fault
--- and tick calls into it, and in an image with core 1's own witness its three hooks.
+-- | Where core 0's tick goes after the path's check, in an image that has the path of this link whole and core 1's part of it:
+-- every run, the fault call, and the hooks in the tick's exit, core 1's leaf and the shared wait.
 installedTickTarget :: (Run -> B.ByteString) -> B.ByteString -> Either String Word32
 installedTickTarget linked boot = do
   unless (B.length boot >= 0x1040000) (Left "the image is shorter than its witness")
   toWitness <- jump core1Park 0xb2a00c
-  let own = wordAt boot core1Park == toWitness
-  forM_ ([Body, Entries, Ticks] ++ [Core1 | own]) $ \run ->
+  unless (wordAt boot core1Park == toWitness) (Left "core 1 has no witness of its own, so no core acts when core 0's tick stops")
+  forM_ [Body, Entries, Ticks, Core1] $ \run ->
     unless (not (B.null (linked run)) && linked run `B.isPrefixOf` B.drop (fromIntegral (runStart run)) boot) (Left ("the image lacks the fault path's " ++ runName run ++ " run"))
   faultHook <- call faultCall faultEntry
-  tickHook <- jump tickCall tickEntry
   hooks <- mapM (\(at, to) -> (,) at <$> jump at to) [(tickExit, watchedTick), (leafCompare, core1Leaf), (waitCompare, core1Wait)]
-  let wanted = (faultCall, faultHook) : if own then hooks else [(tickCall, tickHook .&. 0xffffff .|. 0x0b000000)]
-  forM_ wanted $ \(at, word) -> unless (wordAt boot at == word) (Left ("the word at 0x" ++ showHex at " does not enter the fault path"))
-  case branchTarget tickTail (wordAt boot tickTail) of
-    Just target | wordAt boot tickTail `shiftR` 24 == 0xea && (if own then target == 0xb2a040 else target >= 0xb25000 && target < 0xb26000) -> pure target
-    _ -> Left "the fault path's tick does not end in the witness"
+  forM_ ((faultCall, faultHook) : hooks) $ \(at, word) -> unless (wordAt boot at == word) (Left ("the word at 0x" ++ showHex at " does not enter the fault path"))
+  onward <- jump tickTail watch
+  unless (wordAt boot tickTail == onward) (Left "the fault path's tick does not end in core 1's watch")
+  pure watch
+  where watch = 0xb2a040
 
 -- | A control over an image with the path: the shutter's word is armed and an undefined instruction runs in place of the
 -- timeout handler of the shutter's motor A at the start of live view, with the motor still driven.

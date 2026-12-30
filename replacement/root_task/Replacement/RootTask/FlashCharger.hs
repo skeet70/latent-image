@@ -1,5 +1,9 @@
 -- | Puts the flash charger (`//replacement/flash:charger`) in an image with the fault path. Its code holds the first limit and
--- the fault path the second, so an image gets the code only with both in core 0's tick.
+-- the fault path the second. Both are tested in core 0's tick, and core 1 acts when that tick stops, so an image gets the
+-- code only with all three.
+--
+-- A command that uses this module has to refuse a parent whose stock driver `[0x6b4e6c, 0x6b5ca0)` can still run: it sets the
+-- same pin without a limit.
 module Replacement.RootTask.FlashCharger (codeStart, codeSpace, wordsStart, wordsSpace, chargerChanges) where
 
 import Control.Monad (unless)

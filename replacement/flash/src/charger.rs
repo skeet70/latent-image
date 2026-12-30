@@ -23,7 +23,7 @@ pub trait Services {
     fn take_pulse_timer(&mut self) -> Result<Slot, PulseRefused>;
     fn program(&mut self, slot: Slot, pulse: &Pulse) -> Result<(), PulseRefused>;
     fn give_back(&mut self, slot: Slot);
-    fn wait(&mut self, ticks: Ticks) -> Result<(), PulseRefused>;
+    fn wait(&mut self, pause: Pause) -> Result<(), PulseRefused>;
 }
 
 /// Stock's handle of a taken pulse timer.
@@ -40,6 +40,20 @@ impl Slot {
 
     pub const fn word(self) -> u32 {
         self.0.get()
+    }
+}
+
+/// The wait between the pulse timer and the pin, 1 to 40 ticks. Stock's is 30.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pause(Ticks);
+
+impl Pause {
+    pub const fn new(ticks: u32) -> Option<Self> {
+        if ticks >= 1 && ticks <= 40 { Some(Self(Ticks(ticks))) } else { None }
+    }
+
+    pub const fn ticks(self) -> Ticks {
+        self.0
     }
 }
 
@@ -242,7 +256,7 @@ pub fn run<B: Bus + Services>(bus: &mut B, task: Task) {
 }
 
 /// Raises the pin for a requested charge, if nothing forbids it before and after the wait.
-pub fn start<B: Bus + Services>(bus: &mut B, level: Percent, wait: Ticks) {
+pub fn start<B: Bus + Services>(bus: &mut B, level: Percent, pause: Pause) {
     settle(bus);
     if !step(bus, Step::MayStart) {
         return;
@@ -250,7 +264,7 @@ pub fn start<B: Bus + Services>(bus: &mut B, level: Percent, wait: Ticks) {
     let pulse = bus.take_pulse_timer().and_then(|slot| {
         bus.store32(word(wire::SLOT), slot.word());
         bus.program(slot, &Pulse::new(level))?;
-        bus.wait(wait)
+        bus.wait(pause)
     });
     step(bus, Step::Commit(pulse.is_ok()));
     settle(bus);

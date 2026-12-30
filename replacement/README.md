@@ -1075,7 +1075,7 @@ bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20
 
 The second limit is the fault path's word for the charger. `Bus::LEVEL_IS_PROVEN` is false until a body run has shown that pin 7.4 reads back as an output; until then a charge that uses up its time leaves the second limit standing, and the fault path switches the camera off five ticks later.
 
-`host-tests` runs the register code in every state that nine events reach, among them a tick inside any unmasked part of a call, a stopped task, a stopped tick, a pin that sticks and damaged words. `charger-compare` runs the linked bytes and stock's in Unicorn, gives both the same levels and runs the charger's own rows. It then changes one word of the code at a time and lists the changes that no row notices. `flash-compare` compares the pulse's length and counts on random falling tables.
+`host-tests` runs the register code in every state that nine events reach, among them a tick inside any unmasked part of a call, a stopped task, a stopped tick, a pin that sticks and damaged words. `charger-compare` runs the linked bytes and stock's in Unicorn, gives both the same levels and runs the charger's own rows. It then changes one word of the code at a time. A change that no row notices needs its reason in `compare/charger.rs`; under `run-output exec` the list and the linked bytes go to the run's result. `flash-compare` compares the pulse's length and counts on random falling tables.
 
 ```sh
 devenv shell -- host-build test //replacement/flash:all //replacement/root_task:flash-charger-tests

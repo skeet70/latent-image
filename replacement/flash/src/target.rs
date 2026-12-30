@@ -6,8 +6,8 @@ use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 
 use crate::charge::PulseRefused;
-use crate::charger::{self, Bus, Percent, Pulse, Sender, Services, Slot, Task};
-use crate::limit::{Allowance, Ticks};
+use crate::charger::{self, Bus, Pause, Percent, Pulse, Sender, Services, Slot, Task};
+use crate::limit::Allowance;
 
 extern "C" {
     fn stock_pulse_take(resource: u32, slot: *mut u32) -> i32;
@@ -75,8 +75,8 @@ impl Services for Hardware {
         }
     }
 
-    fn wait(&mut self, ticks: Ticks) -> Result<(), PulseRefused> {
-        accepted(unsafe { stock_wait(ticks.0) })
+    fn wait(&mut self, pause: Pause) -> Result<(), PulseRefused> {
+        accepted(unsafe { stock_wait(pause.ticks().0) })
     }
 }
 
@@ -102,9 +102,9 @@ extern "C" fn xm1_charger_run(task: u32, limit: u32) {
 }
 
 #[no_mangle]
-extern "C" fn xm1_charger_start(percent: u32, wait: u32) {
-    if let Some(level) = Percent::new(percent) {
-        charger::start(&mut Hardware, level, Ticks(wait));
+extern "C" fn xm1_charger_start(percent: u32, pause: u32) {
+    if let (Some(level), Some(pause)) = (Percent::new(percent), Pause::new(pause)) {
+        charger::start(&mut Hardware, level, pause);
     }
 }
 

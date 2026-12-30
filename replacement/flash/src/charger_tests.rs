@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::vec::Vec;
 
 use crate::charge::{PulseRefused, State};
-use crate::charger::{self, registers, Bus, Percent, Pulse, Sender, Services, Slot, Task, SECOND_LIMIT};
+use crate::charger::{self, registers, Bus, Pause, Percent, Pulse, Sender, Services, Slot, Task, SECOND_LIMIT};
 use crate::limit::{Allowance, Limit, Tick, Ticks};
 use xm1_trace_wire::charger_progress as wire;
 
@@ -19,7 +19,10 @@ const LEVEL: Percent = match Percent::new(10) {
     Some(level) => level,
     None => panic!(),
 };
-const WAIT: Ticks = Ticks(30);
+const PAUSE: Pause = match Pause::new(30) {
+    Some(pause) => pause,
+    None => panic!(),
+};
 
 /// What happens while the task waits between the pulse timer and the pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -231,12 +234,12 @@ impl<const PROVEN: bool> Camera<PROVEN> {
             }
             Call::Start(in_wait) => {
                 self.in_wait = in_wait;
-                charger::start(self, LEVEL, WAIT);
+                charger::start(self, LEVEL, PAUSE);
                 self.in_wait = InWait::Nothing;
             }
             Call::StartRefused(refusal) => {
                 self.refusal = Some(refusal);
-                charger::start(self, LEVEL, WAIT);
+                charger::start(self, LEVEL, PAUSE);
                 self.refusal = None;
             }
         }
@@ -344,8 +347,8 @@ impl<const PROVEN: bool> Services for Camera<PROVEN> {
         (self.slot, self.pulse) = (false, false);
     }
 
-    fn wait(&mut self, ticks: Ticks) -> Result<(), PulseRefused> {
-        assert!(!self.masked && ticks == WAIT);
+    fn wait(&mut self, pause: Pause) -> Result<(), PulseRefused> {
+        assert!(!self.masked && pause == PAUSE);
         self.unmasked();
         match self.in_wait {
             InWait::Nothing => {}
@@ -426,7 +429,7 @@ const DEPTH: usize = 9;
 fn charging() -> Camera<false> {
     let mut camera = Camera::new();
     charger::run(&mut camera, REQUEST);
-    charger::start(&mut camera, LEVEL, WAIT);
+    charger::start(&mut camera, LEVEL, PAUSE);
     assert!(camera.pin);
     camera
 }
@@ -459,7 +462,7 @@ fn a_stop_counts_the_tick_it_began() {
         charger::run(&mut camera, Task::Hold);
         assert_eq!((camera.state(), camera.left()), (State::Waiting, Ticks(left)));
         camera.step(Event::Leave(true));
-        charger::start(&mut camera, LEVEL, WAIT);
+        charger::start(&mut camera, LEVEL, PAUSE);
     }
     camera.step(Event::Leave(false));
     charger::run(&mut camera, Task::Hold);
@@ -474,7 +477,7 @@ fn core_1_changes_nothing() {
     for task in [REQUEST, Task::Hold, Task::Poll, Task::Fired, Task::End] {
         charger::run(&mut camera, task);
     }
-    charger::start(&mut camera, LEVEL, WAIT);
+    charger::start(&mut camera, LEVEL, PAUSE);
     charger::tick(&mut camera);
     assert_eq!(camera, Camera { core0: false, ..before });
 }
@@ -500,7 +503,7 @@ fn cleared_words_forbid_every_charge() {
     let mut camera = Camera::<false>::new();
     camera.words = [0; 8];
     charger::run(&mut camera, REQUEST);
-    charger::start(&mut camera, LEVEL, WAIT);
+    charger::start(&mut camera, LEVEL, PAUSE);
     assert_eq!((camera.state(), camera.left(), camera.pin), (State::Waiting, LIMIT, false));
 }
 
