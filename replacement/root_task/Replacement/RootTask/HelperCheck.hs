@@ -17,7 +17,7 @@ module Replacement.RootTask.HelperCheck
   ) where
 
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftL, (.&.))
+import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import Data.Maybe (listToMaybe)
 import Data.Word (Word32)
@@ -157,16 +157,14 @@ panicUnits boot = go 0
           inBank = address >= runAddress Bank && address < runAddress Bank + runSpace Bank
     svc = B.pack [0x4e, 0x54, 0x57, 0xef]
 
--- | Refuses an image with a panic whose unit its witness would not send whole. The bank's last word is the number of unit
--- bits it sends (`page::code::UNIT_BITS`), 0 for the banks that send five.
+-- | Refuses an image with a panic whose unit its witness would not send whole. A bank that sends six unit bits ends in
+-- `page::code::UNIT_BITS`; the banks before it, and the images without one, hold other words there.
 checkPanicUnits :: B.ByteString -> Either String ()
 checkPanicUnits boot = forM_ (panicUnits boot) $ \(at, unit) -> case unit of
   Nothing -> Left ("the panic at 0x" ++ showHex at " loads no unit")
   Just value -> unless (value < limit) (Left ("the panic at 0x" ++ showHex at (" has unit 0x" ++ showHex value ", which the image's witness cuts")))
   where
-    limit = case wordAt boot 0xb25ffc of
-      0 -> 0x20
-      bits -> 1 `shiftL` fromIntegral bits
+    limit = if wordAt boot 0xb25ffc == 6 then 0x40 else 0x20
 
 -- | A fault the check or the witness must report in the emulator.
 data Control

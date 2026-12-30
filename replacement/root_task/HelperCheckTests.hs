@@ -83,6 +83,8 @@ main = do
         , ("a five-bit unit passes over an older bank", checkPanicUnits (panic 0x1f) == Right ())
         , ("a six-bit unit is refused over an older bank", isLeft (checkPanicUnits (panic 0x20)))
         , ("a six-bit unit passes over a bank that sends it", checkPanicUnits (place (panic 0x3f) (0xb25ffc, le 0, le 6)) == Right ())
+        , ("an image with other data there takes five-bit units", checkPanicUnits (place (panic 0x1f) (0xb25ffc, le 0, le 0xe1a00000)) == Right ())
+        , ("and no six-bit unit", isLeft (checkPanicUnits (place (panic 0x20) (0xb25ffc, le 0, le 0xe1a00000))))
         , ("a seven-bit unit is refused there", isLeft (checkPanicUnits (place (panic 0x40) (0xb25ffc, le 0, le 6))))
         , ("a panic without a unit is refused", isLeft (checkPanicUnits (image [(0x700004, le 0xef57544e)])))
         , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
