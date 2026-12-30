@@ -131,8 +131,10 @@ pub const SCREEN_SWITCHING_OFF: u32 = 0xd;
 /// The parts that have answered stock's switch-off, a bit each, stored by its reply handlers (`0xec2d90` and its siblings).
 pub const PARTS_DONE: u32 = 0x015c_1e5c;
 pub const ALL_PARTS: u32 = 0x1ff;
-/// The file task, which answers after the orders queued before.
+/// The file task, which answers after the orders queued before, and the part whose answer stock waits for before it asks
+/// (`0xec2fb0`).
 pub const FILE_PART: u32 = 0x002;
+pub const BEFORE_FILE_PART: u32 = 0x080;
 
 const fn port(number: u32) -> u32 {
     PADS + PORT_BYTES * number
@@ -413,8 +415,9 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
 }
 
 /// Whether, with nothing armed and stock's switch-off begun, the camera still runs `RELEASE_TICKS` after the hold's release, or
-/// `HANG_TICKS` after the last part's answer without one, `FILE_PART` among them, or `UNASKED_TICKS` before any. A hold that
-/// never read 1 in this boot does not count as released. Until the path is claimed `DETAIL` keeps the tick that state began.
+/// without one `HANG_TICKS` after the last part's answer, `UNASKED_TICKS` before any, and never while the file task is asked and
+/// silent. A hold that never read 1 in this boot does not count as released. Until the path is claimed `DETAIL` keeps the tick
+/// that state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
@@ -455,7 +458,7 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         let parts = bus.load32(PARTS_DONE) & ALL_PARTS;
         let changed = seen >> state::PARTS_SHIFT & ALL_PARTS != parts;
         let asked = changed || seen & state::ASKED_BIT != 0;
-        if changed || asked && parts & FILE_PART == 0 {
+        if changed || asked && parts & (FILE_PART | BEFORE_FILE_PART) == BEFORE_FILE_PART {
             let kept = seen & !(ALL_PARTS << state::PARTS_SHIFT);
             bus.store32(STATE + state::DETAIL, tick.max(1));
             bus.store32(STATE + state::SWITCH_OFF, kept | state::ASKED_BIT | parts << state::PARTS_SHIFT);

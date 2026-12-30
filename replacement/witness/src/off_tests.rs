@@ -385,22 +385,24 @@ fn a_file_task_that_is_still_busy_holds_the_hang_limit_back() {
 #[test]
 fn a_part_that_never_answers_is_reported_from_the_last_answer_on() {
     let form = &forms::k::FORM;
-    let mut machine = machine();
-    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
-    for parts in [0u32, 0x002, 0x00a, 0x1fe] {
-        machine.put(off::PARTS_DONE, parts);
-        for _ in 0..1000 {
-            machine.advance_tick(false);
-            assert_eq!(off::tick(&mut machine, form), None, "{parts:#x}");
+    for answers in [[0u32, 0x008, 0x1f8, 0x1fe], [0, 0x020, 0x068, 0x168]] {
+        let mut machine = machine();
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        for parts in answers {
+            machine.put(off::PARTS_DONE, parts);
+            for _ in 0..1000 {
+                machine.advance_tick(false);
+                assert_eq!(off::tick(&mut machine, form), None, "{parts:#x}");
+            }
         }
+        let ticks = (1..3000).find(|_| {
+            machine.advance_tick(false);
+            off::tick(&mut machine, form) == Some(Cause::StillPowered)
+        });
+        assert_eq!(ticks, Some(501), "{answers:#x?}");
+        off::announce(&mut machine, form);
+        assert_eq!(machine.get(STATE + state::CAUSE) >> state::CAUSE_PARTS_SHIFT, answers[3]);
     }
-    let ticks = (1..3000).find(|_| {
-        machine.advance_tick(false);
-        off::tick(&mut machine, form) == Some(Cause::StillPowered)
-    });
-    assert_eq!(ticks, Some(501));
-    off::announce(&mut machine, form);
-    assert_eq!(machine.get(STATE + state::CAUSE) >> state::CAUSE_PARTS_SHIFT, 0x1fe);
 }
 
 #[test]
