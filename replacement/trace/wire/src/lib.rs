@@ -348,24 +348,29 @@ pub mod journal_rows {
 pub mod journal_area_progress {
     pub const BASE: u32 = 0xb2_0c00;
     pub const ALIAS: u32 = 0x4000_0000;
-    /// Bit n: generation n's copy was written. Bit 16 + n: it was not.
+    /// Bit n: the write of generation n's copy returned success. The camera does not read it back.
     pub const COPIES: u32 = BASE;
-    pub const FAILED_SHIFT: u32 = 16;
-    /// The last failure: the generation from bit 8, and the `Step` it ended in.
-    pub const LAST_FAILURE: u32 = BASE + 4;
-    pub const LAST_GENERATION_SHIFT: u32 = 8;
+    /// `failure` of the one failure that ended the copies.
+    pub const FAILURE: u32 = BASE + 4;
     pub const BYTES: u32 = 8;
+
+    /// The `Step`, the generation from bit 8 and, for a failed transfer, bit 31 with the low 15 bits of its raw status
+    /// from bit 16. Status 0 is a volume that changed. Stock's driver reports a read whose four tries failed as good, so such a
+    /// read is contents that are not as expected.
+    pub const fn failure(generation: u32, step: Step, transfer: Option<u32>) -> u32 {
+        generation << 8 | step as u32 | match transfer { Some(raw) => 1 << 31 | (raw & 0x7fff) << 16, None => 0 }
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     #[repr(u32)]
     pub enum Step {
-        /// Sector 0 did not read, or a partition starts in the area.
+        /// Sector 0: a partition starts in the area.
         Table = 1,
-        /// The marker did not read or is not whole.
+        /// The marker is not whole.
         Marker = 2,
-        /// The slot to be written did not read, or holds a sector that is not ours.
+        /// The slot to be written holds a sector that is not ours.
         Target = 3,
-        /// The record just written to the file did not read back.
+        /// The record just written to the file is another one.
         Source = 4,
         Write = 5,
     }

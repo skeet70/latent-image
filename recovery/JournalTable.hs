@@ -78,7 +78,7 @@ catalog =
   -- The runtime-helper check's word in witness core 0's block, both cores' halves. It has no staged magic; 0 is a check
   -- that did not run.
   , Page "helper_check" 0xb206b0 4 0 [(0x000, 4)] uncached
-  -- `journal_area_progress`: which generations the card area has a copy of, and the last failure. It has no staged magic.
+  -- `journal_area_progress`: which generations the card area has a copy of, and the failure that ended the copies. It has no staged magic.
   , Page "journal_copies" 0xb20c00 8 0 [(0x000, 8)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the

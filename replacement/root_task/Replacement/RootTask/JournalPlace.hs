@@ -45,6 +45,7 @@ copyJournal thunk viaCheck old new parent = do
   unless (holdsService parent old) (Left "the parent bank does not hold the old file service link")
   unless (spanAddress (coldBody old) == spanAddress (coldBody new)) (Left "the two links start apart")
   unless (map entrySite (coldEntries old) == map entrySite (coldEntries new)) (Left "the two links have different entries")
+  unless (outside old == outside new) (Left "the two links differ outside their bodies and entries")
   entries <- forM (zip (coldEntries old) (coldEntries new)) $ \(was, is) -> do
     let site = entrySite was
         held = wordAt parent site
@@ -64,6 +65,7 @@ copyJournal thunk viaCheck old new parent = do
   let final = M.fromList [(changeAddress c, changeNew c) | c <- stops] <> target <> vacated <> M.fromList entries
   Right (changed final)
   where
+    outside service = [word | extent <- coldRetired service, word@(at, _) <- spanWords extent, at `notElem` map entrySite (coldEntries service)]
     changed wanted = [Change at (wordAt parent at) word | (at, word) <- M.toAscList wanted, wordAt parent at /= word]
 
 branchTo :: Word32 -> Word32 -> Word32

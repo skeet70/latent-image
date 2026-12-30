@@ -888,7 +888,11 @@ loadJournalSites path = do
 -- | `xm1_trace_wire::journal_area_progress`: the generations before this one, as the card area took them.
 copiesJson :: Word32 -> Word32 -> Value
 copiesJson copies' failure = object
-  [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n], "failed" .= [n | n <- [2 .. 5 :: Int], testBit copies' (16 + n)]
-  , "last_failure" .= if failure == 0 then "none" else "generation " ++ show (failure `shiftR` 8) ++ ", " ++ step ]
+  [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n]
+  , "ended_by" .= if failure == 0 then "none" else "generation " ++ show (failure `shiftR` 8 .&. 0xff) ++ ", " ++ step ++ ": " ++ cause ]
   where
+    status = failure `shiftR` 16 .&. 0x7fff
+    cause | not (testBit failure 31) = "not as expected, or four failed tries"
+          | status == 0 = "the volume changed"
+          | otherwise = "transfer status 0x" ++ showHex status ""
     step = case failure .&. 0xff of { 1 -> "sector 0"; 2 -> "marker"; 3 -> "the slot to write"; 4 -> "the file's record"; 5 -> "write"; other -> "step " ++ show other }
