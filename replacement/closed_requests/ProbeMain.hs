@@ -47,7 +47,8 @@ stockCode =
   [ ("machine-step", Extent 0x11e8bf8 0x11e8cd4), ("actions", Extent 0x1208000 0x120b400), ("events", Extent 0x12142f8 0x1215400)
   , ("machine-tables", Extent 0x12154b8 0x121a73c), ("search-callbacks", Extent 0x121a73c 0x121af60), ("wireless", Extent 0x1257600 0x125a300)
   , ("search-requests", Extent 0x1274640 0x1274704), ("network-requests", Extent 0x13eac20 counts), ("more-network-requests", Extent (counts + 24) 0x13ed918)
-  , ("strings", Extent 0x721b04 0x722400) ]
+  , ("strings", Extent 0x721b04 0x722400), ("service-calls", Extent 0xecc774 0xecc834), ("service-handlers", Extent 0xdbd124 0xdbe168)
+  , ("service-result", Extent 0xdba464 0xdba48c), ("service-send", Extent 0xd82798 0xd827e8), ("service-refusals", Extent 0x1406204 0x14062d0) ]
 
 counts :: Word32
 counts = 0x13eb3f8
@@ -58,6 +59,10 @@ network = [(0x13eac20, 1, 0x12577b0, 0xe600), (0x13eacb0, 0, 0x1257738, 0xe601),
 
 search :: [(Word32, Word32, Word32)]
 search = [(0x127465c, 0x121af38, 0xcf01), (0x1274694, 0x121ae98, 0xcf02), (0x1274678, 0x121ae48, 0xcf04), (0x12746b0, 0x121aec0, 0xcf05), (0x12746e8, 0x121af10, 0xcf06), (0x12746cc, 0x121aee8, 0xcf07), (0x1274640, 0x121ae70, 0x4f08)]
+
+-- | Stock's calls of the service handlers, and the one handler that only another handler called.
+service :: [Word32]
+service = [0xecc774, 0xecc78c, 0xecc7a4, 0xecc7bc, 0xecc7d4, 0xecc7ec, 0xecc804, 0xecc81c, 0xdbd124]
 
 region :: String -> Word32 -> B.ByteString -> DataRegion
 region name at bytes = DataRegion name at bytes bytes
@@ -114,19 +119,20 @@ main = getArgs >>= \arguments -> case arguments of
             _ -> fail "no observation"
         fresh = B.replicate (fromIntegral (stateEnd - stateBase)) 0
         rowsAt = 0xd00000
-        asked = [(entry, [if index == register then callback else 0 | index <- [0 .. 3]], event, 0xfffffff6) | (entry, register, callback, event) <- network]
-          ++ [(entry, [rowsAt + 0x1000 + 4 * index, 0, 0, 0], event, 0xffffffff) | (index, (entry, _, event)) <- zip [0 ..] search]
-        rows = B.concat [words32le (entry : registers ++ replicate 5 0xeeeeeeee) | (entry, registers, _, _) <- asked]
+        asked = [(entry, [if index == register then callback else 0 | index <- [0 .. 3]], [0, 1, 4, event, 0xfffffff6]) | (entry, register, callback, event) <- network]
+          ++ [(entry, [rowsAt + 0x1000 + 4 * index, 0, 0, 0], [0, 1, 4, event, 0xffffffff]) | (index, (entry, _, event)) <- zip [0 ..] search]
+          ++ [(entry, [0, 0, 0, 0], [0xffffff01, 1, 36, 0x3408, 0x80000000]) | entry <- service] ++ [(0x1406204, [0, 0, 0, 0], [1, 0])]
+        rows = B.concat [words32le (entry : registers ++ replicate 5 0xeeeeeeee) | (entry, registers, _) <- asked]
         blocks = words32le [callback | (_, callback, _) <- search]
         askData = B.take 0x1000 (rows <> B.replicate 0x1000 0) <> blocks
     answered <- run "ask" fresh [region "rows" rowsAt askData] (Call askEntry [rowsAt, fromIntegral (length asked)] [] True)
-    let found = [take 5 (drop (10 * index + 5) (wordsOf (memory rowsAt answered))) | index <- [0 .. length asked - 1]]
-        wanted = [[0, 1, 4, event, status] | (_, _, event, status) <- asked]
-        wrong = [(entry, got) | ((entry, _, _, _), got, want) <- zip3 asked found wanted, got /= want]
+    let wanted = [want | (_, _, want) <- asked]
+        found = [take 5 (drop (10 * index + 5) (wordsOf (memory rowsAt answered))) | index <- [0 .. length asked - 1]]
+        wrong = [(entry, got) | ((entry, _, _), got, want) <- zip3 asked found wanted, take (length want) got /= want]
         tally = wordsOf (memory counts answered)
-        tallied = take 4 tally == [fromIntegral (length search), fromIntegral (length network), 0, 0]
+        tallied = take 4 tally == [fromIntegral (length search), fromIntegral (length network), fromIntegral (length service), 1]
     forM_ wrong $ \(entry, got) -> putStrLn ("WRONG " ++ hexWord entry ++ " answered " ++ unwords (map hexWord got))
-    putStrLn (show (length asked) ++ " requests refused with stock's callbacks, " ++ show (length wrong) ++ " wrong; counts " ++ (if tallied then "right" else "WRONG"))
+    putStrLn (show (length asked) ++ " refusals called as stock calls them, " ++ show (length wrong) ++ " wrong; counts " ++ (if tallied then "right" else "WRONG"))
     let walk :: Int -> B.ByteString -> IO [Word32]
         walk turn state = do
           observed <- run ("walk-" ++ show turn) state [] (Call walkEntry [] [] True)
