@@ -1,6 +1,6 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
-module Replacement.RootTask.SwitchOff (Run (..), runName, runStart, runSpace, stateBlock, switchOffChanges) where
+module Replacement.RootTask.SwitchOff (Run (..), runName, runStart, runSpace, stateBlock, switchOffChanges, armedFaultChanges) where
 
 import Control.Monad (forM_, unless)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -27,13 +27,13 @@ runStart run = case run of
   Tails -> faultTail
   Body -> 0xb27800
   Core1 -> 0xb35800
-  Ticks -> 0xb35880
+  Ticks -> 0xb35900
 runSpace run = case run of
   Entries -> 0x1f8
   Tails -> 8
   Body -> 0x800
-  Core1 -> 0x80
-  Ticks -> 0x380
+  Core1 -> 0x100
+  Ticks -> 0x300
 
 -- | `xm1_trace_wire::switch_off_progress`, start and bytes.
 stateBlock :: (Word32, Word32)
@@ -113,3 +113,22 @@ switchOffChanges linked boot = do
           to = at + 8 + (if offset >= 0x800000 then offset - 0x1000000 else offset) `shiftL` 2
       unless (word `shiftR` 24 == condition && to >= 0xb25000 && to < 0xb26000) (Left ("the word at 0x" ++ showHex at " is not the witness's call"))
       pure to
+
+-- | A control over an image with the path: the shutter's word is armed and an undefined instruction runs in place of the
+-- timeout handler of the shutter's motor A at the start of live view, with the motor still driven.
+armedFaultChanges :: B.ByteString -> Either String [Change]
+armedFaultChanges boot = do
+  toFault <- jump motorTimeout code
+  let words' =
+        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
+        , 0xe5810000 -- str r0, [r1]
+        , 0xf57ff04f -- dsb
+        , 0xe7f000f0 ] -- udf #0
+      placed = zip [code, code + 4 ..] words'
+  unless (wordAt boot motorTimeout == 0xe92d4800 && wordAt boot faultCall `shiftR` 24 == 0xeb && wordAt boot faultEntry /= 0) (Left "the image lacks the path or the motor's handler")
+  unless (all ((== 0) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+  pure (Change motorTimeout 0xe92d4800 toFault : [Change at 0 word | (at, word) <- placed])
+  where
+    motorTimeout = 0xff3b3c
+    code = 0xb35be0

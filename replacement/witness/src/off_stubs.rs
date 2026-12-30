@@ -151,22 +151,24 @@ xm1_off_core1_leaf:
 1:  cmp r2, #200
     b __off_leaf_back
 
-    @ The wait loop both cores share, in place of `cmp r12, #200`: r12 the wraps so far, all else live, the lock perhaps held.
+    @ The wait loop both cores share, in place of `cmp r12, #200`: r12 the wraps so far, `r3 & 255`. All else is live and an
+    @ interrupt may reach this again, so the state is read through r12 alone.
     .global xm1_off_core1_wait
     .type xm1_off_core1_wait, %function
 xm1_off_core1_wait:
     cmp r12, #{wait_wraps}
-    bne 1f
+    blo 1f
     mrc p14, 0, r12, c2, c0, 0
     eor r12, r12, #0x4000
     cmp r12, #3
     beq 2f
-    ldr r12, =__off_core1_saved
-    stm r12, {{r2, r3, lr}}
-    bl xm1_off_core0_stopped
-    ldr r12, =__off_core1_saved
-    ldm r12, {{r2, r3, lr}}
-2:  mov r12, #{wait_wraps}
+    .irp word, 0, 4, 8, 12, 16, 20
+    ldr r12, ={state}
+    ldr r12, [r12, #\word]
+    cmp r12, #0
+    bne xm1_off_core0_stopped
+    .endr
+2:  and r12, r3, #255
 1:  cmp r12, #200
     b __off_wait_back
     .ltorg
