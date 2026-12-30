@@ -16,6 +16,6 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.comment) *(.debug*) *(.note*) }
 }
 
-ASSERT(xm1_idle_fault == 0xb28600 && xm1_idle_fault_tail == 0xb28634 && xm1_idle_wait == 0xb28684, "an entry moved")
-ASSERT(SIZEOF(.idle) <= 0x200, "the stores leave their bank")
+ASSERT(xm1_idle_fault == 0xb28600 && xm1_idle_fault_tail == 0xb28640 && xm1_idle_wait == 0xb28690, "an entry moved")
+ASSERT(SIZEOF(.idle) <= 0x1fc, "the stores leave their bank")
 ASSERT(SIZEOF(.forbidden) == 0, "unplaced code or data")

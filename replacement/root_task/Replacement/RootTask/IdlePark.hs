@@ -26,8 +26,8 @@ parents =
 bank, bankSpace, faultTail, waitEntry :: Word32
 bank = 0xb28600
 bankSpace = 0x200
-faultTail = 0xb28634
-waitEntry = 0xb28684
+faultTail = 0xb28640
+waitEntry = 0xb28690
 
 -- | W2's call in the K-form bank, and the count's compare in the bounded waits' loop with the branch after it.
 faultCall, waitCompare :: Word32
@@ -39,7 +39,7 @@ waitCompare = 0xb2806c
 idleParkChanges :: B.ByteString -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
 idleParkChanges linked boot = do
   unless (B.length boot >= 0x1040000) (Left "the image is shorter than its witness")
-  unless (B.length linked .&. 3 == 0 && at' waitEntry < B.length linked && B.length linked <= fromIntegral bankSpace) (Left "the linked stores do not fit their bank")
+  unless (B.length linked .&. 3 == 0 && at' waitEntry < B.length linked && B.length linked <= fromIntegral bankSpace - 4) (Left "the linked stores do not fit their bank")
   unless (B.all (== 0) (B.take (fromIntegral bankSpace) (B.drop (fromIntegral bank) boot))) (Left ("the bank at 0x" ++ showHex bank " is not clear"))
   let call = wordAt boot faultCall
       offset = call .&. 0xffffff
@@ -55,11 +55,17 @@ idleParkChanges linked boot = do
   pure ([(bank, bank + bankSpace)], Change faultCall call (toStores .&. 0xffffff .|. 0xeb000000) : Change waitCompare 0xe35c00c7 toWait : code)
   where at' = fromIntegral . subtract bank
 
--- | What a control image forces at the shutter motor A's timeout handler (`0xff3b3c`) at the start of live view, with the motor still driven.
+-- | What a control image forces at the start of live view, in the handler that ends a drive of the shutter while it still runs.
 data Control
-  = -- | An undefined instruction.
+  = -- | An undefined instruction in motor A's timeout handler.
     MotorFault
-  | -- | The global lock with core 1's tag, once a boot. The bounded wait frees it after 100 wraps, as core 1 would.
+  | -- | The same in drive B's.
+    DriveFault
+  | -- | 'MotorFault', and the first idle store goes to stock's no-access window at 0x1450000.
+    FirstStoreFault
+  | -- | The same with the last idle store.
+    LastStoreFault
+  | -- | In motor A's, the global lock with core 1's tag, once a boot. The bounded wait frees it after 100 wraps, as core 1 would.
     MotorHeldLock
   deriving (Eq, Show)
 
@@ -70,6 +76,9 @@ controlChanges control boot = do
     (Left "the image lacks the idle-level stores or the motor's handler")
   case control of
     MotorFault -> pure [Change motorTimeout 0xe92d4800 0xe7f000f0]
+    DriveFault -> pure [Change driveTimeout (wordAt boot driveTimeout) 0xe7f000f0]
+    FirstStoreFault -> storeFault firstStore 0xfff89040
+    LastStoreFault -> storeFault lastStore 0xfff891cc
     MotorHeldLock -> do
       toHold <- jump motorTimeout hold
       fromHold <- jump (hold + 4 * 11) (motorTimeout + 4)
@@ -98,7 +107,13 @@ controlChanges control boot = do
       unless (all ((== 0) . wordAt boot . fst) words') (Left "the control's code is not in clear space")
       pure (Change motorTimeout 0xe92d4800 toHold : Change waitCount 0xe35c00c7 toFree : [Change at 0 word | (at, word) <- words'])
   where
+    storeFault at pad = do
+      unless (wordAt boot at == pad) (Left "the idle stores' table is elsewhere")
+      pure [Change motorTimeout 0xe92d4800 0xe7f000f0, Change at pad 0x01450000]
+    firstStore = 0xb28644
+    lastStore = firstStore + 8 * 8
     motorTimeout = 0xff3b3c
-    waitCount = 0xb286bc
+    driveTimeout = 0xff38c0
+    waitCount = 0xb286c8
     hold = 0xb28700
     free = 0xb28740

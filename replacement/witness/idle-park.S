@@ -5,16 +5,19 @@
     .arm
     .p2align 2
 
-@ Reached by the `bl` to W2 at 0xb25028, with r0, r1 and lr W2's. A nested entry finds core 0's W2 count (0x40b20648) set
-@ and leaves the pads alone, so a pad store that faults is not made again.
+@ Reached by the `bl` to W2 at 0xb25028, with r0, r1 and lr W2's. The marker at 0x40b287fc is set before the first store, so
+@ an entry after a fault in a store or in W2 leaves the pads alone. W2 counts its own entries only after this code.
     .global xm1_idle_fault
     .type xm1_idle_fault, %function
 xm1_idle_fault:
-    movw r2, #0x0648
+    movw r2, #0x87fc
     movt r2, #0x40b2
-    ldrh r2, [r2]
-    cmp r2, #0
+    ldr r3, [r2]
+    cmp r3, #0
     bne xm1_idle_fault_tail
+    mov r3, #1
+    str r3, [r2]
+    dsb
     adr r12, outputs
 1:  ldr r2, [r12], #4
     cmp r2, #0
