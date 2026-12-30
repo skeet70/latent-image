@@ -10,7 +10,7 @@ import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn)
+import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -2998,7 +2998,8 @@ stageColdUnit reportName unit image4Path elfPath bootPath sysPath twinPath = do
   H.ensure (InPlace.lensAbsentOnly [(owned, from, stamped) | (_, bytes) <- receipts, Right (LensReceipt owned from stamped) <- [eitherDecodeStrict' bytes]] (sha parent))
     "no receipt of the parent or an image it was staged from says lens_absent_only"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit image4 twin)
-  let strays = InPlace.strayBranches unit parent
+  -- Stock data that reads as such a branch is in the twin too.
+  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 strays])
   stageInPlace reportName (["elf_sha256" .= sha input, "lens_absent_only" .= True] ++ placedFields placed) (InPlace.placeOver placed) bootPath sysPath twinPath
 
