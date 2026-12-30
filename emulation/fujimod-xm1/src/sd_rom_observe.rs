@@ -1,6 +1,6 @@
 use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::guest::{PhysicalShutterPosition, RouteKey};
+use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey};
 use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
@@ -225,6 +225,12 @@ struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>
 enum Action {
     Key(RouteKey),
     Play,
+    /// Turns the mode dial.
+    ModeDial(ModeDialPosition),
+    /// Turns the sub-command dial by one step.
+    Dial(DialTurn),
+    DialPush,
+    Fn,
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
     /// From here on records every message either kernel commits to a queue, with its header and first payload words, and every fault
@@ -293,11 +299,20 @@ fn shoot_without_lens(bridge: &mut Ff80, pulse: KeyPulse) -> Result<Value, Strin
     Ok(json!({"row": at, "editor": editor, "on": on, "committed": committed}))
 }
 
+/// The open menu as `[menu, setting, cursor]`, or null.
+fn open_menu(bridge: &Ff80) -> Result<Value, String> {
+    Ok(bridge.machine.menu()?.map_or(Value::Null, |menu| json!([menu.menu_id, menu.setting_id, menu.cursor])))
+}
+
 impl Action {
     fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
         Ok(match self {
-            Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
+            Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
+            Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
+            Self::Dial(turn) => { bridge.machine.turn_dial(*turn, PULSE)?; open_menu(bridge)? }
+            Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
+            Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
             Self::TracePosts => trace_posts(bridge)?,
             Self::ShootWithoutLens => shoot_without_lens(bridge, PULSE)?,
