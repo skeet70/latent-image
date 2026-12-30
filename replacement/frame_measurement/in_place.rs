@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Messages 0x3d00 and 0x3d02 linked into the stock extents they replace.
+//! Messages 0x3d00, 0x3d01 and 0x3d02 linked into the stock extents they replace.
 
 extern crate xm1_frame_measurement;
 

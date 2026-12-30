@@ -12,7 +12,7 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "message-replay 3d00|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...";
+const USAGE: &str = "message-replay 3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...";
 
 const IMAGE5: u32 = 0xbf1a00;
 const RAM_BYTES: usize = 0x2000000;
@@ -111,6 +111,34 @@ const CONTRAST: Message = Message {
     stream: |_, _, _, _, _| Ok(true),
 };
 
+/// Core 0's calculation task receives here.
+const RECEIVED: u32 = 0x16c_2374;
+const FLICKER: Message = Message {
+    site: "3c0c",
+    entry: 0xf49384,
+    extent: (0xf7e624, 0xf7fb04),
+    pieces: &[RECEIVED, 0x16d_5554, 0x16d_5800, 0x16d_5c00, STATISTICS],
+    ends: &[0x16d_5554, 0x16d_5800, 0x16d_5c00],
+    compared: &[(0x16d_5554, 0x16d_6058)],
+    unlike: &[],
+    dropped: None,
+    callback: RECEIVED + 0x58,
+    stream: |_, _, _, _, _| Ok(true),
+};
+
+const FLOOR: Message = Message {
+    site: "3c0e",
+    entry: 0xf4977c,
+    extent: (0xfb1ee4, 0xfb236c),
+    pieces: &[RECEIVED, 0x5ffb_6120],
+    ends: &[RECEIVED],
+    compared: &[(RECEIVED, RECEIVED + 252)],
+    unlike: &[],
+    dropped: None,
+    callback: RECEIVED + 0xc,
+    stream: |_, _, _, _, _| Ok(true),
+};
+
 struct Dice(u64);
 impl Dice {
     fn word(&mut self) -> u32 {
@@ -129,7 +157,7 @@ impl Dice {
 struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64, supplied: Vec<(u32, u32)>, own: BTreeSet<u32>, unsupplied: BTreeMap<u32, u32>, settings: BTreeSet<u32>, stops: BTreeMap<u32, u32> }
 struct Context { cpu: *const dyn Cpu, seen: UnsafeCell<Seen> }
 /// The CPU drops first: its hooks and mapping point into the other fields.
-struct Guest { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing }
+struct Guest { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing, stop: u32 }
 
 unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
     let context = unsafe { &*data.cast::<Context>() };
@@ -167,7 +195,7 @@ fn recorder(number: u32) -> [u32; 13] {
     [0xe59f2024, 0xe592c000, 0xe082300c, 0xe5830010, 0xe5831014, 0xe59f0014, 0xe5830018, 0xe28cc010, 0xe582c000, 0xe3e000a5, 0xe12fff1e, LOG, number]
 }
 
-struct Images<'a> { message: &'static Message, parent: &'a [u8], configuration: &'a [u8], unit: &'a Elf }
+struct Images<'a> { message: &'static Message, parent: &'a [u8], configuration: &'a [u8], unit: &'a Elf, stop: u32 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Stock, Owned }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -185,7 +213,7 @@ impl Guest {
         cpu.map_zeroed(u64::from(CHIP_RAM.0), CHIP_RAM.1, 3)?;
         cpu.map_zeroed(u64::from(STUBS), 0x10000, 7)?;
         let context = Box::new(Context { cpu: &raw const *cpu, seen: UnsafeCell::new(Seen { lowest: STACK, ..Seen::default() }) });
-        let guest = Self { cpu, context, _ram: ram };
+        let guest = Self { cpu, context, _ram: ram, stop: if role == Role::Stock { images.stop } else { END } };
         guest.bytes(0, images.parent)?;
         guest.put(BANK_WORD, &[BANK | ALIAS])?;
         let (from, to) = images.message.extent;
@@ -224,12 +252,12 @@ impl Guest {
         unsafe { (*self.context.seen.get()).instructions = 0; }
         self.cpu.write_register(arm::CPSR, &0x13u32.to_le_bytes())?;
         for (register, value) in [(13, STACK), (14, END)] { self.cpu.write_register(arm::CORE[register], &value.to_le_bytes())?; }
-        let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(END)), watchdog_us: 60_000_000, instructions: Some(LIMIT) });
+        let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(self.stop)), watchdog_us: 60_000_000, instructions: Some(LIMIT) });
         let seen = unsafe { &mut *self.context.seen.get() };
         seen.longest = seen.longest.max(seen.instructions);
         let mut pc = [0; 4];
         self.cpu.read_register(arm::PC, &mut pc)?;
-        if u32::from_le_bytes(pc) != END { *seen.stops.entry(u32::from_le_bytes(pc)).or_default() += 1; }
+        if u32::from_le_bytes(pc) != self.stop { *seen.stops.entry(u32::from_le_bytes(pc)).or_default() += 1; }
         let memory = message.compared.iter().map(|(from, to)| {
             let mut bytes = self.get(*from, (to - from) as usize)?;
             for (unlike, end) in message.unlike { for address in (*unlike).max(*from)..(*end).min(*to) { bytes[(address - from) as usize] = 0; } }
@@ -238,7 +266,7 @@ impl Guest {
         let log = self.get(LOG, 0x1000)?;
         let word = |at: usize| u32::from_le_bytes(log[at..at + 4].try_into().unwrap());
         let calls = (0..word(0) as usize / 16).take(200).map(|entry| [0x18, 0x10, 0x14].map(|at| word(16 * entry + at))).collect();
-        Ok(Left { returned: exit.is_ok() && u32::from_le_bytes(pc) == END, calls, memory })
+        Ok(Left { returned: exit.is_ok() && u32::from_le_bytes(pc) == self.stop, calls, memory })
     }
 }
 
@@ -426,9 +454,9 @@ fn main() -> ExitCode {
 /// the call, and the code that ran.
 fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     let [name, parent, configuration, recordings @ ..] = arguments else { return Err(USAGE.into()) };
-    let message = [&MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.site).ok_or(USAGE)?;
+    let message = [&FLICKER, &FLOOR, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.site).ok_or(USAGE)?;
     let (parent, configuration) = (read(parent)?, read(configuration)?);
-    let images = Images { message, parent: &parent, configuration: &configuration, unit: &Elf { sections: Vec::new(), symbols: BTreeMap::new() } };
+    let images = Images { message, parent: &parent, configuration: &configuration, unit: &Elf { sections: Vec::new(), symbols: BTreeMap::new() }, stop: END };
     let calls = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
     let ends = recordings.iter().map(|path| recorded_ends(message, path)).collect::<Result<Vec<_>>>()?.concat();
     if !ends.is_empty() && ends.len() != calls.len() { return Err(format!("{} calls, {} ends", calls.len(), ends.len())); }
@@ -470,7 +498,13 @@ fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if arguments.first().is_some_and(|verb| verb == "inputs") { return inputs(&arguments[1..]); }
     let [name, parent, image5, configuration, unit, output, recordings @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
-    let message = [&MEASUREMENT, &BALANCE].into_iter().find(|message| name.as_os_str() == message.site).ok_or(USAGE)?;
+    let name = name.to_str().ok_or(USAGE)?;
+    // At STOP stock's part of the message ends; the owned one returns there.
+    let (name, stop) = match name.split_once('@') {
+        Some((name, stop)) => (name, u32::from_str_radix(stop, 16).map_err(|error| error.to_string())?),
+        None => (name, END),
+    };
+    let message = [&FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name == message.site).ok_or(USAGE)?;
     let (parent, image5, configuration, unit_bytes) = (read(parent)?, read(image5)?, read(configuration)?, read(unit)?);
     let (from, to) = message.extent;
     if parent.get(from as usize..to as usize) != image5.get((from - IMAGE5) as usize..(to - IMAGE5) as usize) { return Err(format!("the parent is not stock at {from:#x}")); }
@@ -478,7 +512,7 @@ fn report() -> Result<bool> {
     if let Some((at, _)) = unit.sections.iter().find(|(at, bytes)| *at < from || at + bytes.len() as u32 > to) { return Err(format!("the unit leaves its extent at {at:#x}")); }
     let recorded: Vec<_> = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
     if recorded.is_empty() { return Err("no recorded call with its whole input".into()); }
-    let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit };
+    let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit, stop };
     let mut stock = Vec::new();
     let guests = [Guest::open(&images, Role::Stock, None, true)?, Guest::open(&images, Role::Owned, None, true)?];
     cases(&guests[0], &images, &recorded, &mut |_, left| { stock.push(left); true })?;

@@ -1,4 +1,4 @@
-use crate::{balance, measurement};
+use crate::{balance, evaluation, measurement};
 use core::{mem::transmute, ptr::{read_volatile, write_volatile}};
 
 const CONFIGURATION: u32 = 0x96_ca50;
@@ -64,6 +64,8 @@ extern "C" {
     fn xm1_stock_envelopes_centre(envelopes: u32, light: u32);
     fn xm1_stock_slots_blend(slots: u32, levels: u32);
     fn xm1_stock_slots_output(slots: u32, levels: u32);
+    fn xm1_stock_divide_signed(dividend: i32, divisor: i32) -> i32;
+    fn xm1_stock_limits(program: u32, frame_time: u32, first: *mut u32, second: *mut u32);
 }
 
 unsafe fn load(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
@@ -258,4 +260,42 @@ pub extern "C" fn xm1_measurement_message() {
         xm1_stock_clean(MEASUREMENT_ANSWER, size_of::<measurement::Answer>() as u32);
         xm1_stock_invalidate(SELECTION, 0x4b4);
     }
+}
+
+/// The callback of `0x3d01` in core 1's receive buffer; its request lies where the others' do.
+const EVALUATION_CALLBACK: u32 = 0x146_01e0;
+const EVALUATION_LIMITS: u32 = 0x16d_4760;
+/// Two words of the answer that keep their value from one message to the next.
+const EVALUATION_COUNTERS: u32 = 0x16d_54f4;
+
+struct Evaluation;
+
+impl evaluation::Stock for Evaluation {
+    fn divide_signed(&self, dividend: i32, divisor: i32) -> i32 { unsafe { xm1_stock_divide_signed(dividend, divisor) } }
+    fn film_level(&self, film: u32) -> i16 { unsafe { xm1_stock_film_level(film) as i16 } }
+    fn limits(&self, program: u32, frame_time: u32) -> [u32; 2] {
+        let mut limits = [0; 2];
+        let [first, second] = &mut limits;
+        unsafe { xm1_stock_limits(program, frame_time, first, second) };
+        limits
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn xm1_evaluation_message() {
+    let state: &mut evaluation::State = unsafe { owned(MEASUREMENT_STATE) };
+    state.request = unsafe { *(MEASUREMENT_REQUEST as *const evaluation::Request) };
+    state.callback = unsafe { load(EVALUATION_CALLBACK) };
+    let counters: &mut [u32; 2] = unsafe { owned(EVALUATION_COUNTERS) };
+    if counters[0] == 0 { counters[0] = state.request.counters[0]; }
+    counters[1] = state.request.counters[1];
+    state.begin(unsafe { owned(EVALUATION_LIMITS) }, &Evaluation);
+    if state.request.is_adjusted() {
+        unsafe {
+            state.profile = *owned(state.request.profile);
+            state.adjustment = *owned(state.request.adjustment);
+            if state.request.own_adjustment != 0 { state.own_adjustment = *owned(state.request.own_adjustment); }
+        }
+    }
+    state.average(unsafe { owned(PLANES) }, unsafe { owned(EVALUATION) }, &Evaluation);
 }

@@ -869,9 +869,9 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `replacement/frame_measurement` owns messages 0x3d00 (a live frame's brightness and levels) and 0x3d02 (its white balance), which core 1's Task 45 receives. `:measurement-image` and `:balance-image` each replace the message's stock body. State, planes and answers keep stock's layout for 0x3d01 and the focus code. Everything another message also calls stays stock's.
 
-`bazel run //emulation:message-replay -- 3d00|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`.
+`bazel run //emulation:message-replay -- 3c0c|3d00|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`.
 
-`message-replay inputs 3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
+`message-replay inputs 3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
 
 `stage-root-telemetry cold-frame-measurement` and `cold-frame-balance` refuse a parent without KD3b, by the marks of domain B's pages. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
 
