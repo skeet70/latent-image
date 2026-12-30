@@ -56,6 +56,7 @@ pub enum Unit {
     KernelWrappers = 0x25,
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
+    FrameMeasurement = 0x28,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

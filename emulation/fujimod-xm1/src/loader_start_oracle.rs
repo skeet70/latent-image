@@ -56,6 +56,8 @@ const FAULT: u32 = 0x40cac;
 const MEETING_MISSED: u32 = 0x6018;
 const SERVICES: [(u32, usize); 3] = [(LOG_START, 1), (LOG, 2), (POWER_SWITCH, 0)];
 
+/// The answer of a service whose caller must not depend on it.
+const UNUSED: u32 = 0x5a5a_5a5a;
 const STUBS: u32 = 0x60000000;
 const PHASE: u32 = STUBS;
 const TICK: u32 = STUBS + 4;
@@ -208,11 +210,11 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         if pc == PHASE && phase == [1, 4][loader.core as usize] {
             for slot in AUTOSTARTED { cpu.write_memory(u64::from(loader.data + TASK_DEFINITIONS + slot * TASK_DEFINITION_BYTES), &2u32.to_le_bytes())?; }
         }
-        return set(cpu, arm::CORE[0], if pc == PHASE && phase == 2 { REPORT } else { 0 });
+        return set(cpu, arm::CORE[0], if pc == PHASE && phase == 2 { REPORT } else { UNUSED });
     }
     if let Some((_, count)) = SERVICES.iter().find(|(entry, _)| *entry == place) {
         state.effects.push(Effect::Call { entry: place, arguments: (0..*count).map(argument).collect::<Result<_>>()? });
-        let mut result = 0;
+        let mut result = UNUSED;
         if place == POWER_SWITCH { state.switch_polls += 1; result = u32::from(state.switch_polls == 3); }
         return set(cpu, arm::CORE[0], result);
     }

@@ -1,0 +1,345 @@
+//! Compares an owned frame message of core 1's calculation task with stock: first on the inputs a recorded run gave it,
+//! then on streams of made-up requests that start from one of those. Everything the message calls is stock's own code,
+//! except the callback, the cache operations and the trace, which only record their arguments.
+use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
+use fujimod_emulator_cpu_unicorn::Library;
+use fujimod_xm1::bridge::{read, sha256, write};
+use linked_unit::{fault, Elf, Fault};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
+use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
+
+#[path = "linked_unit.rs"]
+mod linked_unit;
+
+type Result<T, E = String> = std::result::Result<T, E>;
+const USAGE: &str = "message-replay PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...";
+
+const IMAGE5: u32 = 0xbf1a00;
+const RAM_BYTES: usize = 0x2000000;
+const ALIAS: u32 = 0x40000000;
+const UNDEFINED: u32 = 0xe7f0def0;
+const CHIP_RAM: (u32, usize) = (0x5ff0_0000, 0x100000);
+const BANK: u32 = 0x1acd800;
+const BANK_WORD: u32 = 0x96ca50;
+
+const STUBS: u32 = 0x6000_0000;
+const END: u32 = STUBS + 0xf00;
+const LOG: u32 = STUBS + 0x1000;
+const STACK: u32 = STUBS + 0x8000;
+const CALLBACK: u32 = STUBS;
+/// The cache clean, the cache invalidation and the trace.
+const RECORDED: [u32; 3] = [0x740e3c, 0x740e74, 0x72872c];
+const LIMIT: usize = 8_000_000;
+
+struct Message {
+    site: &'static str,
+    entry: u32,
+    extent: (u32, u32),
+    pieces: &'static [u32],
+    compared: &'static [(u32, u32)],
+    /// What stock alone writes.
+    unlike: &'static [(u32, u32)],
+    /// A stock function the owned message does not call.
+    dropped: u32,
+}
+
+const REQUEST: u32 = 0x146_00fc;
+const SELECTION: u32 = 0x16d_4280;
+const STATISTICS: u32 = 0x5ffe_c1b4;
+const SELECTED_STATISTICS: u32 = 0x5ff1_0000;
+
+/// The debug ring, a copy of request bytes nothing reads, and answer bytes stock leaves as they were.
+const UNLIKE: [(u32, u32); 5] = [(0x5ffc_6354, 0x5ffd_3584), (0x10e_3858, 0x10e_385c), (0x16d_423a, 0x16d_423c), (0x16d_4240, 0x16d_4244), (0x16d_4248, 0x16d_4250)];
+const MEASUREMENT: Message = Message {
+    site: "3d00",
+    entry: 0xf7448c,
+    extent: (0xf7448c, 0xf76414),
+    pieces: &[0x146_00f0, 0x146_0558, 0x16d_4200, STATISTICS, 0x5ffc_0140, 0x5ffc_1140, 0x5ffc_2140, 0x5ffc_3140, 0x5ffc_4140, 0x5ffc_5140, 0x5ffc_6140],
+    compared: &[(0x146_00f0, 0x146_0e68), (0x16d_4200, 0x16d_5420), (0x10e_3850, 0x10e_385c), (0x171_7768, 0x171_7770), (0x5ffc_0000, 0x5ffc_7000)],
+    unlike: &UNLIKE,
+    dropped: 0xfa7ecc,
+};
+
+struct Dice(u64);
+impl Dice {
+    fn word(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as u32
+    }
+    fn below(&mut self, end: u32) -> u32 { self.word() % end }
+    fn once_in(&mut self, chances: u32) -> bool { self.below(chances) == 0 }
+    fn of<T: Copy>(&mut self, choices: &[T]) -> T { choices[self.below(choices.len() as u32) as usize] }
+    fn around(&mut self, middle: i32, reach: u32) -> i16 { (middle + self.below(2 * reach + 1) as i32 - reach as i32) as i16 }
+}
+
+#[derive(Default)]
+struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64 }
+struct Context { cpu: *const dyn Cpu, seen: UnsafeCell<Seen> }
+/// The CPU drops first: its hooks and mapping point into the other fields.
+struct Guest { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing }
+
+unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
+    let context = unsafe { &*data.cast::<Context>() };
+    let seen = unsafe { &mut *context.seen.get() };
+    seen.executed.insert(address as u32);
+    seen.instructions += 1;
+    let mut bytes = [0; 4];
+    if unsafe { &*context.cpu }.read_register(arm::CORE[13], &mut bytes).is_ok() { seen.lowest = seen.lowest.min(u32::from_le_bytes(bytes)); }
+}
+fn physical(address: u32) -> u32 { if (ALIAS..ALIAS + RAM_BYTES as u32).contains(&address) { address - ALIAS } else { address } }
+unsafe fn store(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
+    let seen = unsafe { &mut *(*data.cast::<Context>()).seen.get() };
+    let from = physical(address as u32) & !63;
+    seen.written.insert((from, from + 64));
+}
+
+/// A stub that appends its first two arguments and its number to the log and answers with a value no caller may use.
+fn recorder(number: u32) -> [u32; 13] {
+    [0xe59f2024, 0xe592c000, 0xe082300c, 0xe5830010, 0xe5831014, 0xe59f0014, 0xe5830018, 0xe28cc010, 0xe582c000, 0xe3e000a5, 0xe12fff1e, LOG, number]
+}
+
+struct Images<'a> { message: &'static Message, parent: &'a [u8], configuration: &'a [u8], unit: &'a Elf }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { Stock, Owned }
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Mutation { address: u32, word: u32 }
+
+#[derive(Clone, PartialEq, Eq)]
+struct Left { returned: bool, calls: Vec<[u32; 3]>, memory: Vec<Vec<u8>> }
+
+impl Guest {
+    fn open(images: &Images<'_>, role: Role, mutation: Option<Mutation>, observed: bool) -> Result<Self> {
+        let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
+        let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
+        let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
+        for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
+        cpu.map_zeroed(u64::from(CHIP_RAM.0), CHIP_RAM.1, 3)?;
+        cpu.map_zeroed(u64::from(STUBS), 0x10000, 7)?;
+        let context = Box::new(Context { cpu: &raw const *cpu, seen: UnsafeCell::new(Seen { lowest: STACK, ..Seen::default() }) });
+        let guest = Self { cpu, context, _ram: ram };
+        guest.bytes(0, images.parent)?;
+        guest.put(BANK_WORD, &[BANK | ALIAS])?;
+        let (from, to) = images.message.extent;
+        if role == Role::Owned {
+            guest.put(from, &vec![UNDEFINED; ((to - from) / 4) as usize])?;
+            for (address, bytes) in &images.unit.sections { guest.bytes(*address, bytes)?; }
+        } else {
+            guest.put(images.message.dropped, &[0xe12fff1e])?;
+        }
+        if let Some(mutation) = mutation { guest.put(mutation.address, &[mutation.word])?; }
+        guest.put(CALLBACK, &recorder(CALLBACK))?;
+        for (entry, stub) in RECORDED.into_iter().zip((STUBS + 0x40..).step_by(0x40)) {
+            guest.put(stub, &recorder(entry))?;
+            // `ldr pc, [pc, #-4]`
+            guest.put(entry, &[0xe51ff004, stub])?;
+        }
+        guest.put(END, &[0xeafffffe])?;
+        if observed {
+            let data: *mut c_void = (&raw const *guest.context).cast_mut().cast();
+            unsafe { guest.cpu.install_hooks(&[Hook::Instruction { callback: instruction, data, range: HookRange::All }, Hook::Memory { callback: store, data, read: false, write: true, range: HookRange::All }])? };
+        }
+        Ok(guest)
+    }
+    fn bytes(&self, address: u32, bytes: &[u8]) -> Result<()> { Ok(self.cpu.write_memory(u64::from(address), bytes)?) }
+    fn put(&self, address: u32, words: &[u32]) -> Result<()> { self.bytes(address, &words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>()) }
+    fn get(&self, address: u32, bytes: usize) -> Result<Vec<u8>> {
+        let mut held = vec![0; bytes];
+        self.cpu.read_memory(u64::from(address), &mut held)?;
+        Ok(held)
+    }
+    fn load(&self, message: &Message, call: &[Vec<u8>]) -> Result<()> { message.pieces.iter().zip(call).try_for_each(|(address, bytes)| self.bytes(*address, bytes)) }
+
+    fn call(&self, message: &Message) -> Result<Left> {
+        self.put(LOG, &[0; 0x400])?;
+        for (from, to) in message.unlike { self.bytes(*from, &vec![0; (to - from) as usize])?; }
+        unsafe { (*self.context.seen.get()).instructions = 0; }
+        self.cpu.write_register(arm::CPSR, &0x13u32.to_le_bytes())?;
+        for (register, value) in [(13, STACK), (14, END)] { self.cpu.write_register(arm::CORE[register], &value.to_le_bytes())?; }
+        let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(END)), watchdog_us: 60_000_000, instructions: Some(LIMIT) });
+        let seen = unsafe { &mut *self.context.seen.get() };
+        seen.longest = seen.longest.max(seen.instructions);
+        let mut pc = [0; 4];
+        self.cpu.read_register(arm::PC, &mut pc)?;
+        let memory = message.compared.iter().map(|(from, to)| {
+            let mut bytes = self.get(*from, (to - from) as usize)?;
+            for (unlike, end) in message.unlike { for address in (*unlike).max(*from)..(*end).min(*to) { bytes[(address - from) as usize] = 0; } }
+            Ok(bytes)
+        }).collect::<Result<_>>()?;
+        let log = self.get(LOG, 0x1000)?;
+        let word = |at: usize| u32::from_le_bytes(log[at..at + 4].try_into().unwrap());
+        let calls = (0..word(0) as usize / 16).take(200).map(|entry| [0x18, 0x10, 0x14].map(|at| word(16 * entry + at))).collect();
+        Ok(Left { returned: exit.is_ok() && u32::from_le_bytes(pc) == END, calls, memory })
+    }
+}
+
+/// Runs the cases and hands each call's result to `take`, which ends the run by answering false.
+type Take<'a> = &'a mut dyn FnMut(String, Left) -> bool;
+
+const STREAMS: u64 = 400;
+const CALLS: u32 = 5;
+
+/// Configuration the measurement reads: change keys, limits, weights, and the owner's areas.
+const KEYS: [(u32, u32); 5] = [(0x6399, 0x639e), (0x6423, 0x6499), (0x6499, 0x6540), (0x7c62, 0x7c72), (0x4a07, 0x4a08)];
+
+/// A stream's configuration, the owner's areas and their statistics.
+fn surroundings(guest: &Guest, images: &Images<'_>, dice: &mut Dice) -> Result<()> {
+    for (from, to) in KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
+    if dice.once_in(2) {
+        for (from, to) in KEYS { guest.bytes(BANK + from, &(from..to).map(|_| dice.below(40) as u8).collect::<Vec<_>>())?; }
+        guest.bytes(BANK + 0x6497, &[(-(dice.below(60) as i32)) as u8, dice.below(128) as u8])?;
+        guest.bytes(BANK + 0x4a07, &[u8::from(!dice.once_in(4))])?;
+    }
+    let count = if dice.once_in(2) { 0 } else { dice.below(11) };
+    let any = dice.of(&[0, 1, 1, 1]);
+    guest.put(SELECTION, &[any, count])?;
+    guest.put(SELECTION + 0x430, &(0..10).map(|_| dice.below(4)).collect::<Vec<_>>())?;
+    guest.put(SELECTION + 0x458, &[dice.below(15)])?;
+    guest.put(SELECTION + 0x45c, &(0..20).map(|_| 8 + dice.below(200)).collect::<Vec<_>>())?;
+    guest.put(SELECTION + 0x4ac, &[SELECTED_STATISTICS, 320])?;
+    let bits = dice.below(24);
+    let scale = 1 + dice.below(1 << bits);
+    guest.put(SELECTED_STATISTICS, &(0..80).map(|word| if word % 2 == 0 { dice.word() % scale } else { u32::from(dice.once_in(20)) }).collect::<Vec<_>>())
+}
+
+fn request(dice: &mut Dice, first: bool) -> [u8; 0xac] {
+    let mut bytes = [0; 0xac];
+    let mut set = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+    let word = |value: u32| value.to_le_bytes();
+    let half = |value: i16| value.to_le_bytes();
+    for at in (0..0xac).step_by(4) { set(at, &word(dice.word())); }
+    set(0x00, &word(dice.of(&[45, 0, 1, 6, 13, 20, 33, 47])));
+    set(0x04, &half(dice.below(4) as i16));
+    set(0x08, &word(dice.of(&[45, 0, 2, 7, 14, 21, 34])));
+    set(0x0c, &word(if first { dice.of(&[1, 1, 1, 2]) } else if dice.once_in(8) { dice.of(&[1, 2]) } else { 0 }));
+    set(0x10, &word(if first && !dice.once_in(6) { 1 } else { dice.of(&[1, 1, 1, 0, 2]) }));
+    set(0x14, &word(dice.of(&[0, 1, 1, 2])));
+    set(0x18, &word(dice.of(&[0, 2, 3, 4, 5, 6, 15, 16, 17, 19, 22, 23, 24, 25, 26, 27])));
+    set(0x1c, &half(dice.around(500, 300)));
+    set(0x20, &word(dice.below(3)));
+    set(0x24, &half(dice.around(0, 400)));
+    set(0x30, &word(dice.below(8)));
+    set(0x40, &word(dice.of(&[48, 24, 96, 60])));
+    set(0x44, &word(dice.of(&[153, 76, 50, 102])));
+    set(0x5c, &word(STATISTICS));
+    set(0x64, &word(4096));
+    set(0x6c, &[dice.of(&[2, 0, 1, 3, 4, 11, 12, 13])]);
+    set(0x74, &word(dice.below(20)));
+    set(0x7c, &word(dice.of(&[0, 0, 1, 2])));
+    set(0x80, &half(dice.around(0, 200)));
+    set(0x82, &half(dice.around(0, 200)));
+    set(0x84, &half(if dice.once_in(2) { 0 } else { dice.around(100, 300) }));
+    set(0x86, &half(if dice.once_in(2) { 0 } else { dice.around(100, 300) }));
+    for at in (0x88..0x94).step_by(2) { set(at, &half(200 + dice.below(400) as i16)); }
+    for at in [0x94, 0x98, 0x9c] { set(at, &word(dice.of(&[0, 1, 2]))); }
+    for at in [0xa0, 0xa4] { set(at, &word(dice.below(14))); }
+    set(0xa8, &word(if dice.once_in(12) { 0 } else { CALLBACK }));
+    bytes
+}
+
+fn cases(guest: &Guest, images: &Images<'_>, recorded: &[Vec<Vec<u8>>], take: Take<'_>) -> Result<()> {
+    let message = images.message;
+    guest.bytes(BANK, images.configuration)?;
+    for (index, call) in recorded.iter().enumerate() {
+        guest.load(message, call)?;
+        guest.put(REQUEST + 0xa8, &[CALLBACK])?;
+        if !take(format!("recorded call {index}"), guest.call(message)?) { return Ok(()); }
+    }
+    for seed in 0..STREAMS {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_add(1).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        guest.load(message, &recorded[dice.below(recorded.len() as u32) as usize])?;
+        surroundings(guest, images, &mut dice)?;
+        for call in 0..CALLS {
+            guest.bytes(REQUEST, &request(&mut dice, call == 0))?;
+            if !dice.once_in(4) {
+                let bits = 4 + dice.below(24);
+                let scale = 1 + dice.below(1 << bits);
+                guest.put(STATISTICS, &(0..1024).map(|_| if dice.once_in(100) { 0 } else { dice.word() % scale }).collect::<Vec<_>>())?;
+            }
+            if !take(format!("stream {seed}, call {call}"), guest.call(message)?) { return Ok(()); }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Difference { name: String, fields: Vec<&'static str>, first: Vec<u32>, calls: Option<[Vec<[u32; 3]>; 2]> }
+
+fn difference(message: &Message, name: String, stock: &Left, owned: &Left) -> Option<Difference> {
+    let fields: Vec<_> = [("returned", stock.returned == owned.returned), ("calls", stock.calls == owned.calls), ("memory", stock.memory == owned.memory)]
+        .into_iter().filter(|(_, same)| !same).map(|(field, _)| field).collect();
+    let first = message.compared.iter().zip(stock.memory.iter().zip(&owned.memory)).flat_map(|((from, _), (stock, owned))|
+        stock.iter().zip(owned).enumerate().filter(|(_, (stock, owned))| stock != owned).map(move |(at, _)| from + at as u32)).take(12).collect();
+    let calls = (stock.calls != owned.calls).then(|| [stock.calls.clone(), owned.calls.clone()]);
+    (!fields.is_empty()).then_some(Difference { name, fields, first, calls })
+}
+
+#[derive(Deserialize)]
+struct Recording { sites: Vec<(IgnoredAny, IgnoredAny, String, IgnoredAny, IgnoredAny, Vec<String>, IgnoredAny)> }
+
+fn recorded(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> {
+    let recording: Recording = serde_json::from_slice(&read(path)?).map_err(|error| error.to_string())?;
+    let decode = |text: &String| (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).map_err(|error| error.to_string())).collect::<Result<Vec<u8>>>();
+    recording.sites.iter().filter(|site| site.2 == message.site && site.5.len() == message.pieces.len() && site.5.iter().all(|piece| !piece.is_empty()))
+        .map(|site| site.5.iter().map(decode).collect()).collect()
+}
+
+#[derive(Serialize)]
+struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, stopped: usize, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
+
+fn main() -> ExitCode {
+    match report() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => { eprintln!("message-replay: {error}"); ExitCode::from(2) }
+    }
+}
+
+fn report() -> Result<bool> {
+    let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let [parent, image5, configuration, unit, output, recordings @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let message = &MEASUREMENT;
+    let (parent, image5, configuration, unit_bytes) = (read(parent)?, read(image5)?, read(configuration)?, read(unit)?);
+    let (from, to) = message.extent;
+    if parent.get(from as usize..to as usize) != image5.get((from - IMAGE5) as usize..(to - IMAGE5) as usize) { return Err(format!("the parent is not stock at {from:#x}")); }
+    let unit = Elf::parse(&unit_bytes)?;
+    if let Some((at, _)) = unit.sections.iter().find(|(at, bytes)| *at < from || at + bytes.len() as u32 > to) { return Err(format!("the unit leaves its extent at {at:#x}")); }
+    let recorded: Vec<_> = recordings.iter().map(|path| recorded(message, path)).collect::<Result<Vec<_>>>()?.concat();
+    if recorded.is_empty() { return Err("no recorded call with its whole input".into()); }
+    let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit };
+    let mut stock = Vec::new();
+    let guests = [Guest::open(&images, Role::Stock, None, true)?, Guest::open(&images, Role::Owned, None, true)?];
+    cases(&guests[0], &images, &recorded, &mut |_, left| { stock.push(left); true })?;
+    let (mut differences, mut index) = (Vec::new(), 0);
+    cases(&guests[1], &images, &recorded, &mut |name, left| {
+        if let Some(difference) = difference(message, name, &stock[index], &left) { differences.push(difference); }
+        index += 1;
+        differences.len() < 20
+    })?;
+    let seen = guests.each_ref().map(|guest| unsafe { &*guest.context.seen.get() });
+    let known = |from: u32, to: u32| from >= STUBS || message.compared.iter().chain(message.unlike).any(|(start, end)| from < *end && to > *start);
+    let strays = seen.map(|seen| seen.written.iter().copied().filter(|(from, to)| !known(*from, *to)).collect());
+    let code: Vec<(u32, u32)> = unit.sections.iter()
+        .flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
+    let trials: Vec<_> = code.iter().filter(|(address, _)| seen[1].executed.contains(address))
+        .filter_map(|&(address, word)| fault(word).map(|(fault, word)| (fault, Mutation { address, word }))).collect();
+    let survives = |mutation| -> bool {
+        let Ok(guest) = Guest::open(&images, Role::Owned, Some(mutation), false) else { return false };
+        let (mut index, mut same) = (0, true);
+        cases(&guest, &images, &recorded, &mut |_, left| { same = stock[index] == left; index += 1; same }).is_ok() && same
+    };
+    let trials = if differences.is_empty() { trials } else { Vec::new() };
+    let share = trials.len().div_ceil(std::thread::available_parallelism().map_or(1, |count| count.get().min(8))).max(1);
+    let missed: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = trials.chunks(share).map(|trials| scope.spawn(|| trials.iter().copied().filter(|(_, mutation)| survives(*mutation)).collect::<Vec<_>>())).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
+    let stopped = stock.iter().filter(|left| !left.returned).count();
+    let passed = differences.is_empty() && index == stock.len();
+    let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, stopped, differences, strays,
+        stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
+    write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    Ok(passed)
+}

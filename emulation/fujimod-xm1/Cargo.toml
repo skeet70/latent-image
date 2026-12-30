@@ -130,6 +130,10 @@ name = "fujimod-xm1-calculation-oracle"
 path = "src/calculation_oracle.rs"
 
 [[bin]]
+name = "fujimod-xm1-message-replay"
+path = "src/message_replay.rs"
+
+[[bin]]
 name = "fujimod-xm1-time-oracle"
 path = "src/time_oracle.rs"
 

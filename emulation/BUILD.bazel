@@ -2018,6 +2018,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "message-replay",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-message-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "time-oracle",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-time-oracle"],
     visibility = ["//visibility:public"],
