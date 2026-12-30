@@ -16,8 +16,8 @@ impl TaskId {
 pub enum Origin {
     /// Task 43.
     Controller,
-    /// Stock's recording task, past task 43.
-    Recorder,
+    /// Stock code outside tasks 43, 47 and 48.
+    Outside,
     /// Code of task 47, in task 47.
     Exposure,
     /// A callback that one of the two image tasks handed out. It runs in an interrupt or in the task that answers.
@@ -204,8 +204,8 @@ operations! {
         Event32 = 0x4032, 4, Callback;
         Event33 = 0x4033, 36, Callback;
         ScalerStart = 0x4034, 4, Callback;
-        RecorderRequest36 = 0x4036, 4, Recorder;
-        RecorderRequest37 = 0x4037, 4, Recorder;
+        OutsideRequest36 = 0x4036, 4, Outside;
+        OutsideRequest37 = 0x4037, 4, Outside;
         ScalerProgress = 0x4038, 12, Callback;
         ScalerEvent39 = 0x4039, 12, Callback;
         ScalerEvent3a = 0x403a, 12, Callback;
@@ -213,7 +213,7 @@ operations! {
         ScalerEvent3c = 0x403c, 0, Callback;
         ScalerEvent3d = 0x403d, 24, Callback;
         FromExposure3f = 0x403f, 4, Exposure;
-        RecorderRequest40 = 0x4040, 4, Recorder;
+        OutsideRequest40 = 0x4040, 4, Outside;
         Request41 = 0x4041, 12, Controller;
         Event42 = 0x4042, 0, Callback;
         Request43 = 0x4043, 0, Controller;
@@ -228,11 +228,10 @@ impl ExposureOperation {
         match self {
             Self::Capture | Self::CaptureChange | Self::CaptureEnd => &[Output::Shutter, Output::Lens, Output::FlashTrigger],
             Self::AdjustmentCapture | Self::AdjustmentExposure | Self::LiveStart | Self::LiveStop => &[Output::Shutter, Output::Lens],
+            Self::ExposureStatisticsStart | Self::PressSequenceStart | Self::MeteredFramesStart | Self::AreaMeasurement => &[Output::Shutter, Output::Lens],
             Self::ImageUnitStart => &[Output::Shutter],
-            Self::ExposureStatisticsStart
-            | Self::ExposureStatisticsRelease
+            Self::ExposureStatisticsRelease
             | Self::PressImage
-            | Self::PressSequenceStart
             | Self::PressSequenceFrame
             | Self::PressSequenceScan
             | Self::PressSequenceNext
@@ -241,10 +240,8 @@ impl ExposureOperation {
             | Self::LiveRequest2f
             | Self::LiveRequest30
             | Self::LiveRequest33
-            | Self::MeteredFramesStart
             | Self::MeteredFramesEnd
-            | Self::MeteredFramesLens
-            | Self::AreaMeasurement => &[Output::Lens],
+            | Self::MeteredFramesLens => &[Output::Lens],
             Self::CleaningStart => &[Output::Cleaning],
             _ => &[],
         }
