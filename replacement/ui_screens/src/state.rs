@@ -71,12 +71,11 @@ impl Bank {
     pub const fn current(&self) -> BankSlot {
         self.current
     }
-    /// The entry after `slot`, the first after the last.
-    pub const fn after(&self, slot: BankSlot) -> BankSlot {
-        BankSlot((slot.0 + 1) % self.length)
+    pub(crate) fn slots(&self) -> impl ExactSizeIterator<Item = BankSlot> + Clone {
+        (0..self.length).map(BankSlot)
     }
     pub(crate) fn entries(&self) -> impl Iterator<Item = (BankSlot, Short)> + Clone + '_ {
-        (0u8..).map(BankSlot).zip(self.names[..usize::from(self.length)].iter().copied())
+        self.slots().map(|slot| (slot, self.name(slot)))
     }
     pub(crate) fn name(&self, slot: BankSlot) -> Short {
         self.names[usize::from(slot.0)]
@@ -139,6 +138,9 @@ impl FocusArea {
     /// Columns and rows from 0, left and top first.
     pub const fn new(column: u8, row: u8, size: AreaSize) -> Option<Self> {
         if column < Self::CELLS && row < Self::CELLS { Some(Self { column, row, size }) } else { None }
+    }
+    pub const fn sized(self, size: AreaSize) -> Self {
+        Self { size, ..self }
     }
     pub const fn column(self) -> u8 {
         self.column
@@ -257,6 +259,11 @@ impl ControlScreen {
 pub struct OpenTile(Tile);
 
 impl OpenTile {
+    pub const FIRST: Self = Self(Tile::WhiteBalance);
+
+    pub const fn tile(self) -> Tile {
+        self.0
+    }
     pub fn new(tile: Tile) -> Option<Self> {
         (tile != Tile::Bank).then_some(Self(tile))
     }

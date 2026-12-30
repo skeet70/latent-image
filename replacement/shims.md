@@ -508,6 +508,15 @@ Classification: `linked`. [Declarations](image5_load/shims.json).
 | Native resource, clock, route, task, marker and IRQ registration boundaries | trampoline into retained stock | retained RTOS/device services and the two published owned IRQ entry veneers | partly | the retained services and IRQ dispatcher accept direct owned typed interfaces | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Import, 11 symbols, 0 definite references) |
 | Fixed-image body bounds and zero-once private decoder state | veneer or carrier at a stock address | the existing fixed-image first-stage loader | partly | the composed loader and decoder share a typed image/BSS lifetime contract | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Publication, 5 symbols, 0 definite references) |
 
+## input
+
+Event and state types of the keys, dials and shutter button. They present no stock shape; stock's key codes stay in the driver.
+
+Classification: `module`. [Declarations](input/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## interface_initializer
 
 The core-1 interface publication after the loader-B completion wait.
@@ -1339,6 +1348,15 @@ Classification: `module`. [Declarations](trace/shims.json).
 | `XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports | C-ABI bridge between two owned units | the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds) | yes | the hooks call the trace crate directly in one Rust link, with no C-ABI names | required | unestablished | reference-only: The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest. |
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
+
+## ui_control
+
+The owned interface's screen changes: which screen is up and what a key, a dial or the shutter button does there. It presents no stock shape and names no stock address.
+
+Classification: `module`. [Declarations](ui_control/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## ui_drawing
 

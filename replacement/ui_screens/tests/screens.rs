@@ -123,10 +123,15 @@ fn a_high_dynamic_range_needs_its_sensitivity() {
 #[test]
 fn stored_codes_read_as_the_menus_showed_them() {
     let iso = |name| Ok(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
-    assert_eq!(Sensitivity::from_setting_code(8), iso("200"));
-    assert_eq!(Sensitivity::from_setting_code(23), iso("6400"));
+    assert_eq!(Sensitivity::from_setting_codes(1, 8), iso("200"));
+    assert_eq!(Sensitivity::from_setting_codes(1, 23), iso("6400"));
+    assert_eq!(Sensitivity::from_setting_codes(0, 2), Ok(Sensitivity::Auto { picked: None }));
     assert_eq!(DynamicRange::from_setting_code(1), Ok(DynamicRange::Dr100));
     assert_eq!(Drive::from_setting_code(1), Err(UnknownSettingCode(1)));
+    assert_eq!(WhiteBalance::from_setting_code(1), Ok(WhiteBalance::Fine));
+    assert_eq!(FocusMode::from_setting_code(2), Ok(FocusMode::Area));
+    assert_eq!(FocusMode::from_setting_code(3), Ok(FocusMode::Continuous));
+    assert_eq!(FileKind::from_setting_code(2), Ok(FileKind::Jpeg { quality: JpegQuality::Fine, with_raw: true }));
 }
 
 #[test]
@@ -149,6 +154,11 @@ fn compensation_ends_at_two_stops() {
 }
 
 #[test]
-fn holding_disp_back_does_nothing() {
-    assert_eq!(Key::DispBack.hold(), Some(Hold::Nothing));
+fn a_lower_sensitivity_takes_the_dynamic_range_with_it() {
+    let Screen::Control(at_c) = example("control-screen-custom-bank") else { panic!("a Control Screen") };
+    let iso = |name| Editor::Sensitivity(IsoChoice::Fixed(Iso::named(name).expect("an ISO step")));
+    assert_eq!(at_c.settings().effect_of(iso("200")), Ok(Effect::LowersRange(DynamicRange::Dr100)));
+    assert_eq!(at_c.settings().effect_of(iso("400")), Ok(Effect::Alone));
+    let Screen::Control(at_m) = example("control-screen") else { panic!("a Control Screen") };
+    assert!(at_m.settings().effect_of(Editor::DynamicRange(DynamicRange::Dr400)).is_err());
 }

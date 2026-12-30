@@ -118,7 +118,15 @@ choices! { WhiteBalance {
     Auto => "AUTO", Custom => "CUSTOM", Fine => "FINE", Shade => "SHADE", Fluorescent1 => "FLUOR 1", Fluorescent2 => "FLUOR 2",
     Fluorescent3 => "FLUOR 3", Incandescent => "INCAND",
 } }
-choices! { FocusMode { Single => "AF-S", Continuous => "AF-C", Manual => "MF" } }
+choices! {
+    FocusMode {
+        /// The movable point.
+        Area => "AF-S",
+        /// The camera picks among the points.
+        Multi => "AF-S MULTI",
+        Continuous => "AF-C", Manual => "MF",
+    }
+}
 choices! { Metering { Multi => "MULTI", Spot => "SPOT", Average => "AVERAGE" } }
 choices! {
     /// Any drive mode but single switches the flash off.
@@ -139,6 +147,12 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    /// The five file choices at this size and aspect, as the editor lists them. RAW alone has neither and takes L 3:2.
+    pub(crate) fn siblings(self) -> [Self; 5] {
+        let (size, aspect) = match self { Self::Jpeg { size, aspect, .. } => (size, aspect), Self::Raw => (ImageSize::Large, Aspect::ThreeTwo) };
+        let jpeg = |quality, with_raw| Self::Jpeg { size, aspect, quality, with_raw };
+        [jpeg(JpegQuality::Fine, false), jpeg(JpegQuality::Normal, false), jpeg(JpegQuality::Fine, true), jpeg(JpegQuality::Normal, true), Self::Raw]
+    }
     pub(crate) fn files(self) -> &'static str {
         match self {
             Self::Raw => "RAW",

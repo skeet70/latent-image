@@ -420,16 +420,8 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
         Editor::Flash(value) => choices(list, value),
         Editor::DynamicRange(value) => choices(list, value),
         Editor::Film(value) => choices(list, value),
-        Editor::Sensitivity(value) => {
-            let stops = Iso::ALL.iter().map(|iso| IsoChoice::Fixed(*iso)).chain([IsoChoice::Auto]);
-            choices_of(list, stops.map(|choice| (choice.label(), choice == value)));
-        }
-        Editor::Format(value) => {
-            let (size, aspect) = match value { ImageFormat::Jpeg { size, aspect, .. } => (size, aspect), ImageFormat::Raw => (ImageSize::Large, Aspect::ThreeTwo) };
-            let jpeg = |quality, with_raw| ImageFormat::Jpeg { size, aspect, quality, with_raw };
-            let formats = [jpeg(JpegQuality::Fine, false), jpeg(JpegQuality::Normal, false), jpeg(JpegQuality::Fine, true), jpeg(JpegQuality::Normal, true), ImageFormat::Raw];
-            choices_of(list, formats.into_iter().map(|format| (format.files().into(), format == value)));
-        }
+        Editor::Sensitivity(value) => choices_of(list, IsoChoice::all().map(|choice| (choice.label(), choice == value))),
+        Editor::Format(value) => choices_of(list, value.siblings().into_iter().map(|format| (format.files().into(), format == value))),
     }
 }
 
