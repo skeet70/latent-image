@@ -2,15 +2,17 @@
 
 -- | Stock against the fixed-bank IRQ, mask and cache bodies in both domains, with mutants.
 -- Takes --runner, --loader-{a,b}, --carrier-{a,b}-{slots,mask-cache,controller,define},
--- --bank-{a,b}, --results and an optional --cache-root.
+-- --bank-{a,b}, --results and an optional --cache-root. --in-place-{a,b} FFBOOT with --in-place-{a,b}-symbols runs only
+-- the named domains, over the composed image's loaders.
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (filterM, forM, forM_, unless)
 import Data.Aeson (encode, object, (.=))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
+import Emulation.OwnedCase (readWordAt)
 import Emulation.Sha256 (sha256, sha256File, sha256Hex)
 import FujiAF.Host (failH)
 import FujiAF.StorageBudget (checkStorageBudget)
@@ -56,6 +58,49 @@ mutants domain =
     at a b = bankOrigin + if domain == DomainA then a else b
     leaveWord = if domain == DomainA then 0xee0d_2f50 else 0xee0d_3f50
 
+-- | A word unique in one in-place body, its replacement and the case that must fail.
+data InPlaceMutant = InPlaceMutant String String String Word32 Word32
+
+inPlaceMutants :: [InPlaceMutant]
+inPlaceMutants =
+  [ InPlaceMutant "raise-bit" "irq_raise" "raise-0-5" 0xe3a0_3001 0xe3a0_3002
+  , InPlaceMutant "clear-order-first" "irq_clear" "clear-0-5" 0xe582_10a0 0xe582_10e0
+  , InPlaceMutant "clear-order-second" "irq_clear" "clear-0-5" 0xe582_10e0 0xe582_10a0
+  , InPlaceMutant "clean-line-op" "cache_clean_data_range" "dcache-clean-aligned" 0xee07_0f3a 0xee07_0f3e
+  , InPlaceMutant "clean-set-way-op" "cache_clean_data_range" "dcache-clean-whole-four-way" 0xee07_6f5a 0xee07_6f5e
+  , InPlaceMutant "icache-enable-invalidate" "cache_enable_instruction" "enable-icache-off" 0xee0f_1f15 0xe320_f000
+  , InPlaceMutant "dcache-disable-isb" "cache_disable_data" "disable-dcache-on" 0xf57f_f06f 0xe320_f000
+  , InPlaceMutant "restore-irq-unmask" "mask_restore_irq_fiq" "restore-irq-fiq-i-open" 0xf10c_0080 0xf108_0080
+  , InPlaceMutant "enable-config-store" "irq_enable" "enable-flag-zero-primary" 0xe582_4060 0xe582_4064
+  , InPlaceMutant "configure-priority-limit" "irq_configure" "configure-priority-16" 0x9353_000f 0x9353_0010
+  , InPlaceMutant "disable-clear" "irq_disable" "disable-line-5-primary" 0xe583_20e0 0xe583_20c0
+  , InPlaceMutant "clear-pending-lost" "irq_clear_pending" "clear-pending-primary-5" 0xe780_2101 0xe320_f000
+  , InPlaceMutant "define-refusal" "irq_define" "define-zero-handler" 0x13e0_0010 0x13e0_0011
+  , InPlaceMutant "slot-enable-refusal" "irq_slot_enable" "slot-enable-line-128" 0x13e0_0004 0x13e0_0005
+  , InPlaceMutant "leave-tpidrurw" "irq_leave" "leave-outer-primary" 0xee0d_4f50 0xe320_f000
+  , InPlaceMutant "leave-end" "irq_leave" "leave-outer-primary" 0xe580_2200 0xe320_f000
+  , InPlaceMutant "enter-uncounted" "irq_enter" "enter-line-37-primary" 0xe58c_3000 0xe320_f000
+  , InPlaceMutant "raise-lost" "irq_raise" "raise-0-5" 0xe782_3001 0xe320_f000
+  , InPlaceMutant "disable-left-enabled" "irq_disable" "disable-line-5-primary" 0xe583_20a0 0xe320_f000
+  , InPlaceMutant "define-priority-15" "irq_define" "define-handler" 0xe591_3008 0xe3a0_300f
+  , InPlaceMutant "enter-refusal-uncounted" "irq_enter" "enter-marker-vector-primary" 0xe580_1000 0xe320_f000
+  , InPlaceMutant "enter-last-group" "irq_enter" "enter-no-active-primary" 0xe372_009f 0xe372_007f
+  , InPlaceMutant "enter-nested-active" "irq_enter" "enter-nested-120-primary" 0x2184_1001 0xe320_f000
+  ]
+
+locate :: Domain -> Image -> [Platform.AggregateSymbol] -> InPlaceMutant -> IO Mutant
+locate domain (Image start bytes) symbols (InPlaceMutant name body subject expected replacement) = do
+  symbol <- findSymbol ("xm1_rtos_" ++ body ++ (if domain == DomainA then "_a" else "_b")) symbols
+  let at = Platform.symbolAddress symbol
+  case [address | address <- [at, at + 4 .. at + Platform.symbolSize symbol - 4], readWordAt bytes (fromIntegral (address - start)) == expected] of
+    [address] -> pure (Mutant name subject address expected replacement)
+    sites -> failH (name ++ ": " ++ show (length sites) ++ " sites in " ++ body)
+
+-- | Loader A extents of the seven entries KD5 owns, which must hold stock's bytes: save and restore I, the mask tails,
+-- identity, the empty handler, core index with initialize and configure, enable.
+stockExtents :: [(Word32, Word32)]
+stockExtents = [(0x42574, 0x42588), (0x4259c, 0x425c8), (0x427b8, 0x427d4), (0x42840, 0x42a98), (0x42b00, 0x42eb0)]
+
 readSymbols :: FilePath -> IO [Platform.AggregateSymbol]
 readSymbols path = B.readFile path >>= either failH pure . Platform.parseAggregateSymbols
 
@@ -93,15 +138,18 @@ main = do
   unless (sha256Hex digestB == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") (failH (loaderB ++ " is not the pinned X-M1 1.50 loader"))
   stockA <- Image 0x40000 <$> B.readFile loaderA
   stockB <- Image 0xd0000 <$> B.readFile loaderB
-  (ownedA, mutantsA) <- ownedFor DomainA stockA
-  (ownedB, mutantsB) <- ownedFor DomainB stockB
+  inPlace <- filterM (fmap (maybe False (const True)) . optional . ("--in-place-" ++) . domainLabel) [DomainA, DomainB]
+  let selected = if null inPlace then [DomainA, DomainB] else inPlace
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
   createDirectoryIfMissing True batchRoot
   createDirectoryIfMissing True (takeDirectory resultsPath)
-  runA <- runBankSuite runner cacheRoot batchRoot DomainA stockA ownedA mutantsA
-  runB <- runBankSuite runner cacheRoot batchRoot DomainB stockB ownedB mutantsB
-  let runs = [runA, runB]
+  suites <- forM selected $ \domain -> do
+    let stock = if domain == DomainA then stockA else stockB
+    (owned, controls) <- ownedFor domain stock
+    run <- runBankSuite runner cacheRoot batchRoot domain stock owned controls
+    pure (run, (domainLabel domain, sha256Hex (sha256 (imageBytes (ownedImage owned)))))
+  let runs = map fst suites
       failures =
         [(domainLabel (suiteDomain run), name, outcomeText result) | run <- runs, (name, result) <- suiteCases run, result /= Right []]
           ++ [(domainLabel (suiteDomain run), "mutant " ++ name, message) | run <- runs, (name, Left message) <- suiteMutants run]
@@ -115,8 +163,7 @@ main = do
               object
                 [ "loader_a_sha256" .= sha256Hex digestA
                 , "loader_b_sha256" .= sha256Hex digestB
-                , "owned_a_sha256" .= sha256Hex (sha256 (imageBytes (ownedImage ownedA)))
-                , "owned_b_sha256" .= sha256Hex (sha256 (imageBytes (ownedImage ownedB)))
+                , "owned_sha256" .= [object ["domain" .= label, "sha256" .= digest] | (_, (label, digest)) <- suites]
                 ]
           , "cases" .=
               [ object ["domain" .= domainLabel (suiteDomain run), "case" .= name, "result" .= outcomeText result]
@@ -145,7 +192,19 @@ main = do
     ownedFor domain stock = do
       let label = domainLabel domain
       stagedPath <- optional ("--staged-" ++ label)
+      inPlacePath <- optional ("--in-place-" ++ label)
       case stagedPath of
+        _ | Just path <- inPlacePath -> do
+          -- An FFBOOT, whose loaders lie at their load addresses.
+          loader <- Image (imageBase stock) . B.take (B.length (imageBytes stock)) . B.drop (fromIntegral (imageBase stock)) <$> B.readFile path
+          let shift = imageBase stock - 0x40000
+              extent (Image start bytes) (low, high) = B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low + shift - start)) bytes)
+          unless (all (\span' -> extent loader span' == extent stock span') stockExtents) (failH "an entry declared stock differs from stock")
+          symbols <- required ("--in-place-" ++ label ++ "-symbols") >>= readSymbols
+          controls <- mapM (locate domain loader symbols) inPlaceMutants
+          enable <- findSymbol ("xm1_rtos_irq_enable_" ++ label) symbols
+          configure <- findSymbol ("xm1_rtos_irq_configure_" ++ label) symbols
+          pure (InPlace loader [(0x42b00 + shift, Platform.symbolAddress enable), (0x429ac + shift, Platform.symbolAddress configure)], controls)
         Nothing -> do
           pieces <- mapM (\(name, a, b) -> Image (if domain == DomainA then a else b) <$> (required ("--carrier-" ++ label ++ "-" ++ name) >>= B.readFile)) carrierBases
           bank <- Image bankOrigin <$> (required ("--bank-" ++ label) >>= B.readFile)

@@ -26,23 +26,24 @@ data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
 data Aggregate = Aggregate { aggregateImage :: Agg.AggregateImage, aggregateSymbols :: [Agg.AggregateSymbol], aggregatePlacements :: [Agg.SectionPlacement], aggregateCarriers :: [Regions.Extent] }
 
--- | K2: the owned image is staged loader A, over the stock scheduler and helpers, with its bodies in a bank
+-- | K2: the owned image is a staged loader, over the stock scheduler and helpers, with its bodies in a bank
 -- image.
 -- | `stagedHelperBank` is K5's helper bank body when the image owns the five wait helpers behind entry stubs;
 -- `stagedSliceBanks` are later slices' bank bodies (K9), whose entry veneers lie in stock extents already listed.
 data Staged = Staged { stagedBank :: Maybe Image, stagedHelperBank :: Maybe Image, stagedSliceBanks :: [Image] }
 
--- | The stock loader-A bodies a staged K2 image retains and its bodies call: the helpers outside the retired
--- ring run, each CPSR mask entry and its two tails, and the divider.
--- | K5's retired helper runs, arm and release then forced release and both enqueues.
-inHelperRuns :: Word32 -> Bool
-inHelperRuns address = (address >= 0x444e4 && address < 0x44634) || (address >= 0x44744 && address < 0x449c0)
+-- | The stock bodies a staged K2 image retains and its bodies call: the helpers outside the retired ring run, each CPSR
+-- mask entry and its two tails, and the divider.
+stagedHelpers :: Domain -> [(Word32, Word32)]
+stagedHelpers domain =
+  [helper | helper@(address, _) <- helperFunctions domain, address /= masks, address < ring || address >= ring + 0x1ae0]
+    ++ [(masks, 8), (masks + 8, 12), (masks + 0x14, 8), (masks + 0x1c, 12), (masks + 0x3c, 0x14), (masks + 0x50, 0x18)]
+    ++ [(divider, 244), (divider + 0xf4, 32)]
+  where
+    (masks, ring, divider) = if domain == DomainA then (0x42560, 0x48edc, 0x4d978) else (0xd2560, 0xd8e9c, 0xdd93c)
 
-stagedHelpers :: [(Word32, Word32)]
-stagedHelpers =
-  [helper | helper@(address, _) <- helperFunctions DomainA, address /= 0x42560, address < 0x48edc || address >= 0x4a9bc]
-    ++ [(0x42560, 8), (0x42568, 12), (0x42574, 8), (0x4257c, 12), (0x4259c, 0x14), (0x425b0, 0x18)]
-    ++ [(0x4d978, 244), (0x4da6c, 32)]
+stagedSideOf :: Domain -> Agg.StagedSide
+stagedSideOf domain = if domain == DomainA then Agg.stagedSideA else Agg.stagedSideB
 
 -- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
 queueProgressBase, queueProgressBytes :: Word32
@@ -859,7 +860,8 @@ pages facts domain one =
   , page "actor-stack" actorStackLow (fromIntegral (actorStackHigh - actorStackLow)) ReadWrite
   , page "exit" exitAddress 0x10 ReadExecute
   , page "queue-progress" queueProgressBase (fromIntegral queueProgressBytes) ReadWrite
-  , page "helper-progress" 0x40b20000 0xc00 ReadWrite
+  , page "helper-progress" 0x40b20000 0x1000 ReadWrite
+  , page "domain-b-progress" (fst Agg.domainBPages) (fromIntegral (snd Agg.domainBPages)) ReadWrite
   , Page (RegionId "bank-a") (GuestAddress (fromIntegral (bank DomainA))) 4 Device (B.replicate 4 0)
   , Page (RegionId "bank-b") (GuestAddress (fromIntegral (bank DomainB))) 4 Device (B.replicate 4 0)
   , Page (RegionId "caller-frame") (GuestAddress (fromIntegral stackPointer)) (B.length callerBytes) ReadWrite callerBytes
@@ -920,11 +922,11 @@ caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockI
       actorFunction ++ wrapperFunction ++
         if owned then case (aggregate, staged) of
           (Just _, _) -> aggregateFunctions ++ filter retained (helperFunctions domain)
-          (Nothing, Just (Staged _ Nothing banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers
+          (Nothing, Just (Staged _ Nothing banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers domain
             ++ map span' banks
           (Nothing, Just (Staged _ (Just body) banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)]
-            ++ [helper | helper@(address, _) <- stagedHelpers, not (inHelperRuns address)]
-            ++ [(stub, 16) | stub <- [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4]]
+            ++ [helper | helper@(address, _) <- stagedHelpers domain, not (any (\(low, size) -> address >= low && address < low + size) (Agg.sideHelperRuns (stagedSideOf domain)))]
+            ++ [(stub, 16) | stub <- Agg.sideHelperEntries (stagedSideOf domain)]
             ++ map span' (body : banks)
           (Nothing, Nothing) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
         else extents domain)
