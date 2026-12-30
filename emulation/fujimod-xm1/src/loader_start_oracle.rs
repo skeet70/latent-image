@@ -442,7 +442,7 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
     if images.loader.core == 1 { return waits(images, mutation, executed); }
     let mut checks = Vec::new();
     for (name, holds, half_bit) in [("core 1 missing: code 6 after 10 s", false, 10), ("core 1 missing: a still fault frame loses the lamp after 2 s", true, 10),
-        ("core 1 missing: a still fault frame with half-bits of 1 s", true, 100), ("core 1 missing: an endless half-bit", true, 0xffff_ffff)] {
+        ("core 1 missing: a still fault frame with half-bits of 1 s", true, 100), ("core 1 missing: the longest half-bit, the lamp given back after 30 s", true, 0xffff_ffff)] {
         let mut guest = Guest::open(images, Role::Owned, mutation)?;
         guest.put(HALF_BIT, &[half_bit])?;
         guest.put(PAGE, &[0xa5a5_a5a5; 5])?;
@@ -451,15 +451,14 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
         guest.put(OWNER, &[if holds { 2 } else { 0 }])?;
         guest.put(PEER_STEP, &[7])?;
         (guest.state().peer.after, guest.state().per_read, guest.state().count) = (None, 750, 0xffff_0000);
-        // The release of an endless wait is core 1's, given back once the timer has run 40 s.
-        guest.state().gives_back = (half_bit == 0xffff_ffff).then_some(40 * 187_500);
+        guest.state().gives_back = (half_bit == 0xffff_ffff).then_some(30 * 187_500);
         guest.call(images.loader.service(ENTRY), [PHASE; 4], SVC)?;
         let page = words(&*guest.cpu, PAGE, 5)?;
         let (released, owner) = (words(&*guest.cpu, MEETING, 1)?[0], words(&*guest.cpu, OWNER, 1)?[0]);
         let lamp = words(&*guest.cpu, LAMP_LEVEL, 2)?;
         let state = guest.state();
         let waited = state.count.wrapping_sub(page[3]);
-        let expected = match (holds, half_bit) { (false, _) => 1_875_000, (_, 10) => 2_250_000, (_, 100) => 2_625_000, _ => 7_500_000 };
+        let expected = match (holds, half_bit) { (false, _) => 1_875_000, (_, 10) => 2_250_000, (_, 100) => 2_625_000, _ => 5_625_000 };
         executed.append(&mut state.executed);
         checks.push((name, state.ended == Some(MEETING_MISSED) && lamp == [1, 1] && page[0] == 0x80 && page[4] == 0 && released == 0 && owner == if holds && half_bit != 0xffff_ffff { 2 } else { 1 } && (expected - 5_000..expected + 5_000).contains(&waited)));
     }

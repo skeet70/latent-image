@@ -6,6 +6,7 @@ xm1_rust_staticlib(
     name = "record-failure-rust",
     src = "lib.rs",
     crate_name = "xm1_record_failure",
+    data = ["//replacement/trace/wire:src/lib.rs"],
 )
 
 xm1_rust_elf(
@@ -21,5 +22,8 @@ xm1_rust_host_test(
     name = "record-failure-tests",
     src = "lib.rs",
     crate_name = "xm1_record_failure",
-    data = ["tests.rs"],
+    data = [
+        "tests.rs",
+        "//replacement/trace/wire:src/lib.rs",
+    ],
 )

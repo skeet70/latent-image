@@ -3,14 +3,21 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[path = "../trace/wire/src/lib.rs"]
+#[allow(dead_code)]
+mod wire;
+
 #[cfg(test)]
 mod tests;
+
+use wire::witness_progress;
 
 const TIMER: u32 = 0xfff9_1000;
 const LAMP_PAD: u32 = 0xfff8_93c0;
 /// Holds `PEER_PENDING` until core 1 finishes its record, its last use of the serial link.
 const PEER_CELL: u32 = 0x4002_0004;
 const PEER_PENDING: u32 = 0x22b;
+const PEER_FAULTS: u32 = witness_progress::ALIAS | witness_progress::FAULTS_B;
 
 /// Pad writes carry a write mask in the upper half. Pin 2 low lights the lamp.
 const LAMP_LIT: u32 = 0x0004_0000;
@@ -171,9 +178,6 @@ impl SwitchWatch {
         false
     }
 }
-
-/// The witness's count of core 1's faults, in the low half.
-const PEER_FAULTS: u32 = 0x40b2_064c;
 
 pub fn meeting_failure(registers: &mut impl Registers) -> Failure {
     match registers.read(PEER_FAULTS) & 0xffff {

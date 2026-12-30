@@ -17,11 +17,14 @@ const fn seconds(count: u32) -> u32 {
 pub const PEER_LIMIT: u32 = seconds(10);
 const STALLED_HALF_BITS: u32 = 4;
 const SHORTEST_STALL: u32 = seconds(2);
+const LONGEST_STALL: u32 = seconds(40);
+/// Polls that read an unchanged count before a tick is taken to have passed. A poll takes about 0.3 us.
+const STILL_POLLS: u32 = 1 << 15;
 
 /// How long core 1's fault frame may stand still, for half-bits of `ticks` ticks.
 #[inline(always)]
 pub fn stalled_frame(ticks: u32) -> u32 {
-    ticks.saturating_mul(STALLED_HALF_BITS * TIMER_COUNTS_PER_TICK).max(SHORTEST_STALL)
+    ticks.saturating_mul(STALLED_HALF_BITS * TIMER_COUNTS_PER_TICK).clamp(SHORTEST_STALL, LONGEST_STALL)
 }
 
 pub trait Lamp {
@@ -33,9 +36,11 @@ pub trait Lamp {
     fn half_bit(&self) -> u32;
 }
 
-/// The meeting's words lie in the log area, which the start has cleared.
 #[inline(always)]
 pub fn open<M: Machine>(machine: &M) {
+    for word in [RELEASED, PRIMARY_HERE, PEER_HERE] {
+        machine.store(word, 0);
+    }
     machine.store(OPEN, KEY);
     machine.barrier();
     machine.store(shared::CORE1_RELEASE, 1);
@@ -45,20 +50,45 @@ pub fn open<M: Machine>(machine: &M) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PeerMissing;
 
-#[inline(always)]
-fn since<M: Machine>(machine: &M, start: u32) -> u32 {
-    machine.load(shared::TIMER_COUNT).wrapping_sub(start)
+/// Time on timer 0, which also passes, slower, while the timer stands still.
+struct Elapsed {
+    last: u32,
+    counts: u32,
+    still: u32,
+}
+
+impl Elapsed {
+    #[inline(always)]
+    fn start<M: Machine>(machine: &M) -> Self {
+        Elapsed { last: machine.load(shared::TIMER_COUNT), counts: 0, still: 0 }
+    }
+
+    #[inline(always)]
+    fn now<M: Machine>(&mut self, machine: &M) -> u32 {
+        let count = machine.load(shared::TIMER_COUNT);
+        let mut passed = count.wrapping_sub(self.last);
+        self.last = count;
+        self.still += 1;
+        if passed != 0 {
+            self.still = 0;
+        } else if self.still == STILL_POLLS {
+            self.still = 0;
+            passed = TIMER_COUNTS_PER_TICK;
+        }
+        self.counts = self.counts.saturating_add(passed);
+        self.counts
+    }
 }
 
 /// After an error `RELEASED` stays 0, and a late core 1 waits on it.
 #[inline(always)]
 pub fn meet<M: Machine>(machine: &M) -> Result<(), PeerMissing> {
     machine.store(PRIMARY_HERE, 1);
-    let start = machine.load(shared::TIMER_COUNT);
-    machine.store(WAIT_BEGAN, start);
+    let mut elapsed = Elapsed::start(machine);
+    machine.store(WAIT_BEGAN, elapsed.last);
     loop {
         // An arrival at the limit still counts.
-        let expired = since(machine, start) >= PEER_LIMIT;
+        let expired = elapsed.now(machine) >= PEER_LIMIT;
         if machine.load(PEER_HERE) == 1 {
             break;
         }
@@ -97,13 +127,13 @@ pub fn arrive<M: Machine>(machine: &M) {
 #[inline(always)]
 pub fn take_lamp<M: Machine + Lamp>(machine: &M) {
     let mut step = machine.peer_frame_step();
-    let mut changed = machine.load(shared::TIMER_COUNT);
+    let mut still = Elapsed::start(machine);
     let limit = stalled_frame(machine.half_bit());
-    while !machine.claim() && since(machine, changed) < limit {
+    while !machine.claim() && still.now(machine) < limit {
         let now = machine.peer_frame_step();
         if now != step {
             step = now;
-            changed = machine.load(shared::TIMER_COUNT);
+            still = Elapsed::start(machine);
         }
     }
 }

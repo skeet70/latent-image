@@ -855,6 +855,8 @@ pub mod witness_progress {
     pub const LAMP_STORES: u32 = BASE + 0x1c;
     pub const HALF_BIT: u32 = BASE + 0x08;
     pub const CORE1_FAULT_STEP: u32 = CORE1 + 0x30;
+    /// Core 1's fault count, in the low half.
+    pub const FAULTS_B: u32 = BASE + 0x4c;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;

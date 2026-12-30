@@ -102,6 +102,23 @@ fn a_missing_core_1_ends_the_wait_at_ten_seconds_and_is_never_let_go() {
 }
 
 #[test]
+fn a_stopped_timer_ends_both_waits() {
+    let mut board = Board::new(None);
+    (board.pace, board.held_until) = (0, None);
+    open(&board);
+    assert_eq!(meet(&board), Err(PeerMissing));
+    take_lamp(&board);
+}
+
+#[test]
+fn a_wild_half_bit_does_not_hold_core_0_for_longer_than_forty_seconds() {
+    let mut board = Board::new(None);
+    (board.half_bit, board.held_until, board.frame_ends) = (u32::MAX / 2000, None, 0);
+    take_lamp(&board);
+    assert!((40 * SECOND..41 * SECOND).contains(&board.passed()));
+}
+
+#[test]
 fn a_moving_fault_frame_keeps_the_lamp_and_a_still_one_does_not() {
     for half_bit in [10, 300] {
         let mut board = Board::new(None);
