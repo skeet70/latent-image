@@ -1,13 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Per-endpoint SPI1 comparison of scanout-pair roles recorded with the chip-select ports and a watch at 0x64a7f8.
+-- | Per-endpoint SPI1 comparison of scanout-pair roles recorded with the chip-select ports and a watch at 0x65722c.
 --
 -- Usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS [--cut LABEL] PAIR..., where each PAIR names INPUTS/PAIR-stock and
 -- INPUTS/PAIR-owned, each holding receipt.json, extra-banks.json and store-hits.json.
 --
--- A transfer starts at the SPI1 store at pc 0x64a7f8 (driver_open_output_descriptor); the store-hits.json entries
--- at that pc whose r2 (the store's address) lies in the SPI1 bank are those stores in order, giving each transfer's task and
--- stack. The endpoint is the first chip-select store after the start: port 11 (0xfff892c0) is the LCD; port 12
+-- A transfer starts at the port driver's SPI1 store to +0x08 that follows one to +0x00 (the last port's close) or none.
+-- Open first gets its handle from 0x65722c with the port held, so the store-hits.json entries there with r0 1 and the
+-- handle table in r2 are the transfers in order, giving each its task and stack. A recording without them gives the hits
+-- at stock's first store, 0x64a7f8, with r2 in the SPI1 bank. The endpoint is the first chip-select store after the start: port 11 (0xfff892c0) is the LCD; port 12
 -- (0xfff89300) is the codec when the transfer's first clock store has low half 4, otherwise backup. Each transfer's
 -- sequence is its ordered SPI1 and chip-select stores, address and value. A chip-select store is a store to either
 -- port whose write mask holds bit 3 (0x80000); port 11 bit 2 is the SPI0 charge endpoint's select. Rows stop at the
@@ -33,11 +34,16 @@ import Numeric (showHex)
 import System.Environment (getArgs)
 import System.Exit (die)
 
-start, spi1Low, spi1High, clockPort, dataPort, lcdSelect, port12Select, selectMask, imageBase :: Integer
+allocator, handles, driverLow, driverHigh, start, spi1Low, spi1High, clockPort, interruptPort, dataPort, lcdSelect, port12Select, selectMask, imageBase :: Integer
+allocator = 0x65722c
+handles = 0x409c2664
+driverLow = 0x64a614
+driverHigh = 0x64dc00
 start = 0x64a7f8
 spi1Low = 0xfff84040
 spi1High = 0xfff84080
 clockPort = 0xfff84044
+interruptPort = 0xfff84048
 dataPort = 0xfff8405c
 lcdSelect = 0xfff892c0
 port12Select = 0xfff89300
@@ -104,8 +110,10 @@ spi1Hits directory = do
     registers <- o .: "registers"
     pc <- o .: "pc"
     hit <- Hit <$> o .: "task" <*> o .: "tick" <*> o .: "stack"
-    pure (pc :: Integer, registers !! 2 :: Integer, hit)
-  pure [hit | (pc, address, hit) <- hits, pc == start, spi1Low <= address, address < spi1High]
+    pure (pc :: Integer, registers :: [Integer], hit)
+  let opens = [hit | (pc, port : _ : table : _, hit) <- hits, pc == allocator, port == 1, table == handles]
+      stores = [hit | (pc, _ : _ : address : _, hit) <- hits, pc == start, spi1Low <= address, address < spi1High]
+  pure (if null opens then stores else opens)
 
 -- | A stack word is a return address when the id4 word before it is an A32 BL.
 isReturn :: B.ByteString -> Integer -> Bool
@@ -123,16 +131,17 @@ transfers image chosen directory = do
   bytes <- B.readFile (directory ++ "/extra-banks.json")
   rows <- either die pure (mapM parseRow (take cut (flatObjects bytes)))
   hits <- spi1Hits directory
-  let collected = reverse (finish (foldl step (Nothing, []) rows))
-      finish (current, done) = maybe done (: done) current
-      step (current, done) row
-        | not (rowWrite row) || rowCpu row /= 0 = (current, done)
-        | not inSpi1 && (address `notElem` [lcdSelect, port12Select] || rowValue row .&. selectMask == 0) = (current, done)
-        | inSpi1 && rowPc row == start = let closed = maybe done (: done) current in (Just (record (fresh (length closed))), closed)
-        | otherwise = (record <$> current, done)
+  let collected = reverse (finish (foldl step (spi1Low, Nothing, []) rows))
+      finish (_, current, done) = maybe done (: done) current
+      step state@(before, current, done) row
+        | not (rowWrite row) || rowCpu row /= 0 = state
+        | not inSpi1 && (address `notElem` [lcdSelect, port12Select] || rowValue row .&. selectMask == 0) = state
+        | opens = let closed = maybe done (: done) current in (address, Just (record (fresh (length closed))), closed)
+        | otherwise = (if inSpi1 then address else before, record <$> current, done)
         where
           address = rowAddress row
           inSpi1 = spi1Low <= address && address < spi1High
+          opens = address == interruptPort && before == spi1Low && driverLow <= rowPc row && rowPc row < driverHigh
           fresh index = Transfer index Nothing Nothing [] "" Null Null []
           record t = t
             { transferStores = (address, rowValue row) : transferStores t

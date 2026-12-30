@@ -1,0 +1,341 @@
+Attach a declared HDMI television during a run, with its own capability blocks
+and one of four answers: complete, silent, not-ready, failing(n).
+
+diff --git a/crates/emulator-devices/src/capability.rs b/crates/emulator-devices/src/capability.rs
+index b65d599..cad43df 100644
+--- a/crates/emulator-devices/src/capability.rs
++++ b/crates/emulator-devices/src/capability.rs
+@@ -59,6 +59,7 @@ impl Capability for dyn TouchPanel {
+ /// An HDMI transmitter's hot-plug input.
+ pub trait HdmiOutput {
+     fn set_connected(&mut self, cx: &mut Cx<'_>, connected: bool);
++    fn attach(&mut self, cx: &mut Cx<'_>, television: &crate::parts::hdmi_sink::Television) -> Result<(), String>;
+ }
+ impl Capability for dyn HdmiOutput {
+     fn of(device: &dyn Device) -> Option<&Self> {
+diff --git a/crates/emulator-devices/src/parts/hdmi_sink.rs b/crates/emulator-devices/src/parts/hdmi_sink.rs
+index 96db204..3d2df0d 100644
+--- a/crates/emulator-devices/src/parts/hdmi_sink.rs
++++ b/crates/emulator-devices/src/parts/hdmi_sink.rs
+@@ -12,10 +12,37 @@ pub struct Options {
+     pub connected: bool,
+ }
+ 
++/// How a television answers the transmitter.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Answer {
++    #[default]
++    Complete,
++    /// A block read never ends.
++    Silent,
++    /// The transmitter's ready bits stay clear.
++    NotReady,
++    /// This many block reads end with an error.
++    Failing(u32),
++}
++
++/// A television that the host attaches during a run.
++#[derive(Clone, Debug)]
++pub struct Television {
++    pub edid: Vec<u8>,
++    pub answer: Answer,
++}
++
+ #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+ struct State {
+     edid: Vec<u8>,
+     connected: bool,
++    #[serde(default)]
++    answer: Answer,
++}
++
++fn whole_blocks(edid: &[u8]) -> bool {
++    edid.len() % 128 == 0 && edid.len() <= 512
+ }
+ 
+ /// A cable-state input and a bounded source of EDID blocks.
+@@ -26,7 +53,7 @@ pub struct HdmiSink {
+ 
+ impl HdmiSink {
+     pub fn new(options: Options) -> Result<Self, String> {
+-        if !options.edid.is_empty() && (options.edid.len() % 128 != 0 || options.edid.len() > 512) {
++        if !whole_blocks(&options.edid) {
+             return Err("HDMI EDID must contain one to four whole 128-byte blocks".into());
+         }
+         if options.connected && options.edid.is_empty() {
+@@ -36,6 +63,7 @@ impl HdmiSink {
+             state: State {
+                 edid: options.edid,
+                 connected: options.connected,
++                answer: Answer::Complete,
+             },
+         })
+     }
+@@ -48,6 +76,38 @@ impl HdmiSink {
+         self.state.connected = connected;
+     }
+ 
++    pub fn attach(&mut self, television: &Television) -> Result<(), String> {
++        if self.state.connected {
++            return Err("an HDMI sink is already connected".into());
++        }
++        if television.edid.is_empty() || !whole_blocks(&television.edid) {
++            return Err("HDMI EDID must contain one to four whole 128-byte blocks".into());
++        }
++        self.state = State {
++            edid: television.edid.clone(),
++            connected: true,
++            answer: television.answer,
++        };
++        Ok(())
++    }
++
++    pub fn ready(&self) -> bool {
++        self.state.connected && self.state.answer != Answer::NotReady
++    }
++
++    pub fn silent(&self) -> bool {
++        self.state.answer == Answer::Silent
++    }
++
++    /// Ends one block read and counts it against `Answer::Failing`.
++    pub fn answer_read(&mut self, segment: u32, offset: u32) -> Result<[u8; 128], String> {
++        if let Answer::Failing(left @ 1..) = self.state.answer {
++            self.state.answer = Answer::Failing(left - 1);
++            return Err("the declared HDMI sink fails this read".into());
++        }
++        self.read_block(segment, offset)
++    }
++
+     /// Read one 128-byte block using the segment and offset registers.
+     pub fn read_block(&self, segment: u32, offset: u32) -> Result<[u8; 128], String> {
+         if !self.state.connected {
+@@ -66,21 +126,19 @@ impl HdmiSink {
+     }
+ 
+     pub fn save(&self) -> Value {
+-        json!({"edid": self.state.edid, "connected": self.state.connected})
++        json!({"edid": self.state.edid, "connected": self.state.connected, "answer": self.state.answer})
+     }
+ 
+     pub fn restore(&mut self, value: &Value) -> Result<(), String> {
+         let state: State = serde_json::from_value(value.clone())
+             .map_err(|error| format!("invalid HDMI sink state: {error}"))?;
+-        if state.edid != self.state.edid
+-            || !state.edid.is_empty() && (state.edid.len() % 128 != 0 || state.edid.len() > 512)
+-        {
+-            return Err("HDMI sink EDID differs from checkpoint".into());
++        if !whole_blocks(&state.edid) {
++            return Err("HDMI EDID must contain one to four whole 128-byte blocks".into());
+         }
+         if state.connected && state.edid.is_empty() {
+             return Err("connected HDMI sink has no EDID".into());
+         }
+-        self.state.connected = state.connected;
++        self.state = state;
+         Ok(())
+     }
+ }
+@@ -106,6 +164,10 @@ impl Input {
+     pub fn set_connected(&mut self, connected: bool) {
+         self.sink.set_connected(connected);
+     }
++
++    pub fn attach(&mut self, television: &Television) -> Result<(), String> {
++        self.sink.attach(television)
++    }
+ }
+ 
+ impl Device for Input {
+@@ -165,6 +227,19 @@ mod tests {
+         assert!(restored.connected());
+     }
+ 
++    #[test]
++    fn a_failing_television_answers_after_its_errors_and_a_checkpoint_keeps_the_count() {
++        let mut sink = HdmiSink::new(Options::default()).unwrap();
++        let television = Television { edid: vec![7; 128], answer: Answer::Failing(2) };
++        sink.attach(&television).unwrap();
++        assert!(sink.attach(&television).is_err());
++        assert!(sink.answer_read(0, 0).is_err());
++        let mut restored = HdmiSink::new(Options::default()).unwrap();
++        restored.restore(&sink.save()).unwrap();
++        assert!(restored.answer_read(0, 0).is_err());
++        assert_eq!(restored.answer_read(0, 0), Ok([7; 128]));
++    }
++
+     #[test]
+     fn rejects_missing_or_partial_edid_for_connected_sink() {
+         assert!(
+diff --git a/crates/emulator-exr2-io/src/hdmi/transmitter.rs b/crates/emulator-exr2-io/src/hdmi/transmitter.rs
+index 762d979..c6f2b26 100644
+--- a/crates/emulator-exr2-io/src/hdmi/transmitter.rs
++++ b/crates/emulator-exr2-io/src/hdmi/transmitter.rs
+@@ -4,7 +4,7 @@
+ //! attached sink supplies cable state and EDID bytes; status timing and DDC
+ //! completion use guest virtual time. No transmitter lock or pixel output is synthesized.
+ use fujimod_emulator_devices::bus::InterruptLine;
+-use fujimod_emulator_devices::parts::hdmi_sink::HdmiSink;
++use fujimod_emulator_devices::parts::hdmi_sink::{HdmiSink, Television};
+ use fujimod_emulator_devices::{Cx, Device};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
+@@ -121,12 +121,7 @@ impl Transmitter {
+         }
+         self.sink.set_connected(connected);
+         if connected {
+-            let (core, line) = self.hot_plug;
+-            if let Err(error) = cx.raise_irq(core, line) {
+-                cx.fail(format!(
+-                    "HDMI hot-plug interrupt could not be raised: {error}"
+-                ));
+-            }
++            self.raise_hot_plug(cx);
+         } else {
+             self.state.edid_request = None;
+             self.state.edid_deadline = None;
+@@ -135,6 +130,21 @@ impl Transmitter {
+         }
+     }
+ 
++    pub fn attach(&mut self, cx: &mut Cx<'_>, television: &Television) -> Result<(), String> {
++        self.sink.attach(television)?;
++        self.raise_hot_plug(cx);
++        Ok(())
++    }
++
++    fn raise_hot_plug(&self, cx: &mut Cx<'_>) {
++        let (core, line) = self.hot_plug;
++        if let Err(error) = cx.raise_irq(core, line) {
++            cx.fail(format!(
++                "HDMI hot-plug interrupt could not be raised: {error}"
++            ));
++        }
++    }
++
+     fn is_stored(address: u64) -> bool {
+         address == INT_STATUS
+             || TX_STORED_OFFSETS
+@@ -176,7 +186,7 @@ impl Transmitter {
+         let Some(request) = self.state.edid_request.take() else {
+             return;
+         };
+-        match self.sink.read_block(request.segment, request.offset) {
++        match self.sink.answer_read(request.segment, request.offset) {
+             Ok(block) => {
+                 self.state.window = block.to_vec();
+                 *self.state.registers.entry(INT_STATUS).or_default() |= 4;
+@@ -235,7 +245,7 @@ impl Device for Transmitter {
+         match kind {
+             Kind::ReadOnly if address == HPD_STATUS => u64::from(self.sink.connected()) << 6,
+             Kind::ReadOnly => {
+-                if self.sink.connected() {
++                if self.sink.ready() {
+                     3
+                 } else {
+                     0
+@@ -289,6 +299,7 @@ impl Device for Transmitter {
+                     return;
+                 }
+                 let starts_edid = address == EDID_OFFSET
++                    && !self.sink.silent()
+                     && self
+                         .state
+                         .registers
+@@ -362,7 +373,7 @@ impl Device for Transmitter {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use fujimod_emulator_devices::parts::hdmi_sink::Options as SinkOptions;
++    use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Options as SinkOptions};
+     use fujimod_emulator_devices::{Host, Record};
+ 
+     #[derive(Default)]
+@@ -494,6 +505,46 @@ mod tests {
+         assert_eq!(read(&mut model, &mut host, HPD_STATUS), (0, None));
+     }
+ 
++    fn attached(answer: Answer, host: &mut Clock) -> Transmitter {
++        let mut model = transmitter(false, Vec::new());
++        let mut cx = Cx::new(host, 0, 0, 9);
++        model.attach(&mut cx, &Television { edid: vec![0x5a; 128], answer }).unwrap();
++        assert_eq!(cx.take_refusal(), None);
++        model
++    }
++
++    /// Starts a read of the first block and gives the status two ticks later.
++    fn status_after_read(model: &mut Transmitter, host: &mut Clock) -> u64 {
++        assert_eq!(write(model, host, INT_STATUS, 0xff), None);
++        assert_eq!(write(model, host, EDID_CONTROL, 0xc6), None);
++        assert_eq!(write(model, host, EDID_OFFSET, 0), None);
++        host.now += 2;
++        read(model, host, INT_STATUS).0
++    }
++
++    #[test]
++    fn a_television_attached_during_the_run_answers_as_declared() {
++        let mut host = Clock::default();
++        let mut complete = attached(Answer::Complete, &mut host);
++        assert_eq!(host.irqs, [(1, 17)]);
++        assert_eq!(read(&mut complete, &mut host, HPD_STATUS), (0x40, None));
++        assert_eq!(status_after_read(&mut complete, &mut host), 4);
++        assert_eq!(read(&mut complete, &mut host, EDID_WINDOW), (0x5a, None));
++
++        let mut silent = attached(Answer::Silent, &mut host);
++        assert_eq!(status_after_read(&mut silent, &mut host), 0);
++        assert_eq!(silent.next_deadline(host.now), None);
++
++        let mut failing = attached(Answer::Failing(1), &mut host);
++        assert_eq!(status_after_read(&mut failing, &mut host), 2);
++        assert_eq!(status_after_read(&mut failing, &mut host), 4);
++
++        let mut closed = attached(Answer::NotReady, &mut host);
++        assert_eq!(read(&mut closed, &mut host, HPD_STATUS), (0x40, None));
++        assert_eq!(read(&mut closed, &mut host, READY_STATUS), (0, None));
++        assert_eq!(read(&mut complete, &mut host, READY_STATUS), (3, None));
++    }
++
+     #[test]
+     fn checkpoint_keeps_a_pending_read_and_sink_configuration() {
+         let mut model = transmitter(true, vec![0x5a; 128]);
+@@ -518,4 +569,8 @@ impl fujimod_emulator_devices::capability::HdmiOutput for Transmitter {
+     fn set_connected(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>, connected: bool) {
+         Transmitter::set_connected(self, cx, connected)
+     }
++
++    fn attach(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>, television: &Television) -> Result<(), String> {
++        Transmitter::attach(self, cx, television)
++    }
+ }
+diff --git a/crates/emulator/src/session/mod.rs b/crates/emulator/src/session/mod.rs
+index f22e124..7435efb 100644
+--- a/crates/emulator/src/session/mod.rs
++++ b/crates/emulator/src/session/mod.rs
+@@ -83,6 +83,26 @@ impl Session {
+                 },
+             )
+     }
++    /// Attaches `television` to a disconnected HDMI sink input while processors are stopped.
++    pub fn hdmi_attach(
++        &mut self,
++        sink: &str,
++        transmitter: &str,
++        television: &fujimod_emulator_devices::parts::hdmi_sink::Television,
++    ) -> Result<(), String> {
++        let sink_id = self.node(sink)?;
++        let transmitter_id = self.node(transmitter)?;
++        self.board
++            .device_input::<fujimod_emulator_devices::parts::hdmi_sink::Input, _>(
++                sink_id,
++                |input, _| input.attach(television),
++            )?;
++        self.board
++            .capability_input::<dyn HdmiOutput, _>(
++                transmitter_id,
++                |device, cx| device.attach(cx, television),
++            )
++    }
+     pub fn configure_frames(
+         &mut self,
+         name: &str,

@@ -77,6 +77,14 @@ cases =
     , null (compared
         (object ["menu" .= [1, 254, 0 :: Int], "scanout_evidence" .= object ["source_bytes" .= object ["bytes" .= (2073600 :: Int)]]])
         (object ["menu" .= [1, 254, 0 :: Int]])) )
+  , ( "a FujiMod trace hit with a render provenance ordinal equals a retained hit without one"
+    , null (compared
+        (object ["site" .= ("render-pane-entry" :: T.Text), "r0" .= ("0x1" :: T.Text)])
+        (object ["site" .= ("render-pane-entry" :: T.Text), "r0" .= ("0x1" :: T.Text), "render_object_provenance_sequence" .= (0 :: Int)])) )
+  , ( "trace hits with different registers still differ beside a render provenance ordinal"
+    , not (null (compared
+        (object ["site" .= ("render-pane-entry" :: T.Text), "r0" .= ("0x1" :: T.Text)])
+        (object ["site" .= ("render-pane-entry" :: T.Text), "r0" .= ("0x2" :: T.Text), "render_object_provenance_sequence" .= (0 :: Int)]))) )
   , ( "menu receipts with different menu states still differ beside scanout evidence"
     , not (null (compared
         (object ["menu" .= [1, 254, 0 :: Int], "scanout_evidence" .= object ["source_bytes" .= object ["bytes" .= (2073600 :: Int)]]])

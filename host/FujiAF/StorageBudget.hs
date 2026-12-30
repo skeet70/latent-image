@@ -1,10 +1,8 @@
-{-# LANGUAGE DeriveDataTypeable #-}
 module FujiAF.StorageBudget (StorageBytes (..), StorageFailure, checkStorageBudget, parseByteCount) where
 
 import Control.Exception (Exception, IOException, catch, throwIO)
 import Control.Monad (unless, when)
 import Data.Char (isDigit)
-import Data.Typeable (Typeable)
 import System.Directory (canonicalizePath, makeAbsolute)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
@@ -21,7 +19,6 @@ data StorageFailure
   = InvalidStorageReserve String
   | StorageProbeFailed FilePath String
   | StorageReserveUnavailable FilePath StorageBytes StorageReserve
-  deriving (Typeable)
 
 instance Show StorageFailure where
   show (InvalidStorageReserve input) =

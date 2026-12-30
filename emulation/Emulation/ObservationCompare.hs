@@ -24,9 +24,12 @@ import qualified Data.Vector as V
 import Emulation.ObservationStream (RowReader, rowNext, withRowReader)
 import System.FilePath (takeDirectory)
 
--- | Fields left out at any depth. Only FujiMod menu receipts carry @scanout_evidence@.
+-- | Fields left out at any depth. Only FujiMod menu receipts carry @scanout_evidence@, and only FujiMod
+-- trace hits @render_object_provenance_sequence@.
 e2eIgnored :: [K.Key]
-e2eIgnored = ["seconds", "instructions", "virtual_ticks", "sp", "path", "frame_number", "sha256", "scanout_evidence"]
+e2eIgnored =
+  [ "seconds", "instructions", "virtual_ticks", "sp", "path", "frame_number", "sha256", "scanout_evidence"
+  , "render_object_provenance_sequence" ]
 
 -- | Also the access probe's device-model transfers, which come from each engine's own models;
 -- the C0 session id, which differs between hardware sessions too; and an attach's cells at the

@@ -1,0 +1,49 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = ["src/descriptor.rs", "src/port.rs", "src/stock.rs", "src/tests.rs"]
+
+# `-without-pauses` is the control the replay must refuse for its spacing.
+[(
+    xm1_rust_staticlib(
+        name = "in-place-rust" + suffix,
+        src = "src/lib.rs",
+        crate_name = "xm1_serial_port",
+        data = _MODULES,
+        opt_level = "2",
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"] + flags,
+        rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+    ),
+    xm1_rust_elf(
+        name = "in-place-image" + suffix,
+        rust_staticlib = ":in-place-rust" + suffix,
+        entry = "xm1_serial_open",
+        link_script = "in-place.ld",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_map = True,
+    ),
+) for suffix, flags in [
+    ("", []),
+    ("-without-pauses", ["--cfg", "'feature=\"without_pauses\"'"]),
+]]
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_serial_port",
+    data = _MODULES,
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)

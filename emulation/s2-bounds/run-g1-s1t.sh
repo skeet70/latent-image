@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # S1's g1 method for S1T (c3bbe8e8) against its playback child (e8541c52), with per-span changed-byte counts.
+# Usage: run-g1-s1t.sh S1T_BUNDLE PLAYBACK_CHILD_FFBOOT
 set -euo pipefail
-s=private-data/scratch/S2Bounds/inputs; r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
-parent=$s/s1t-playback-child/ffboot.bin; child=$s/c-s1t/ffboot.bin
-f=$s/c-s1t/cold-file-service-sd.json; p=$s/c-s1t/cold-playback-sd.json
+s1t=$1 parent=$2; r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
+child=$s1t/ffboot.bin
+f=$s1t/cold-file-service-sd.json; p=$s1t/cold-playback-sd.json
 printf '%s  %s\n' e8541c52a64f1f14c888196abe515bce8f7196295ee8b1cfe52b7e97c8d37d1d "$parent" \
   c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf "$child" | sha256sum --strict -c > "$r/inputs.txt"
 { echo "11314176 11314208 header"

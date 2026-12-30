@@ -1,0 +1,27 @@
+# The owned UI's faces, drawn from Inter (SIL Open Font License 1.1, third_party/licenses/Inter-OFL-1.1.txt).
+
+genrule(
+    name = "ttf-parser",
+    srcs = ["@lab_ttf_parser_source//:source", "@lab_ttf_parser_source//:src/lib.rs"],
+    outs = ["libttf_parser.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=ttf_parser --edition=2018 --crate-type=rlib --cap-lints=allow --cfg 'feature=\"std\"' -C opt-level=2 $(location @lab_ttf_parser_source//:src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+)
+
+genrule(
+    name = "ui-font-build",
+    srcs = ["src/main.rs", "src/outline.rs", ":ttf-parser"],
+    outs = ["ui-font"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=ui_font --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) --extern ttf_parser=$(location :ttf-parser) $(location src/main.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+genrule(
+    name = "faces",
+    srcs = ["@lab_inter//:share/fonts/truetype/Inter.ttc"],
+    outs = ["faces.rs"],
+    cmd = "$(location :ui-font-build) $< $@",
+    tools = [":ui-font-build"],
+    visibility = ["//visibility:public"],
+)

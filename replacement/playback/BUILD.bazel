@@ -86,6 +86,7 @@ xm1_rust_elf(
         data = [src for src in _SOURCES if src != "lib.rs"] + ["cold_telemetry.rs"] + extra_sources,
         rustc_flags = ["--cfg", "xm1_playback_telemetry"] + flags,
         rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+        rlib_search_deps = ["//replacement/trace/wire:arm"],
     )
     for suffix, extra_sources, flags in [
         ("", [], []),
