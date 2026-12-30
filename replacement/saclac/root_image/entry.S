@@ -105,6 +105,7 @@ xm1_root_fatal:
     placed xm1_kernel_critical_enter, 0x007235d8
     placed xm1_kernel_critical_exit, 0x007236b0
     placed xm1_kernel_running_task, 0x00723cb8
+    placed xm1_root_task_delay, 0x00723ce8
     @ `xm1_off_panic` (`replacement/witness/src/off_stubs.rs`).
     placed xm1_root_switch_off, 0x00b28608
     placed __saclac_runtime_malloc, 0x0089cda4

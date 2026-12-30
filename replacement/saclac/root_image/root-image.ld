@@ -9,6 +9,7 @@ EXTERN(xm1_root_start_soak xm1_root_count_return xm1_root_count_resume XM1_ROOT_
 XM1_ROOT_RECORD = 0x00bf19c0;
 XM1_ROOT_IMAGE_CRC = XM1_ROOT_RECORD - 4;
 XM1_ROOT_POSITION_INPUTS = XM1_ROOT_IMAGE_CRC - 8;
+XM1_ROOT_LIVE_VIEW_HOLDS = XM1_ROOT_POSITION_INPUTS - 4;
 /* Words 11 to 13, then 14 and 15. */
 XM1_ROOT_PANIC = XM1_ROOT_RECORD + 0x2c;
 XM1_ROOT_DROPS = XM1_ROOT_RECORD + 0x38;
@@ -52,4 +53,4 @@ SECTIONS {
 __power_cpu_start = __root_start;
 __power_cpu_end = __root_end;
 ASSERT(__root_start == 0x00b36000 + 0x8000, "Task 43's stack does not end at the image")
-ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_POSITION_INPUTS, "Root exceeds its range")
+ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_LIVE_VIEW_HOLDS, "Root exceeds its range")

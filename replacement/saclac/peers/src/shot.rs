@@ -98,16 +98,50 @@ pub enum ShotRefusal {
     Request(usize),
     /// Not the message stock sent at this point of the shot.
     Order,
+    /// A shutter drive was still commanded to run at the end of its limit.
+    DriveRuns,
 }
 
-/// The shutter's armed word, and how much of `following` has been sent.
+/// Stock's last commands to the shutter's drives (setters 0x1006f10 and 0x1007008).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DriveCommands { pub motor_a: u32, pub drive_b: u32 }
+
+impl DriveCommands {
+    fn run(self) -> bool { self.motor_a == 1 || matches!(self.drive_b, 1 | 2) }
+}
+
+/// The shutter's armed word and drives, and how much of `following` has been sent.
 pub trait ShotState {
+    fn commands(&self) -> DriveCommands;
+    /// Ticks until the watch's limit ends the longest open run.
+    fn run_ticks_left(&self) -> u32;
+    fn wait_tick(&self);
+    fn count_hold(&self);
     fn armed(&self) -> bool;
     fn arm(&self, ticks: u32);
     fn disarm(&self);
     /// `None` before the first shot.
     fn sent(&self) -> Option<usize>;
     fn set_sent(&self, sent: usize);
+}
+
+/// 0x3f13, and what makes a stopped image unit send itself 0x3f13 first (0xfe8f20; tables 0xfe9198 and 0xfe9254).
+fn starts_image_unit(operation: ImgDcOperation) -> bool {
+    use ImgDcOperation::{Request13, Request1a, Request1e, Request26, Request42, Request46, Request49, Request56, Request57};
+    matches!(operation, Request13 | Request1a | Request1e | Request26 | Request42 | Request46 | Request49 | Request56 | Request57)
+}
+
+/// The image unit's start clears stock's drive commands and leaves the pins (0x100965c).
+fn hold_image_unit(state: &impl ShotState) -> Result<(), ShotRefusal> {
+    if !state.commands().run() { return Ok(()); }
+    state.count_hold();
+    for _ in 0..state.run_ticks_left() {
+        state.wait_tick();
+        if !state.commands().run() { return Ok(()); }
+    }
+    // The caller's panic takes the path that switches off only while an output is armed.
+    if !state.armed() { state.arm(0); }
+    Err(ShotRefusal::DriveRuns)
 }
 
 #[inline]
@@ -118,6 +152,7 @@ pub fn send(limits: Option<&ShotLimits>, state: &impl ShotState, operation: ImgD
         if still { return Err(PeerError::Shot(ShotRefusal::NotMeasured)); }
         return post().map_err(PeerError::Refused);
     };
+    if starts_image_unit(operation) { hold_image_unit(state).map_err(PeerError::Shot)?; }
     if operation == ImgDcOperation::Request49 {
         if state.armed() { return Err(PeerError::Shot(ShotRefusal::Armed)); }
         limits.check(payload).map_err(PeerError::Shot)?;

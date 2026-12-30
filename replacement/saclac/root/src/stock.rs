@@ -33,6 +33,23 @@ impl xm1_saclac_peers::shot::ShotState for Shutter {
         unsafe extern "C" { safe fn xm1_root_disarm_shutter(); }
         xm1_root_disarm_shutter();
     }
+    fn commands(&self) -> xm1_saclac_peers::shot::DriveCommands {
+        const MOTOR_A: *const u32 = 0x016f_864c as *const u32;
+        const DRIVE_B: *const u32 = 0x016f_8648 as *const u32;
+        unsafe { xm1_saclac_peers::shot::DriveCommands { motor_a: MOTOR_A.read_volatile(), drive_b: DRIVE_B.read_volatile() } }
+    }
+    fn run_ticks_left(&self) -> u32 {
+        unsafe extern "C" { safe fn xm1_root_run_ticks_left() -> u32; }
+        xm1_root_run_ticks_left()
+    }
+    fn wait_tick(&self) {
+        unsafe extern "C" { safe fn xm1_root_task_delay(ticks: u32) -> i32; }
+        xm1_root_task_delay(1);
+    }
+    fn count_hold(&self) {
+        unsafe extern "C" { safe fn xm1_root_count_hold(); }
+        xm1_root_count_hold();
+    }
     fn sent(&self) -> Option<usize> { usize::from(SENT.load(Relaxed)).checked_sub(1) }
     fn set_sent(&self, sent: usize) { SENT.store(sent as u8 + 1, Relaxed); }
 }

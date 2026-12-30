@@ -18,6 +18,7 @@ const IMAGE_TASK: u32 = 47;
 
 unsafe extern "C" {
     static mut XM1_ROOT_POSITION_INPUTS: [u32; 2];
+    static mut XM1_ROOT_LIVE_VIEW_HOLDS: u32;
     fn xm1_root_switch_off(address: u32, line: u32);
     fn xm1_kernel_running_task() -> u32;
 }
@@ -49,6 +50,18 @@ extern "C" fn xm1_root_arm_shutter(ticks: u32) { arm(state::SHUTTER, ticks); }
 
 #[no_mangle]
 extern "C" fn xm1_root_disarm_shutter() { unsafe { armed_word(state::SHUTTER).write_volatile(0); } }
+
+#[no_mangle]
+extern "C" fn xm1_root_run_ticks_left() -> u32 {
+    let runs = unsafe { ((state::ALIAS + state::BASE + state::RUNS) as *const u32).read_volatile() };
+    state::SHOT_DRIVE_TICKS.saturating_sub((runs & 0x7fff).max(runs >> 16 & 0x7fff))
+}
+
+#[no_mangle]
+extern "C" fn xm1_root_count_hold() {
+    let holds = &raw mut XM1_ROOT_LIVE_VIEW_HOLDS;
+    unsafe { holds.write_volatile(holds.read_volatile().wrapping_add(1)); }
+}
 
 /// Does not return while an output is armed, except for a task other than the image task.
 pub(crate) fn on_panic(address: usize, line: u32, parks: bool) {

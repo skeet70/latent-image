@@ -5,7 +5,7 @@ use core::cell::{Cell, RefCell};
 use xm1_kernel::PostError;
 use xm1_saclac_interface::ImgDcOperation::{self, *};
 
-use super::{send, MeasuredShot, ShotLimits, ShotRefusal, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
+use super::{send, DriveCommands, MeasuredShot, ShotLimits, ShotRefusal, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
 use crate::PeerError;
 
 const SHOT: MeasuredShot = MeasuredShot {
@@ -25,9 +25,33 @@ fn payload() -> Vec<u8> {
     bytes
 }
 
-#[derive(Default)]
-struct State { armed: Cell<Option<u32>>, sent: Cell<Option<usize>> }
+const RUN_LIMIT: u32 = 45;
+const REST: DriveCommands = DriveCommands { motor_a: 0, drive_b: 0 };
+
+struct State {
+    armed: Cell<Option<u32>>,
+    sent: Cell<Option<usize>>,
+    commands: Cell<DriveCommands>,
+    /// When stock's stop comes: never, or after this many more ticks.
+    stops_in: Cell<Option<u32>>,
+    run_ticks: Cell<u32>,
+    waited: Cell<u32>,
+    holds: Cell<u32>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self { armed: Cell::default(), sent: Cell::default(), commands: Cell::new(REST), stops_in: Cell::default(), run_ticks: Cell::default(), waited: Cell::default(), holds: Cell::default() }
+    }
+}
 impl ShotState for State {
+    fn commands(&self) -> DriveCommands { self.commands.get() }
+    fn run_ticks_left(&self) -> u32 { RUN_LIMIT.saturating_sub(self.run_ticks.get()) }
+    fn wait_tick(&self) {
+        self.waited.set(self.waited.get() + 1);
+        self.run_ticks.set(self.run_ticks.get() + 1);
+        if self.stops_in.get() == Some(self.waited.get()) { self.commands.set(REST); }
+    }
+    fn count_hold(&self) { self.holds.set(self.holds.get() + 1); }
     fn armed(&self) -> bool { self.armed.get().is_some() }
     fn arm(&self, ticks: u32) { self.armed.set(Some(ticks)); }
     fn disarm(&self) { self.armed.set(None); }
@@ -150,6 +174,82 @@ fn after_the_shot_live_view_goes_on_and_no_other_still_passes() {
     for operation in SHOT.following { camera.send(*operation).unwrap(); }
     assert_eq!(camera.send(Request4e), refused(ShotRefusal::Order));
     camera.send(Request26).unwrap();
+}
+
+/// A camera whose shot is over but for a drive that `commands` left running `run_ticks` ago.
+fn with_open_run(commands: DriveCommands, run_ticks: u32, stops_in: Option<u32>) -> Camera {
+    let camera = Camera::measured();
+    camera.state.commands.set(commands);
+    camera.state.run_ticks.set(run_ticks);
+    camera.state.stops_in.set(stops_in);
+    camera
+}
+
+const RUNS: [DriveCommands; 3] = [
+    DriveCommands { motor_a: 1, drive_b: 0 }, DriveCommands { motor_a: 0, drive_b: 1 }, DriveCommands { motor_a: 0, drive_b: 2 },
+];
+
+#[test]
+fn live_view_starts_at_once_with_the_drives_stopped() {
+    for motor_a in [0, 2] {
+        let camera = with_open_run(DriveCommands { motor_a, drive_b: 0 }, 0, None);
+        camera.send(Request13).unwrap();
+        assert_eq!(camera.received(), [Request13]);
+        assert_eq!((camera.state.waited.get(), camera.state.holds.get()), (0, 0));
+    }
+}
+
+#[test]
+fn live_view_waits_for_a_run_that_ends_within_its_limit() {
+    for commands in RUNS {
+        for (run_ticks, stops_in) in [(0, 1), (30, 7), (0, RUN_LIMIT), (30, 15)] {
+            let camera = with_open_run(commands, run_ticks, Some(stops_in));
+            camera.send(Request13).unwrap();
+            assert_eq!(camera.received(), [Request13], "{commands:?}");
+            assert_eq!((camera.state.waited.get(), camera.state.holds.get()), (stops_in, 1), "{commands:?}");
+        }
+    }
+}
+
+#[test]
+fn live_view_never_starts_over_a_run_that_does_not_end() {
+    for commands in RUNS {
+        for (armed, left_armed) in [(None, Some(0)), (Some(32), Some(32))] {
+            let camera = with_open_run(commands, 10, None);
+            camera.state.armed.set(armed);
+            assert_eq!(camera.send(Request13), refused(ShotRefusal::DriveRuns));
+            assert!(camera.received().is_empty());
+            assert_eq!(camera.state.waited.get(), RUN_LIMIT - 10);
+            assert_eq!(camera.state.armed.get(), left_armed, "the panic that follows has to switch the outputs off");
+        }
+    }
+}
+
+#[test]
+fn a_run_left_open_by_an_earlier_shot_gets_no_second_limit() {
+    let camera = with_open_run(RUNS[0], RUN_LIMIT, None);
+    assert_eq!(camera.send(Request13), refused(ShotRefusal::DriveRuns));
+    assert_eq!((camera.state.waited.get(), camera.state.holds.get()), (0, 1));
+    assert!(camera.received().is_empty());
+}
+
+#[test]
+fn no_message_that_starts_the_image_unit_passes_an_open_run() {
+    for operation in [Request1a, Request1e, Request26, Request42, Request46, Request49, Request56, Request57] {
+        let camera = with_open_run(RUNS[0], 0, None);
+        assert_eq!(camera.send(operation), refused(ShotRefusal::DriveRuns), "{operation:?}");
+        assert!(camera.received().is_empty());
+    }
+}
+
+#[test]
+fn stock_s_messages_during_a_movement_are_not_held() {
+    let camera = Camera::measured();
+    camera.send(Request49).unwrap();
+    camera.state.commands.set(RUNS[0]);
+    camera.send(Request4e).unwrap();
+    assert_eq!(camera.received(), [Request49, Request4e]);
+    assert_eq!(camera.state.waited.get(), 0);
 }
 
 #[test]
