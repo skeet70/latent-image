@@ -751,6 +751,7 @@ struct Receipt {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Pad { Port { port: u8, pin: u8, high: bool }, Analog { channel: usize, sample: u16 } }
+/// The next step's pad changes `hold_ms` later, and at the same instant for 0.
 #[derive(Clone, Copy, Deserialize)]
 struct PadStep { pad: Pad, hold_ms: u64 }
 
@@ -1062,6 +1063,7 @@ impl Run<'_> {
                 }
                 Pad::Analog { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
             }
+            if hold_ms == 0 { continue; }
             let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
             self.advance_to_tick(tick)?;
         }
