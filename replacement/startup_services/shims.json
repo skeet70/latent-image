@@ -116,6 +116,57 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "startup_services-05",
+      "shim": "`xm1_start_clear_end`, the end of the start-up clear, at 0x69cf80 by `start.ld`",
+      "kind": "guest-memory layout view",
+      "other_side": "the memory bank that begins at 0xaca400",
+      "owned": "partly",
+      "removal": "the start-up phases link the bank and take its base from it",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/startup_services:start-image",
+          "kind": "layout",
+          "symbols": [
+            "xm1_start_clear_end"
+          ],
+          "contract": "replacement/startup_services/start.ld",
+          "requirement": "The word equals the bank's base; the stager refuses another value."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "startup_services-06",
+      "shim": "`__aeabi_uidiv` at 0x4d978 by `wrappers.ld`",
+      "kind": "retained stock seam in assembly",
+      "other_side": "loader A's unsigned division",
+      "owned": "partly",
+      "removal": "the wrappers link the owned division",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/startup_services:wrappers-image",
+          "kind": "retained-entry",
+          "symbols": [],
+          "retained_targets": [
+            317816
+          ],
+          "contract": "replacement/startup_services/wrappers.ld",
+          "requirement": "The unsigned division at its stock entry, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }
