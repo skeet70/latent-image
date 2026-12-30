@@ -41,12 +41,12 @@ _LOADERS = ["a", "b"]
 [
     genrule(
         name = "vector-entries-%s" % loader,
-        srcs = ["//replacement/rtos_exception:vectors-%s.elf" % loader],
+        srcs = ["//replacement/rtos_exception:vectors-%s.elf" % vectors],
         outs = ["vector-entries-%s.ld" % loader],
         cmd = "$(location @lab_llvm//:bin/llvm-nm) $< | awk '$$3 ~ /^xm1_vector_(undefined|svc|reserved|irq|fiq)$$/ { print $$3 \" = 0x\" $$1 \";\" }' > $@",
         tools = ["@lab_llvm//:bin/llvm-nm"],
     )
-    for loader in _LOADERS
+    for loader, vectors in [("a", "a-started"), ("b", "b")]
 ]
 
 [

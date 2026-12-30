@@ -1155,6 +1155,8 @@ Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fi
 
 Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1 may be sending, and enters `record_failure` at `0x6018`: code 6 for a missing core 1, code 7 once core 1 has counted a fault. If phase 1 leaves no Task 104, it enters at `0x601c`: code 8. Core 1 waits without a limit, reports nothing, and touches no device before core 0 releases it. The start page at `0x400a0600` (`src/page.rs`) holds the step each core began last.
 
+`stage-root-telemetry cold-loader-start` places the start, `record_failure` and `rtos_exception:vectors-a-started`, KD4c's entries without core 0's switch, and updates the file service. The parent needs `cold-vectors` in its lineage. The witness's hooks at `0x40b58` and `0x40cf4` stay.
+
 `bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
 
 ## The kernel log and the mailbox services

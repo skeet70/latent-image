@@ -24,8 +24,10 @@ module Replacement.RootTask.InPlace
   , frameMeasurement
   , frameEvaluation
   , frameBalance
+  , loaderHooks
   , loaderServicesA
   , loaderServicesB
+  , loaderStart
   , Stock (..)
   , startStock
   , unitPlaced
@@ -181,6 +183,21 @@ loaderServicesA = Unit
 loaderServicesB = Unit
   { unitImage = LoaderB, unitCode = [(0xd1320, 0xd2420), (0xdaa04, 0xdb34c), (0xdd580, 0xdd688)], unitState = []
   , unitEntries = [0xd1354, 0xd15a0, 0xd1668] }
+
+-- | Loader A's start, tick and fault entries (`//replacement/loader_start:loader-a`).
+loaderStart :: Unit
+loaderStart = Unit
+  { unitImage = LoaderA, unitState = []
+  , unitCode =
+      [ (0x40000, 0x40100), (0x40128, 0x40168), (0x40368, 0x40b00), (0x40b24, 0x40c8c), (0x40cac, 0x40de4), (0x424f8, 0x4252c)
+      , (0x42574, 0x42588), (0x4259c, 0x425c8), (0x427b8, 0x427d4), (0x42830, 0x42a98), (0x42b00, 0x42eb0), (0x434f0, 0x43550)
+      , (0x43810, 0x439d8), (0x43a3c, 0x43c48), (0x43e18, 0x43f70), (0x43f9c, 0x44018), (0x47580, 0x47604), (0x48044, 0x480cc)
+      , (0x48e38, 0x48edc), (0x4a9bc, 0x4aa44), (0x4b38c, 0x4b41c), (0x4ccbc, 0x4cd24), (0x4ce38, 0x4d094), (0x4daa0, 0x4dae0) ]
+  , unitEntries = [0x40020, 0x40b24, 0x40cac, 0x42574, 0x4257c, 0x427b8, 0x42840] }
+
+-- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
+loaderHooks :: [(Word32, Word32)]
+loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)

@@ -3188,7 +3188,7 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3201,6 +3201,14 @@ coldFrameEvaluation = ColdUnit "cold-frame-evaluation-sd.json" InPlace.frameEval
 coldFrameBalance = ColdUnit "cold-frame-balance-sd.json" InPlace.frameBalance (const sameStock) [DomainBOwned]
 coldLoaderServicesA = ColdUnit "cold-loader-services-a-sd.json" InPlace.loaderServicesA (const sameStock) []
 coldLoaderServicesB = ColdUnit "cold-loader-services-b-sd.json" InPlace.loaderServicesB (const sameStock) []
+coldLoaderStart = ColdUnit "cold-loader-start-sd.json" InPlace.loaderStart (const hookedLoader) [Report "cold-vectors-sd.json"]
+
+-- | Loader A with the witness's hooks.
+hookedLoader :: B.ByteString -> Either String InPlace.Stock
+hookedLoader loader = sameStock (B.concat (go 0x40000 loader InPlace.loaderHooks))
+  where
+    go _ rest [] = [rest]
+    go at rest ((hook, word) : more) = let (before, after) = B.splitAt (fromIntegral (hook - at)) rest in before : U.putWord32 word : go (hook + 4) (B.drop 4 after) more
 
 sameStock :: B.ByteString -> Either String InPlace.Stock
 sameStock stock = Right (InPlace.Stock stock stock)
@@ -3208,7 +3216,11 @@ sameStock stock = Right (InPlace.Stock stock stock)
 -- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
 -- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
 stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUnit (ColdUnit reportName unit stockOf needs) stockPath elfPath rootPrefix bootPath sysPath twinPath = do
+stageColdUnit unit = stageColdUnitWith unit [] (const (Right []))
+
+-- | `stageColdUnit` with further report fields and changes. The changes to the words of `InPlace.loaderHooks` do not apply.
+stageColdUnitWith :: ColdUnit -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockPath elfPath rootPrefix bootPath sysPath twinPath = do
   stockImage <- case InPlace.unitImage unit of
     InPlace.LoaderA -> canonicalLoader "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882" stockPath
     InPlace.LoaderB -> canonicalLoader "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec" stockPath
@@ -3231,8 +3243,40 @@ stageColdUnit (ColdUnit reportName unit stockOf needs) stockPath elfPath rootPre
   -- Stock data that reads as such a branch is in the twin too.
   let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 strays])
-  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
-    (InPlace.placeOver placed) bootPath sysPath twinPath
+  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
+    (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
+
+-- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the vector entries without core 0's switch, and the
+-- file service whose journal reads the interrupt stack to its new end. The changed service ELF goes beside the image.
+stageColdLoaderStart :: FilePath -> FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, newService) elfPath rootPrefix bootPath sysPath twinPath = do
+  routine <- H.readRegular 0x1000 failurePath
+  vectorFiles <- mapM (H.readRegular 0x4000000) [oldVectors, newVectors]
+  vectors <- mapM (checked . DomainB.linked) vectorFiles
+  serviceFiles <- mapM (H.readRegular 0x800000) [oldService, newService]
+  services <- mapM (checked . FS.bindColdFileService) serviceFiles
+  let further parent = case (vectors, services) of
+        ([was, is], [old, new]) -> concat <$> sequence
+          [ failureChanges routine parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
+        _ -> Left "two links of each"
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> further parent)
+  patched <- checked (boundElf (last serviceFiles) (last services) bound)
+  stageColdUnitWith coldLoaderStart
+    [ "failure_routine_sha256" .= sha routine, "vector_links_sha256" .= map sha vectorFiles, "service_sha256" .= sha patched, "linked_services_sha256" .= map sha serviceFiles ]
+    further loader elfPath rootPrefix bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | The records' failure routine at `0x6000` for the reviewed one of PL1. Refused: another routine in the image.
+failureChanges :: B.ByteString -> B.ByteString -> Either String [Guards.Change]
+failureChanges routine parent = do
+  let (start, room) = (0x6000, 0x1000)
+      held = B.take room (B.drop start parent)
+      padded = routine <> B.replicate (room - B.length routine) 0xff
+      reviewed = B.dropWhileEnd (== 0xff) held
+  unless (sha (reviewed <> B.replicate (negate (B.length reviewed) `mod` 4) 0xff) == "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb")
+    (Left "the image does not hold the reviewed failure routine")
+  pure [Guards.Change (fromIntegral (start + at)) old new | at <- [0, 4 .. room - 4], let old = U.word32At held at; new = U.word32At padded at, old /= new]
 
 -- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
 rootBody :: FilePath -> IO B.ByteString
@@ -4096,6 +4140,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldLoaderServicesA loader elf root parentBoot parentSys twin
   ["cold-loader-services-b", loader, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldLoaderServicesB loader elf root parentBoot parentSys twin
+  ["cold-loader-start", loader, failure, oldVectors, newVectors, oldService, newService, elf, root, parentBoot, parentSys, twin] ->
+    stageColdLoaderStart loader failure (oldVectors, newVectors) (oldService, newService) elf root parentBoot parentSys twin
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
@@ -4205,6 +4251,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-loader-start LOADER_A FAILURE_BIN OLD_VECTORS_A_ELF NEW_VECTORS_A_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF LOADER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

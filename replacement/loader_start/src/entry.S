@@ -134,8 +134,7 @@ xm1_loader_fault_hook:
 2:  bl xm1_stock_power_switch
     cmp r0, #0
     beq 2b
-    bl xm1_stock_halt
-    b .
+    b xm1_stock_halt
 
     entry mask_save, mask
     b 1f
