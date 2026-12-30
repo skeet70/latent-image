@@ -2,7 +2,7 @@
 //! must be stock's. Without an answer from the AV clock the owned one runs alone. `faults` breaks one word at a time of the owned link.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, state_differences, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -320,6 +320,8 @@ fn recorded(rows: &[Row], hits: &[Hit]) -> Result<Vec<Recorded>> {
         let Some(hit) = hit else { break };
         taken = hit.extra_rows;
         let entry = hit.pc & !ALIAS;
+        // A recording may watch other units too.
+        if !UNIT.iter().any(|(start, end)| (*start..*end).contains(&entry)) { continue; }
         if hit.core != 0 { return Err(format!("core {} calls {entry:#x}", hit.core)); }
         if entry == OPENED { calls.last_mut().ok_or("a handle before the first call")?.handle = Some(hit.registers[2]); continue; }
         // A level that performance requests is a call of its own inside the unit.
@@ -348,7 +350,9 @@ fn replay(guest: &mut Guest, calls: &[Recorded]) -> Result<Option<String>> {
 }
 
 #[derive(Default, Serialize)]
-struct Report { image4: String, link: Option<String>, scenarios: usize, calls: usize, stores: usize, recorded_calls: usize, recording: Vec<Option<String>>, failures: Vec<String>, stock: Costs, owned: Costs,
+struct Report { image4: String, link: Option<String>, scenarios: usize, calls: usize, stores: usize, recorded_calls: usize, recording: Vec<Option<String>>,
+    /// Words of stock's state after the recording that differ from the emulator's: address, native, emulator.
+    state_differences: Option<Vec<[u32; 3]>>, failures: Vec<String>, stock: Costs, owned: Costs,
     faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn run_all(guest: &mut Guest, scenario: &Scenario, costs: &mut Costs) -> Result<Vec<Seen>> {
@@ -404,6 +408,7 @@ fn report() -> Result<bool> {
         let calls = recorded(&rows, &hits)?;
         report.recorded_calls = calls.len();
         for guest in std::iter::once(&mut stock_guest).chain(owned_guest.as_mut()) { report.recording.push(replay(guest, &calls)?); }
+        report.state_differences = state_differences(&*stock_guest.cpu, &directory, &[STATE])?;
     }
 
     let all = scenarios();

@@ -1,5 +1,5 @@
-//! Runs stock's ADC start and reader and the owned ones over the same calls: every register store, delay, report and result
-//! must be stock's. `faults` breaks one word at a time of the owned link.
+//! Runs stock's ADC start and reader and the owned ones over the same calls: every register store, delay and result
+//! must be stock's. Without a full round the owned start runs alone. `faults` breaks one word at a time of the owned link.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
@@ -23,20 +23,24 @@ const CLEAR: u32 = 0x649070;
 const START: u32 = 0x6490dc;
 const READ: u32 = 0x6495b8;
 const DELAY: u32 = 0x723ffc;
-const MILLISECONDS: u32 = 0x69bdc0;
-const REPORT: u32 = 0x726c74;
+/// Stock's count of the time, which starts only after the converter.
+const STANDING_COUNT: u32 = 0x69bdc0;
+const TIMER: u32 = 0xfff91000;
+const TIMER_RELOAD: u32 = 30_000;
+const HALT: u32 = 0xef57544e;
+const NEVER: u32 = u32::MAX;
 
-/// The done bits at each poll, the last for all later ones, and the milliseconds that pass at each question.
+/// The done bits at each poll, the last for all later ones, and the timer's counts per look.
 #[derive(Clone, Debug, Serialize)]
-struct Converter { done: Vec<u32>, milliseconds: Vec<i32>, begins: i32 }
+struct Converter { done: Vec<u32>, timer_step: u32 }
 #[derive(Clone, Debug, Serialize)]
 enum Step { Call(u32, u32), Converter(Converter) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Store(u32, u32), Delay(u32), Report(u32, u32) }
+enum Effect { Store(u32, u32), Delay(u32), Halt }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Seen { result: u32, output: u32, effects: Vec<Effect> }
 
-struct State { registers: [u32; 0x400], converter: Converter, polls: usize, questions: usize, now: i32, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
+struct State { registers: [u32; 0x400], converter: Converter, polls: usize, timer: u32, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _context: Box<Context>, _ram: Backing }
@@ -63,22 +67,23 @@ unsafe fn store(offset: u64, size: u32, value: u64, data: *mut c_void) {
 }
 unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
-    let argument = |index: usize| get(cpu, arm::CORE[index]);
     let done = match address as u32 {
-        DELAY => argument(0).map(|microseconds| state.effects.push(Effect::Delay(microseconds))),
-        REPORT => argument(0).and_then(|kind| argument(1).map(|code| state.effects.push(Effect::Report(kind, code)))),
-        MILLISECONDS => {
-            let steps = &state.converter.milliseconds;
-            if state.questions > 0 { state.now = state.now.wrapping_add(steps[(state.questions - 1).min(steps.len() - 1)]); }
-            state.questions += 1;
-            set(cpu, arm::CORE[0], state.now as u32)
-        }
+        DELAY => get(cpu, arm::CORE[0]).map(|microseconds| state.effects.push(Effect::Delay(microseconds))),
+        STANDING_COUNT => set(cpu, arm::CORE[0], 0),
         _ => cpu.stop(),
     };
     if let Err(error) = done { fail(cpu, state, error); }
 }
+unsafe fn timer(offset: u64, _: u32, data: *mut c_void) -> u64 {
+    let (_, state) = unsafe { parts(data) };
+    if offset != 0 { return u64::from(TIMER_RELOAD); }
+    state.timer = (state.timer + state.converter.timer_step) % TIMER_RELOAD;
+    u64::from(state.timer)
+}
 unsafe fn trace(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
+    let mut word = [0; 4];
+    if cpu.read_memory(address, &mut word).is_ok() && u32::from_le_bytes(word) == HALT { state.effects.push(Effect::Halt); let _ = cpu.stop(); return; }
     state.instructions += 1;
     state.executed.insert(address as u32);
     match get(cpu, arm::CORE[13]) { Ok(stack) => state.lowest = state.lowest.min(stack), Err(error) => fail(cpu, state, error) }
@@ -94,13 +99,14 @@ impl Guest {
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         unsafe { cpu.map_backing(0, RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? };
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let converter = Converter { done: vec![0x3ff], milliseconds: vec![0], begins: 0 };
-        let state = Box::new(UnsafeCell::new(State { registers: [0; 0x400], converter, polls: 0, questions: 0, now: 0, effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
+        let converter = Converter { done: vec![0x3ff], timer_step: 7 };
+        let state = Box::new(UnsafeCell::new(State { registers: [0; 0x400], converter, polls: 0, timer: 29_000, effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
-        let stubs = [DELAY, MILLISECONDS, REPORT, END];
+        let stubs = [DELAY, STANDING_COUNT, END];
         unsafe {
             cpu.map_mmio(u64::from(REGISTERS), 0x1000, Mmio { read: load, write: store, data })?;
+            cpu.map_mmio(u64::from(TIMER), 0x1000, Mmio { read: timer, write: store, data })?;
             for at in stubs.map(u64::from) { cpu.install_hook(Hook::Instruction { callback: stub, data, range: HookRange::Inclusive { begin: at, end: at } })?; }
             for (start, end) in UNIT { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })?; }
         }
@@ -130,7 +136,7 @@ impl Guest {
             }
             Step::Call(entry, argument) => (*entry, *argument),
         };
-        (state.polls, state.questions, state.now) = (0, 0, state.converter.begins);
+        state.polls = 0;
         put(cpu, OUTPUT, &[0x5a5a5a5a])?;
         set(cpu, arm::CPSR, 0x13)?;
         for register in 4..12 { set(cpu, arm::CORE[register], 0x4b00 + register as u32)?; }
@@ -139,6 +145,7 @@ impl Guest {
         let state = self.state.get_mut();
         if let Some(failure) = state.failure.take() { return Err(failure); }
         exit.map_err(|error| error.to_string())?;
+        if state.effects.last() == Some(&Effect::Halt) { return Ok(Seen { result: 0, output: 0, effects: std::mem::take(&mut state.effects) }); }
         if get(cpu, arm::PC)? != END { return Err("does not return".into()); }
         for register in 4..12 { if get(cpu, arm::CORE[register])? != 0x4b00 + register as u32 { return Err(format!("changes r{register}")); } }
         if get(cpu, arm::CORE[13])? != STACK { return Err("moves the stack".into()); }
@@ -150,30 +157,46 @@ impl Guest {
 fn scenarios() -> Vec<Vec<Step>> {
     let mut all = Vec::new();
     let reads = || (0..14).chain([u32::MAX]).map(|channel| Step::Call(READ, channel));
-    let dones: [&[u32]; 7] = [&[0x3ff], &[0xffff_ffff], &[0, 0x3ff], &[0x1ff, 0x3fe, 0x200, 0, 0x7ff], &[0], &[0x1ff], &[0xfffffc00]];
+    let dones: [&[u32]; 5] = [&[0x3ff], &[0xffff_ffff], &[0, 0x3ff], &[0x1ff, 0x3fe, 0x200, 0, 0x7ff], &[0, 0, 0, 0, 0, 0, 0, 0x3ff]];
     for done in dones {
-        for milliseconds in [&[0][..], &[1], &[10], &[39, 1, 1], &[40, 1], &[41], &[-1], &[0, 0, 50]] {
-            // A converter and a clock that both stand still never end stock's wait.
-            if milliseconds == [0] && done.last().is_some_and(|last| last & 0x3ff != 0x3ff) { continue; }
-            for begins in [0, 1234, i32::MAX - 5] {
-                let mut steps = vec![Step::Converter(Converter { done: done.to_vec(), milliseconds: milliseconds.to_vec(), begins }), Step::Call(CLEAR, 0)];
-                steps.extend([0, 2, 1, 1, 0, 0, u32::MAX, 1].map(|mode| Step::Call(START, mode)));
-                steps.extend(reads());
-                steps.extend([Step::Call(CLEAR, 0), Step::Call(START, 0), Step::Call(START, 1)]);
-                all.push(steps);
-            }
+        for timer_step in [0, 1, 7, 9_999] {
+            let mut steps = vec![Step::Converter(Converter { done: done.to_vec(), timer_step }), Step::Call(CLEAR, 0)];
+            steps.extend([0, 2, 1, 1, 0, 0, u32::MAX, 1].map(|mode| Step::Call(START, mode)));
+            steps.extend(reads());
+            steps.extend([Step::Call(CLEAR, 0), Step::Call(START, 0), Step::Call(START, 1)]);
+            all.push(steps);
         }
     }
     all
 }
 
+/// The owned unit alone: stock would wait here for ever. A round that never fills, and what the start leaves for each
+/// timer: it stops with the time marked `NEVER` and the polls it made.
+fn never(guest: &mut Guest) -> Result<Vec<(Seen, Vec<u32>)>> {
+    [(vec![0], 211), (vec![0x1ff], 211), (vec![0xfffffc00], 7_500), (vec![0], 0)].into_iter().map(|(done, timer_step)| {
+        guest.reset()?;
+        guest.run(&Step::Converter(Converter { done, timer_step }))?;
+        guest.run(&Step::Call(CLEAR, 0))?;
+        let seen = guest.run(&Step::Call(START, 1))?;
+        Ok((seen, words(&*guest.cpu, STATE, 8)?))
+    }).collect()
+}
+fn stops(found: &[(Seen, Vec<u32>)]) -> bool {
+    let polls = [300_000u32.div_ceil(211) + 1, 300_000u32.div_ceil(211) + 1, 41, 1_001];
+    found.len() == polls.len() && found.iter().zip(polls).all(|((seen, state), polls)| {
+        let full_round = seen.effects.iter().any(|effect| matches!(effect, Effect::Store(address, _) if *address == REGISTERS + 4 * DONE as u32));
+        seen.effects.last() == Some(&Effect::Halt) && !full_round && *state == [NEVER, polls]
+    })
+}
+
 #[derive(Default, Serialize)]
 struct Report { image4: String, link: String, scenarios: usize, calls: usize, failures: Vec<String>, instructions: [usize; 2], stack: [u32; 2], faults: usize, missed: Vec<Mutation>, passed: bool }
 
-/// What the calls did, and the unit's first word after each: the owned one keeps the time to the first round there.
-fn run_all(guest: &mut Guest, steps: &[Step]) -> Result<Vec<(Seen, u32)>> {
+/// What the calls did, and the unit's state after each.
+fn run_all(guest: &mut Guest, steps: &[Step]) -> Result<Vec<(Seen, Vec<u32>)>> {
     guest.reset()?;
-    steps.iter().map(|step| { let seen = guest.run(step)?; Ok((seen, words(&*guest.cpu, STATE, 4)?[0])) }).collect()
+    guest.state.get_mut().timer = 29_000;
+    steps.iter().map(|step| { let seen = guest.run(step)?; Ok((seen, words(&*guest.cpu, STATE, 8)?)) }).collect()
 }
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -200,6 +223,8 @@ fn report() -> Result<bool> {
         }
     }
     for (role, guest) in guests.iter_mut().enumerate() { let state = guest.state.get_mut(); (report.instructions[role], report.stack[role]) = (state.instructions, STACK - state.lowest); }
+    let unfilled = never(&mut guests[1])?;
+    if !stops(&unfilled) { report.failures.push(format!("without a round: {unfilled:x?}")); }
     report.passed = report.failures.is_empty();
     if report.passed {
         let executed = std::mem::take(&mut guests[1].state.get_mut().executed);
@@ -208,7 +233,7 @@ fn report() -> Result<bool> {
         report.faults = faults.len();
         let survivors = on_threads(faults.len(), |index| -> Result<bool> {
             let mut guest = Guest::open(&stock, Some(&linked), Some(faults[index]))?;
-            Ok(all.iter().zip(&reference).all(|(steps, reference)| run_all(&mut guest, steps).as_ref() == Ok(reference)))
+            Ok(never(&mut guest).is_ok_and(|found| stops(&found)) && all.iter().zip(&reference).all(|(steps, reference)| run_all(&mut guest, steps).as_ref() == Ok(reference)))
         });
         for (fault, survives) in faults.iter().zip(survivors) { if survives? { report.missed.push(*fault); } }
     }
