@@ -23,6 +23,7 @@ const ALIAS: u32 = 0x40000000;
 const STATE: (u32, usize) = (0x409c2644, 0x1c4);
 /// Ours alone: each port's longest wait, as words of `STATE`.
 const LONGEST_WAITS: std::ops::Range<usize> = 0x14..0x18;
+const PROGRAMS: std::ops::Range<usize> = 0x18..0x70;
 const PORTS: u32 = 0xfff84000;
 const LATCHES: u32 = 0xfff89000;
 const SPI1: (u32, u32) = (0xfff84040, 0xfff84080);
@@ -34,6 +35,7 @@ const STACK: u32 = 0x60020000;
 const STACK_BYTES: usize = 0x400;
 const FIFO: u32 = 0x0c;
 const ACKNOWLEDGE: u32 = 0x3311;
+const FIFO_RESET: u32 = 0x10000000;
 const NOISE_STACK: u32 = 0xa5a5a5a5;
 const REFUSAL: i32 = -50;
 /// The kernel has semaphores 1 to 97.
@@ -104,13 +106,15 @@ struct State {
     masked: bool,
     masks: usize,
     instructions: usize,
+    /// Each register store with the instructions run before it.
+    stores: Vec<(Access, usize)>,
     lowest: u32,
     executed: BTreeSet<u32>,
     failure: Option<String>,
 }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32 }
 /// The CPU drops first: its hooks and mappings point into the other fields.
-struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _contexts: Vec<Box<Context>>, _ram: Backing, handles: Vec<u32> }
+struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _contexts: Vec<Box<Context>>, _ram: Backing, handles: Vec<u32>, longest_waits: Option<Vec<u32>> }
 
 fn set(cpu: &dyn Cpu, register: Register, value: u32) -> Result<()> { cpu.write_register(register, &value.to_le_bytes()) }
 fn get(cpu: &dyn Cpu, register: Register) -> Result<u32> {
@@ -155,6 +159,7 @@ impl State {
             if recorded != Some(access) { return Err(format!("does {access:x?} where the recording has {recorded:x?}")); }
         }
         self.effects.push(Effect::Device(access));
+        self.stores.push((access, self.instructions));
         Ok(())
     }
 }
@@ -213,7 +218,8 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
 struct Mutation { address: u32, word: u32 }
 struct Images<'a> { stock: &'a [u8], link: Option<&'a [(u32, Vec<u8>)]> }
 
-struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32 }
+struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32,
+    closest_stores: Option<usize>, fifo_reset: Option<usize> }
 
 impl Guest {
     /// Stock's driver where the images hold no link.
@@ -231,7 +237,7 @@ impl Guest {
         if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
         for entry in SERVICES.map(|(entry, _, _)| entry).into_iter().chain([MASK, UNMASK, END]) { put(&*cpu, entry, &[RETURN])?; }
         let state = Box::new(UnsafeCell::new(State { registers: Registers::Noise(1), effects: Vec::new(), refuse: None, masked: false, masks: 0,
-            instructions: 0, lowest: u32::MAX, executed: BTreeSet::new(), failure: None }));
+            instructions: 0, stores: Vec::new(), lowest: u32::MAX, executed: BTreeSet::new(), failure: None }));
         let mut contexts: Vec<Box<Context>> = [0, PORTS, LATCHES].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         for context in &mut contexts {
             let data = (&raw mut **context).cast();
@@ -240,12 +246,29 @@ impl Guest {
                 else { cpu.map_mmio(u64::from(context.base), 0x1000, Mmio { read: load, write: store, data })?; }
             }
         }
-        Ok(Self { cpu, state, _contexts: contexts, _ram: ram, handles: Vec::new() })
+        Ok(Self { cpu, state, _contexts: contexts, _ram: ram, handles: Vec::new(), longest_waits: images.link.map(|_| vec![0; LONGEST_WAITS.len()]) })
     }
 
-    fn reset(&mut self) -> Result<()> {
+    /// `programs` is what the DMA programs and completions hold, which only an open for DMA writes.
+    fn reset(&mut self, programs: u32) -> Result<()> {
         self.handles.clear();
-        put(&*self.cpu, STATE.0, &[0; STATE.1 / 4])
+        if let Some(longest) = &mut self.longest_waits { longest.fill(0); }
+        let mut table = [0; STATE.1 / 4];
+        table[PROGRAMS].fill(programs);
+        put(&*self.cpu, STATE.0, &table)
+    }
+
+    /// Fails unless the telemetry holds the longest run of busy reads of each port so far.
+    fn check_waits(&mut self, effects: &[Effect], found: &[u32]) -> Result<()> {
+        let Some(longest) = &mut self.longest_waits else { return Ok(()) };
+        let control = |effect: &Effect| match effect {
+            Effect::Device(Access { address, write: false, value }) if address & 0xfffff03f == PORTS => Some(((address >> 6 & 3) as usize, *value)),
+            _ => None,
+        };
+        // The first read belongs to the update that disables the port.
+        let polls: Vec<(usize, u32)> = effects.iter().filter_map(control).skip(1).collect();
+        if let Some((port, _)) = polls.first() { longest[*port] = longest[*port].max(polls.iter().filter(|(_, value)| value & 1 != 0).count() as u32); }
+        if longest == found { Ok(()) } else { Err(format!("longest waits {found:?}, not {longest:?}")) }
     }
 
     /// `stack` is what the words below the caller's stack pointer hold.
@@ -257,7 +280,7 @@ impl Guest {
             _ => [handle, step.argument, 0],
         };
         let state = self.state.get_mut();
-        *state = State { registers, effects: Vec::new(), refuse: step.refuse, masked: false, masks: 0, instructions: 0, lowest: u32::MAX,
+        *state = State { registers, effects: Vec::new(), refuse: step.refuse, masked: false, masks: 0, instructions: 0, stores: Vec::new(), lowest: u32::MAX,
             executed: std::mem::take(&mut state.executed), failure: None };
         let cpu = &*self.cpu;
         put(cpu, OUTPUT, &[0x5a5a5a5a; 8])?;
@@ -281,8 +304,12 @@ impl Guest {
         let longest_waits = table[LONGEST_WAITS].to_vec();
         table[LONGEST_WAITS].fill(0);
         if step.kind == Kind::Open && output[0] != 0x5a5a5a5a { self.handles.push(output[0]); }
-        Ok(Seen { result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
-            instructions: state.instructions, masks: state.masks, stack: STACK - state.lowest.min(STACK) })
+        let gaps = || state.stores.windows(2).map(|pair| (pair[0].0, pair[1].1 - pair[0].1));
+        let (closest_stores, fifo_reset) = (gaps().map(|(_, gap)| gap).min(), gaps().find(|(store, _)| store.address & 0x3f == 8 && store.value & FIFO_RESET != 0).map(|(_, gap)| gap));
+        let seen = Seen { closest_stores, fifo_reset, result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
+            instructions: state.instructions, masks: state.masks, stack: STACK - state.lowest.min(STACK) };
+        if matches!(step.kind, Kind::Stop | Kind::Close) { self.check_waits(&seen.effects, &seen.longest_waits)?; }
+        Ok(seen)
     }
 }
 
@@ -334,7 +361,9 @@ fn record(streams: &mut Streams, device: u32, seen: &Seen) {
 }
 
 #[derive(Default, Serialize)]
-struct Cost { calls: usize, instructions: usize, longest: usize, masks: usize, stack: u32 }
+struct Cost { calls: usize, instructions: usize, longest: usize, masks: usize, stack: u32,
+    /// The fewest instructions between two register stores, and between setting and clearing the FIFO reset, without the masks' own.
+    closest_stores: Option<usize>, fifo_reset: Option<usize> }
 impl Cost {
     fn add(&mut self, seen: &Seen) {
         self.calls += 1;
@@ -342,6 +371,9 @@ impl Cost {
         self.longest = self.longest.max(seen.instructions);
         self.masks += seen.masks;
         self.stack = self.stack.max(seen.stack);
+        let least = |known: Option<usize>, found: Option<usize>| known.into_iter().chain(found).min();
+        self.closest_stores = least(self.closest_stores, seen.closest_stores);
+        self.fifo_reset = least(self.fifo_reset, seen.fifo_reset);
     }
 }
 type Costs = BTreeMap<Kind, Cost>;
@@ -456,8 +488,8 @@ fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, 
 
 /// Stops a suite at its first failure.
 fn replay(guests: &mut (Guest, Option<Guest>), report: &mut Report, calls: &[Recorded]) -> Result<bool> {
-    guests.0.reset()?;
-    if let Some(owned) = &mut guests.1 { owned.reset()?; }
+    guests.0.reset(0)?;
+    if let Some(owned) = &mut guests.1 { owned.reset(0)?; }
     let mut device = 0;
     for (index, Recorded { step, rows }) in calls.iter().enumerate() {
         if step.kind == Kind::Open { device = step.argument; }
@@ -470,8 +502,8 @@ fn replay(guests: &mut (Guest, Option<Guest>), report: &mut Report, calls: &[Rec
 fn cases(guests: &mut (Guest, Option<Guest>), report: &mut Report) -> Result<bool> {
     for (scenario, steps) in scenarios().into_iter().enumerate() {
         for seed in 1..=3u64 {
-            guests.0.reset()?;
-            if let Some(owned) = &mut guests.1 { owned.reset()?; }
+            guests.0.reset(NOISE_STACK)?;
+            if let Some(owned) = &mut guests.1 { owned.reset(NOISE_STACK)?; }
             for (index, step) in steps.iter().enumerate() {
                 let noise = (seed << 32 | (scenario * 64 + index) as u64).wrapping_mul(0x9e3779b97f4a7c15) | 1;
                 report.cases += 1;
