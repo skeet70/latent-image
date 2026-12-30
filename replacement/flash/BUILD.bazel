@@ -1,5 +1,5 @@
 load("//replacement/stock_compare:compare.bzl", "stock_compare")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -7,12 +7,32 @@ _TESTS = glob(["src/*_tests.rs"])
 
 _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
 
+_WIRE = {"xm1_trace_wire": "//replacement/trace/wire:host"}
+
 xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_flash",
     out = "arm/libxm1_flash.rlib",
     data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+)
+
+xm1_rust_staticlib(
+    name = "charger-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_flash",
+    data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rustc_flags = ["--cfg", "xm1_flash_charger", "-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
+)
+
+# No image contains it. `Replacement.RootTask.FlashCharger` says what a stage must find in its parent.
+xm1_rust_elf(
+    name = "charger",
+    rust_staticlib = ":charger-rust",
+    link_script = "flash-charger.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
 )
 
 xm1_rust_host_test(
@@ -20,12 +40,31 @@ xm1_rust_host_test(
     src = "src/lib.rs",
     crate_name = "xm1_flash",
     data = _SOURCES + _TESTS,
+    rlib_deps = _WIRE,
+    rustc_flags = ["-O", "-C", "debug-assertions=on"],
 )
 
 stock_compare(
     name = "flash-compare",
     crate = "src/lib.rs",
+    crate_externs = _WIRE,
     crate_name = "xm1_flash",
     crate_sources = _SOURCES,
     main = "compare/main.rs",
+)
+
+stock_compare(
+    name = "charger-compare",
+    crate = "src/lib.rs",
+    crate_externs = _WIRE,
+    crate_name = "xm1_flash",
+    crate_sources = _SOURCES,
+    files = {"LINKED": ":charger.bin"},
+    main = "compare/charger.rs",
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
 )

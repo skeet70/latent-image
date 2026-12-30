@@ -31,6 +31,7 @@ unsafe extern "C" {
 }
 
 const ARM: c_int = 1;
+const CPSR: c_int = 3;
 const LR: c_int = 10;
 const PC: c_int = 11;
 const SP: c_int = 12;
@@ -55,9 +56,11 @@ pub struct DeviceWrite {
 struct Devices {
     registers: BTreeMap<u32, u32>,
     writes: Vec<DeviceWrite>,
+    masks: Vec<u32>,
 }
 
 struct DevicePage {
+    engine: *mut c_void,
     base: u32,
     devices: Rc<RefCell<Devices>>,
 }
@@ -79,6 +82,9 @@ unsafe extern "C" fn write_device(_: *mut c_void, offset: u64, _: c_uint, value:
     let mut devices = page.devices.borrow_mut();
     devices.registers.insert(write.address, write.value);
     devices.writes.push(write);
+    let mut cpsr = 0u32;
+    sound(unsafe { uc_reg_read(page.engine, CPSR, (&raw mut cpsr).cast()) });
+    devices.masks.push(cpsr & 0xc0);
 }
 
 fn sound(error: c_int) {
@@ -99,7 +105,7 @@ impl Stock {
 
     /// Every device page has to be here before the first call.
     pub fn add_devices(&mut self, base: u32) {
-        let page = Box::new(DevicePage { base, devices: self.devices.clone() });
+        let page = Box::new(DevicePage { engine: self.engine, base, devices: self.devices.clone() });
         let data = (&raw const *page).cast_mut().cast();
         sound(unsafe { uc_mmio_map(self.engine, base.into(), PAGE as usize, Some(read_device), data, Some(write_device), data) });
         self.pages.push(page);
@@ -115,6 +121,30 @@ impl Stock {
 
     pub fn take_writes(&self) -> Vec<DeviceWrite> {
         std::mem::take(&mut self.devices.borrow_mut().writes)
+    }
+
+    /// The I and F bits at each write since the last call of this.
+    pub fn take_masks(&self) -> Vec<u32> {
+        std::mem::take(&mut self.devices.borrow_mut().masks)
+    }
+
+    /// r4 to r11.
+    pub fn saved_registers(&self) -> [u32; 8] {
+        std::array::from_fn(|index| self.get(R0 + 4 + index as c_int))
+    }
+
+    pub fn set_saved_registers(&self, values: [u32; 8]) {
+        for (index, value) in values.into_iter().enumerate() {
+            self.set(R0 + 4 + index as c_int, value);
+        }
+    }
+
+    pub fn mode(&self) -> u32 {
+        self.get(CPSR) & 0xff
+    }
+
+    pub fn set_mode(&self, mode: u32) {
+        self.set(CPSR, mode);
     }
 
     /// The function then only stores its first argument at `register`.

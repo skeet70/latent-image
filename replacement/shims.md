@@ -466,6 +466,15 @@ Classification: `linked`. [Declarations](fixed_image/shims.json).
 | Linked publication and qualification metadata | guest-memory layout view | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Layout, 3 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Publication, 4 symbols, 0 definite references) |
 
+## flash
+
+The built-in flash: the charge's machine, its limits, the charger's pin and pulse timer, and the pulse's length. The charger links at a fixed place and calls stock's pulse timer services and wait; no image contains it.
+
+Classification: `module`. [Declarations](flash/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## general_heap
 
 The owned general heap, with stock allocator entries, retained lock and memory-copy services, and charged arena metadata. The recipe and fixed-image variants preserve the same boundary.

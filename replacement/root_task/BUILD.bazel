@@ -534,6 +534,25 @@ haskell_library(
     deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
+# No command of `stage-root-telemetry` uses it.
+haskell_library(
+    name = "flash-charger",
+    srcs = ["Replacement/RootTask/FlashCharger.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", ":switch-off", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "flash-charger-tests",
+    srcs = ["FlashChargerTests.hs"],
+    main_file = "FlashChargerTests.hs",
+    args = ["$(location //replacement/flash:charger.bin)", "$(locations //replacement/witness:witness-off-runs)"],
+    data = ["//replacement/flash:charger.bin", "//replacement/witness:witness-off-runs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":flash-charger", ":nand-guards", ":switch-off", "//host:base", "//host:bytestring"],
+)
+
 haskell_library(
     name = "held-loops",
     srcs = ["Replacement/RootTask/HeldLoops.hs"],

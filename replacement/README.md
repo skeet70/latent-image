@@ -1064,17 +1064,22 @@ bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20
 
 ## Flash
 
-`replacement/flash` (crate `xm1_flash`) holds the parts of the built-in flash that touch no register. No image links it.
+`replacement/flash` (crate `xm1_flash`) has the built-in flash's charger and the length of its pulse. **No image contains it, and its charger drives a high-energy output:** `Replacement.RootTask.FlashCharger` says what a stage has to find in its parent, and `stage-root-telemetry` has no command for it.
 
-- `charge.rs` is the charge's machine. `Output` is the charger: it stores both limits before the pin goes high. A limit counts time with the pin high for one capacitor charge. A reason to forbid lowers the pin and keeps the time that is left. Every failure lasts until the next start.
-- `limit.rs` has the limit word in the fault path's form and the time that is left.
+- `charge.rs` is the charge's machine. A limit counts time with the pin high for one capacitor charge. A reason to forbid lowers the pin and keeps the time that is left. Every failure lasts until the next start.
+- `charger.rs` has the pin 7.4, both limits and the pulse timer, stock `0x6b5b40`, `0x6b4e54` and `0x6b53a0`. One task calls `run` and `start`, on core 0. Core 0's tick calls `tick`. Every other caller has `set_leave`, on either core. The words are `xm1_trace_wire::charger_progress`; zeros forbid the charge.
+- `target.rs` and `flash-charger.ld` link it at `[0xb27200, 0xb27800)`. It is entered from the fault path's tick tail and goes on to that tail's old target. It calls stock's pulse timer services and its wait, in the task only.
+- `limit.rs` has the limit word in the fault path's form, a request's allowance and the time that is left.
 - `supply.rs` says when the supply is good enough to charge. Its levels and its time have no default.
 - `light.rs` turns the wanted light into the pulse's length by the body's table, configuration `0x13bc` or `0x1447`, and the length into timer counts. Stock: `0xfb0788` to `0xfb09c4` and `0x7439a0`.
 
-`host-tests` checks the machine in every state that 24 events reach, among them a stopped task, a stopped tick, a pin that sticks and a damaged limit. `flash-compare` runs stock's code in Unicorn on random falling tables. The arguments are those of `player-compare`.
+The second limit is the fault path's word for the charger. `Bus::LEVEL_IS_PROVEN` is false until a body run has shown that pin 7.4 reads back as an output; until then a charge that uses up its time leaves the second limit standing, and the fault path switches the camera off five ticks later.
+
+`host-tests` runs the register code in every state that nine events reach, among them a tick inside any unmasked part of a call, a stopped task, a stopped tick, a pin that sticks and damaged words. `charger-compare` runs the linked bytes and stock's in Unicorn, gives both the same levels and runs the charger's own rows. It then changes one word of the code at a time and lists the changes that no row notices. `flash-compare` compares the pulse's length and counts on random falling tables.
 
 ```sh
-devenv shell -- host-build test //replacement/flash:host-tests //replacement/flash:flash-compare
+devenv shell -- host-build test //replacement/flash:all //replacement/root_task:flash-charger-tests
+bazel-bin/replacement/flash/charger-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin
 bazel-bin/replacement/flash/flash-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
 ```
 

@@ -4,6 +4,7 @@
 pub struct Tick(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct Ticks(pub u32);
 
 impl Tick {
@@ -17,9 +18,10 @@ impl Tick {
 }
 
 const SET: u32 = 1 << 31;
-const TICK: u32 = SET - 1;
+const TICK: u32 = SET / 2 - 1;
 
-/// The tick at which the pin has to be low, in the fault path's form. A word without bit 31 is due.
+/// The tick at which the pin has to be low, in the form of `xm1_trace_wire::switch_off_progress::ARMED`: the tick's low 30
+/// bits under bit 31. A word without bit 31 is due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Limit(u32);
 
@@ -39,7 +41,20 @@ impl Limit {
     }
 
     pub const fn due(self, now: Tick) -> bool {
-        self.0 & SET == 0 || now.0.wrapping_sub(self.0) & TICK < 1 << 30
+        self.0 & SET == 0 || now.0.wrapping_sub(self.0) & TICK <= TICK / 2
+    }
+}
+
+/// The time with the pin high that a request gives a charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Allowance(Ticks);
+
+impl Allowance {
+    /// Stock's end of a quick charge: 1,000 polls of 30 ms.
+    pub const MOST: Ticks = Ticks(3000);
+
+    pub const fn new(ticks: u32) -> Option<Self> {
+        if ticks >= 1 && ticks <= Self::MOST.0 { Some(Self(Ticks(ticks))) } else { None }
     }
 }
 
@@ -48,8 +63,14 @@ impl Limit {
 pub struct Budget(Ticks);
 
 impl Budget {
+    pub const NONE: Self = Self(Ticks(0));
+
     pub const fn new(limit: Ticks) -> Self {
         Self(limit)
+    }
+
+    pub const fn whole(allowance: Allowance) -> Self {
+        Self(allowance.0)
     }
 
     pub const fn left(self) -> Ticks {

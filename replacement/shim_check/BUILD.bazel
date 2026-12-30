@@ -116,6 +116,7 @@ filegroup(
         "//replacement/file_service:shim-catalog-data",
         "//replacement/first_stage:shim-catalog-data",
         "//replacement/fixed_image:shim-catalog-data",
+        "//replacement/flash:shim-catalog-data",
         "//replacement/general_heap:shim-catalog-data",
         "//replacement/hdmi:shim-catalog-data",
         "//replacement/heap_replay:shim-catalog-data",

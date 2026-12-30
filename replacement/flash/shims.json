@@ -1,0 +1,6 @@
+{
+  "unit": "flash",
+  "summary": "The built-in flash: the charge's machine, its limits, the charger's pin and pulse timer, and the pulse's length. The charger links at a fixed place and calls stock's pulse timer services and wait; no image contains it.",
+  "classification": "module",
+  "rows": []
+}

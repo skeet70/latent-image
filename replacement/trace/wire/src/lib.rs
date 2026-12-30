@@ -258,6 +258,30 @@ pub mod journal {
     }
 }
 
+/// The flash charger's words (`xm1_flash::charger`). Zeros forbid every charge.
+pub mod charger_progress {
+    pub const BASE: u32 = 0xb2_0c00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// A byte per sender, `LEAVE` while it lets the charge run. Either core writes it.
+    pub const LEAVES: u32 = 0x00;
+    pub const SENDERS: u32 = 8;
+    pub const LEAVE: u8 = 0xa5;
+    /// The first limit, in the form of `switch_off_progress::ARMED`, 0 with the pin low.
+    pub const FIRST_LIMIT: u32 = 0x08;
+    /// `xm1_flash::charge::State`.
+    pub const STATE: u32 = 0x0c;
+    /// Ticks with the pin high that the charge had left when the pin last rose or fell.
+    pub const BUDGET: u32 = 0x10;
+    /// The tick at which the pin last rose.
+    pub const SINCE: u32 = 0x14;
+    /// Stock's handle of the pulse timer, 0 without it.
+    pub const SLOT: u32 = 0x18;
+    pub const BYTES: u32 = 0x20;
+    const _: () = assert!(BASE >= super::guard_progress::BASE + super::guard_progress::BYTES);
+    const _: () = assert!(BASE + BYTES <= super::switch_off_progress::BASE);
+    const _: () = assert!(LEAVES + SENDERS == FIRST_LIMIT && SLOT < BYTES);
+}
+
 /// The persistence guard's refusals, in the last two words of the journal copier's bank window; 0 until one happens. The
 /// guard's own per-entry counts (`XM1_C1_TRACE`) hold the requests.
 pub mod guard_progress {
