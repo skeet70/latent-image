@@ -90,6 +90,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-high` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
+| `//replacement/ui_test_screen:ui-test-screen` | ui_test_screen | Emulator-only test screen. Its staged image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
@@ -1338,6 +1339,33 @@ Classification: `module`. [Declarations](trace/shims.json).
 | `XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports | C-ABI bridge between two owned units | the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds) | yes | the hooks call the trace crate directly in one Rust link, with no C-ABI names | required | unestablished | reference-only: The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest. |
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
+
+## ui_drawing
+
+Shapes, text and partial repaint of the owned interface. It presents no stock shape and names no stock address.
+
+Classification: `module`. [Declarations](ui_drawing/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_screens
+
+State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.
+
+Classification: `module`. [Declarations](ui_screens/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_test_screen
+
+An emulator-only screen hooked into stock's frame step `0x6d7920` and key event entry `0x6a1c50`. The stager refuses its image as a parent, so no composition carries these hooks.
+
+Classification: `module`. [Declarations](ui_test_screen/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## validator
 

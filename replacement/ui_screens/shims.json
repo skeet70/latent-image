@@ -1,0 +1,6 @@
+{
+  "unit": "ui_screens",
+  "summary": "State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.",
+  "classification": "module",
+  "rows": []
+}
