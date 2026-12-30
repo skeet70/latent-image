@@ -172,6 +172,39 @@ fn a_picture_appears_as_preview_and_then_in_full() {
     );
 }
 
+/// The scaler requests and buffer changes of stock's PLAY, RIGHT and LEFT in the emulator: source, target, source size,
+/// target size.
+#[test]
+fn opening_and_browsing_submit_what_stock_submitted() {
+    let wide = Size::new(4896, 2760);
+    let read = Header { preview: Some(decoded(Size::new(320, 240), wide)), photo: decoded(wide, wide), ..header() };
+    let mut camera = Camera { player: Player::new(Display::Standard), ..Camera::new() };
+    let mut submitted = vec![];
+    for picture in [PictureId(3), PictureId(1), PictureId(3)] {
+        camera.command(Command::Show(picture));
+        loop {
+            if let Some(Action::Draw(_, Step::Scale(r))) = camera.request {
+                assert_eq!((r.source_stride, r.target_stride), (r.source_width, 720));
+                submitted.push([r.source.0, r.target.0, r.source_width, r.source_height, r.target_width, r.target_height]);
+            }
+            let more = match camera.request {
+                Some(Action::Read(..)) => {
+                    camera.answer(Answer::Read(Ok(read)));
+                    true
+                }
+                _ => camera.succeed(),
+            };
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(camera.on_display, Some(BusAddress(0x42e4_0000)));
+    }
+    let preview = [0x4384_1700, 0x4324_9020, 320, 180, 720, 405];
+    let photo = [0x4383_cc00, 0x42e4_d020, 4896, 2760, 720, 405];
+    assert_eq!(submitted, [preview, photo, preview, photo, preview, photo]);
+}
+
 #[test]
 fn a_picture_counts_as_shown_after_the_second_frame_interrupt() {
     let mut camera = Camera::new();

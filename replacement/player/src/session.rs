@@ -7,7 +7,7 @@ use crate::view::{Display, Drawing, Source, Step, Tile};
 use crate::zoom::{Direction, PartShape, Zoom};
 use crate::{BusAddress, Orientation, Refusal, Size};
 
-/// Stock's two picture buffers.
+/// Stock's two picture buffers. It draws into the second one first.
 const DISPLAY_BUFFERS: [BusAddress; 2] = [BusAddress(0x42e4_0000), BusAddress(0x4323_c000)];
 
 /// A buffer leaves the display after the second frame interrupt: the first can fall between two of the plane's
@@ -269,7 +269,7 @@ impl Player {
             page: Page { cells: [None; MOST_TILES] },
             subject: Subject::Nothing,
             work: Work::Idle,
-            back: 0,
+            back: 1,
             last_number: 0,
             lost: LostDevices::default(),
             stale_answers: 0,
