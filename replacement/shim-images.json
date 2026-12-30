@@ -394,6 +394,24 @@
       "expected_sha256": "f4c071e4ccae5bc2d046500b5f46b1bf136ad51d2ad783be4b506613e24fc8d8"
     },
     {
+      "id": "//replacement/adc:in-place-image",
+      "elf": "replacement/adc/in-place-image.elf",
+      "units": [
+        "adc"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/adc/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_adc_delay",
+        "xm1_adc_milliseconds",
+        "xm1_adc_report"
+      ],
+      "expected_sha256": "8c3b8e44b94765cbb75ea11ba95734f61167c367bacc43020633a42722a38be3"
+    },
+    {
       "id": "//replacement/af_result:af-result",
       "elf": "replacement/af_result/af-result.elf",
       "units": [

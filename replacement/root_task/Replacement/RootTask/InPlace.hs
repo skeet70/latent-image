@@ -12,16 +12,19 @@ module Replacement.RootTask.InPlace
   , keepsStock
   , stockSpans
   , Unit (..)
+  , Branch (..)
   , timeServices
   , taskCreation
   , serialPort
   , input
   , clocks
+  , adc
   , unitPlaced
   , unitHeldStock
   , strayBranches
   , strayPointers
   , stateNames
+  , excluded
   , stagedFrom
   , CreationControl (..)
   , creationControls
@@ -89,10 +92,14 @@ playbackPlaced plain unit elf = do
   let slice bytes (Plain.Span start end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - Plain.plainBase)) bytes)
   pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | s <- Plain.unitSpans unit]
 
+-- | A branch at a site into a range, end exclusive, and what it does there.
+data Branch = Branch {branchSite :: Word32, branchInto :: (Word32, Word32), branchDoes :: String}
+
 -- | A linked unit's stock code extents in image 4, the stock RAM its state takes, its entries that other code calls, and
 -- the words of its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@.
--- @unitPointers@ are the words that name its code past its entries and stay: site and value.
-data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)]}
+-- @unitPointers@ are the words that name its code past its entries and stay: site and value. The parent
+-- may hold none of @unitExcludes@.
+data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch]}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -100,11 +107,11 @@ timeServices = Unit
   { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
   , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628]
-  , unitGuarded = [], unitReliesOn = [], unitPointers = [] }
+  , unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
-taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = []}
 
 -- | The SPI ports but for their DMA part (`//replacement/serial_port:in-place-image`), over the seven functions nothing
 -- calls too. The guard is KD1's branch at the FIFO acknowledge; its way back, its row in the address list and its site row
@@ -116,7 +123,7 @@ serialPort = Unit
   , unitEntries = [0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c]
   , unitGuarded = [Change 0x64c5e0 0xe1833001 0xea128bd3]
   , unitReliesOn = [(0x64c61c, 0x64d1f0), (0x7c884c, 0x7c8a44)]
-  , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0)] }
+  , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0)], unitExcludes = [] }
 
 -- | The keys, dials and shutter button (`//replacement/input_driver:in-place-image`). The unit relies on stock's power
 -- interrupt handler and its attach, which set the power word's countdown, on the tables of handlers and keys with the two
@@ -130,16 +137,31 @@ input = Unit
                   , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
   , unitGuarded = []
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
-  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c)] }
+  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c)], unitExcludes = [] }
 
--- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise.
+-- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise. The wait
+-- for the AV clock masks core 0 and holds the cross-core lock for up to 100 ms, which core 1's fault path does not allow.
 clocks :: Unit
 clocks = Unit
   { unitCode = [(0x649624, 0x64a614)]
   , unitState = [(0x409c1e30, 0x409c2644)]
   , unitEntries = [0x649624, 0x64982c, 0x649988, 0x6499d0, 0x649ab0, 0x649c4c, 0x649ddc, 0x64a010]
   , unitGuarded = [], unitReliesOn = []
-  , unitPointers = [(0x10dcbac, 0x649fa8)] }
+  , unitPointers = [(0x10dcbac, 0x649fa8)]
+  , unitExcludes =
+      [ Branch 0xb2ac58 faultPath "switches the camera off after 50 ms without a tick of core 0"
+      , Branch 0xb2a0e0 faultPath "switches the camera off after 60 ms of core 1's wait for a lock" ] }
+  where faultPath = (0xb35800, 0xb35900)
+
+-- | The ADC's start and its reader (`//replacement/adc:in-place-image`). The pointer is a word of a table of numbers.
+adc :: Unit
+adc = Unit
+  { unitCode = [(0x649070, 0x649624)]
+  , unitState = [(0x943248, 0x943250)]
+  , unitEntries = [0x649070, 0x6490dc, 0x6495b8]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0x7a1fd0, 0x649393)]
+  , unitExcludes = [] }
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
@@ -171,10 +193,20 @@ unitHeldStock unit image4 boot = do
 strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayBranches unit boot =
   [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
-  , let w = wordAt boot at, w .&. 0x0e000000 == 0x0a000000, w < 0xf0000000
-  , let field = w .&. 0xffffff; target = at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0)
+  , Just target <- [branchTarget at (wordAt boot at)]
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+-- | What the image does at a branch of @unitExcludes@: site and effect.
+excluded :: Unit -> B.ByteString -> [(Word32, String)]
+excluded unit boot = [(at, does) | Branch at (from, to) does <- unitExcludes unit, Just target <- [branchTarget at (wordAt boot at)], target >= from, target < to]
+
+-- | An A32 branch's target. `Nothing` for another word.
+branchTarget :: Word32 -> Word32 -> Maybe Word32
+branchTarget at word
+  | word .&. 0x0e000000 /= 0x0a000000 || word >= 0xf0000000 = Nothing
+  | otherwise = Just (at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0))
+  where field = word .&. 0xffffff
 
 -- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
 -- state by its cached or uncached address: site and address.

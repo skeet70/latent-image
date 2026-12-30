@@ -82,7 +82,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -106,6 +106,8 @@ main = do
   check "a pointer past the entries is found and a declared one passes"
     ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
       && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+  check "a branch into an excluded range is found"
+    (map (excluded unit . naming 0xaf0000) [0xea00003e, 0xea00007e, 0xea00003d, 0xe35200c8] == [[(0xaf0000, "stops")], [], [], []])
   let pair at low high = applyChanges wide [Change at 0 low, Change (at + 4) 0 0xe1a00000, Change (at + 8) 0 high]
   check "another unit's name for the state is found by both addresses, in a word and in a pair"
     ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
