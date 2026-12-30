@@ -513,6 +513,10 @@ impl Suite<'_> {
             self.guest.state().refuse = Some(refuse);
             self.stops(name, 0x69c364, CALLBACKS, TASK, true, line)?;
         }
+        // The kernel refuses a queue's creation in a handler.
+        self.guest.state().refuse = Some(0x724cdc);
+        self.stops("create in a handler", 0x69c364, CALLBACKS, HANDLER, true, 8000)?;
+        self.guest.state().refuse = None;
         for (name, refuse, line) in [("timer task, device busy", 0x655b28, 5050), ("timer task, device refuses", 0x655ccc, 6050)] {
             (self.guest.state().refuse, self.guest.state().messages) = (Some(refuse), 0);
             self.stops(name, timer_task, 0x89f770, TIMER_TASK, false, line)?;

@@ -34,6 +34,7 @@ enum Diagnostic { AttachRefused = 15, ServiceDown = 28, ShutdownFailed = 29, NoF
 #[derive(Clone, Copy)]
 enum Start { TimerTask = 1, DelayTask = 2, TimerQueue = 3, DelayQueue = 4, DeviceAcquire = 5, DeviceConfigure = 6, Twice = 7, OutsideTask = 8 }
 /// The panic's line is a thousand times the step plus the status without its sign, at most 999.
+const _: () = assert!((Start::OutsideTask as u32) * 1000 < 1 << 13, "the panic's line has 13 bits");
 fn stop(step: Start, status: i32) -> ! { halt(Unit::TimeStart, step as u32 * 1000 + status.unsigned_abs().min(999)) }
 
 const KIND_TIMER: u32 = 32;
