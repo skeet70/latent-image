@@ -82,7 +82,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408]}
+  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -93,6 +93,20 @@ main = do
   check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
   check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
   check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  let guarded = unit {unitGuarded = [Change 0x61c40c 2 7]}
+      bootWith word = B.replicate 0x61c400 0 <> code [9, 9, 1, word, 3, 4, 9]
+      publish word = unitPlaced guarded image4 (linked [text 0x61c408 8]) >>= (`placeOver` bootWith word)
+  check "a guard's word is replaced with the unit's code" (publish 7 == Right [Change 0x61c408 1 ret, Change 0x61c40c 7 load, Change 0x61c410 3 0xe7f0def0, Change 0x61c414 4 0xe7f0def0])
+  check "a parent without the guard is refused" (isLeft (publish 2) && isLeft (unitHeldStock guarded image4 (bootWith 2)))
+  let relying = unit {unitReliesOn = [(0x61c418, 0x61c41c)]}
+      base = B.replicate 0x61c400 0 <> code [9, 9, 1, 2, 3, 4]
+  check "a unit's stock surroundings are held" (unitHeldStock relying image4 (base <> code [9]) == Right () && isLeft (unitHeldStock relying image4 (base <> code [8])))
+  let wide = base <> B.replicate (0x1500000 - B.length base) 0
+      naming at word = applyChanges wide [Change at 0 word]
+  check "a pointer past the entries is found and a declared one passes"
+    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
+      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+  check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])

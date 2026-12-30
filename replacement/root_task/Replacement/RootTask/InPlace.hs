@@ -14,9 +14,11 @@ module Replacement.RootTask.InPlace
   , Unit (..)
   , timeServices
   , taskCreation
+  , serialPort
   , unitPlaced
   , unitHeldStock
   , strayBranches
+  , strayPointers
   , stagedFrom
   , CreationControl (..)
   , creationControls
@@ -59,7 +61,7 @@ placeOver placed boot = concat <$> mapM one placed
 keepsStock :: [(Word32, B.ByteString)] -> B.ByteString -> Either String ()
 keepsStock held boot = forM_ held $ \(start, stock) -> do
   let found = B.take (B.length stock) (B.drop (fromIntegral start) boot)
-  unless (found == stock) $ Left $ "the parent is not stock at "
+  unless (found == stock) $ Left $ "the image is not stock at "
     ++ maybe (hex start) (\at -> hex (start + fromIntegral at)) (find (\at -> B.indexMaybe found at /= B.indexMaybe stock at) [0 .. B.length stock - 1])
 
 -- | The numbering unit (`//replacement/dcf_numbering`) over image 4, with a trap in every extent byte its ELF leaves
@@ -84,19 +86,34 @@ playbackPlaced plain unit elf = do
   let slice bytes (Plain.Span start end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - Plain.plainBase)) bytes)
   pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | s <- Plain.unitSpans unit]
 
--- | A linked unit's stock code extents in image 4, the stock RAM its state takes, and its entries that other code calls.
-data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32]}
+-- | A linked unit's stock code extents in image 4, the stock RAM its state takes, its entries that other code calls, and
+-- the words of its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@.
+-- @unitPointers@ are the words that name its code past its entries and stay: site and value.
+data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)]}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
 timeServices = Unit
   { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
-  , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628] }
+  , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628]
+  , unitGuarded = [], unitReliesOn = [], unitPointers = [] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
-taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098]}
+taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+
+-- | The SPI ports but for their DMA part (`//replacement/serial_port:in-place-image`), over the seven functions nothing
+-- calls too. The guard is KD1's branch at the FIFO acknowledge; its way back, its row in the address list and its site row
+-- stay. Stock keeps the DMA part, which shares the port table, and reads the descriptor table the unit has a copy of.
+serialPort :: Unit
+serialPort = Unit
+  { unitCode = [(0x64a614, 0x64c61c), (0x64d1f0, 0x64dc00)]
+  , unitState = []
+  , unitEntries = [0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c]
+  , unitGuarded = [Change 0x64c5e0 0xe1833001 0xea128bd3]
+  , unitReliesOn = [(0x64c61c, 0x64d1f0), (0x7c884c, 0x7c8a44)]
+  , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0)] }
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
@@ -107,15 +124,22 @@ unitPlaced unit image4 elf = do
         room = if E.sectionType s == 8 then unitState unit else unitCode unit
     unless (inside room) (Left ("section " ++ E.sectionName s ++ " leaves the unit's extents"))
   forM_ (unitEntries unit) $ \at -> unless (all (\i -> E.byteAt elf (at + i) /= Nothing) [0 .. 3]) (Left ("the link has no entry at " ++ hex at))
+  held <- unitStock unit image4
   pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
-       | ((from, to), (_, stock)) <- zip (unitCode unit) (unitStock unit image4), to > from ]
+       | ((from, to), (_, stock)) <- zip (unitCode unit) held, to > from ]
 
-unitStock :: Unit -> B.ByteString -> [(Word32, B.ByteString)]
-unitStock unit image4 = [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitCode unit]
+-- | The unit's code as the parent holds it: stock with the guard's words.
+unitStock :: Unit -> B.ByteString -> Either String [(Word32, B.ByteString)]
+unitStock unit image4 = do
+  forM_ (unitGuarded unit) $ \(Change at old _) -> unless (wordAt image4 (at - image4Base) == old) (Left ("stock has another word at " ++ hex at))
+  let guarded = applyChanges image4 [Change (at - image4Base) old new | Change at old new <- unitGuarded unit]
+  pure [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) guarded)) | (from, to) <- unitCode unit]
 
--- | Refused: an image that is not stock in the unit's code.
+-- | Refused: an image that is not stock in the unit's code, but for the guard's words, and where the unit relies on it.
 unitHeldStock :: Unit -> B.ByteString -> B.ByteString -> Either String ()
-unitHeldStock unit image4 = keepsStock (unitStock unit image4)
+unitHeldStock unit image4 boot = do
+  code <- unitStock unit image4
+  keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitReliesOn unit]) boot
 
 -- | The A32 branches in `censusImages`, outside the unit, to a word of its code that is not an entry: site and target.
 strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
@@ -125,6 +149,14 @@ strayBranches unit boot =
   , let field = w .&. 0xffffff; target = at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0)
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+-- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold an address in its code past its
+-- entries: site and value.
+strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
+strayPointers unit boot =
+  [ (at, word) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
+  , inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
+  where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
 -- parent's and its mark.
