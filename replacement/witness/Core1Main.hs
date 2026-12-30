@@ -213,7 +213,7 @@ checks row staged stock subject =
     ++ (if rowSite row == Watch then watchChecks else case lamp of
       Untouched -> ["lamp stores" | not (null lamps)] ++ ["a frame was written" | any (/= 0) frame]
       Sent -> ["the lamp was not driven" | length lamps < 8]
-        ++ ["the stream does not start again" | ends row, core0Word 0x2c /= 0]
+        ++ ["the lamp is not left dark" | ends row, take 1 (reverse lamps) /= [0x40004] || core0Word 0x18 /= 0 || core0Word 0x2c /= 0]
         ++ [name ++ " is not " ++ value | (name, value) <- wantedFrame, (name, value) `notElem` waitFields (take (if acquires (rowSite row) then 6 else 4) frame)])
     ++ ["the owner word" | ends row, core0Word 0x34 /= rowOwner row]
     ++ ["longest wait " ++ hexWord32 (core1Word waitAt) | core1Word waitAt /= longest]

@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 | Kd3a | Kd3b deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -21,6 +21,8 @@ parsePlan name = case name of
   "app1a" -> Just App1a
   "app1b" -> Just App1b
   "root1" -> Just Root1
+  "kd3a" -> Just Kd3a
+  "kd3b" -> Just Kd3b
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -61,13 +63,10 @@ playWindows plan receipt =
       , Window 0x008e0080 12 "record store cache tags"
       -- Its header is the same with and without the boot failure codes.
       , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
-    Root1 -> routedWindows ++
-      [ Window 0x00bf19bc 68 "Root's image CRC and record", Window 0x400df0d8 68 "domain B's exception record"
-      , Window 0x4169d374 12 "Task 43's last message"
-      -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
-      , Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
-      , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
-      , Window 0x008e1f5c 4 "lens driver's power flag" ]
+    Root1 -> rootWindows
+    Kd3a -> rootWindows ++ domainBWindows
+    Kd3b -> rootWindows ++ domainBWindows ++
+      [ Window 0x40b24d00 0x50 "domain B's scheduler-core counters", Window 0x40b24e00 0x38 "domain B's dispatcher counters" ]
   where alias = receipt + 0x40000000
 
 -- | RT1's windows with the loader's receipt and the routing session.
@@ -91,3 +90,25 @@ guardedWindows sampleLog blockBytes =
   , Window 0x40b20a00 0x38 "owned dispatcher counters"
   , Window 0x40b20b00 0x50 "owned scheduler-core counters" ]
   ++ guardWindows
+
+-- | RT1's routed windows with Root's record and stock's boot records.
+rootWindows :: [Window]
+rootWindows = routedWindows ++
+      [ Window 0x00bf19bc 68 "Root's image CRC and record", Window 0x400df0d8 68 "domain B's exception record"
+      , Window 0x4169d374 12 "Task 43's last message"
+      -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
+      , Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
+      , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
+      , Window 0x008e1f5c 4 "lens driver's power flag" ]
+
+-- | Core 1's witness block, `witness::page::watch::BYTES` with the frame core 0's watch sent, and
+-- `xm1_trace_wire::domain_b_progress`' pages.
+domainBWindows :: [Window]
+domainBWindows =
+  [ Window 0x40b20700 0xac "witness core-1 block"
+  , Window 0x40b24600 0xec "domain B's helper counters"
+  , Window 0x40b24800 0xb8 "domain B's task-service counters"
+  , Window 0x40b24900 0x78 "domain B's task lifecycle counters"
+  , Window 0x40b24a00 0x88 "domain B's task-record counters, both cores, and pool-create divergences"
+  , Window 0x40b24b00 0x84 "domain B's cyclic handler counters, core 0"
+  , Window 0x40b24c00 0x84 "domain B's cyclic handler counters, core 1" ]

@@ -7,7 +7,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::Form;
 use crate::leaf;
-use crate::page::{self, code, core0, core1, owner, phase, status, wait};
+use crate::page::{self, code, core0, core1, owner, status, wait};
 use crate::spin::{released, FRAME_WORDS};
 
 /// Tick-timer wraps before a wait looks at the tick cell, and between two looks.
@@ -90,7 +90,7 @@ pub fn expired<B: Bus>(bus: &mut B, form: &Form, wait: Wait, cell: u32, mut held
         }
     }
     let base = form.core0;
-    if bus.load32(TICK_CELL) & 0xffff != cell || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE || bus.load32(base + core0::PHASE) == phase::FAULT {
+    if bus.load32(TICK_CELL) & 0xffff != cell || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
     if !bus.claim(base + core0::OWNER, own) {

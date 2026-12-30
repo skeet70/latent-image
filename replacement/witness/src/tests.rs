@@ -1055,17 +1055,45 @@ fn a_wait_on_core_1_stops_sending_within_a_half_bit_of_core_0s_return() {
 }
 
 #[test]
-fn after_core_0s_fault_core_1_leaves_the_lamp_steady() {
+fn after_core_0s_fault_frames_core_1_sends_core_0s_class_and_pc() {
     let form = &forms::k::FORM;
     let mut machine = core1_machine();
     machine.put(TICK_CELL, 700);
     fault::fault(&mut machine, form, 4, form.record_a + 4, false, false);
     assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
     let sent = machine.lamp.len();
-    for _ in 0..3 * page::STALL_TICKS {
+    for _ in 0..page::STALL_TICKS {
         crate::core1::tick(&mut machine, form);
     }
-    machine.put(CORE1_WAIT.lock, 0x00b2_10d0);
-    crate::core1::expired(&mut machine, form, CORE1_WAIT, 700, 0x00b2_10d0);
     assert_eq!(machine.lamp.len(), sent);
+    crate::core1::tick(&mut machine, form);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE1);
+    for _ in 0..500 {
+        crate::core1::tick(&mut machine, form);
+    }
+    assert!(machine.lamp.len() > sent);
+}
+
+#[test]
+fn a_wait_leaves_the_lamp_dark_and_its_level_true() {
+    let form = &forms::k::FORM;
+    for phase_then in [phase::STREAM, phase::STEADY, phase::FAULT] {
+        for level in [0, 1] {
+            for half_bits in 1..12 {
+                let mut machine = core1_machine();
+                machine.read_step = 300;
+                machine.put(TICK_CELL, 5);
+                machine.put(form.core0 + core0::PHASE, phase_then);
+                machine.put(form.core0 + core0::LEVEL, level);
+                machine.put(form.core0 + core0::CYCLE, 1);
+                machine.put(CORE1_WAIT.lock, 0x00b2_10d0);
+                machine.release = Some((half_bits * 10 * TIMER_RELOAD as u64 - 5000, CORE1_WAIT.lock));
+                crate::core1::expired(&mut machine, form, CORE1_WAIT, 5, 0x00b2_10d0);
+                assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(false));
+                assert_eq!(machine.get(form.core0 + core0::LEVEL), 0);
+                assert_eq!(machine.get(form.core0 + core0::CYCLE), 0);
+                assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+            }
+        }
+    }
 }

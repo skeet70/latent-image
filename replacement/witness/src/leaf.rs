@@ -494,24 +494,21 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
             return;
         }
     } else {
-        // Core 0's fault and test terminal end with the lamp steady, and its tick does not come back.
-        let ended = bus.load32(base + core0::PHASE) == phase::FAULT;
-        if ended || stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
+        // After core 0's fault or test terminal too, once its W2 has given the owner word back.
+        if stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
             return;
         }
     }
     stream_step(bus, form, Stream::core1(form), status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
 }
 
-/// Leaves the lamp to core 0's leaf after another sender used it: dark once the stream has latched, and a frame of the
-/// stream starts again.
+/// Leaves the lamp to core 0's leaf after another sender used it: dark and recorded so, whatever `LEVEL` held, and a frame
+/// of the stream starts again.
 #[inline(never)]
 pub fn release<B: Bus>(bus: &mut B, form: &Form) {
-    if bus.load32(form.core0 + core0::PHASE) == phase::STREAM {
-        bus.store32(form.core0 + core0::CYCLE, 0);
-    } else {
-        drive(bus, form, false);
-    }
+    drive_lamp(bus, false);
+    bus.store32(form.core0 + core0::LEVEL, 0);
+    bus.store32(form.core0 + core0::CYCLE, 0);
     bus.store32(form.core1 + core1::CYCLE, 0);
 }
 

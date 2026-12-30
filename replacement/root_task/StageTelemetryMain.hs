@@ -2308,6 +2308,8 @@ witnessControlParents =
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
   | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   | Core1HoldsLock | Core1KeepsLock | StepNoFetch
+  -- On an image with KD3a: a core stops and comes back.
+  | Core0Pause | SchedulerLockPause | Core1Pause
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2328,6 +2330,9 @@ witnessControlName TerminalOff = "terminal-off"
 witnessControlName Core1HoldsLock = "core1-holds-lock"
 witnessControlName Core1KeepsLock = "core1-keeps-lock"
 witnessControlName StepNoFetch = "step-no-fetch"
+witnessControlName Core0Pause = "core0-pause"
+witnessControlName SchedulerLockPause = "b-lock-pause"
+witnessControlName Core1Pause = "core1-pause"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2348,6 +2353,9 @@ controlLine TerminalOff = 0
 controlLine Core1HoldsLock = 0
 controlLine Core1KeepsLock = 0
 controlLine StepNoFetch = 0
+controlLine Core0Pause = 8
+controlLine SchedulerLockPause = 9
+controlLine Core1Pause = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2448,7 +2456,25 @@ controlPatches control = case control of
           , 0xe3a00017, 0xee060f51, 0xe3a00a01, 0xee060f91, 0xf57ff04f, 0xf57ff06f]  -- DRSR 4 KiB, DRACR XN, dsb, isb
     back <- branch Jump (lockSite + 4 * fromIntegral (length code)) stepBank
     Right [(stepBranch, [into], [away]), placed lockSite (code ++ [back])]
+  -- Core 0 masks for 3 s, which core 1's leaf reports after 2 s; ticks for 1 s; then panics.
+  Core0Pause -> do
+    enter <- branch Call panelCall lockSite
+    Right [panel [enter], placed lockSite (mask ++ hold 3 ++ unmask ++ hold 1 ++ panic)]
+  -- The same with domain B's scheduler lock held for 7 s, a whole frame of core 1's acquire.
+  SchedulerLockPause -> do
+    enter <- branch Call panelCall lockSite
+    Right [panel [enter], placed lockSite (mask ++ [movw 0 schedulerLock, movt 0 schedulerLock, 0xe5800000, 0xf57ff05f] ++ hold 7
+      ++ [0xf57ff05f, 0xe3a01000, 0xe5801000] ++ unmask ++ hold 1 ++ panic)]
+  -- Core 1 masks for 7 s: the watch's 2.5 s and a whole frame.
+  Core1Pause -> (placed lockSite (mask ++ hold 7 ++ unmask ++ [0xe12fff1e]) :) <$> submitted lockSite
   where
+    schedulerLock = 0x400e4580
+    -- mrs r3, cpsr; cpsid i
+    mask = [0xe10f3000, 0xf10c0080]
+    -- msr cpsr_c, r3
+    unmask = [0xe121f003]
+    -- movw/movt r1; 1: subs r1, r1, #1; bne 1b, at the emulator's 288,000,000 instructions a second.
+    hold seconds = [movw 1 (seconds * 144000000), movt 1 (seconds * 144000000), 0xe2511001, 0x1afffffd]
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     -- mrs r3, cpsr; cpsid i; r0 = 0x400c0804; 1: ldrex r1, [r0]; cmp r1, #0; bne 1b; mov r1, #0x12; strex r2, r1, [r0];
