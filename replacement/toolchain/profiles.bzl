@@ -54,7 +54,7 @@ _CHANGES = {
 _SIZE = ["placed", "merge", "icf", "panic", "line-location", "no-debug", "no-trace"]
 
 # An inlining threshold of 25 is smaller but merges frames: task 43's owned static depth passes its budget
-# (`Artifact.hs` `ownedStackBudget`).
+# (`saclac/root_image/stack.bzl`).
 _COMBINED = {
     "arm-size": _SIZE,
     "arm-size-outline-4": _SIZE + ["outline-4"],

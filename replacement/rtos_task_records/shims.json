@@ -15,37 +15,7 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_task_records/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "export",
-          "symbols": [
-            "xm1_platform_veneer_task_records_create",
-            "xm1_platform_veneer_task_records_delete",
-            "xm1_rtos_task_create",
-            "xm1_rtos_task_create_body",
-            "xm1_rtos_task_delete",
-            "xm1_rtos_task_delete_body"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_task_create`/`xm1_rtos_task_delete` exports placed by `task-records-a-native.ld`/`task-records-b-native.ld`. stock task-creation callers. every task caller is owned or migrated",
-          "retained_targets": []
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "export",
-          "symbols": [
-            "xm1_platform_veneer_task_records_create",
-            "xm1_platform_veneer_task_records_delete",
-            "xm1_rtos_task_create",
-            "xm1_rtos_task_create_body",
-            "xm1_rtos_task_delete",
-            "xm1_rtos_task_delete_body"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_task_create`/`xm1_rtos_task_delete` exports placed by `task-records-a-native.ld`/`task-records-b-native.ld`. stock task-creation callers. every task caller is owned or migrated",
-          "retained_targets": []
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         }
       ],
       "predicates": {
@@ -60,33 +30,55 @@
       "kind": "trampoline into retained stock",
       "other_side": "the stock mask helpers",
       "owned": "no",
-      "removal": "the RTOS platform owns mask handling",
+      "removal": "the owned kernel owns mask handling",
       "state": "required",
       "evidence": [
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_task_records/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
+          "image": "//replacement/rtos_task_records:k7c-a",
+          "kind": "retained-import",
           "symbols": [
             "xm1_task_mask_restore",
             "xm1_task_mask_save"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
+          "contract": "replacement/rtos_task_records/k7c-a.ld",
+          "requirement": "These aliases name linked code in loader A."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_task_records-ladder-publication",
+      "shim": "Entries and labels of the camera image's links of this unit",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers of the replaced addresses",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
         {
-          "image": "//replacement/rtos_platform:platform-b",
+          "image": "//replacement/rtos_task_records:k7c-a",
           "kind": "publication",
           "symbols": [
-            "xm1_task_mask_restore",
-            "xm1_task_mask_save"
+            "__create_entry_end",
+            "__delete_entry_end",
+            "__k7c_bank_end",
+            "__k7c_bank_start",
+            "xm1_k7c_task_create",
+            "xm1_k7c_task_create_body",
+            "xm1_k7c_task_delete",
+            "xm1_k7c_task_delete_body"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
+          "contract": "replacement/rtos_task_records/k7c-a.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {

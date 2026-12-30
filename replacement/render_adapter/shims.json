@@ -37,7 +37,7 @@
           "retained_targets": []
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "export",
           "symbols": [
             "rb_render_pane_apply",
@@ -49,7 +49,7 @@
             "rb_render_tree_apply",
             "rb_render_tree_entry"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_render_picker_apply`, `rb_render_tree_apply`, `rb_render_pane_apply` in `mod.rs` and `rb_render_present`, `rb_render_present_d40094` in `present.rs`, with `entry.S` and `build.sh` placements. stock draw callers that enter the adapted widget entries. the owned renderer calls the widgets directly"
         }
       ],
@@ -130,7 +130,7 @@
           "requirement": "`rb_render_call_*` retained services (draw leaves, hooks, menu-table accessors). the stock draw layer. the owned renderer owns the draw layer"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "retained-entry",
           "symbols": [
             "rb_render_call_11121d4",
@@ -227,107 +227,17 @@
             "rb_render_call_d3b198",
             "rb_render_call_d3cdfc"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
-          "requirement": "`rb_render_call_*` retained services (draw leaves, hooks, menu-table accessors). the stock draw layer. the owned renderer owns the draw layer",
-          "retained_targets": [
-            275792,
-            6409492,
-            6409756,
-            6410264,
-            6410660,
-            6537868,
-            7142504,
-            7172264,
-            7172684,
-            7173868,
-            7174284,
-            7181432,
-            7181460,
-            8750808,
-            8750920,
-            8751044,
-            8751308,
-            8751440,
-            8751580,
-            8751860,
-            8751992,
-            8752132,
-            8752272,
-            8752420,
-            8752736,
-            8757680,
-            8760200,
-            8761276,
-            8763696,
-            8942208,
-            8961940,
-            8967712,
-            12553504,
-            12553828,
-            12554060,
-            12554480,
-            12555104,
-            12555232,
-            12555796,
-            12555836,
-            12555872,
-            12555912,
-            12555952,
-            13719812,
-            13731392,
-            13732804,
-            13758688,
-            13801388,
-            13864232,
-            13873560,
-            13880828,
-            17899988,
-            17900396,
-            17900940,
-            17901452,
-            17901980,
-            17902188,
-            17902380,
-            17902820,
-            17902948,
-            17902980,
-            17903012,
-            17903160,
-            17903192,
-            17903224,
-            17903840,
-            17904916,
-            18017080,
-            18026088,
-            18046384,
-            18054392,
-            18054444,
-            18055264,
-            18057728,
-            18059680,
-            18061928,
-            18084328,
-            18190696,
-            18234396,
-            18234884,
-            18242208,
-            18272080,
-            18273508,
-            18275552,
-            18276964,
-            18282824,
-            18297052,
-            18316816
-          ]
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
+          "requirement": "`rb_render_call_*` retained services (draw leaves, hooks, menu-table accessors). the stock draw layer. the owned renderer owns the draw layer"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "retained-import",
           "symbols": [
             "rb_render_stock_6c7318",
             "rb_render_stock_6d7f30"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_render_call_*` retained services (draw leaves, hooks, menu-table accessors). the stock draw layer. the owned renderer owns the draw layer"
         }
       ],
@@ -356,12 +266,12 @@
           "requirement": "`rb_render_remainder` in `entry.S`. the stock remainder path after an unhandled class. every class is owned"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "retained-entry",
           "symbols": [
             "rb_render_remainder"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_render_remainder` in `entry.S`. the stock remainder path after an unhandled class. every class is owned"
         }
       ],
@@ -386,7 +296,7 @@
           "requirement": "The render-frame variant has no declared produced linked ELF in the shim image registry; its entry, resume and trampolines are declared in the variant's allowlist fragment."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "export",
           "symbols": [
             "rb_render_draw_root",
@@ -402,7 +312,7 @@
             "rb_render_frame_scanout_delivered",
             "rb_render_frame_scanout_delivery"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "The render-frame variant has no declared produced linked ELF in the shim image registry; its entry, resume and trampolines are declared in the variant's allowlist fragment."
         }
       ],
@@ -427,12 +337,12 @@
           "requirement": "The record's address is the package's render-frame-record.json; no declared produced linked ELF in the shim image registry carries it."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "layout",
           "symbols": [
             "rb_render_frame_record"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "The record's address is the package's render-frame-record.json; no declared produced linked ELF in the shim image registry carries it."
         }
       ],
@@ -457,18 +367,14 @@
           "requirement": "The render-frame variant has no declared produced linked ELF in the shim image registry; both trampolines are declared in the variant's allowlist fragment."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "retained-entry",
           "symbols": [
             "rb_render_call_6d7324",
             "rb_render_call_6d909c"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
-          "requirement": "The render-frame variant has no declared produced linked ELF in the shim image registry; both trampolines are declared in the variant's allowlist fragment.",
-          "retained_targets": [
-            7172900,
-            7180444
-          ]
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
+          "requirement": "The render-frame variant has no declared produced linked ELF in the shim image registry; both trampolines are declared in the variant's allowlist fragment."
         }
       ],
       "predicates": {
