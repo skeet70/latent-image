@@ -1,4 +1,4 @@
-//! K4: loader A's event-flag entries, each one flat body over the stock S1 locks, notify, dispatcher and wait
+//! K4: the entry domain's event-flag entries, each one flat body over the stock S1 locks, notify, dispatcher and wait
 //! helpers, with the K4 counters.
 #![no_std]
 
@@ -33,9 +33,12 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
 
+#[cfg(feature = "domain-a")]
 const ENTRY: Domain = Domain::A;
+#[cfg(feature = "domain-b")]
+const ENTRY: Domain = Domain::B;
 
-// Loader A's stock bodies, bound in `k4-a-seams.ld`. The I+F mask returns the old I and F bits; the restore puts
+// The entry domain's stock bodies, bound in `k4-a-seams.ld` and `k4-b-seams.ld`. The I+F mask returns the old I and F bits; the restore puts
 // back the bits it is given.
 extern "C" {
     fn xm1_flag_stock_acquire(lock: LockRecord) -> u32;

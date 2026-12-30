@@ -4,10 +4,11 @@
 module Main (main) where
 
 import Control.Category ((>>>))
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson ((.=))
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR, xor)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import Data.List (find, isPrefixOf, sortOn)
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Map.Strict as M
@@ -21,7 +22,7 @@ import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosOwnFirst.Regions as Regions
 import Emulation.SchedulerLockValue (underStockValue)
-import Replacement.RtosScheduler.Staged (pageRegion, stagedAcquires, tickTimer, withoutPages)
+import Replacement.RtosScheduler.Staged (pageRegions, stagedAcquires, stagedCode, tickTimer, withoutPages)
 import Numeric (readHex)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs)
@@ -56,7 +57,7 @@ data Service = Terminate | ChangePriority | TimedSleep | ReleaseWait | HandlerRe
   | Timeout | DelayCallback | Tick | ForcedRelease
   deriving (Eq, Show)
 
--- | A staged FFBOOT's loader A as the owned role (domain A only): its loader bytes, the bank bodies its link symbols
+-- | A staged FFBOOT's loader as its domain's owned role: its loader bytes, the bank bodies its link symbols
 -- bound, and the function spans those symbols name.
 data Staged = Staged
   { stagedLoader :: B.ByteString
@@ -410,7 +411,7 @@ timeoutCases d =
     priorityPending e = objectTimeout e >>> setW (taskField (taskAt e 2) 0x28) 1 >>> setW (taskField (taskAt e 2) 0x34) 7
     delayElapsed e = setupRunning e >>> setW (selectedCell e) 0 >>> sleepingWait e 2 (delayCallback e)
 
--- | Rows of the staged mode, domain A over stock S1/S2, K1's timer and K5's helpers. Each waiter is in the state
+-- | Rows of the staged mode, over stock S1/S2, K1's timer and K5's helpers. Each waiter is in the state
 -- K5's `0x44800`/`0x448e4` enqueue leaves (`T+0x0c` 0x32, wait block owner and queue); each armed entry is the one
 -- K5's `0x444e4` or S3d's delay arms (callback, argument, index 1 in a one-node heap).
 stagedCases :: Domain -> [Case]
@@ -421,11 +422,16 @@ stagedCases d =
   , Case "handler-release-object-waiter" HandlerRelease (idOf d 2) 0 (waiters 1) 0x53 True Nothing (ReturnedR0 0)
   , Case "terminate-object-waiter-activation" Terminate (idOf d 2) 0 (\e -> waiters 1 e >>> setB (taskField (taskAt d 2) 0x0e) 1) 0x53 False Nothing (ReturnedR0 0)
   , Case "forced-core-object-waiter" ForcedRelease (contexts d) (taskAt d 2) (waiters 1) 0x93 False Nothing (ReturnedR0 0)
+  , Case "terminate-peer-running" Terminate (idOf peer 2) 0 peerRunning 0x53 False Nothing (ReturnedR0 0)
+  , Case "terminate-peer-running-activation" Terminate (idOf peer 2) 0 (\e -> peerRunning e >>> setB (taskField (taskAt peer 2) 0x0e) 1) 0x53 False Nothing (ReturnedR0 0)
   , Case "tick-delay-elapsed" Tick 0 0 (tickArmed (delayCallback d) 0x02) 0x53 True Nothing (ReturnedR0 0)
   , Case "tick-timeout-sleeping" Tick 0 0 (tickArmed (timeoutCallback d) 0x0a) 0x53 True Nothing (ReturnedR0 0)
   , Case "tick-timeout-object" Tick 0 0 (\e -> tickArmed (timeoutCallback d) 0x32 e >>> queued 0) 0x53 True Nothing (ReturnedR0 0)
   ]
   where
+    -- The other core runs slot 2, with slot 3 ready behind it.
+    peerRunning e = setupRunning e >>> makeRunning peer 2 >>> makeReady peer 3 5 False >>> setW (dispatchCell peer) 1
+    peer = if d == DomainA then DomainB else DomainA
     queue = fixtureQueue d
     config = fixtureQueue d + 0x40
     timer = let TimerIndexCell _ (GuestAddress address) = armedTimerIndex in fromIntegral address
@@ -735,7 +741,7 @@ specFor d role one loaderA loaderB aggregates staging owned = CaseSpec
     otherCode = if role == Stock || isJust stagedRole then otherLoader else ownedCode other otherLoader
     bodyRegions = case (role, aggregates, stagedRole) of
       (_, _, Just s) ->
-        pageRegion : tickTimer : [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
+        tickTimer ++ pageRegions ++ [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
                      | (at, bytes) <- stagedBanks s]
       (Owned, Nothing, _) ->
         [mkRegion (RegionId "bodies") (GuestAddress (fromIntegral bodyBase)) 0x4000 ReadExecute
@@ -755,26 +761,22 @@ showHex' :: Word32 -> String
 showHex' value = concatMap (\shift -> [digits !! fromIntegral ((value `shiftR` shift) .&. 0xf)]) [28, 24 .. 0]
   where digits = "0123456789abcdef"
 
--- | Loader A from the FFBOOT, each bank `[__<name>_bank_start, __<name>_bank_end)` a symbol table bounds, and the
--- spans of its sized text symbols; an unsized global text symbol in the loader is a 4-byte veneer.
-readStaged :: Int -> FilePath -> [FilePath] -> IO Staged
-readStaged loaderBytes ffbootPath symbolPaths = do
+-- | The side's loader from the FFBOOT, the bank body each symbol table bounds, and the spans of its sized text
+-- symbols; an unsized global text symbol in the loader is a 4-byte veneer.
+readStaged :: Agg.StagedSide -> FilePath -> [FilePath] -> IO Staged
+readStaged side ffbootPath symbolPaths = do
   ffboot <- B.readFile ffbootPath
-  tables <- mapM readFile symbolPaths
-  let rows = [(address, size, kind, name) | table <- tables, row <- lines table, [a, s, kind, name] <- [words row]
+  tables <- mapM B.readFile symbolPaths
+  let rows = [(address, size, kind, name) | table <- tables, row <- lines (C.unpack table), [a, s, kind, name] <- [words row]
              , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
-      cut :: Word32 -> Word32 -> B.ByteString
-      cut address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
-      bounds = [(low, high) | (low, _, _, start) <- rows, "_bank_start" `isSuffixOf'` start
-               , (high, _, _, end) <- rows, end == take (length start - 5) start ++ "end"]
-      inLoader address = address >= 0x40000 && address < 0x40000 + fromIntegral loaderBytes
+      banks = [(at, bytes) | table <- tables, Right (Agg.BankImage at bytes) <- [Agg.stagedBank ffboot table]]
+      within address (low, size) = address >= low && address < low + size
+      inLoader address = within address (Agg.sideLoader side, Agg.sideLoaderBytes side)
       spans = [(address, if size == 0 then 4 else size) | (address, size, kind, name) <- rows, kind `elem` ["T", "t"]
               , size > 0 || (kind == "T" && inLoader address && not ("__" `isPrefixOf` name))
-              , inLoader address || any (\(low, high) -> address >= low && address < high) bounds]
-  unless (not (null bounds) && all (uncurry (<)) bounds) (fail "the staged symbols bound no bank body")
-  pure (Staged (cut 0x40000 (fromIntegral loaderBytes)) [(low, cut low (high - low)) | (low, high) <- bounds] (sortOn fst spans))
-  where
-    isSuffixOf' suffix text = reverse suffix `isPrefixOf` reverse text
+              , inLoader address || any (\(low, bytes) -> within address (low, fromIntegral (B.length bytes))) banks]
+  when (null banks) (fail "the staged symbols bound no bank body")
+  pure (Staged (stagedCode side ffboot) banks (sortOn fst spans))
 
 patchStub :: Domain -> B.ByteString -> Maybe Word32 -> B.ByteString
 patchStub d loader lifecycle = case lifecycle of
@@ -1132,10 +1134,11 @@ main = do
   results <- argument "--results"
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
-  -- K7b: `--staged-ffboot` with its link symbol tables (`--staged-symbols`, repeated) runs domain A only, with the
-  -- staged loader A and bank bodies as the owned role, and adds the staged rows.
+  -- K7b: `--staged-ffboot` with its link symbol tables (`--staged-symbols`, repeated) runs one domain, with the
+  -- staged loader and bank bodies as the owned role, and adds the staged rows: A, or B with `--staged-domain b`.
   stagedPath <- optionalArgument "--staged-ffboot"
-  staging <- traverse (\path -> readStaged (B.length loaderABytes) path (argumentValues "--staged-symbols" arguments)) stagedPath
+  side <- either fail pure (Agg.stagedSide arguments)
+  staging <- traverse (\path -> readStaged side path (argumentValues "--staged-symbols" arguments)) stagedPath
   ownedABytes <- if isJust stagedPath then pure B.empty else standaloneBytes aggregateABin ownedA
   ownedBBytes <- if isJust stagedPath then pure B.empty else standaloneBytes aggregateBBin ownedB
   digestA <- sha256File loaderA
@@ -1178,7 +1181,7 @@ main = do
       detachedTimer (Aggregate _ symbols _ _) =
         all (\name -> any ((== name) . Agg.symbolName) symbols)
           ["xm1_rtos_timer_remove_body", "xm1_rtos_timer_tick_body"]
-  reports <- forM ([(DomainA, ownedABytes)] ++ [(DomainB, ownedBBytes) | isNothing staging]) $ \(d, owned) -> do
+  reports <- forM ([(DomainA, ownedABytes) | isNothing staging || side == Agg.stagedSideA] ++ [(DomainB, ownedBBytes) | isNothing staging || side == Agg.stagedSideB]) $ \(d, owned) -> do
     let grid = if cohort == ContextTransfer then transferCases d else cases d ++ [one | isJust staging, one <- stagedCases d]
         directory = takeDirectory results </> ((if cohort == ContextTransfer then "context-transfer-" else "s3d-") ++ domainLabel d)
         domainAggregate = case aggregates of
@@ -1200,7 +1203,7 @@ main = do
         else pure []
       -- K9's acquire stores its return address in the cases' lock words, stock's 1.
       let declared = case staging of
-            Just s | role == Owned -> zipWith (\spec (ident, observation) -> (ident, underStockValue (stagedAcquires (stagedLoader s) (stagedBanks s)) [lockWord DomainA, objectWord DomainA, lockWord DomainB, objectWord DomainB] spec observation)) specs
+            Just s | role == Owned -> zipWith (\spec (ident, observation) -> (ident, underStockValue (stagedAcquires (if d == DomainB then Agg.stagedSideB else Agg.stagedSideA) (stagedLoader s) (stagedBanks s)) [lockWord DomainA, objectWord DomainA, lockWord DomainB, objectWord DomainB] spec observation)) specs
             _ -> id
       pure (specs, declared (snd outcomes), readonlyControls)
     case observed of

@@ -14,7 +14,8 @@ import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import System.Environment (getArgs)
 import Text.Read (readMaybe)
-import qualified Replacement.Saclac.Artifact as Artifact
+import qualified Emulation.Sha256 as SHA
+import qualified Replacement.Saclac.Extents as Extents
 import qualified Replacement.Saclac.Command17Provenance as Command17
 import qualified Replacement.Saclac.PayloadProjection as Payload
 import qualified Replacement.Saclac.RootCycles as RootCycles
@@ -219,7 +220,7 @@ ownedRole receipt binding = do
   contract <- jsonFile (bindingContract binding)
   staging <- jsonFile (bindingStaging binding)
   symbolsBytes <- H.readRegular (16 * 1024 * 1024) (bindingSymbols binding)
-  let symbolsDigest = Text.pack (Artifact.digest symbolsBytes)
+  let symbolsDigest = Text.pack (SHA.sha256Hex (SHA.sha256 symbolsBytes))
   let field path value = either H.failH pure (J.parseEither path value)
   stagedCandidate <- field (withObject "staging" (.: "dat_sha256")) staging
   stagedBody <- field (withObject "staging" (.: "body_sha256")) staging
@@ -303,19 +304,19 @@ project close (Just phase) receipt
       WholeRootCycles from cycles -> RootCycles.fromCycle cyclePost from (RootCycles.wholeCycles cyclePost cycles rows)
       FromRootCycle from _ -> RootCycles.fromCycle cyclePost from rows
 
-spanValue :: Artifact.Extent -> Value
-spanValue extent = object ["start" .= Artifact.extentLow extent, "end" .= Artifact.extentHigh extent]
+spanValue :: Extents.Extent -> Value
+spanValue extent = object ["start" .= Extents.extentLow extent, "end" .= Extents.extentHigh extent]
 
-fetchReceipts :: [Artifact.Extent] -> Receipt -> [Value]
+fetchReceipts :: [Extents.Extent] -> Receipt -> [Value]
 fetchReceipts extents receipt =
   [ object ["start" .= low, "end" .= high, "fetches" .= watchFetches row]
   | row <- watches receipt
   , let Address low = watchStart row
         Address high = watchEnd row
-  , any (\extent -> Artifact.extentLow extent == low && Artifact.extentHigh extent == high) extents
+  , any (\extent -> Extents.extentLow extent == low && Extents.extentHigh extent == high) extents
   ]
 
-runValue :: Bool -> [Artifact.Extent] -> Close -> Maybe String -> Receipt -> IO Value
+runValue :: Bool -> [Extents.Extent] -> Close -> Maybe String -> Receipt -> IO Value
 runValue compatible extents close phase receipt = do
   digest <- case inputBindings receipt of
     _ : Binding (Digest image) : _ -> pure image
@@ -414,17 +415,17 @@ main = do
         FromRootCycle start margin ->
           ["close" .= ("root-cycles-to-end" :: String), "from_root_cycle" .= start, "quiescent_instructions" .= margin]
       milestone = fmap (\name -> object (["name" .= name, "observation" .= mark] ++ closing)) phase
-  stockRun <- runValue compatible Artifact.extents close phase stock
-  ownedRun <- runValue compatible [Artifact.fixedExtent] close phase candidate
-  wrongRun <- runValue compatible [Artifact.fixedExtent] close phase control
+  stockRun <- runValue compatible Extents.extents close phase stock
+  ownedRun <- runValue compatible [Extents.fixedExtent] close phase candidate
+  wrongRun <- runValue compatible [Extents.fixedExtent] close phase control
   L.writeFile output (encode (object
     [ "schema" .= (1 :: Int)
     , "mode" .= ("interface-stream" :: String)
     , "subsystem" .= ("saclac" :: String)
     , "scenario" .= scenario stock
     , "payload_projection" .= Payload.declarationJson declaration
-    , "retired_extents" .= map spanValue Artifact.extents
-    , "owned_extents" .= [spanValue Artifact.fixedExtent]
+    , "retired_extents" .= map spanValue Extents.extents
+    , "owned_extents" .= [spanValue Extents.fixedExtent]
     , "stock" .= stockRun
     , "owned" .= ownedRun
     , "controls" .= [object ["name" .= variant, "run" .= wrongRun]]

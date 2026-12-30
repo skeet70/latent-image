@@ -10,6 +10,7 @@ exports_files([
     "repositories.bzl",
     "rules-haskell-nix.patch",
     "rust-source-boundary-test.sh",
+    "ttf-parser-source.nix",
     "RustSourceBoundaryCheck.hs",
     "BankSourceBoundaryCheck.hs",
     "bank-source-boundaries.json",

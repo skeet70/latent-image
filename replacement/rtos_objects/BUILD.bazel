@@ -103,10 +103,10 @@ xm1_rust_staticlib(
 # The fixed-bank bodies, joined into the Root image under domain-qualified symbols.
 [
     xm1_rust_rlib(
-        name = "objects-bank-%s%s" % (domain, suffix),
+        name = "objects-bank-%s" % domain,
         src = "stage/adapter.rs",
         crate_name = "xm1_rtos_objects_bank_%s" % domain,
-        out = "arm%s/libxm1_rtos_objects_bank_%s.rlib" % (suffix, domain),
+        out = "arm/libxm1_rtos_objects_bank_%s.rlib" % domain,
         data = [
             "stage/abi.rs",
             "stage/family.rs",
@@ -137,14 +137,9 @@ xm1_rust_staticlib(
             "'feature=\"component\"'",
             "--cfg",
             "'feature=\"bank\"'",
-        ] + cfgs,
-        testonly = bool(suffix),
+        ],
     )
     for domain in ["a", "b"]
-    for suffix, cfgs in [("", []), ("-no-unlink", ["--cfg", "rtos_objects_no_unlink"])] + (
-        # The `-park-control-handler-panic` bank's domain A (menu_engine/park_controls.bzl). A control; never ships.
-        [("-handler-panic", ["--cfg", "rtos_objects_control_handler_panic"])] if domain == "a" else []
-    )
 ]
 
 [
@@ -301,29 +296,40 @@ haskell_binary(
     ],
 )
 
-# K4: loader A's flag entries as veneers over the retired stock runs, the bodies in the bank above K3's semaphore
-# page, over the stock scheduler, wait helpers and K1's timer. Loader B and the mailboxes stay stock. Each control
+# K4: each loader's flag entries as veneers over the retired stock runs, the bodies in the bank above K3's semaphore
+# page, over the stock scheduler, wait helpers and K1's timer. The mailboxes stay stock. Each control
 # drops one stock-parity feature or adds its control.
 _K4_PARITY = ["handler-flag-domain", "delete-leaves-waiters"]
 
 _K4_BUILDS = [
-    ("", _K4_PARITY),
-    ("-spurious-timeout-control", _K4_PARITY + ["spurious-timeout-control"]),
-    ("-lost-set-control", _K4_PARITY + ["lost-set-control"]),
-    ("-handler-domain-control", ["delete-leaves-waiters"]),
-    ("-c1-delete-control", ["handler-flag-domain"]),
+    ("", "a", _K4_PARITY),
+    ("-spurious-timeout-control", "a", _K4_PARITY + ["spurious-timeout-control"]),
+    ("-lost-set-control", "a", _K4_PARITY + ["lost-set-control"]),
+    ("-handler-domain-control", "a", ["delete-leaves-waiters"]),
+    ("-c1-delete-control", "a", ["handler-flag-domain"]),
+    # Domain B, over stock loader B, for the native oracles: the build, and mutants they must refuse.
+    ("", "b", _K4_PARITY),
+    ("-c1-delete-control", "b", ["handler-flag-domain"]),
+    ("-handler-domain-control", "b", ["delete-leaves-waiters"]),
 ]
 
 # The stock runs a K4 link replaces, as the output section that tiles each.
 _K4_RUNS = {
-    "service": ".flag_service",
-    "config": ".flag_config",
-    "bank": ".bank",
+    "a": {
+        "service": ".flag_service",
+        "config": ".flag_config",
+        "bank": ".bank",
+    },
+    "b": {
+        "service": ".flag_service",
+        "config": ".flag_config",
+        "bank": ".bank",
+    },
 }
 
 [
     xm1_rust_staticlib(
-        name = "k4%s-a-rust" % variant,
+        name = "k4%s-%s-rust" % (variant, domain),
         src = "stage/k4.rs",
         crate_name = "xm1_rtos_k4_flags",
         data = [
@@ -348,67 +354,81 @@ _K4_RUNS = {
         # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
         rustc_flags = [
             flag
-            for feature in ["domain-a", "stage"] + features
+            for feature in ["domain-" + domain, "stage"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
     )
-    for variant, features in _K4_BUILDS
+    for variant, domain, features in _K4_BUILDS
 ]
 
 [
     xm1_rust_elf(
-        name = "k4%s-a" % variant,
-        rust_staticlib = ":k4%s-a-rust" % variant,
-        link_script = "k4-a.ld",
-        link_includes = ["k4-a-seams.ld"],
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        name = "k4%s-%s" % (variant, domain),
+        rust_staticlib = ":k4%s-%s-rust" % (variant, domain),
+        link_script = "k4-%s.ld" % domain,
+        link_includes = ["k4-%s-seams.ld" % domain],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbd0000"] if (variant, domain) == ("-c1-delete-control", "b") else []),
         entry = "xm1_rtos_flag_set",
     )
-    for variant, _ in _K4_BUILDS
+    for variant, domain, _ in _K4_BUILDS
 ]
 
 [
     genrule(
-        name = "k4%s-a-runs" % variant,
-        srcs = [":k4%s-a.elf" % variant],
-        outs = ["k4%s-a-%s.bin" % (variant, run) for run in _K4_RUNS],
+        name = "k4%s-%s-runs" % (variant, domain),
+        srcs = [":k4%s-%s.elf" % (variant, domain)],
+        outs = ["k4%s-%s-%s.bin" % (variant, domain, run) for run in _K4_RUNS[domain]],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k4%s-a.elf) $(location k4%s-a-%s.bin)" % (
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k4%s-%s.elf) $(location k4%s-%s-%s.bin)" % (
                 section,
                 variant,
+                domain,
                 variant,
+                domain,
                 run,
             )
-            for run, section in _K4_RUNS.items()
+            for run, section in _K4_RUNS[domain].items()
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for variant, _ in _K4_BUILDS
+    for variant, domain, _ in _K4_BUILDS
 ]
 
-# K5: loader A's five wait helpers as entry stubs over their retired stock extents, the bodies in the bank above
+# K5: each loader's five wait helpers as entry stubs over their retired stock extents, the bodies in the bank above
 # K4's flag page, over the stock scheduler, K1's timer and the stock forced-release core 0x446fc. Each control
 # adds one fault on the route; each mutant one fault on every call, for the native oracle to detect. `usb-rows` also
 # records the USB tasks' last helper operations, for the witness's test-terminal trigger.
 _K5_BUILDS = [
-    ("", []),
-    ("-usb-rows", ["usb-rows"]),
-    ("-release-without-insert-control", ["release-without-insert-control"]),
-    ("-short-arm-control", ["short-arm-control"]),
-    ("-fifo-only-control", ["fifo-only-control"]),
-    ("-mutant-skip-insert", ["mutant-skip-insert"]),
-    ("-mutant-zero-deadline", ["mutant-zero-deadline"]),
+    ("", "a", []),
+    ("-usb-rows", "a", ["usb-rows"]),
+    ("-release-without-insert-control", "a", ["release-without-insert-control"]),
+    ("-short-arm-control", "a", ["short-arm-control"]),
+    ("-fifo-only-control", "a", ["fifo-only-control"]),
+    ("-mutant-skip-insert", "a", ["mutant-skip-insert"]),
+    ("-mutant-zero-deadline", "a", ["mutant-zero-deadline"]),
+    # Domain B, over stock loader B, for the native oracles: the build, and mutants they must refuse.
+    ("", "b", []),
+    ("-mutant-skip-insert", "b", ["mutant-skip-insert"]),
+    ("-mutant-zero-deadline", "b", ["mutant-zero-deadline"]),
 ]
 
 _K5_RUNS = {
-    "low": ".helper_low",
-    "high": ".helper_high",
-    "bank": ".bank",
+    "a": {
+        "low": ".helper_low",
+        "high": ".helper_high",
+        "bank": ".bank",
+    },
+    "b": {
+        "low": ".helper_low",
+        "high": ".helper_high",
+        "bank": ".bank",
+    },
 }
 
 [
     xm1_rust_staticlib(
-        name = "k5%s-a-rust" % variant,
+        name = "k5%s-%s-rust" % (variant, domain),
         src = "stage/k5.rs",
         crate_name = "xm1_rtos_k5_helpers",
         data = [
@@ -419,42 +439,44 @@ _K5_RUNS = {
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
         rustc_flags = [
             flag
-            for feature in features
+            for feature in ["domain-" + domain] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
     )
-    for variant, features in _K5_BUILDS
+    for variant, domain, features in _K5_BUILDS
 ]
 
 [
     xm1_rust_elf(
-        name = "k5%s-a" % variant,
-        rust_staticlib = ":k5%s-a-rust" % variant,
-        link_script = "k5-a.ld",
-        link_includes = ["k5-a-seams.ld"],
+        name = "k5%s-%s" % (variant, domain),
+        rust_staticlib = ":k5%s-%s-rust" % (variant, domain),
+        link_script = "k5-%s.ld" % domain,
+        link_includes = ["k5-%s-seams.ld" % domain],
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
         entry = "xm1_helper_release",
     )
-    for variant, _ in _K5_BUILDS
+    for variant, domain, _ in _K5_BUILDS
 ]
 
 [
     genrule(
-        name = "k5%s-a-runs" % variant,
-        srcs = [":k5%s-a.elf" % variant],
-        outs = ["k5%s-a-%s.bin" % (variant, run) for run in _K5_RUNS],
+        name = "k5%s-%s-runs" % (variant, domain),
+        srcs = [":k5%s-%s.elf" % (variant, domain)],
+        outs = ["k5%s-%s-%s.bin" % (variant, domain, run) for run in _K5_RUNS[domain]],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k5%s-a.elf) $(location k5%s-a-%s.bin)" % (
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k5%s-%s.elf) $(location k5%s-%s-%s.bin)" % (
                 section,
                 variant,
+                domain,
                 variant,
+                domain,
                 run,
             )
-            for run, section in _K5_RUNS.items()
+            for run, section in _K5_RUNS[domain].items()
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for variant, _ in _K5_BUILDS
+    for variant, domain, _ in _K5_BUILDS
 ]
 
 filegroup(

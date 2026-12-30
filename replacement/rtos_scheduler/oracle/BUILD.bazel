@@ -166,17 +166,11 @@ haskell_binary(
     main_file = "S2Main.hs",
     args = [
         "--runner", "$(rootpath //emulation:native-runner)",
-        "--owned-a", "$(rootpath //replacement/rtos_platform:platform-a.bin)",
-        "--owned-b", "$(rootpath //replacement/rtos_platform:platform-b.bin)",
-        "--symbols-a", "$(rootpath //replacement/rtos_platform:platform-a.symbols)",
-        "--symbols-b", "$(rootpath //replacement/rtos_platform:platform-b.symbols)",
+        "--staged-a-symbols", "$(rootpath //replacement/rtos_scheduler:k10-a.symbols)",
     ],
     data = [
         "//emulation:native-runner",
-        "//replacement/rtos_platform:platform-a.bin",
-        "//replacement/rtos_platform:platform-b.bin",
-        "//replacement/rtos_platform:platform-a.symbols",
-        "//replacement/rtos_platform:platform-b.symbols",
+        "//replacement/rtos_scheduler:k10-a.symbols",
     ],
     ghcopts = _GHCOPTS,
     deps = [

@@ -8,6 +8,9 @@ pub trait Bus {
     /// Exclusively stores `value` in a word that reads 0, and returns whether the word holds `value` now.
     fn claim(&mut self, address: u32, value: u32) -> bool;
     fn dsb(&mut self);
+    /// DRBAR, and DRSR with DRACR from bit 16, of the executing core's MPU region, with its region select kept
+    /// and IRQ masked in between: stock's region writers leave the select changed.
+    fn region(&mut self, region: u32) -> [u32; 2];
     /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, line)` on the target, which does not return.
     fn test_terminal(&mut self, line: u32);
     /// `address`, which the target keeps in one register instead of folding it into each access.
@@ -42,6 +45,11 @@ pub const NESTED_FRAME: u32 = 8;
 /// The global lock word, and its value while core 0's IRQ entry (`0x402a0`) holds it, as it does in every core-0 tick.
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;
 pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
+
+/// Its value in every core-1 tick, domain B's count of IRQ entries not left and its active-IRQ slots' lines.
+pub const GLOBAL_LOCK_CORE1_IRQ: u32 = 0x12;
+pub const CORE1_IRQ_NESTING: u32 = 0x400e_4564;
+pub const CORE1_ACTIVE_LINES: u32 = 0x400e_44c4;
 
 /// Domain A's count of IRQ entries not left (`0x40238`), 1 in an outermost handler.
 pub const IRQ_NESTING: u32 = 0x4005_45a4;

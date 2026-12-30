@@ -7,16 +7,8 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 `Replacement.FixedImage.Layout` contract the linker script, stagers and first stage use.
 """
 
-# The body-B candidate C1: its trace block (XM1_TRACE 0x6f00 bytes with the dispatch census, the
-# CPU exception records, the painted-stack marks and the refusal area), hooks and the persistence
-# lock (`replacement/persistence_guard`, with two 512-byte guard stacks). At 0xaa00 the lock's
-# FIFO-control guard overflowed `-c1-lens-detect` by 0x10 bytes, so 0xae00, the next 1 KiB. The
-# architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions keeps its 16 KiB heap
-# margin, which holds up to 0x293e0 (the highest such peak, 0xa9d000, is `oracle-push-classifier`,
-# `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`; at 0xae00 the same 12 Q-menu routes
-# and no other fail `stock-heap-demand.json`'s peaks). Every staged C1 variant links under this one
-# shift; `-c1-stubs` (the counting stubs) does not fit and is out of the staged set. Re-measure when
-# the C1 hooks change.
+# The Root image's layout, measured for the retired body-B candidate C1: its trace block (0x6f00 bytes), hooks and the
+# persistence lock need 0xae00 under every variant that was staged. It holds up to 0x293e0 with the 16 KiB heap margin.
 LAYOUT_SHIFTS = {
     "c1": 0xae00,
 }

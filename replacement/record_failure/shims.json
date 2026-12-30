@@ -1,0 +1,89 @@
+{
+  "unit": "record_failure",
+  "summary": "Lamp codes for the failures of stock's first boot record, placed in its erased space at `0x6000`.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "record_failure-01",
+      "shim": "Entry table at `0x6000`: the record's calls at `0x1f14`, `0x1f54`, `0x1f8c` and `0x1fd4` and the back-edge at `0x2028` become branches to its first five words",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock's first boot record",
+      "owned": "no",
+      "removal": "the first boot record is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/record_failure:record-failure",
+          "kind": "publication",
+          "symbols": [
+            "__record_failure_end",
+            "xm1_record_block_scan_failed",
+            "xm1_record_failure_entry",
+            "xm1_record_image_step_failed",
+            "xm1_record_nand_setup_failed",
+            "xm1_record_trailer_failed",
+            "xm1_record_wait_for_peer"
+          ],
+          "contract": "replacement/record_failure/record-failure.ld",
+          "requirement": "`failurePatches` in `recovery/SdRamImage.hs` checks each stock word before it writes the branch."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "record_failure-02",
+      "shim": "Returns into the record: `0x202c` after the wait for core 1, and the pad and power-hold release at `0x1de8`",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's first boot record",
+      "owned": "no",
+      "removal": "the first boot record is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/record_failure:record-failure",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_record_release_pads_and_power",
+            "xm1_record_wait_done"
+          ],
+          "contract": "replacement/record_failure/record-failure.ld",
+          "requirement": "The link script gives both addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "record_failure-03",
+      "shim": "State shared with stock: the peer cell `0x40020004`; the timer count `0xfff91000`; the lamp port `0xfff893c0`; serial channel `0xfff84040..0xfff8405c` with its select pad `0xfff89300`",
+      "kind": "guest-memory layout view",
+      "other_side": "core 1's boot record, which clears the peer cell, and stock's drivers of these devices",
+      "owned": "no",
+      "removal": "the first boot record and these devices have owned drivers",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/record_failure:record-failure",
+          "kind": "layout",
+          "symbols": [
+            "xm1_record_failure_entry"
+          ],
+          "contract": "replacement/record_failure/record-failure.ld",
+          "requirement": "The serial writes follow record 2's register-0x60 read at `0x12ad0..0x12d9c`, with a time limit on its wait."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

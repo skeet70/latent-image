@@ -19,7 +19,10 @@ _IMAGES = [
     ("witness-k-debug", "witness-k.ld"),
     ("witness-k-stream", "witness-k.ld"),
     ("witness-spin", "witness-spin.ld"),
+    # KD4c: with the wait the owned interrupt vector calls.
+    ("witness-spin-vectors", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
+    ("witness-core1", "witness-core1.ld"),
 ]
 
 [
@@ -34,11 +37,13 @@ _IMAGES = [
         },
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
-                      (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
+                      (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
+                      (["--cfg", "xm1_witness_vectors"] if name.endswith("-vectors") else []) +
+                      (["--cfg", "xm1_witness_core1"] if name.endswith("-core1") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
-    for name, _ in _IMAGES
+    for name, script in _IMAGES
 ]
 
 [
@@ -67,6 +72,20 @@ _IMAGES = [
     if script == "witness-k.ld"
 ]
 
+# Core 1's witness: its bank and each word that leads there (witness-core1.ld).
+_CORE1_RUNS = ["bank", "watch-hook", "gate-arm", "tick-arm", "vector-core0", "vector", "vector-claim", "dispatcher", "acquire"]
+
+genrule(
+    name = "witness-core1-runs",
+    srcs = [":witness-core1.elf"],
+    outs = ["witness-core1-%s.bin" % run for run in _CORE1_RUNS],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-core1.elf) $(location witness-core1-%s.bin)" % (run.replace("-", "_"), run)
+        for run in _CORE1_RUNS
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
 # The bounded waits' code runs, each installed at its section's address (witness-spin.ld).
 _SPIN_RUNS = {
     "bank": ".bank",
@@ -79,16 +98,19 @@ _SPIN_RUNS = {
     "vector-core0": ".vector_core0",
 }
 
-genrule(
-    name = "witness-spin-runs",
-    srcs = [":witness-spin.elf"],
-    outs = ["witness-spin-%s.bin" % run for run in _SPIN_RUNS],
-    cmd = " && ".join([
-        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-spin.elf) $(location witness-spin-%s.bin)" % (section, run)
-        for run, section in _SPIN_RUNS.items()
-    ]),
-    tools = ["@lab_llvm//:bin/llvm-objcopy"],
-)
+[
+    genrule(
+        name = name + "-runs",
+        srcs = [":%s.elf" % name],
+        outs = ["%s-%s.bin" % (name, run) for run in _SPIN_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :%s.elf) $(location %s-%s.bin)" % (section, name, name, run)
+            for run, section in _SPIN_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for name in ["witness-spin", "witness-spin-vectors"]
+]
 
 # The Thumb probe takes nothing from the archive, which `xm1_rust_elf` requires.
 xm1_rust_elf(
@@ -96,6 +118,15 @@ xm1_rust_elf(
     rust_staticlib = ":witness-check-rust",
     asm_srcs = ["thumb-probe.S"],
     link_script = "thumb-probe.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
+# The idle-level stores before core 0 parks (idle-park.ld), which take nothing from the archive either.
+xm1_rust_elf(
+    name = "idle-park",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["idle-park.S"],
+    link_script = "idle-park.ld",
     extra_ldflags = ["-Wl,--orphan-handling=error"],
 )
 
@@ -182,6 +213,12 @@ haskell_library(
     deps = [":lock-holder", "//host:base"],
 )
 
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
 # The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
 haskell_library(
     name = "qualify",
@@ -224,6 +261,25 @@ haskell_binary(
     name = "witness-spin-oracle",
     srcs = ["SpinMain.hs"],
     main_file = "SpinMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":decode",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
+    name = "witness-core1-oracle",
+    srcs = ["Core1Main.hs"],
+    main_file = "Core1Main.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":decode",

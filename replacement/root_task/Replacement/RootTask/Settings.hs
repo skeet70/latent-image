@@ -11,6 +11,7 @@ module Replacement.RootTask.Settings
   , newReferences
   , propertyReferences
   , recordReferences
+  , cardReadReferences
   ) where
 
 import qualified ArmElf as E
@@ -27,7 +28,7 @@ import qualified Emulation.Sha256 as SHA
 import Numeric (readHex, showHex)
 import Replacement.PropertyService.Placement (Carrier (..), GuestAddress (..), Reference (..), ScanHit (..), ScanImage (..), hitListing, hitTarget, scanReferences)
 import qualified Replacement.RecordStore.Carrier as Records
-import Replacement.RootTask.InPlace (Placed (..), settingsExtents)
+import Replacement.RootTask.InPlace (Placed (..), cardReadExtents, settingsExtents)
 import Replacement.RootTask.NandGuards (jump, wordAt)
 import ServiceInventory (Image (..))
 
@@ -170,9 +171,10 @@ thumbReferences base bytes = concatMap at [0 .. B.length bytes `div` 2 - 2]
         value high low = (high .&. 15) `shiftL` 12 .|. bit high 10 `shiftL` 11 .|. ((low `shiftR` 12) .&. 7) `shiftL` 8 .|. (low .&. 0xff)
         immediate later place = value later (half place) `shiftL` 16 .|. value first second
 
-propertyReferences, recordReferences :: CodeMap -> Stock -> B.ByteString -> [String]
+propertyReferences, recordReferences, cardReadReferences :: CodeMap -> Stock -> B.ByteString -> [String]
 propertyReferences = newReferences [Carrier (GuestAddress low) (GuestAddress high) | (low, high) <- propertyExtents] [GuestAddress 0x61e110, GuestAddress 0x624694]
 recordReferences = newReferences Records.retiredRegions Records.entryAddresses
+cardReadReferences = newReferences [Carrier (GuestAddress low) (GuestAddress high) | (low, high) <- cardReadExtents] [GuestAddress 0x6f4910]
 
 image4Base :: Word32
 image4Base = 0x61c400

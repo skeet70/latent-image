@@ -1,0 +1,6 @@
+{
+  "unit": "player",
+  "summary": "The owned player: which picture, which requests to the decoder and scaler, and what the screen may show. A crate without unsafe code that no image links; the stock addresses in its comments name the code each rule was read from.",
+  "classification": "module",
+  "rows": []
+}

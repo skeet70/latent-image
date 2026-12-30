@@ -22,7 +22,6 @@ import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import qualified Replacement.Task1Actor.Artifact as T1
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 check :: String -> Bool -> IO ()
 check name condition = unless condition (H.failH ("failed: " ++ name))
@@ -38,7 +37,7 @@ bl pc target = 0xeb000000 .|. (((target-pc-8) `div` 4) .&. 0xffffff)
 
 main :: IO ()
 main = do
-  args <- getArgs
+  args <- H.callerArguments 3
   (encoder,rebuild,decoder,actorBin,actorSymbols,pumpBin,pumpSymbols,producerBin,producerSymbols,datPath,scratchPath,output) <- case args of
     [a,b,c,d,e,f,g,h,i,j,k,l] -> pure (a,b,c,d,e,f,g,h,i,j,k,l)
     _ -> H.failH "usage: J11CanonicalTests ENCODER REBUILD DECODER ACTOR_BIN ACTOR_SYMBOLS PUMP_BIN PUMP_SYMBOLS PRODUCER_BIN PRODUCER_SYMBOLS DAT SCRATCH OUTPUT"

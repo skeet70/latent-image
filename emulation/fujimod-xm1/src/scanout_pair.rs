@@ -13,7 +13,7 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
-use fujimod_xm1::guest::{RouteKey, ShutterStage};
+use fujimod_xm1::guest::{RouteKey, ShutterStage, set_adc};
 use fujimod_xm1::r4f::Thumb;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
@@ -45,11 +45,14 @@ const LABEL: &str = "scanout";
 const DISPLAY_BANKS: (u64, u64) = (0xfff69000, 0xfff6f000);
 /// Banks whose ordered accesses a role records whole, outside call attribution: SPI1, the graphics registers,
 /// the display clock words, the lamp line, the panel control port (3), the serial chip-select ports (11: LCD;
-/// 12: backup and codec) and the panel level word.
-const EXTRA_BANKS: [(u64, u64); 7] = [
+/// 12: backup and codec), the panel level word and SPI0.
+const EXTRA_BANKS: [(u64, u64); 8] = [
     (0xfff84040, 0xfff84080), (0xfff78000, 0xfff7c000), (0xfff88000, 0xfff88040), (0xfff893c0, 0xfff893c4),
     (0xfff890c0, 0xfff89100), (0xfff892c0, 0xfff89340), (0xfff86008, 0xfff8600c),
+    (0xfff84000, 0xfff84040),
 ];
+/// Recorded beside `EXTRA_BANKS` when a pad script runs: ports 0 and 2, the analog results and the AV clock.
+const INPUT_BANKS: [(u64, u64); 4] = [(0xfff89000, 0xfff89040), (0xfff89080, 0xfff890c0), (0xfff8a030, 0xfff8a060), (0xfff88040, 0xfff88060)];
 const BUS_LIMIT: usize = 1 << 20;
 /// The display timing generator's two register banks (FujiMod `emulator-exr2-display` `timing::BASES`).
 const TIMING_BANKS: [(u64, u64); 2] = [(0xfff6a000, 0xfff6a040), (0xfff6d000, 0xfff6d040)];
@@ -432,12 +435,12 @@ enum Open {
 /// `sp` up, which hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
 /// `registers` is r0-r3 and `upper_registers` r4-r12.
 #[derive(Serialize)]
-struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
+struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, extra_rows: usize, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
     cpsr: u32, spsr: u32, registers: [u32; 4], upper_registers: [u32; 9], fpexc: u32, fpscr: u32, cpacr: u32, tpidrurw: u32,
     task: Option<[u32; 3]>, stack: Vec<u32> }
 /// Stack words per hit unless `XM1_SCANOUT_WATCH_STACK_WORDS` sets another count.
 const STORE_STACK_WORDS: u32 = 128;
-fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words: u32) -> Result<StoreHit, String> {
+fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, extra_rows: usize, stack_words: u32) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
     let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
     let mut upper_registers = [0; 9];
@@ -459,7 +462,7 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words:
     let tpidrurw = u32::try_from(machine.session.board.cpu(core)?.coprocessor(arm::Coprocessor {
         cp: 15, opc1: 0, crn: 13, crm: 0, opc2: 2, secure: 0, wide: false,
     }, None)?).map_err(|_| "TPIDRURW exceeds 32 bits")?;
-    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.instructions(),
+    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), extra_rows, instructions: machine.instructions(),
         core_instructions: core_instructions(machine)?, sp, lr: register(machine, core, 14)?,
         cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, upper_registers,
         fpexc: status(arm::Register::Fpexc)?, fpscr: status(arm::Register::Fpscr)?, cpacr: status(arm::Register::Cpacr)?, tpidrurw, task,
@@ -670,6 +673,30 @@ struct Checkpoint {
 impl Checkpoint {
     /// The fields both roles of a pair must agree on.
     fn compared(&self) -> Checkpoint { Checkpoint { extra_rows: None, clock: None, ..self.clone() } }
+
+    /// `frame_sha256` holds text instead of a digest where the model refused to compose the frame.
+    fn has_picture(&self) -> bool {
+        self.frame_sha256.as_deref().is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+}
+
+/// Two roles' checkpoints: equal only where both have a picture.
+struct CheckpointComparison {
+    equal: bool,
+    /// The labels of each role's checkpoints without one.
+    without_picture: [Vec<String>; 2],
+}
+
+impl CheckpointComparison {
+    fn of(first: &[Checkpoint], second: &[Checkpoint], reasons: &mut Vec<String>) -> Self {
+        let without_picture = [first, second].map(|role| role.iter().filter(|checkpoint| !checkpoint.has_picture())
+            .map(|checkpoint| checkpoint.label.clone()).collect::<Vec<_>>());
+        let missing: usize = without_picture.iter().map(Vec::len).sum();
+        let same = first.iter().map(Checkpoint::compared).eq(second.iter().map(Checkpoint::compared));
+        if missing > 0 { reasons.push(format!("no picture exists at {missing} checkpoints of the two roles")); }
+        if !same { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+        Self { equal: same && missing == 0, without_picture }
+    }
 }
 
 /// Where one route step ended; a frame-aligned press step also names the line-56 request it waited for.
@@ -721,6 +748,13 @@ struct Receipt {
     #[serde(default)] thumb: Vec<Thumb>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Pad { Port { port: u8, pin: u8, high: bool }, Analog { channel: usize, sample: u16 } }
+/// The next step's pad changes `hold_ms` later, and at the same instant for 0.
+#[derive(Clone, Copy, Deserialize)]
+struct PadStep { pad: Pad, hold_ms: u64 }
+
 struct Run<'a> {
     inputs: &'a Inputs,
     machine: Machine,
@@ -737,6 +771,9 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    /// `XM1_SCANOUT_PAD_SCRIPT=PATH`: a JSON list of `PadStep`, driven after an SD route's `final` checkpoint. It turns
+    /// `INPUT_BANKS` on for the whole run.
+    pad_script: Vec<PadStep>,
     stack_words: u32,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
@@ -805,7 +842,8 @@ impl Run<'_> {
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
         if self.irq_events.is_none() {
-            board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
+            let inputs = if self.pad_script.is_empty() { &[][..] } else { &INPUT_BANKS };
+            board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).chain(inputs.iter().copied()).collect(), BUS_LIMIT)?;
         }
         let mut ranges = guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges);
         ranges.extend(VECTOR_HEADS.into_iter().chain(VECTOR_ACQUIRED).map(|pc|
@@ -871,6 +909,7 @@ impl Run<'_> {
             let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
+            self.machine.follow_pulled_card()?;
             if outcome == RunOutcome::Completed {
                 if chunked { self.drain(true)?; }
                 continue;
@@ -887,7 +926,7 @@ impl Run<'_> {
             self.drain(true)?;
             let now = self.machine.session.board.now();
             if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
-                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.stack_words)?);
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.observer.extra.len(), self.stack_words)?);
             }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
@@ -1016,6 +1055,18 @@ impl Run<'_> {
         self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
+        for PadStep { pad, hold_ms } in self.pad_script.clone() {
+            match pad {
+                Pad::Port { port, pin, high } => {
+                    let gpio = self.machine.document.gpio.0.clone();
+                    self.machine.session.gpio(&gpio, port, pin, high)?;
+                }
+                Pad::Analog { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
+            }
+            if hold_ms == 0 { continue; }
+            let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
+            self.advance_to_tick(tick)?;
+        }
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
             self.advance(budget)?;
@@ -1081,8 +1132,7 @@ impl Run<'_> {
 }
 
 impl Presenting for Run<'_> {
-    /// On an engine-zero route the model's refusal to compose a frame is the checkpoint's frame, so both roles
-    /// compare it as text.
+    /// On an engine-zero route the model's refusal to compose a frame ends the wait; the checkpoint keeps its text.
     fn presented(&mut self) -> Result<Option<String>, String> {
         match self.machine.frame() {
             Ok(frame) => Ok(frame.map(|bytes| sha256(&bytes))),
@@ -1133,6 +1183,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
         && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
         "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
+    // `XM1_SCANOUT_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of the route, counted from reset.
+    if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_FAULTS") {
+        let faults = spec.split(',').map(str::parse).collect::<Result<Vec<fujimod_xm1::sd_host::ReadFault>, _>>()?;
+        eprintln!("injected SD faults: {faults:?}");
+        machine.inject_read_faults(faults)?;
+    }
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
@@ -1163,7 +1219,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let pad_script = std::env::var_os("XM1_SCANOUT_PAD_SCRIPT").map(|path| serde_json::from_slice(&read(Path::new(&path))?).map_err(|error| error.to_string())).transpose()?.unwrap_or_default();
+    let mut run = Run { inputs, machine, observer, pad_script, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
@@ -1189,13 +1246,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
     }
-    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
+    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them, and none when it pulled the card.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
         let count = fujimod_xm1::sd_host::SectorCount::try_from(count)?;
         let bytes = machine.session.board.inspect_device::<fujimod_xm1::sd_host::SdHost, _>(machine.session.node(&machine.document.sd.0)?,
-            |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
-        write(&output.join("card-sectors.bin"), &bytes)?;
+            |host| if host.present()? { host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| Some(read.bytes)) } else { Ok(None) })?;
+        if let Some(bytes) = bytes { write(&output.join("card-sectors.bin"), &bytes)?; }
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.
@@ -1343,10 +1400,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
             }
         }
     }
-    if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&stock.checkpoints) == compared(&owned.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(&stock.checkpoints, &owned.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let comparison = Comparison::from_env()?;
@@ -1383,7 +1437,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
         "input_timing": stock.input_timing, "aligned_presses": aligned_presses, "comparison": comparison, "frames": frames,
         "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
-        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
+        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": pictures.equal, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal,
         "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
         "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
@@ -1430,9 +1484,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
     let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
     if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&base.checkpoints) == compared(&candidate.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(&base.checkpoints, &candidate.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let difference = first_difference(&base_calls, &candidate_calls);
@@ -1471,7 +1523,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
         "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
-        "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
+        "checkpoints_equal": pictures.equal, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal, "difference": difference,
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
         "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
         "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
@@ -1514,9 +1566,18 @@ fn replayed_route(stock: &[RoutePoint], owned: &[RoutePoint], timing: InputTimin
     })
 }
 
+/// SPI0's FIFO register, and stock's store to it in send, which carries bits of a stack word stock never set.
+const SPI0_FIFO: u32 = 0xfff8400c;
+const STOCK_ACKNOWLEDGE: u32 = 0x64c5e4;
+const UNSET_BITS: u32 = 0x4420;
+
+fn spi0_store_accepted(stock: &ExtraRow, owned: &ExtraRow) -> bool {
+    stock.value == owned.value || stock.address == SPI0_FIFO && stock.pc == STOCK_ACKNOWLEDGE && owned.value == stock.value & !UNSET_BITS
+}
+
 /// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to the route's cut checkpoint
 /// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
-/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
+/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal and SPI0's are accepted.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
     let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>, Option<Clock>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
@@ -1538,6 +1599,15 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
     let mut registers = Vec::new();
     let (mut equal, mut spi1_equal) = (true, true);
     let (spi1_low, spi1_high) = EXTRA_BANKS[0];
+    let (spi0_low, spi0_high) = EXTRA_BANKS[7];
+    let spi0 = |all: &[ExtraRow]| all.iter().filter(|row| row.write && (spi0_low..spi0_high).contains(&u64::from(row.address))).cloned().collect::<Vec<_>>();
+    let (spi0_stock, spi0_owned) = (spi0(&stock), spi0(&owned));
+    let spi0_accepted = spi0_stock.len() == spi0_owned.len() && spi0_stock.iter().zip(&spi0_owned)
+        .all(|(a, b)| a.address == b.address && a.cpu == b.cpu && spi0_store_accepted(a, b));
+    let fifo_values = |rows: &[ExtraRow]| rows.iter().filter(|row| row.address == SPI0_FIFO).fold(BTreeMap::<String, usize>::new(), |mut counts, row| {
+        *counts.entry(format!("{:#x} at {:#x}", row.value, row.pc)).or_default() += 1;
+        counts
+    });
     for (address, cpu) in keys {
         let stores = |all: &[ExtraRow]| all.iter().filter(|row| row.write && row.address == address && row.cpu == cpu).map(|row| row.value).collect::<Vec<_>>();
         let reads = |all: &[ExtraRow]| all.iter().filter(|row| !row.write && row.address == address && row.cpu == cpu).count();
@@ -1552,7 +1622,8 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers,
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "spi0_stores_accepted": spi0_accepted,
+        "spi0_fifo_stores": { "stock": fifo_values(&spi0_stock), "owned": fifo_values(&spi0_owned) }, "registers": registers,
         "instructions_per_tick": INSTRUCTIONS_PER_TICK, "cut_clocks": [stock_clock, owned_clock], "cut_offset": cut_offset }))
 }
 
@@ -1618,7 +1689,8 @@ fn drive() -> Result<(), String> {
         Some("transactions") if arguments.len() == 4 => {
             let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
             write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")
+            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")?;
+            require(report["spi0_stores_accepted"] == true, "stock and owned SPI0 stores differ before the cut in more than the acknowledgement's unset bits")
         }
         _ => Err(USAGE.into()),
     }
@@ -1626,4 +1698,31 @@ fn drive() -> Result<(), String> {
 
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(frame: Option<&str>) -> Checkpoint {
+        let front = FrontState { front: 0, image_address: 0, shadow: 0 };
+        Checkpoint { label: "detached".into(), waits: 0, menu: None, frame_sha256: frame.map(str::to_owned), front, extra_rows: None, clock: None }
+    }
+
+    fn compare(first: Option<&str>, second: Option<&str>) -> (bool, [usize; 2], usize) {
+        let mut reasons = Vec::new();
+        let compared = CheckpointComparison::of(&[checkpoint(first)], &[checkpoint(second)], &mut reasons);
+        (compared.equal, compared.without_picture.map(|labels| labels.len()), reasons.len())
+    }
+
+    #[test]
+    fn two_missing_pictures_are_not_equal() {
+        let (picture, other) = ("ab".repeat(32), "cd".repeat(32));
+        let refused = Some("frame refused: Video window outside the canvas");
+        assert_eq!(compare(Some(&picture), Some(&picture)), (true, [0, 0], 0));
+        assert_eq!(compare(Some(&picture), Some(&other)), (false, [0, 0], 1));
+        assert_eq!(compare(refused, refused), (false, [1, 1], 1));
+        assert_eq!(compare(None, None), (false, [1, 1], 1));
+        assert_eq!(compare(Some(&picture), refused), (false, [0, 1], 2));
+    }
 }

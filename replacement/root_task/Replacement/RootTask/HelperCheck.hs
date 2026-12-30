@@ -166,7 +166,11 @@ witnessUpdate boot old new = do
     at start message = "0x" ++ showHex start message
     check ok message = unless ok (Left message)
 
--- | Each owned panic's `svc` outside the witness bank and the unit it loads, a `mov r0, #unit` in the two words before it.
+-- | Core 1's witness (`witness-core1.ld`).
+core1Bank :: (Word32, Word32)
+core1Bank = (0xb2a000, 0xb2bc00)
+
+-- | Each owned panic's `svc` outside the witness's banks and the unit it loads, a `mov r0, #unit` in the two words before it.
 -- Further back can be another function's.
 panicUnits :: B.ByteString -> [(Word32, Maybe Word32)]
 panicUnits boot = go 0
@@ -179,7 +183,8 @@ panicUnits boot = go 0
         where
           at = from + B.length before
           address = fromIntegral at
-          inBank = address >= runAddress Bank && address < runAddress Bank + runSpace Bank
+          -- Both banks hold the word as W2's constant.
+          inBank = any (\(low, high) -> low <= address && address < high) [(runAddress Bank, runAddress Bank + runSpace Bank), core1Bank]
     svc = B.pack [0x4e, 0x54, 0x57, 0xef]
 
 -- | Refuses an image with a panic whose unit its witness would not send whole, and names the panics whose unit is not at the

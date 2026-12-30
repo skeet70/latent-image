@@ -50,6 +50,9 @@ pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started
     }
 }
 
+/// The gate mask's bits in the status word. Core 1's frames use the top one for `status::CORE1_REGIONS`.
+const MASK_BITS: u32 = if cfg!(xm1_witness_core1) { 0xff & !status::CORE1_REGIONS } else { 0xff };
+
 /// The status word without its cycle and sender bits, and the lamp code.
 #[inline(never)]
 pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
@@ -59,7 +62,7 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     let machine5 = bus.load16(form.gate.machine5);
     let task1_started = bus.load8(form.gate.task1_state) != 0;
     let code = stall_code(machine2, machine5, mask == 0x3f, task1_started);
-    let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
+    let mut word = (mask & MASK_BITS) << status::MASK_SHIFT | code << status::CODE_SHIFT;
     if code != 0 {
         word |= status::PENDING;
     }
@@ -471,9 +474,22 @@ fn after_w0(flags: u32) -> u32 {
     if flags & flag::TRIGGER != 0 { phase::QUIET } else { phase::STEADY }
 }
 
-/// Core 1's failover leaf, called from `0xd0b58` on core index 1.
+/// Core 1's failover: takes the lamp once core 0's tick cell stood still for `STALL_TICKS` of core 1's ticks, and gives it
+/// back when the cell moves.
 #[inline(never)]
 pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
+    core1_tick_with(bus, form, |bus| core1_step(bus, form, 0));
+}
+
+/// One tick of core 1's stream while core 0's tick stands still.
+/// `extra` joins the status word.
+pub fn core1_step<B: Bus>(bus: &mut B, form: &Form, extra: u32) {
+    stream_step(bus, form, Stream::core1(form), extra | status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
+}
+
+/// `core1_tick` with `step` as what core 1 sends in a tick.
+#[inline(always)]
+pub fn core1_tick_with<B: Bus>(bus: &mut B, form: &Form, step: impl FnOnce(&mut B)) {
     let base = form.core0;
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
@@ -485,13 +501,32 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
     let stall = if stopped { bus.load32(stall_at).saturating_add(1) } else { 0 };
     bus.store32(seen_at, cell);
     bus.store32(stall_at, stall);
-    if bus.load32(base + core0::OWNER) != owner::CORE1 {
+    if bus.load32(base + core0::OWNER) == owner::CORE1 {
+        if !stopped {
+            release(bus, form);
+            bus.store32(base + core0::OWNER, owner::LEAF);
+            bus.dsb();
+            return;
+        }
+    } else {
+        // After core 0's fault or test terminal too, once its W2 has given the owner word back.
         if stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
             return;
         }
     }
-    let extra = status::SENT_BY_CORE1 | if stopped { status::CORE0_TICK_STOPPED } else { 0 };
-    stream_step(bus, form, Stream::core1(form), extra);
+    step(bus);
+}
+
+/// Leaves the lamp to core 0's leaf after another sender used it: dark and recorded so, whatever `LEVEL` held, and a frame
+/// of the stream starts again. The stores are ordered before the caller's store of the owner word.
+#[inline(never)]
+pub fn release<B: Bus>(bus: &mut B, form: &Form) {
+    drive_lamp(bus, false);
+    bus.store32(form.core0 + core0::LEVEL, 0);
+    bus.store32(form.core0 + core0::CYCLE, 0);
+    bus.store32(form.core1 + core1::CYCLE, 0);
+    bus.store32(form.core1 + core1::FRAME, 0);
+    bus.dsb();
 }
 
 /// The longest frame a form sends, in words.
