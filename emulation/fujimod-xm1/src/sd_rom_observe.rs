@@ -330,6 +330,9 @@ fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Resu
         if at[2] == item.row { break; }
         at = press(bridge, RouteKey::Down, pulse)?;
     }
+    if at[2] != item.row {
+        return Err(format!("the menu does not go to row {}", item.row));
+    }
     let editor = press(bridge, RouteKey::Right, pulse)?;
     let [chosen, committed] = accept(bridge, pulse, editor, item.property, value)?;
     bridge.key(RouteKey::Back, pulse)?;
@@ -388,6 +391,7 @@ impl Action {
                 json!("held")
             }
             Self::Dial(turn) => {
+                bridge.machine.release_dial_push(Hold::BoardTicks(100 * TICKS_PER_MS))?;
                 bridge.machine.turn_dial(*turn, KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS))?;
                 json!("turned")
             }
