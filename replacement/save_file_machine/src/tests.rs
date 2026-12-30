@@ -8,7 +8,8 @@ enum Call {
     Post(Message, u32, u32),
     Request(Request),
     Report(Fault),
-    PrepareName(u32, Option<[u8; 5]>),
+    PrepareName(u32, Option<[u8; 4]>),
+    NumberTaken(String),
     PrefixMode(u32),
     Complete(u32, i32),
     Run(u32),
@@ -24,6 +25,8 @@ const COMPLETION: u32 = 0x00e4_e5dc;
 struct Sim {
     memory: BTreeMap<u32, u8>,
     calls: Vec<Call>,
+    taken: u32,
+    naming_status: u32,
 }
 
 impl Sim {
@@ -81,15 +84,25 @@ impl Guest for Sim {
     fn report(&mut self, fault: Fault) {
         self.calls.push(Call::Report(fault));
     }
-    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 5]>) {
+    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 4]>) -> u32 {
         self.calls.push(Call::PrepareName(name, prefix));
-        self.put(name, b"L:\\DCIM\\100_FUJI\\DSCF0001\0");
+        if self.naming_status == 0 {
+            self.put(name, format!("L:\\DCIM\\100_FUJI\\DSCF{:04}\0", self.taken + 1).as_bytes());
+        }
+        self.naming_status
+    }
+    fn number_taken(&mut self, name: u32) {
+        self.calls.push(Call::NumberTaken(self.text(name)));
+        self.taken += 1;
     }
     fn set_prefix_mode(&mut self, mode: u32) {
         self.calls.push(Call::PrefixMode(mode));
     }
     fn property(&mut self, key: u32) -> u8 {
         key as u8
+    }
+    fn same_string(&self, first: u32, second: u32) -> bool {
+        self.text(first) == self.text(second)
     }
     fn copy_string(&mut self, destination: u32, source: u32) {
         let mut bytes = self.text(source).into_bytes();
@@ -143,7 +156,7 @@ fn the_prefix_source_names_with_the_code_properties() {
     let mut sim = Sim::started(0);
     sim.w32(DESCRIPTOR + 0x148, 1);
     machine::open(&mut sim, Task(RECORD));
-    assert_eq!(sim.calls[0], Call::PrepareName(DESCRIPTOR + 0x8c, Some([0x4f, 0x50, 0x51, 0x52, 0])));
+    assert_eq!(sim.calls[0], Call::PrepareName(DESCRIPTOR + 0x8c, Some([0x4f, 0x50, 0x51, 0x52])));
 }
 
 #[test]
@@ -203,12 +216,62 @@ fn a_failed_write_releases_and_completes_after_the_close() {
 }
 
 #[test]
-fn a_closed_file_saves_its_path() {
+fn a_taken_name_opens_the_next_number_with_the_same_extension() {
+    let mut sim = Sim::started(0);
+    sim.w32(DESCRIPTOR + 4, 3);
+    machine::open(&mut sim, Task(RECORD));
+    sim.calls.clear();
+    sim.w32(MESSAGE + 4, 10);
+    machine::opened(&mut sim, Task(RECORD));
+    let name = DESCRIPTOR + 0x8c;
+    assert_eq!(sim.calls.first(), Some(&Call::NumberTaken("L:\\DCIM\\100_FUJI\\DSCF0001.RAF".into())));
+    assert_eq!(sim.calls.last(), Some(&Call::Request(Request::Open { name, mode: OpenMode::Create })));
+    assert_eq!(sim.text(name), "L:\\DCIM\\100_FUJI\\DSCF0002.RAF");
+    assert_eq!(sim.r8(SAVED_PATH), 0);
+}
+
+#[test]
+fn no_free_number_fails_without_an_open() {
+    let mut sim = Sim::started(0);
+    sim.naming_status = 6;
+    machine::open(&mut sim, Task(RECORD));
+    assert!(!sim.calls.iter().any(|call| matches!(call, Call::Request(_))));
+    assert_eq!(sim.calls.last(), Some(&Call::Complete(COMPLETION, -1)));
+}
+
+#[test]
+fn a_cancel_during_the_close_deletes_the_file_the_request_created() {
     let mut sim = Sim::started(0);
     sim.put(DESCRIPTOR + 0x8c, b"L:\\A.JPG\0");
-    machine::closed(&mut sim, Task(RECORD));
+    machine::opened(&mut sim, Task(RECORD));
+    sim.calls.clear();
+    machine::delete_written(&mut sim, Task(RECORD));
+    assert_eq!(sim.calls, vec![Call::Request(Request::Delete { path: SAVED_PATH })]);
     assert_eq!(sim.text(SAVED_PATH), "L:\\A.JPG");
-    assert_eq!(sim.calls, vec![Call::Unregister, Call::Complete(COMPLETION, 0)]);
+}
+
+#[test]
+fn a_new_request_forgets_the_picture_before() {
+    let mut sim = Sim::default();
+    sim.put(SAVED_PATH, b"L:\\A.JPG\0");
+    machine::begin(&mut sim, Worker(1), DESCRIPTOR, COMPLETION, false);
+    sim.calls.clear();
+    machine::cancel_idle(&mut sim, Task(RECORD));
+    assert_eq!(sim.calls, vec![Call::Report(Fault::CancelWithoutFile)]);
+}
+
+#[test]
+fn a_cancelled_append_deletes_only_a_file_this_picture_created() {
+    for (saved, deletes) in [(&b"L:\\A.RAF\0"[..], true), (b"L:\\B.RAF\0", false)] {
+        let mut sim = Sim::started(0);
+        sim.put(SAVED_PATH, saved);
+        sim.put(DESCRIPTOR + 0x8c, b"L:\\A.RAF\0");
+        machine::begin(&mut sim, Worker(1), DESCRIPTOR, COMPLETION, true);
+        machine::opened(&mut sim, Task(RECORD));
+        machine::delete_written(&mut sim, Task(RECORD));
+        let deleted = sim.calls.contains(&Call::Request(Request::Delete { path: SAVED_PATH }));
+        assert_eq!(deleted, deletes);
+    }
 }
 
 #[test]
