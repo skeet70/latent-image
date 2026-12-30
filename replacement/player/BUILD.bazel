@@ -1,0 +1,49 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_TESTS = glob(["src/*_tests.rs"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_player",
+    out = "arm/libxm1_player.rlib",
+    data = _SOURCES,
+)
+
+genrule(
+    name = "host-tests",
+    srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
+    outs = ["host-tests.passed"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+alias(
+    name = "unicorn-library",
+    actual = select({
+        "@platforms//os:macos": "@lab_unicorn//:lib/libunicorn.2.dylib",
+        "//conditions:default": "@lab_unicorn//:lib/libunicorn.so.2",
+    }),
+    visibility = ["//visibility:private"],
+)
+
+genrule(
+    name = "player-compare",
+    srcs = ["src/lib.rs", "compare/main.rs", "compare/stock.rs", ":unicorn-library"] + _SOURCES,
+    outs = ["player-compare-bin"],
+    cmd = """
+set -eu
+library=$$(realpath $(location :unicorn-library))
+mkdir -p $(@D)/link
+for suffix in so dylib; do ln -sf $$library $(@D)/link/libunicorn.$$suffix; done
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-type=rlib --crate-name=xm1_player $(location src/lib.rs) -o $(@D)/libxm1_player.rlib
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=player_compare --extern xm1_player=$(@D)/libxm1_player.rlib \
+  -L $(@D)/link -C link-arg=-Wl,-rpath,$$(dirname $$library) $(location compare/main.rs) -o $@
+""",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
