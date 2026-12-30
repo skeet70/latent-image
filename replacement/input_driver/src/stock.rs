@@ -8,9 +8,8 @@ use core::ptr::read_volatile;
 const PORTS: u32 = 0xfff8_9000;
 const PORT_INPUT: u32 = 0x14;
 const PORTS_AT_RESET: u32 = 0x400a_0000;
-/// The 10 ms tick's timer counts down from its reload value at 3 MHz.
-const TICK_RELOAD: u32 = 0xfff9_1000;
-const TICK_COUNTER: u32 = 0xfff9_1004;
+/// The 10 ms tick's timer, which counts up to its reload value at 3 MHz.
+const TICK_COUNTER: u32 = 0xfff9_1000;
 const COUNTS_PER_TICK: u32 = 30_000;
 const POWER_FIELD: u32 = 5;
 const DIAL_TIMER: u32 = 1;
@@ -91,11 +90,8 @@ impl Board for Camera {
     }
     fn clock(&self) -> u32 {
         loop {
-            let (ticks, left) = unsafe { (read_volatile(&raw const xm1_input_ticks), read_volatile(TICK_COUNTER as *const u32)) };
-            if ticks == unsafe { read_volatile(&raw const xm1_input_ticks) } {
-                let reload = unsafe { read_volatile(TICK_RELOAD as *const u32) };
-                return ticks.wrapping_mul(COUNTS_PER_TICK).wrapping_add(reload.wrapping_sub(left));
-            }
+            let (ticks, counts) = unsafe { (read_volatile(&raw const xm1_input_ticks), read_volatile(TICK_COUNTER as *const u32)) };
+            if ticks == unsafe { read_volatile(&raw const xm1_input_ticks) } { return ticks.wrapping_mul(COUNTS_PER_TICK).wrapping_add(counts); }
         }
     }
 

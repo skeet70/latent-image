@@ -258,13 +258,13 @@ impl<B: Board> Driver<'_, B> {
 
     fn read_power(&self) {
         let countdown = self.shared.power_countdown;
-        if self.board.level(Pin::POWER_CHANGED) {
-            self.telemetry.power_line_high();
+        let high = self.board.level(Pin::POWER_CHANGED);
+        self.telemetry.power_scanned(high, countdown.get() == POWER_READS);
+        if high {
             countdown.set(POWER_READS);
         } else {
             let left = countdown.get();
             if left == 0 { return; }
-            if left == POWER_READS { self.telemetry.power_countdown_full(); }
             countdown.set(left - 1);
         }
         self.shared.power_word.set(self.board.power_word());

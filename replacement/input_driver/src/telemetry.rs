@@ -48,7 +48,7 @@ pub struct Telemetry {
     main_dial_turns: Word,
     main_dial_long_turns: Word,
     power_line_high: Word,
-    /// Scans that found the power countdown just set by the interrupt or by the scan before.
+    /// Scans that found the power countdown full with the line low in the scan before.
     power_countdown_full: Word,
     unknown_flags: Word,
     /// The first readings of the mode dial and of ADC 2 after the start.
@@ -56,8 +56,9 @@ pub struct Telemetry {
     contacts: [Byte; 2],
     last_sub_dial_step: Byte,
     scans_since_step: Byte,
+    power_line_was_high: Byte,
 }
-const _: () = assert!(core::mem::size_of::<Telemetry>() == 408);
+const _: () = assert!(core::mem::size_of::<Telemetry>() == 412);
 
 fn count(word: &Word) { word.set(word.get().wrapping_add(1)); }
 
@@ -84,6 +85,7 @@ impl Telemetry {
         contacts: [const { Byte::new(0) }; 2],
         last_sub_dial_step: Byte::new(0),
         scans_since_step: Byte::new(0),
+        power_line_was_high: Byte::new(0),
     };
 
     /// Clears what the start's copy of the early codes left here.
@@ -93,14 +95,17 @@ impl Telemetry {
         for word in counts.into_iter().chain(&self.unmatched).chain(&self.edges) { word.set(0); }
         for range in self.idle.iter().chain(&self.keys).chain(&self.modes) { range.clear(); }
         for reading in self.first.iter().flatten() { reading.set(0); }
-        for byte in self.contacts.iter().chain([&self.last_sub_dial_step]) { byte.set(0); }
+        for byte in self.contacts.iter().chain([&self.last_sub_dial_step, &self.power_line_was_high]) { byte.set(0); }
         self.scans_since_step.set(u8::MAX);
         self.magic.set(MAGIC);
     }
 
     pub(crate) fn unknown_flag(&self) { count(&self.unknown_flags); }
-    pub(crate) fn power_line_high(&self) { count(&self.power_line_high); }
-    pub(crate) fn power_countdown_full(&self) { count(&self.power_countdown_full); }
+    pub(crate) fn power_scanned(&self, high: bool, countdown_full: bool) {
+        let was_high = self.power_line_was_high.get() != 0;
+        self.power_line_was_high.set(high.into());
+        if high { count(&self.power_line_high); } else if countdown_full && !was_high { count(&self.power_countdown_full); }
+    }
 
     #[inline(never)]
     pub(crate) fn scanned(&self, rows: &Rows, voltages: &[Half; 12], closed: [bool; 2], now: impl Fn() -> u32) {
