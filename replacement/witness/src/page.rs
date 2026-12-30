@@ -4,6 +4,9 @@
 use xm1_trace_wire::witness_progress;
 
 const _: () = assert!(witness_progress::LAMP_LEVEL == witness_progress::BASE + core0::LEVEL);
+const _: () = assert!(witness_progress::LAMP_STORES == witness_progress::BASE + core0::STORES);
+const _: () = assert!(witness_progress::HALF_BIT == witness_progress::BASE + core0::HALF_BIT);
+const _: () = assert!(witness_progress::CORE1_FAULT_STEP == witness_progress::CORE1 + core1::FAULT_STEP);
 const _: () = assert!(witness_progress::LAMP_OWNER == witness_progress::BASE + core0::OWNER && owner::LEAF == 0);
 
 pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");

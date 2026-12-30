@@ -1,0 +1,90 @@
+//! Core 0's half of the cross-core start. The words and their values are stock's, which core 1's loader reads.
+
+use crate::page::{Step, PEER_ARRIVED, PRIMARY_STEP, WAIT_BEGAN};
+use crate::startup::layout::GuestAddress;
+use crate::startup::{shared, Machine, TIMER_COUNTS_PER_TICK};
+
+pub const RELEASED: GuestAddress = GuestAddress(0x400c_0808);
+pub const OPEN: GuestAddress = GuestAddress(0x400c_080c);
+pub const PRIMARY_HERE: GuestAddress = GuestAddress(0x400c_0810);
+pub const PEER_HERE: GuestAddress = GuestAddress(0x400c_0814);
+pub const KEY: u32 = 0x8765_4321;
+
+const fn seconds(count: u32) -> u32 {
+    count * 187_500
+}
+
+pub const PEER_LIMIT: u32 = seconds(10);
+const STALLED_HALF_BITS: u32 = 4;
+const SHORTEST_STALL: u32 = seconds(2);
+
+/// How long core 1's fault frame may stand still, for half-bits of `ticks` ticks.
+#[inline(always)]
+pub fn stalled_frame(ticks: u32) -> u32 {
+    ticks.saturating_mul(STALLED_HALF_BITS * TIMER_COUNTS_PER_TICK).max(SHORTEST_STALL)
+}
+
+pub trait Lamp {
+    /// Takes the witness's lamp owner word for core 0; false while another sender holds it.
+    fn claim(&self) -> bool;
+    /// The word core 1's fault frame changes with every half-bit.
+    fn peer_frame_step(&self) -> u32;
+    /// The witness's setting, in ticks; 0 stands for its default.
+    fn half_bit(&self) -> u32;
+}
+
+/// The meeting's words lie in the log area, which the start has cleared.
+#[inline(always)]
+pub fn open<M: Machine>(machine: &M) {
+    machine.store(OPEN, KEY);
+    machine.barrier();
+    machine.store(shared::CORE1_RELEASE, 1);
+    machine.barrier();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PeerMissing;
+
+#[inline(always)]
+fn since<M: Machine>(machine: &M, start: u32) -> u32 {
+    machine.load(shared::TIMER_COUNT).wrapping_sub(start)
+}
+
+/// After an error `RELEASED` stays 0, and a late core 1 waits on it.
+#[inline(always)]
+pub fn meet<M: Machine>(machine: &M) -> Result<(), PeerMissing> {
+    machine.store(PRIMARY_HERE, 1);
+    let start = machine.load(shared::TIMER_COUNT);
+    machine.store(WAIT_BEGAN, start);
+    loop {
+        // An arrival at the limit still counts.
+        let expired = since(machine, start) >= PEER_LIMIT;
+        if machine.load(PEER_HERE) == 1 {
+            break;
+        }
+        if expired {
+            machine.store(PRIMARY_STEP, Step::PeerMissing as u32);
+            return Err(PeerMissing);
+        }
+    }
+    machine.store(PEER_ARRIVED, machine.load(shared::TIMER_COUNT));
+    machine.barrier();
+    machine.store(RELEASED, KEY);
+    machine.store(OPEN, 0);
+    Ok(())
+}
+
+/// Waits until core 1's fault frame has left the lamp or stands still.
+#[inline(always)]
+pub fn take_lamp<M: Machine + Lamp>(machine: &M) {
+    let mut step = machine.peer_frame_step();
+    let mut changed = machine.load(shared::TIMER_COUNT);
+    let limit = stalled_frame(machine.half_bit());
+    while !machine.claim() && since(machine, changed) < limit {
+        let now = machine.peer_frame_step();
+        if now != step {
+            step = now;
+            changed = machine.load(shared::TIMER_COUNT);
+        }
+    }
+}

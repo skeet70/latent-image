@@ -852,6 +852,9 @@ pub mod witness_progress {
     pub const MAGIC_WORD: u32 = BASE;
     /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
     pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_STORES: u32 = BASE + 0x1c;
+    pub const HALF_BIT: u32 = BASE + 0x08;
+    pub const CORE1_FAULT_STEP: u32 = CORE1 + 0x30;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;

@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/target.rs", "reason": "Loader A's kernel words, the interrupt controller, the lamp's owner word, and calls of routines and phases by address."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
