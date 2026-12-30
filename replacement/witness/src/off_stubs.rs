@@ -17,6 +17,7 @@ const WAIT_WRAPS: u32 = 6;
 
 /// The cause core 0's tick switches off for, 0 for none.
 #[no_mangle]
+#[link_section = ".text.xm1_off_ticks"]
 extern "C" fn xm1_off_check() -> u32 {
     off::tick(&mut Hardware { entry_sp: 0 }, FORM).map_or(0, |cause| cause as u32)
 }

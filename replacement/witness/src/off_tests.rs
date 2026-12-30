@@ -160,17 +160,16 @@ fn a_damaged_word_is_due_and_nothing_armed_is_not() {
 #[test]
 fn a_motor_left_running_is_switched_off_long_before_the_shot_is_due() {
     let motors = [(MOTOR_A_LEVELS, 0x0002, 0x0006), (DRIVE_B_LEVELS, 0x0020, 0x0030)];
-    let classes = [(state::SHUTTER, state::SHOT_DRIVE_TICKS), (state::MOTOR_RESET, state::RESET_DRIVE_TICKS)];
-    for ((levels, one, both), (class, limit)) in motors.into_iter().flat_map(|motor| classes.map(|class| (motor, class))) {
+    for (levels, one, both) in motors {
         let mut machine = machine();
-        machine.put(arm(class), state::ARMED_BIT | 9000);
+        machine.put(arm(state::SHUTTER), state::ARMED_BIT | 9000);
         machine.put(SHOT_STATE, 3);
         machine.put(levels, one);
         let ticks = (1..200).find(|_| {
             machine.advance_tick(false);
             off::tick(&mut machine, &forms::k::FORM) == Some(Cause::Drive)
         });
-        assert_eq!(ticks, Some(limit));
+        assert_eq!(ticks, Some(state::SHOT_DRIVE_TICKS));
         // Both ends high is a stopped motor.
         machine.put(levels, both);
         assert_eq!(off::tick(&mut machine, &forms::k::FORM), None);
@@ -280,6 +279,7 @@ fn a_camera_still_powered_two_seconds_after_stocks_switch_off_says_so() {
     };
     let mut machine = machine();
     assert_eq!(ticks(&mut machine), None);
+    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
     machine.put(POWER_HOLD, 0x1234_0000);
     assert_eq!(ticks(&mut machine), Some(201));
     machine.put(POWER_HOLD, 0x1234_0001);
@@ -326,10 +326,31 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         assert_eq!(ticks(&mut machine), Some(want), "{made} {released}");
         off::announce(&mut machine, form);
         let cause = machine.get(STATE + state::CAUSE);
-        assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN);
+        assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN | state::CAUSE_HELD);
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
         assert_eq!(machine.devices.iter().any(|&(at, _)| at < 0xfff8_93c0), released, "stock released no pad before the hold");
     }
+}
+
+#[test]
+fn a_hold_that_always_reads_0_neither_stops_a_start_nor_counts_as_released() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(POWER_HOLD, 0);
+    machine.put(off::SCREEN_STATE, 3);
+    for _ in 0..4000 {
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+    let ticks = (1..3000).find(|_| {
+        machine.advance_tick(false);
+        off::tick(&mut machine, form) == Some(Cause::StillPowered)
+    });
+    assert_eq!(ticks, Some(1501));
+    assert!(machine.devices.is_empty(), "stock may still drive its pads");
+    off::announce(&mut machine, form);
+    assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN);
 }
 
 #[test]
@@ -350,6 +371,8 @@ fn core_1s_fault_frame_keeps_the_lamp() {
     let form = &forms::k::FORM;
     let mut machine = machine();
     machine.put(form.core0 + page::core0::OWNER, page::owner::CORE1);
+    assert_eq!(off::tick(&mut machine, form), None);
+    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
     machine.put(POWER_HOLD, 0);
     for _ in 0..400 {
         machine.advance_tick(false);
@@ -371,12 +394,89 @@ fn a_motors_limit_counts_from_the_arming() {
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
-    machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 9000);
+    machine.put(arm(state::SHUTTER), state::ARMED_BIT | 9000);
     let ticks = (1..200).find(|_| {
         machine.advance_tick(false);
         off::tick(&mut machine, form) == Some(Cause::Drive)
     });
-    assert_eq!(ticks, Some(state::RESET_DRIVE_TICKS));
+    assert_eq!(ticks, Some(state::SHOT_DRIVE_TICKS));
+}
+
+fn logged(machine: &Machine) -> Vec<(u32, u32)> {
+    let log = state::ALIAS | state::LOG;
+    let count = (machine.get(log + state::LOG_COUNT) & 0xffff).min(state::LOG_ENTRIES);
+    (0..count).map(|entry| log + state::LOG_FIRST + state::LOG_ENTRY_BYTES * entry).map(|at| (machine.get(at), machine.get(at + 4))).collect()
+}
+
+#[test]
+fn the_log_holds_each_change_of_the_motors_levels_with_its_tick() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(DRIVE_B_LEVELS, 0x8000);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert!(logged(&machine).is_empty(), "at rest with nothing armed");
+    machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1300);
+    let mut wanted = Vec::new();
+    for (b, a) in [(0x8000, 0), (0x8010, 0), (0x80b0, 0), (0x80b0, 2), (0x80b0, 6), (0x8000, 0)] {
+        machine.put(DRIVE_B_LEVELS, b);
+        machine.put(MOTOR_A_LEVELS, a);
+        for held in 0..3 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None);
+            if held == 0 {
+                wanted.push((machine.get(TICK_CELL), b << 16 | a));
+            }
+        }
+    }
+    assert_eq!(logged(&machine), wanted);
+}
+
+#[test]
+fn a_command_whose_levels_do_not_show_is_logged() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1300);
+    let mut wanted = Vec::new();
+    for (a, b) in [(0, 0), (1, 0), (2, 0), (2, 2), (0, 1)] {
+        machine.put(off::COMMAND_A, a);
+        machine.put(off::COMMAND_B, b);
+        for _ in 0..2 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None);
+        }
+        wanted.push((b << 30 | a << 28 | machine.get(TICK_CELL) - 1, 0));
+    }
+    assert_eq!(logged(&machine), wanted);
+}
+
+#[test]
+fn an_unarmed_run_is_logged_with_its_end_and_a_full_log_keeps_the_first_changes() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    for change in 0..100 {
+        machine.put(MOTOR_A_LEVELS, [2, 6][change % 2]);
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+    let wanted: Vec<_> = (0..state::LOG_ENTRIES).map(|change| (1001 + change, [2, 6][change as usize % 2])).collect();
+    assert_eq!(logged(&machine), wanted);
+    assert_eq!(machine.get(state::ALIAS | state::LOG), 100);
+    assert_eq!(machine.get(STATE), 0, "the words above the log");
+}
+
+#[test]
+fn levels_that_never_look_equal_do_not_stop_a_start() {
+    let form = &forms::k::FORM;
+    for (levels, one) in [(MOTOR_A_LEVELS, 0x0004), (DRIVE_B_LEVELS, 0x0020)] {
+        let mut machine = machine();
+        machine.put(levels, one);
+        machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1300);
+        for _ in 0..2000 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None, "{levels:#x}");
+        }
+        assert_eq!(machine.get(STATE + state::UNEQUAL_TICKS), 2000 << 16 | 2000);
+    }
 }
 
 #[test]

@@ -27,17 +27,17 @@ runStart run = case run of
   Tails -> faultTail
   Body -> 0xb27800
   Core1 -> 0xb35800
-  Ticks -> 0xb35900
+  Ticks -> 0xb26800
 runSpace run = case run of
   Entries -> 0x1f8
   Tails -> 8
   Body -> 0x800
   Core1 -> 0x100
-  Ticks -> 0x300
+  Ticks -> 0x800
 
--- | `xm1_trace_wire::switch_off_progress`, start and bytes.
+-- | `xm1_trace_wire::switch_off_progress`, its log and its words: start and bytes.
 stateBlock :: (Word32, Word32)
-stateBlock = (0xb20fc0, 0x40)
+stateBlock = (0xb20dc0, 0x240)
 
 faultEntry, tickEntry, faultTail, tickTail :: Word32
 faultEntry = 0xb28600
@@ -64,7 +64,7 @@ tickExit = 0x40b58
 leafCompare = 0xb2ac58
 waitCompare = 0xb2a0e0
 
--- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its and `Ticks`' range in an image whose core 1 has its own witness.
+-- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its range in an image whose core 1 has its own witness.
 watchedTick, core1Leaf, core1Wait, filler :: Word32
 watchedTick = 0xb35800
 core1Leaf = 0xb3580c
@@ -85,7 +85,7 @@ switchOffChanges linked boot = do
   forM_ runs $ \run -> do
     let bytes = B.length (linked run)
     unless (bytes > 0 && bytes .&. 3 == 0 && bytes <= fromIntegral (runSpace run)) (Left ("the " ++ runName run ++ " run does not fit"))
-    holds (if own && run `elem` [Core1, Ticks] then filler else 0) (runName run) (runStart run) (runSpace run)
+    holds (if run == Core1 then filler else 0) (runName run) (runStart run) (runSpace run)
   holds 0 "state" (fst stateBlock) (snd stateBlock)
   fault <- target 0xeb faultCall
   toFault <- jump faultCall faultEntry
