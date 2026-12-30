@@ -111,7 +111,7 @@ fn a_directory_lists_its_files_and_counts_a_damaged_set() {
         while let Some(entry) = scan.next().unwrap() {
             names.push(String::from_utf16(entry.name.units()).unwrap());
         }
-        assert_eq!(names, ["CONTIG.BIN", "FRAG.BIN", &LONG_NAME[3..], "VALID.BIN", "DCIM"], "{kind:?}");
+        assert_eq!(names, ["CONTIG.BIN", "FRAG.BIN", &LONG_NAME[3..], "VALID.BIN", "STALE.BIN", "DCIM"], "{kind:?}");
         assert_eq!(scan.damaged(), u32::from(kind == CardKind::ExFat));
         for missing in [DELETED, DAMAGED] {
             assert_eq!(catalog.resolve(&path(missing)).unwrap_err(), CatalogError::NotFound);
@@ -228,7 +228,9 @@ fn a_format_with_the_same_layout_is_noticed() {
 fn a_volume_larger_than_its_card_is_refused() {
     for kind in CardKind::ALL {
         let card = Card::new(kind, 64);
-        assert_eq!(mounted_with(&card, card.capacity - 1, None), Err(MountError::Inconsistent), "{kind:?}");
+        let end = card.geometry.partition + card.geometry.volume_sectors;
+        assert_eq!(mounted_with(&card, end - 1, None), Err(MountError::Inconsistent), "{kind:?}");
+        assert!(mounted_with(&card, end, None).is_ok(), "{kind:?}");
     }
 }
 

@@ -254,22 +254,33 @@ struct OpenFile {
     cluster: Option<(u64, Cluster)>,
 }
 
-/// Reads one file without a handle table.
-pub struct FileReader { layout: Layout, file: OpenFile }
+/// Reads one file at a time without a handle table.
+pub struct FileReader { layout: Option<Layout>, file: OpenFile }
+impl Default for FileReader { fn default() -> Self { Self::new() } }
 impl FileReader {
-    pub fn new(layout: &Layout, entry: &Entry) -> Result<Self, FileError> {
+    pub const fn new() -> Self {
+        Self { layout: None, file: OpenFile { handle: FileHandle(NonZeroU32::MIN), entry: Entry::EMPTY, mode: OpenMode::Read,
+            position: 0, allocated_bytes: 0, pending: false, dirty: false, cluster: None } }
+    }
+    pub fn open(&mut self, layout: &Layout, entry: &Entry) -> Result<(), FileError> {
+        self.layout = None;
         check_entry(layout, entry)?;
-        Ok(Self { layout: *layout, file: OpenFile { handle: FileHandle(NonZeroU32::MIN), entry: *entry, mode: OpenMode::Read,
-            position: 0, allocated_bytes: 0, pending: false, dirty: false, cluster: None } })
+        self.file.entry = *entry;
+        self.file.position = 0;
+        self.file.cluster = None;
+        self.layout = Some(*layout);
+        Ok(())
     }
     pub fn seek(&mut self, io: &mut impl SectorIo, from: SeekFrom) -> Result<u64, FileError> {
-        validate(&self.layout, io)?;
-        seek_file(io, &self.layout, &mut self.file, from)
+        let layout = self.layout.as_ref().ok_or(FileError::InvalidHandle)?;
+        validate(layout, io)?;
+        seek_file(io, layout, &mut self.file, from)
     }
     pub fn read(&mut self, io: &mut impl SectorIo, output: &mut [u8], cancellation: &FileCancellation) -> Result<usize, FileError> {
-        validate(&self.layout, io)?;
+        let layout = self.layout.as_ref().ok_or(FileError::InvalidHandle)?;
+        validate(layout, io)?;
         if output.is_empty() { return Err(FileError::EmptyTransfer); }
-        read_file(io, &self.layout, &mut self.file, output, cancellation)
+        read_file(io, layout, &mut self.file, output, cancellation)
     }
 }
 

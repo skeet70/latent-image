@@ -68,6 +68,8 @@ const END: u32 = 0xffff_ffff;
 
 pub const DELETED: &str = "A:/DELETED.BIN";
 pub const DAMAGED: &str = "A:/DAMAGED.BIN";
+/// On exFAT the table entries of this contiguous file still hold an older chain, 35 to 38.
+pub const STALE_TABLE: &str = "A:/STALE.BIN";
 pub const LONG_NAME: &str = "A:/A long name with 41 letters in total.txt";
 
 struct Plan {
@@ -78,12 +80,13 @@ struct Plan {
     contiguous: bool,
 }
 
-const FILES: [Plan; 5] = [
+const FILES: [Plan; 6] = [
     Plan { path: "A:/CONTIG.BIN", clusters: &[10, 11, 12], size: 2700, valid: 2700, contiguous: true },
     Plan { path: "A:/FRAG.BIN", clusters: &[20, 14, 30, 16], size: 4000, valid: 4000, contiguous: false },
     Plan { path: LONG_NAME, clusters: &[21], size: 300, valid: 300, contiguous: true },
     Plan { path: "A:/VALID.BIN", clusters: &[22, 23, 24], size: 3000, valid: 700, contiguous: true },
     Plan { path: "A:/DCIM/100_FUJI/DSCF0001.RAF", clusters: &[32, 34], size: 2048, valid: 2048, contiguous: false },
+    Plan { path: STALE_TABLE, clusters: &[35, 36], size: 1500, valid: 1500, contiguous: true },
 ];
 
 fn content(index: usize, at: usize) -> u8 {
@@ -128,7 +131,8 @@ impl Card {
         let mut card = Self {
             kind,
             geometry,
-            capacity: partition + volume_sectors,
+            // X-M1 1.50 refuses FAT32 on a card of 2 GiB or less.
+            capacity: if kind == CardKind::Fat32 { 4_300_000 } else { partition + volume_sectors },
             bytes: vec![0; (data_start + USED_CLUSTERS * CLUSTER_SECTORS) as usize * SECTOR],
             files: Vec::new(),
         };
@@ -303,6 +307,7 @@ impl Card {
         root.extend(long(&LONG_NAME[3..], b"ALONGN~1TXT"));
         root.extend(short(b"ALONGN~1TXT", 0x20, 21, 300));
         root.extend(short(b"VALID   BIN", 0x20, 22, 3000));
+        root.extend(short(b"STALE   BIN", 0x20, 35, 1500));
         root.extend(short(b"DCIM       ", 0x10, 6, 0));
         if root_entries == 0 {
             self.chain(&[2]);
@@ -354,6 +359,7 @@ impl Card {
         self.chain(&[5]);
         self.chain(&[9]);
         self.contents();
+        self.chain(&[35, 38]);
 
         let mut table: Vec<u8> = Vec::new();
         let units = [0xffff, 0x61].into_iter().chain(0x41..=0x5a).chain([0xffff, 0xff85]);
@@ -389,6 +395,7 @@ impl Card {
         root.extend(damaged);
         root.extend(file(2));
         root.extend(file(3));
+        root.extend(file(5));
         while root.len() < CLUSTER + 64 {
             let mut filler = set("GONE.BIN", 0x20, 26, 1, 1, true);
             for entry in filler.chunks_exact_mut(32) {
