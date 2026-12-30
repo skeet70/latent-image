@@ -14,7 +14,7 @@ SECTIONS {
   .compiler_builtins 0 : { *compiler_builtins*(.text* .rodata* .data* .bss*) }
   .entry_read 0x6f4910 : { KEEP(*(.text.card_entry_read)) *(.text.card_incidents) }
   /* The file service's retired workers keep their entry branches at 0x718de4 and 0x719098. */
-  .interrupt 0x718de8 : { *(.text.*xm1_card_interrupt*) *(.text.*await_ready*) *(.text.*sectors*reset*) }
+  .interrupt 0x718de8 : { *(.text.*xm1_card_interrupt*) *(.text.*poll_ready*) *(.text.*await_ready*) *(.text.*sectors*reset*) *(.text.*sectors*stop*) }
   .body 0x71909c : { *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.got*) }
   .bss : { *(.bss*) *(COMMON) }

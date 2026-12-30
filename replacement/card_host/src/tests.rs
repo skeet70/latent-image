@@ -12,7 +12,17 @@ const DATA_CRC: u16 = 1 << 5;
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     DataCrc,
+    /// The error status is set, but the posted status has no summary bit.
+    UnsummarizedCrc,
     NoInterrupt,
+    /// This read and the next commands end as `loss` says.
+    Lost { loss: Loss, next: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Loss {
+    NoInterrupt,
+    CommandTimeout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +40,8 @@ struct Camera {
     byte_addressed: bool,
     registers: [u16; 0x20],
     faults: Vec<Fault>,
+    lost: Option<(Loss, u32)>,
+    elapsed: u32,
     busy_answers: u32,
     reads: u32,
     powered: bool,
@@ -58,6 +70,8 @@ impl Camera {
             byte_addressed: false,
             registers: [0; 0x20],
             faults: Vec::new(),
+            lost: None,
+            elapsed: 0,
             busy_answers: 0,
             reads: 0,
             powered: true,
@@ -101,6 +115,10 @@ impl Camera {
     fn start(&mut self, command: u32) {
         assert!(self.clocked, "a command without the card clock");
         let argument = u32::from(self.registers[4]) | u32::from(self.registers[5]) << 16;
+        if let Some((loss, left)) = self.lost {
+            self.lost = (left > 1).then_some((loss, left - 1));
+            return self.lose(loss);
+        }
         match command {
             0x0cdb_0000 => {
                 self.pending = None;
@@ -120,7 +138,15 @@ impl Camera {
                 let fault = if self.faults.is_empty() { None } else { Some(self.faults.remove(0)) };
                 match fault {
                     Some(Fault::DataCrc) => self.raise(0x8000, DATA_CRC),
+                    Some(Fault::UnsummarizedCrc) => {
+                        self.registers[Half::BlockCount as usize / 2] = 0;
+                        self.raise(3, DATA_CRC);
+                    }
                     Some(Fault::NoInterrupt) => {}
+                    Some(Fault::Lost { loss, next }) => {
+                        self.lost = Some((loss, next));
+                        self.lose(loss);
+                    }
                     None => {
                         let memory_at = (u32::from(self.registers[0]) | u32::from(self.registers[1]) << 16) - self.memory_at;
                         assert_eq!(self.registers[2] & 0xfff, 512);
@@ -135,6 +161,12 @@ impl Camera {
                 }
             }
             other => panic!("the read issued {other:#x}"),
+        }
+    }
+
+    fn lose(&mut self, loss: Loss) {
+        if loss == Loss::CommandTimeout {
+            self.raise(0x8000, 1);
         }
     }
 
@@ -215,8 +247,14 @@ impl Platform for Camera {
         self.connected = false;
         Ok(())
     }
-    fn wait(&mut self, _: Ticks) -> Wait {
-        self.event.take().map_or(Wait::Expired, Wait::Status)
+    fn wait(&mut self, timeout: Ticks) -> Wait {
+        self.event.take().map_or_else(
+            || {
+                self.elapsed += timeout.0;
+                Wait::Expired
+            },
+            Wait::Status,
+        )
     }
     fn latched_errors(&mut self) -> u16 {
         self.errors
@@ -238,8 +276,12 @@ impl Platform for Camera {
         self.memory.copy_within(from..from + SECTOR, to);
     }
     fn clean_invalidate_cache(&mut self) {}
-    fn sleep(&mut self, _: Ticks) {}
-    fn delay(&mut self, _: Ticks) {}
+    fn sleep(&mut self, time: Ticks) {
+        self.elapsed += time.0;
+    }
+    fn delay(&mut self, time: Ticks) {
+        self.elapsed += time.0;
+    }
     fn clock(&mut self, clock: CardClock) {
         self.clocked = clock == CardClock::Selected;
     }
@@ -288,7 +330,11 @@ fn a_range_past_the_last_sector_is_refused_without_a_transfer() {
 
 #[test]
 fn a_passing_fault_is_retried_to_the_right_bytes() {
-    for (fault, failure) in [(Fault::DataCrc, CommandFailed::Reported(DATA_CRC)), (Fault::NoInterrupt, CommandFailed::Silent)] {
+    for (fault, failure) in [
+        (Fault::DataCrc, CommandFailed::Reported(DATA_CRC)),
+        (Fault::UnsummarizedCrc, CommandFailed::Reported(DATA_CRC)),
+        (Fault::NoInterrupt, CommandFailed::Silent),
+    ] {
         let mut camera = Camera::new();
         camera.faults = vec![fault, fault];
         assert_eq!(camera.read(3, 4, Address(MEMORY)), Ok(()));
@@ -305,6 +351,28 @@ fn four_failed_transfers_are_an_error_although_the_card_answers_ready() {
     assert_eq!(camera.read(3, 4, Address(MEMORY)), Err(ReadError::Transfer));
     assert!(!camera.clocked);
     assert_eq!(camera.incidents.iter().filter(|incident| **incident == Incident::RefusedWhileReady).count(), 1);
+}
+
+#[test]
+fn a_card_that_stops_answering_is_given_up_soon() {
+    for (loss, longest) in [(Loss::NoInterrupt, 20_010 + 1_500), (Loss::CommandTimeout, 50)] {
+        let mut camera = Camera::new();
+        camera.faults = vec![Fault::Lost { loss, next: u32::MAX }];
+        assert_eq!(camera.read(3, 4, Address(MEMORY)), Err(ReadError::Transfer));
+        assert!(camera.elapsed <= longest, "{} ticks", camera.elapsed);
+        assert_eq!(camera.incidents.last(), Some(&Incident::NeverReady));
+        assert!(!camera.clocked);
+    }
+}
+
+#[test]
+fn a_card_that_answers_again_after_two_line_resets_is_read() {
+    for loss in [Loss::NoInterrupt, Loss::CommandTimeout] {
+        let mut camera = Camera::new();
+        camera.faults = vec![Fault::Lost { loss, next: 8 }];
+        assert_eq!(camera.read(3, 4, Address(MEMORY)), Ok(()));
+        assert_eq!(camera.bytes(Address(MEMORY), 4), camera.sectors(3, 4));
+    }
 }
 
 #[test]

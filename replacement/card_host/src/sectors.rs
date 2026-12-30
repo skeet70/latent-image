@@ -244,8 +244,9 @@ fn issue(host: &mut impl Platform, command: Command, argument: u32) -> Result<Ca
     if !host.usable() {
         return Err(CommandFailed::Unusable);
     }
-    if status & ERROR_SUMMARY != 0 || status & command.completion() == 0 {
-        return Err(CommandFailed::Reported(host.latched_errors()));
+    let errors = host.latched_errors();
+    if status & ERROR_SUMMARY != 0 || status & command.completion() == 0 || errors & SIGNALLED_ERRORS != 0 {
+        return Err(CommandFailed::Reported(errors));
     }
     let response = u32::from(host.half(Half::ResponseHigh)) << 16 | u32::from(host.half(Half::ResponseLow));
     CardStatus::parse(response)
@@ -264,22 +265,44 @@ fn stop(host: &mut impl Platform) -> Option<CardStatus> {
     execute(host, Command::Stop, 0).ok()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Poll {
+    Ready,
+    Busy,
+    /// [`UNANSWERED`] CMD13 in a row failed.
+    Unanswered,
+}
+
+const UNANSWERED: u32 = 3;
+
 /// `answer`, the last command's response, takes the place of the first CMD13.
-fn await_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) -> Result<(), Incident> {
+fn poll_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) -> Poll {
     let mut answer = answer;
+    let mut unanswered = 0;
     for attempt in 0..tries {
         let status = answer.take().or_else(|| {
             let CardAddress(card) = host.card_address();
             execute(host, Command::SendStatus, u32::from(card) << 16).ok()
         });
-        if status.is_some_and(|status| status.ready()) {
-            return Ok(());
+        match status {
+            Some(status) if status.ready() => return Poll::Ready,
+            Some(_) => unanswered = 0,
+            None => {
+                unanswered += 1;
+                if unanswered == UNANSWERED {
+                    return Poll::Unanswered;
+                }
+            }
         }
         if attempt != 0 {
             host.sleep(Ticks(1));
         }
     }
-    Err(Incident::NeverReady)
+    Poll::Busy
+}
+
+fn await_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) -> Result<(), Incident> {
+    if poll_ready(host, tries, answer) == Poll::Ready { Ok(()) } else { Err(Incident::NeverReady) }
 }
 
 fn reset(host: &mut impl Platform, line: u16) {
@@ -297,19 +320,26 @@ fn reset(host: &mut impl Platform, line: u16) {
 fn settle(host: &mut impl Platform) -> Result<(), Incident> {
     const ROUNDS: u32 = 10;
     const CONSECUTIVE: u32 = 5;
-    let mut ready = 0;
+    const UNANSWERED_ROUNDS: u32 = 3;
+    let (mut ready, mut unanswered) = (0, 0);
     for _ in 0..ROUNDS {
         let answer = stop(host);
-        if await_ready(host, 100, answer).is_ok() {
+        let poll = poll_ready(host, 100, answer);
+        if poll == Poll::Ready {
+            unanswered = 0;
             ready += 1;
             if ready == CONSECUTIVE {
                 return Ok(());
             }
-        } else {
-            reset(host, RESET_COMMAND);
-            reset(host, RESET_DATA);
-            host.sleep(Ticks(1));
-            ready = 0;
+            continue;
+        }
+        reset(host, RESET_COMMAND);
+        reset(host, RESET_DATA);
+        host.sleep(Ticks(1));
+        ready = 0;
+        unanswered = if poll == Poll::Unanswered { unanswered + 1 } else { 0 };
+        if unanswered == UNANSWERED_ROUNDS {
+            break;
         }
     }
     Err(Incident::NeverReady)
