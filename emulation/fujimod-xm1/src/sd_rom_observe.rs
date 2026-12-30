@@ -209,8 +209,8 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
 }
 
 const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
-/// Ticks after the vector one native run may last, 60 s of board time.
-const NATIVE_RUN_LIMIT: u64 = 60_000 * TICKS_PER_MS;
+/// Ticks after the vector one native run may last, 180 s of board time.
+const NATIVE_RUN_LIMIT: u64 = 180_000 * TICKS_PER_MS;
 const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
 
 /// One physical read: address and byte count.

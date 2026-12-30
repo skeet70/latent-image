@@ -2900,6 +2900,8 @@ The stock capture admits the scenario store and stops at the still-processor STA
 - `last_photo`, `{"folder": 963, "file": 3095}`: the number pair in the clock chip's settings header, with its checksum, in place of the run document's (folder 116, file 6086).
 - `card_from`: the output directory of an earlier run on the same card image. The card starts with that run's changes.
 
+A still needs a sensor in the run document: `sensor` and `sensor_period_ticks` on `image_input` and the frame under `scene.sensors`. Without them the raw readout never ends and stock waits for it after the press, with no fault. A run lasts at most 180 s of board time after the vector.
+
 An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`.
 
 However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
