@@ -100,6 +100,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
             Some(Request::Commit(Change { property: sunlight_mode::ID, code }))
         }
         Command::OpenPlayback => Some(Request::OpenPlayback),
+        Command::OpenMenu => Some(Request::OpenMenu),
     };
     if let Some(request) = request {
         body.request(request);

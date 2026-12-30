@@ -24,6 +24,7 @@ fn picture(screen: &Screen) -> Pixels {
 enum StockScreen {
     Shooting,
     Playback,
+    Menu,
 }
 
 /// A camera whose application task carries out a request at once, and whose display switches at every frame.
@@ -163,6 +164,7 @@ impl Body for Camera {
                 }
             }
             Request::OpenPlayback => self.stock = StockScreen::Playback,
+            Request::OpenMenu => self.stock = StockScreen::Menu,
         }
     }
     fn set_screens(&mut self, screens: Screens) {
@@ -220,6 +222,20 @@ fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     assert_eq!(bench.session.next_refresh(&bench.camera, bench.now), None);
     bench.camera.stock = StockScreen::Shooting;
     bench.settle();
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn holding_menu_gives_stock_the_display_until_its_menu_closes() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
+    bench.now.0 += ui_control::HOLD_TICKS;
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::default());
+    bench.camera.properties.insert(WHITE_BALANCE, StoredCode(1));
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
     assert!(bench.camera.panel() == &bench.camera.live_view());
 }
 

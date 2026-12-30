@@ -94,6 +94,7 @@ impl Application {
                 Request::SetFocusArea(area) => set_focus_area(area),
                 Request::Turn { dial, direction, steps } => self.due[0] = (StockCode::step(dial, direction), steps.get()),
                 Request::OpenPlayback => self.due = [(StockCode::PLAY_PRESSED, 1), (StockCode::PLAY_RELEASED, 1)],
+                Request::OpenMenu => self.due = [(StockCode::MENU_PRESSED, 1), (StockCode::MENU_RELEASED, 1)],
             }
         }
     }

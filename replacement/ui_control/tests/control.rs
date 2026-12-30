@@ -180,6 +180,19 @@ fn holding_q_switches_sunlight_mode_once() {
 }
 
 #[test]
+fn holding_menu_opens_stocks_menu_and_a_press_does_not() {
+    let mut bench = Bench::at_a();
+    assert_eq!(bench.press(Key::MenuOk), None);
+    bench.press(Key::Q);
+    bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
+    bench.now += HOLD_TICKS;
+    assert_eq!(bench.controller.poll(Tick(bench.now)), Some(Command::OpenMenu));
+    assert_eq!(bench.view(), View::LiveView);
+    assert_eq!(bench.send(InputKind::Key(Key::MenuOk, KeyChange::Released)).command, None);
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
 fn a_late_release_event_is_still_a_hold() {
     let mut bench = Bench::at_a();
     bench.press(Key::Q);

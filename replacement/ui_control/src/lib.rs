@@ -25,6 +25,8 @@ pub enum Command {
     SetFocusArea(FocusArea),
     ToggleSunlight,
     OpenPlayback,
+    /// Stock's menu, for what the owned screens do not have yet.
+    OpenMenu,
 }
 
 /// The camera as the interface finds it when an event arrives.
@@ -138,6 +140,10 @@ impl Controller {
     pub fn poll(&mut self, now: Tick) -> Option<Command> {
         match self.holding.expired(now) {
             Some(Key::Q) => Some(Command::ToggleSunlight),
+            Some(Key::MenuOk) => {
+                self.leave();
+                Some(Command::OpenMenu)
+            }
             _ => None,
         }
     }

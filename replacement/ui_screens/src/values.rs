@@ -155,7 +155,7 @@ impl Choice for Stops {
 }
 
 choices! { WhiteBalance {
-    Auto => "AUTO", Custom => "CUSTOM", Fine => "FINE", Shade => "SHADE", Fluorescent1 => "FLUOR 1", Fluorescent2 => "FLUOR 2",
+    Auto => "AUTO", Custom => "CUSTOM", Fine => "DAYLIGHT", Shade => "SHADE", Fluorescent1 => "FLUOR 1", Fluorescent2 => "FLUOR 2",
     Fluorescent3 => "FLUOR 3", Incandescent => "INCAND",
 } }
 choices! {

@@ -12,12 +12,14 @@ pub enum Request {
     /// The three properties of the focus area in one step.
     SetFocusArea(FocusArea),
     OpenPlayback,
+    OpenMenu,
 }
 
 const COMMIT: u32 = 0;
 const TURN: u32 = 1;
 const FOCUS: u32 = 2;
 const PLAYBACK: u32 = 3;
+const MENU: u32 = 4;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -30,6 +32,7 @@ impl Request {
                 [FOCUS, area.stored().iter().fold(0, |word, change| word << 8 | u32::from(change.code.0))]
             }
             Self::OpenPlayback => [PLAYBACK, 0],
+            Self::OpenMenu => [MENU, 0],
         }
     }
 
@@ -51,6 +54,7 @@ impl Request {
                 })))?)
             }
             PLAYBACK => Self::OpenPlayback,
+            MENU => Self::OpenMenu,
             _ => return None,
         })
     }
