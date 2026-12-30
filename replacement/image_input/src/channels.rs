@@ -147,7 +147,7 @@ impl Memory {
             Self::Raw { half, bit0, burst, address, limit, option } => {
                 let others = device.read(raw(0x354, half));
                 device.write(raw(0x354, half), with(with(others, 0, 8, option), 20, 3, burst));
-                device.write(raw(0x35c, half), bit0.into());
+                device.write(raw(0x35c, half), STOCK_LEFTOVER | u32::from(bit0));
                 device.write(raw(0x358, half), address);
                 device.write(raw(0x360, half), limit);
             }
@@ -155,6 +155,8 @@ impl Memory {
     }
 }
 const BURSTS: u32 = 4;
+/// Bits 1 to 31 of `0x35c` at a raw channel's start: stock leaves the return address of its own stack there.
+const STOCK_LEFTOVER: u32 = 0x66_2f90;
 impl MemoryWords {
     pub(crate) fn read_raw(&mut self, device: &mut impl Device, channel: Channel) -> Result<(), Error> {
         let Channel::Raw(half) = channel else { return Err(Error::Handle) };

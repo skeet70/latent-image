@@ -3166,6 +3166,8 @@ stageColdUnit (ColdUnit reportName unit stockOf needs) image4Path elfPath rootPr
   elf <- checked (E.parseElf input)
   stock <- checked (stockOf elf image4)
   placed <- checked (InPlace.unitPlaced unit (InPlace.parentImage4 stock) elf)
+  deep <- checked (InPlace.overLimit unit elf)
+  H.ensure (null deep) ("the unit takes too much stack below: " ++ unwords ["0x" ++ showHex at (" (" ++ show bytes ++ " B)") | (at, bytes) <- deep])
   parent <- H.readRegular 0x2000000 bootPath
   twin <- H.readRegular 0x2000000 twinPath
   receipts <- parentLineage (takeDirectory bootPath)

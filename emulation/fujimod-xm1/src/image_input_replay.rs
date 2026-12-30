@@ -588,6 +588,9 @@ fn different(guest: &mut Guest) -> Result<()> {
     Ok(())
 }
 
+/// What the emulator's stock stores at a raw channel's start: the setting's bit below the return address of its handle's
+/// allocation.
+const STARTED_WITH: [u32; 2] = [0x662f90, 0x662f91];
 /// The other 31 bits stock stores with the bit of the raw channel's setting, for two fillings of its stack.
 fn unset_bits(guest: &mut Guest) -> Result<[u32; 2]> {
     let settle = |guest: &mut Guest, kind: u32| -> Result<u32> {
@@ -637,7 +640,7 @@ fn report() -> Result<bool> {
         let state = guest.state.get_mut();
         (report.instructions[role], report.stack[role]) = (state.instructions, STACK - state.lowest);
     }
-    if report.unset_bits[1] != [0, 1] { report.failures.push(format!("owned stores {:x?} for the raw channel's bit", report.unset_bits[1])); }
+    if report.unset_bits[1] != STARTED_WITH { report.failures.push(format!("owned stores {:x?} for the raw channel's bit", report.unset_bits[1])); }
     let executed = std::mem::take(&mut guests[1].state.get_mut().executed);
     let code = || linked.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).zip((*base..).step_by(4)));
     report.unexecuted = code().map(|(_, address)| address).filter(|address| !executed.contains(address)).collect();
@@ -647,7 +650,7 @@ fn report() -> Result<bool> {
         report.faults = faults.len();
         let survives = |mutation: Option<Mutation>| -> Result<bool> {
             let mut guest = Guest::open(&stock, Some(&linked), mutation, &callbacks)?;
-            Ok(different(&mut guest).is_ok() && unset_bits(&mut guest).is_ok_and(|bits| bits == [0, 1]) && all.iter().zip(&references).rev().all(|(steps, reference)| owned_run(&mut guest, steps, reference).is_ok()))
+            Ok(different(&mut guest).is_ok() && unset_bits(&mut guest).is_ok_and(|bits| bits == STARTED_WITH) && all.iter().zip(&references).rev().all(|(steps, reference)| owned_run(&mut guest, steps, reference).is_ok()))
         };
         if !survives(None)? { report.failures.push("the comparison refuses the link without a fault".into()); report.passed = false; }
         let survivors = on_threads(faults.len(), |index| survives(Some(faults[index])));

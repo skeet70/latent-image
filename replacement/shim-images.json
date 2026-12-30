@@ -884,7 +884,7 @@
         "xm1_image_input_enter_critical",
         "xm1_image_input_leave_critical"
       ],
-      "expected_sha256": "c7ff4bf35d892e7f1e3ce4134ae5a1609a6d0dce9879ed3be663cb35a1446288"
+      "expected_sha256": "56bb223a585d5f6d2b8efb3a6ec9f42c10a238997d20548801eec369ec98ecda"
     },
     {
       "id": "//replacement/input_driver:in-place-image",
