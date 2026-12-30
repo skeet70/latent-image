@@ -1,6 +1,6 @@
 -- | The last stage of a camera image: core 0 drives the known outputs idle before W2's first lamp store, and stops the shutter's
 -- motors after 200 ms in a bounded wait (`replacement/witness/idle-park.S`).
-module Replacement.RootTask.IdlePark (parents, idleParkChanges, Control (..), controlChanges) where
+module Replacement.RootTask.IdlePark (parents, idleParkChanges, idleParkChanged, Control (..), controlChanges) where
 
 import Control.Monad (unless)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -76,6 +76,28 @@ idleParkChanges linked core1 boot = do
              | offset' <- [0, 4 .. B.length linked - 4], let at = bank + fromIntegral offset', wordAt linked (fromIntegral offset') /= 0 ]
   pure ([(bank, bank + bankSpace)], Change faultCall call (toStores .&. 0xffffff .|. 0xeb000000) : Change waitCompare 0xe35c00c7 toWait : code ++ own)
   where at' = fromIntegral . subtract bank
+
+-- | The words in which @image@ differs from @staged@, an image of this stage, with the word of each: in the bank, in the code
+-- its hooks sit in and lead to, and at every branch from elsewhere into that code.
+idleParkChanged :: B.ByteString -> B.ByteString -> Either String [(Word32, Word32, Word32)]
+idleParkChanged staged image = do
+  unless (B.length staged >= 0x1040000 && B.length image >= 0x1040000) (Left "an image is shorter than its witness")
+  unless (target faultCall == Just bank && target waitCompare == Just waitEntry && maybe False (inside w2Code) (target faultTail))
+    (Left "the staged image lacks this stage")
+  own <- jump core1Fault 0xb2a00c
+  let core1 = wordAt staged core1Fault == own
+  unless (not core1 || target core1Compare == Just ownWait) (Left "the staged image lacks the stop in core 1's wait loop")
+  let code = [w2Code, (0xb28000, 0xb28800)] ++ [(0xb2a000, 0xb2b000) | core1]
+      watched at = any (`inside` at) code || maybe False (\to -> any (`inside` to) code) (target at)
+  pure [(at, wordAt staged at, wordAt image at) | at <- [0x40000, 0x40004 .. 0x103fffc], wordAt staged at /= wordAt image at, watched at]
+  where
+    w2Code = (0xb25000, 0xb26000)
+    inside (low, high) at = low <= at && at < high
+    target at
+      | word `shiftR` 25 .&. 7 == 5 = Just (at + 8 + (if offset >= 0x800000 then offset - 0x1000000 else offset) `shiftL` 2)
+      | otherwise = Nothing
+      where word = wordAt staged at
+            offset = word .&. 0xffffff
 
 -- | What a control image forces at the start of live view, in the handler that ends a drive of the shutter while it still runs.
 data Control
