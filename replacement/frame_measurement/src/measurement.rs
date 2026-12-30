@@ -452,16 +452,19 @@ impl Request {
 
     fn scene_keys(&self, scene: u32, stock: &impl Stock) -> u32 { stock.scene_weights(self.program, scene, self.mode) }
 
-    /// The first of four configuration keys: frames and tenths of a stop for brighter, then for darker.
-    fn change_keys(&self) -> u32 {
-        match (self.program, self.frame_mode) {
-            (1, 4 | 6 | 22) => 0x643b,
-            (1, 15 | 23) => 0x6441,
-            (1, 5 | 24) => 0x6447,
-            (1, 16 | 25) => 0x644d,
-            (1, _) => 0x642f,
-            (_, 2 | 17 | 19 | 26 | 27) => 0x6429,
-            _ => 0x6423,
-        }
+    fn change_keys(&self) -> u32 { change_keys(self.program, self.frame_mode) }
+}
+
+/// The first of six configuration keys: frames and tenths of a stop for brighter, then for darker, and how far `0x3d01`
+/// then follows. `movie` is 1 for a frame mode, otherwise `kind` is a scene.
+pub fn change_keys(movie: u32, kind: u32) -> u32 {
+    match (movie, kind) {
+        (1, 4 | 6 | 22) => 0x643b,
+        (1, 15 | 23) => 0x6441,
+        (1, 5 | 24) => 0x6447,
+        (1, 16 | 25) => 0x644d,
+        (1, _) => 0x642f,
+        (_, 2 | 17 | 19 | 26 | 27) => 0x6429,
+        _ => 0x6423,
     }
 }

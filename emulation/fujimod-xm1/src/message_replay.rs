@@ -43,6 +43,7 @@ struct Message {
     unlike: &'static [(u32, u32)],
     /// A stock function the owned message does not call.
     dropped: Option<u32>,
+    streams: u64,
     /// The word of the received message that holds the callback.
     callback: u32,
     stream: Stream,
@@ -58,6 +59,14 @@ const SETTINGS: (u32, u32) = (0x7c, 0x158);
 const AREAS: u32 = 0x5ffc_0140;
 const SELECTED_STATISTICS: u32 = 0x5ff1_0000;
 const HISTORIES: (u32, u32) = (0x146_0b46, 0x146_0da2);
+const HISTORY_SLOT: u32 = 0x146_0b44;
+const FRAME_MODE: u32 = 0x146_0570;
+/// Frames in a row that were brighter, and darker, than `0x3d00`'s bounds.
+const CHANGED_FRAMES: u32 = 0x146_0708;
+const CHIP_PLANES: u32 = 0x5ffc_0340;
+/// The state's pointer to the selected areas' levels, and where `0x3d00` leaves them.
+const SELECTED_LEVELS_AT: u32 = 0x146_0ac4;
+const SELECTED_LEVELS: u32 = 0x5ffc_6340;
 /// The selected areas' current history slot, then their number, at most 12.
 const SELECTED_SLOT: u32 = 0x146_0c98;
 const RESULTS: (u32, u32) = (0x16d_47a0, 0x16d_541c);
@@ -75,6 +84,7 @@ const MEASUREMENT: Message = Message {
     unlike: &UNLIKE,
     dropped: Some(0xfa7ecc),
     callback: REQUEST + 0xa8,
+    streams: 400,
     stream: measurements,
 };
 
@@ -89,6 +99,7 @@ const BALANCE: Message = Message {
     unlike: &[(0x146_01e4, 0x146_02d8)],
     dropped: Some(0xf49c58),
     callback: REQUEST + 0x7c,
+    streams: 400,
     stream: balances,
 };
 
@@ -108,7 +119,8 @@ const CONTRAST: Message = Message {
     unlike: &[],
     dropped: None,
     callback: REQUEST + 0xe4,
-    stream: |_, _, _, _, _| Ok(true),
+    streams: 60,
+    stream: evaluations,
 };
 
 /// Core 0's calculation task receives here.
@@ -123,6 +135,7 @@ const FLICKER: Message = Message {
     unlike: &[],
     dropped: None,
     callback: RECEIVED + 0x58,
+    streams: 0,
     stream: |_, _, _, _, _| Ok(true),
 };
 
@@ -136,6 +149,7 @@ const FLOOR: Message = Message {
     unlike: &[],
     dropped: None,
     callback: RECEIVED + 0xc,
+    streams: 0,
     stream: |_, _, _, _, _| Ok(true),
 };
 
@@ -275,7 +289,6 @@ type Take<'a> = &'a mut dyn FnMut(String, Left) -> bool;
 /// Runs a seed's made-up calls and answers false when `take` ends the run.
 type Stream = fn(&Guest, &Images<'_>, &mut Dice, u64, Take<'_>) -> Result<bool>;
 
-const STREAMS: u64 = 400;
 const CALLS: u32 = 5;
 
 /// Configuration the measurement reads: change keys, limits, weights, and the owner's areas.
@@ -366,6 +379,66 @@ fn statistics(guest: &Guest, address: u32, dice: &mut Dice) -> Result<()> {
     guest.put(address, &(0..1024).map(|_| if dice.once_in(100) { 0 } else { dice.word() % scale }).collect::<Vec<_>>())
 }
 
+/// The rows of stock's program table.
+const PROGRAMS: u32 = 213;
+
+/// A recorded call with other request fields, histories and planes, and with a made-up block of faces: the emulator
+/// shows none.
+fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    guest.bytes(BANK + 0x6394, &[dice.word() as u8])?;
+    if dice.once_in(3) { for (from, to) in KEYS { guest.bytes(BANK + from, &(from..to).map(|_| dice.below(40) as u8).collect::<Vec<_>>())?; } }
+    let recorded = guest.get(REQUEST, 0xe4)?;
+    let (middle, reach) = (dice.below(700) as i32 - 400, dice.of(&[5, 60, 300]));
+    // Within the measured range: stock's colour table has no end check.
+    let levels = |dice: &mut Dice, count: u32| (0..count).flat_map(|_| dice.around(middle, reach).clamp(-350, 250).to_le_bytes()).collect::<Vec<_>>();
+    guest.bytes(CHIP_PLANES, &levels(dice, 4 * 12 * 256))?;
+    guest.bytes(HISTORIES.0, &levels(dice, 12 * 14))?;
+    let slots = 1 + dice.below(12);
+    guest.bytes(HISTORY_SLOT, &[dice.below(slots) as u8, slots as u8])?;
+    let selected_slots = 1 + dice.below(12);
+    guest.bytes(SELECTED_SLOT, &[dice.below(selected_slots) as u8, selected_slots as u8])?;
+    guest.bytes(SELECTED_SLOT + 2, &levels(dice, 12))?;
+    guest.put(SELECTION, &[dice.below(2), dice.below(11)])?;
+    guest.put(SELECTED_LEVELS_AT, &[SELECTED_LEVELS])?;
+    guest.bytes(SELECTED_LEVELS, &levels(dice, 10))?;
+    for profile in [0x171_7b80, 0x171_7f78] {
+        guest.put(profile + 0x78, &[u32::from(dice.once_in(3))])?;
+        guest.put(profile + 0xa8 + 0x28, &[dice.below(2)])?;
+    }
+    guest.put(FRAME_MODE, &[dice.below(31)])?;
+    for call in 0..CALLS {
+        let mut request = recorded.clone();
+        let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
+        let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
+        set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
+        set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
+        set(0x26, &half(dice.of(&[0, 0, 33, 67, 100, 133, 167, 200, -33, -67, -100, -133, -167, -200, 300, -300])));
+        set(0x30, &word(u32::from(dice.once_in(5))));
+        set(0x38, &half(dice.around(100, 500)));
+        set(0x3a, &half(dice.below(4) as i16));
+        set(0x3c, &half(dice.of(&[20, 0, 50])));
+        set(0x3e, &half(dice.of(&[200, 100, 30])));
+        set(0x40, &[dice.of(&[100, 50, 25])]);
+        set(0x4c, &word(dice.of(&[3, 2, 1, 4])));
+        set(0x54, &half(dice.around(0, 200)));
+        set(0x56, &half(if dice.once_in(2) { 0 } else { dice.around(0, 200) }));
+        set(0x58, &half(dice.of(&[0, 0, 100, 200])));
+        set(0x60, &word(dice.below(2)));
+        set(0x68, &word(dice.below(31)));
+        set(0x80, &word(u32::from(dice.once_in(6))));
+        set(0x84, &half(dice.around(0, 100)));
+        set(0x88, &word(u32::from(dice.once_in(3))));
+        set(0x94, &word(u32::from(dice.once_in(4))));
+        set(0xb0, &word(if dice.once_in(2) { dice.of(&[0, 76, 147]) } else { dice.below(PROGRAMS) }));
+        for at in [0xb8, 0xd4] { set(at, &word(dice.below(2))); }
+        set(0xdc, &[u8::from(dice.once_in(3))]);
+        guest.bytes(REQUEST, &request)?;
+        guest.bytes(CHANGED_FRAMES, &[dice.below(4) as u8, 0, dice.below(4) as u8, 0])?;
+        if !take(format!("stream {seed}, call {call}"), guest.call(images.message)?) { return Ok(false); }
+    }
+    Ok(true)
+}
+
 fn balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
     let mut request = [0u8; 0x80];
     let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
@@ -405,7 +478,7 @@ fn cases(guest: &Guest, images: &Images<'_>, recorded: &[Vec<Vec<u8>>], take: Ta
         guest.put(message.callback, &[CALLBACK])?;
         if !take(format!("recorded call {index}"), guest.call(message)?) { return Ok(()); }
     }
-    for seed in 0..STREAMS {
+    for seed in 0..message.streams {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_add(1).wrapping_mul(0x2545_f491_4f6c_dd1d));
         guest.load(message, &recorded[dice.below(recorded.len() as u32) as usize])?;
         if !(message.stream)(guest, images, &mut dice, seed, &mut *take)? { return Ok(()); }

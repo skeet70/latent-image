@@ -1,5 +1,5 @@
 use crate::{balance, evaluation, measurement};
-use core::{mem::transmute, ptr::{read_volatile, write_volatile}};
+use core::{hint::black_box, mem::{transmute, MaybeUninit}, ptr::{null_mut, read_volatile, write_volatile}};
 
 const CONFIGURATION: u32 = 0x96_ca50;
 
@@ -66,6 +66,40 @@ extern "C" {
     fn xm1_stock_slots_output(slots: u32, levels: u32);
     fn xm1_stock_divide_signed(dividend: i32, divisor: i32) -> i32;
     fn xm1_stock_limits(program: u32, frame_time: u32, first: *mut u32, second: *mut u32);
+    fn xm1_stock_contrast(level: i32, brightness: *const measurement::Plane, contrast: u32, standard: u32, variant: u32, movie: u32, corrections: *mut evaluation::Corrections);
+    fn xm1_stock_colour(level: i32, red: *const measurement::Plane, green: *const measurement::Plane, blue: *const measurement::Plane, standard: u32, variant: u32, corrections: *mut evaluation::Corrections);
+    fn xm1_stock_area(level: i32, centre: i32, spot: i32, border: i32, masked: i32, brightness: *const measurement::Plane, corrections: *mut evaluation::Corrections);
+    fn xm1_stock_extra(
+        level: i32, scale: u32, scene: i32, centre: i32, border: i32, brightness: *const measurement::Plane, red: *const measurement::Plane, green: *const measurement::Plane,
+        blue: *const measurement::Plane, zero: u32, preset: u32, zero_too: u32, film: i32, corrections: *mut evaluation::Corrections,
+    );
+    fn xm1_stock_corrected(mode: u32, level: i32, corrections: evaluation::Corrections, own: u32) -> i32;
+    fn xm1_stock_with_selection(selected: i32, level: i32) -> i32;
+    fn xm1_stock_film_pair(zero: u32, film_gain: u32, pair: *mut [u8; 2]);
+    fn xm1_stock_highlights(
+        level: i32, brightness: *const measurement::Plane, red: *const measurement::Plane, green: *const measurement::Plane, blue: *const measurement::Plane,
+        corrections: *mut evaluation::Corrections, zero: u32,
+    );
+    fn xm1_stock_highlight_correction(pair: *const [u8; 2], one: u32, cells: u32, uncorrected: u32) -> i32;
+    fn xm1_stock_selection_correction(pair: *const [u8; 2], one: u32, selected: u32) -> i32;
+    fn xm1_stock_brightest(
+        level: i32, brightness: *const measurement::Plane, red: *const measurement::Plane, green: *const measurement::Plane, blue: *const measurement::Plane,
+        one: u32, corrections: *mut evaluation::Corrections, zero: u32,
+    );
+    fn xm1_stock_profile_prepare(profile: u32, words: *mut [u32; 3], comparison: *mut evaluation::Comparison);
+    fn xm1_stock_candidates(adjustment: u32, comparison: *mut evaluation::Comparison, candidates: u32);
+    fn xm1_stock_choose(level: i32, choice: *mut u8) -> i32;
+    fn xm1_stock_entry(choice: u32, entry: *mut evaluation::Entry);
+    fn xm1_stock_own_entry(kind: u32, own: u32, zero: u32, adjustment: u32, entry: *mut evaluation::Entry);
+    fn xm1_stock_evaluated(
+        kind: u32, own: u32, entry: *const evaluation::Entry, candidates: u32, chosen: *mut evaluation::Evaluated, first: *mut evaluation::Evaluated, flags: *mut u8,
+    );
+    fn xm1_stock_difference(kind: u32, own: u32, entry: *const evaluation::Entry, candidates: u32) -> u32;
+    fn xm1_stock_announce(
+        level: i32, first: i32, time: u32, second: i32, sixth: i32, flags: u32, third: i32, fourth: i32, fifth: i32, last: i32, kind: u32, candidates_kind: u32,
+    );
+    fn xm1_stock_exposure_level(time: u32, frame_time: u32) -> i32;
+    fn xm1_stock_entry_decade(entry: *const evaluation::Entry) -> u32;
 }
 
 unsafe fn load(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
@@ -265,6 +299,19 @@ pub extern "C" fn xm1_measurement_message() {
 /// The callback of `0x3d01` in core 1's receive buffer; its request lies where the others' do.
 const EVALUATION_CALLBACK: u32 = 0x146_01e0;
 const EVALUATION_LIMITS: u32 = 0x16d_4760;
+const COMPARISON: u32 = 0x16d_4160;
+/// Parts of the state that stock's functions get by address, the table of entries they fill, and words of the answer.
+const PROFILE: u32 = MEASUREMENT_STATE + 0x4c0;
+const ADJUSTMENT: u32 = MEASUREMENT_STATE + 0x898;
+const OWN_ADJUSTMENT: u32 = MEASUREMENT_STATE + 0x9c4;
+const CANDIDATES: u32 = 0x16c_dd40;
+const ENTRY_KIND: u32 = 7;
+const STANDARD_ENTRY: u32 = 3;
+const COMPENSATION: u32 = 0x16d_54be;
+const STEADY: u32 = 0x16d_54ec;
+const ENTRY_DIFFERENCE: u32 = 0x16d_5518;
+/// Stock's program table, in rows of 64 bytes.
+const PROGRAMS: u32 = 0xf8_3484;
 /// Two words of the answer that keep their value from one message to the next.
 const EVALUATION_COUNTERS: u32 = 0x16d_54f4;
 
@@ -279,6 +326,85 @@ impl evaluation::Stock for Evaluation {
         unsafe { xm1_stock_limits(program, frame_time, first, second) };
         limits
     }
+    fn key(&self, key: u32) -> u8 { configured(key) }
+    fn contrast(&self, level: i16, brightness: &measurement::Plane, round: &evaluation::Round, movie: u32, corrections: &mut evaluation::Corrections) {
+        unsafe { xm1_stock_contrast(i32::from(level), brightness, round.contrast, u32::from(round.standard), round.variant, movie, corrections) }
+    }
+    fn colour(&self, level: i16, colours: &[measurement::Plane; 3], round: &evaluation::Round, corrections: &mut evaluation::Corrections) {
+        let [red, green, blue] = colours;
+        unsafe { xm1_stock_colour(i32::from(level), red, green, blue, u32::from(round.standard), round.variant, corrections) }
+    }
+    fn area(&self, level: i16, levels: [i16; 4], brightness: &measurement::Plane, corrections: &mut evaluation::Corrections) {
+        let [centre, spot, border, masked] = levels.map(i32::from);
+        unsafe { xm1_stock_area(i32::from(level), centre, spot, border, masked, brightness, corrections) }
+    }
+    fn extra(&self, level: i16, scale: u32, levels: [i16; 3], brightness: &measurement::Plane, colours: &[measurement::Plane; 3], preset: u16, film: i16, corrections: &mut evaluation::Corrections) {
+        let ([scene, centre, border], [red, green, blue]) = (levels.map(i32::from), colours);
+        unsafe { xm1_stock_extra(i32::from(level), scale, scene, centre, border, brightness, red, green, blue, 0, u32::from(preset), 0, i32::from(film), corrections) }
+    }
+    fn corrected(&self, state: &mut evaluation::State, records: &mut evaluation::Records, mode: u32, corrections: &evaluation::Corrections, own: bool) -> i16 {
+        let shared = black_box((&raw mut *state, &raw mut *records));
+        let level = unsafe { xm1_stock_corrected(mode, i32::from(state.scene_level), *corrections, u32::from(own)) } as i16;
+        black_box(shared);
+        level
+    }
+    fn selected_areas(&self) -> u32 { unsafe { load(SELECTION + 4) } }
+    fn selected_area(&self, areas: u32, area: usize) -> i16 { unsafe { read_volatile((areas as *const i16).wrapping_add(area)) } }
+    fn with_selection(&self, state: &mut evaluation::State, selected: i16, level: i16) -> i16 {
+        let shared = black_box(&raw mut *state);
+        let level = unsafe { xm1_stock_with_selection(i32::from(selected), i32::from(level)) } as i16;
+        black_box(shared);
+        level
+    }
+    fn film_pair(&self, film_gain: u32) -> [u8; 2] {
+        let mut pair = [0; 2];
+        unsafe { xm1_stock_film_pair(0, film_gain, &mut pair) };
+        pair
+    }
+    fn highlights(&self, level: i16, brightness: &measurement::Plane, colours: &[measurement::Plane; 3], corrections: &mut evaluation::Corrections) {
+        let [red, green, blue] = colours;
+        unsafe { xm1_stock_highlights(i32::from(level), brightness, red, green, blue, corrections, 0) }
+    }
+    fn highlight_correction(&self, film: &[u8; 2], cells: u16, uncorrected: u32) -> i16 { unsafe { xm1_stock_highlight_correction(film, 1, u32::from(cells), uncorrected) as i16 } }
+    fn selection_correction(&self, film: &[u8; 2], selected: bool) -> i16 { unsafe { xm1_stock_selection_correction(film, 1, u32::from(selected)) as i16 } }
+    fn has_selection(&self) -> bool { unsafe { load(SELECTION) != 0 } }
+    fn brightest(&self, level: i16, planes: &[measurement::Plane; 4], corrections: &mut evaluation::Corrections) {
+        let [brightness, red, green, blue] = planes;
+        unsafe { xm1_stock_brightest(i32::from(level), brightness, red, green, blue, 1, corrections, 0) }
+    }
+    fn plane_address(&self, plane: &measurement::Plane) -> u32 { &raw const *plane as u32 }
+    fn evaluate(&self, state: &mut evaluation::State, comparison: &mut evaluation::Comparison, level: i16, own_time: Option<u32>) -> (evaluation::Entry, i16) {
+        let (mut words, mut choice, mut entry, mut flags) = ([0; 3], 0, [0; 2], 0);
+        let mut evaluated = [const { MaybeUninit::<evaluation::Evaluated>::uninit() }; 2];
+        let [chosen, first] = &mut evaluated;
+        let (pressed, own) = (state.is_pressed(), if state.is_pressed() { state.own_entry() } else { STANDARD_ENTRY });
+        black_box((&raw mut *state, &raw mut *comparison));
+        unsafe {
+            xm1_stock_profile_prepare(PROFILE, &mut words, comparison);
+            xm1_stock_candidates(ADJUSTMENT, if pressed { null_mut() } else { comparison }, CANDIDATES);
+            xm1_stock_choose(i32::from(level), &mut choice);
+            if pressed { xm1_stock_own_entry(ENTRY_KIND, own, 0, OWN_ADJUSTMENT, &mut entry) } else { xm1_stock_entry(u32::from(choice), &mut entry) };
+            xm1_stock_evaluated(ENTRY_KIND, own, &entry, CANDIDATES + 4, chosen.as_mut_ptr(), first.as_mut_ptr(), &mut flags);
+            write_volatile(ENTRY_DIFFERENCE as *mut u16, xm1_stock_difference(ENTRY_KIND, own, &entry, CANDIDATES + 4) as u16);
+            black_box((&raw mut *state, &raw mut *comparison));
+            let (chosen, first) = (evaluated[0].assume_init_ref(), evaluated[1].assume_init_ref());
+            let [second, third, fourth, fifth, sixth] = chosen.levels.map(i32::from);
+            xm1_stock_announce(
+                i32::from(chosen.level), i32::from(first.level), own_time.unwrap_or(chosen.time), second, sixth, u32::from(flags), third, fourth, fifth, i32::from(chosen.last), chosen.kind,
+                load(CANDIDATES + 0x63e8),
+            );
+            (entry, first.level)
+        }
+    }
+    fn is_pressed_program(&self, program: u32) -> bool { unsafe { read_volatile((PROGRAMS + 64 * program + 0x30) as *const u8) == 1 } }
+    fn exposure_level(&self, time: u32, frame_time: u32) -> i16 { unsafe { xm1_stock_exposure_level(time, frame_time) as i16 } }
+    fn entry_film(&self, entry: evaluation::Entry) -> i16 {
+        let candidate = CANDIDATES + u32::from(entry[0]) * 756 + u32::from(entry[1]) * 252;
+        let half = |address: u32| unsafe { read_volatile(address as *const u16) };
+        half(candidate + 108).wrapping_add(half(candidate + 104)).wrapping_add(unsafe { xm1_stock_entry_decade(&entry) } as u16) as i16
+    }
+    fn set_steady(&self, steady: bool) { unsafe { write_volatile(STEADY as *mut u32, u32::from(steady)) } }
+    fn set_compensation(&self, compensation: i16) { unsafe { write_volatile(COMPENSATION as *mut i16, compensation) } }
 }
 
 #[no_mangle]
@@ -298,4 +424,9 @@ pub extern "C" fn xm1_evaluation_message() {
         }
     }
     state.average(unsafe { owned(PLANES) }, unsafe { owned(EVALUATION) }, &Evaluation);
+    let comparison: &mut evaluation::Comparison = unsafe { owned(COMPARISON) };
+    let mut corrections = evaluation::Corrections::NONE;
+    let level = state.correct(&mut corrections, comparison, unsafe { owned(EVALUATION) }, &Evaluation);
+    let exposure = state.aim(level, &Evaluation);
+    let _ = state.adjust(&mut corrections, comparison, exposure, &Evaluation);
 }
