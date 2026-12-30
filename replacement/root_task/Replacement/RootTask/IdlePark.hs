@@ -61,11 +61,12 @@ data Control
     MotorFault
   | -- | The same in drive B's.
     DriveFault
-  | -- | 'MotorFault', and the first idle store goes to stock's no-access window at 0x1450000.
+  | -- | An undefined instruction with motor A driven, and the first idle store goes to 0x1450000, which a no-access region covers.
     FirstStoreFault
   | -- | The same with the last idle store.
     LastStoreFault
-  | -- | In motor A's, the global lock with core 1's tag, once a boot. The bounded wait frees it after 100 wraps, as core 1 would.
+  | -- | Once a boot, after motor A's start: core 0's next interrupt that finds the global lock free finds it held, under a tag
+    -- of neither core. The bounded wait frees it after 50 wraps.
     MotorHeldLock
   deriving (Eq, Show)
 
@@ -80,40 +81,69 @@ controlChanges control boot = do
     FirstStoreFault -> storeFault firstStore 0xfff89040
     LastStoreFault -> storeFault lastStore 0xfff891cc
     MotorHeldLock -> do
-      toHold <- jump motorTimeout hold
-      fromHold <- jump (hold + 4 * 11) (motorTimeout + 4)
+      toArm <- jump motorStarted arm
+      fromArm <- jump (arm + 4 * 7) (motorStarted + 4)
+      toHold <- jump vectorLock hold
+      fromHold <- jump (hold + 4 * 15) (vectorLock + 4)
       toFree <- jump waitCount free
       fromFree <- jump (free + 4 * 8) (waitCompare + 4)
       let words' =
-            [ (hold, 0xe92d4800) -- push {r11, lr}
-            , (hold + 4, 0xe300cfc0), (hold + 8, 0xe344c0b2) -- r12 = 0x40b20fc0, a word nothing uses
-            , (hold + 12, 0xe59cb000) -- ldr r11, [r12]
-            , (hold + 16, 0xe35b0000) -- cmp r11, #0
-            , (hold + 20, 0x03a0b012) -- moveq r11, #0x12
-            , (hold + 24, 0x058cb000) -- streq r11, [r12]
-            , (hold + 28, 0xe300c804), (hold + 32, 0xe344c00c) -- r12 = 0x400c0804, the global lock
-            , (hold + 36, 0x058cb000) -- streq r11, [r12]
-            , (hold + 40, 0xf57ff04f) -- dsb
-            , (hold + 44, fromHold)
-            , (free, 0xe35c0064) -- cmp r12, #100
+            [ (arm, 0xe3001fc0), (arm + 4, 0xe34410b2) -- r1 = 0x40b20fc0, a word nothing uses
+            , (arm + 8, 0xe5910000) -- ldr r0, [r1]
+            , (arm + 12, 0xe3500000) -- cmp r0, #0
+            , (arm + 16, 0x03a00001) -- moveq r0, #1
+            , (arm + 20, 0x05810000) -- streq r0, [r1]
+            , (arm + 24, 0xe3a00001) -- mov r0, #1
+            , (arm + 28, fromArm)
+            , (hold, 0xe3000804), (hold + 4, 0xe344000c) -- r0 = 0x400c0804, the global lock
+            , (hold + 8, 0xe3001fc0), (hold + 12, 0xe34410b2)
+            , (hold + 16, 0xe5912000) -- ldr r2, [r1]
+            , (hold + 20, 0xe3520001) -- cmp r2, #1
+            , (hold + 24, 0x1a000007) -- bne to the branch back
+            , (hold + 28, 0xe5902000) -- ldr r2, [r0]
+            , (hold + 32, 0xe3520000) -- cmp r2, #0
+            , (hold + 36, 0x1a000004) -- bne to the branch back
+            , (hold + 40, 0xe3a02002) -- mov r2, #2
+            , (hold + 44, 0xe5812000) -- str r2, [r1]
+            , (hold + 48, 0xe3a02013) -- mov r2, #0x13
+            , (hold + 52, 0xe5802000) -- str r2, [r0]
+            , (hold + 56, 0xf57ff04f) -- dsb
+            , (hold + 60, fromHold)
+            , (free, 0xe35c0032) -- cmp r12, #50
             , (free + 4, 0x1a000004) -- bne to the compare
             , (free + 8, 0xe590c000) -- ldr r12, [r0]
-            , (free + 12, 0xe35c0012) -- cmp r12, #0x12
+            , (free + 12, 0xe35c0013) -- cmp r12, #0x13
             , (free + 16, 0x03a0c000) -- moveq r12, #0
             , (free + 20, 0x0580c000) -- streq r12, [r0]
-            , (free + 24, 0xe3a0c064) -- mov r12, #100
+            , (free + 24, 0xe3a0c032) -- mov r12, #50
             , (free + 28, 0xe35c00c7) -- cmp r12, #199
             , (free + 32, fromFree) ]
       unless (all ((== 0) . wordAt boot . fst) words') (Left "the control's code is not in clear space")
-      pure (Change motorTimeout 0xe92d4800 toHold : Change waitCount 0xe35c00c7 toFree : [Change at 0 word | (at, word) <- words'])
+      unless (wordAt boot motorStarted == 0xe3a00001 && wordAt boot vectorLock == 0xe59f01bc) (Left "the motor's start or core 0's vector is elsewhere")
+      pure (Change motorStarted 0xe3a00001 toArm : Change vectorLock 0xe59f01bc toHold : Change waitCount 0xe35c00c7 toFree : [Change at 0 word | (at, word) <- words'])
   where
     storeFault at pad = do
       unless (wordAt boot at == pad) (Left "the idle stores' table is elsewhere")
-      pure [Change motorTimeout 0xe92d4800 0xe7f000f0, Change at pad 0x01450000]
+      toDeny <- jump motorTimeout arm
+      setRegion <- jump (arm + 4 * 5) 0x61c700
+      let words' =
+            [ 0xe3a00007 -- mov r0, #7: the region, off once the plain image is loaded
+            , 0xe3001000, 0xe3401145 -- r1 = 0x1450000
+            , 0xe3a0200b -- mov r2, #11: 4 KiB
+            , 0xe3a03000 -- mov r3, #0
+            , setRegion .&. 0xffffff .|. 0xeb000000 -- bl to stock's region setter, no access
+            , 0xf57ff04f, 0xf57ff06f -- dsb; isb
+            , 0xe7f000f0 ] -- udf #0
+          placed = zip [arm, arm + 4 ..] words'
+      unless (all ((== 0) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+      pure (Change motorTimeout 0xe92d4800 toDeny : Change at pad 0x01450000 : [Change place 0 word | (place, word) <- placed])
     firstStore = 0xb28644
     lastStore = firstStore + 8 * 8
     motorTimeout = 0xff3b3c
     driveTimeout = 0xff38c0
     waitCount = 0xb286c8
-    hold = 0xb28700
-    free = 0xb28740
+    motorStarted = 0xff39f4
+    vectorLock = 0x40258
+    arm = 0xb28700
+    hold = 0xb28720
+    free = 0xb28760
