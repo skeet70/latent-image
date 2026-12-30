@@ -395,7 +395,7 @@ loadCaseWith reader input = do
   }
 -- A wire region row up to its initial bytes. An access-coverage row names the region id before the alias marker.
 regionHead :: Region -> Bool -> String
-regionHead r accessCoverage=unwords([hex(baseAddress r),hex(regionSize r),case str(get(description r)"permissions")of "r"->"1";"rw"->"3";"device"->"10";_->"5"]++[str(get(description r)"id")|accessCoverage]++["u"|regionViewsOf r==UncachedAliasView]++["t "++timerTokens timer|Object _<-[get(description r)"timer"],let timer=get(description r)"timer"]++["s "++wordTokens reset "mask"++" "++show(num(get reset "pending_reads"))|Object _<-[get(description r)"reset"],let reset=get(description r)"reset"])
+regionHead r accessCoverage=unwords([hex(baseAddress r),hex(regionSize r),case str(get(description r)"permissions")of "r"->"1";"rw"->"3";"device"->"10";_->"5"]++[str(get(description r)"id")|accessCoverage]++["u"|regionViewsOf r==UncachedAliasView]++["t "++timerTokens timer|Object _<-[get(description r)"timer"],let timer=get(description r)"timer"]++["r "++wordTokens reset "mask"++" "++show(num(get reset "pending_reads"))|Object _<-[get(description r)"reset"],let reset=get(description r)"reset"])
 wordTokens :: Value -> String -> String
 wordTokens value k=let digits=dropWhile(=='0')(drop 2(str(get value k))) in if null digits then "0" else digits
 timerTokens :: Value -> String

@@ -3921,8 +3921,8 @@ fn a_pc_relative_vstr_into_code_is_refused() {
 /// Line count and SHA-256 of the sorted `WORD load|store|core WORDS` lines for every
 /// condition-E cp10/cp11 word LLVM 21 decodes as admitted VFP movement; the derivation is in
 /// emulation/fixtures/PROVENANCE.md.
-const VFP_GOLDEN_LINES: usize = 868_557;
-const VFP_GOLDEN_SHA256: &str = "2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a";
+const VFP_GOLDEN_LINES: usize = 869_837;
+const VFP_GOLDEN_SHA256: &str = "4cc798e24025aef021992f5b10974e5a2149fcf0ffefdb9ac4ef6e69e9f37034";
 
 /// Bits 27:24 in 1100-1110 and bits 11:9 101, in ascending order.
 fn vfp_space(condition: u32) -> impl Iterator<Item = u32> {
@@ -4062,13 +4062,13 @@ fn reset_wait(reset: &str) -> String {
 #[test]
 fn a_reset_answers_after_its_pending_reads() {
     for pending in [0, 3] {
-        let observed = observe(reset_wait(&format!("s 1 {pending} ")).as_bytes());
+        let observed = observe(reset_wait(&format!("r 1 {pending} ")).as_bytes());
         observed.assert_returned();
         assert_eq!(observed.register("r2"), 0x81);
         assert_eq!(observed.instructions(), 1 + 3 * (pending + 1) + 1);
     }
     observe(reset_wait("").as_bytes()).assert_stopped(Status::InstructionBudget, CODE + 4);
-    assert_eq!(observe(reset_wait("s 0 1 ").as_bytes()).status(), Status::InvalidCase);
+    assert_eq!(observe(reset_wait("r 0 1 ").as_bytes()).status(), Status::InvalidCase);
 }
 
 const TIMER: u32 = 0xfff9_1000;

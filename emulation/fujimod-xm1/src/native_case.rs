@@ -1408,7 +1408,7 @@ fn parse_case(
         {
             return Err(WireError("a timer is a plain, word-aligned r or rw region of a kernel case"));
         }
-        let reset = if tokens.peek() == Some(b"s") {
+        let reset = if tokens.peek() == Some(b"r") {
             tokens.next()?;
             Some(Reset::parse(&mut tokens)?)
         } else {
@@ -2520,9 +2520,9 @@ impl VfpMove {
             let words = if double { 2 * registers } else { registers };
             return (registers != 0 && first + registers <= bank).then_some(Self::Memory(Transfer { words, need }));
         }
-        // VMOV Sd, Sm and Dd, Dm: cond 1110 1D11 0000 Vd 101x 01M0 Vm.
+        // VMOV Sd, Sm and Dd, Dm with D/M clear: cond 1110 1D11 0000 Vd 101x 01M0 Vm.
         if word & 0x0fbf_0ed0 == 0x0eb0_0a40 {
-            return Some(Self::Core);
+            return (!double || word & (1 << 22 | 1 << 5) == 0).then_some(Self::Core);
         }
         // VMOV Rt <-> Sn: cond 1110 000o Vn Rt 1010 N001 0000.
         // VMOV.32 Rt <-> Dn[x] with D/N clear: cond 1110 00xo Vn Rt 1011 0001 0000.
