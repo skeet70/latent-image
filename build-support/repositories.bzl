@@ -60,6 +60,15 @@ filegroup(
     srcs = glob(["src/**"]) + ["LICENSE.txt"],
 )
 """
+
+_TTF_PARSER_SOURCE_BUILD = """
+package(default_visibility = ["//visibility:public"])
+exports_files(["src/lib.rs", "LICENSE-MIT"])
+filegroup(
+    name = "source",
+    srcs = glob(["src/**"]) + ["LICENSE-MIT"],
+)
+"""
 _FUJIMOD_NIX_DEPS = [
     "//:devenv.lock",
     "//build-support:fujimod-classified-watch.patch",
@@ -355,6 +364,20 @@ def _lab_dependencies_impl(_ctx):
         nixopts = _NIX_BUILD_CAP,
         repository = "@lab_nixpkgs",
         build_file_content = _LIBM_SOURCE_BUILD,
+    )
+    nixpkgs_package(
+        name = "lab_ttf_parser_source",
+        nix_file = "//build-support:ttf-parser-source.nix",
+        nix_file_deps = ["//build-support:nixpkgs.nix", "//:devenv.lock"],
+        nixopts = _NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = _TTF_PARSER_SOURCE_BUILD,
+    )
+    nixpkgs_package(
+        name = "lab_inter",
+        attribute_path = "inter",
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["share/fonts/truetype/Inter.ttc"], visibility = ["//visibility:public"])',
     )
     for name, attribute, binary in [
         ("lab_jsonschema", "check-jsonschema", "check-jsonschema"),

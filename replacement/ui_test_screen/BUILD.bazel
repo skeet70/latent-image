@@ -1,0 +1,37 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+xm1_rust_staticlib(
+    name = "ui-test-screen-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_ui_test_screen",
+    data = ["//replacement/ui_screens:examples/states.rs"],
+    rlib_deps = {
+        "ui_drawing": "//replacement/ui_drawing:arm",
+        "ui_screens": "//replacement/ui_screens:arm",
+    },
+    rustc_flags = ["-C", "lto=fat"],
+)
+
+# For the emulator only; `stage-root-telemetry cold-ui-test-screen` places it.
+xm1_rust_elf(
+    name = "ui-test-screen",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_ui_frame_entry",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    link_script = "ui-test-screen.ld",
+    rust_staticlib = ":ui-test-screen-rust",
+    visibility = ["//visibility:public"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"] + glob(["*.ld"], allow_empty = True),
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

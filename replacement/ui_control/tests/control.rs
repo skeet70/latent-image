@@ -1,0 +1,326 @@
+use core::num::NonZeroU8;
+use input::*;
+use ui_control::*;
+use ui_drawing::Short;
+use ui_screens::*;
+
+const QUIET: Snapshot = Snapshot { keys: KeySet::EMPTY, shutter: ShutterStage::Released, mode: Some(ModePosition::Aperture), flash: FlashLever::Lowered };
+
+fn settings(shooting: Shooting) -> Settings {
+    let iso = |name| Iso::named(name).expect("an ISO step");
+    Settings {
+        shooting,
+        gain: Gain::new(Sensitivity::Fixed(iso("400")), DynamicRange::Dr200).expect("an allowed range"),
+        auto_iso: AutoIso::new(iso("200"), iso("800"), ShutterSpeed::named("1/60").expect("a shutter speed")),
+        white_balance: WhiteBalance::Auto,
+        focus: FocusMode::Area,
+        metering: Metering::Multi,
+        release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO } },
+        film: FilmSimulation::Provia,
+        format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
+    }
+}
+
+fn aperture_priority() -> Exposure {
+    Exposure::AperturePriority { shutter: ShutterSpeed::named("1/250"), aperture: Aperture::named("F4.0"), compensation: Stops::ZERO }
+}
+
+/// A controller with its camera and a clock.
+struct Bench {
+    controller: Controller,
+    settings: Settings,
+    fault: bool,
+    now: u32,
+    snapshot: Snapshot,
+}
+
+impl Bench {
+    fn new(shooting: Shooting, snapshot: Snapshot) -> Self {
+        Self { controller: Controller::new(Tick(1000), snapshot), settings: settings(shooting), fault: false, now: 1000, snapshot }
+    }
+    fn at_a() -> Self {
+        Self::new(Shooting::Dial(aperture_priority()), QUIET)
+    }
+    fn send(&mut self, kind: InputKind) -> Outcome {
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fault: self.fault, fn_tile: Some(Tile::Sensitivity) };
+        self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot)
+    }
+    fn press(&mut self, key: Key) -> Option<Command> {
+        let down = self.send(InputKind::Key(key, KeyChange::Pressed)).command;
+        self.now += 10;
+        let up = self.send(InputKind::Key(key, KeyChange::Released)).command;
+        down.or(up)
+    }
+    fn turn(&mut self, dial: Dial, direction: Direction, steps: u8) -> Option<Command> {
+        self.send(InputKind::Turn { dial, direction, steps: NonZeroU8::new(steps).expect("a step") }).command
+    }
+    fn view(&self) -> View {
+        self.controller.view(Tick(self.now))
+    }
+    fn focused(&self) -> Option<Tile> {
+        match self.view() { View::Control(focus) => Some(focus.tile()), _ => None }
+    }
+}
+
+fn exposure(thirds: i8) -> Option<Command> {
+    Some(Command::Apply(Editor::Exposure(Stops::from_thirds(thirds).expect("within two stops")), Effect::Alone))
+}
+
+#[test]
+fn q_opens_the_control_screen_where_it_was_left() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Q);
+    let first = bench.focused().expect("the Control Screen");
+    bench.press(Key::Down);
+    let left_on = bench.focused().expect("the Control Screen");
+    assert_ne!(first, left_on);
+    bench.press(Key::Q);
+    assert_eq!(bench.view(), View::LiveView);
+    bench.press(Key::Q);
+    assert_eq!(bench.focused(), Some(left_on));
+}
+
+#[test]
+fn at_c_q_and_one_turn_switch_the_bank_entry() {
+    let bank = Bank::new(&["One", "Two"].map(|name| Short::default().text(name)), 0).expect("a bank");
+    let mut bench = Bench::new(Shooting::Custom { bank, exposure: aperture_priority() }, Snapshot { mode: Some(ModePosition::Custom), ..QUIET });
+    bench.press(Key::Q);
+    let command = bench.turn(Dial::Main, Direction::Right, 1);
+    assert_eq!(command, Some(Command::Apply(Editor::Bank(bank.stepped(bank.current(), 1)), Effect::Alone)));
+    bench.send(InputKind::Mode(ModePosition::Aperture));
+    assert_ne!(bench.focused(), Some(Tile::Bank));
+}
+
+#[test]
+fn the_dials_keep_their_exposure_roles_in_live_view() {
+    let mut bench = Bench::at_a();
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), exposure(1));
+    assert_eq!(bench.turn(Dial::Main, Direction::Left, 9), exposure(-6));
+    assert_eq!(bench.turn(Dial::Sub, Direction::Right, 1), Some(Command::Apply(Editor::Aperture(Aperture::named("F4.5").expect("an aperture")), Effect::Alone)));
+    let program = Exposure::Program { shutter: None, aperture: None, compensation: Stops::ZERO };
+    let mut bench = Bench::new(Shooting::Dial(program), QUIET);
+    assert_eq!(bench.turn(Dial::Sub, Direction::Left, 2), Some(Command::ShiftProgram(-2)));
+}
+
+#[test]
+fn an_editor_applies_on_ok_only() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Right);
+    assert_eq!(bench.press(Key::Right), None);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));
+    bench.press(Key::MenuOk);
+    bench.press(Key::Right);
+    let command = bench.press(Key::MenuOk);
+    assert!(matches!(command, Some(Command::Apply(Editor::WhiteBalance(value), Effect::Alone)) if value != WhiteBalance::Auto));
+    assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));
+}
+
+#[test]
+fn a_sensitivity_below_the_range_lowers_the_range() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Fn);
+    bench.turn(Dial::Main, Direction::Left, 1);
+    let command = bench.press(Key::MenuOk);
+    let iso = IsoChoice::Fixed(Iso::named("200").expect("an ISO step"));
+    assert_eq!(command, Some(Command::Apply(Editor::Sensitivity(iso), Effect::LowersRange(DynamicRange::Dr100))));
+}
+
+#[test]
+fn a_value_the_mode_sets_stays() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Q);
+    while bench.focused() != Some(Tile::Shutter) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), None);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::Shutter)));
+}
+
+#[test]
+fn a_half_press_closes_everything_and_reaches_root() {
+    for keys in [&[Key::Q][..], &[Key::Right], &[Key::Up]] {
+        let mut bench = Bench::at_a();
+        for key in keys {
+            bench.press(*key);
+        }
+        assert_ne!(bench.view(), View::LiveView);
+        let outcome = bench.send(InputKind::Shutter(Shutter::HalfPressed));
+        assert_eq!(outcome, Outcome { shutter: [Some(Shutter::HalfPressed), None], command: None });
+        assert_eq!(bench.view(), View::LiveView);
+    }
+}
+
+#[test]
+fn holding_q_switches_sunlight_mode_once() {
+    let mut bench = Bench::at_a();
+    bench.send(InputKind::Key(Key::Q, KeyChange::Pressed));
+    assert_eq!(bench.controller.next_poll(Tick(bench.now)), Some(HOLD_TICKS));
+    assert_eq!(bench.controller.poll(Tick(bench.now + HOLD_TICKS - 1)), None);
+    bench.now += HOLD_TICKS;
+    assert_eq!(bench.controller.poll(Tick(bench.now)), Some(Command::ToggleSunlight));
+    assert_eq!(bench.controller.poll(Tick(bench.now)), None);
+    assert_eq!(bench.send(InputKind::Key(Key::Q, KeyChange::Released)).command, None);
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
+fn a_late_release_event_is_still_a_hold() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Q);
+    for key in [Key::DispBack, Key::MenuOk, Key::Q] {
+        let before = bench.view();
+        bench.send(InputKind::Key(key, KeyChange::Pressed));
+        bench.now += HOLD_TICKS;
+        assert_eq!(bench.send(InputKind::Key(key, KeyChange::Released)).command, None);
+        assert_eq!(bench.view(), before);
+    }
+}
+
+#[test]
+fn a_key_down_at_start_does_nothing_until_pressed_again() {
+    let mut bench = Bench::new(Shooting::Dial(aperture_priority()), Snapshot { keys: QUIET.keys.with(Key::Fn).with(Key::Up), ..QUIET });
+    for key in [Key::Fn, Key::Up] {
+        bench.send(InputKind::Key(key, KeyChange::Repeated));
+        bench.send(InputKind::Key(key, KeyChange::Released));
+        assert_eq!(bench.view(), View::LiveView);
+    }
+    bench.press(Key::Up);
+    assert!(matches!(bench.view(), View::FocusArea(_)));
+}
+
+#[test]
+fn an_unknown_dial_shows_a_notice_after_a_second() {
+    let mut bench = Bench::new(Shooting::Dial(aperture_priority()), Snapshot { mode: None, ..QUIET });
+    assert_eq!(bench.view(), View::Waiting);
+    assert_eq!(bench.controller.next_poll(Tick(bench.now)), Some(DIAL_TICKS));
+    bench.now += DIAL_TICKS;
+    assert_eq!(bench.view(), View::DialUnknown);
+    assert_eq!(bench.send(InputKind::Shutter(Shutter::HalfPressed)), Outcome { shutter: [None, None], command: None });
+    bench.send(InputKind::Shutter(Shutter::HalfReleased));
+    bench.send(InputKind::Mode(ModePosition::Aperture));
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
+fn an_excluded_position_and_a_fault_take_no_picture() {
+    let press = [Shutter::HalfPressed, Shutter::FullPressed, Shutter::FullReleased, Shutter::HalfReleased];
+    let mut bench = Bench::at_a();
+    bench.send(InputKind::Mode(ModePosition::Sport));
+    assert_eq!(bench.view(), View::NotInThisVersion(ExcludedPosition::Sport));
+    bench.press(Key::Q);
+    assert_eq!(bench.view(), View::NotInThisVersion(ExcludedPosition::Sport));
+    for event in press {
+        assert_eq!(bench.send(InputKind::Shutter(event)).shutter, [None, None]);
+    }
+    let mut bench = Bench::at_a();
+    bench.fault = true;
+    for event in press {
+        assert_eq!(bench.send(InputKind::Shutter(event)).shutter, [None, None]);
+    }
+}
+
+#[test]
+fn a_press_that_began_blocked_takes_no_picture_when_the_block_ends() {
+    let mut bench = Bench::at_a();
+    bench.fault = true;
+    bench.send(InputKind::Shutter(Shutter::HalfPressed));
+    bench.fault = false;
+    assert_eq!(bench.send(InputKind::Shutter(Shutter::FullPressed)).shutter, [None, None]);
+}
+
+/// Root as far as the shutter button goes.
+#[derive(Default)]
+struct Root {
+    half: bool,
+    full: bool,
+    pictures: u32,
+}
+
+impl Root {
+    fn take(&mut self, commands: ShutterCommands) {
+        for command in commands.into_iter().flatten() {
+            match command {
+                Shutter::HalfPressed => {
+                    assert!(!self.half, "a second half press");
+                    self.half = true;
+                }
+                Shutter::FullPressed => {
+                    assert!(self.half && !self.full, "a full press out of order");
+                    self.full = true;
+                    self.pictures += 1;
+                }
+                Shutter::FullReleased => {
+                    assert!(self.full, "a full release that is not due");
+                    self.full = false;
+                }
+                Shutter::HalfReleased => {
+                    assert!(!self.full, "a half release under a full press");
+                    self.half = false;
+                }
+            }
+        }
+    }
+}
+
+/// Drops every run of events from a half press and from a full press, tells the controller so after the run, and lets
+/// the rest arrive.
+#[test]
+fn no_lost_event_leaves_root_measuring_or_takes_a_picture() {
+    use ShutterStage::{Full, Half, Released};
+    let half = [(Shutter::HalfPressed, Half), (Shutter::HalfReleased, Released)];
+    let full = [(Shutter::HalfPressed, Half), (Shutter::FullPressed, Full), (Shutter::FullReleased, Half), (Shutter::HalfReleased, Released)];
+    for press in [&half[..], &full] {
+        for from in 0..=press.len() {
+            for to in from..=press.len() {
+                let mut bench = Bench::at_a();
+                let mut root = Root::default();
+                for (event, _) in &press[..from] {
+                    root.take(bench.send(InputKind::Shutter(*event)).shutter);
+                }
+                let before = root.pictures;
+                bench.snapshot.shutter = if to == 0 { Released } else { press[to - 1].1 };
+                let recovered = bench.send(InputKind::Lost).shutter;
+                assert_eq!(bench.snapshot.shutter == Released, recovered.contains(&Some(Shutter::HalfReleased)), "{from}..{to}");
+                root.take(recovered);
+                assert_eq!(root.pictures, before, "{from}..{to}");
+                for (event, _) in &press[to..] {
+                    root.take(bench.send(InputKind::Shutter(*event)).shutter);
+                }
+                assert!(!root.half && !root.full, "{from}..{to}");
+                let later = root.pictures;
+                for (event, _) in full {
+                    root.take(bench.send(InputKind::Shutter(event)).shutter);
+                }
+                assert_eq!(root.pictures, later + 1, "{from}..{to}: the next press works");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_focus_area_moves_sizes_centres_and_is_set_on_ok() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::Up);
+    for _ in 0..10 {
+        bench.press(Key::Left);
+    }
+    bench.turn(Dial::Sub, Direction::Right, 1);
+    let corner = FocusArea::new(0, 3, AreaSize::Percent125).expect("a cell");
+    assert_eq!(bench.view(), View::FocusArea(corner));
+    bench.press(Key::DispBack);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetFocusArea(FocusArea::CENTRE.sized(AreaSize::Percent125))));
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
+fn play_opens_playback_from_every_shooting_screen() {
+    for keys in [&[][..], &[Key::Q], &[Key::Right], &[Key::Up]] {
+        let mut bench = Bench::at_a();
+        for key in keys {
+            bench.press(*key);
+        }
+        assert_eq!(bench.press(Key::Play), Some(Command::OpenPlayback));
+    }
+}
