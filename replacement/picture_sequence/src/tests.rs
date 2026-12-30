@@ -252,6 +252,35 @@ fn answers_about_another_picture_or_given_twice_change_nothing() {
 }
 
 #[test]
+fn stock_s_own_end_frees_the_sequence_in_every_state() {
+    let events = [Accepted, ExposureSent, ExposureEnded, RawTaken(ID), SensorFree(ID), DisplayReady(ID), Saved(ID)];
+    for reached in 0..=events.len() {
+        let mut camera = Camera::pressed();
+        camera.frames(&events[..reached]);
+        camera.give(Input::EndedByStock(NEXT));
+        assert_eq!(camera.sequence.admits(), Err(Refusal::Busy));
+        camera.give(Input::EndedByStock(ID));
+        camera.wait(5000);
+        assert_eq!((camera.endings(), camera.sequence.admits(), camera.sequence.overruled()), (vec![], Ok(()), 1));
+    }
+}
+
+#[test]
+fn stock_s_end_after_the_own_one_changes_nothing() {
+    let mut camera = Camera::developing();
+    camera.frame(Saved(ID));
+    camera.give(Input::FreeSpaceRead);
+    camera.frame(Ended(ID));
+    camera.give(Input::EndedByStock(ID));
+    assert_eq!((camera.endings(), camera.sequence.admits(), camera.sequence.overruled()), (vec![Ending::Saved], Ok(()), 0));
+
+    let mut camera = Camera::pressed();
+    camera.wait(202);
+    camera.give(Input::EndedByStock(ID));
+    assert_eq!(camera.sequence.admits(), Err(Refusal::Fault(Fault::NoRawFrame)));
+}
+
+#[test]
 fn limits_hold_across_the_tick_s_wrap() {
     let mut camera = Camera::starting_at(u32::MAX - 50);
     camera.press(ID, 2);

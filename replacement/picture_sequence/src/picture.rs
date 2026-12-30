@@ -70,6 +70,8 @@ pub enum Input {
     LiveViewRuns,
     /// The media task's answer to `Action::AskFreeSpace`.
     FreeSpaceRead,
+    /// Stock's end notice, while stock's handlers still act.
+    EndedByStock(RequestId),
 }
 
 /// Why no further picture is taken until the next start.
@@ -201,10 +203,11 @@ pub struct Sequence {
     state: State,
     limits: Limits,
     strays: u32,
+    overruled: u32,
 }
 
 impl Sequence {
-    pub const fn new(limits: Limits) -> Self { Self { state: State::Free, limits, strays: 0 } }
+    pub const fn new(limits: Limits) -> Self { Self { state: State::Free, limits, strays: 0, overruled: 0 } }
 
     /// Whether a half or a full press may go on.
     pub const fn admits(&self) -> Result<(), Refusal> {
@@ -213,6 +216,9 @@ impl Sequence {
 
     /// Answers that belonged to no open wait.
     pub const fn strays(&self) -> u32 { self.strays }
+
+    /// Pictures that stock ended before this sequence did.
+    pub const fn overruled(&self) -> u32 { self.overruled }
 
     /// The next tick at which `expire` has something to do.
     pub fn deadline(&self) -> Option<Tick> {
@@ -232,6 +238,13 @@ impl Sequence {
                 Some(Actions::new(request.id, START))
             }
             (Input::Request(request), _) => Some(Actions::new(request.id, REFUSE)),
+            (Input::EndedByStock(id), state) => {
+                if let State::Busy(picture) = state && picture.id == id {
+                    self.state = State::Free;
+                    self.overruled = self.overruled.saturating_add(1);
+                }
+                None
+            }
             (Input::ExposureFailed(failure), State::Busy(Picture { id, phase: Phase::Taking { exposure, .. } })) => Some(match (failure, exposure) {
                 (ExposureFailure::NotStarted, Exposure::Requested) => {
                     let phase = Phase::Returning { until: now.after(self.limits.live_view) };
