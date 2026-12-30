@@ -3377,10 +3377,12 @@ stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
   H.ensure (sha (fst new) == RootImage.linkDigest) "the link is not the pinned Root image"
   H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
   constants <- checked (snd new "__root_constants_end")
+  shot <- checked (RootImage.shotOf new)
   let start = RootImage.imageStart
       loaded = B.take (fromIntegral (constants - start)) (fst new)
   stageColdChanges "cold-root-update-sd.json" TwinKeepsParent
     [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
+    , "shot" .= (case shot of RootImage.NoShot -> "none"; RootImage.CameraShot -> "camera"; RootImage.EmulatorShot -> "emulator" :: String)
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
     , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ]
     (\boot -> (,) [] <$> RootImage.rootUpdate old new boot) bootPath sysPath bootPath

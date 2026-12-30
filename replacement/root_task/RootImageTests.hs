@@ -86,10 +86,17 @@ main = do
         ++ ["the update of a " ++ show step ++ " image differs from staging the later link" | step <- [Owned, OwnedAlone]
            , let updated = staged step oldLink >>= \boot -> foldl put boot <$> rootUpdate oldLink newLink boot
            , isLeft updated || updated /= staged step newLink]
+        ++ ["a link's shot was read wrongly" | (name, wanted) <- [("none   ", NoShot), ("camera ", CameraShot), ("emulate", EmulatorShot)]
+           , shotOf (shotLink name ["xm1_root_count_hold"]) /= Right wanted]
+        ++ ["a link that takes a shot without the hold was admitted" | not (isLeft (shotOf (shotLink "camera " [])))]
+        ++ ["a link that names no source was admitted" | not (isLeft (shotOf (shotLink "?" ["xm1_root_count_hold"])))]
         ++ ["an image with another link was updated" | not (isLeft (staged Owned newLink >>= rootUpdate oldLink newLink))]
       linkOf byte size shift =
         ( B.replicate (fromIntegral size) byte
         , \name -> if name == "__root_end" then Right (imageStart + size) else maybe (Left name) (Right . (+ shift)) (lookup name symbols) )
+      shotLink name others =
+        ( B.replicate 8 0 <> B.pack (map (fromIntegral . fromEnum) ("XM1:shot=" ++ name)) <> B.replicate 16 0
+        , \symbol -> if symbol == "XM1_ROOT_SHOT_SOURCE" then Right (imageStart + 8) else if symbol `elem` others then Right 0 else Left symbol )
       oldLink = linkOf 1 0x60 0
       newLink = linkOf 2 0x40 8
       staged step (bytes, symbol) = do

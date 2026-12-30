@@ -14,6 +14,8 @@ module Replacement.RootTask.RootImage
   , usbWindows
   , rootChanges
   , rootUpdate
+  , Shot (..)
+  , shotOf
   ) where
 
 import Control.Monad (forM, unless)
@@ -167,6 +169,22 @@ taskStack = imageStart - 0x8000
 -- record.
 usbWindows :: [(String, Word32, Word32)]
 usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("live_view_holds_and_position_inputs", 0xbf19b0, 12), ("core1_exception", 0x400df0d8, 0x44)]
+
+-- | Whose shot the link's Root sends (`XM1_ROOT_SHOT_SOURCE` in `saclac/root_image/switch_off.rs`).
+data Shot = NoShot | CameraShot | EmulatorShot deriving (Eq, Show)
+
+-- | Refused: a Root that takes a shot and lets the image unit start over a running motor.
+shotOf :: (B.ByteString, String -> Either String Word32) -> Either String Shot
+shotOf (link, symbol) = do
+  at <- symbol "XM1_ROOT_SHOT_SOURCE"
+  shot <- case B.unpack (B.take 16 (B.drop (fromIntegral (at - imageStart)) link)) of
+    bytes | bytes == word "XM1:shot=none   " -> Right NoShot
+          | bytes == word "XM1:shot=camera " -> Right CameraShot
+          | bytes == word "XM1:shot=emulate" -> Right EmulatorShot
+    _ -> Left "the link does not say whose shot it takes"
+  unless (shot == NoShot) (() <$ either (const (Left "the link takes a shot without the hold of live view's start")) Right (symbol "xm1_root_count_hold"))
+  pure shot
+  where word = map (fromIntegral . fromEnum)
 
 -- | The word changes that put a later link in the place of the one an image holds. A link is its bytes from `imageStart`
 -- and its symbols.
