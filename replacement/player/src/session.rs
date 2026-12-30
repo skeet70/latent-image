@@ -79,6 +79,7 @@ pub enum Answer {
     Read(Result<Header, ReadFailure>),
     /// The decoder has used up the piece it was given.
     InputNeeded,
+    /// To a `Decode`, an error says that its piece could not be read and the decoder was not started.
     PieceRead(Result<(), ReadFailure>),
     Decoded(Result<(), DecodeFailure>),
     Drawn,
@@ -262,7 +263,7 @@ fn check_size(picture: &Picture) -> Result<(), Refusal> {
 }
 
 impl Player {
-    pub fn new(display: Display) -> Self {
+    pub const fn new(display: Display) -> Self {
         Self {
             display,
             wanted: Wanted::Nothing,
@@ -271,11 +272,20 @@ impl Player {
             work: Work::Idle,
             back: 1,
             last_number: 0,
-            lost: LostDevices::default(),
+            lost: LostDevices { decoder: false, scaler: false, copy_engine: false },
             stale_answers: 0,
             details: false,
             unmeasured: None,
         }
+    }
+
+    /// Starts again after `Report::Left`. Lost devices stay lost.
+    pub fn enter(&mut self, display: Display) {
+        self.display = display;
+        self.wanted = Wanted::Nothing;
+        self.subject = Subject::Nothing;
+        self.work = Work::Idle;
+        self.unmeasured = None;
     }
 
     pub const fn stale_answers(&self) -> u32 {
@@ -414,11 +424,16 @@ impl Player {
                 }
             },
             Wanted::Page => {
-                self.subject = Subject::Page { cell: None, header: None };
-                let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
-                self.draw_step(Image::Preview, blank, 0, actions);
+                self.start_page(actions);
             }
         }
+    }
+
+    #[inline(never)]
+    fn start_page(&mut self, actions: &mut Actions) {
+        self.subject = Subject::Page { cell: None, header: None };
+        let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
+        self.draw_step(Image::Preview, &blank, 0, actions);
     }
 
     fn measure(&mut self, actions: &mut Actions) {
@@ -492,33 +507,39 @@ impl Player {
         actions.push(Action::Decode(number, picture, image, piece));
     }
 
-    fn draw(&mut self, image: Image, actions: &mut Actions) {
+    /// A separate frame: the task has 4 KiB of stack.
+    #[inline(never)]
+    fn drawing(&self, image: Image) -> Option<Result<Drawing, Refusal>> {
         let back = DISPLAY_BUFFERS[self.back];
-        let drawing = match self.subject {
+        match self.subject {
             Subject::Picture { header: Some(header), zoom, .. } => {
                 let (picture, source) = header.image(image);
-                match zoom {
+                Some(match zoom {
                     Some(zoom) => {
                         let shape = self.part_shape(&header);
                         Drawing::zoomed(&picture, zoom.part(), shape, self.display, header.orientation, back)
                     }
                     None => Drawing::single(&picture, source, self.display, header.orientation, back),
-                }
+                })
             }
-            Subject::Page { cell: Some(cell), header: Some(header) } => match self.cell(cell) {
-                Some((_, tile)) => Drawing::tile(&header.image(image).0, tile, self.display, back),
-                None => return,
-            },
-            _ => return,
-        };
-        match drawing {
-            Ok(drawing) => self.draw_step(image, drawing, 0, actions),
-            Err(refusal) => self.fail(Failure::Request(refusal), actions),
+            Subject::Page { cell: Some(cell), header: Some(header) } => {
+                let (_, tile) = self.cell(cell)?;
+                Some(Drawing::tile(&header.image(image).0, tile, self.display, back))
+            }
+            _ => None,
         }
     }
 
-    fn draw_step(&mut self, image: Image, drawing: Drawing, step: usize, actions: &mut Actions) {
-        let Some(next) = drawing.steps().nth(step) else {
+    fn draw(&mut self, image: Image, actions: &mut Actions) {
+        match self.drawing(image) {
+            Some(Ok(drawing)) => self.draw_step(image, &drawing, 0, actions),
+            Some(Err(refusal)) => self.fail(Failure::Request(refusal), actions),
+            None => {}
+        }
+    }
+
+    fn draw_step(&mut self, image: Image, drawing: &Drawing, step: usize, actions: &mut Actions) {
+        let Some(next) = drawing.step(step) else {
             return match self.subject {
                 Subject::Page { cell, .. } => self.next_cell(cell, actions),
                 _ => self.show(image, drawing.measured(), actions),
@@ -528,7 +549,7 @@ impl Player {
             return self.fail(Failure::Unusable(device), actions);
         }
         let request = self.number();
-        self.work = Work::Drawing { request, image, drawing, step };
+        self.work = Work::Drawing { request, image, drawing: *drawing, step };
         actions.push(Action::Draw(request, next));
     }
 
@@ -545,6 +566,7 @@ impl Player {
                 Ok(()) => self.decoded(image, actions),
                 Err(failure) => self.fail(Failure::Decode(failure), actions),
             },
+            (Work::Decoding(request, ..), Answer::PieceRead(Err(failure))) if request == number => self.fail(Failure::Read(failure), actions),
             (Work::Decoding(request, ..), Answer::LimitReached) if request == number => {
                 self.reset(Device::Decoder, Failure::NoAnswer(Device::Decoder), actions)
             }
@@ -566,13 +588,13 @@ impl Player {
             }
             (Work::Drawing { request, image, drawing, step }, Answer::Drawn) if request == number => {
                 if self.wanted == Wanted::Nothing {
-                    self.draw_step(image, drawing, step + 1, actions);
+                    self.draw_step(image, &drawing, step + 1, actions);
                 } else {
                     self.start(actions);
                 }
             }
             (Work::Drawing { request, drawing, step, .. }, Answer::LimitReached) if request == number => {
-                if let Some(device) = drawing.steps().nth(step).as_ref().and_then(device_of) {
+                if let Some(device) = drawing.step(step).as_ref().and_then(device_of) {
                     self.reset(device, Failure::NoAnswer(device), actions);
                 }
             }

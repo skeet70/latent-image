@@ -1,0 +1,87 @@
+{
+  "unit": "playback_task",
+  "summary": "The owned player in stock's queue-4 task: it takes the single-picture view from the dispatcher and leaves entry, choice, other views and exit to stock.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "playback_task-01",
+      "shim": "the changed call at 0x012154b0",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the receive loop of stock's playback task",
+      "owned": "no",
+      "removal": "the owned player holds the whole task and the loop is its own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/playback_task:playback-task-image",
+          "kind": "publication",
+          "symbols": [
+            "xm1_playback_task_dispatch"
+          ],
+          "contract": "replacement/playback_task/playback-task.ld",
+          "requirement": "the changed call at 0x012154b0. the receive loop of stock's playback task. the owned player holds the whole task and the loop is its own"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "playback_task-02",
+      "shim": "the stock addresses in `playback-task.ld`",
+      "kind": "trampoline into retained stock",
+      "other_side": "the retained file, decoder, scaler, copy-engine, plane, timer and notification services",
+      "owned": "no",
+      "removal": "the player links the owned drivers and services directly",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/playback_task:playback-task-image",
+          "kind": "publication",
+          "symbols": [
+            "player_stock_dispatch",
+            "player_post",
+            "player_notify",
+            "player_open",
+            "player_position",
+            "player_read",
+            "player_close",
+            "player_file_information",
+            "player_decoder_initialize",
+            "player_decoder_reset_state",
+            "player_decoder_prefix",
+            "player_decoder_start",
+            "player_decoder_restart",
+            "player_decoder_release",
+            "player_timer_start",
+            "player_timer_cancel",
+            "player_configuration",
+            "player_scaler_acquire",
+            "player_scaler_configure",
+            "player_scaler_start",
+            "player_scaler_abort",
+            "player_scaler_release",
+            "player_copy_acquire",
+            "player_copy_configure",
+            "player_copy_start",
+            "player_copy_abort",
+            "player_copy_release",
+            "player_show",
+            "player_show_mask",
+            "player_request_frame",
+            "player_swap_buffers"
+          ],
+          "contract": "replacement/playback_task/playback-task.ld",
+          "requirement": "the stock addresses in `playback-task.ld`. the retained file, decoder, scaler, copy-engine, plane, timer and notification services. the player links the owned drivers and services directly"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

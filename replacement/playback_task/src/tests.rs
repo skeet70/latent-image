@@ -1,0 +1,353 @@
+use crate::{DecodeRequest, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use std::collections::VecDeque;
+use xm1_player::border::Frame;
+use xm1_player::pieces::PieceKind;
+use xm1_player::request::EdgeCompletion;
+use xm1_player::session::{DecodeFailure, Device, ReadFailure};
+use xm1_player::view::Display;
+use xm1_player::{BusAddress, ScaleRequest};
+
+const FILE_BYTES: u32 = 3_000_000;
+
+/// A camera whose devices answer with messages, in the order of the requests.
+struct Camera {
+    task: Task,
+    port: Devices,
+    held: Option<Message>,
+    /// What reached stock.
+    stock: Vec<Message>,
+}
+
+struct Devices {
+    messages: VecDeque<Message>,
+    head: Vec<u8>,
+    chosen: u32,
+    kept: u32,
+    path: u32,
+    file_open: bool,
+    decoder: bool,
+    drawing: Option<Device>,
+    decoded: Vec<(u32, BusAddress, u32)>,
+    shown: Vec<BusAddress>,
+    notices: Vec<Notice>,
+}
+
+fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xff, marker];
+    segment.extend((body.len() as u16 + 2).to_be_bytes());
+    segment.extend(body);
+    segment
+}
+
+fn frame(width: u16, height: u16) -> Vec<u8> {
+    let [h1, h0] = height.to_be_bytes();
+    let [w1, w0] = width.to_be_bytes();
+    segment(0xc0, &[8, h1, h0, w1, w0, 3, 1, 0x21, 0, 2, 0x11, 1, 3, 0x11, 1])
+}
+
+fn photo() -> Vec<u8> {
+    let mut stream = b"FPXR\0\0\x02\0\x02".to_vec();
+    stream.resize(60, 0);
+    stream.extend([0xff, 0xd8]);
+    stream.extend(frame(320, 240));
+    let mut file = vec![0xff, 0xd8];
+    file.extend(segment(0xe2, &stream));
+    file.extend(frame(4896, 2760));
+    file
+}
+
+impl Port for Devices {
+    fn display(&self) -> Option<Display> {
+        Some(Display::Standard)
+    }
+
+    fn keep_chosen_path(&mut self) {
+        self.kept = self.chosen;
+    }
+
+    fn take_kept_path(&mut self) {
+        assert!(!self.file_open);
+        self.path = self.kept;
+    }
+
+    fn open(&mut self) {
+        assert!(!self.file_open, "a second file is opened");
+        self.file_open = true;
+        self.messages.push_back(Message::File(Ok(FileAnswer::Opened(FileHandle(3)))));
+    }
+
+    fn file_bytes(&mut self, _: FileHandle) -> Option<u32> {
+        Some(FILE_BYTES)
+    }
+
+    fn position(&mut self, _: FileHandle, offset: u32) {
+        assert_eq!(offset, 0x19000);
+        self.messages.push_back(Message::File(Ok(FileAnswer::Positioned)));
+    }
+
+    fn read(&mut self, _: FileHandle, _: u32, _: BusAddress) {
+        assert!(!self.decoder, "a read into the memory of a running decoder");
+        self.messages.push_back(Message::File(Ok(FileAnswer::Read)));
+    }
+
+    fn close(&mut self, _: FileHandle, _: u32) {
+        assert!(self.file_open);
+        self.file_open = false;
+        self.messages.push_back(Message::File(Ok(FileAnswer::Closed)));
+    }
+
+    fn head(&self, _: u32) -> &[u8] {
+        &self.head
+    }
+
+    fn copy_from_head(&mut self, offset: u32, bytes: u32, _: BusAddress) {
+        assert_eq!(self.head[offset as usize..][..2], [0xff, 0xd8]);
+        assert!(offset + bytes <= self.head.len() as u32);
+    }
+
+    fn start_decoder(&mut self, start: Start, request: &DecodeRequest) {
+        assert!(!self.decoder && !self.file_open && self.drawing.is_none());
+        assert_eq!(request.kind, PieceKind::Whole);
+        self.decoder = true;
+        self.decoded.push((self.path, request.source, request.bytes));
+        self.messages.push_back(Message::Decoded(start));
+    }
+
+    fn stop_decoder_limit(&mut self) {}
+
+    fn resume_decoder(&mut self, _: Start, _: PieceKind, _: BusAddress, _: u32) {}
+
+    fn decoder_result(&self) -> Result<(), DecodeFailure> {
+        Ok(())
+    }
+
+    fn release_decoder(&mut self) {
+        assert!(self.decoder, "a decoder is given back that nobody holds");
+        self.decoder = false;
+    }
+
+    fn start_scaler(&mut self, start: Start, _: &ScaleRequest) -> Result<(), Refused> {
+        assert!(!self.decoder && self.drawing.is_none());
+        self.drawing = Some(Device::Scaler);
+        self.messages.push_back(Message::Drawn(start));
+        Ok(())
+    }
+
+    fn start_turn(&mut self, _: Start, _: &ScaleRequest) -> Result<(), Refused> {
+        unreachable!("the photo is upright")
+    }
+
+    fn release_drawing(&mut self, device: Device) {
+        assert_eq!(self.drawing.take(), Some(device));
+    }
+
+    fn abort_drawing(&mut self, device: Device) {
+        assert_eq!(self.drawing.take(), Some(device));
+    }
+
+    fn complete(&mut self, _: &EdgeCompletion) {}
+
+    fn frame(&mut self, _: BusAddress, _: &Frame) {}
+
+    fn show(&mut self, buffer: BusAddress) {
+        assert_ne!(self.shown.last(), Some(&buffer));
+        self.shown.push(buffer);
+        self.messages.push_back(Message::FrameShown);
+    }
+
+    fn notify(&mut self, notice: Notice) {
+        self.notices.push(notice);
+    }
+}
+
+impl Camera {
+    fn new() -> Self {
+        let port = Devices {
+            messages: VecDeque::new(),
+            head: photo(),
+            chosen: 0,
+            kept: 0,
+            path: 0,
+            file_open: false,
+            decoder: false,
+            drawing: None,
+            decoded: vec![],
+            shown: vec![],
+            notices: vec![],
+        };
+        Self { task: Task::new(), port, held: None, stock: vec![] }
+    }
+
+    fn message(&mut self, message: Message) {
+        match self.task.handle(message, &mut self.port) {
+            Verdict::Ours => {}
+            Verdict::Stock => self.to_stock(message),
+            Verdict::Later => self.held = Some(message),
+            Verdict::OursThenHeld => {
+                let held = self.held.take().expect("nothing was held back");
+                self.message(held);
+            }
+        }
+    }
+
+    fn to_stock(&mut self, message: Message) {
+        if matches!(message, Message::Show(..) | Message::OtherCommand) {
+            assert!(!self.port.file_open && !self.port.decoder && self.port.drawing.is_none(), "stock would share a device");
+        }
+        self.stock.push(message);
+    }
+
+    fn choose(&mut self, picture: u32) {
+        self.message(Message::Choose);
+        self.port.chosen = picture;
+    }
+
+    fn step(&mut self) -> bool {
+        match self.port.messages.pop_front() {
+            Some(message) => {
+                self.message(message);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn settle(&mut self) {
+        while self.step() {}
+    }
+
+    fn done(&self, tag: u32) -> bool {
+        self.port.notices.last() == Some(&Notice::Done(Tag(tag)))
+    }
+}
+
+const SHOW: fn(u32) -> Message = |tag| Message::Show(Tag(tag), View::OnePicture);
+
+#[test]
+fn a_picture_shows_its_preview_and_then_the_whole_photo() {
+    let mut camera = Camera::new();
+    camera.choose(7);
+    camera.message(SHOW(0x4141));
+    camera.settle();
+    assert_eq!(camera.port.notices, [Notice::PreviewShown(Tag(0x4141)), Notice::Done(Tag(0x4141))]);
+    let [preview, photo] = camera.port.decoded[..] else { panic!() };
+    assert_eq!((preview.0, preview.1), (7, BusAddress(0x4678_0c00)));
+    assert_eq!(photo, (7, BusAddress(0x45fc_9c00), FILE_BYTES));
+    assert_eq!(camera.port.shown.len(), 2);
+    assert_eq!(camera.stock, [Message::Choose]);
+}
+
+#[test]
+fn the_last_picture_asked_for_is_shown_at_every_moment_of_the_one_before() {
+    for steps in 0..20 {
+        let mut camera = Camera::new();
+        camera.choose(1);
+        camera.message(SHOW(1));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.choose(2);
+        camera.message(SHOW(2));
+        camera.settle();
+        assert!(camera.done(2), "{steps}: {:?}", camera.port.notices);
+        assert_eq!(camera.port.decoded.last().unwrap().0, 2);
+    }
+}
+
+#[test]
+fn stock_gets_its_next_view_and_the_exit_only_with_every_device_free() {
+    for message in [Message::OtherCommand, Message::Show(Tag(9), View::Other)] {
+        for steps in 0..20 {
+            let mut camera = Camera::new();
+            camera.choose(1);
+            camera.message(SHOW(1));
+            for _ in 0..steps {
+                camera.step();
+            }
+            camera.message(message);
+            camera.settle();
+            assert_eq!(camera.stock.last(), Some(&message), "{steps}");
+            camera.choose(2);
+            camera.message(SHOW(3));
+            camera.settle();
+            assert!(camera.done(3), "{steps}");
+        }
+    }
+}
+
+#[test]
+fn a_card_pulled_at_any_step_ends_on_a_notice_and_the_next_picture_works() {
+    for at in 0..7 {
+        let mut camera = Camera::new();
+        camera.choose(1);
+        camera.message(SHOW(1));
+        let mut answers = 0;
+        while let Some(message) = camera.port.messages.pop_front() {
+            let file = matches!(message, Message::File(_));
+            let pulled = file && answers == at;
+            answers += usize::from(file);
+            if pulled {
+                if matches!(message, Message::File(Ok(FileAnswer::Opened(_)))) {
+                    camera.port.file_open = false;
+                }
+                camera.message(Message::File(Err(ReadFailure::NoCard)));
+            } else {
+                camera.message(message);
+            }
+        }
+        assert!(camera.done(1), "{at}: {:?}", camera.port.notices);
+        camera.choose(2);
+        camera.message(SHOW(2));
+        camera.settle();
+        assert!(camera.done(2), "{at}");
+    }
+}
+
+#[test]
+fn a_silent_device_ends_on_a_notice_and_the_next_picture_works() {
+    let limit = |message| match message {
+        Message::Decoded(start) => Some(Message::DecoderLimit(start)),
+        Message::Drawn(start) => Some(Message::DrawingLimit(start)),
+        _ => None,
+    };
+    for silent in 0..4 {
+        let mut camera = Camera::new();
+        camera.choose(1);
+        camera.message(SHOW(1));
+        let mut late = None;
+        let mut seen = 0;
+        while let Some(message) = camera.port.messages.pop_front() {
+            let end = limit(message).filter(|_| seen == silent);
+            seen += usize::from(limit(message).is_some());
+            if end.is_some() {
+                late = Some(message);
+            }
+            camera.message(end.unwrap_or(message));
+        }
+        assert!(camera.done(1), "{silent}");
+        camera.choose(2);
+        camera.message(SHOW(2));
+        for _ in 0..4 {
+            camera.step();
+        }
+        camera.message(late.unwrap());
+        camera.settle();
+        assert!(camera.done(2), "{silent}");
+        assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(2))).count(), 1);
+    }
+}
+
+#[test]
+fn stock_keeps_its_own_messages_before_during_and_after_the_player() {
+    let mut camera = Camera::new();
+    for _ in 0..2 {
+        camera.message(Message::OtherCommand);
+        camera.message(Message::Unknown);
+        camera.choose(1);
+        camera.message(SHOW(1));
+        camera.message(Message::Unknown);
+        camera.settle();
+    }
+    let round = [Message::OtherCommand, Message::Unknown, Message::Choose, Message::Unknown];
+    assert_eq!(camera.stock, [round, round].concat());
+}

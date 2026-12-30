@@ -1,5 +1,5 @@
 load("//replacement/stock_compare:compare.bzl", "stock_compare")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_rlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -12,6 +12,14 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_player",
     out = "arm/libxm1_player.rlib",
+    data = _SOURCES,
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_player",
+    out = "host/libxm1_player.rlib",
     data = _SOURCES,
 )
 

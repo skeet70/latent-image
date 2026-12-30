@@ -82,17 +82,39 @@ pub enum Step {
     Frame { memory: BusAddress, frame: Frame },
 }
 
-const MOST_STEPS: usize = 5;
-
+/// Holds what the steps are made of, because it lies on a small task stack several times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drawing {
-    steps: [Option<Step>; MOST_STEPS],
+    picture: Option<ScaleRequest>,
+    frame: Option<(BusAddress, Frame)>,
+    turn: Option<ScaleRequest>,
     measured: Option<MeasuredArea>,
 }
 
 impl Drawing {
     pub fn steps(&self) -> impl Iterator<Item = Step> + '_ {
-        self.steps.iter().flatten().copied()
+        (0..).map_while(|index| self.step(index))
+    }
+
+    pub fn step(&self, index: usize) -> Option<Step> {
+        let mut index = index;
+        if let Some(Ok(passes)) = self.picture.map(ScaleRequest::passes) {
+            match (passes, index) {
+                (Passes::One(one), 0) => return Some(Step::Scale(one)),
+                (Passes::Two { first, .. }, 0) => return Some(Step::Scale(first)),
+                (Passes::Two { .. }, 1) => return passes.completed_between().map(Step::Complete),
+                (Passes::Two { second, .. }, 2) => return Some(Step::Scale(second)),
+                (Passes::One(_), _) => index -= 1,
+                (Passes::Two { .. }, _) => index -= 3,
+            }
+        }
+        if let Some((memory, frame)) = self.frame {
+            if index == 0 {
+                return Some(Step::Frame { memory, frame });
+            }
+            index -= 1;
+        }
+        self.turn.filter(|_| index == 0).map(Step::Turn)
     }
 
     /// `None` when only a part of the photo or a thumbnail is drawn.
@@ -111,7 +133,7 @@ impl Drawing {
             height: lines,
             colour: BLACK,
         };
-        Self { steps: [Some(Step::Frame { memory: back, frame }), None, None, None, None], measured: None }
+        Self { picture: None, frame: Some((back, frame)), turn: None, measured: None }
     }
 
     pub fn single(picture: &Picture, source: Source, display: Display, orientation: Orientation, back: BusAddress) -> Result<Self, Refusal> {
@@ -149,18 +171,20 @@ impl Drawing {
             source_edge: EdgePadding::default(),
             rotation: Rotation::None,
         };
-        let [first, between, second] = scaling_steps(request)?;
-        Ok(Self { steps: [first, between, second, None, None], measured: None })
+        request.passes()?;
+        Ok(Self { picture: Some(request), frame: None, turn: None, measured: None })
     }
 
     fn placed(picture: &Picture, target: &Target, part: Option<Part>, back: BusAddress) -> Result<Self, Refusal> {
         let (request, before) = place(picture, target, part)?;
         let after = before.after_turn(target.orientation);
-        let [first, between, second] = scaling_steps(request)?;
-        let turn = (target.orientation != Orientation::Upright).then(|| Step::Turn(turn_request(&before, &after, target.orientation, back)));
-        let frame = Step::Frame { memory: target.address, frame: frame(&before) };
-        let measured = part.is_none().then(|| MeasuredArea::of(&after));
-        Ok(Self { steps: [first, between, second, Some(frame), turn], measured })
+        request.passes()?;
+        Ok(Self {
+            picture: Some(request),
+            frame: Some((target.address, frame(&before))),
+            turn: (target.orientation != Orientation::Upright).then(|| turn_request(&before, &after, target.orientation, back)),
+            measured: part.is_none().then(|| MeasuredArea::of(&after)),
+        })
     }
 }
 
@@ -169,15 +193,6 @@ pub struct Tile {
     pub left: u16,
     pub top: u16,
     pub size: Size,
-}
-
-fn scaling_steps(request: ScaleRequest) -> Result<[Option<Step>; 3], Refusal> {
-    let passes = request.passes()?;
-    let between = passes.completed_between().map(Step::Complete);
-    Ok(match passes {
-        Passes::One(one) => [Some(Step::Scale(one)), None, None],
-        Passes::Two { first, second } => [Some(Step::Scale(first)), between, Some(Step::Scale(second))],
-    })
 }
 
 fn turn_request(before: &Placement, after: &Placement, orientation: Orientation, to: BusAddress) -> ScaleRequest {

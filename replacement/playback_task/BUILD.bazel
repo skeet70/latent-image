@@ -1,0 +1,38 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_PLAYER = "//replacement/player"
+
+xm1_rust_staticlib(
+    name = "playback-task-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_playback_task",
+    data = ["src/stock.rs", "src/task.rs"],
+    rlib_deps = {"xm1_player": _PLAYER + ":arm"},
+    # The unit has to fit into pieces of stock's playback code.
+    rustc_flags = ["-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "playback-task-image",
+    rust_staticlib = ":playback-task-rust",
+    asm_srcs = ["hook.S"],
+    entry = "xm1_playback_task_dispatch",
+    link_script = "playback-task.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_playback_task",
+    data = ["src/task.rs", "src/tests.rs"],
+    rlib_deps = {"xm1_player": _PLAYER + ":host"},
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "playback-task.ld", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

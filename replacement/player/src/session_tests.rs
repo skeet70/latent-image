@@ -206,6 +206,30 @@ fn opening_and_browsing_submit_what_stock_submitted() {
 }
 
 #[test]
+fn a_photo_that_cannot_be_read_after_its_preview_is_reported_and_the_next_one_works() {
+    let mut camera = Camera::new();
+    camera.command(Command::Show(PictureId(1)));
+    camera.until(|action| matches!(action, Action::Decode(_, _, Image::Photo, _)));
+    camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
+    assert_eq!(camera.last(), Report::CannotDisplay(PictureId(1), Failure::Read(ReadFailure::NoCard)));
+    camera.command(Command::Show(PictureId(2)));
+    camera.settle();
+    assert!(camera.shows(PictureId(2)));
+}
+
+#[test]
+fn playback_opens_again_after_it_was_left() {
+    let mut camera = Camera::shown(PictureId(1));
+    camera.command(Command::Leave);
+    camera.settle();
+    assert_eq!(camera.last(), Report::Left);
+    camera.player.enter(Display::Letterbox);
+    camera.command(Command::Show(PictureId(2)));
+    camera.settle();
+    assert!(camera.shows(PictureId(2)));
+}
+
+#[test]
 fn a_picture_counts_as_shown_after_the_second_frame_interrupt() {
     let mut camera = Camera::new();
     camera.command(Command::Show(FIRST));
