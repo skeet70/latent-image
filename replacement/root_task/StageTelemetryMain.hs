@@ -3076,23 +3076,46 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
 -- | Traps over Root's retired stock functions (`retired-root-code.tsv`). @links@ are the parent's own links; a reference
 -- that stock makes at the same place passes. Refused: a parent whose core 1 has no owned fault report.
 stageColdRootTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
-stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links = do
+stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links =
+  stageTraps "cold-root-traps-sd.json" "root-retired" [] Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Closes Wi-Fi and the search database: traps over their stock code (`closed-stock-code.tsv`) with the refusals of
+-- `//replacement/closed_requests` in it, their tasks' constructors left out, and the loader's end before their range.
+-- Refused: a parent without the traps over Root's old code.
+stageColdClosedRequests :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  receipts <- map fst <$> parentLineage (takeDirectory bootPath)
+  H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
+  stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
+stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
+  -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageTraps reportName runName fields fill besides datPath analysis piecesPath bootPath sysPath twinPath links = do
   (_, stock) <- settingsStock datPath analysis
   pieces <- H.readRegular 0x10000 piecesPath
-  placed <- checked (InPlace.trapsOver [(base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5]] (C.unpack pieces))
+  let images = [(label, base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5, Property.ScanPlain]]
+  placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
+  others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
   receipts <- parentLineage (takeDirectory bootPath)
   H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
   parent <- H.readRegular 0x2000000 bootPath
   elves <- mapM (H.readRegular 0x4000000) links
   known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
-  let runs = [(InPlace.placedStart p, InPlace.placedStart p + fromIntegral (B.length (InPlace.placedOwned p))) | p <- placed]
+  let runs = InPlace.trapRuns placed
       starts = M.fromList runs
       member at = maybe False ((at <) . snd) (M.lookupLE at starts)
       spans = [Property.Carrier (Property.GuestAddress (minimum (map fst held))) (Property.GuestAddress (maximum (map snd held))) | held <- [filter ((< 0xaca400) . fst) runs, filter ((>= 0xaca400) . fst) runs], not (null held)]
-  stageInPlace "cold-root-traps-sd.json"
-    [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
-    , "runs" .= [object ["name" .= ("root-retired" :: String), "start" .= start, "end" .= end] | (start, end) <- runs] ]
-    (placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed) bootPath sysPath twinPath
+      changesOf boot = case [at | Guards.Change at old _ <- others, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent is not stock at 0x" ++ showHex at "")
+        [] -> (++ others) <$> placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed boot
+  stageInPlace reportName
+    (fields ++ [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
+    , "runs" .= [object ["name" .= runName, "start" .= start, "end" .= end] | (start, end) <- runs] ])
+    changesOf bootPath sysPath twinPath
+  where head' = foldr const B.empty
 
 -- | The units a domain B receipt links.
 newtype LinkedUnits = LinkedUnits [String]
@@ -3843,6 +3866,7 @@ main = getArgs >>= \args -> case args of
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
+  "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
