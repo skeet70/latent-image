@@ -15,6 +15,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | RAW with JPEG, and one of the two names is taken | opens each file by itself, so it overwrites or damages the taken one | both files take the next number (`card_create`) | image |
 | No picture name is free | finds out after the shot | refuses the shot before it is taken, with stock's own message FRAME NO. FULL | image |
 | A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | written |
+| A write to the card would damage the root folder | the camera loops forever | the write reports an error and is counted, and the camera goes on (`card_host`) | image |
+| A write to the card fails four times, and the card then answers ready | counts as good | an error, which the caller learns | image |
+| The card reports an error only after the data of a write | not noticed: the answer to the command comes before the data | the card is asked once more after the data, and an error repeats the write | image |
+| A write to the card makes no progress | up to four tries of 20 s each | two tries, each ends after 2 s without progress and at the latest after 20 s | image |
 | An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
@@ -109,6 +113,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The clock stands past 2050 | reads as its year | reads as year 51, for which stock's calendar takes the same default (`clock_chip`) | written |
 | The camera switches off and item `0x3ba` is not 0 | makes four more writes to the companion chip | leaves them out (`clock_chip`). The item is 0 on Body B | written |
 | The light on pin 15.1 is told to blink | its timer changes another light, because `0x828538` names one handler twice | changes pin 15.1 (`lamps`). No caller asks for it | written |
+| The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
 | The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
 
