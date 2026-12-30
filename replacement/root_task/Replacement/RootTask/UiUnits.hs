@@ -16,26 +16,32 @@ import Replacement.RootTask.WitnessPlacement (trapFill)
 -- becomes trap words.
 interfaceChanges :: E.Elf -> B.ByteString -> Either String [Change]
 interfaceChanges elf parent = do
-  frame <- symbolAddress elf "xm1_ui_frame_entry"
+  frame <- symbolAddress elf "xm1_ui_frame_hook"
+  hookStep <- symbolAddress elf "xm1_ui_frame_step"
   receive <- symbolAddress elf "xm1_ui_receive"
-  application <- symbolAddress elf "xm1_ui_application_receive"
+  application <- symbolAddress elf "xm1_ui_receive_hook"
+  hookReceive <- symbolAddress elf "xm1_ui_application_step"
   parentStep <- symbolAddress elf "xm1_ui_parent_frame_step"
   parentReceiveWord <- symbolAddress elf "xm1_ui_parent_receive"
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
-  forM_ (unitSections elf) $ \s -> unless (E.sectionAddress s >= placeStart && E.sectionAddress s + E.sectionSize s <= placeEnd)
+  let hooks = [frame, frame + 4 .. frame + 12]
+  forM_ (unitSections elf) $ \s -> unless (inPlace s || (E.sectionAddress s, E.sectionSize s) == (frame, 16))
     (Left ("the unit leaves its place at " ++ hex (E.sectionAddress s)))
-  let placed = [ Change at (wordAt parent at) word | at <- [placeStart, placeStart + 4 .. placeEnd - 4]
-               , let word = fromMaybe (fromMaybe trapFill (unitWord elf at)) (lookup at [(parentStep, parentFrame), (parentReceiveWord, parentReceive)]), word /= wordAt parent at ]
+  unless (all ((== 0) . wordAt parent) hooks) (Left ("the parent uses " ++ hex frame))
+  let filled = [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)]
+      placed = [ Change at (wordAt parent at) word | at <- hooks ++ [placeStart, placeStart + 4 .. placeEnd - 4]
+               , let word = fromMaybe (fromMaybe trapFill (unitWord elf at)) (lookup at filled), word /= wordAt parent at ]
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application
   pure (placed ++ [ Change at (wordAt parent at) word
                   | (at, word) <- [(frameStep, frameBranch), (interfaceReceive, receiveCall), (applicationReceive, applicationCall)] ])
   where
+    inPlace s = E.sectionAddress s >= placeStart && E.sectionAddress s + E.sectionSize s <= placeEnd
     placeStart = 0x12a0000
-    placeEnd = 0x12c8000
+    placeEnd = 0x12e0000
     frameStep = 0x6d7920
     interfaceReceive = 0x11090bc
     receiveWord = 0xebd87095 -- bl 0x725318

@@ -23,7 +23,7 @@ xm1_rust_staticlib(
 xm1_rust_elf(
     name = "ui-interface",
     asm_srcs = ["entry.S"],
-    entry = "xm1_ui_frame_entry",
+    entry = "xm1_ui_frame_hook",
     extra_ldflags = ["-Wl,--gc-sections"],
     link_script = "ui-interface.ld",
     rust_staticlib = ":ui-interface-rust",
