@@ -54,7 +54,8 @@ playWindows plan receipt =
     Rt1 -> checkedWindows
     App1a -> routedWindows
     App1b -> settingsWindows
-    Pl1 -> settingsWindows ++ [ Window 0x40955160 16 "owned timer counters", Window 0x4096e97c 4 "timer interrupt count" ]
+    Pl1 -> settingsWindows ++ [ Window 0x40955160 16 "owned timer counters", Window 0x4096e97c 4 "timer interrupt count"
+      , Window 0x40054770 4 "core 0's kernel clock", Window 0x400e4730 4 "core 1's kernel clock" ]
     Root1 -> routedWindows ++ rootWindows ++
       -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
       [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
