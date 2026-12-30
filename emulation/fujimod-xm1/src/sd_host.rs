@@ -432,6 +432,8 @@ pub struct SdHost {
     failing: Option<Failing>,
     pull: Option<CardPull>,
     write_fault: Option<WriteFault>,
+    /// A declared fault ended the last PIO write. Until the next command the host drops what is written to the data port.
+    write_failed: bool,
 }
 
 impl SdHost {
@@ -470,6 +472,7 @@ impl SdHost {
             failing: None,
             pull: None,
             write_fault: None,
+            write_failed: false,
         })
     }
 
@@ -786,6 +789,7 @@ impl SdHost {
     }
 
     fn accept(&mut self, word: u32) {
+        self.write_failed = false;
         self.regs.set(12, word as u16);
         self.regs.set(14, (word >> 16) as u16);
         self.counters.started += 1;
@@ -1054,6 +1058,7 @@ impl SdHost {
             .ok_or("SD accepted-write count overflow")?;
         if let Some(fault) = self.write_fault.filter(|fault| fault.stored(first as u32, 1).is_some()) {
             self.write_fault = fault.spent_once();
+            self.write_failed = true;
             return self.fail_after_latency(cx, DATA_CRC);
         }
         self.card.write_bytes(first * SECTOR as u64, &pio.buffer)?;
@@ -1098,6 +1103,9 @@ impl SdHost {
     }
 
     fn pio_word(&mut self, cx: &mut Cx<'_>, value: u32) -> Result<(), String> {
+        if self.write_failed {
+            return Ok(());
+        }
         self.ready_pio(cx, &[25], 0x10)?;
         let mut request = self.request.take().ok_or("SD PIO without request")?;
         let result = (|| {
@@ -2026,6 +2034,7 @@ mod tests {
         assert_eq!(rig.read(0x32, 2), 0x20);
         assert_eq!(held(&rig, 8), [2, 2, 1, 1]);
         rig.write(0x32, 2, 0xffff).unwrap();
+        rig.write(0x20, 4, 0x0202_0202).unwrap();
         write_by_pio(&mut rig, 8, 3, 4);
         assert_eq!(held(&rig, 8), [3; 4]);
     }
