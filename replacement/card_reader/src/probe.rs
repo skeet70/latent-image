@@ -139,8 +139,3 @@ fn file(request: &Request, session: &mut Session, words: &mut FileWords) -> Resu
     Ok(())
 }
 
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    // SAFETY: the undefined instruction does not return.
-    unsafe { core::arch::asm!("udf #0", options(noreturn)) }
-}

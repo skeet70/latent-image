@@ -3785,6 +3785,13 @@ main = getArgs >>= \args -> case args of
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
+    elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
+    let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
+                 , at <- [E.sectionAddress s .&. complement 3, (E.sectionAddress s .&. complement 3) + 4 .. E.sectionAddress s + E.sectionSize s - 1] ]
+    stageChangesControl "card-reader-trial-control-sd.json"
+      (\boot -> Right [change | at <- words', Just new <- [E.wordAt elf at], let change = Guards.Change at (Guards.wordAt boot at) new, Guards.changeOld change /= new])
+      parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix

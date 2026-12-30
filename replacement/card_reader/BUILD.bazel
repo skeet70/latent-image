@@ -24,9 +24,27 @@ _VARIANTS = {"": []} | {
     name = "probe-rust" + suffix,
     src = "src/lib.rs",
     crate_name = "xm1_card_reader",
-    data = ["src/camera.rs", "src/probe.rs"] + _FILE_CODE,
+    data = ["src/camera.rs", "src/probe.rs", "src/session.rs"] + _FILE_CODE,
     rustc_flags = ["-C", "overflow-checks=off", "--cfg", "card_reader_probe"] + flags,
 ) for suffix, flags in _VARIANTS.items()]
+
+xm1_rust_staticlib(
+    name = "trial-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_reader",
+    data = ["src/camera.rs", "src/session.rs", "src/trial.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_reader_trial"],
+)
+
+# `stage-root-telemetry card-reader-trial` places it, for the emulator only.
+xm1_rust_elf(
+    name = "trial",
+    rust_staticlib = ":trial-rust",
+    asm_srcs = ["trial.S"],
+    entry = "xm1_card_reader_open",
+    link_script = "trial.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
 
 [xm1_rust_elf(
     name = "probe" + suffix,
