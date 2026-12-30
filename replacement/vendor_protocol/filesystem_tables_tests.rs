@@ -6,11 +6,35 @@ use crate::filesystem_format::{FormatControl, FormatError, SectorCount};
 use crate::filesystem_mount::mount;
 use std::cell::Cell;
 
-std::thread_local! {
-    static TABLE_ONE_ONLY: Cell<bool> = const { Cell::new(false) };
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Control {
+    None,
+    /// Table 2 is never compared.
+    TableOneOnly,
+    /// Only the edited entries are compared.
+    EditedEntries,
 }
-/// The control: table 2 is never compared.
-pub(super) fn table_one_only() -> bool { TABLE_ONE_ONLY.get() }
+std::thread_local! {
+    static CONTROL: Cell<Control> = const { Cell::new(Control::None) };
+}
+pub(super) fn control() -> Control { CONTROL.get() }
+pub(super) fn control_accepts(io: &mut impl SectorIo, layout: &Layout, edits: &[TableEdit]) -> bool {
+    let mut value = |copy, cluster| {
+        let place = Place::of(layout, cluster).unwrap();
+        let mut bytes = [0; SECTOR];
+        io.read(sector(layout, copy, place.page(layout)), &mut bytes).unwrap();
+        let mut encoded = [0; 4];
+        for (index, at) in place.within(layout, place.page(layout)) { encoded[index] = bytes[at]; }
+        u32::from_le_bytes(encoded) >> place.shift & place.mask
+    };
+    control() == Control::EditedEntries && edits.iter().all(|edit| value(TableCopy::First, edit.cluster) == value(TableCopy::Second, edit.cluster))
+}
+fn with<T>(control: Control, run: impl FnOnce() -> T) -> T {
+    CONTROL.set(control);
+    let result = run();
+    CONTROL.set(Control::None);
+    result
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Half { Front, Back }
@@ -158,9 +182,7 @@ fn no_fault_in_a_save_costs_another_picture_after_the_next_two() {
 
 #[test]
 fn an_allocator_that_reads_table_one_alone_loses_pictures() {
-    TABLE_ONE_ONLY.set(true);
-    let found = losses();
-    TABLE_ONE_ONLY.set(false);
+    let found = with(Control::TableOneOnly, losses);
     for kind in ["Fat12", "Fat16", "Fat32"] { assert!(found.iter().any(|loss| loss.starts_with(kind) && loss.contains("data at")), "{kind}: {found:?}"); }
 }
 
@@ -221,4 +243,77 @@ fn edits_of_one_sector_change_only_their_entries_in_both_tables() {
         let refused = edit_tables(&mut Medium::new(&mut card, None), &layout, &[TableEdit { cluster: Cluster(layout.clusters + 2), value: 0 }], &mut TablePages::new());
         assert_eq!(refused, Err(TableError::InvalidCluster), "{kind:?}");
     }
+}
+
+/// Both copies of a table's first sector.
+fn first_sectors(card: &[u8], layout: &Layout) -> Vec<u8> {
+    [TableCopy::First, TableCopy::Second].into_iter().flat_map(|copy| {
+        let at = sector(layout, copy, 0).0 as usize * SECTOR;
+        card[at..at + SECTOR].to_vec()
+    }).collect()
+}
+
+/// Which ways to close a table sector do not keep it as it is.
+fn written_although_closed() -> Vec<String> {
+    let mut found = Vec::new();
+    for kind in KINDS {
+        let (start, layout) = card(kind);
+        let free = free_clusters(&start, &layout);
+        let used = (2..).find(|cluster| !free.contains(cluster)).unwrap();
+        let differing = |cluster: u32| {
+            let mut card = start.clone();
+            let place = Place::of(&layout, Cluster(cluster)).unwrap();
+            let at = sector(&layout, TableCopy::First, 0).0 as usize * SECTOR;
+            place.put(&layout, 0, &mut card[at..at + SECTOR], entry(&start, &layout, TableCopy::First, cluster) ^ 1);
+            card
+        };
+        let mut cut = start.clone();
+        let table_two = (0..).find(|number| {
+            cut = start.clone();
+            let _ = save(&mut Medium::new(&mut cut, Some((*number, Fault::Cut))), layout, "DSCF0102.JPG");
+            first_sectors(&cut, &layout)[..SECTOR] != first_sectors(&cut, &layout)[SECTOR..]
+        });
+        assert!(table_two.is_some());
+        for (what, mut card) in [("a cut between the tables", cut), ("another file's entry", differing(used)), ("a free entry", differing(free[0]))] {
+            let before = first_sectors(&card, &layout);
+            let _ = save(&mut Medium::new(&mut card, None), layout, "DSCF0103.JPG");
+            let clean = [TableEdit { cluster: Cluster(free[9]), value: 0x123 }];
+            let _ = edit_tables(&mut Medium::new(&mut card, None), &layout, &clean, &mut TablePages::new());
+            if first_sectors(&card, &layout) != before { found.push(format!("{kind:?}: {what}")); }
+        }
+    }
+    found
+}
+
+#[test]
+fn any_difference_closes_the_whole_sector() {
+    assert_eq!(written_although_closed(), Vec::<String>::new());
+}
+
+#[test]
+fn comparing_the_edited_entries_alone_writes_closed_sectors() {
+    assert_eq!(with(Control::EditedEntries, written_although_closed).len(), 9);
+}
+
+/// Table 2 reads with one bit wrong after table 1 was written.
+struct WrongLater<'a> { medium: Medium<'a>, second: Sector }
+impl SectorIo for WrongLater<'_> {
+    fn sector_bytes(&self) -> u16 { SECTOR as u16 }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.medium.read(sector, output)?;
+        if sector == self.second && self.medium.writes == 1 { output[SECTOR - 1] ^= 1; }
+        Ok(())
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> { self.medium.write(sector, bytes) }
+    fn flush(&mut self) -> Result<(), FormatError> { self.medium.flush() }
+}
+
+#[test]
+fn a_wrong_read_of_table_two_does_not_reach_the_card() {
+    let (mut card, layout) = card(CardKind::Fat32);
+    let edit = [TableEdit { cluster: Cluster(free_clusters(&card, &layout)[0]), value: 7 }];
+    let before = first_sectors(&card, &layout)[SECTOR..].to_vec();
+    let mut io = WrongLater { medium: Medium::new(&mut card, None), second: sector(&layout, TableCopy::Second, 0) };
+    assert_eq!(edit_tables(&mut io, &layout, &edit, &mut TablePages::new()), Err(TableError::Read(TableCopy::Second)));
+    assert_eq!(first_sectors(&card, &layout)[SECTOR..], before);
 }

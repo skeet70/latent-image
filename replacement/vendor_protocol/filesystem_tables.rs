@@ -14,6 +14,7 @@ pub enum TableCopy { First, Second }
 pub enum TableError {
     /// Nothing was written.
     CopiesDiffer,
+    /// The copy could not be read, or table 2 reads differently than before table 1 was written. That copy was not written.
     Read(TableCopy),
     /// A write that did not both end well and read back as intended. `reported`: the card called it failed. The read-back can
     /// come from the card's own buffer, so a reported error counts even where the sector reads as intended.
@@ -86,7 +87,7 @@ pub(crate) fn read_equal(io: &mut impl SectorIo, layout: &Layout, page: u32, pag
     io.read(sector(layout, TableCopy::First, page), one).map_err(|_| TableError::Read(TableCopy::First))?;
     if layout.kind == FatKind::ExFat { return Ok(()); }
     #[cfg(test)]
-    if tests::table_one_only() { return Ok(()); }
+    if tests::control() == tests::Control::TableOneOnly { return Ok(()); }
     io.read(sector(layout, TableCopy::Second, page), other).map_err(|_| TableError::Read(TableCopy::Second))?;
     if one == other { Ok(()) } else { Err(TableError::CopiesDiffer) }
 }
@@ -112,7 +113,13 @@ pub fn edit_tables(io: &mut impl SectorIo, layout: &Layout, edits: &[TableEdit],
         if place.page(layout) != page { return Err(TableError::InvalidCluster); }
         last = last.max(place.last_page(layout));
     }
-    for page in page..=last { read_equal(io, layout, page, pages)?; }
+    for page in page..=last {
+        match read_equal(io, layout, page, pages) {
+            #[cfg(test)]
+            Err(TableError::CopiesDiffer) if tests::control_accepts(io, layout, edits) => {}
+            result => result?,
+        }
+    }
     for &copy in copies(layout) {
         for page in page..=last { edit_page(io, layout, copy, page, edits, pages)?; }
     }
@@ -127,6 +134,13 @@ fn edit_page(io: &mut impl SectorIo, layout: &Layout, copy: TableCopy, page: u32
     io.read(at, intended).map_err(|_| TableError::Read(copy))?;
     before.copy_from_slice(intended);
     for edit in edits { Place::of(layout, edit.cluster)?.put(layout, page, intended, edit.value); }
+    if copy == TableCopy::Second {
+        io.read(sector(layout, TableCopy::First, page), read).map_err(|_| TableError::Read(TableCopy::First))?;
+        let differs = intended != read;
+        #[cfg(test)]
+        let differs = differs && tests::control() == tests::Control::None;
+        if differs { return Err(TableError::Read(copy)); }
+    }
     if intended == before { return Ok(()); }
     let reported = io.write(at, intended).and_then(|()| io.flush()).is_err();
     let holds = match io.read(at, read) {
