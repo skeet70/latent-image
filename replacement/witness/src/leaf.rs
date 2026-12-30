@@ -475,6 +475,17 @@ fn after_w0(flags: u32) -> u32 {
 /// back when the cell moves.
 #[inline(never)]
 pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
+    core1_tick_with(bus, form, |bus| core1_step(bus, form));
+}
+
+/// One tick of core 1's stream while core 0's tick stands still.
+pub fn core1_step<B: Bus>(bus: &mut B, form: &Form) {
+    stream_step(bus, form, Stream::core1(form), status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
+}
+
+/// `core1_tick` with `step` as what core 1 sends in a tick.
+#[inline(always)]
+pub fn core1_tick_with<B: Bus>(bus: &mut B, form: &Form, step: impl FnOnce(&mut B)) {
     let base = form.core0;
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
@@ -499,7 +510,7 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
             return;
         }
     }
-    stream_step(bus, form, Stream::core1(form), status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
+    step(bus);
 }
 
 /// Leaves the lamp to core 0's leaf after another sender used it: dark and recorded so, whatever `LEVEL` held, and a frame
@@ -510,6 +521,7 @@ pub fn release<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(form.core0 + core0::LEVEL, 0);
     bus.store32(form.core0 + core0::CYCLE, 0);
     bus.store32(form.core1 + core1::CYCLE, 0);
+    bus.store32(form.core1 + core1::FRAME, 0);
     bus.dsb();
 }
 

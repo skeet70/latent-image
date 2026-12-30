@@ -1098,3 +1098,27 @@ fn a_wait_leaves_the_lamp_dark_and_its_level_true() {
         }
     }
 }
+
+#[test]
+fn core_1s_fault_frame_starts_again_after_core_0_took_the_lamp_back() {
+    let form = &forms::k::FORM;
+    let sent = |machine: &mut Machine| {
+        let from = machine.lamp.len();
+        for _ in 0..page::STALL_TICKS + 600 {
+            machine.advance_tick(true);
+            crate::core1::tick(machine, form);
+        }
+        let first = machine.lamp[from].0;
+        machine.lamp[from..].iter().map(|&(at, lit)| (at - first, lit)).collect::<Vec<_>>()
+    };
+    let mut machine = core1_machine();
+    machine.put(TICK_CELL, 700);
+    machine.put(form.core0 + core0::PHASE, phase::FAULT);
+    machine.put(form.record_a, 4);
+    crate::core1::tick(&mut machine, form);
+    let first = sent(&mut machine);
+    machine.advance_tick(false);
+    crate::core1::tick(&mut machine, form);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+    assert_eq!(sent(&mut machine), first);
+}

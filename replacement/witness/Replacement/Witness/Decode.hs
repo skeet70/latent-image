@@ -270,18 +270,19 @@ statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
 
 -- | `core1::Site`: the waits core 1 reports, as units of a bounded wait's frame.
 core1Sites :: [(Word32, String)]
-core1Sites = [(core1Vector, "core 1's IRQ vector"), (0x17, "core 1's lock acquire"), (core0InB, "core 0 in domain B's lock acquire")]
+core1Sites = [(core1Vector, "core 1's IRQ vector"), (0x17, "core 1's lock acquire"), (core0InB, "core 0 in domain B's lock acquire"), (core0Fault, "core 0 stopped after its fault")]
 
-core1Vector, core0InB :: Word32
+core1Vector, core0InB, core0Fault :: Word32
 core1Vector = 0x16
 core0InB = 0x19
+core0Fault = 0x1a
 
 -- | The words of a frame a bounded wait in loader B sends (`core1::frame`). Core 0's tick stood still for the whole wait.
 core1WaitFields :: [Word32] -> [(String, String)]
 core1WaitFields [] = []
 core1WaitFields (first : rest) =
   [("site", fromMaybe "" (lookup (codeUnit code) core1Sites)), (if onCore0 then "running" else "running_b", show (codeLine code))]
-    ++ [("tag", hex (codeTask code)) | codeUnit code == core1Vector]
+    ++ [("tag", hex (codeTask code)) | codeUnit code `elem` [core1Vector, core0Fault]]
     ++ take 1 [("status", hex word) | word <- rest]
     ++ zip (map (other ++) ["_exception", "_pc"] ++ ["lock_word", "waiter"]) (zipWith ($) [show, trappedText (fromMaybe 0 (listToMaybe (drop 1 rest))), hex, hex] (drop 1 rest))
   where

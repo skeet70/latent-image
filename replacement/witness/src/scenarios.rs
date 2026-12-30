@@ -307,6 +307,37 @@ pub fn wait_core0_in_b(half: u32) -> Scenario {
     })
 }
 
+/// Core 0 faults in a task and its tick stops: after its own frames core 1 sends core 0's class and pc, then its stream.
+pub fn core0_fault_then_core1(half: u32) -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.put(form.running[1], forms::TASK_TABLE_B + 87 * TASK_RECORD_BYTES);
+    machine.put(form.core0 + core0::PHASE, page::phase::FAULT);
+    machine.put(form.record_a, 4);
+    machine.put(form.record_a + 4 + 0x3c, 0x0072_1b10);
+    machine.put(TICK_CELL, 700);
+    let words = [
+        code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | core1::Site::Core0Fault.unit() << code::UNIT_SHIFT | 88 << code::LINE_SHIFT,
+        leaf::status(&mut machine, form).0 | page::status::SENT_BY_CORE1 | page::status::CORE0_TICK_STOPPED,
+        4,
+        0x0072_1b10,
+    ];
+    for _ in 0..page::STALL_TICKS + channel::slots(words.len() as u32) * half {
+        machine.advance_tick(true);
+        core1::tick(&mut machine, form);
+    }
+    let stream = Stream::core1(form);
+    let mut frames = vec![words.to_vec()];
+    for _ in 0..frame_ticks(form, half) {
+        machine.advance_tick(true);
+        core1::tick(&mut machine, form);
+        note_word(&mut machine, stream, half, &mut frames);
+    }
+    finish("core0-fault-then-core1", &machine, frames, Vec::new())
+}
+
 /// Core 0's ticks go on after core 1's stopped inside a wait at its acquire.
 pub fn core1_stopped(half: u32) -> Scenario {
     let form = &forms::k::CHECKED;
@@ -558,6 +589,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
         wait_core1_waits_acquire(half),
         wait_core0_in_b(half),
         core1_stopped(half),
+        core0_fault_then_core1(half),
         wait_self(half),
         wait_scheduler(half),
     ]

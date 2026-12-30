@@ -6,8 +6,8 @@ use crate::bus::{drive_lamp, Bus, CORE1_ACTIVE_LINES, CORE1_IRQ_NESTING, GLOBAL_
 use crate::channel;
 use crate::fault;
 use crate::form::Form;
-use crate::leaf;
-use crate::page::{self, code, core0, core1, owner, status, wait};
+use crate::leaf::{self, Stream};
+use crate::page::{self, code, core0, core1, frame as kind, owner, phase, status, wait};
 use crate::spin::{released, FRAME_WORDS};
 
 /// Tick-timer wraps before a wait looks at the tick cell, and between two looks.
@@ -22,6 +22,8 @@ pub enum Site {
     LockAcquire = 1,
     /// The same acquire on core 0, which enters it in the creates of domain B's objects.
     LockAcquireCore0 = 3,
+    /// No wait: core 0's tick stopped after its W2, and core 1's leaf took the lamp.
+    Core0Fault = 4,
 }
 
 impl Site {
@@ -32,7 +34,7 @@ impl Site {
 }
 
 // Bit 7, a panic's sixth unit bit, belongs to the lock tag here.
-const _: () = assert!(Site::LockAcquireCore0.unit() <= code::UNIT_MASK && crate::watch::UNIT == 0x16 + 2);
+const _: () = assert!(Site::Core0Fault.unit() <= code::UNIT_MASK && crate::watch::UNIT == 0x16 + 2);
 
 /// A wait on the lock word at `lock`. `caller` is the acquire's return address.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +52,9 @@ fn standby<B: Bus>(bus: &mut B, form: &Form) -> bool {
     bus.load32(form.running[1]) == STANDBY_TASK
 }
 
+/// The words of a frame that names no acquire.
+const SHORT_WORDS: u32 = 4;
+
 /// The frame of a wait on a word that reads `held`, and its length: the code word, the status word, the class word and
 /// saved pc of the other core's exception record, and for an acquire the word and the waiter's return address.
 #[inline(always)]
@@ -61,14 +66,15 @@ pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; 
     };
     let task = fault::task_id(bus.load32(form.running[own]), form.tasks[own]);
     let mut word = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | wait.site.unit() << code::UNIT_SHIFT | task << code::LINE_SHIFT;
-    if wait.site == Site::IrqVector {
+    let short = matches!(wait.site, Site::IrqVector | Site::Core0Fault);
+    if short {
         word |= held & code::TASK_MASK;
     }
     let (state, _) = leaf::status(bus, form);
     let class = bus.load32(record);
     let pc = if class == 0 { 0 } else { fault::saved_pc(bus, record + 4) };
     let words = [word, state | sender, class, pc, held, wait.caller];
-    (words, if wait.site == Site::IrqVector { 4 } else { 6 })
+    (words, if short { SHORT_WORDS } else { 6 })
 }
 
 /// After `EXPIRY_WRAPS` wraps of a wait that began with the tick cell's low half at `cell`: with the cell unmoved, claims the
@@ -158,5 +164,48 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) {
         bus.store32(block + core1::STALL, 0);
         return;
     }
-    leaf::core1_tick(bus, form);
+    leaf::core1_tick_with(bus, form, |bus| {
+        if !fault_step(bus, form) {
+            leaf::core1_step(bus, form);
+        }
+    });
+}
+
+/// One tick of the frame core 1 sends once, before its stream, when core 0 stopped after its W2: core 0's class and pc. False
+/// once it is sent, and when core 0 stopped without a fault.
+#[inline(never)]
+fn fault_step<B: Bus>(bus: &mut B, form: &Form) -> bool {
+    let stream = Stream::core1(form);
+    if bus.load32(stream.cycle) != 0 || bus.load32(form.core0 + core0::PHASE) != phase::FAULT {
+        return false;
+    }
+    let words_at = form.core1 + core1::SPIN_FRAME;
+    let mut slot = bus.load32(stream.slot);
+    if bus.load32(stream.frame) != kind::CORE0_FAULT << 16 | SHORT_WORDS {
+        let held = bus.load32(GLOBAL_LOCK);
+        let (words, count) = frame(bus, form, Wait { site: Site::Core0Fault, lock: GLOBAL_LOCK, caller: 0 }, held);
+        for (index, word) in words.iter().enumerate() {
+            bus.store32(words_at + 4 * index as u32, *word);
+        }
+        bus.store32(stream.frame, kind::CORE0_FAULT << 16 | count);
+        slot = 0;
+    } else {
+        let left = bus.load32(stream.countdown);
+        if left > 1 {
+            bus.store32(stream.countdown, left - 1);
+            return true;
+        }
+        if slot >= channel::slots(SHORT_WORDS) {
+            return false;
+        }
+    }
+    let word = match channel::position(slot) {
+        Some((index, _, _)) => bus.load32(words_at + 4 * index),
+        None => 0,
+    };
+    bus.store32(stream.slot, slot + 1);
+    let half = leaf::half_bit(bus, form);
+    bus.store32(stream.countdown, half);
+    leaf::drive(bus, form, channel::lit(word, slot));
+    true
 }

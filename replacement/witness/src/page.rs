@@ -178,6 +178,8 @@ pub mod frame {
     pub const FAULT: u32 = 2;
     /// The runtime-helper check's frame.
     pub const CHECK: u32 = 3;
+    /// Core 1's frame of core 0's fault (`core1::Site::Core0Fault`).
+    pub const CORE0_FAULT: u32 = 4;
 }
 
 /// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
