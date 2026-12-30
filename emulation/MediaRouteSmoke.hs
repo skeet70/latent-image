@@ -2076,20 +2076,39 @@ checkFileServiceGuest bridge journal plan service = do
     ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)
     , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
 
--- | Each key `browsePause` seconds after the last, with the frame it leaves and the witness's trigger words before the first
--- key and after each.
+-- | Each key `browsePause` seconds after the last. The frame and the witness's trigger words are taken before the first key and
+-- `pictureDelay` kernel ticks after the tick each press began in.
 browse :: Recorder -> Bridge -> [T.Text] -> IO [Value]
 browse _ _ [] = pure []
 browse recorder bridge names = do
   first <- stepRecord bridge "photo-0"
   (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
-    seconds <- replicateM browsePause (idleSecond recorder bridge >> wakeRecord bridge)
+    seconds <- replicateM (if index == 1 then browsePause else browsePause - pictureDelay `div` 100)
+      (idleSecond recorder bridge >> wakeRecord bridge)
+    begun <- kernelTick bridge
     pressed <- if name == "wait" then pure KM.empty else key bridge name
+    idleUntil recorder bridge (begun + fromIntegral pictureDelay)
     record <- stepRecord bridge (T.pack ("photo-" ++ show index))
     pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
-browsePause :: Int
+-- | In seconds and in kernel ticks.
+browsePause, pictureDelay :: Int
 browsePause = 5
+pictureDelay = 100
+
+kernelTick :: Bridge -> IO Word32
+kernelTick bridge = (`littleWord` 0) <$> readMemory bridge 0x400c0800 4
+
+-- | Idles to the kernel tick @end@, which may not have passed.
+idleUntil :: Recorder -> Bridge -> Word32 -> IO ()
+idleUntil recorder bridge end = do
+  now <- kernelTick bridge
+  require (now <= end) ("kernel tick " ++ show now ++ " is past " ++ show end)
+  when (now < end) $ do
+    case recorder of
+      EachTick _ -> idleTick recorder bridge
+      Unrecorded -> () <$ call bridge (command "idle-ticks" ["ticks" .= (120000 * fromIntegral (min 25 (end - now)) :: Int)])
+    idleUntil recorder bridge end
 
 -- | `EachTick` keeps a `wakeRecord` for each kernel tick, latest first.
 data Recorder = Unrecorded | EachTick (IORef [Value])
@@ -2138,7 +2157,7 @@ toTerminal recorder after bridge = go (300 :: Int) where
 wakeRecord :: Bridge -> IO Value
 wakeRecord bridge = do
   let words' at count = (\bytes -> map (littleWord bytes) [0, 4 .. 4 * count - 4]) <$> readMemory bridge at (4 * fromIntegral count)
-  tick <- (`littleWord` 0) <$> readMemory bridge 0x400c0800 4
+  tick <- kernelTick bridge
   rows <- words' 0xb200ec 4
   message <- words' 0x15c20c4 1
   trigger <- words' 0xb20638 3
