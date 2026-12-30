@@ -3781,6 +3781,10 @@ main = getArgs >>= \args -> case args of
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
+  ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
+    (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
+    parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
