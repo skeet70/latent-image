@@ -1244,6 +1244,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         eprintln!("injected SD faults: {faults:?}");
         machine.inject_read_faults(faults)?;
     }
+    // `XM1_SCANOUT_SD_WRITE_FAULTS=FIRST:COUNT:TIMES` fails the next TIMES writes that touch those sectors.
+    if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_WRITE_FAULTS") {
+        let fault = spec.parse::<fujimod_xm1::sd_host::WriteFault>()?;
+        eprintln!("injected SD write fault: {fault:?}");
+        let node = machine.session.node(&machine.document.sd.0)?;
+        machine.session.board.device_input::<fujimod_xm1::sd_host::SdHost, _>(node, |host, _| { host.fail_writes(fault); Ok(()) })?;
+    }
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
