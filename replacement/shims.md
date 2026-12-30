@@ -67,6 +67,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/startup_services:start-image` | Production | startup_services | 2 | reported |
+| `//replacement/startup_services:wrappers-image` | Production | startup_services | 2 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
 | `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 | reported |
 | `//replacement/runtime_helpers:image4-integer` | Production | runtime_helpers | 1 | reported |
@@ -1373,6 +1375,19 @@ Classification: `linked`. [Declarations](startup_dispatch/shims.json).
 | `xm1_startup_dispatch` and `xm1_startup_dispatch_entry` in `entry.S`/`src.rs`, placed by `startup-dispatch.ld` | veneer or carrier at a stock address | the stock phase entry at `0x69cdf8` | no | the phase entry is owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_startup_clear`, `xm1_startup_install`, `xm1_startup_mode`, `xm1_startup_submit` retained services | trampoline into retained stock | stock startup clear/install/mode/submit services | no | those services are owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Import, 4 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
+
+## startup_services
+
+Image 4's start-up phases, the kernel install and the message, handle and delay wrappers, in the stock extents they replace.
+
+Classification: `linked`. [Declarations](startup_services/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The six wrapper entries, each at its stock address by `wrappers.ld` | stock-ABI export | stock's callers in images 4 and 5 | partly | every caller uses the kernel's typed interface | required | unestablished | `//replacement/startup_services:wrappers-image` (Export, 6 symbols, 0 definite references) |
+| Copy, error and log services in `src/stock.rs` | trampoline into retained stock | copy 0x722054, error report 0x723398, loader A's log 0x41a34 | partly | the wrappers link the owned copy, error and log crates | required | unestablished | `//replacement/startup_services:wrappers-image` (Import, 3 symbols, 0 definite references) |
+| `xm1_start_phase` at 0x69cdf8 by `start.ld` | stock-ABI export | loader A's call into image 4 | no | the loader links the start-up phases | required | unestablished | `//replacement/startup_services:start-image` (Export, 1 symbols, 0 definite references) |
+| Task bodies, creation, fill and cache services in `src/stock.rs` | trampoline into retained stock | Root 0x69d160, idle 0x69cbf0, standby 0x69cd58, exception report 0x69cc6c, preload 0x657184, fill 0x7221a0, creation 0x725dd8, cache 0x42634 | partly | the start-up phases link the task and kernel crates | required | unestablished | `//replacement/startup_services:start-image` (Import, 8 symbols, 0 definite references) |
 
 ## stock_compare
 

@@ -2058,6 +2058,47 @@
       "expected_sha256": "f783ed3e430dfe48fcfb5ac4f28421a8e63cf3065f5ae0a5a113ae59ac13b1ac"
     },
     {
+      "id": "//replacement/startup_services:start-image",
+      "elf": "replacement/startup_services/start-image.elf",
+      "units": [
+        "startup_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/startup_services/start.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_clean",
+        "xm1_stock_create",
+        "xm1_stock_exception_report",
+        "xm1_stock_fill",
+        "xm1_stock_idle",
+        "xm1_stock_preloaded",
+        "xm1_stock_root",
+        "xm1_stock_standby"
+      ],
+      "expected_sha256": "4a90c59358699b424d0fa46d3fce983af457cb1960f5075371efc0c680a70468"
+    },
+    {
+      "id": "//replacement/startup_services:wrappers-image",
+      "elf": "replacement/startup_services/wrappers-image.elf",
+      "units": [
+        "startup_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/startup_services/wrappers.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_copy",
+        "xm1_stock_error",
+        "xm1_stock_log"
+      ],
+      "expected_sha256": "38526ad75bc4ac57cc95875c087507e667429de7241cb24f636da18dac4d05e4"
+    },
+    {
       "id": "//replacement/task1_actor:task1-actor-image",
       "elf": "replacement/task1_actor/task1-actor-image.elf",
       "units": [
@@ -2742,7 +2783,7 @@
         "xm1_rtos_scheduler_stock_raise_irq",
         "xm1_spin_acquire"
       ],
-      "expected_sha256": "c4255b55bd2092b3efab5b70ed8441a5b3373ec954b9f58c66f4a586c85b2fb8",
+      "expected_sha256": "69c986991a24277bbf05a076d3d2b2f27af85acaaae7a3d8bbfa883c65fb8041",
       "range_rule": "enforced"
     },
     {
