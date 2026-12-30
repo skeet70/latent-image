@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 | Kd3a | Kd3b | Kd4a deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 | Kd3a | Kd3b | Kd4a | Kd4b deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -24,6 +24,7 @@ parsePlan name = case name of
   "kd3a" -> Just Kd3a
   "kd3b" -> Just Kd3b
   "kd4a" -> Just Kd4a
+  "kd4b" -> Just Kd4b
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -67,9 +68,9 @@ playWindows plan receipt =
     Root1 -> rootWindows
     Kd3a -> rootWindows ++ domainBWindows
     Kd3b -> schedulerWindows
-    Kd4a -> schedulerWindows ++
-      -- The page's first word with B's block, `interrupt_progress`; stock's count of enters without a handler, `0x400e44bc`.
-      [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler" ]
+    Kd4a -> interruptWindows
+    Kd4b -> interruptWindows ++
+      [ Window 0x40b20f00 0xc0 "domain A's interrupt-control counters", Window 0x400544fc 4 "core 0's enters without a handler" ]
   where alias = receipt + 0x40000000
 
 -- | RT1's windows with the loader's receipt and the routing session.
@@ -103,6 +104,12 @@ rootWindows = routedWindows ++
       , Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
       , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
       , Window 0x008e1f5c 4 "lens driver's power flag" ]
+
+-- | KD4a's windows: a page of `interrupt_progress` starts with its first word and holds a block for each loader. Stock counts
+-- the enters without a handler itself.
+interruptWindows :: [Window]
+interruptWindows = schedulerWindows ++
+  [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler" ]
 
 -- | KD3b's windows.
 schedulerWindows :: [Window]

@@ -37,6 +37,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.DomainB as DomainB
+import qualified Replacement.RootTask.PrimaryInterrupts as PrimaryInterrupts
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
@@ -2320,6 +2321,8 @@ data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | Retir
   -- `+0x200`, `LeaveHang` stops there and `LeaveFault` is undefined there, `EnterRefused` finds no handler and `DoorbellKept`
   -- clears no pending doorbell.
   | LeaveOpen | LeaveHang | LeaveFault | EnterRefused | DoorbellKept
+  -- On an image with KD4b, the first two in core 0's.
+  | PrimaryLeaveOpen | PrimaryLeaveHang
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2353,6 +2356,8 @@ witnessControlName LeaveHang = "irq-leave-hang"
 witnessControlName LeaveFault = "irq-leave-fault"
 witnessControlName EnterRefused = "irq-enter-refused"
 witnessControlName DoorbellKept = "irq-doorbell-kept"
+witnessControlName PrimaryLeaveOpen = "irq-a-leave-open"
+witnessControlName PrimaryLeaveHang = "irq-a-leave-hang"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2386,6 +2391,8 @@ controlLine LeaveHang = 0
 controlLine LeaveFault = 0
 controlLine EnterRefused = 0
 controlLine DoorbellKept = 0
+controlLine PrimaryLeaveOpen = 0
+controlLine PrimaryLeaveHang = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2537,24 +2544,30 @@ controlPatches control = case control of
     back <- branch Jump (interruptSite + 4 * fromIntegral (length code)) 0xd27b8
     Right [(0xd0b3c, [identity], [raise]), placed interruptSite (code ++ [back])]
   -- r2 is 0 and r0 the bank; r3 and the flags are free. strne; beq .; or bne over udf.
-  LeaveOpen -> atLeave [0x15802200]
-  LeaveHang -> atLeave [0x0afffffe, 0xe5802200]
+  LeaveOpen -> atLeave leftOpen
+  LeaveHang -> atLeave hung
   LeaveFault -> atLeave [0x1a000000, 0xe7f0def0, 0xe5802200]
   -- ldr r0, [r12, #0x200] first; r1 is free. moveq r0, #0.
-  EnterRefused -> patched 0xd30cc 0xe59c0200 ([0xe59c0200] ++ counted 1 0x40b24f80 ++ [0xe3510ffa, 0x03a00000])
+  PrimaryLeaveOpen -> atPrimaryLeave leftOpen
+  PrimaryLeaveHang -> atPrimaryLeave hung
+  EnterRefused -> patched interruptSite 0xd30cc 0xe59c0200 ([0xe59c0200] ++ counted 1 0x40b24f80 ++ [0xe3510ffa, 0x03a00000])
   -- r2 is the bit and r0, r1 its address; lr is saved. strlo.
-  DoorbellKept -> patched 0xd9884 0xe7802101 (counted 14 0x40b24f94 ++ [0xe35e0064, 0x37802101])
+  DoorbellKept -> patched interruptSite 0xd9884 0xe7802101 (counted 14 0x40b24f94 ++ [0xe35e0064, 0x37802101])
   where
     -- Trap fill of loader B behind KD4a's bodies.
     interruptSite = 0xd99b0
-    atLeave code = patched 0xd32a4 0xe5802200 (counted 3 0x40b24f84 ++ [0xe3530ffa] ++ code)
+    atLeave code = patched interruptSite 0xd32a4 0xe5802200 (counted 3 0x40b24f84 ++ [0xe3530ffa] ++ code)
+    -- Loader A's leave, and trap fill behind KD4b's bodies.
+    atPrimaryLeave code = patched 0x499f0 0x432ac 0xe5802200 (counted 3 0x40b20f44 ++ [0xe3530ffa] ++ code)
+    leftOpen = [0x15802200]
+    hung = [0x0afffffe, 0xe5802200]
     -- One of `interrupt_progress`' counts of core 1 in the register: movw, movt, ldr.
     counted rd at = [movw rd at, movt rd at, 0xe5900000 .|. rd `shiftL` 16 .|. rd `shiftL` 12]
-    -- The word at the site becomes a branch to the code, which goes on behind the site.
-    patched site old code = do
-      away <- branch Jump site interruptSite
-      back <- branch Jump (interruptSite + 4 * fromIntegral (length code)) (site + 4)
-      Right [(site, [old], [away]), placed interruptSite (code ++ [back])]
+    -- The word at the site becomes a branch to the code at @fill@, which goes on behind the site.
+    patched fill site old code = do
+      away <- branch Jump site fill
+      back <- branch Jump (fill + 4 * fromIntegral (length code)) (site + 4)
+      Right [(site, [old], [away]), placed fill (code ++ [back])]
     schedulerLock = 0x400e4580
     -- mrs r3, cpsr; cpsid i
     mask = [0xe10f3000, 0xf10c0080]
@@ -3458,6 +3471,23 @@ stageColdRootImage step form control bootPath sysPath prefix = do
         , "crc32" .= R.crc32 (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
+-- | KD4b: loader A's owned interrupt control over an image that holds KD4a.
+stageColdPrimaryInterrupts :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPrimaryInterrupts loaderPath bootPath sysPath linkPath = do
+  stock <- H.readRegular 0x10000 loaderPath
+  H.ensure (sha stock == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") "loader A is not the pinned 1.50 loader"
+  bytes <- H.readRegular 0x4000000 linkPath
+  link <- checked (DomainB.linked bytes)
+  parent <- H.readRegular 0x2000000 bootPath
+  made <- checked (PrimaryInterrupts.primaryInterruptChanges stock parent link)
+  composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
+  let stray = DomainB.strayReferences composed [(DomainB.InterruptControl, link)] (DomainB.replacedRuns made)
+  H.ensure (null stray) ("words name the inside of a replaced run: " ++ unwords [showHex at ("->" ++ showHex to "") | (at, to) <- take 24 stray])
+  stageColdChanges "cold-primary-interrupts-sd.json" TwinKeepsParent
+    [ "link_sha256" .= sha bytes
+    , "replaced" .= [object ["start" .= low, "end" .= high] | (_, (low, high)) <- DomainB.replacedRuns made] ]
+    (\boot -> (,) [] . DomainB.changesMade <$> PrimaryInterrupts.primaryInterruptChanges stock boot link) bootPath sysPath bootPath
+
 -- | `DomainB.domainBChanges`; the twin is the parent, whose domain A is owned. @links@ are `UNIT=ELF`, each unit once.
 stageColdDomainB :: DomainB.Step -> FilePath -> FilePath -> FilePath -> [String] -> IO ()
 stageColdDomainB step loaderPath bootPath sysPath links = do
@@ -3871,6 +3901,7 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
   "cold-domain-b" : "kd3a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Families loader parentBoot parentSys links
   "cold-domain-b" : "kd3b" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Scheduler loader parentBoot parentSys links
+  ["cold-primary-interrupts", loader, parentBoot, parentSys, linkPath] -> stageColdPrimaryInterrupts loader parentBoot parentSys linkPath
   "cold-domain-b" : "kd4a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Interrupts loader parentBoot parentSys links
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
@@ -3943,7 +3974,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
       ,"       stage-root-telemetry cold-scheduler PARENT_FFBOOT PARENT_FFSYS K9_A_PREFIX"
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

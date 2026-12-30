@@ -243,17 +243,21 @@ acquireLoop = 0xd39b0
 -- adds to a base or indexes one with is an offset.
 strayReferences :: B.ByteString -> [(Unit, Linked)] -> [(Unit, (Word32, Word32))] -> [(Word32, Word32)]
 strayReferences boot links runs = [(site, target) | (site, word, target) <- named ++ paired, target .&. 3 == 0, (site, word) `notElem` numbers, not (word == shotRecord && site >= snd bankRange && site < 0xbf1a00)
-  , not (maybe False (within site) (bodyRange Core1Witness) && target `elem` acquireHeads), not (ownLabel site target)]
+  , not (maybe False (within site) (bodyRange Core1Witness) && target `elem` acquireHeads), not (ownLabel site target), not (within site rootCode && target `elem` sectionOffsets)]
   where
     named = [(Census.referenceSite r, Census.referenceWord r, Census.referenceTarget r) | r <- Census.references inCode images extents]
     paired = [(site, target, target) | (site, target, Pointer) <- movePairs boot, any (\e -> Census.extentLow e <= target && target < Census.extentHigh e && target /= Census.extentEntry e && not (within site (Census.extentLow e, Census.extentHigh e))) extents]
     ownLabel site target = or [target `elem` linkedLabels link | (unit, link) <- links, maybe False (within site) (bodyRange unit)]
     images = [(base, B.take (fromIntegral size) (B.drop (fromIntegral base) boot)) | (base, size) <- censusImages]
+    -- Root's text and data. Offsets its camera code adds to a data section's address (`saclac/calc/src/stock/motion.rs`).
+    rootCode = (0xb3e000, 0xbe45d8)
+    sectionOffsets = [0x43334, 0x45694, 0x456a0]
     -- An offset into the shot's job, which Root adds to the job's address.
     shotRecord = 0xdbf58
     -- A word of a table of random words, 900,000 in a table of round numbers, codes in two tables of codes and pointers, the
-    -- size of a 416 by 208 buffer of 10 bytes a pixel, and a coefficient in a table of signed ones.
-    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9fd0, 0xd3008), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (0xd94754, 0xd3008), (0xe4953c, 0xd3400), (0x10a6ad4, 0xd30dc)]
+    -- size of a 416 by 208 buffer of 10 bytes a pixel, a coefficient in a table of signed ones, a table's value, and the bit
+    -- mask 0x41110 twice.
+    numbers = [(0x12e9a88, 0x43404), (0x11f64fc, 0x41110), (0x11f6534, 0x41110), (0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9fd0, 0xd3008), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (0xd94754, 0xd3008), (0xe4953c, 0xd3400), (0x10a6ad4, 0xd30dc)]
     inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
     extents = concat [pieces (unit, span') | (unit, span') <- runs]
     pieces (unit, (low, high)) =

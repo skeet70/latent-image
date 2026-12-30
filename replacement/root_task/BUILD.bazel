@@ -136,6 +136,7 @@ haskell_binary(
         ":held-loops",
         ":in-place",
         ":domain-b",
+        ":primary-interrupts",
         ":helper-check",
         ":lamp-frames",
         ":nand-guards",
@@ -305,6 +306,34 @@ haskell_library(
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
         "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_library(
+    name = "primary-interrupts",
+    srcs = ["Replacement/RootTask/PrimaryInterrupts.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "primary-interrupts-tests",
+    srcs = ["PrimaryInterruptsTests.hs"],
+    main_file = "PrimaryInterruptsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":primary-interrupts",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 
