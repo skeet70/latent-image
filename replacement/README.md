@@ -973,6 +973,16 @@ Scope: Host-only X-M1 1.50 (stock DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f51512
 
 <!-- /evidence-record E-PLAYBACK-MACHINES-CARRIER-150 -->
 
+## Player
+
+`replacement/player` (crate `xm1_player`) is the hardware-free part of the owned player that is to replace the playback machines (#117). It holds the picture's placement (stock `0x1231450`, `0x12320ec`), the split and the engine words of the scaler and copy-engine requests (`0x122062c`, `0x1220914`, `0x1220cc8`), the borders (`0x125acbc`, `0x125a940`), the zoom steps (`0xeb88a0`) and the session with its commands, faults and request numbers. No image links it yet.
+
+`stock_tests.rs` checks requests against values that stock's code gave for the same input. `session_tests.rs` checks the session through its commands, answers and reports.
+
+```sh
+devenv shell -- host-build build //replacement/player:all
+```
+
 ## DCF numbering
 
 `replacement/dcf_numbering` (crate `xm1_dcf_numbering`) owns the image-4 choice and persistence of DCF folder and file numbers for saved images: the prefix mode `0x70f790`, name check `0x70f840`, FRAME NO. apply `0x70faa0`, selected-group numbers `0x70fb68`, next base name `0x70fbfc` (`L:\DCIM\NNN_SSSSS\PPPPFFFF`), numbering after a written file closes `0x71141c`, persisted pair read `0x7159f8` and write `0x715a2c`, folder creation `0x716184` and last-used pair `0x716324`. The contract and the rest of the save path are in [the capture save report](../reports/capture-save-path.md).
