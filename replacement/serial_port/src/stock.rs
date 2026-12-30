@@ -4,6 +4,7 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
 const FIRST_PORT_SEMAPHORE: u32 = 21;
+const MISSING_PORT_SEMAPHORE: u32 = 0x64_cd50;
 const FOREVER: i32 = -1;
 const LATCHES: u32 = 0xfff8_9000;
 
@@ -36,10 +37,14 @@ impl Platform for Camera {
         unsafe { write_volatile(latch as *mut u32, 0x1_0000 << select.bit | u32::from(high) << select.bit) }
     }
     fn delay(&mut self, microseconds: u8) { unsafe { xm1_serial_spin(u32::from(microseconds)) } }
+    #[cfg(feature = "without_pauses")]
+    fn pause(&mut self, _: Pause) {}
+    #[cfg(not(feature = "without_pauses"))]
     fn pause(&mut self, pause: Pause) {
         unsafe { asm!("1: subs {rounds}, {rounds}, #1", "bne 1b", rounds = inout(reg) pause.0 => _, options(nomem, nostack)) }
     }
     fn acquire(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_wait(FIRST_PORT_SEMAPHORE + port as u32, FOREVER) }) }
+    fn acquire_missing_port(&mut self) { unsafe { xm1_serial_wait(MISSING_PORT_SEMAPHORE, FOREVER) }; }
     fn release(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_signal(FIRST_PORT_SEMAPHORE + port as u32) }) }
     fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused> {
         unsafe {

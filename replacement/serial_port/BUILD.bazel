@@ -5,24 +5,29 @@ package(default_visibility = ["//visibility:public"])
 
 _MODULES = ["src/descriptor.rs", "src/port.rs", "src/stock.rs", "src/tests.rs"]
 
-xm1_rust_staticlib(
-    name = "in-place-rust",
-    src = "src/lib.rs",
-    crate_name = "xm1_serial_port",
-    data = _MODULES,
-    opt_level = "2",
-    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
-    rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
-)
-
-xm1_rust_elf(
-    name = "in-place-image",
-    rust_staticlib = ":in-place-rust",
-    entry = "xm1_serial_open",
-    link_script = "in-place.ld",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
-    link_map = True,
-)
+# `-without-pauses` is the control the replay must refuse for its spacing.
+[(
+    xm1_rust_staticlib(
+        name = "in-place-rust" + suffix,
+        src = "src/lib.rs",
+        crate_name = "xm1_serial_port",
+        data = _MODULES,
+        opt_level = "2",
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"] + flags,
+        rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+    ),
+    xm1_rust_elf(
+        name = "in-place-image" + suffix,
+        rust_staticlib = ":in-place-rust" + suffix,
+        entry = "xm1_serial_open",
+        link_script = "in-place.ld",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_map = True,
+    ),
+) for suffix, flags in [
+    ("", []),
+    ("-without-pauses", ["--cfg", "'feature=\"without_pauses\"'"]),
+]]
 
 xm1_rust_host_test(
     name = "host-tests",

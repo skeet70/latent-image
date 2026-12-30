@@ -35,6 +35,8 @@ const STACK: u32 = 0x60020000;
 const STACK_BYTES: usize = 0x400;
 const FIFO: u32 = 0x0c;
 const ACKNOWLEDGE: u32 = 0x3311;
+/// `bne` to the instruction before it.
+const LOOP_BACK: u32 = 0x1afffffd;
 const NOISE_STACK: u32 = 0xa5a5a5a5;
 const REFUSAL: i32 = -50;
 /// The kernel has semaphores 1 to 97.
@@ -105,7 +107,9 @@ struct State {
     masked: bool,
     masks: usize,
     instructions: usize,
-    /// Each register store with the instructions run before it.
+    /// The instructions, with a round of a pause's two-instruction loop as one.
+    paced: usize,
+    /// `paced` before each register store.
     stores: Vec<usize>,
     lowest: u32,
     executed: BTreeSet<u32>,
@@ -119,6 +123,11 @@ fn set(cpu: &dyn Cpu, register: Register, value: u32) -> Result<()> { cpu.write_
 fn get(cpu: &dyn Cpu, register: Register) -> Result<u32> {
     let mut bytes = [0; 4];
     cpu.read_register(register, &mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+fn word(cpu: &dyn Cpu, address: u32) -> Result<u32> {
+    let mut bytes = [0; 4];
+    cpu.read_memory(u64::from(address), &mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
 fn words(cpu: &dyn Cpu, address: u32, bytes: usize) -> Result<Vec<u32>> {
@@ -158,7 +167,7 @@ impl State {
             if recorded != Some(access) { return Err(format!("does {access:x?} where the recording has {recorded:x?}")); }
         }
         self.effects.push(Effect::Device(access));
-        self.stores.push(self.instructions);
+        self.stores.push(self.paced);
         Ok(())
     }
 }
@@ -208,6 +217,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         return set(cpu, arm::CORE[0], if refused { REFUSAL as u32 } else { answer });
     }
     state.instructions += 1;
+    if word(cpu, pc)? != LOOP_BACK { state.paced += 1; }
     state.lowest = state.lowest.min(get(cpu, arm::CORE[13])?);
     state.executed.insert(pc);
     Ok(())
@@ -217,8 +227,8 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
 struct Mutation { address: u32, word: u32 }
 struct Images<'a> { stock: &'a [u8], link: Option<&'a [(u32, Vec<u8>)]> }
 
-struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32,
-    /// The instructions run before each register store.
+struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, paced: usize, masks: usize, stack: u32,
+    /// `paced` before each register store.
     stores: Vec<usize> }
 
 impl Guest {
@@ -237,7 +247,7 @@ impl Guest {
         if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
         for entry in SERVICES.map(|(entry, _, _)| entry).into_iter().chain([MASK, UNMASK, END]) { put(&*cpu, entry, &[RETURN])?; }
         let state = Box::new(UnsafeCell::new(State { registers: Registers::Noise(1), effects: Vec::new(), refuse: None, masked: false, masks: 0,
-            instructions: 0, stores: Vec::new(), lowest: u32::MAX, executed: BTreeSet::new(), failure: None }));
+            instructions: 0, paced: 0, stores: Vec::new(), lowest: u32::MAX, executed: BTreeSet::new(), failure: None }));
         let mut contexts: Vec<Box<Context>> = [0, PORTS, LATCHES].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         for context in &mut contexts {
             let data = (&raw mut **context).cast();
@@ -280,7 +290,7 @@ impl Guest {
             _ => [handle, step.argument, 0],
         };
         let state = self.state.get_mut();
-        *state = State { registers, effects: Vec::new(), refuse: step.refuse, masked: false, masks: 0, instructions: 0, stores: Vec::new(), lowest: u32::MAX,
+        *state = State { registers, effects: Vec::new(), refuse: step.refuse, masked: false, masks: 0, instructions: 0, paced: 0, stores: Vec::new(), lowest: u32::MAX,
             executed: std::mem::take(&mut state.executed), failure: None };
         let cpu = &*self.cpu;
         put(cpu, OUTPUT, &[0x5a5a5a5a; 8])?;
@@ -305,7 +315,7 @@ impl Guest {
         table[LONGEST_WAITS].fill(0);
         if step.kind == Kind::Open && output[0] != 0x5a5a5a5a { self.handles.push(output[0]); }
         let seen = Seen { stores: std::mem::take(&mut state.stores), result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
-            instructions: state.instructions, masks: state.masks, stack: STACK - state.lowest.min(STACK) };
+            instructions: state.instructions, paced: state.paced, masks: state.masks, stack: STACK - state.lowest.min(STACK) };
         if matches!(step.kind, Kind::Stop | Kind::Close) { self.check_waits(&seen.effects, &seen.longest_waits)?; }
         Ok(seen)
     }
@@ -322,17 +332,12 @@ fn acknowledgement(before: &Effect, stock: &Effect, owned: &Effect) -> bool {
 }
 
 #[derive(Default, Serialize)]
-struct Allowed { acknowledgements: usize, missing_ports: usize }
+struct Allowed { acknowledgements: usize }
 
 fn difference(step: Step, stock: &Seen, owned: &Seen, allowed: &mut Allowed) -> Option<&'static str> {
     if stock.result != owned.result { return Some("result"); }
     if stock.output != owned.output { return Some("output"); }
     if stock.state != owned.state { return Some("port table"); }
-    let missing_port = step.kind == Kind::Open && matches!(step.argument, 2 | 5..=8);
-    if missing_port && owned.effects.is_empty() && matches!(stock.effects[..], [Effect::Service { entry: WAIT, .. }]) {
-        allowed.missing_ports += 1;
-        return None;
-    }
     if stock.effects.len() != owned.effects.len() { return Some("number of effects"); }
     for (index, (before, after)) in stock.effects.iter().zip(&owned.effects).enumerate() {
         if before == after { continue; }
@@ -374,7 +379,7 @@ type Costs = BTreeMap<Kind, Cost>;
 /// A register store by its number in its call.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 struct Store { call: Kind, number: usize }
-/// The fewest instructions between two stores, without those of the mask and delay services, and ours' largest shortfall.
+/// The fewest paced instructions between two stores, without those of the mask and delay services, and ours' largest shortfall.
 #[derive(Clone, Copy, Serialize)]
 struct Space { from: Store, to: Store, stock: usize, owned: usize, shortfall: usize }
 #[derive(Default, Serialize)]
@@ -402,8 +407,8 @@ impl Spacing {
             }
         }
         self.last = match (before, self.last) {
-            (Some((store, stock_at, owned_at)), _) => Some((store, stock.instructions - stock_at, owned.instructions - owned_at)),
-            (None, last) => last.map(|(store, stock_since, owned_since)| (store, stock_since + stock.instructions, owned_since + owned.instructions)),
+            (Some((store, stock_at, owned_at)), _) => Some((store, stock.paced - stock_at, owned.paced - owned_at)),
+            (None, last) => last.map(|(store, stock_since, owned_since)| (store, stock_since + stock.paced, owned_since + owned.paced)),
         };
     }
     fn never_closer(&self) -> bool { self.within_calls.iter().chain(&self.across_calls).all(|space| space.shortfall == 0) }
@@ -424,7 +429,7 @@ fn recorded(rows: &[Row], from: usize, to: usize) -> Result<Vec<Recorded>> {
     for row in rows.get(from..to).ok_or("the checkpoints leave the recording")? {
         let Some(kind) = Kind::at(row.pc).filter(|_| row.cpu == 0) else { continue };
         let port = (SPI1.0..SPI1.1).contains(&row.address);
-        if !port && row.value & SPI1_SELECT == 0 { continue; }
+        if !port && (row.address < LATCHES || row.value & SPI1_SELECT == 0) { continue; }
         if row.pc == kind.first_access() && !(kind == Kind::Open && row.write) { calls.push(Recorded { step: Step::new(kind, Handle::Latest, 0), rows: Vec::new() }); }
         let Some(call) = calls.last_mut() else { continue };
         if call.step.kind != kind { return Err(format!("{kind:?} continues at {:#x} inside {:?}", row.pc, call.step.kind)); }

@@ -47,6 +47,7 @@ impl Platform for Bench {
     fn delay(&mut self, _: u8) {}
     fn pause(&mut self, _: Pause) {}
     fn acquire(&mut self, port: Port) -> Result<(), Refused> { if self.held.insert(port.index()) { Ok(()) } else { Err(Refused) } }
+    fn acquire_missing_port(&mut self) {}
     fn release(&mut self, port: Port) -> Result<(), Refused> { if self.held.remove(&port.index()) { Ok(()) } else { Err(Refused) } }
     fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused> {
         if handles[port.index()].get() != 0 { return Err(Refused); }

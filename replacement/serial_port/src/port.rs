@@ -114,21 +114,21 @@ pub(crate) enum DmaKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Refused;
 
-/// Rounds of two instructions.
+/// Loop rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pause(pub(crate) u32);
-/// With these, no two register writes of a transfer are fewer instructions apart than stock's.
-const BEFORE_UPDATE: Pause = Pause(8);
-const BEFORE_FORMAT_UPDATE: Pause = Pause(14);
-const BEFORE_CONFIGURE: Pause = Pause(45);
-const BEFORE_SELECT: Pause = Pause(76);
-const BEFORE_ACKNOWLEDGE: Pause = Pause(46);
-const BEFORE_WORD: Pause = Pause(3);
-const AFTER_STATUS: Pause = Pause(53);
-const AFTER_RECEIVE: Pause = Pause(33);
-const BEFORE_STOP: Pause = Pause(28);
-const BEFORE_DESELECT: Pause = Pause(40);
-const BEFORE_CLOSE: Pause = Pause(28);
+/// With these, and a round counted as one instruction, no two register writes of a transfer are closer than stock's.
+const BEFORE_UPDATE: Pause = Pause(16);
+const BEFORE_FORMAT_UPDATE: Pause = Pause(28);
+const BEFORE_CONFIGURE: Pause = Pause(90);
+const BEFORE_SELECT: Pause = Pause(152);
+const BEFORE_ACKNOWLEDGE: Pause = Pause(92);
+const BEFORE_WORD: Pause = Pause(6);
+const AFTER_STATUS: Pause = Pause(106);
+const AFTER_RECEIVE: Pause = Pause(66);
+const BEFORE_STOP: Pause = Pause(56);
+const BEFORE_DESELECT: Pause = Pause(80);
+const BEFORE_CLOSE: Pause = Pause(56);
 
 /// What `mask` returned, for `unmask`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +143,8 @@ pub(crate) trait Platform {
     fn delay(&mut self, microseconds: u8);
     fn pause(&mut self, pause: Pause);
     fn acquire(&mut self, port: Port) -> Result<(), Refused>;
+    /// Stock's wait for port 4, on the word after its semaphore numbers. The kernel refuses it and logs.
+    fn acquire_missing_port(&mut self);
     fn release(&mut self, port: Port) -> Result<(), Refused>;
     /// Fills the port's handle word unless it is taken.
     fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused>;
@@ -213,7 +215,10 @@ impl Table {
     }
 
     pub(crate) fn open(&self, platform: &mut impl Platform, number: u32, mode: Mode) -> Result<Opened, Error> {
-        let descriptor = DESCRIPTORS.get(number as usize).ok_or(Error::Argument)?.as_ref().ok_or(Error::Kernel)?;
+        let Some(descriptor) = DESCRIPTORS.get(number as usize).ok_or(Error::Argument)? else {
+            platform.acquire_missing_port();
+            return Err(Error::Kernel);
+        };
         let port = descriptor.port;
         platform.acquire(port).map_err(|Refused| Error::Kernel)?;
         platform.allocate(port, &self.handles).map_err(|Refused| Error::Handle)?;
