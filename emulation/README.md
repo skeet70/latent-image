@@ -2925,6 +2925,18 @@ With `"statistics_overruns_lost": true` in the plan a live statistics record tha
 
 With `"supply_stays": true` in the plan the board stays supplied after the guest releases the power hold; `supply_ends` lists the ticks at which it would have gone off. Without it the run ends 100,000 ticks after the release.
 
+#### Recording a stock shot
+
+`emulation/stock-shot.sh SDK FFBOOT PLAN DOCUMENT NAME`, from a worktree with `//recovery:prepare-sd-boot-card` and `//emulation:emulator-slot` built, boots FFBOOT with a card of three photos and opens its own managed run. The run's `result` holds `native-run.json`, a frame for each sample, the files the run left in `DCIM` and `fsck.txt`. Below, `S` is `private-data/scratch/Trunk/shot`.
+
+- SDK: the readback build, `build-support/fujimod-xm1-enable-readback.nix`. The default build takes no photo.
+- FFBOOT for stock: `private-data/scratch/RootSize/inputs/root1-2-90c96ab5/all-stock-ffboot.bin`. DOCUMENT: `S/run-v2-sensor.json`.
+- PLAN: `S/count-jpeg.json` for a FINE shot, `S/count-raw.json` for FINE + RAW. Live view stands 8 s after the vector; the plan then sets the quality and SHOOT WITHOUT LENS through the menu and presses at 31 s. The JPEG shot takes about 2 minutes of host time, the RAW shot 4, each with less than 3 GB.
+- Both plans count the executed code in three windows: 0 is a second of live view, 1 the half press, 2 from the full press past the closed file. `jq -r '.[]|@tsv' fetch-counts.json` and `awk -f emulation/executed-functions.awk FUNCTIONS COUNTS` give the executed bytes per function.
+- To record calls, add a `trace` action; to look at memory, add ranges to a sample.
+
+What such a run does not show: the lens and the exposure loop are not modelled, the sensor frame is a declared ramp, the development engine is a software model without noise reduction, and the time a device takes is declared.
+
 However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
 
 ### Memory limit of a full run
