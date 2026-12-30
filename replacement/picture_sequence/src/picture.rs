@@ -1,0 +1,358 @@
+use core::num::NonZeroU32;
+
+use crate::time::{Limits, Tick, Ticks};
+
+/// The interface's number for a request, which every notice about it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub id: RequestId,
+    pub exposure: Ticks,
+}
+
+/// The media task's status of a write that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardError(NonZeroU32);
+
+impl CardError {
+    pub const fn new(status: u32) -> Option<Self> { match NonZeroU32::new(status) { Some(status) => Some(Self(status)), None => None } }
+    pub const fn status(self) -> u32 { self.0.get() }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameEvent {
+    Accepted,
+    /// Task 43 has sent the capture command. Nothing need have moved yet.
+    ExposureSent,
+    ExposureEnded,
+    /// The raw frame is in memory and the shutter is back.
+    RawTaken(RequestId),
+    SensorFree(RequestId),
+    DisplayReady(RequestId),
+    /// Every file of the picture is closed.
+    Saved(RequestId),
+    SaveFailed(RequestId, CardError),
+    Ended(RequestId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExposureFailure {
+    /// The capture command was not taken, or given back before the shutter's first drive.
+    NotStarted,
+    /// Every status that is not known to mean `NotStarted`.
+    AfterMovement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Request(Request),
+    Frame(FrameEvent),
+    /// Task 43's negative reply to the capture command.
+    ExposureFailed(ExposureFailure),
+    /// Task 43's answer when live view runs again.
+    LiveViewRuns,
+    /// The media task's answer to `Action::AskFreeSpace`.
+    FreeSpaceRead,
+}
+
+/// Why no further picture is taken until the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The shutter's position is unknown.
+    NoRawFrame,
+    LiveViewLost,
+    FileOverdue,
+    FreeSpaceOverdue,
+    EndOverdue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Busy,
+    Fault(Fault),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Saved,
+    CardFailed,
+    NotTaken,
+    /// A file may be incomplete.
+    GivenUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Accepted,
+    Refused,
+    ExposureSent,
+    Taken,
+    DisplayReady,
+    FileClosed,
+    DisplayReleased,
+    Ended(Ending),
+    RestartNeeded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Notify(Notice),
+    HoldFlashCharge,
+    AllowFlashCharge,
+    TakePicture,
+    AllowDevelopment,
+    /// Task 43 starts live view on this.
+    ReleaseHalfPress,
+    ReleaseDisplay,
+    CountTaken,
+    CountStored,
+    AskFreeSpace,
+    ShowFreeSpace,
+}
+
+/// What to do now, in this order.
+#[derive(Clone, Copy, Debug)]
+pub struct Actions {
+    pub id: RequestId,
+    first: &'static [Action],
+    last: &'static [Action],
+}
+
+impl Actions {
+    const fn new(id: RequestId, first: &'static [Action]) -> Self { Self { id, first, last: &[] } }
+    pub fn iter(self) -> impl Iterator<Item = Action> { self.first.iter().chain(self.last).copied() }
+}
+
+const START: &[Action] = &[Action::Notify(Notice::Accepted), Action::TakePicture, Action::HoldFlashCharge];
+const REFUSE: &[Action] = &[Action::Notify(Notice::Refused)];
+const TAKEN: &[Action] = &[Action::CountTaken, Action::Notify(Notice::Taken), Action::AllowDevelopment];
+const TAKEN_WITH_SENSOR_FREE: &[Action] = &[Action::CountTaken, Action::Notify(Notice::Taken), Action::AllowDevelopment, Action::ReleaseHalfPress];
+const NOT_STARTED: &[Action] = &[Action::ReleaseHalfPress];
+const FILE_CLOSED: &[Action] = &[Action::CountStored, Action::AskFreeSpace, Action::Notify(Notice::FileClosed)];
+/// Stock leaves the notice out when the card failed.
+const RELEASE_DISPLAY: &[Action] = &[Action::ReleaseDisplay, Action::Notify(Notice::DisplayReleased)];
+const RELEASE_DISPLAY_AFTER_ERROR: &[Action] = &[Action::ReleaseDisplay];
+
+const fn ended(ending: Ending) -> &'static [Action] {
+    match ending {
+        Ending::Saved => &[Action::Notify(Notice::Ended(Ending::Saved)), Action::AllowFlashCharge],
+        Ending::CardFailed => &[Action::Notify(Notice::Ended(Ending::CardFailed)), Action::AllowFlashCharge],
+        Ending::NotTaken => &[Action::Notify(Notice::Ended(Ending::NotTaken)), Action::AllowFlashCharge],
+        Ending::GivenUp => &[Action::Notify(Notice::Ended(Ending::GivenUp)), Action::Notify(Notice::RestartNeeded)],
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exposure { Requested, Sent, Ended }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveView { SensorInUse { until: Tick }, Starting { until: Tick }, Runs, Lost }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum File {
+    Open { until: Tick },
+    Counting { result: Result<(), CardError>, until: Tick },
+    Settled(Result<(), CardError>),
+    Lost(Fault),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// Without a limit of its own while live view or the file is still open.
+    Open { until: Option<Tick> },
+    Reached,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Closing { live_view: LiveView, file: File, end: End }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Taking { exposure: Exposure, sensor_free: bool, until: Tick },
+    Closing(Closing),
+    /// Back to live view after an exposure that never started.
+    Returning { until: Tick },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture { id: RequestId, phase: Phase }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State { Free, Busy(Picture), Out(Fault) }
+
+#[derive(Debug)]
+pub struct Sequence {
+    state: State,
+    limits: Limits,
+    strays: u32,
+}
+
+impl Sequence {
+    pub const fn new(limits: Limits) -> Self { Self { state: State::Free, limits, strays: 0 } }
+
+    /// Whether a half or a full press may go on.
+    pub const fn admits(&self) -> Result<(), Refusal> {
+        match self.state { State::Free => Ok(()), State::Busy(_) => Err(Refusal::Busy), State::Out(fault) => Err(Refusal::Fault(fault)) }
+    }
+
+    /// Answers that belonged to no open wait.
+    pub const fn strays(&self) -> u32 { self.strays }
+
+    /// The next tick at which `expire` has something to do.
+    pub fn deadline(&self) -> Option<Tick> {
+        let State::Busy(picture) = self.state else { return None };
+        match picture.phase {
+            Phase::Taking { until, .. } | Phase::Returning { until } => Some(until),
+            Phase::Closing(closing) => closing.deadline(),
+        }
+    }
+
+    pub fn take(&mut self, input: Input, now: Tick) -> Option<Actions> {
+        match (input, self.state) {
+            (Input::Request(request), State::Free) => {
+                let until = now.after(self.limits.taking.plus(request.exposure));
+                let phase = Phase::Taking { exposure: Exposure::Requested, sensor_free: false, until };
+                self.state = State::Busy(Picture { id: request.id, phase });
+                Some(Actions::new(request.id, START))
+            }
+            (Input::Request(request), State::Busy(_) | State::Out(_)) => Some(Actions::new(request.id, REFUSE)),
+            (Input::ExposureFailed(failure), State::Busy(Picture { id, phase: Phase::Taking { exposure, .. } })) => Some(match (failure, exposure) {
+                (ExposureFailure::NotStarted, Exposure::Requested | Exposure::Sent) => {
+                    let phase = Phase::Returning { until: now.after(self.limits.live_view) };
+                    self.state = State::Busy(Picture { id, phase });
+                    Actions::new(id, NOT_STARTED)
+                }
+                (ExposureFailure::NotStarted, Exposure::Ended) | (ExposureFailure::AfterMovement, _) => self.give_up(id, Fault::NoRawFrame),
+            }),
+            (Input::LiveViewRuns, State::Busy(Picture { id, phase: Phase::Returning { .. } })) => {
+                self.state = State::Free;
+                Some(Actions::new(id, ended(Ending::NotTaken)))
+            }
+            (_, State::Busy(picture)) => {
+                let done = match picture.phase {
+                    Phase::Taking { exposure, sensor_free, until } => self.taking(picture.id, input, now, exposure, sensor_free, until),
+                    Phase::Closing(closing) => self.closing(picture.id, input, now, closing),
+                    Phase::Returning { .. } => None,
+                };
+                if done.is_none() { self.strays = self.strays.saturating_add(1); }
+                done.map(|step| self.settle(picture.id, step, now))
+            }
+            (_, State::Free | State::Out(_)) => { self.strays = self.strays.saturating_add(1); None }
+        }
+    }
+
+    pub fn expire(&mut self, now: Tick) -> Option<Actions> {
+        if !self.deadline()?.reached(now) { return None; }
+        let State::Busy(picture) = self.state else { return None };
+        match picture.phase {
+            Phase::Taking { .. } => Some(self.give_up(picture.id, Fault::NoRawFrame)),
+            Phase::Returning { .. } => Some(self.give_up(picture.id, Fault::LiveViewLost)),
+            Phase::Closing(closing) => Some(self.settle(picture.id, (Phase::Closing(closing.expired(now)), &[]), now)),
+        }
+    }
+
+    fn give_up(&mut self, id: RequestId, fault: Fault) -> Actions {
+        self.state = State::Out(fault);
+        Actions::new(id, ended(Ending::GivenUp))
+    }
+
+    fn taking(&self, id: RequestId, input: Input, now: Tick, exposure: Exposure, sensor_free: bool, until: Tick) -> Option<(Phase, &'static [Action])> {
+        let phase = |exposure| Phase::Taking { exposure, sensor_free, until };
+        let Input::Frame(event) = input else { return None };
+        match event {
+            FrameEvent::Accepted => Some((phase(exposure), &[])),
+            FrameEvent::ExposureSent if exposure == Exposure::Requested => Some((phase(Exposure::Sent), &[Action::Notify(Notice::ExposureSent)])),
+            FrameEvent::ExposureEnded if exposure != Exposure::Ended => Some((phase(Exposure::Ended), &[])),
+            FrameEvent::SensorFree(of) if of == id => Some((Phase::Taking { exposure, sensor_free: true, until }, &[])),
+            FrameEvent::RawTaken(of) if of == id => {
+                let live_view = LiveView::SensorInUse { until: now.after(self.limits.live_view) };
+                let file = File::Open { until: now.after(self.limits.file) };
+                let closing = Closing { live_view, file, end: End::Open { until: None } };
+                Some(if sensor_free { (Phase::Closing(self.sensor_freed(closing, now)), TAKEN_WITH_SENSOR_FREE) } else { (Phase::Closing(closing), TAKEN) })
+            }
+            _ => None,
+        }
+    }
+
+    fn sensor_freed(&self, closing: Closing, now: Tick) -> Closing {
+        Closing { live_view: LiveView::Starting { until: now.after(self.limits.live_view) }, ..closing }
+    }
+
+    fn closing(&self, id: RequestId, input: Input, now: Tick, closing: Closing) -> Option<(Phase, &'static [Action])> {
+        let file = |result| Closing { file: File::Counting { result, until: now.after(self.limits.free_space) }, ..closing };
+        let (closing, actions): (Closing, &[Action]) = match (input, closing.live_view, closing.file) {
+            (Input::Frame(FrameEvent::SensorFree(of)), LiveView::SensorInUse { .. }, _) if of == id =>
+                (self.sensor_freed(closing, now), &[Action::ReleaseHalfPress]),
+            (Input::LiveViewRuns, LiveView::Starting { .. }, file) => {
+                let failed = matches!(file, File::Counting { result: Err(_), .. } | File::Settled(Err(_)));
+                (Closing { live_view: LiveView::Runs, ..closing }, if failed { RELEASE_DISPLAY_AFTER_ERROR } else { RELEASE_DISPLAY })
+            }
+            (Input::Frame(FrameEvent::DisplayReady(of)), _, _) if of == id => (closing, &[Action::Notify(Notice::DisplayReady)]),
+            (Input::Frame(FrameEvent::Saved(of)), _, File::Open { .. }) if of == id => (file(Ok(())), FILE_CLOSED),
+            (Input::Frame(FrameEvent::SaveFailed(of, error)), _, File::Open { .. }) if of == id => (file(Err(error)), FILE_CLOSED),
+            (Input::FreeSpaceRead, _, File::Counting { result, .. }) => (Closing { file: File::Settled(result), ..closing }, &[Action::ShowFreeSpace]),
+            (Input::Frame(FrameEvent::Ended(of)), _, _) if of == id && closing.end != End::Reached => (Closing { end: End::Reached, ..closing }, &[]),
+            _ => return None,
+        };
+        Some((Phase::Closing(closing), actions))
+    }
+
+    fn settle(&mut self, id: RequestId, (phase, first): (Phase, &'static [Action]), now: Tick) -> Actions {
+        let (state, last): (State, &[Action]) = match phase {
+            Phase::Closing(closing) => match closing.outcome() {
+                Some(Ok(ending)) => (State::Free, ended(ending)),
+                Some(Err(fault)) => (State::Out(fault), ended(Ending::GivenUp)),
+                None => (State::Busy(Picture { id, phase: Phase::Closing(closing.await_end(now, self.limits.end)) }), &[]),
+            },
+            Phase::Taking { .. } | Phase::Returning { .. } => (State::Busy(Picture { id, phase }), &[]),
+        };
+        self.state = state;
+        Actions { id, first, last }
+    }
+}
+
+impl Closing {
+    fn deadline(self) -> Option<Tick> {
+        let live_view = match self.live_view { LiveView::SensorInUse { until } | LiveView::Starting { until } => Some(until), LiveView::Runs | LiveView::Lost => None };
+        let file = match self.file { File::Open { until } | File::Counting { until, .. } => Some(until), File::Settled(_) | File::Lost(_) => None };
+        let end = match self.end { End::Open { until } => until, End::Reached | End::Lost => None };
+        [live_view, file, end].into_iter().flatten().reduce(Tick::earlier)
+    }
+
+    fn expired(self, now: Tick) -> Self {
+        let live_view = match self.live_view {
+            LiveView::SensorInUse { until } | LiveView::Starting { until } if until.reached(now) => LiveView::Lost,
+            other => other,
+        };
+        let file = match self.file {
+            File::Open { until } if until.reached(now) => File::Lost(Fault::FileOverdue),
+            File::Counting { until, .. } if until.reached(now) => File::Lost(Fault::FreeSpaceOverdue),
+            other => other,
+        };
+        let end = match self.end { End::Open { until: Some(until) } if until.reached(now) => End::Lost, other => other };
+        Self { live_view, file, end }
+    }
+
+    fn await_end(self, now: Tick, limit: Ticks) -> Self {
+        match self {
+            Self { live_view: LiveView::Runs, file: File::Settled(_), end: End::Open { until: None } } => Self { end: End::Open { until: Some(now.after(limit)) }, ..self },
+            other => other,
+        }
+    }
+
+    /// `None` while something is awaited. A lost part leaves the others their time.
+    fn outcome(self) -> Option<Result<Ending, Fault>> {
+        match (self.live_view, self.file, self.end) {
+            (LiveView::SensorInUse { .. } | LiveView::Starting { .. }, _, _) | (_, File::Open { .. } | File::Counting { .. }, _) => None,
+            (_, File::Lost(fault), _) => Some(Err(fault)),
+            (LiveView::Lost, File::Settled(_), _) => Some(Err(Fault::LiveViewLost)),
+            (LiveView::Runs, File::Settled(_), End::Lost) => Some(Err(Fault::EndOverdue)),
+            (LiveView::Runs, File::Settled(_), End::Open { .. }) => None,
+            (LiveView::Runs, File::Settled(Ok(())), End::Reached) => Some(Ok(Ending::Saved)),
+            (LiveView::Runs, File::Settled(Err(_)), End::Reached) => Some(Ok(Ending::CardFailed)),
+        }
+    }
+}
