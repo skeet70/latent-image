@@ -1138,7 +1138,7 @@ fn a_changed_register_of_any_region_is_recorded_with_its_value() {
     for region in 0..8u32 {
         for register in 0..2u32 {
             let mut machine = core1_machine();
-            machine.put(crate::regions::SAVED_WINDOW, 0x0146_0000);
+            machine.put(crate::regions::SETTLED_AT, 141);
             region_ticks(&mut machine, 2 * pass);
             assert_eq!(machine.get(block + core1::REGION_CHANGE), 0);
             machine.regions[region as usize][register as usize] ^= 0x1000;
@@ -1151,16 +1151,17 @@ fn a_changed_register_of_any_region_is_recorded_with_its_value() {
 }
 
 #[test]
-fn image_4s_guards_are_no_change_while_the_plain_image_loads() {
+fn image_4s_guards_are_no_change_until_the_sampler_saw_them_cleared() {
     let form = &forms::k::FORM;
     let mut machine = core1_machine();
     machine.regions[6] = [0x0110_0000, 0x0003_0027];
-    for window in [(0, 0), (0x011e_0000, 0x0028_0000)] {
-        machine.put(crate::regions::SAVED_WINDOW, window.0);
-        machine.put(crate::regions::SAVED_WINDOW + 4, window.1);
-        region_ticks(&mut machine, 256);
-        assert_eq!(machine.get(form.core1 + core1::REGION_CHANGE), 0);
-    }
+    // Stock's window with its length already 0, before core 1's own clear.
+    machine.put(0x40a6_c7e0, 0x0146_0000);
+    region_ticks(&mut machine, 256);
+    assert_eq!(machine.get(form.core1 + core1::REGION_CHANGE), 0);
+    machine.put(crate::regions::SETTLED_AT, 141);
+    region_ticks(&mut machine, 256);
+    assert_eq!(machine.get(form.core1 + core1::REGION_CHANGE), 1 << 16 | 6 << 4);
 }
 
 #[test]

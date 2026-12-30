@@ -50,6 +50,9 @@ pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started
     }
 }
 
+/// The gate mask's bits in the status word. Core 1's frames use the top one for `status::CORE1_REGIONS`.
+const MASK_BITS: u32 = if cfg!(xm1_witness_core1) { 0xff & !status::CORE1_REGIONS } else { 0xff };
+
 /// The status word without its cycle and sender bits, and the lamp code.
 #[inline(never)]
 pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
@@ -59,7 +62,7 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     let machine5 = bus.load16(form.gate.machine5);
     let task1_started = bus.load8(form.gate.task1_state) != 0;
     let code = stall_code(machine2, machine5, mask == 0x3f, task1_started);
-    let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
+    let mut word = (mask & MASK_BITS) << status::MASK_SHIFT | code << status::CODE_SHIFT;
     if code != 0 {
         word |= status::PENDING;
     }

@@ -348,7 +348,7 @@ statusFields :: [Word32] -> [(String, String)]
 statusFields words' = concat (zipWith ($) readers words')
   where
     readers =
-      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
+      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")] ++ [("core_1_regions", "changed") | testBit w 27, testBit w 7]
       , one "gate_states" hex
       , one "progress" hex
       , one "interrupted_pc" statePc

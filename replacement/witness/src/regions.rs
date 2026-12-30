@@ -4,14 +4,14 @@
 use crate::bus::{Bus, TICK_CELL};
 use crate::form::Form;
 use crate::page::{core1, region_change};
+use xm1_trace_wire::core1_regions as sampler;
 
 const REGIONS: u32 = 8;
 /// Ticks between two regions, a power of two.
 pub const PERIOD: u32 = 16;
 
-/// Image 4's saved window, its base and its length: length 0 under a base once the plain image is loaded, when stock clears
-/// `GUARDS` to 7 (`xm1_trace_wire::core1_regions::SAVED_WINDOW`).
-pub const SAVED_WINDOW: u32 = 0x40a6_c7e0;
+/// The tick of the first settled sample KD1's sampler took on core 1, after image 4's clear of `GUARDS` to 7 ran there.
+pub const SETTLED_AT: u32 = sampler::ALIAS | (sampler::BASE + sampler::LOG);
 /// The first region image 4 sets.
 const GUARDS: u32 = 5;
 
@@ -28,7 +28,7 @@ pub static SETTLED: [[u32; 2]; REGIONS as usize] = [
     [0; 2],
 ];
 
-/// One tick of the check. Regions 5 to 7 are compared once stock has cleared them.
+/// One tick of the check. Regions 5 to 7 are compared once `SETTLED_AT` is set.
 #[inline(always)]
 pub fn step<B: Bus>(bus: &mut B, form: &Form) {
     let tick = bus.load32(TICK_CELL);
@@ -44,7 +44,7 @@ fn compare<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     if bus.load32(change) != 0 {
         return;
     }
-    if region >= GUARDS && (bus.load32(SAVED_WINDOW) == 0 || bus.load32(SAVED_WINDOW + 4) != 0) {
+    if region >= GUARDS && bus.load32(SETTLED_AT) == 0 {
         return;
     }
     let held = bus.region(region);

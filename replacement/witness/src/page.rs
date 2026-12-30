@@ -268,7 +268,7 @@ pub const PROGRESS_TICKS: u32 = 64;
 /// Status word bits (word 0 of every stream frame).
 pub mod status {
     pub const MASK_SHIFT: u32 = 0;
-    /// In a frame core 1 sends: one of its MPU registers changed (`core1::REGION_CHANGE`). The gate's mask has six bits.
+    /// In a frame core 1 sends: one of its MPU registers changed (`core1::REGION_CHANGE`).
     pub const CORE1_REGIONS: u32 = 1 << 7;
     pub const CODE_SHIFT: u32 = 8;
     pub const PENDING: u32 = 1 << 12;

@@ -109,6 +109,8 @@ impl Bus for Hardware {
         let (base, rest): (u32, u32);
         unsafe {
             asm!(
+                "mrs {flags}, cpsr",
+                "cpsid i",
                 "mrc p15, 0, {kept}, c6, c2, 0",
                 "mcr p15, 0, {region}, c6, c2, 0",
                 "isb",
@@ -118,6 +120,8 @@ impl Bus for Hardware {
                 "orr {rest}, {rest}, {access}, lsl #16",
                 "mcr p15, 0, {kept}, c6, c2, 0",
                 "isb",
+                "msr cpsr_c, {flags}",
+                flags = out(reg) _,
                 kept = out(reg) _,
                 region = in(reg) region,
                 base = out(reg) base,
