@@ -31,6 +31,7 @@ image5_program.rs
 image5_runtime.rs
 image5_wire.rs
 image_cadence.rs
+image_input_replay.rs
 image_pipeline.rs
 kernel_install.rs
 lib.rs

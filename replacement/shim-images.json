@@ -867,6 +867,26 @@
       "expected_sha256": "c6d69197bdc28e89c8e448b88c75e7d1693e33282d33048e8667cfee078c410e"
     },
     {
+      "id": "//replacement/image_input:in-place-image",
+      "elf": "replacement/image_input/in-place-image.elf",
+      "units": [
+        "image_input"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_input/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_input_allocate_handle",
+        "xm1_image_input_attach_interrupt",
+        "xm1_image_input_detach_interrupt",
+        "xm1_image_input_enter_critical",
+        "xm1_image_input_leave_critical"
+      ],
+      "expected_sha256": "c7ff4bf35d892e7f1e3ce4134ae5a1609a6d0dce9879ed3be663cb35a1446288"
+    },
+    {
       "id": "//replacement/input_driver:in-place-image",
       "elf": "replacement/input_driver/in-place-image.elf",
       "units": [

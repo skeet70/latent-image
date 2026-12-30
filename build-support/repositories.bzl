@@ -270,6 +270,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/idle_tasks.rs",
     "//emulation:fujimod-xm1/src/input_replay.rs",
     "//emulation:fujimod-xm1/src/adc_replay.rs",
+    "//emulation:fujimod-xm1/src/image_input_replay.rs",
     "//emulation:fujimod-xm1/src/clock_replay.rs",
     "//emulation:fujimod-xm1/src/replay.rs",
     "//emulation:fujimod-xm1/src/task_constructors.rs",
@@ -449,7 +450,7 @@ def _lab_dependencies_impl(_ctx):
         nix_file_deps = _FUJIMOD_NIX_DEPS + _FUJIMOD_XM1_CRATE,
         nixopts = _RUST_NIX_BUILD_CAP,
         repository = "@lab_nixpkgs",
-        build_file_content = 'exports_files(["bin/fujimod-xm1", "bin/fujimod-xm1-adc-replay", "bin/fujimod-xm1-clock-replay", "bin/fujimod-xm1-composed-startup", "bin/fujimod-xm1-device-stores", "bin/fujimod-xm1-heap-observe", "bin/fujimod-xm1-heap-replay", "bin/fujimod-xm1-idle-tasks", "bin/fujimod-xm1-image-cadence", "bin/fujimod-xm1-input-replay", "bin/fujimod-xm1-kernel-install", "bin/fujimod-xm1-loader-continuations", "bin/fujimod-xm1-loading-runtime", "bin/fujimod-xm1-native-case", "bin/fujimod-xm1-own-first-pair", "bin/fujimod-xm1-preservation-control", "bin/fujimod-xm1-provenance", "bin/fujimod-xm1-queue-boundary", "bin/fujimod-xm1-ram-push", "bin/fujimod-xm1-record-medium", "bin/fujimod-xm1-root-compact", "bin/fujimod-xm1-rtos-census", "bin/fujimod-xm1-saclac-census", "bin/fujimod-xm1-scanout-pair", "bin/fujimod-xm1-scheduler-pair", "bin/fujimod-xm1-serial-replay", "bin/fujimod-xm1-startup-callers", "bin/fujimod-xm1-startup-consumers", "bin/fujimod-xm1-startup-dispatch", "bin/fujimod-xm1-startup-oracle", "bin/fujimod-xm1-startup-tasks", "bin/fujimod-xm1-task-constructors", "bin/fujimod-xm1-task-storage", "bin/fujimod-xm1-time-observer", "bin/fujimod-xm1-time-oracle", "bin/fujimod-xm1-toggle", "bin/fujimod-xm1-updater"])',
+        build_file_content = 'exports_files(["bin/fujimod-xm1", "bin/fujimod-xm1-adc-replay", "bin/fujimod-xm1-clock-replay", "bin/fujimod-xm1-composed-startup", "bin/fujimod-xm1-device-stores", "bin/fujimod-xm1-heap-observe", "bin/fujimod-xm1-heap-replay", "bin/fujimod-xm1-idle-tasks", "bin/fujimod-xm1-image-cadence", "bin/fujimod-xm1-image-input-replay", "bin/fujimod-xm1-input-replay", "bin/fujimod-xm1-kernel-install", "bin/fujimod-xm1-loader-continuations", "bin/fujimod-xm1-loading-runtime", "bin/fujimod-xm1-native-case", "bin/fujimod-xm1-own-first-pair", "bin/fujimod-xm1-preservation-control", "bin/fujimod-xm1-provenance", "bin/fujimod-xm1-queue-boundary", "bin/fujimod-xm1-ram-push", "bin/fujimod-xm1-record-medium", "bin/fujimod-xm1-root-compact", "bin/fujimod-xm1-rtos-census", "bin/fujimod-xm1-saclac-census", "bin/fujimod-xm1-scanout-pair", "bin/fujimod-xm1-scheduler-pair", "bin/fujimod-xm1-serial-replay", "bin/fujimod-xm1-startup-callers", "bin/fujimod-xm1-startup-consumers", "bin/fujimod-xm1-startup-dispatch", "bin/fujimod-xm1-startup-oracle", "bin/fujimod-xm1-startup-tasks", "bin/fujimod-xm1-task-constructors", "bin/fujimod-xm1-task-storage", "bin/fujimod-xm1-time-observer", "bin/fujimod-xm1-time-oracle", "bin/fujimod-xm1-toggle", "bin/fujimod-xm1-updater"])',
     )
     nixpkgs_package(
         name = "lab_fujimod_xm1_tests",
