@@ -2122,7 +2122,6 @@
   {"address":"0x006a802c","c":"exact","name":"profile_write_counter_wrapper","sha256":"31e0baf4d2d3873404fad104811594ed5486ef8a68c24b7af60237d51308a458","size":"0x00000014","stack_words":4},
   {"address":"0x006a8040","c":"exact","name":"profile_read_limit_wrapper","sha256":"6aab602502c8e7d6186b799f8db8bb0f59f719e9f1fdeddd9c2769417c185378","size":"0x00000010","stack_words":4},
   {"address":"0x006a8050","c":"exact","name":"profile_reset_counter","sha256":"6480157ce010bf908ea487fe701db02425d9e062fdbb7ba7061624c08a24545e","size":"0x00000024","stack_words":4},
-  {"address":"0x006a86c4","c":"nonmatching","name":"FUN_006a86c4","sha256":"6e1f926cfdb1900f9ca32a2984912784a7e31205f74926fbade1e76bc35e8ddd","size":"0x000000b8","stack_words":4},
   {"address":"0x006a8f1c","c":"nonmatching","name":"FUN_006a8f1c","sha256":"8f43c00b5d6f0a446f09d5375f73f01817c947adc6c363c4090266ab4153e253","size":"0x000000d4","stack_words":5},
   {"address":"0x006a8ff0","c":"exact","name":"storage_read_indexed_wrapper","sha256":"e81d1e13177e3b969386c215f50a03a59a1484051a9c3d33a63a20e054db7b61","size":"0x00000020","stack_words":4},
   {"address":"0x006a9354","c":"exact","name":"FUN_006a9354","sha256":"7f585dc6326b4fdca734317e60f627a0ef95d846a2bde5f35377522ba886b9df","size":"0x00000094","stack_words":4},

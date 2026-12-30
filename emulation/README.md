@@ -2907,6 +2907,10 @@ An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"releas
 
 However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
 
+### Memory limit of a full run
+
+Use `XM1_EMULATOR_MEMORY_MAX=3G` for PLAY, menu and session runs. Measured on 2026-12-30: a PLAY run holds 0.61 GB of its own after 35 minutes, and its cgroup's peak of 5 to 6 GB is page cache of the card image, which fills whatever limit is set. PLAY runs of APP1b, MENU1 and KD2 passed with 3 GB. A shot run (`observe-native-run`) passed with 2,560 MB. The swap limit stays at its default of 8 GiB.
+
 ### Trajectory variants on FujiMod
 
 Render and key timing differ between the engines, so a recorded trajectory can need different press timing on FujiMod. A FujiMod variant of `NAME.json` is a separate file, `NAME.fujimod.json`, next to it. It may differ from the retained file only in press timing, and it pins no instruction hold:
