@@ -8,9 +8,11 @@ Sources: the Hasselblad user manuals for the [X2D II 100C](https://cdn.hasselbla
 
 The [inventory of version 0.1](../spec/11-incremental-firmware-replacement.md#accepted-inventory-of-version-01) decides what the interface has to offer. Where it differs from the sections below, it applies.
 
-- **Silent mode:** 0.1 makes no sounds, so there is no silent mode, no toast for it and no sound row. Holding DISP/BACK does nothing until it gets another job. The flash and the AF illuminator follow their own settings.
+- **Silent mode:** 0.1 makes no sounds, so there is no silent mode, no toast for it and no sound row. Holding DISP/BACK does nothing until it gets another job. The flash follows its own setting, and the AF illuminator stays off.
 - **Control lock:** left out. Holding MENU/OK does nothing. Holding Q still switches sunlight mode.
-- **Rows that are left out:** scene position, Adv. mode and multiple exposure, macro, IS mode, AE/AF-lock button, continuous shooting, long exposure NR, everything under Connect except USB, language, sound, sensor cleaning, and in playback crop, resize, rotate, protect, red-eye removal, favorites, slide show, search, photobook, panorama, voice memo and printing. The flash menu's red-eye removal and "save original image" are open.
+- **Rows that are left out:** scene position, Adv. mode and multiple exposure, macro, IS mode, AE/AF-lock button, continuous shooting, long exposure NR, everything under Connect except USB, language, sound, sensor cleaning, and in playback crop, resize, rotate, protect, red-eye removal, favorites, slide show, search, photobook, panorama, voice memo and printing. Also AF illuminator, LCD brightness, image display after a shot, frame numbering, time difference, reset and the Fn assignment. Brightness, frame numbering and the Fn key follow the values stored in the camera, and holding Fn does nothing.
+- **After a shot** live view comes back at once. No picture is shown.
+- **Red-eye removal at capture and "save original image"** keep their rows.
 - **Refused dial positions:** SP, Adv., Portrait, Landscape and Sport show that the position is not in this version, and take no picture. The rule for grey tiles applies to AUTO and SR+ only.
 - **Shutter scale:** it ends at 30 s. Bulb is refused.
 - **Brackets** switch the flash off, and the drive editor says so.

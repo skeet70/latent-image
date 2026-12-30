@@ -35,25 +35,24 @@ The maintainer decided this scope on 2026-12-30. Version 0.1 is the first comple
 | Area | In | Out |
 | --- | --- | --- |
 | Lenses | X-mount lenses with lens communication; **electronic aperture control (experimental)**; lenses without electronics (SHOOT WITHOUT LENS, mount adaptor profiles) | stabilizer mode setting |
-| Focus | autofocus, single and continuous, with a movable point; manual focus with magnification and peaking, **focus-ring input experimental**; face detection; AF illuminator with its own setting | macro; AE/AF lock; face recognition by name |
+| Focus | autofocus, single and continuous, with a movable point; manual focus with magnification and peaking, **focus-ring input experimental**; face detection | macro; AE/AF lock; AF illuminator; face recognition by name |
 | Exposure modes | P, S, A, M; SR+; Auto; C as a bank of named settings in place of stock's single custom set | SP, Adv., Portrait, Landscape and Sport dial positions; multiple exposure |
-| Exposure | exposure compensation; ISO with auto ISO; metering; shutter speeds up to 30 s | bulb; long-exposure noise reduction |
+| Exposure | exposure compensation; choice of metering mode; ISO, with auto ISO and its limits; shutter speeds up to 30 s | bulb; long-exposure noise reduction |
 | Drive | single frames; bracketing of exposure, ISO, film simulation and dynamic range; self-timer | continuous shooting |
-| Flash | built-in flash | hot-shoe flash |
+| Flash | built-in flash with flash compensation; red-eye removal when shooting with flash; saving the original image beside the corrected one | hot-shoe flash |
 | Image | JPEG with film simulation, dynamic range, white balance, tone, color, sharpness and noise reduction; RAW; image size and quality; date stamp | |
 | Movie | recording with sound; playing clips without sound | |
-| Playback | view, zoom, browse, erase; RAW conversion | crop, resize, rotate, protect; red-eye removal of a saved picture; slide show, search, favorites, photobook; panorama playback; voice memo; copying between folders |
+| Playback | view, zoom, browse, erase; RAW conversion | the picture shown after each shot; crop, resize, rotate, protect; red-eye removal of a saved picture; slide show, search, favorites, photobook; panorama playback; voice memo; copying between folders |
 | Card | SD, SDHC and SDXC with FAT and exFAT; format | |
 | Connections | copying to a computer over USB; HDMI | Wi-Fi, PC auto save, geotagging; printing; shooting from a computer |
-| Display | display options, sunlight mode | |
-| System | date and time; automatic power-off; orderly switch-off with sensor cleaning; settings kept across a switch-off; English; the project's own memory readback over USB and lamp witness | other languages; sounds and the silent mode; the sensor-cleaning menu row; control lock; stock's service commands and script task |
-
-Two items are open and stand in neither column: the flash menu's red-eye removal, and saving the original image beside an edited one.
+| Display | display options, sunlight mode | brightness setting |
+| System | date and time; automatic power-off; orderly switch-off with sensor cleaning; settings kept across a switch-off; English; the project's own memory readback over USB and lamp witness | other languages; sounds and the silent mode; the sensor-cleaning menu row; control lock; settings for frame numbering, time difference and the Fn key; reset to defaults; stock's service commands and script task |
 
 These rules go with the table:
 
 - **Excluded means closed, not destroyed.** Every way to reach an excluded capability gets a defined refusal: a dial position, a key, a drive or shutter value, a stored setting, an accessory or a USB host. Its stored settings stay as they are, so stock finds them unchanged.
 - **Stock's service entries are closed too.** They are the stored USB flag `0xf7`, the maintenance boot selection and the configuration opcode handlers. 0.1 presents its own USB personality, whatever the stored flag holds. The project's own readback and lamp witness are the release's only service surface, and the release documentation declares them.
+- **An excluded setting has no place in the interface, and the behavior follows stock's stored value.** This holds for brightness, frame numbering and the Fn key's function. For two exclusions the feature itself is out: no picture is shown after a shot, and the AF illuminator stays off.
 - **Brackets switch the flash off,** as in stock.
 - **A capability in neither column is not implicitly in.** It needs a decision before code for it is written or its stock code is retired.
 - **Stored data is read, not converted.** 0.1 keeps its own settings in a file on the card. Stock's stored settings and calibration stay as they are until a separately reviewed step changes that for the installed version.
