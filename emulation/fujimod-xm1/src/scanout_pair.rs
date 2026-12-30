@@ -13,7 +13,7 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
-use fujimod_xm1::guest::{RouteKey, ShutterStage};
+use fujimod_xm1::guest::{RouteKey, ShutterStage, set_adc};
 use fujimod_xm1::r4f::Thumb;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
@@ -51,6 +51,8 @@ const EXTRA_BANKS: [(u64, u64); 8] = [
     (0xfff890c0, 0xfff89100), (0xfff892c0, 0xfff89340), (0xfff86008, 0xfff8600c),
     (0xfff84000, 0xfff84040),
 ];
+/// Recorded beside `EXTRA_BANKS` when a pad script runs: ports 0 and 2, the analog results and the AV clock.
+const INPUT_BANKS: [(u64, u64); 4] = [(0xfff89000, 0xfff89040), (0xfff89080, 0xfff890c0), (0xfff8a030, 0xfff8a060), (0xfff88040, 0xfff88060)];
 const BUS_LIMIT: usize = 1 << 20;
 /// The display timing generator's two register banks (FujiMod `emulator-exr2-display` `timing::BASES`).
 const TIMING_BANKS: [(u64, u64); 2] = [(0xfff6a000, 0xfff6a040), (0xfff6d000, 0xfff6d040)];
@@ -433,12 +435,12 @@ enum Open {
 /// `sp` up, which hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
 /// `registers` is r0-r3 and `upper_registers` r4-r12.
 #[derive(Serialize)]
-struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
+struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, extra_rows: usize, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
     cpsr: u32, spsr: u32, registers: [u32; 4], upper_registers: [u32; 9], fpexc: u32, fpscr: u32, cpacr: u32, tpidrurw: u32,
     task: Option<[u32; 3]>, stack: Vec<u32> }
 /// Stack words per hit unless `XM1_SCANOUT_WATCH_STACK_WORDS` sets another count.
 const STORE_STACK_WORDS: u32 = 128;
-fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words: u32) -> Result<StoreHit, String> {
+fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, extra_rows: usize, stack_words: u32) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
     let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
     let mut upper_registers = [0; 9];
@@ -460,7 +462,7 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words:
     let tpidrurw = u32::try_from(machine.session.board.cpu(core)?.coprocessor(arm::Coprocessor {
         cp: 15, opc1: 0, crn: 13, crm: 0, opc2: 2, secure: 0, wide: false,
     }, None)?).map_err(|_| "TPIDRURW exceeds 32 bits")?;
-    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.instructions(),
+    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), extra_rows, instructions: machine.instructions(),
         core_instructions: core_instructions(machine)?, sp, lr: register(machine, core, 14)?,
         cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, upper_registers,
         fpexc: status(arm::Register::Fpexc)?, fpscr: status(arm::Register::Fpscr)?, cpacr: status(arm::Register::Cpacr)?, tpidrurw, task,
@@ -722,6 +724,17 @@ struct Receipt {
     #[serde(default)] thumb: Vec<Thumb>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Pad { Port { port: u8, pin: u8, high: bool }, Analog { channel: usize, sample: u16 } }
+#[derive(Clone, Deserialize)]
+struct PadStep {
+    pad: Pad,
+    hold_ms: u64,
+    /// Keeps the frame and the checkpoint windows at the step's end under this name.
+    #[serde(default)] picture: Option<String>,
+}
+
 struct Run<'a> {
     inputs: &'a Inputs,
     machine: Machine,
@@ -738,6 +751,9 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    /// `XM1_SCANOUT_PAD_SCRIPT=PATH`: a JSON list of `PadStep`, driven after an SD route's `final` checkpoint. It turns
+    /// `INPUT_BANKS` on for the whole run.
+    pad_script: Vec<PadStep>,
     stack_words: u32,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
@@ -806,7 +822,8 @@ impl Run<'_> {
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
         if self.irq_events.is_none() {
-            board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
+            let inputs = if self.pad_script.is_empty() { &[][..] } else { &INPUT_BANKS };
+            board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).chain(inputs.iter().copied()).collect(), BUS_LIMIT)?;
         }
         let mut ranges = guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges);
         ranges.extend(VECTOR_HEADS.into_iter().chain(VECTOR_ACQUIRED).map(|pc|
@@ -888,7 +905,7 @@ impl Run<'_> {
             self.drain(true)?;
             let now = self.machine.session.board.now();
             if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
-                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.stack_words)?);
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.observer.extra.len(), self.stack_words)?);
             }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
@@ -1017,6 +1034,23 @@ impl Run<'_> {
         self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
+        for PadStep { pad, hold_ms, picture } in self.pad_script.clone() {
+            match pad {
+                Pad::Port { port, pin, high } => {
+                    let gpio = self.machine.document.gpio.0.clone();
+                    self.machine.session.gpio(&gpio, port, pin, high)?;
+                }
+                Pad::Analog { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
+            }
+            let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
+            self.advance_to_tick(tick)?;
+            if let Some(name) = picture {
+                if let Ok(Some(png)) = self.machine.frame() { self.frames.push((name.clone(), png)); }
+                for &(address, length) in &self.checkpoint_windows {
+                    self.stages.push((format!("pads-{name}-{address:08x}.bin"), self.machine.read(u64::from(address), length)?));
+                }
+            }
+        }
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
             self.advance(budget)?;
@@ -1164,7 +1198,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let pad_script = std::env::var_os("XM1_SCANOUT_PAD_SCRIPT").map(|path| serde_json::from_slice(&read(Path::new(&path))?).map_err(|error| error.to_string())).transpose()?.unwrap_or_default();
+    let mut run = Run { inputs, machine, observer, pad_script, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
