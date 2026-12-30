@@ -80,6 +80,9 @@ inPlaceMutants =
   , InPlaceMutant "leave-tpidrurw" "irq_leave" "leave-outer-primary" 0xee0d_4f50 0xe320_f000
   , InPlaceMutant "leave-end" "irq_leave" "leave-outer-primary" 0xe580_2200 0xe320_f000
   , InPlaceMutant "enter-uncounted" "irq_enter" "enter-line-37-primary" 0xe58c_3000 0xe320_f000
+  , InPlaceMutant "raise-lost" "irq_raise" "raise-0-5" 0xe782_3001 0xe320_f000
+  , InPlaceMutant "disable-left-enabled" "irq_disable" "disable-line-5-primary" 0xe583_20a0 0xe320_f000
+  , InPlaceMutant "define-priority-15" "irq_define" "define-handler" 0xe591_3008 0xe3a0_300f
   , InPlaceMutant "enter-refusal-uncounted" "irq_enter" "enter-marker-vector-primary" 0xe580_1000 0xe320_f000
   , InPlaceMutant "enter-last-group" "irq_enter" "enter-no-active-primary" 0xe372_009f 0xe372_007f
   , InPlaceMutant "enter-nested-active" "irq_enter" "enter-nested-120-primary" 0x2184_1001 0xe320_f000
