@@ -189,7 +189,7 @@ impl Properties {
         }
     }
     fn read(&self, mode: ExposureMode) -> Result<Settings, Change> {
-        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400 };
+        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400, fixed_iso: 0, flash: Lever::Raised };
         Settings::read(mode, live, |property| self.0[&property.0])
     }
 }
@@ -214,6 +214,38 @@ fn an_applied_value_is_read_back_from_the_property_service() {
 }
 
 #[test]
+fn the_flash_offers_the_modes_of_the_position_and_none_while_it_is_down() {
+    use FlashMode::*;
+    let offered = |mode| {
+        let settings = Properties::new().read(mode).expect("the defaults");
+        let first = Editor::open(&settings, Tile::Flash).expect("a raised flash").moved(&settings, -9);
+        let mut modes: Vec<Editor> = (0..5).map(|steps| first.moved(&settings, steps)).collect();
+        modes.dedup();
+        modes
+    };
+    let editors = |modes: &[FlashMode]| modes.iter().map(|mode| Editor::Flash(*mode)).collect::<Vec<_>>();
+    assert_eq!(offered(ExposureMode::Program), editors(&[Auto, Forced, Suppressed, Slow, Rear]));
+    assert_eq!(offered(ExposureMode::AperturePriority), editors(&[Forced, Slow, Rear]));
+    assert_eq!(offered(ExposureMode::ShutterPriority), editors(&[Forced, Rear]));
+    assert_eq!(offered(ExposureMode::Manual), editors(&[Forced, Rear]));
+    let down = LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso: 0, flash: Lever::Lowered };
+    let properties = Properties::new();
+    let settings = Settings::read(ExposureMode::Program, down, |property| properties.0[&property.0]).expect("the defaults");
+    assert_eq!(Editor::open(&settings, Tile::Flash), None);
+}
+
+/// Stock's DR bracket showed ISO 800 over a stored ISO 200, with 16 in the word.
+#[test]
+fn the_iso_in_use_is_shown_where_stock_raised_it() {
+    let properties = Properties::new();
+    let live = |fixed_iso| LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso, flash: Lever::Lowered };
+    for (word, name) in [(10, "200"), (13, "400"), (16, "800"), (25, "6400")] {
+        let settings = Settings::read(ExposureMode::ShutterPriority, live(word), |property| properties.0[&property.0]).expect("the defaults");
+        assert_eq!(settings.gain.sensitivity(), Sensitivity::Fixed(Iso::named(name).expect("a step")));
+    }
+}
+
+#[test]
 fn codes_this_version_leaves_out_are_replaced_until_the_settings_can_be_read() {
     let mut properties = Properties::new();
     let (burst, tracking, dr400) = ((0x1b1, 1), (0x129, 5), (0x104, 3));
@@ -229,7 +261,7 @@ fn codes_this_version_leaves_out_are_replaced_until_the_settings_can_be_read() {
 /// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.
 #[test]
 fn stocks_live_words_read_as_its_screen_shows_them() {
-    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200 };
+    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200, fixed_iso: 0, flash: Lever::Raised };
     assert_eq!(live.shutter(), ShutterSpeed::named("1/60"));
     assert_eq!(live.aperture(), Aperture::named("F3.5"));
     assert_eq!(live.deviation(), Stops::from_thirds(-4));
@@ -242,7 +274,7 @@ fn stocks_live_words_read_as_its_screen_shows_them() {
 
 #[test]
 fn a_live_word_outside_the_steps_shows_no_value() {
-    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0 };
+    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0, fixed_iso: 0, flash: Lever::Raised };
     assert_eq!((live.shutter(), live.aperture(), live.deviation(), live.sensitivity()), (None, None, None, None));
 }
 

@@ -132,7 +132,7 @@ impl Body for Camera {
         self.properties[&property.0]
     }
     fn live(&self) -> LiveExposure {
-        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400 }
+        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, flash: Lever::Raised }
     }
     fn frames_left(&self, _: usize) -> u32 {
         512

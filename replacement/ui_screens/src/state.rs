@@ -250,6 +250,14 @@ pub enum Release {
 pub struct Flash {
     pub mode: FlashMode,
     pub compensation: Stops,
+    pub lever: Lever,
+}
+
+/// The built-in flash fires only when it is up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lever {
+    Raised,
+    Lowered,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -412,10 +420,11 @@ pub enum Locked {
     Manual,
     /// Brackets shoot without flash.
     Bracket,
+    FlashLowered,
 }
 
 impl Settings {
-    /// The rules this version knows. The per-mode matrix of `0xd52684` adds the rest in UI1.
+    /// Of what the screens offer, stock's table `0x79944c` makes only the flash modes depend on P, S, A and M.
     pub const fn locked(&self, tile: Tile) -> Option<Locked> {
         let exposure = match self.shooting {
             Shooting::Automatic { program, .. } => return match tile {
@@ -435,8 +444,21 @@ impl Settings {
     }
     const fn flash_locked(&self) -> Option<Locked> {
         match self.release {
-            Release::Single { .. } => None,
+            Release::Single { flash: Flash { lever: Lever::Raised, .. } } => None,
+            Release::Single { flash: Flash { lever: Lever::Lowered, .. } } => Some(Locked::FlashLowered),
             Release::Bracket(_) => Some(Locked::Bracket),
         }
+    }
+    /// The flash modes at the dial's position, by stock's table `0x79944c`.
+    pub(crate) fn flash_modes(&self) -> impl Iterator<Item = FlashMode> + Clone {
+        let exposure = match self.shooting {
+            Shooting::Dial(exposure) | Shooting::Custom { exposure, .. } => Some(exposure),
+            Shooting::Automatic { .. } => None,
+        };
+        crate::stored::offered().filter(move |mode| match (mode, exposure) {
+            (FlashMode::Forced | FlashMode::Rear, _) | (_, None | Some(Exposure::Program { .. })) => true,
+            (FlashMode::Slow, Some(exposure)) => matches!(exposure, Exposure::AperturePriority { .. }),
+            (FlashMode::Auto | FlashMode::Suppressed, Some(_)) => false,
+        })
     }
 }

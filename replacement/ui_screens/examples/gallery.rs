@@ -45,7 +45,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         white_balance: WhiteBalance::Auto,
         focus: FocusMode::Area,
         metering: Metering::Multi,
-        release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO } },
+        release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO, lever: Lever::Raised } },
         film: FilmSimulation::Provia,
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
     };
@@ -55,7 +55,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         shooting: custom,
         gain: gain("800", DynamicRange::Dr200),
         film: FilmSimulation::Monochrome,
-        release: Release::Single { flash: Flash { mode: FlashMode::Forced, compensation: stops(-2) } },
+        release: Release::Single { flash: Flash { mode: FlashMode::Forced, compensation: stops(-2), lever: Lever::Raised } },
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: true },
         ..settings
     };

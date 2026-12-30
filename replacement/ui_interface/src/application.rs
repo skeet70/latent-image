@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicI8, AtomicU32, AtomicU8, Ordering};
 use input::Tick;
-use settings_table::{focus_area_size, StoredCode};
+use settings_table::{flash_mode, focus_area_size, StoredCode};
 use ui_screens::{Change, FocusArea};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
@@ -60,7 +60,10 @@ unsafe extern "C" {
 }
 
 fn commit(change: Change) {
-    let (property, code) = (u32::from(change.property.0), u32::from(change.code.0));
+    /// Stock's commit and its table of rows know the flash mode by the number of its menu.
+    const FLASH_MENU: u32 = 0x1ee;
+    let property = if change.property == flash_mode::ID { FLASH_MENU } else { change.property.0.into() };
+    let code = u32::from(change.code.0);
     // SAFETY: stock's menus make these calls in this task.
     unsafe {
         let row = xm1_stock_convert(property, code, 1, 0);

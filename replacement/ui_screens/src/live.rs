@@ -1,7 +1,7 @@
 //! The values stock's record task keeps for the shooting screen, in its record at `0x9432a0`. The units are read from
 //! stock's drawers: shutter `0x1148378`, aperture `0x1143d10`, M's scale `0x11417b4`, ISO `0x1146cf0`, counts `0x11058f0`.
 
-use crate::state::{Battery, FramesLeft};
+use crate::state::{Battery, FramesLeft, Lever};
 use crate::values::{Aperture, Aspect, Choice, ImageFormat, ImageSize, Iso, JpegQuality, ShutterSpeed, Stops};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,8 +12,11 @@ pub struct LiveExposure {
     pub aperture: u16,
     /// `+0x108`: the metered difference in M, in thirds of a stop.
     pub deviation: i8,
-    /// `+0x168`: the ISO in use.
+    /// `+0x168`: the ISO of the last metering.
     pub sensitivity: u16,
+    /// `0x9568b4`: the fixed ISO in use, in thirds of a stop. 10 is ISO 200.
+    pub fixed_iso: u32,
+    pub flash: Lever,
 }
 
 impl LiveExposure {
@@ -30,6 +33,11 @@ impl LiveExposure {
     }
     pub fn deviation(self) -> Option<Stops> {
         Stops::from_thirds(self.deviation)
+    }
+    /// `None` below ISO 200 and above 6400, where stock counts otherwise.
+    pub fn fixed_iso(self) -> Option<Iso> {
+        let first = Iso::ALL.iter().position(|iso| iso.number() == 200)?;
+        (10..=25).contains(&self.fixed_iso).then(|| Iso::ALL.get(first + self.fixed_iso as usize - 10).copied())?
     }
     pub fn sensitivity(self) -> Option<Iso> {
         nearest(u32::from(self.sensitivity), |iso: Iso| Some(iso.number()), 13)

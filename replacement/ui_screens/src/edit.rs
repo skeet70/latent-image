@@ -78,7 +78,7 @@ impl Editor {
             Self::Exposure(value) => Self::Exposure(choice(value, steps)),
             Self::Metering(value) => Self::Metering(choice(value, steps)),
             Self::Drive(value) => Self::Drive(choice(value, steps)),
-            Self::Flash(value) => Self::Flash(choice(value, steps)),
+            Self::Flash(value) => Self::Flash(stepped(settings.flash_modes(), value, steps)),
             Self::DynamicRange(value) => Self::DynamicRange(choice(value, steps)),
             Self::Film(value) => Self::Film(choice(value, steps)),
             Self::Format(value) => Self::Format(stepped(value.siblings().into_iter(), value, steps)),

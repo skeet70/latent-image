@@ -273,7 +273,7 @@ fn tile_value(settings: &Settings, tile: Tile) -> Label {
         Tile::Exposure => or_dash(pointer(&settings.shooting)),
         Tile::Metering => settings.metering.label(),
         Tile::Drive => settings.release.drive().label(),
-        Tile::Flash => match settings.release { Release::Single { flash } => flash.mode.label(), Release::Bracket(_) => FlashMode::Suppressed.label() },
+        Tile::Flash => match settings.release { Release::Single { flash } if settings.locked(tile).is_none() => flash.mode.label(), _ => FlashMode::Suppressed.label() },
         Tile::DynamicRange => settings.gain.range().label(),
         Tile::Film => settings.film.label(),
         Tile::Format => settings.format.files().into(),
@@ -431,6 +431,7 @@ fn hint(settings: &Settings, focused: Tile, editor: Option<Editor>) -> &'static 
         Some(Locked::Metered) => "Set by the light meter in this mode.",
         Some(Locked::Manual) => "Manual exposure: the scale shows the difference from the light meter.",
         Some(Locked::Bracket) => "Brackets shoot without flash.",
+        Some(Locked::FlashLowered) => "Raise the flash to choose its mode.",
     }
 }
 
@@ -449,7 +450,7 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
         Editor::Exposure(value) => choices(list, value),
         Editor::Metering(value) => choices(list, value),
         Editor::Drive(value) => choices(list, value),
-        Editor::Flash(value) => choices(list, value),
+        Editor::Flash(value) => choices_of(list, settings.flash_modes().map(|mode| (mode.label(), mode == value))),
         Editor::DynamicRange(value) => choices(list, value),
         Editor::Film(value) => choices(list, value),
         Editor::Sensitivity(value) => choices_of(list, IsoChoice::all().map(|choice| (choice.label(), choice == value))),

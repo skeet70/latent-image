@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{BatteryFlags, LiveExposure, NotKept};
+use ui_screens::{BatteryFlags, Lever, LiveExposure, NotKept};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, message::wake_application};
@@ -64,12 +64,16 @@ impl Body for Xm1 {
     }
     fn live(&self) -> LiveExposure {
         const LENS_PRESENT: u32 = 0x38;
+        const FLASH_RAISED: u32 = 0x1c;
+        const FIXED_ISO: u32 = 0x0095_68b4;
         unsafe {
             LiveExposure {
                 shutter: stock(LIVE + 0xf4),
                 aperture: if xm1_stock_input_is_on(LENS_PRESENT) { stock(LIVE + 0x106) } else { 0 },
                 deviation: stock(LIVE + 0x108),
                 sensitivity: stock(LIVE + 0x168),
+                fixed_iso: stock(FIXED_ISO),
+                flash: if xm1_stock_input_is_on(FLASH_RAISED) { Lever::Raised } else { Lever::Lowered },
             }
         }
     }
