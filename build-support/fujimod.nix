@@ -45,6 +45,8 @@ let
     # entry, whose laws are emulator premises from the architecture.
     # The ARM exit patch clears the flag a Thumb IT block leaves set, so ARM
     # instruction hooks that replace their instruction take effect.
+    # The first-line patch lets a run document name the interrupt line served
+    # first at equal priority.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -68,6 +70,7 @@ let
       ./fujimod-frame-edge-completion.patch
       ./fujimod-rprofile-exception-entry.patch
       ./fujimod-arm-exit-after-it.patch
+      ./fujimod-irq-first-line.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
@@ -95,6 +98,8 @@ rustPlatform.buildRustPackage {
   preCheck = ''
     cargo test -p fujimod-emulator-devices --test owned_nand_pages --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
+    cargo test -p fujimod-emulator-devices --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib exr2::irq
     cargo test -p fujimod-emulator-exr2-codecs --all-features --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator --locked -j "$CARGO_BUILD_JOBS" --profile release \

@@ -68,6 +68,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-composite-watch.patch",
     "//build-support:fujimod-fetch-attribution.patch",
     "//build-support:fujimod-frame-edge-completion.patch",
+    "//build-support:fujimod-irq-first-line.patch",
     "//build-support:fujimod-lz-masked-completion.patch",
     "//build-support:fujimod-lz-diagnostics.patch",
     "//build-support:fujimod-observation-context.patch",
