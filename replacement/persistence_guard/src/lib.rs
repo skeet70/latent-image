@@ -107,7 +107,7 @@ pub const fn fifo_control_value(register_high: u32) -> u32 {
 pub const FIFO_CONTROL_CLEAN_LOCAL: u32 = 0x3311;
 
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
-/// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
+/// core's guard stack. Every guarded entry's stock frame is at least this.
 pub const CALLER_STACK_BYTES: u32 = 8;
 /// Each core's guard stack, which the refusal itself runs on (the bank stack check bounds it).
 pub const GUARD_STACK_BYTES: usize = 512;

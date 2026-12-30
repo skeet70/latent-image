@@ -1,0 +1,74 @@
+Adds the arbitration `active-bitmap-first`: a named interrupt line goes before the others of its priority. Which line
+the real controller serves first at equal priority is not known.
+
+diff --git a/crates/emulator-devices/src/exr2/irq.rs b/crates/emulator-devices/src/exr2/irq.rs
+index 74c664c..60d268b 100644
+--- a/crates/emulator-devices/src/exr2/irq.rs
++++ b/crates/emulator-devices/src/exr2/irq.rs
+@@ -17,6 +17,8 @@ use std::{
+ pub enum Arbitration {
+     Unique,
+     ActiveBitmap,
++    /// `ActiveBitmap`, but this line goes before the others of its priority.
++    ActiveBitmapFirst(u8),
+ }
+ 
+ #[derive(Clone, Copy, Deserialize)]
+@@ -237,6 +239,9 @@ impl InterruptController {
+         if !wiring.base.is_multiple_of(0x1000) || wiring.base.checked_add(0x1000).is_none() {
+             return Err("interrupt controller requires an aligned 4 KiB window".into());
+         }
++        if matches!(options.arbitration, Arbitration::ActiveBitmapFirst(128..)) {
++            return Err("the first interrupt line exceeds 128 sources".into());
++        }
+         if wiring.software.iter().any(|s| s.line >= 128) {
+             return Err("software interrupt output exceeds 128 sources".into());
+         }
+@@ -348,7 +353,15 @@ impl InterruptController {
+                         });
+                         ties = false;
+                     }
+-                    Some(previous) if priority == previous.priority => ties = true,
++                    Some(previous) if priority == previous.priority => {
++                        ties = true;
++                        if arbitration == Arbitration::ActiveBitmapFirst(line as u8) {
++                            selected = Some(Source {
++                                line: line as u8,
++                                priority,
++                            });
++                        }
++                    }
+                     _ => (),
+                 }
+             }
+@@ -779,6 +792,30 @@ mod tests {
+         assert_eq!(access(&mut d, 0x200, None).unwrap(), 0x1000c);
+     }
+     #[test]
++    fn the_first_line_goes_before_equal_priorities_only() {
++        for (arbitration, order) in [
++            (Arbitration::ActiveBitmap, [40, 11, 10, 12]),
++            (Arbitration::ActiveBitmapFirst(10), [40, 10, 11, 12]),
++            (Arbitration::ActiveBitmapFirst(11), [40, 11, 10, 12]),
++        ] {
++            let (mut d, _) = model(arbitration);
++            for (line, priority) in [(10, 8), (11, 8), (12, 9), (40, 7)] {
++                source(&mut d, line, priority);
++            }
++            access(&mut d, 0xc0, Some(7 << 10)).unwrap();
++            access(&mut d, 0xc4, Some(1 << 8)).unwrap();
++            for line in order {
++                assert_eq!(access(&mut d, 0x200, None).unwrap(), 0x10000 + line * 4);
++                let clear = 0x120 + u64::from(line / 32) * 4;
++                access(&mut d, clear, Some(1 << (line % 32))).unwrap();
++                access(&mut d, 0x200, Some(0)).unwrap();
++            }
++        }
++        let declared: Options =
++            serde_json::from_str(r#"{"arbitration": {"active-bitmap-first": 10}}"#).unwrap();
++        assert_eq!(declared.arbitration, Arbitration::ActiveBitmapFirst(10));
++    }
++    #[test]
+     fn held_level_retriggers_after_guest_clear_and_end_of_interrupt() {
+         let (mut d, pins) = model(Arbitration::ActiveBitmap);
+         source(&mut d, 1, 3);

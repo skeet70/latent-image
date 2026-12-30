@@ -153,7 +153,7 @@
           "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "export",
           "symbols": [
             "rb_menu_frame_classify",
@@ -163,7 +163,7 @@
             "rb_menu_frame_store_root_depth",
             "rb_menu_frame_store_second_depth"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
         }
       ],
@@ -549,8 +549,8 @@
           "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "retained-entry",
+          "image": "//replacement/saclac:render-s2",
+          "kind": "retained-import",
           "symbols": [
             "rb_call_draw_root_prepare",
             "rb_call_loader_uidiv",
@@ -560,7 +560,7 @@
             "rb_lifecycle_node",
             "rb_lifecycle_token"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
         }
       ],

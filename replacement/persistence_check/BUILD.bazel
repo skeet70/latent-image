@@ -1,5 +1,4 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
-load("//replacement/fixed_image:layout.bzl", "layout_files")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -16,7 +15,6 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//host:containers",
-        "//replacement/saclac:saclac-artifact",
     ],
 )
 
@@ -31,26 +29,6 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
-    ],
-)
-
-# The persistence lock in a staged C1 DAT: every guard row of `Replacement.Saclac.Artifact`
-# published over its stock entry (`replacement/saclac/stage-c1.sh` runs it on each C1 image).
-haskell_binary(
-    name = "guard-check",
-    srcs = ["GuardMain.hs"],
-    main_file = "GuardMain.hs",
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:directory",
-        "//host:filepath",
-        "//host:host-support",
-        "//host:update-container",
-        "//host/firmware:bank-allowlist",
-        "//replacement/saclac:saclac-artifact",
     ],
 )
 
@@ -101,26 +79,8 @@ haskell_test(
     size = "small",
     srcs = ["CheckTests.hs"],
     main_file = "CheckTests.hs",
-    args = ["controls", "$(rootpath //replacement/saclac:saclac-image.elf)"] + ["$(rootpath :control-%s.elf)" % control for control in ["refused", "stub-call", "linker-symbol", "literal", "veneer"]],
-    data = ["//replacement/saclac:saclac-image.elf"] + [":control-%s.elf" % control for control in _CONTROLS],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = _CHECK_TEST_DEPS,
-)
-
-# The C1 bank under its layout: a relink that adds an unrefused writer reference fails here.
-layout_files(
-    name = "c1-image",
-    layout = "c1",
-    srcs = ["//replacement/saclac:saclac-image-c1.elf"],
-)
-
-haskell_test(
-    name = "persistence-check-c1",
-    size = "small",
-    srcs = ["CheckTests.hs"],
-    main_file = "CheckTests.hs",
-    args = ["c1", "$(rootpath :c1-image)"],
-    data = [":c1-image"],
+    args = ["$(rootpath :control-%s.elf)" % control for control in ["refused", "stub-call", "linker-symbol", "literal", "veneer"]],
+    data = [":control-%s.elf" % control for control in _CONTROLS],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = _CHECK_TEST_DEPS,
 )

@@ -13,7 +13,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
           "kind": "export",
           "symbols": [
             "xm1_file_service_entry_attribute_set_worker",
@@ -80,9 +80,8 @@
             "xm1_file_service_entry_write_wait",
             "xm1_file_service_entry_write_worker"
           ],
-          "contract": "replacement/file_service/retired.ld",
-          "requirement": "The linker places each four-byte A32 branch at its stock entry address and fills the rest of every retired extent with 0xe7f000f0.",
-          "retained_targets": []
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The linker places each four-byte A32 branch at its stock entry address and fills the rest of every retired extent with 0xe7f000f0."
         }
       ],
       "predicates": {
@@ -101,7 +100,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
           "kind": "export",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -168,9 +167,8 @@
             "xm1_file_service_write_wait",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The linker places every body in OWNED_FIXED with no writable statics.",
-          "retained_targets": []
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The linker places every body in OWNED_FIXED with no writable statics."
         }
       ],
       "predicates": {
@@ -189,7 +187,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
           "kind": "retained-import",
           "symbols": [
             "file_service_after_written_close",
@@ -284,9 +282,8 @@
             "file_service_wake",
             "file_service_write_pages"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The linker binds each retained service to its stock entry address.",
-          "retained_targets": []
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The linker binds each retained service to its stock entry address."
         }
       ],
       "predicates": {
@@ -305,7 +302,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
           "kind": "layout",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -354,7 +351,7 @@
             "xm1_file_service_write_pages_worker",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "contract": "replacement/file_service/cold-file-service.ld",
           "requirement": "The bodies read and write the stock handle, tag, result-slot, media-context and mediamsg words in place."
         }
       ],
@@ -374,7 +371,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
           "kind": "retained-entry",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -415,9 +412,69 @@
             "xm1_file_service_write_pages_worker",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The media task, mediamsg router and open interceptor call guest code words, the owned workers call caller-supplied completion callbacks, and the index resolution hands 0x717a24 the visitor 0x712a4c, none of them definite linked references.",
-          "retained_targets": []
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The media task, mediamsg router and open interceptor call guest code words, the owned workers call caller-supplied completion callbacks, and the index resolution hands 0x717a24 the visitor 0x712a4c, none of them definite linked references."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "file_service-ladder-imports",
+      "shim": "Stock functions and data the link scripts of the camera image's links name",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock code and data at their own addresses",
+      "owned": "partly",
+      "removal": "the named stock code is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
+          "kind": "retained-import",
+          "symbols": [
+            "XM1_JOURNAL_FIRST_ROW",
+            "XM1_JOURNAL_ROWS",
+            "XM1_JOURNAL_ROWS_END",
+            "XM1_JOURNAL_TABLE",
+            "XM1_JOURNAL_TABLE_END",
+            "file_service_submit_read_pages"
+          ],
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The linked symbols and references of this image."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "file_service-ladder-publication",
+      "shim": "Entries and labels of the camera image's links of this unit",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers of the replaced addresses",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/file_service:cold-file-service-journal-startup-probe",
+          "kind": "publication",
+          "symbols": [
+            "XM1_COLD_FILE_RECEIPT",
+            "XM1_JOURNAL_CARD_LAYOUT",
+            "XM1_JOURNAL_STARTUP_RECEIPT",
+            "XM1_JOURNAL_WINDOWS",
+            "XM1_JOURNAL_WRITER_PAGE",
+            "__fixed_body_end",
+            "__fixed_body_start"
+          ],
+          "contract": "replacement/file_service/cold-file-service.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {

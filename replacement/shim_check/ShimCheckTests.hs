@@ -178,16 +178,16 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   undeclared <- regression "new firmware unit without declaration" MissingDeclaration bytes [unit] image
   removeDirectoryRecursive undeclaredDirectory
   createDirectoryIfMissing True rootDirectory
-  writeFile (rootDirectory </> "BUILD.bazel") "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\"]\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "_KERNEL_LINKS = [\"//fixture:image.elf\", \"//fixture:image.symbols\"]\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n"
   baselineComposition <- run [unit] manifest
-  unless (isRight baselineComposition) (H.failH "declared platform stage input should remain admitted")
-  writeFile (rootDirectory </> "BUILD.bazel") "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\", \"//fixture:new.bin\", \"//fixture:new.symbols\"]\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
-  missingConstituent <- regression "new platform stage input without image binding" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = [\"//fixture:new.bin\"]\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  unless (isRight baselineComposition) (H.failH "declared kernel link should remain admitted")
+  writeFile (rootDirectory </> "BUILD.bazel") "_KERNEL_LINKS = [\"//fixture:image.elf\", \"//fixture:image.symbols\", \"//fixture:new.elf\", \"//fixture:new.symbols\"]\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n"
+  missingConstituent <- regression "new kernel link without image binding" MissingDeclaration bytes [unit] image
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.elf\"]\n_PLATFORM_INPUTS = [\"//fixture:new.elf\"]\n_KERNEL_LINKS = _STARTUP_INPUTS + _PLATFORM_INPUTS\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n"
   aliasedConstituent <- regression "Stage alias concatenation hides platform constituent" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\", \"//fixture:new.bin\"]\n_PLATFORM_INPUTS = []\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.elf\", \"//fixture:new.elf\"]\n_PLATFORM_INPUTS = []\n_KERNEL_LINKS = _STARTUP_INPUTS + _PLATFORM_INPUTS\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n"
   aliasedStartup <- regression "Stage alias concatenation hides startup constituent" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-platform\", data = [\"//fixture:image.bin\"])\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "genrule(name = \"task43-kernel-stack\", srcs = [\"//fixture:image.elf\"])\n"
   createDirectoryIfMissing True undeclaredDirectory
   writeFile (undeclaredDirectory </> "entry.rs") ""
   writeFile (undeclaredDirectory </> "BUILD.bazel") "genrule(name = \"firmware\", srcs = [\"entry.rs\"], outs = [\"firmware.o\"], cmd = \"output=$$(nix-build --no-out-link firmware.nix); $(location @lab_lld//:bin/ld.lld) -m armelf -r $$output/lib/firmware.a -o $@\", tools = [\"@lab_lld//:bin/ld.lld\"])\n"
@@ -196,34 +196,34 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let failures = [(label,expected,observed) | (label,expected,observed) <- regressions ++ [undeclared,missingConstituent,aliasedConstituent,aliasedStartup,nativeNixUnit], observed /= Just expected]
   mapM_ print failures
   unless (null failures) (H.failH "linked admission regressions failed")
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = []\n_ALIAS = (_STARTUP_INPUTS + _PLATFORM_INPUTS)\n_STAGE_LINKED_INPUTS = _ALIAS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.elf\"]\n_PLATFORM_INPUTS = []\n_ALIAS = (_STARTUP_INPUTS + _PLATFORM_INPUTS)\n_KERNEL_LINKS = _ALIAS\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n"
   aliasedBaseline <- run [unit] manifest
   unless (aliasedBaseline == accepted) (H.failH "alias and concatenation refactoring changes admitted composition")
   mapM_ (\declarations -> do
-    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n")
+    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n")
     attempt <- tryIOError (run [unit] manifest)
     unless (either (const True) (either (const True) (const False)) attempt) (H.failH "unresolved or unsupported composition metadata was admitted"))
-    [ "_STAGE_LINKED_INPUTS = _MISSING"
-    , "_STAGE_LINKED_INPUTS = _ALIAS\n_ALIAS = _STAGE_LINKED_INPUTS"
-    , "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS[0:]"
-    , "_STAGE_LINKED_INPUTS = []"
-    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS += [\"//fixture:new.bin\"]"
-    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS.append(\"//fixture:new.bin\")"
-    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS = [\"//fixture:new.bin\"]"
+    [ "_KERNEL_LINKS = _MISSING"
+    , "_KERNEL_LINKS = _ALIAS\n_ALIAS = _KERNEL_LINKS"
+    , "_STARTUP_INPUTS = [\"//fixture:image.elf\"]\n_KERNEL_LINKS = _STARTUP_INPUTS[0:]"
+    , "_KERNEL_LINKS = []"
+    , "_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_KERNEL_LINKS += [\"//fixture:new.elf\"]"
+    , "_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_KERNEL_LINKS.append(\"//fixture:new.elf\")"
+    , "_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_KERNEL_LINKS = [\"//fixture:new.elf\"]"
     ]
   mutationOutcomes <- mapM (\(label,declarations) -> do
-    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n")
+    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\ngenrule(name = \"task43-kernel-stack\", srcs = _KERNEL_LINKS)\n")
     attempt <- tryIOError (run [unit] manifest)
     pure (label,either (const True) (either (const True) (const False)) attempt))
-    [ ("mutation through reverse alias" :: String,"_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_ALIAS.append(\"//fixture:new.bin\")")
-    , ("indexed constituent replacement","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS[0] = \"//fixture:new.bin\"")
-    , ("mutation assigned to unrelated binding","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_UNUSED = _ALIAS.append(\"//fixture:new.bin\")")
-    , ("augmentation through reverse alias","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_ALIAS += [\"//fixture:new.bin\"]")
+    [ ("mutation through reverse alias" :: String,"_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_ALIAS = _KERNEL_LINKS\n_ALIAS.append(\"//fixture:new.elf\")")
+    , ("indexed constituent replacement","_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_KERNEL_LINKS[0] = \"//fixture:new.elf\"")
+    , ("mutation assigned to unrelated binding","_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_ALIAS = _KERNEL_LINKS\n_UNUSED = _ALIAS.append(\"//fixture:new.elf\")")
+    , ("augmentation through reverse alias","_KERNEL_LINKS = [\"//fixture:image.elf\"]\n_ALIAS = _KERNEL_LINKS\n_ALIAS += [\"//fixture:new.elf\"]")
     ]
   let admittedMutations = filter (not . snd) mutationOutcomes
   mapM_ print admittedMutations
-  unless (null admittedMutations) (H.failH "mutable platform stage metadata was admitted")
-  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-platform\", data = [\"//fixture:image.bin\"])\n"
+  unless (null admittedMutations) (H.failH "mutable kernel link metadata was admitted")
+  writeFile (rootDirectory </> "BUILD.bazel") "genrule(name = \"task43-kernel-stack\", srcs = [\"//fixture:image.elf\"])\n"
   -- Dispatchers. `_RNvCs0_7fixture8dispatch` at 0x1000 is `bx r0`: a local function transferring to its
   -- entry r0. A constant-target call carries an exactly derived stock constant the rows declare.
   let dispatchSymbol = "_RNvCs0_7fixture8dispatch"

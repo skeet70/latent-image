@@ -6,7 +6,7 @@ use crate::guest::{HDMI_CONNECTOR, DialTurn, GpioKey, MenuState, ModeDialPositio
 use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
-use crate::sd_host::{Contacts, MediaRead, RetainedCard, SectorAddress, SectorCount, SdHost};
+use crate::sd_host::{Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
@@ -251,6 +251,10 @@ pub struct Machine {
 
 pub fn instructions(session: &Session) -> u64 {
     session.board.instruction_counts().iter().sum()
+}
+
+impl AsMut<Machine> for Machine {
+    fn as_mut(&mut self) -> &mut Machine { self }
 }
 
 impl Machine {
@@ -1053,6 +1057,21 @@ impl Machine {
     pub fn card_present(&self) -> Result<bool, String> {
         let node = self.session.node(&self.document.sd.0)?;
         self.session.board.inspect_device::<SdHost, _>(node, |host| host.present())
+    }
+
+    pub fn inject_read_faults(&mut self, faults: Vec<ReadFault>) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| { host.inject(faults); Ok(()) })
+    }
+
+    /// Raises card detect once an injected fault has pulled the card.
+    pub fn follow_pulled_card(&mut self) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        if self.session.board.inspect_device::<SdHost, _>(node, |host| Ok(host.pulled() && host.present()?))? {
+            let Contacts { gpio, detect, .. } = self.card_contacts()?;
+            self.session.gpio(&gpio.0, detect.port, detect.pin, true)?;
+        }
+        Ok(())
     }
 
     /// Drives the SD host's write-protect pad.

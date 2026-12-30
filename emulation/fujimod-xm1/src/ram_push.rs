@@ -2535,6 +2535,10 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-native-run") {
         return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "apply-card-changes") {
+        let [image, directory] = &command_args[1..] else { return Err(fujimod_xm1::card_changes::APPLY_USAGE.into()); };
+        return fujimod_xm1::card_changes::apply(Path::new(image), Path::new(directory));
+    }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
     }
@@ -2673,6 +2677,10 @@ fn drive() -> Result<(), String> {
                 ).with_record_nand(record_bytes.as_deref()).with_committed_nand(committed_bytes.as_deref()))
             } else { None };
             let (mut machine, template) = inputs.into_machine()?;
+            // `XM1_BRIDGE_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of a fresh boot, counted from reset.
+            if let Ok(spec) = std::env::var("XM1_BRIDGE_SD_FAULTS") {
+                machine.inject_read_faults(spec.split(',').map(str::parse).collect::<Result<_, String>>()?)?;
+            }
             initialized_template = Some(template);
             if let Some(identity) = identity {
                 let af_proof = arguments.af_reset == AfResetMode::RequireRestored;

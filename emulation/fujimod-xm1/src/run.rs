@@ -296,12 +296,13 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         RunEngine::Hypervisor => factory::Engine::Hypervisor,
     };
     let mut nodes = built.node_ids;
-    let mut bus = Bus::from_graph(Mode::Strict, built.graph)?;
-    if let Some((name, id)) = second_filter::register(&mut bus, document.second_filter_scenario)? {
+    let mut devices = built.graph;
+    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario)? {
         if nodes.insert(name.into(), id).is_some() {
             return Err(format!("run document uses reserved node name {name}"));
         }
     }
+    let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     for controller in built.core_interrupts {
         board.configure_core_interrupts(controller.core, controller.device, Box::new(controller.inputs))?;

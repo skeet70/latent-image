@@ -168,16 +168,6 @@
             "xm1_witness_tick"
           ],
           "contract": "replacement/witness/witness-check.ld",
-          "requirement": "Kernel: tick cell `0x400c0800`, global lock `0x400c0804`, running tasks `0x40054760`/`0x400e4720`, tick now `0x40054770`/`0x400e4730`, timer counts `0x40054778`/`0x400e4738`, dispatch enabled `0x40054764`, handler context `0x400545a4`, reschedule `0x400546d8`/`0x400e4698`, 56-byte task records at `0x4005ff0c`/`0x400efecc`, channel `0x3b` count `0x4005a760`, last error `0x40a0f82c`."
-        },
-        {
-          "image": "//replacement/witness:witness-check",
-          "kind": "layout",
-          "symbols": [
-            "xm1_witness_fault",
-            "xm1_witness_tick"
-          ],
-          "contract": "replacement/witness/witness-check.ld",
           "requirement": "Exceptions and interrupts: records `0x4004f118`/`0x400df0d8`, the vector's 16-word frame and banked lr, and the IRQ entry's frame through `0x70001ffc` or the nested callback's stack. Startup gate: completion mask `0x409570ac`, machine halfwords `0x40972e8a`, `0x40972e8c`, `0x40972e8e`, `0x40972e92`, pool cursor `0x4089ea98`, diagnostic stream `0x40a5b5ec`."
         }
       ],
@@ -280,6 +270,53 @@
           ],
           "contract": "replacement/witness/witness-check.ld",
           "requirement": "The link script gives the three addresses; `xm1_thumb_probe` is the separate link `thumb-probe`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-08",
+      "shim": "Bounded waits: the lock loops of core 0's interrupt vector, the critical-section gate and K9's acquire branch to `xm1_spin_*` in the bank and return to the loop's head",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the stock vector's lock loop (`0x40258..0x402c0`), stock's critical-section loop (`0x723678`) and K9's acquire (`0x439dc`)",
+      "owned": "partly",
+      "removal": "those locks are owned with a bounded wait of their own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-spin",
+          "kind": "publication",
+          "symbols": [
+            "__spin_bank_end",
+            "__spin_bank_start",
+            "xm1_spin_acquire",
+            "xm1_spin_blink",
+            "xm1_spin_critical",
+            "xm1_spin_critical_gate",
+            "xm1_spin_vector",
+            "xm1_spin_vector_claim",
+            "xm1_witness_step",
+            "xm1_witness_step_gate"
+          ],
+          "contract": "replacement/witness/witness-spin.ld",
+          "requirement": "After 200 wraps of the tick timer core 0 reports on the lamp. The wait ends at the loop's head."
+        },
+        {
+          "image": "//replacement/witness:witness-spin",
+          "kind": "retained-import",
+          "symbols": [
+            "__spin_core0_stack_top",
+            "xm1_spin_head_acquire",
+            "xm1_spin_head_critical",
+            "xm1_spin_head_vector",
+            "xm1_spin_head_vector_claim"
+          ],
+          "contract": "replacement/witness/witness-spin.ld",
+          "requirement": "The link script names the loops' heads."
         }
       ],
       "predicates": {

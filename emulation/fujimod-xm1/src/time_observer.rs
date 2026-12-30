@@ -335,7 +335,7 @@ fn drive() -> Result<(), String> {
             let root = args.get("--checkpoints").map(PathBuf::as_path).unwrap_or_else(|| Path::new(SHARED_STORE));
             let origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
             require(origin.board_tick == 0 && origin.instructions == 0, "preparation must start from reset")?;
-            let checkpoint = post_boot(&mut machine, &identity, root, |machine| prepare(machine, schedule))?;
+            let checkpoint = post_boot(&mut machine, &identity, root, |machine| prepare(machine, schedule).map(|()| serde_json::Value::Null))?;
             let receipt = PreparationReceipt { timing, origin, history_boundary: None, raw_events: None, boundary: Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() } };
             (Some(checkpoint), Some(receipt), None)
         }
