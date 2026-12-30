@@ -46,6 +46,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| A word-aligned copy with both addresses below `0x40000000`: 8 to 1,024 bytes in image 4, 4 bytes or more in the loaders | loads and stores halfwords (image 4) or bytes (loaders) | loads and stores words (`runtime_helpers`) | image |
+| An unsigned number is written as decimal digits | pads the whole width, then writes the digits over it | stores each digit and pad once, from the end (`runtime_helpers`) | image |
 | A picture is erased | the search part is also asked to update its list | that request is refused and counted; the erase itself is unchanged (`closed_requests`) | image |
 | A service command arrives over USB (configuration `+0x80`, 66 to 73) | runs the service function | the settings byte is stored, the function is refused with -255 and counted (`closed_requests`) | image |
 | The kernel refuses a message or a flag signal of the image task's callbacks | loses it without a sign | loses it too, and counts it with the first one's header at `0xbf19f8` (Root) | image |
