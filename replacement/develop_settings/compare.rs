@@ -1,0 +1,70 @@
+//! The record builder at a free address, for the native comparison with stock. No image links it.
+#![no_std]
+
+use core::{panic::PanicInfo, ptr::{read_volatile, write}};
+use xm1_develop_settings::{record::{LightRow, Record, StockData}, settings::*, shot::*};
+
+const CONFIGURATION: u32 = 0x96_ca50;
+const LIGHT_SOURCES: u32 = 0xd7_97a4;
+
+struct Camera;
+impl StockData for Camera {
+    fn configured(&self, key: u32) -> u8 { unsafe { read_volatile(read_volatile(CONFIGURATION as *const u32).wrapping_add(key) as *const u8) } }
+    fn light_source(&self, row: LightRow) -> [u16; 2] { unsafe { read_volatile((LIGHT_SOURCES + 4 * row.index()) as *const [u16; 2]) } }
+}
+
+#[repr(C)]
+pub struct Words {
+    film: u32, range: u32, highlight: u32, shadow: u32, color: u32, sharpness: u32, noise_reduction: u32,
+    sensitivity: u32, sensor_sensitivity: u32, exposure_values: [i32; 2], focal_length: u32, aperture: u32, apertures: [i32; 2], distance: u32, corrected: u32,
+    light: u32, lift: u32, gain_blend: u32, threshold: i32, sensor_level: u32, noise_gain: u32, noise_tag: u32, noise_scale: u32, second_preset: u32,
+    second_capture: u32, flash: u32, largest_face: u32, grid: [u32; 2], reduction_percent: u32, filtered: u32, reduction: u32, iso: u32,
+}
+
+fn record(words: &Words) -> Option<Record> {
+    let step = |index: u32| Step::ALL.get(index as usize).copied();
+    let picture = PictureSettings {
+        film: *FilmSimulation::ALL.get(words.film as usize)?,
+        dynamic_range: *DynamicRange::ALL.get(words.range as usize)?,
+        highlight: HighlightTone(step(words.highlight)?),
+        shadow: ShadowTone(step(words.shadow)?),
+        color: Color(step(words.color)?),
+        sharpness: Sharpness(step(words.sharpness)?),
+        noise_reduction: NoiseReduction(step(words.noise_reduction)?),
+    };
+    let shot = Shot {
+        iso: *IsoSetting::ALL.get(words.iso as usize)?,
+        sensitivity: Sensitivity(words.sensitivity as u16),
+        sensor_sensitivity: Sensitivity(words.sensor_sensitivity as u16),
+        exposure_values: words.exposure_values,
+        lens: Lens {
+            focal_length: words.focal_length as u8,
+            aperture: words.aperture as u8,
+            apertures: words.apertures.map(|stops| Stops(stops as i16)),
+            distance: words.distance,
+            corrected: words.corrected != 0,
+        },
+        light: LightSource(words.light as u8),
+        tone: SceneTone { lift: words.lift as u16, gain_blend: words.gain_blend as u8, threshold: words.threshold as i16, sensor_level: words.sensor_level as u16 },
+        noise: Noise { gain: words.noise_gain as u16, tag: words.noise_tag as u8, scale: words.noise_scale as u16, second_preset: words.second_preset != 0 },
+        second_capture: words.second_capture != 0,
+        flash: words.flash != 0,
+        largest_face: words.largest_face as u16,
+        grid: words.grid.map(|side| side as u16),
+        reduction_percent: words.reduction_percent as u8,
+    };
+    let pass = Pass { noise_reduction: words.filtered != 0, reduction: Reduction(words.reduction) };
+    Some(Record::new(&picture, &shot, &pass, &Camera))
+}
+
+/// Answers 0 and leaves the record alone for a setting the menus do not offer.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_compare_develop_record(words: *const Words, output: *mut Record) -> u32 {
+    let Some(record) = record(unsafe { &*words }) else { return 0 };
+    unsafe { write(output, record) };
+    1
+}
+
+extern "C" { fn xm1_no_panic_is_reachable() -> !; }
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! { unsafe { xm1_no_panic_is_reachable() } }

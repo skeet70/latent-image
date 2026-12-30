@@ -138,6 +138,10 @@ name = "fujimod-xm1-startup-oracle"
 path = "src/startup_oracle.rs"
 
 [[bin]]
+name = "fujimod-xm1-develop-settings-oracle"
+path = "src/develop_settings_oracle.rs"
+
+[[bin]]
 name = "fujimod-xm1-time-oracle"
 path = "src/time_oracle.rs"
 

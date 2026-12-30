@@ -1,0 +1,94 @@
+use crate::{record::{LightRow, Record, StockData}, settings::*, shot::*};
+
+struct Camera;
+impl StockData for Camera {
+    fn configured(&self, key: u32) -> u8 {
+        match key {
+            0xa910..=0xa921 => (500 + 100 * ((key as u16 - 0xa910) / 2)).to_le_bytes()[(key & 1) as usize],
+            0xa922 => 5,
+            0x3e_3d40..=0x3e_3d4d => 10 * (key - 0x3e_3d40 + 1) as u8,
+            _ => 0,
+        }
+    }
+    fn light_source(&self, row: LightRow) -> [u16; 2] { if row.index() == 3 { [7, 5] } else { [0, 0] } }
+}
+
+const PICTURE: PictureSettings = PictureSettings {
+    film: FilmSimulation::Provia,
+    dynamic_range: DynamicRange::Percent100,
+    highlight: HighlightTone(Step::Zero),
+    shadow: ShadowTone(Step::Zero),
+    color: Color(Step::Zero),
+    sharpness: Sharpness(Step::Zero),
+    noise_reduction: NoiseReduction(Step::Zero),
+};
+const SHOT: Shot = Shot {
+    iso: IsoSetting::Auto,
+    sensitivity: Sensitivity(600),
+    sensor_sensitivity: Sensitivity(600),
+    exposure_values: [600; 2],
+    lens: Lens { focal_length: 28, aperture: 15, apertures: [Stops(434), Stops(497)], distance: 0, corrected: true },
+    light: LightSource(0),
+    tone: SceneTone { lift: 0, gain_blend: 0, threshold: 0, sensor_level: 0 },
+    noise: Noise { gain: 0, tag: 0, scale: 0, second_preset: false },
+    second_capture: false,
+    flash: false,
+    largest_face: 0,
+    grid: [4896, 3264],
+    reduction_percent: 100,
+};
+const PASS: Pass = Pass { noise_reduction: true, reduction: Reduction(6144) };
+
+fn record(picture: PictureSettings, shot: Shot) -> Record { Record::new(&picture, &shot, &PASS, &Camera) }
+fn distinct(records: impl IntoIterator<Item = Record>) -> usize {
+    records.into_iter().fold(Vec::new(), |mut seen, record| { if !seen.contains(&record) { seen.push(record); } seen }).len()
+}
+
+#[test]
+fn every_choice_of_a_setting_gives_another_record() {
+    assert_eq!(distinct(FilmSimulation::ALL.map(|film| record(PictureSettings { film, ..PICTURE }, SHOT))), 7);
+    assert_eq!(distinct(DynamicRange::ALL.map(|dynamic_range| record(PictureSettings { dynamic_range, ..PICTURE }, SHOT))), 3);
+    let steps = Step::ALL.into_iter().flat_map(|step| [
+        PictureSettings { highlight: HighlightTone(step), ..PICTURE },
+        PictureSettings { shadow: ShadowTone(step), ..PICTURE },
+        PictureSettings { color: Color(step), ..PICTURE },
+        PictureSettings { sharpness: Sharpness(step), ..PICTURE },
+        PictureSettings { noise_reduction: NoiseReduction(step), ..PICTURE },
+    ]).map(|picture| record(picture, SHOT));
+    assert_eq!(distinct(steps), 5 * 4 + 1);
+}
+
+#[test]
+fn a_sensitivity_enters_a_band_at_its_threshold() {
+    let bands = [499, 500, 599, 600, 1299, 1300, 2000].map(|value| record(PICTURE, Shot { sensitivity: Sensitivity(value), ..SHOT }).sensitivity_band);
+    assert_eq!(bands, [0, 1, 1, 2, 8, 9, 9]);
+}
+
+#[test]
+fn fine_bands_count_stops_and_thirds_and_end_after_five_stops() {
+    let bands = [499, 500, 533, 567, 600, 999, 1000].map(|value| record(PICTURE, Shot { sensitivity: Sensitivity(value), ..SHOT }).fine_band);
+    assert_eq!(bands, [100, 0, 1, 2, 10, 42, 0]);
+}
+
+#[test]
+fn a_fixed_iso_has_no_fine_band() {
+    for iso in &IsoSetting::ALL[1..] { assert_eq!(record(PICTURE, Shot { iso: *iso, ..SHOT }).fine_band, 100); }
+}
+
+#[test]
+fn a_focal_length_is_in_the_zone_that_ends_with_it() {
+    let zones = [1, 11, 12, 140, 141, 142].map(|focal_length| record(PICTURE, Shot { lens: Lens { focal_length, ..SHOT.lens }, ..SHOT }).focal_zone);
+    assert_eq!(zones, [0, 0, 1, 13, 13, 14]);
+}
+
+#[test]
+fn a_light_source_without_a_row_is_in_the_first_group() {
+    let groups = [0, 7, 9].map(|code| record(PICTURE, Shot { light: LightSource(code), ..SHOT }).light);
+    assert_eq!(groups, [0, 5, 0]);
+}
+
+#[test]
+fn a_smaller_picture_has_more_quarters_of_reduction_up_to_forty() {
+    let quarters = [0, 1023, 1024, 6144, 40 * 1024, u32::MAX].map(|ratio| Record::new(&PICTURE, &SHOT, &Pass { reduction: Reduction(ratio), ..PASS }, &Camera).reduction_quarters);
+    assert_eq!(quarters, [0, 0, 1, 6, 40, 40]);
+}
