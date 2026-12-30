@@ -106,10 +106,13 @@ impl<C: Card> Raw<C> {
         Self(card)
     }
 
-    /// Reads slot A, then B.
+    /// Reads sector 0, the marker, slot A, then B, each once more if it fails.
     pub fn read_candidates(&mut self, [a, b]: [&mut Record; 2]) -> Result<[Reading; 2], MediumError> {
         self.session(|session| {
-            let card = session.card_number()?;
+            let card = match session.card_number() {
+                Err(MediumError::Failed) => session.card_number()?,
+                answer => answer?,
+            };
             Ok([session.candidate(card, Side::A, a)?, session.candidate(card, Side::B, b)?])
         })
     }

@@ -206,7 +206,7 @@ hex value = "0x" ++ showHex value ""
 
 -- | The rows as Rust: a module for each setting and the table itself, by rising property number.
 render :: Table -> String
-render (Table settings) = unlines (concatMap setting settings ++ ["pub static SETTINGS: Table<" ++ show (length settings) ++ "> = Table(["]
+render (Table settings) = unlines (concatMap setting settings ++ ["pub static SETTINGS: Table<" ++ show (length settings) ++ "> = Table::new(["]
     ++ ["    " ++ settingName s ++ "::SETTING," | s <- settings] ++ ["]);"])
   where
     setting s =

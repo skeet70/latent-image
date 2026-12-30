@@ -44,7 +44,10 @@ impl Setting {
 pub struct Table<const N: usize>([Setting; N]);
 
 impl<const N: usize> Table<N> {
-    pub const LEN: usize = N;
+    /// `settings` rises by property.
+    pub const fn new(settings: [Setting; N]) -> Self {
+        Self(settings)
+    }
 
     pub fn get(&self, id: PropertyId) -> Option<&Setting> {
         self.0.binary_search_by_key(&id, |setting| setting.id).ok().map(|at| &self.0[at])
