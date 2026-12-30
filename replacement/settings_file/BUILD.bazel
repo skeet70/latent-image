@@ -54,3 +54,9 @@ sh_test(
     name = "host-tests",
     srcs = [":host-test-binary"],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

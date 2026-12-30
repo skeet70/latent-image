@@ -1712,7 +1712,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "ea248ab3c3d6a2a448e6ab4b5985e13fd0d9ec33ebefbec3556142f9787eb68c"
+      "expected_sha256": "4d099bf4d861f972c7d9fe38b06d65bf3d685683b8b923b78f7cd9760fd21716"
     },
     {
       "id": "//replacement/record_store_carrier:record-store-image",
@@ -1756,6 +1756,23 @@
         "record_store_wrappers"
       ],
       "expected_sha256": "a991919d430308ac0536d3e0cf35708dea0667683359593a2ebc1a6616c93527"
+    },
+    {
+      "id": "//replacement/record_failure:record-failure",
+      "elf": "replacement/record_failure/record-failure.elf",
+      "units": [
+        "record_failure"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/record_failure/record-failure.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_record_release_pads_and_power",
+        "xm1_record_wait_done"
+      ],
+      "expected_sha256": "c4bfc5b4d358d016073579b50d71e9ab5318e578f9f8cfb8b780a53f6d9a4a47"
     },
     {
       "id": "//replacement/root_task:root-task-image",
@@ -2736,8 +2753,8 @@
       "expected_sha256": "837fabfd385ada25f0710c09db63cfa2f5b3501732b70201615395dc18d2e954"
     },
     {
-      "id": "//replacement/time_services:image",
-      "elf": "replacement/time_services/image.elf",
+      "id": "//replacement/time_services:in-place-image",
+      "elf": "replacement/time_services/in-place-image.elf",
       "units": [
         "kernel",
         "time_services"
@@ -2745,7 +2762,7 @@
       "classification": "production",
       "contracts": [
         "replacement/time_services/stock-interface.json",
-        "replacement/time_services/time-services.ld"
+        "replacement/time_services/in-place.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2753,7 +2770,7 @@
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit"
       ],
-      "expected_sha256": "a7750307428be2f4e0265a6dc1f522a152d5f2102d9dde1301d118b656b8a0ef"
+      "expected_sha256": "7ca8aabced7fd563ecb6a893fe30844d1257e1129fe7d0bcb77646fd3f8ddec7"
     },
     {
       "id": "//replacement/validator:area3-arm",
@@ -2784,18 +2801,39 @@
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
     },
     {
-      "id": "//replacement/witness:witness-k",
-      "elf": "replacement/witness/witness-k.elf",
+      "id": "//replacement/witness:idle-park",
+      "elf": "replacement/witness/idle-park.elf",
       "units": [
         "witness"
       ],
       "classification": "production",
       "contracts": [
-        "replacement/witness/witness-k.ld"
+        "replacement/witness/idle-park.ld"
       ],
       "required_exports": [],
-      "allowed_imports": [],
-      "expected_sha256": "32da6ac737e7feaf8ec9cd123565f05722f038b6283b887be514dc580fd3f398"
+      "allowed_imports": [
+        "xm1_spin_after_count",
+        "xm1_spin_read_timer"
+      ],
+      "expected_sha256": "1eb272afe2ed7861485336a42546f898966aeff0f159f467ad1ebfc4ae3052a8"
+    },
+    {
+      "id": "//replacement/witness:witness-check",
+      "elf": "replacement/witness/witness-check.elf",
+      "units": [
+        "witness"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/witness/witness-check.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_idle_resume",
+        "xm1_media_task",
+        "xm1_thumb_probe"
+      ],
+      "expected_sha256": "5be3626448452e1db239e2b394fbe5c048368194458737bfa61de70b66ed33f1"
     }
   ],
   "references": [
@@ -3168,12 +3206,21 @@
       "reason": "Synthetic native comparison fixture, not a current production composition."
     },
     {
+      "id": "//replacement/time_services:image",
+      "units": [
+        "kernel",
+        "time_services"
+      ],
+      "contract": "replacement/time_services/BUILD.bazel",
+      "reason": "The link for the shared bank; in-place-image is the declared composition."
+    },
+    {
       "id": "//replacement/witness:witness-k-debug",
       "units": [
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
+      "reason": "Another build of the same sources; witness-check is the declared composition."
     },
     {
       "id": "//replacement/witness:witness-k-stream",
@@ -3181,39 +3228,31 @@
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
+      "reason": "Another build of the same sources; witness-check is the declared composition."
     },
     {
-      "id": "//replacement/witness:witness-k-core1-lamp",
+      "id": "//replacement/witness:witness-k",
       "units": [
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
+      "reason": "The same sources without the runtime-helper check; witness-check is the declared composition."
     },
     {
-      "id": "//replacement/witness:witness-c1-a",
+      "id": "//replacement/witness:witness-spin",
       "units": [
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
+      "reason": "The bounded waits that the lock sites' stock words branch to; witness-check is the declared composition."
     },
     {
-      "id": "//replacement/witness:witness-c1-b",
+      "id": "//replacement/witness:thumb-probe",
       "units": [
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
-    },
-    {
-      "id": "//replacement/witness:witness-c1-b-core1-lamp",
-      "units": [
-        "witness"
-      ],
-      "contract": "replacement/witness/BUILD.bazel",
-      "reason": "Another build of the same sources; witness-k is the declared composition."
+      "reason": "The runtime-helper check's Thumb probe, installed with witness-check."
     }
   ]
 }

@@ -23,3 +23,9 @@ xm1_rust_host_test(
     crate_name = "xm1_record_failure",
     data = ["tests.rs"],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "record-failure.ld", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

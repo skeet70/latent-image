@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "witness-01",
-      "shim": "Tick hook: the line-32 callback's `pop {r11, pc}` at `0x40b58` becomes `b xm1_witness_tick_a`; `xm1_witness_tick_b` serves its domain-B twin `0xd0b58` in the core-1-lamp builds",
+      "shim": "Tick hook: the line-32 callback's `pop {r11, pc}` at `0x40b58` becomes `b xm1_witness_tick_a`; its domain-B twin `0xd0b58` stays stock, so `xm1_witness_tick_b` is not entered",
       "kind": "veneer or carrier at a stock address",
       "other_side": "the stock line-32 tick callback (`0x40b24`, core index from `0x427b8` in r0)",
       "owned": "no",
@@ -13,7 +13,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "publication",
           "symbols": [
             "__witness_end",
@@ -23,7 +23,7 @@
             "xm1_witness_tick_b",
             "xm1_witness_tick_core1"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "The tick entries end in the callback's own `pop {r11, pc}`.",
           "code_exceptions": [
             {
@@ -55,14 +55,14 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "publication",
           "symbols": [
             "xm1_witness_fault",
             "xm1_witness_fault_a",
             "xm1_witness_fault_b"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "The fault entries take the class in r5 and the vector's frame in r4, send W2 and park with IRQs and FIQs masked.",
           "code_exceptions": [
             {
@@ -99,12 +99,12 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "publication",
           "symbols": [
             "xm1_witness_fault_a"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "The thunk's `svc` reaches `xm1_witness_fault_a` through the stock vector and the fault hook.",
           "code_exceptions": [
             {
@@ -136,13 +136,13 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "publication",
           "symbols": [
             "xm1_witness_tick"
           ],
           "contract": "replacement/witness/BUILD.bazel",
-          "requirement": "The panic crate is linked into the image: the unit id is in r0 and the line in r1 at the `svc`."
+          "requirement": "The panic crate is linked into the image: the unit id is in r0 and the line in r1 at the `svc`. The lamp frame carries the unit id in six bits; an image with units from `0x20` needs the witness bank that has that field."
         }
       ],
       "predicates": {
@@ -153,7 +153,7 @@
     },
     {
       "id": "witness-05",
-      "shim": "Stock state read by absolute address (`src/bus.rs`, `src/forms/k.rs`, `src/forms/c1.rs`)",
+      "shim": "Stock state read by absolute address (`src/bus.rs`, `src/forms/k.rs`)",
       "kind": "guest-memory layout view",
       "other_side": "the stock kernel cells, task tables, exception records, IRQ frame and startup-gate words",
       "owned": "partly",
@@ -161,29 +161,24 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "layout",
           "symbols": [
             "xm1_witness_fault",
             "xm1_witness_tick"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "Kernel: tick cell `0x400c0800`, global lock `0x400c0804`, running tasks `0x40054760`/`0x400e4720`, tick now `0x40054770`/`0x400e4730`, timer counts `0x40054778`/`0x400e4738`, dispatch enabled `0x40054764`, handler context `0x400545a4`, reschedule `0x400546d8`/`0x400e4698`, 56-byte task records at `0x4005ff0c`/`0x400efecc`, channel `0x3b` count `0x4005a760`, last error `0x40a0f82c`."
         },
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "layout",
           "symbols": [
             "xm1_witness_fault",
             "xm1_witness_tick"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "Exceptions and interrupts: records `0x4004f118`/`0x400df0d8`, the vector's 16-word frame and banked lr, and the IRQ entry's frame through `0x70001ffc` or the nested callback's stack. Startup gate: completion mask `0x409570ac`, machine halfwords `0x40972e8a`, `0x40972e8c`, `0x40972e8e`, `0x40972e92`, pool cursor `0x4089ea98`, diagnostic stream `0x40a5b5ec`."
-        },
-        {
-          "kind": "reference-only",
-          "contract": "replacement/witness/witness-c1-a.ld",
-          "requirement": "The C1 form also reads the shared syslog ring's write index `0x400a081e`. Its link is declared by the C1 composition."
         }
       ],
       "predicates": {
@@ -194,22 +189,97 @@
     },
     {
       "id": "witness-06",
-      "shim": "Devices shared with stock (`src/bus.rs`, `src/fault.rs`): the lamp port `0xfff893c0`, written; the tick timer's count `0xfff91000` and reload `0xfff91004`, read",
+      "shim": "Devices shared with stock: the lamp port `0xfff893c0`, written (`src/bus.rs`, `src/fault.rs`); the tick timer's count `0xfff91000` and reload `0xfff91004`, read; the levels and functions of GPIO ports 1, 2, 3 and 7, written before core 0 parks (`idle-park.S`)",
       "kind": "guest-memory layout view",
-      "other_side": "stock's GPIO15 writers (`0x6a486c`, `0x6a48c4`) and the stock tick timer (`0x40bb4..0x40c44`)",
+      "other_side": "stock's GPIO15 writers (`0x6a486c`, `0x6a48c4`), the stock tick timer (`0x40bb4..0x40c44`) and stock's drivers of the shutter motors, curtain outputs, charger, flash trigger, lens supply and cleaning drive",
       "owned": "no",
-      "removal": "the lamp and the tick timer have owned drivers",
+      "removal": "the lamp, the tick timer and those outputs have owned drivers",
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/witness:witness-k",
+          "image": "//replacement/witness:witness-check",
           "kind": "layout",
           "symbols": [
             "xm1_witness_fault",
             "xm1_witness_tick"
           ],
-          "contract": "replacement/witness/witness-k.ld",
+          "contract": "replacement/witness/witness-check.ld",
           "requirement": "Lamp stores are the mask-write words `0x40000` (lit) and `0x40004` (dark) of pin 2."
+        },
+        {
+          "image": "//replacement/witness:idle-park",
+          "kind": "publication",
+          "symbols": [
+            "xm1_idle_fault",
+            "xm1_idle_fault_tail",
+            "xm1_idle_wait"
+          ],
+          "contract": "replacement/witness/idle-park.ld",
+          "requirement": "`xm1_idle_fault` writes its outputs once a boot, before W2's first lamp store. After 20 wraps of a bounded wait on core 0, `xm1_idle_wait` writes the two motors' levels alone."
+        },
+        {
+          "image": "//replacement/witness:idle-park",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_spin_after_count",
+            "xm1_spin_read_timer"
+          ],
+          "contract": "replacement/witness/idle-park.ld",
+          "requirement": "Both are in the bounded waits' loop, `witness-spin`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-07",
+      "shim": "Runtime-helper check hooks: the idle tasks' first word at `0x69cbf0` becomes a branch to `xm1_check_idle`, and the owned media task's branch at `0x71fe7c` goes to `xm1_check_media` first",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the stock idle tasks, resumed at `0x69cbf4`, and the owned media task at `0xae0000`",
+      "owned": "partly",
+      "removal": "the idle tasks are owned, or the check is retired",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-check",
+          "kind": "publication",
+          "symbols": [
+            "XM1_CHECK_PLAN_CORE0",
+            "XM1_CHECK_PLAN_CORE1",
+            "__witness_tables_end",
+            "xm1_check_idle",
+            "xm1_check_media",
+            "xm1_check_run_core0",
+            "xm1_check_run_core1"
+          ],
+          "contract": "replacement/witness/witness-check.ld",
+          "requirement": "`xm1_check_idle` runs the idle tasks' replaced push before it returns to `0x69cbf4`.",
+          "code_exceptions": [
+            {
+              "kind": "patch-site",
+              "address": "0x0069cbf0",
+              "old_word": "0xe52db004"
+            },
+            {
+              "kind": "patch-site",
+              "address": "0x0071fe7c",
+              "old_word": "0xe92d48f0"
+            }
+          ]
+        },
+        {
+          "image": "//replacement/witness:witness-check",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_idle_resume",
+            "xm1_media_task",
+            "xm1_thumb_probe"
+          ],
+          "contract": "replacement/witness/witness-check.ld",
+          "requirement": "The link script gives the three addresses; `xm1_thumb_probe` is the separate link `thumb-probe`."
         }
       ],
       "predicates": {
