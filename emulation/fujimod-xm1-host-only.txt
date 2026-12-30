@@ -77,6 +77,8 @@ saclac_cycle_route.rs
 saclac_interface.rs
 saclac_retained_stack.rs
 scanout_pair.rs
+scanout_pair_clock.rs
+scanout_pair_clock_tests.rs
 scanout_pair_laws.rs
 scanout_pair_laws_tests.rs
 scanout_pair_route.rs
