@@ -1,0 +1,31 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_TESTS = glob(["src/*_tests.rs"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_flash",
+    out = "arm/libxm1_flash.rlib",
+    data = _SOURCES,
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_flash",
+    data = _SOURCES + _TESTS,
+)
+
+stock_compare(
+    name = "flash-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_flash",
+    crate_sources = _SOURCES,
+    main = "compare/main.rs",
+)

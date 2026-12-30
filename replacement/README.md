@@ -1062,6 +1062,22 @@ devenv shell -- host-build build //replacement/clock_chip:all
 bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
 ```
 
+## Flash
+
+`replacement/flash` (crate `xm1_flash`) holds the parts of the built-in flash that touch no register. No image links it.
+
+- `charge.rs` is the charge's machine. `Output` is the charger: it stores both limits before the pin goes high. A limit counts time with the pin high for one capacitor charge. A reason to forbid lowers the pin and keeps the time that is left. Every failure lasts until the next start.
+- `limit.rs` has the limit word in the fault path's form and the time that is left.
+- `supply.rs` says when the supply is good enough to charge. Its levels and its time have no default.
+- `light.rs` turns the wanted light into the pulse's length by the body's table, configuration `0x13bc` or `0x1447`, and the length into timer counts. Stock: `0xfb0788` to `0xfb09c4` and `0x7439a0`.
+
+`host-tests` checks the machine in every state that 24 events reach, among them a stopped task, a stopped tick, a pin that sticks and a damaged limit. `flash-compare` runs stock's code in Unicorn on random falling tables. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build test //replacement/flash:host-tests //replacement/flash:flash-compare
+bazel-bin/replacement/flash/flash-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
 ## DCF numbering
 
 `replacement/dcf_numbering` (crate `xm1_dcf_numbering`) owns the image-4 choice and persistence of DCF folder and file numbers for saved images: the prefix mode `0x70f790`, name check `0x70f840`, FRAME NO. apply `0x70faa0`, selected-group numbers `0x70fb68`, next base name `0x70fbfc` (`L:\DCIM\NNN_SSSSS\PPPPFFFF`), numbering after a written file closes `0x71141c`, persisted pair read `0x7159f8` and write `0x715a2c`, folder creation `0x716184` and last-used pair `0x716324`. The contract and the rest of the save path are in [the capture save report](../reports/capture-save-path.md).
