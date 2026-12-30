@@ -1,0 +1,32 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_TESTS = glob(["src/*_tests.rs"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_movie",
+    out = "arm/libxm1_movie.rlib",
+    data = _SOURCES,
+)
+
+genrule(
+    name = "host-tests",
+    srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
+    outs = ["host-tests.passed"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O -C debug-assertions=on --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+stock_compare(
+    name = "movie-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_movie",
+    crate_sources = _SOURCES,
+    main = "compare/main.rs",
+)

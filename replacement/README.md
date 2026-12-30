@@ -1062,6 +1062,22 @@ devenv shell -- host-build build //replacement/clock_chip:all
 bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
 ```
 
+## Clips
+
+`replacement/movie` (crate `xm1_movie`) is the hardware-free part of recording and decoding clips (#235). No image links it yet.
+
+- `format.rs` has the sizes and rates of stock's table `0x11da460` that carry sound.
+- `file.rs` writes the MOV header, stock `0x11d60ac`, `0x11d6e40`, `0x11d7154` and `0x11cb4a0`. It has a fixed length and stands in front of the data. Each second is one piece: its sound, then its pictures. A clip consists of whole seconds.
+- `clip.rs` says what comes next while a clip is recorded: sound, pictures, writes, the header, and what stays in the file after each reason to end.
+- `engine.rs` drives the H.264 engine at `0xfff60000`, stock `0xd9a420` to `0xd9b1b0`, for coding and decoding. A call in the wrong state does not compile. The caller sets the time limit.
+
+`movie-compare` runs stock's functions in Unicorn and compares the whole header and every register write in its order. The arguments are those of `player-compare`. Three things differ from stock on purpose: file times leave out leap seconds, repeated parameter sets are not counted into a picture, and a clip ends at 7198 seconds, because stock's header is damaged at 7199.
+
+```sh
+devenv shell -- host-build build //replacement/movie:all
+bazel-bin/replacement/movie/movie-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
 ## DCF numbering
 
 `replacement/dcf_numbering` (crate `xm1_dcf_numbering`) owns the image-4 choice and persistence of DCF folder and file numbers for saved images: the prefix mode `0x70f790`, name check `0x70f840`, FRAME NO. apply `0x70faa0`, selected-group numbers `0x70fb68`, next base name `0x70fbfc` (`L:\DCIM\NNN_SSSSS\PPPPFFFF`), numbering after a written file closes `0x71141c`, persisted pair read `0x7159f8` and write `0x715a2c`, folder creation `0x716184` and last-used pair `0x716324`. The contract and the rest of the save path are in [the capture save report](../reports/capture-save-path.md).
