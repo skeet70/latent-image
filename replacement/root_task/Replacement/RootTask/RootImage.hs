@@ -84,7 +84,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "e1793fe775aee5023d62ab23540cd6f81bf05b0ecdeb26e408ee4eea65d6defb"
+linkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
