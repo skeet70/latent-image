@@ -1,0 +1,4 @@
+from	to	kind	ruling	reason
+0x93e6f0	0x93eadb	C	read in place	the kernel's table of semaphore cores, indexed by a semaphore id from 1
+0x96bd20	0x96bd27	C	read in place	the kernel interface roots; retired code reached them through stock's wrappers
+0xa0f82c	0xa0f82f	C	maintained	the last kernel error, which stock's wrappers wrote for the retired code
