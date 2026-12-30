@@ -99,6 +99,15 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--orphan-handling=error"],
 )
 
+# The idle-level stores before core 0 parks (idle-park.ld), which take nothing from the archive either.
+xm1_rust_elf(
+    name = "idle-park",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["idle-park.S"],
+    link_script = "idle-park.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
 # The K form with the runtime-helper check, each run installed at its section's address (witness-check.ld, thumb-probe.ld).
 _CHECK_RUNS = {
     "bank": ".bank",
