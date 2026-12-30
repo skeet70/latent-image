@@ -125,6 +125,8 @@ xm1_off_core0_stopped:
 
 5:  idle
     bxeq lr
+    .global xm1_off_core0_stopped_armed
+xm1_off_core0_stopped_armed:
     cpsid if
     go 1, {stopped}, __off_core1_stack_top
     .ltorg
@@ -166,7 +168,7 @@ xm1_off_core1_wait:
     ldr r12, ={state}
     ldr r12, [r12, #\word]
     cmp r12, #0
-    bne xm1_off_core0_stopped
+    bne xm1_off_core0_stopped_armed
     .endr
 2:  and r12, r3, #255
 1:  cmp r12, #200

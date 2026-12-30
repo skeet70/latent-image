@@ -25,6 +25,7 @@ SECTIONS
   .entries :
   {
     KEEP(*(.text.xm1_off_entries))
+    *(.text.xm1_off_entries.more)
     . = ALIGN(4);
   } > ENTRIES
   .tails : { KEEP(*(.text.xm1_off_tails)) } > TAILS

@@ -69,7 +69,7 @@ stateBase = 0x40b20fc0
 
 -- | Every known output high and on its hardware function, as the worst state before the path.
 port :: Word32 -> B.ByteString
-port number = le [maybe 0 id (lookup number [(1, 0x6), (2, 0xc800), (3, 0xb0), (7, 0x33)]), 0xffff, 0xffff, 0x5555, 0x5555, 0, 0x55, 0] <> B.replicate 0x20 0
+port number = le [maybe 0 id (lookup number [(1, 0x6), (2, 0xc800), (3, 0xb0), (7, 0x33)]), 0xffff, 0xffff, 0x5555, 0x5555, 0, if number == 13 then 0x30c55 else 0x55, 0] <> B.replicate 0x20 0
 
 spec :: Images -> String -> Row -> CaseSpec
 spec images label row =
@@ -174,11 +174,11 @@ withoutLamp (at, value)
   | at == 0xfff893cc = (at, value .&. complement 0x300000)
   | otherwise = (at, value)
 
--- | Stock's lens stop without its level latches and its two `+0x18` words.
+-- | Stock's lens stop without its level latches.
 lensOff :: [(Word32, Word32)]
 lensOff =
   [ (0xfff89080, 0x80000000), (0xfff89080, 0x40000000), (0xfff89004, 0x00800000), (0xfff8900c, 0xc0000000), (0xfff89084, 0x10000000), (0xfff89090, 0x03000000)
-  , (0xfff89344, 0x01000000), (0xfff89350, 0x00030000), (0xfff89344, 0x00040000), (0xfff8934c, 0x00300000), (0xfff89344, 0x00200000), (0xfff8934c, 0x0c000000) ]
+  , (0xfff89344, 0x01000000), (0xfff89350, 0x00030000), (0xfff89358, 0xc55), (0xfff89344, 0x00040000), (0xfff8934c, 0x00300000), (0xfff89344, 0x00200000), (0xfff8934c, 0x0c000000), (0xfff89358, 0x55) ]
 
 idleStores :: [(Word32, Word32)]
 idleStores =

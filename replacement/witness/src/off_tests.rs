@@ -241,15 +241,30 @@ fn an_expired_lens_loses_its_supply_once_and_the_camera_stays_on() {
     let mut machine = machine();
     let word = arm(state::LENS);
     machine.put(word, state::ARMED_BIT | 1001);
+    machine.put(0xfff8_9358, 0x0003_0cf0);
     assert_eq!(off::tick(&mut machine, form), None);
     assert!(machine.devices.is_empty());
     for _ in 0..3 {
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
-    let lens = [(0xfff8_9080, 0x8000), (0xfff8_9080, 0x4000), (0xfff8_9004, 0x0080), (0xfff8_900c, 0xc000), (0xfff8_9084, 0x1000), (0xfff8_9090, 0x0300)];
-    let mount = [(0xfff8_9344, 0x0100), (0xfff8_9350, 0x0003), (0xfff8_9344, 0x0004), (0xfff8_934c, 0x0030), (0xfff8_9344, 0x0020), (0xfff8_934c, 0x0c00)];
-    assert_eq!(machine.devices, lens.into_iter().chain(mount).map(|(at, pins)| (at, pins << 16)).collect::<Vec<_>>());
+    let wanted = [
+        (0xfff8_9080, 0x8000_0000),
+        (0xfff8_9080, 0x4000_0000),
+        (0xfff8_9004, 0x0080_0000),
+        (0xfff8_900c, 0xc000_0000),
+        (0xfff8_9084, 0x1000_0000),
+        (0xfff8_9090, 0x0300_0000),
+        (0xfff8_9344, 0x0100_0000),
+        (0xfff8_9350, 0x0003_0000),
+        (0xfff8_9358, 0x0cf0),
+        (0xfff8_9344, 0x0004_0000),
+        (0xfff8_934c, 0x0030_0000),
+        (0xfff8_9344, 0x0020_0000),
+        (0xfff8_934c, 0x0c00_0000),
+        (0xfff8_9358, 0x00f0),
+    ];
+    assert_eq!(machine.devices, wanted);
     assert_eq!(machine.get(word) & state::EXPIRED_BIT, state::EXPIRED_BIT);
     assert_eq!(machine.get(POWER_HOLD) & 1, 1);
 }
@@ -272,7 +287,6 @@ fn a_camera_still_powered_two_seconds_after_stocks_switch_off_says_so() {
     assert_eq!(off::tick(&mut machine, form), None);
     machine.put(POWER_HOLD, 0x1234_0000);
     assert_eq!(ticks(&mut machine), Some(201), "the count starts again");
-    machine.devices.clear();
     off::announce(&mut machine, form);
     let pads = pads(&machine.devices);
     for (at, pins) in [(0xfff8_9040, 0x0007), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x003b), (0xfff8_9080, 0xc000)] {
@@ -341,6 +355,28 @@ fn core_1s_fault_frame_keeps_the_lamp() {
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
+    let pads = pads(&machine.devices);
+    for (at, pins) in [(0xfff8_9040, 0x0007), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x003b), (0xfff8_9080, 0xc000)] {
+        assert_eq!((pads[&at] & pins, pads[&(at + 4)] & pins), (0, pins), "{at:#x}");
+        assert_eq!(machine.devices.iter().filter(|&&(address, _)| address == at + 4).count(), 1, "driven once");
+    }
+}
+
+#[test]
+fn a_motors_limit_counts_from_the_arming() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(MOTOR_A_LEVELS, 0x0002);
+    for _ in 0..500 {
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+    machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 9000);
+    let ticks = (1..200).find(|_| {
+        machine.advance_tick(false);
+        off::tick(&mut machine, form) == Some(Cause::Drive)
+    });
+    assert_eq!(ticks, Some(state::RESET_DRIVE_TICKS));
 }
 
 #[test]

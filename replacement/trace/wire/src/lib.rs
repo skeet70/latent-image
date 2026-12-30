@@ -902,6 +902,8 @@ pub mod switch_off_progress {
     pub const SWITCH_OFF: u32 = HOLD;
     pub const BEGUN_BIT: u32 = 1 << 31;
     pub const RELEASED_BIT: u32 = 1 << 30;
+    /// The known outputs have been driven low after that release.
+    pub const LOW_BIT: u32 = 1 << 29;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;
     pub const FAULTED_SHIFT: u32 = 8;
@@ -911,7 +913,8 @@ pub mod switch_off_progress {
     pub const CAUSE_BEGUN: u32 = 1 << 17;
     /// The frame's third word. Before a claim, the tick the hold was first seen released, 0 while it is held.
     pub const DETAIL: u32 = 0x20;
-    /// Ticks in a row each motor's pins differed, motor A in the low half.
+    /// Ticks in a row each motor's pins differed, motor A in the low half. Bit 31 says that they count with the shutter or its
+    /// motors' reset armed; both start at 0 when that changes.
     pub const RUNS: u32 = 0x24;
     /// All such ticks since the boot in the low half, and above them the longest run with neither the shutter nor its motors'
     /// reset armed.
