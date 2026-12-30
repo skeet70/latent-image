@@ -2342,6 +2342,33 @@
       "expected_sha256": "ade2f8781d3dc88c0ddbea1a97c2634beafa6493ca9571d24cb56ebe867278a8"
     },
     {
+      "id": "//replacement/serial_port:in-place-image",
+      "elf": "replacement/serial_port/in-place-image.elf",
+      "units": [
+        "serial_port"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/serial_port/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_serial_allocate_handle",
+        "xm1_serial_dma_close",
+        "xm1_serial_dma_open",
+        "xm1_serial_dma_stop",
+        "xm1_serial_enter_critical",
+        "xm1_serial_leave_critical",
+        "xm1_serial_mask",
+        "xm1_serial_signal",
+        "xm1_serial_spin",
+        "xm1_serial_table",
+        "xm1_serial_unmask",
+        "xm1_serial_wait"
+      ],
+      "expected_sha256": "90572b0c4ab080e960beb9b438b423849637bee978d049a8556f9a305486fbfb"
+    },
+    {
       "id": "//replacement/settings_storage:custom-settings-image",
       "elf": "replacement/settings_storage/custom-settings-image.elf",
       "units": [

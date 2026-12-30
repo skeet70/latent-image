@@ -2997,7 +2997,7 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
--- | Places one of PL1's units over its stock code. The parent or an image it was staged from must hold the Root image
+-- | Places a linked unit over its stock code. The parent or an image it was staged from must hold the Root image
 -- of @rootPrefix@, whose link must be `lens_absent_only`; the result is.
 stageColdUnit :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twinPath = do
@@ -3011,9 +3011,13 @@ stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twi
   H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
     "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit image4 twin)
+  either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit image4 parent)
   -- Stock data that reads as such a branch is in the twin too.
   let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
-  H.ensure (null strays) ("the parent branches past the unit's entries: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 strays])
+      sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
+      pointers = InPlace.strayPointers unit parent
+  H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
+  H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
     (InPlace.placeOver placed) bootPath sysPath twinPath
 
@@ -3777,6 +3781,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit "cold-time-services-sd.json" InPlace.timeServices image4 elf root parentBoot parentSys twin
   ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit "cold-task-creation-sd.json" InPlace.taskCreation image4 elf root parentBoot parentSys twin
+  ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-serial-port-sd.json" InPlace.serialPort image4 elf root parentBoot parentSys twin
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
@@ -3877,7 +3883,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
