@@ -85,5 +85,6 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("control-screen-edit-auto-iso", control(settings, ControlFocus::Editor(Editor::Sensitivity(IsoChoice::Auto)))),
         ("focus-area", Screen::FocusArea(FocusArea::new(4, 2, AreaSize::Percent100).expect("a cell"))),
         ("not-in-this-version", Screen::NotInThisVersion(ExcludedPosition::Landscape)),
+        ("dial-unknown", Screen::DialUnknown),
     ]
 }

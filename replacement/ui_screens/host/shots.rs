@@ -4,6 +4,8 @@
 
 #[path = "../examples/gallery.rs"]
 mod gallery;
+#[path = "../examples/line_pattern.rs"]
+mod line_pattern;
 #[path = "../../ui_drawing/host/png.rs"]
 mod png;
 #[path = "../examples/states.rs"]
@@ -38,9 +40,14 @@ fn main() -> Result<(), String> {
         [directory, picture] => (directory, Some(background(picture)?)),
         _ => return Err("usage: ui-shots OUT_DIR [BACKGROUND.ppm]".into()),
     };
-    for (name, screen) in gallery::gallery() {
+    let screens = gallery::gallery().into_iter().map(|(name, screen)| {
         let mut list = DisplayList::new();
         screen.lay_out(&mut list);
+        (name, list)
+    });
+    let mut pattern = DisplayList::new();
+    line_pattern::line_pattern(&mut pattern);
+    for (name, list) in screens.chain([("line-pattern", pattern)]) {
         let mut pixels = Box::new([Pixel::CLEAR; PANEL_PIXELS]);
         Renderer::new().draw(BufferIndex::First, &mut Surface::new(&mut pixels), &list);
         let composed: Vec<[u8; 4]> = match &below {

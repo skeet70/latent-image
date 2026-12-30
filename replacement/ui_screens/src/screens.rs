@@ -20,6 +20,7 @@ impl Screen {
             Self::Control(screen) => control(list, screen),
             Self::FocusArea(area) => focus_area(list, *area),
             Self::NotInThisVersion(position) => excluded(list, *position),
+            Self::DialUnknown => notice(list, "Turn the mode dial to a position", "The camera cannot read it yet."),
         }
     }
 }
@@ -476,7 +477,6 @@ fn focus_area(list: &mut DisplayList, area: FocusArea) {
 }
 
 fn excluded(list: &mut DisplayList, position: ExcludedPosition) {
-    list.fill(Rect::PANEL, Radius::SQUARE, BACKGROUND);
     let name = match position {
         ExcludedPosition::Portrait => "PORTRAIT",
         ExcludedPosition::Landscape => "LANDSCAPE",
@@ -484,7 +484,12 @@ fn excluded(list: &mut DisplayList, position: ExcludedPosition) {
         ExcludedPosition::Scene => "SP",
         ExcludedPosition::Advanced => "Adv.",
     };
+    notice(list, "Not in this version", "Turn the mode dial to another position.");
     list.text(at(360, 200), Align::Middle, ITEM, TEXT, name);
-    list.text(at(360, 250), Align::Middle, ITEM, TEXT, "Not in this version");
-    list.text(at(360, 290), Align::Middle, ROW, SECONDARY, "Turn the mode dial to another position.");
+}
+
+fn notice(list: &mut DisplayList, what: &'static str, remedy: &'static str) {
+    list.fill(Rect::PANEL, Radius::SQUARE, BACKGROUND);
+    list.text(at(360, 250), Align::Middle, ITEM, TEXT, what);
+    list.text(at(360, 290), Align::Middle, ROW, SECONDARY, remedy);
 }

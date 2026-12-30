@@ -9,6 +9,8 @@ pub enum Screen {
     FocusArea(FocusArea),
     /// The mode dial is on a position this version does not shoot with.
     NotInThisVersion(ExcludedPosition),
+    /// The mode dial's position is still not known one second after start.
+    DialUnknown,
 }
 
 /// What sets the exposure. `None` is not metered yet, or an aperture the lens does not report.
