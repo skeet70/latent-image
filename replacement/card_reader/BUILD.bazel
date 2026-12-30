@@ -46,6 +46,24 @@ genrule(
 )
 
 haskell_binary(
+    name = "card-create-suite",
+    srcs = ["Cases.hs", "CreateMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "CreateMain.hs",
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:bank-allowlist",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_binary(
     name = "card-reader-suite",
     srcs = ["Cases.hs", "SuiteMain.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],

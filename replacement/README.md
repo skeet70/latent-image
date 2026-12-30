@@ -968,6 +968,8 @@ The full-system pair's stock role is the same one-bank image with only the file 
 
 `replacement/card_reader` reads files from FAT12, FAT16, FAT32 and exFAT cards with the file code in `vendor_protocol`. It mounts the first partition with a volume, or a card without partitions, and goes to the card through stock's volume read at `0x00700cd8`. It never writes. No image links it yet.
 
+`replacement/card_create` sits at the folder search inside stock's file open, `0x00701634`. Below `DCIM`, a create over a name the folder holds, in any spelling FAT or exFAT treat as equal, returns 21 and leaves the card as it was; `file_service` hands that on as status 10. No stage places it yet.
+
 `card-reader-suite RUNNER IMAGE4 CARDS PROBE_ELF OUTPUT CONTROL=ELF ...` mounts, searches and reads the synthetic cards that `card-fixtures CARDS` wrote, once with stock's mount `0x00705734`, directory searches `0x007044f4` and `0x00707644` and file read `0x00704c14`, and once with the owned reader. It passes when both roles give their expected outcome and every control fails a check. The report `card-reader.json` names the reason where the two differ by design:
 
 - Stock ignores an exFAT file's valid length and returns the card's old bytes behind it. The owned reader returns zeros.

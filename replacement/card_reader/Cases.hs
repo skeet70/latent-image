@@ -17,6 +17,13 @@ module Cases
   , refusals
   , smallCard
   , probeExtent
+  , region
+  , zeros
+  , stockRegions
+  , stockMount
+  , memory
+  , result
+  , cardBase
   ) where
 
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))

@@ -73,6 +73,9 @@ pub const STALE_TABLE: &str = "A:/STALE.BIN";
 pub const LONG_NAME: &str = "A:/A long name with 41 letters in total.txt";
 /// The 8.3 name beside it on FAT.
 pub const LONG_NAME_SHORT: &str = "ALONGN~1.TXT";
+/// An empty file beside `DSCF0001.RAF`. Stock's directory search does not find it as `DSCF0002.JPG`: its 8.3 name on FAT is
+/// another, and its second letter folds to `S` only through the up-case table.
+pub const OTHER_SPELLING: &str = "d\u{17f}cf0002.jpg";
 /// Where the exFAT root holds the set of [`DAMAGED`].
 const DAMAGED_SET: core::ops::Range<usize> = 384..480;
 
@@ -329,15 +332,18 @@ impl Card {
             let at = self.geometry.root as usize * SECTOR;
             self.bytes[at..at + root.len()].copy_from_slice(&root);
         }
-        self.fat_directory(6, 0, short(b"100_FUJI   ", 0x10, 7, 0));
-        self.fat_directory(7, 6, short(b"DSCF0001RAF", 0x20, 32, 2048));
+        self.fat_directory(6, 0, &short(b"100_FUJI   ", 0x10, 7, 0));
+        let mut pictures = short(b"DSCF0001RAF", 0x20, 32, 2048).to_vec();
+        pictures.extend(long(OTHER_SPELLING, b"DSCF00~1JPG"));
+        pictures.extend(short(b"DSCF00~1JPG", 0x20, 0, 0));
+        self.fat_directory(7, 6, &pictures);
     }
-    fn fat_directory(&mut self, cluster: u32, parent: u32, entry: [u8; 32]) {
+    fn fat_directory(&mut self, cluster: u32, parent: u32, entries: &[u8]) {
         self.chain(&[cluster]);
         let area = self.cluster(cluster);
         area[..32].copy_from_slice(&short(b".          ", 0x10, cluster, 0));
         area[32..64].copy_from_slice(&short(b"..         ", 0x10, parent, 0));
-        area[64..96].copy_from_slice(&entry);
+        area[64..64 + entries.len()].copy_from_slice(entries);
     }
 
     fn exfat(&mut self) {
@@ -422,8 +428,9 @@ impl Card {
         self.cluster(8)[..root.len() - CLUSTER].copy_from_slice(&root[CLUSTER..]);
         let folder = set("100_FUJI", 0x10, 7, CLUSTER as u32, CLUSTER as u32, true);
         self.cluster(6)[..folder.len()].copy_from_slice(&folder);
-        let picture = file(4);
-        self.cluster(7)[..picture.len()].copy_from_slice(&picture);
+        let mut pictures = file(4);
+        pictures.extend(set(OTHER_SPELLING, 0x20, 0, 0, 0, false));
+        self.cluster(7)[..pictures.len()].copy_from_slice(&pictures);
 
         let system = [2, 5, 6, 7, 8, 9, 27];
         let used: Vec<u32> = system.iter().copied().chain(FILES.iter().flat_map(|plan| plan.clusters.iter().copied())).collect();
