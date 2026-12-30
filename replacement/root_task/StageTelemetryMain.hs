@@ -3073,7 +3073,7 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
 
 -- | The second composition's KD3b image.
 uiMeasureParent :: String
-uiMeasureParent = "e2fdaccc680488d1deb227b959461c9ab974725879dc2a4f1c66a9c65031ad83"
+uiMeasureParent = "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
