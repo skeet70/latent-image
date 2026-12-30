@@ -524,6 +524,7 @@ haskell_library(
     srcs = ["Replacement/ModalRuntime/MenuTables.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     src_strip_prefix = ".",
+    visibility = ["//replacement/settings_table:__pkg__"],
     deps = [
         "//host:aeson",
         "//host:base",
