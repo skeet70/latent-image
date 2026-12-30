@@ -6,7 +6,7 @@ use crate::filesystem_sector::{write_checked, SectorIo, WriteFault};
 pub use crate::filesystem_sector::Holds;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TableEdit { pub cluster: Cluster, pub value: u32 }
+pub struct TableEdit { pub cluster: Cluster, pub from: u32, pub value: u32 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableCopy { First, Second }
@@ -21,6 +21,8 @@ pub enum TableError {
     Write { copy: TableCopy, reported: bool, holds: Holds },
     /// A cluster outside the volume, or edits that start in different sectors.
     InvalidCluster,
+    /// An entry no longer holds the value it is to be changed from. Nothing was written.
+    Changed,
 }
 
 /// Three sectors of the largest size.
@@ -30,6 +32,23 @@ impl TablePages {
     pub const fn new() -> Self { Self([[0; 2048]; 3]) }
 }
 impl Default for TablePages { fn default() -> Self { Self::new() } }
+
+/// The bits of entry 1 that say whether a computer removed the card cleanly: byte and mask. Some computers keep them in
+/// table 1 alone.
+fn clean_marks(layout: &Layout, page: u32) -> Option<(usize, u8)> {
+    match layout.kind {
+        FatKind::Fat16 if page == 0 => Some((3, 0xc0)),
+        FatKind::Fat32 if page == 0 => Some((7, 0x0c)),
+        _ => None,
+    }
+}
+/// Whether two copies of a table sector say the same about every cluster.
+fn agree(layout: &Layout, page: u32, one: &[u8], other: &[u8]) -> bool {
+    match clean_marks(layout, page) {
+        Some((at, marks)) => one[..at] == other[..at] && (one[at] ^ other[at]) & !marks == 0 && one[at + 1..] == other[at + 1..],
+        None => one == other,
+    }
+}
 
 /// An entry's bytes in the table and the bits of them that belong to it.
 #[derive(Clone, Copy)]
@@ -58,6 +77,11 @@ impl Place {
             (at / bytes == u64::from(page)).then_some((index, (at % bytes) as usize))
         })
     }
+    /// Whether the entry's bytes in `page` are those of `value`.
+    fn has(self, layout: &Layout, page: u32, bytes: &[u8], value: u32) -> bool {
+        let (mask, value) = ((self.mask << self.shift).to_le_bytes(), ((value & self.mask) << self.shift).to_le_bytes());
+        self.within(layout, page).all(|(index, at)| bytes[at] & mask[index] == value[index])
+    }
     fn put(self, layout: &Layout, page: u32, bytes: &mut [u8], value: u32) {
         let (mask, value) = ((self.mask << self.shift).to_le_bytes(), ((value & self.mask) << self.shift).to_le_bytes());
         for (index, at) in self.within(layout, page) { bytes[at] = bytes[at] & !mask[index] | value[index]; }
@@ -80,7 +104,7 @@ pub(crate) fn read_equal(io: &mut impl SectorIo, layout: &Layout, page: u32, pag
     #[cfg(test)]
     if tests::control() == tests::Control::TableOneOnly { return Ok(()); }
     io.read(sector(layout, TableCopy::Second, page), other).map_err(|_| TableError::Read(TableCopy::Second))?;
-    if one == other { Ok(()) } else { Err(TableError::CopiesDiffer) }
+    if agree(layout, page, one, other) { Ok(()) } else { Err(TableError::CopiesDiffer) }
 }
 
 /// The entry, if the table sectors that hold it are equal in both copies.
@@ -94,7 +118,50 @@ pub fn entry_in_both(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, 
     Ok(u32::from_le_bytes(encoded) >> place.shift & place.mask)
 }
 
+/// The entry, if both copies hold the same. The rest of the sector may differ.
+fn agreed_entry(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster) -> Result<u32, TableError> {
+    let place = Place::of(layout, cluster)?;
+    let mut value = None;
+    for &copy in copies(layout) {
+        let mut encoded = [0; 4];
+        for page in place.page(layout)..=place.last_page(layout) {
+            let mut bytes = place.within(layout, page);
+            let Some((index, at)) = bytes.next() else { continue };
+            let end = index + 1 + bytes.count();
+            io.read_bytes(sector(layout, copy, page), at, &mut encoded[index..end]).map_err(|_| TableError::Read(copy))?;
+        }
+        let entry = u32::from_le_bytes(encoded) >> place.shift & place.mask;
+        if *value.get_or_insert(entry) != entry { return Err(TableError::CopiesDiffer); }
+    }
+    value.ok_or(TableError::InvalidCluster)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Chain { pub last: Cluster, pub clusters: u32 }
+
+/// Follows a chain that both copies hold alike to its end.
+pub fn agreed_chain(io: &mut impl SectorIo, layout: &Layout, first: Cluster) -> Result<Chain, TableError> {
+    let mut last = first;
+    for clusters in 1..=layout.clusters {
+        let next = agreed_entry(io, layout, last)?;
+        if next >= end_of_chain(layout) & !7 { return Ok(Chain { last, clusters }); }
+        last = Cluster(next);
+    }
+    Err(TableError::InvalidCluster)
+}
+
+pub(crate) fn end_of_chain(layout: &Layout) -> u32 {
+    match layout.kind { FatKind::Fat12 => 0xfff, FatKind::Fat16 => 0xffff, FatKind::Fat32 => 0x0fff_ffff, FatKind::ExFat => u32::MAX }
+}
+
 impl TableEdit {
+    /// Makes the change in a table's sector `page`. False if the entry is not `from`.
+    pub(crate) fn apply(&self, layout: &Layout, page: u32, bytes: &mut [u8]) -> bool {
+        let Ok(place) = Place::of(layout, self.cluster) else { return false };
+        let expected = place.has(layout, page, bytes, self.from);
+        place.put(layout, page, bytes, self.value);
+        expected
+    }
     /// Whether [`edit_tables`] takes both in one call.
     pub(crate) fn shares_sector(&self, other: &Self, layout: &Layout) -> bool {
         let page = |edit: &Self| Place::of(layout, edit.cluster).map(|place| place.page(layout));
@@ -168,10 +235,12 @@ fn edit_page(io: &mut impl SectorIo, layout: &Layout, copy: TableCopy, page: u32
     let (intended, read, before) = (&mut intended[..bytes], &mut read[..bytes], &mut before[..bytes]);
     io.read(at, intended).map_err(|_| TableError::Read(copy))?;
     before.copy_from_slice(intended);
-    for edit in edits { Place::of(layout, edit.cluster)?.put(layout, page, intended, edit.value); }
+    for edit in edits {
+        if !edit.apply(layout, page, intended) { return Err(TableError::Changed); }
+    }
     if copy == TableCopy::Second {
         io.read(sector(layout, TableCopy::First, page), read).map_err(|_| TableError::Read(TableCopy::First))?;
-        let differs = intended != read;
+        let differs = !agree(layout, page, intended, read);
         #[cfg(test)]
         let differs = differs && tests::control() == tests::Control::None;
         if differs { return Err(TableError::Read(copy)); }

@@ -4,7 +4,7 @@
 use crate::filesystem_catalog::{self, Entry};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
-use crate::filesystem_tables::{edit_tables, entry_in_both, read_equal, TableEdit, TableError, TablePages};
+use crate::filesystem_tables::{edit_tables, end_of_chain, entry_in_both, read_equal, TableEdit, TableError, TablePages};
 use core::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,7 +115,9 @@ fn fat_raw(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, cache: &mu
 
 pub fn set_fat_entry(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, value: u32) -> Result<(), FileError> {
     validate(layout, io)?;
-    edit_tables(io, layout, &[TableEdit { cluster, value }], &mut TablePages::new()).map_err(FileError::Table)
+    let mut pages = TablePages::new();
+    let from = entry_in_both(io, layout, cluster, &mut pages).map_err(FileError::Table)?;
+    edit_tables(io, layout, &[TableEdit { cluster, from, value }], &mut pages).map_err(FileError::Table)
 }
 fn chain_at(io: &mut impl SectorIo, layout: &Layout, first: Cluster, index: u64, contiguous: bool) -> Result<Cluster, FileError> {
     if index >= u64::from(layout.clusters) || !valid_cluster(layout, first) { return Err(FileError::Chain); }
@@ -197,9 +199,6 @@ fn bitmap_set(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, 
     if allocated { cache[offset] |= mask; } else { cache[offset] &= !mask; }
     io.write(sector, &cache[..bytes]).map_err(|_| FileError::Chain)
 }
-fn end_marker(layout: &Layout) -> u32 {
-    match layout.kind { FatKind::Fat12 => 0xfff, FatKind::Fat16 => 0xffff, FatKind::Fat32 => 0x0fff_ffff, FatKind::ExFat => u32::MAX }
-}
 
 pub fn allocate_cluster(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAllocation>, after: Option<Cluster>) -> Result<Cluster, FileError> {
     validate(layout, io)?;
@@ -214,7 +213,8 @@ pub fn allocate_cluster(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<
         for page in 0..u32::from(layout.cluster_sectors) {
             io.write(Sector(start.0.checked_add(page).ok_or(FileError::Chain)?), &zero[..usize::from(layout.sector_bytes)]).map_err(|_| FileError::Write)?;
         }
-        set_fat_entry(io, layout, candidate, end_marker(layout))?;
+        io.flush().map_err(|_| FileError::Flush)?;
+        set_fat_entry(io, layout, candidate, end_of_chain(layout))?;
         if layout.kind == FatKind::ExFat { bitmap_set(io, layout, bitmap.ok_or(FileError::InvalidGeometry)?, candidate, true)?; }
         if let Some(previous) = after { set_fat_entry(io, layout, previous, candidate.0)?; }
         return Ok(candidate);
@@ -231,7 +231,8 @@ pub fn release_chain(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<Exf
     let cluster_bytes = u64::from(layout.sector_bytes) * u64::from(layout.cluster_sectors);
     let count = bytes / cluster_bytes + u64::from(bytes % cluster_bytes != 0);
     let page = |cluster| fat_address(layout, cluster).map(|(address, _)| address / u64::from(layout.sector_bytes));
-    let mut batch = [TableEdit { cluster: Cluster(0), value: 0 }; RELEASE_BATCH];
+    let mut pages = TablePages::new();
+    let mut batch = [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; RELEASE_BATCH];
     let mut held = 0;
     let mut cluster = first;
     for index in 0..layout.clusters {
@@ -239,11 +240,11 @@ pub fn release_chain(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<Exf
         let next = if contiguous {
             if u64::from(index) + 1 >= count { None } else { Some(Cluster(cluster.0.checked_add(1).ok_or(FileError::Chain)?)) }
         } else { filesystem_catalog::next_cluster(io, layout, cluster).map_err(|_| FileError::Chain)? };
-        batch[held].cluster = cluster;
+        batch[held] = TableEdit { cluster, from: entry_in_both(io, layout, cluster, &mut pages).map_err(FileError::Table)?, value: 0 };
         held += 1;
         let stays = match next { Some(next) => held < RELEASE_BATCH && page(next)? == page(cluster)?, None => false };
         if !stays {
-            edit_tables(io, layout, &batch[..held], &mut TablePages::new()).map_err(FileError::Table)?;
+            edit_tables(io, layout, &batch[..held], &mut pages).map_err(FileError::Table)?;
             if layout.kind == FatKind::ExFat {
                 for edit in &batch[..held] { bitmap_set(io, layout, bitmap.ok_or(FileError::InvalidGeometry)?, edit.cluster, false)?; }
             }
@@ -533,7 +534,7 @@ fn extend_file(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAllo
     if file.entry.contiguous && count != 0 {
         for index in 0..count {
             let cluster = Cluster(file.entry.first_cluster.0.checked_add(index as u32).ok_or(FileError::Chain)?);
-            let next = if index + 1 == count { end_marker(layout) } else { cluster.0 + 1 };
+            let next = if index + 1 == count { end_of_chain(layout) } else { cluster.0 + 1 };
             set_fat_entry(io, layout, cluster, next)?;
         }
         file.entry.contiguous = false;
@@ -589,7 +590,7 @@ fn truncate_file(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAl
         } else {
             let last = chain_at(io, layout, file.entry.first_cluster, keep - 1, file.entry.contiguous)?;
             let tail = chain_at(io, layout, file.entry.first_cluster, keep, file.entry.contiguous)?;
-            if !file.entry.contiguous { set_fat_entry(io, layout, last, end_marker(layout))?; }
+            if !file.entry.contiguous { set_fat_entry(io, layout, last, end_of_chain(layout))?; }
             release_chain(io, layout, bitmap, tail, (allocated - keep) * cluster_bytes, file.entry.contiguous)?;
         }
         file.allocated_bytes = keep * cluster_bytes;
