@@ -416,7 +416,7 @@ main = do
         , (0x40b20bf8, 18 `shiftL` 24 .|. 0x2c), (0x40b20bfc, 2 `shiftL` 24 .|. 1 `shiftL` 23 .|. 0x69d048 `div` 4)
         , (0x40adc004, 4), (0x4089f824, 0x40) ]
       kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
-      kd2Groups = filter ((`notElem` ["helper_check", "journal_copies"]) . pageName) currentGroups
+      kd2Groups = filter ((`notElem` ["helper_check", "journal_copies", "vectors"]) . pageName) currentGroups
       kd2Table = either error id (buildTable (kd2Layout 52) kd2Groups [])
       slotOf memory' table = capacitySlot 52 7 (0x404 + 672) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
         ++ sampled ++ [0] ++ concat [span' memory' address bytes | Row address bytes <- tableRows table])
@@ -463,7 +463,7 @@ main = do
   expect "KD1's table has none of the KD2 groups"
     (all (\name -> field name kd1Slot == Nothing) ["task_records", "scheduler", "dispatch"])
   -- RT1: KD2's table with the runtime-helper check's row appended in place.
-  let rt1Table = either error id (buildTable (kd2Layout 52) (filter ((/= "journal_copies") . pageName) currentGroups) [])
+  let rt1Table = either error id (buildTable (kd2Layout 52) (filter ((`notElem` ["journal_copies", "vectors"]) . pageName) currentGroups) [])
       tableWord table at = let offset = fromIntegral (at - layoutTable (kd2Layout 52)) in
         if offset + 4 > B.length (tableBytes table) then 0 else foldr (\i rest -> rest `shiftL` 8 .|. fromIntegral (B.index (tableBytes table) (offset + i))) 0 [0 .. 3]
       append table = appendGroup "helper_check" (layoutTable (kd2Layout 52)) (layoutTableEnd (kd2Layout 52)) 672 (tableWord table)
@@ -490,4 +490,10 @@ main = do
   expect "a group leaves the table and another joins it" (fmap namesOf copiesTable == Right (filter (/= "core1_regions") (namesOf (either (const []) id (regrouped [] []))) ++ ["journal_copies"]))
   expect "a group that is not there cannot leave, and one that is cannot join" (isLeft (regrouped ["journal_copies"] []) && isLeft (regrouped [] ["queue"]))
   expect "a table without room refuses a group" (isLeft (regrouped [] ["journal_copies"]))
+  let vectorsTable = either error id (buildTable (kd2Layout 52) (filter ((/= "own_first") . pageName) kd2Groups ++ [page | page <- currentGroups, pageName page == "vectors"]) [])
+      vectorsOf words' = text (field "vectors" (slotOf (\address -> fromMaybe (memoryWith vectorsTable address) (lookup address (zip [0x40b206d4, 0x40b206d8 ..] words' ++ kd2Words 59 ++ kd1Words))) vectorsTable))
+      vectorsHold words' fields = fmap (\value -> all (`contains` value) fields) (vectorsOf words') == Just True
+  expect "core 1's switch is asked for and has not run" (vectorsHold [2, 0, 0, 0] ["\"step\":\"core 1 asked\"", "\"core1\":{\"switched\":false}"])
+  expect "core 0 switched and core 1 is in its first interrupt" (vectorsHold [3, 0x014, 0x112, 5]
+    ["\"step\":\"core 0 switched\"", "\"it_returns\":5", "\"first_ended\":true,\"stage\":\"exit reached\"", "\"first_ended\":false,\"stage\":\"lock claimed\""])
   putStrLn "startup journal tests passed"

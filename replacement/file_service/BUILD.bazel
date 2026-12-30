@@ -28,6 +28,8 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-startup-verify-refusal", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_verify_refusal"]),
     # Generation 2 only: the S2 stall controls leave the attach-1 sample on the card.
     ("-journal-startup-first-only", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_first_only"]),
+    # KD4c: each written generation takes the vector switch's next step.
+    ("-journal-startup-vectors", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch"]),
     # The attach-retry control: the first attach's transaction refuses after its seed read.
     ("-journal-startup-retry", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_refuse_first_attach"]),
     # The tail stage's control: the media task enters each worker with r1 one row past its own.
@@ -60,7 +62,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-control-media-task-worker-row"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-vectors", "-journal-startup-control-media-task-worker-row"]
 ]
 
 [
@@ -77,7 +79,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-control-media-task-worker-row"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-vectors", "-journal-startup-control-media-task-worker-row"]
 ]
 
 genrule(

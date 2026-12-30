@@ -418,6 +418,7 @@ stateJson block = object (
   ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
   ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"]
   ++ ["journal_copies" .= copiesJson (pageWord p 0) (pageWord p 4) | p <- inTable "journal_copies"]
+  ++ ["vectors" .= vectorsJson (pageWord p) | p <- inTable "vectors"]
   ++ [field | p <- inTable "helper_check", let word = C.checkWord (pageWord p 0), field <-
        [ "helper_check" .= object ["core0" .= checkHalf (C.checkCore0 word), "core1" .= checkHalf (C.checkCore1 word)]
        , "thumb_probe" .= maybe ("not run" :: String) (\passed -> if passed then "passed" else "failed") (C.checkThumb word) ]])
@@ -891,6 +892,18 @@ loadJournalSites path = do
   pure (M.fromList [(site, name) | SiteRow site name <- rows])
 
 -- | `xm1_trace_wire::journal_area_progress`: the generations before this one, as the card area took them.
+-- | `xm1_trace_wire::vector_progress`, by the byte offset of its words.
+vectorsJson :: (Word32 -> Word32) -> Value
+vectorsJson word = object
+  [ "step" .= fromMaybe ("unknown " ++ show (word 0)) (lookup (word 0) steps)
+  , "core0" .= reached (word 4), "core1" .= reached (word 8), "it_returns" .= word 12 ]
+  where
+    steps = [(0, "not armed"), (1, "core 1 armed"), (2, "core 1 asked"), (3, "core 0 switched"), (4, "no worker of core 1 took the switch")]
+    stages = [(0, "none"), (1, "entered"), (2, "lock claimed"), (3, "handler returned"), (4, "exit reached")] :: [(Word32, String)]
+    reached 0 = object ["switched" .= False]
+    reached value = object ["switched" .= True, "stage" .= fromMaybe "unknown" (lookup (value .&. 0xf) stages)
+      , "depth" .= (value `shiftR` 4 .&. 0xf), "first_ended" .= (value .&. 0x100 == 0)]
+
 copiesJson :: Word32 -> Word32 -> Value
 copiesJson copies' failure = object
   [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n]

@@ -44,6 +44,7 @@ import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
 import qualified Replacement.RootTask.JournalPlace as JournalPlace
+import qualified Replacement.RootTask.Vectors as Vectors
 import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
@@ -3104,20 +3105,53 @@ stageColdJournalArea groups oldPath newPath bootPath sysPath twinPath = do
   old <- checked (FS.bindColdFileService oldElf)
   new <- checked (FS.bindColdFileService newElf)
   declared <- checked (FS.bindJournalRows newElf)
-  let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)
-        (FS.rowsSlotStart declared) (FS.rowsSlotEnd declared) (FS.rowsWindows declared)
-      changesOf parent = (<>) <$> serviceOf parent <*> tableOf parent
-      tableOf parent = do
-        let word at = U.word32At parent (fromIntegral at)
-        wanted <- if null groups then Right [] else Table.regroup layout [name | '-' : name <- groups] [name | '+' : name <- groups] word
-        pure [Guards.Change at (word at) new' | (at, new') <- wanted, word at /= new']
-      serviceOf parent = JournalPlace.copyJournal (fst InPlace.routingBody + 4) (hooked parent) old new parent
-      hooked parent pc = pc == Check.runAddress Check.MediaHook
-        && Guards.jump pc (Check.runAddress Check.Check) == Right (U.word32At parent (fromIntegral pc))
+  let changesOf parent = (<>) <$> serviceOf parent <*> tableOf parent
+      tableOf = if null groups then const (Right []) else regrouped declared [name | '-' : name <- groups] [name | '+' : name <- groups]
+      serviceOf parent = JournalPlace.copyJournal (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
   bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
   patched <- checked (boundElf newElf new bound)
   H.ensure (all ((`elem` ["-", "+"]) . take 1) groups) "a group is not named with - or +"
   stageInPlace "cold-journal-area-sd.json" ["row_groups" .= groups, "elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf] changesOf bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | The changes to the journal's row table when @dropped@ leave it and @added@ join it.
+regrouped :: FS.JournalRows -> [String] -> [String] -> B.ByteString -> Either String [Guards.Change]
+regrouped declared dropped added parent = do
+  let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)
+        (FS.rowsSlotStart declared) (FS.rowsSlotEnd declared) (FS.rowsWindows declared)
+      word at = U.word32At parent (fromIntegral at)
+  wanted <- Table.regroup layout dropped added word
+  pure [Guards.Change at (word at) new | (at, new) <- wanted, word at /= new]
+
+-- | Whether the media task's entry goes through the start-up check.
+mediaHooked :: B.ByteString -> Word32 -> Bool
+mediaHooked parent pc = pc == Check.runAddress Check.MediaHook
+  && Guards.jump pc (Check.runAddress Check.Check) == Right (U.word32At parent (fromIntegral pc))
+
+-- | KD4c: 'Vectors.vectorChanges', the file service whose journal writer takes the switch's steps, and the steps' row in the
+-- place of K6's and the start-up check's. The changed ELF goes beside the image.
+stageColdVectors :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdVectors pathA pathB waitPath oldPath newPath bootPath sysPath = do
+  files <- mapM (H.readRegular 0x4000000) [pathA, pathB, waitPath]
+  linked <- mapM (checked . DomainB.linked) files
+  links <- case linked of
+    [a, b, wait] -> pure (Vectors.Links a b wait)
+    _ -> fail "three links"
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  declared <- checked (FS.bindJournalRows newElf)
+  let changesOf parent = concat <$> sequence
+        [ Vectors.vectorChanges links parent
+        , JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
+        , regrouped declared ["own_first", "helper_check"] ["vectors"] parent ]
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+  patched <- checked (boundElf newElf new bound)
+  stageInPlace "cold-vectors-sd.json"
+    [ "links" .= [object ["unit" .= name, "elf_sha256" .= sha bytes] | (name, bytes) <- zip ["vectors-a", "vectors-b", "vector-wait" :: String] files]
+    , "elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf ] changesOf bootPath sysPath bootPath
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "cold-file-service.elf") patched
 
@@ -3997,6 +4031,7 @@ main = getArgs >>= \args -> case args of
         , (Helpers.LoaderB, HelperFiles loaderB contractB prefixB) ] (listToMaybe twin)
   ["cold-clear-delay-control", loops, parentBoot, parentSys] | [(turns, "")] <- reads loops -> stageColdClearDelayControl turns parentBoot parentSys
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  ["cold-vectors", vectorsA, vectorsB, wait, oldElf, newElf, parentBoot, parentSys] -> stageColdVectors vectorsA vectorsB wait oldElf newElf parentBoot parentSys
   "cold-journal-area" : oldElf : newElf : parentBoot : parentSys : twin : groups -> stageColdJournalArea groups oldElf newElf parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
@@ -4117,6 +4152,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

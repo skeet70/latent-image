@@ -486,6 +486,12 @@ fn write_slot(slot: u32, clock: u32, site: u16, context: u8, a: u32, b: u32) {
     write_word(slot + 12, b);
 }
 
+#[cfg(file_service_vector_switch)]
+extern "C" {
+    /// KD4c's step for a generation that is on the card (`vectors-a.ld`).
+    fn xm1_vector_after_write(generation: u32);
+}
+
 extern "C" {
     fn file_service_current_task() -> u32;
     fn file_service_read_pages(device: u32, first: u32, count: u32, buffer: u32) -> u32;
@@ -779,6 +785,8 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
         let first_volume = &XM1_JOURNAL_RING.first_volume;
         first_volume[0].store(expected.registration, Relaxed);
         first_volume[1].store(expected.capacity.0, Relaxed);
+        #[cfg(file_service_vector_switch)]
+        unsafe { xm1_vector_after_write(2) };
     }
     Attach::Written { passed }
 }
@@ -819,6 +827,8 @@ fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step
     let passed = raw == 0 && volume() == Some(expected);
     if passed {
         copied(found, journal_area::Written { generation: step.generation, build: completion.sample.build, source: write_slot.0 }, card.page, expected);
+        #[cfg(file_service_vector_switch)]
+        unsafe { xm1_vector_after_write(step.generation) };
     }
     passed
 }
