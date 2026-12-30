@@ -15,6 +15,7 @@ module Replacement.RootTask.InPlace
   , timeServices
   , taskCreation
   , serialPort
+  , input
   , unitPlaced
   , unitHeldStock
   , strayBranches
@@ -114,6 +115,19 @@ serialPort = Unit
   , unitGuarded = [Change 0x64c5e0 0xe1833001 0xea128bd3]
   , unitReliesOn = [(0x64c61c, 0x64d1f0), (0x7c884c, 0x7c8a44)]
   , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0)] }
+
+-- | The keys, dials and shutter button (`//replacement/input_driver:in-place-image`). The unit relies on stock's power
+-- interrupt handler and its attach, which set the power word's countdown, on the tables of handlers and keys with the two
+-- triplet pointers it has no code for, and on the table of interrupt pads.
+input :: Unit
+input = Unit
+  { unitCode = [(0x6a03f0, 0x6a1b40), (0x6a1c50, 0x6a299c), (0x6a2d00, 0x6a3698), (0x6a3b4c, 0x6a3f1c), (0x6a406c, 0x6a4310)]
+  , unitState = [(0x91a6bc, 0x91a760), (0x91690c, 0x917c10)]
+  , unitEntries = [ 0x6a0bb0, 0x6a0cc4, 0x6a0d00, 0x6a0d40, 0x6a1ad0, 0x6a1c50, 0x6a1e5c, 0x6a27a8, 0x6a282c, 0x6a2d00, 0x6a2f44, 0x6a2f58, 0x6a2f6c, 0x6a2f80
+                  , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
+  , unitGuarded = []
+  , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
+  , unitPointers = [] }
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.

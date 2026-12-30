@@ -959,6 +959,53 @@
       "expected_sha256": "c6d69197bdc28e89c8e448b88c75e7d1693e33282d33048e8667cfee078c410e"
     },
     {
+      "id": "//replacement/input_driver:in-place-image",
+      "elf": "replacement/input_driver/in-place-image.elf",
+      "units": [
+        "input_driver"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/input_driver/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_input_attach",
+        "xm1_input_card_abort",
+        "xm1_input_card_clear",
+        "xm1_input_configuration",
+        "xm1_input_detach",
+        "xm1_input_dispatch_off",
+        "xm1_input_dispatch_on",
+        "xm1_input_early_posts",
+        "xm1_input_handlers",
+        "xm1_input_lens_callback",
+        "xm1_input_lens_position_moved",
+        "xm1_input_lens_ring_moved",
+        "xm1_input_pads",
+        "xm1_input_post",
+        "xm1_input_power_countdown",
+        "xm1_input_power_word",
+        "xm1_input_read_power",
+        "xm1_input_read_voltage",
+        "xm1_input_refresh_voltages",
+        "xm1_input_remote",
+        "xm1_input_request_level",
+        "xm1_input_rows",
+        "xm1_input_scan_timer",
+        "xm1_input_slots",
+        "xm1_input_start_callback",
+        "xm1_input_start_devices",
+        "xm1_input_start_power",
+        "xm1_input_start_scan_timer",
+        "xm1_input_start_timer",
+        "xm1_input_supply_sample",
+        "xm1_input_ticks",
+        "xm1_input_voltages"
+      ],
+      "expected_sha256": "152864fe7a82bb1dd0d286429855a36f65fa5bf43ac91d1271da52aa09ce86cf"
+    },
+    {
       "id": "//replacement/interface_initializer:interface-initializer-image",
       "elf": "replacement/interface_initializer/interface-initializer-image.elf",
       "units": [
