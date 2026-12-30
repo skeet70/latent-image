@@ -20,5 +20,6 @@ xm1_profile_load_physical_word:
 xm1_profile_cache_all:
     mov r0, #0
     mov r1, #0
-    ldr pc, =0x00042634
+    ldr ip, =0x00042634
+    bx ip
 .size xm1_profile_cache_all, .-xm1_profile_cache_all
