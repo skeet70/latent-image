@@ -78,11 +78,8 @@ impl<V> Field<V> {
     pub(crate) fn load(&self, source: &[u8], base: usize) -> u32 {
         let offset = base + self.offset;
         match self.bits.width() {
-            Width::Byte => u32::from(*source.get(offset).unwrap()),
-            Width::Half => u32::from(u16::from_le_bytes([
-                *source.get(offset).unwrap(),
-                *source.get(offset+1).unwrap(),
-            ])),
+            Width::Byte => u32::from(crate::memory::read_byte(source, offset)),
+            Width::Half => u32::from(crate::memory::read_halfword(source, offset)),
         }
     }
     #[inline(never)]
@@ -91,6 +88,24 @@ impl<V> Field<V> {
         match self.bits.width() {
             Width::Byte => crate::memory::write_byte(destination.get_mut(offset).unwrap(), value as u8),
             Width::Half => crate::memory::write_halfword(destination, offset, value as u16),
+        }
+    }
+    /// Stores the field with the container's other bits as they are at the store: another task may set a neighbour.
+    #[inline(never)]
+    pub(crate) fn replace(&self, destination: &mut [u8], base: usize, value: u32) {
+        let offset = base + self.offset;
+        let mask = (if cfg!(storage_shared_mask) { self.bits.mask() << 1 | 1 } else { self.bits.mask() }) << self.bits.lsb();
+        let bits = (value << self.bits.lsb()) & mask;
+        match self.bits.width() {
+            Width::Byte => {
+                let container = destination.get_mut(offset).unwrap();
+                let live = u32::from(crate::memory::read_live(container));
+                crate::memory::write_byte(container, ((live & !mask) | bits) as u8);
+            }
+            Width::Half => {
+                let live = u32::from(crate::memory::read_halfword(destination, offset));
+                crate::memory::write_halfword(destination, offset, ((live & !mask) | bits) as u16);
+            }
         }
     }
     #[inline(always)]

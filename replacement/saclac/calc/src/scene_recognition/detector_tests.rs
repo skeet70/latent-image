@@ -270,7 +270,7 @@ fn the_shot_compares_its_grid_and_lens_with_the_reference() {
     let mut state = SceneRecognition::new();
     property(&mut scenery, 0x75c3, 1);
     property(&mut scenery, 0x75c4, 1);
-    state.shift_grid(&mut scenery, &[20; 256], 0);
+    for cell in 0..256 { scenery.world.put_u16(SharedAddress(0x016c_bca6 + 2 * cell), 20); }
     assert_eq!(state.capture_change(&mut scenery, handle(), CaptureDetector::GridMatch), CaptureChange::Toward(true));
     state.evaluation.against_reference.reference.note.grid = [40; 256];
     assert_eq!(state.capture_change(&mut scenery, handle(), CaptureDetector::GridMatch), CaptureChange::Toward(false));

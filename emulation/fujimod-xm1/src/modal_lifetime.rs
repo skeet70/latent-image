@@ -61,11 +61,16 @@ pub struct LifetimeRequest {
     #[serde(default)]
     settings_reloads: Vec<ReloadRequest>,
     #[serde(default)]
+    settings_copy_stores: Vec<CopyStoreRequest>,
+    #[serde(default)]
     task33_stack_guard: Option<Task33StackGuardRequest>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReloadRequest { call: u32, #[serde(rename = "return")] resume: u32, copy_store: u32, target: [u32; 2] }
+struct ReloadRequest { call: u32, #[serde(rename = "return")] resume: u32, target: [u32; 2] }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CopyStoreRequest { pc: u32, width: usize }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReadonlyRequest { start: u32, bytes: Vec<u8> }
@@ -175,9 +180,12 @@ struct ReadonlyImage { extent: PhysicalExtent, bytes: Vec<u8> }
 #[derive(Clone, Copy)]
 struct Service { entry: CodeSite, writer: CodeSite }
 /// A settings-image reload: the call instruction, the instruction the call returns
-/// to, the copy routine's store instruction, and the live-settings bytes it may change.
+/// to, and the live-settings bytes it may change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SettingsReload { pub call: Guest, pub resume: Guest, pub copy_store: Guest, pub target: PhysicalExtent }
+pub struct SettingsReload { pub call: Guest, pub resume: Guest, pub target: PhysicalExtent }
+/// A store instruction of the image's byte copy and the bytes it writes.
+#[derive(Clone, Copy)]
+struct CopyStore { pc: Guest, width: usize }
 /// The admitted writer of a value-changing live-settings store.
 #[derive(Clone, Copy)]
 enum SettingsWriter { Setter, Reload }
@@ -197,8 +205,9 @@ pub struct LifetimeConfig {
     retired: Vec<PhysicalExtent>,
     /// Code whose value-changing stores to the live-settings block are admitted and counted.
     settings_writers: Vec<PhysicalExtent>,
-    /// Reloads whose sequential halfword copy stores are admitted between a core's call and return fetches.
+    /// Reloads whose sequential copy stores are admitted between a core's call and return fetches.
     settings_reloads: Vec<SettingsReload>,
+    settings_copy_stores: Vec<CopyStore>,
     sites: Vec<CodeSite>,
     task33_stack_guard: Option<Task33StackGuard>,
     context_catalogue: ContextCatalogue,
@@ -231,6 +240,7 @@ const MAX_RUNTIME_BYTES: usize = 1 << 20;
 const MAX_RETIRED_EXTENTS: usize = 64;
 const MAX_SETTINGS_WRITERS: usize = 8;
 const MAX_SETTINGS_RELOADS: usize = 4;
+const MAX_SETTINGS_COPY_STORES: usize = 16;
 
 /// The bank variants the guard binds (RamPushLayout `BankVariant`).
 #[derive(Clone, Copy)]
@@ -421,9 +431,23 @@ impl LifetimeRequest {
         if settings_writers.len() > MAX_SETTINGS_WRITERS || settings_writers.windows(2).any(|pair| pair[0].overlaps(pair[1])) {
             return Err(LifetimeFailure::InvalidRequest);
         }
-        if self.settings_reloads.len() > MAX_SETTINGS_RELOADS { return Err(LifetimeFailure::InvalidRequest); }
+        if self.settings_reloads.len() > MAX_SETTINGS_RELOADS || self.settings_copy_stores.len() > MAX_SETTINGS_COPY_STORES {
+            return Err(LifetimeFailure::InvalidRequest);
+        }
+        let settings_copy_stores = self.settings_copy_stores.into_iter().map(|CopyStoreRequest { pc, width }| {
+            if pc % 4 != 0 || !matches!(width, 1 | 2 | 4) { return Err(LifetimeFailure::InvalidRequest); }
+            let pc = Guest(pc);
+            word_extent(pc)?;
+            if settings_writers.iter().any(|writer| writer.start() <= pc && pc < writer.end()) {
+                return Err(LifetimeFailure::InvalidSource);
+            }
+            Ok(CopyStore { pc, width })
+        }).collect::<Result<Vec<_>>>()?;
+        if settings_copy_stores.iter().enumerate().any(|(index, store)| settings_copy_stores[..index].iter().any(|other| other.pc == store.pc)) {
+            return Err(LifetimeFailure::InvalidRequest);
+        }
         let settings_reloads = self.settings_reloads.into_iter().map(|request| {
-            if [request.call, request.resume, request.copy_store].iter().any(|pc| pc % 4 != 0) || request.call == request.resume {
+            if [request.call, request.resume].iter().any(|pc| pc % 4 != 0) || request.call == request.resume {
                 return Err(LifetimeFailure::InvalidExtent);
             }
             let target = extent(request.target[0], request.target[1])?;
@@ -434,17 +458,12 @@ impl LifetimeRequest {
                     return Err(LifetimeFailure::InvalidSource);
                 }
             }
-            let copy_store = Guest(request.copy_store);
-            word_extent(copy_store)?;
-            if settings_writers.iter().any(|writer| writer.start() <= copy_store && copy_store < writer.end()) {
-                return Err(LifetimeFailure::InvalidSource);
-            }
-            Ok(SettingsReload { call: Guest(request.call), resume: Guest(request.resume), copy_store, target })
+            Ok(SettingsReload { call: Guest(request.call), resume: Guest(request.resume), target })
         }).collect::<Result<Vec<_>>>()?;
         let mut reload_sites: Vec<_> = settings_reloads.iter().flat_map(|reload| [reload.call, reload.resume]).collect();
         reload_sites.sort();
         if reload_sites.windows(2).any(|pair| pair[0] == pair[1]) { return Err(LifetimeFailure::InvalidRequest); }
-        Ok(LifetimeConfig { runtime, resident, readonly, sources: immutable_sources, install, rollback, publications, publication_addresses: addresses, watched: merged, retired, settings_writers, settings_reloads, sites, task33_stack_guard, context_catalogue: self.context_catalogue, property_delta_words: self.property_delta_words })
+        Ok(LifetimeConfig { runtime, resident, readonly, sources: immutable_sources, install, rollback, publications, publication_addresses: addresses, watched: merged, retired, settings_writers, settings_reloads, settings_copy_stores, sites, task33_stack_guard, context_catalogue: self.context_catalogue, property_delta_words: self.property_delta_words })
     }
 }
 
@@ -1063,10 +1082,11 @@ impl LifetimeMonitor {
         }
         if self.config.resident.overlaps(target) || settings_extent().overlaps(target) {
             self.receipt.checked_resource_writes += 1;
-            let reload_store = match self.reloads[attempt.core.0] {
-                Some(open) if open.reload.copy_store == attempt.pc && open.reload.target.overlaps(target) => {
-                    let sequential = width == 2 && attempt.physical == open.cursor && contains(open.reload.target, target);
-                    self.reloads[attempt.core.0] = sequential.then(|| OpenReload { cursor: Guest(open.cursor.0 + 2), ..open });
+            let copy_store = self.config.settings_copy_stores.iter().find(|store| store.pc == attempt.pc);
+            let reload_store = match (self.reloads[attempt.core.0], copy_store) {
+                (Some(open), Some(store)) if open.reload.target.overlaps(target) => {
+                    let sequential = width == store.width && attempt.physical == open.cursor && contains(open.reload.target, target);
+                    self.reloads[attempt.core.0] = sequential.then(|| OpenReload { cursor: Guest(open.cursor.0 + width as u32), ..open });
                     sequential
                 }
                 _ => false,
@@ -1179,6 +1199,7 @@ mod tests {
             retired: vec![],
             settings_writers: vec![],
             settings_reloads: vec![],
+            settings_copy_stores: vec![],
             task33_stack_guard: Some(Task33StackGuardRequest {
                 node: 0x4006_060c, creation: 0x4005_c3ac, entry: 0x0110_9130,
                 base: 0x00a4_be00, size: 4096, guard_bytes: 64, baseline: vec![0; 64],

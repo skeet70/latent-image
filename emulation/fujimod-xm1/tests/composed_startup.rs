@@ -427,9 +427,15 @@ fn spec(role: Role) -> Spec {
 
 fn scratch() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let directory = std::env::temp_dir().join(format!("composed-startup-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
+    // `create_dir` claims a name no earlier run or test holds; process ids repeat across runs.
+    loop {
+        let directory = std::env::temp_dir().join(format!("composed-startup-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::create_dir(&directory) {
+            Ok(()) => return directory,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("{}: {error}", directory.display()),
+        }
+    }
 }
 
 /// Physical `[0, 0x80000)` read through two bus stretches, core 0's ATCM, and physical `[0x90000, 0x91000)` unreachable.

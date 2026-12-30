@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "k7a"), allow(unused_variables))]
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -14,6 +15,21 @@ extern "C" {
     fn s3a_stock_notify(id: RecordId) -> Notified;
     fn s3a_stock_save(reason: DispatchReason);
     fn s3a_stock_discard(reason: DispatchReason) -> !;
+    #[cfg(feature = "k7a")]
+    fn s3a_stock_discard_returning(reason: DispatchReason);
+}
+
+/// Stock's switch that discards the running context; it does not return.
+#[inline(always)]
+fn discard(reason: DispatchReason) -> ! {
+    #[cfg(not(feature = "k7a"))]
+    unsafe { s3a_stock_discard(reason) }
+    // The static depth walk continues past this call, as past stock's `bl 0x43688`, and needs admitted code there.
+    #[cfg(feature = "k7a")]
+    {
+        unsafe { s3a_stock_discard_returning(reason) };
+        loop {}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +90,7 @@ impl Guard<'_> {
         let release: unsafe extern "C" fn(LockRecord) = unsafe { core::mem::transmute(load(lock.release())) };
         unsafe { release(lock) };
     }
+    /// Stock rotate's result: nonzero when the selected task changed and dispatch is enabled.
     #[inline(always)]
     fn rotate(&self, priority: Priority) -> bool { unsafe { s3a_stock_rotate(self.record, priority.get()).0 != 0 } }
     #[inline(always)]
@@ -88,6 +105,7 @@ pub extern "C" fn xm1_s3a_disable_dispatch() -> Status {
     loop {
         let guard = scheduler.lock(current(), false);
         if byte(running().state()) & TaskState::READY.bits() != 0 {
+            note!(0, 0x140, crate::k7a::OUTCOME_DONE, if load(WORDS.dispatch_enabled) == 0 { crate::k7a::NESTED } else { 0 });
             store(WORDS.dispatch_enabled, 0);
             guard.release();
             unmask();
@@ -105,10 +123,11 @@ pub extern "C" fn xm1_s3a_enable_dispatch() -> Status {
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(current(), false);
     store(WORDS.dispatch_enabled, 1);
+    note!(0, 0x144, crate::k7a::OUTCOME_DONE);
     if load(running().context_discarded()) != 0 {
         guard.release();
         unmask();
-        unsafe { s3a_stock_discard(DispatchReason::Enable) }
+        discard(DispatchReason::Enable)
     }
     let needs_dispatch = load(WORDS.running) != load(WORDS.selected);
     guard.release();
@@ -122,6 +141,7 @@ pub extern "C" fn xm1_s3a_enable_dispatch() -> Status {
 pub extern "C" fn xm1_s3a_exit_task() -> ! {
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(current(), false);
+    note!(0, 0x14, crate::k7a::OUTCOME_DONE);
     if load(WORDS.dispatch_enabled) == 0 { store(WORDS.dispatch_enabled, 1); }
     if load(running().context_discarded()) == 0 {
         unsafe {
@@ -136,7 +156,7 @@ pub extern "C" fn xm1_s3a_exit_task() -> ! {
         }
     }
     guard.release();
-    unsafe { s3a_stock_discard(DispatchReason::Exit) }
+    discard(DispatchReason::Exit)
 }
 
 #[no_mangle]
@@ -150,6 +170,7 @@ pub extern "C" fn xm1_s3a_rotate_ready(priority: u32) -> Status {
     // Running task priorities are stored in 0..=15.
     let priority = unsafe { Priority::new(stored).unwrap_unchecked() };
     let dispatch = guard.rotate(priority);
+    note!(0, 0x11c, crate::k7a::OUTCOME_DONE, if dispatch { crate::k7a::CHANGED } else { 0 });
     guard.release();
     if dispatch { unsafe { s3a_stock_save(DispatchReason::Rotate) }; }
     unmask();
@@ -163,7 +184,9 @@ pub extern "C" fn xm1_s3a_interrupt_rotate_ready(priority: u32) -> Status {
     let Some(priority) = Priority::new(priority.wrapping_sub(1)) else { return Status::Priority; };
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(current(), false);
-    if guard.rotate(priority) { store(WORDS.reschedule, 1); }
+    let dispatch = guard.rotate(priority);
+    if dispatch { store(WORDS.reschedule, 1); }
+    note!(0, 0x124, crate::k7a::OUTCOME_DONE, if dispatch { crate::k7a::CHANGED } else { 0 });
     guard.release();
     unmask();
     Status::Ok
@@ -182,7 +205,9 @@ pub extern "C" fn xm1_s3a_core_rotate_ready(selector: u32, priority: u32) -> Sta
     let Some(selector) = DomainId::from_word(selector) else { return Status::Ok; };
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(selected_context(selector), false);
-    let dispatch = guard.rotate(priority) && guard.notify();
+    let rotated = guard.rotate(priority);
+    note!(0, 0x118, crate::k7a::OUTCOME_DONE, if selector == DomainId::B { crate::k7a::PEER } else { 0 });
+    let dispatch = rotated && guard.notify();
     guard.release();
     if dispatch { unsafe { s3a_stock_save(DispatchReason::CoreRotate) }; }
     unmask();
@@ -198,7 +223,9 @@ pub extern "C" fn xm1_s3a_interrupt_core_rotate_ready(selector: u32, priority: u
     let selector = unsafe { DomainId::from_word(selector).unwrap_unchecked() };
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(selected_context(selector), true);
-    if guard.rotate(priority) {
+    let rotated = guard.rotate(priority);
+    note!(0, 0x120, crate::k7a::OUTCOME_DONE, if rotated { crate::k7a::CHANGED } else { 0 } | if selector == DomainId::B { crate::k7a::PEER } else { 0 });
+    if rotated {
         let reschedule = if guard.notify() { 1 } else { load(WORDS.reschedule) };
         store(WORDS.reschedule, reschedule);
     }

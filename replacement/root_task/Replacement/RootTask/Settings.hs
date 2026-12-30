@@ -1,0 +1,181 @@
+-- | The owned settings units over their stock extents: the property service (`//replacement/property_service`, the public
+-- entry form) and the record store (`//replacement/record_store_carrier`).
+module Replacement.RootTask.Settings
+  ( Stock (..)
+  , propertyExtents
+  , recordExtent
+  , propertyPlaced
+  , recordsPlaced
+  , CodeMap (..)
+  , codeMap
+  , newReferences
+  , propertyReferences
+  , recordReferences
+  ) where
+
+import qualified ArmElf as E
+import Control.Monad (forM_, unless)
+import Data.Bits (complement, shiftL, shiftR, xor, (.&.), (.|.))
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.List (isPrefixOf, sortOn)
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import Data.Word (Word32)
+import qualified FujiAF.UpdateContainer as U
+import qualified Emulation.Sha256 as SHA
+import Numeric (readHex, showHex)
+import Replacement.PropertyService.Placement (Carrier (..), GuestAddress (..), Reference (..), ScanHit (..), ScanImage (..), hitListing, hitTarget, scanReferences)
+import qualified Replacement.RecordStore.Carrier as Records
+import Replacement.RootTask.InPlace (Placed (..), settingsExtents)
+import Replacement.RootTask.NandGuards (jump, wordAt)
+import ServiceInventory (Image (..))
+
+-- | The stock images at their guest bases.
+data Stock = Stock {stockImage4 :: B.ByteString, stockImages :: [(ScanImage, Word32, B.ByteString)]}
+
+propertyExtents :: [(Word32, Word32)]
+propertyExtents = take 2 settingsExtents
+
+recordExtent :: (Word32, Word32)
+recordExtent = last settingsExtents
+
+-- | @staged@ is the public stage's image 4: the linked service, two entry branches and traps in the retired bodies.
+-- @symbols@ are the link's.
+propertyPlaced :: B.ByteString -> B.ByteString -> B.ByteString -> Either String [Placed]
+propertyPlaced image4 staged symbols = do
+  panics <- address "rust_begin_unwind"
+  violated <- address "xm1_settings_contract_violation"
+  contract <- jump violated spare
+  stopped <- patch (stop panics [0xe92d4800, 0xe1a0b00d, 0xeafffffe] 0x1d 505 ++ [(violated, 0xeafffffe, contract)] ++ stop spare (replicate 3 0xe7f000f0) 0x1d 43) staged
+  placeExtents propertyExtents image4 stopped
+  where
+    spare = 0x62fbf0  -- the carrier's last three words, past the linked service
+    address name = case [at | [at', _, _, symbol] <- map C.words (C.lines symbols), C.pack name `B.isSuffixOf` symbol, [(at, "")] <- [readHex (C.unpack at')]] of
+      [at] -> Right at
+      _ -> Left ("the link does not define one " ++ name)
+
+-- | @sections@ are the link's allocated sections. The words of the extent outside them become traps.
+recordsPlaced :: B.ByteString -> B.ByteString -> B.ByteString -> [(Word32, Word32)] -> Either String [Placed]
+recordsPlaced image4 linked symbols sections = do
+  staged <- Records.stageImage image4 linked symbols
+  let gaps = [(at, 0, 0xe7f000f0) | at <- [fst recordExtent, fst recordExtent + 4 .. snd recordExtent - 4], not (any (\(low, high) -> low < at + 4 && at < high) sections)]
+  stopped <- patch (gaps ++ stop 0x6ad690 [0xe92d4800, 0xe1a0b00d, 0xe320f001] 0x1e 409) staged
+  placeExtents [recordExtent] image4 stopped
+
+-- | An owned panic in place of a loop: its first three words, with the unit id and source line it reports.
+stop :: Word32 -> [Word32] -> Word32 -> Word32 -> [(Word32, Word32, Word32)]
+stop at old unit line = zip3 [at, at + 4 ..] old
+  [0xe3001000 .|. (line .&. 0xf000) `shiftL` 4 .|. (line .&. 0xfff), 0xe3a00000 .|. unit, 0xef57544e]  -- movw r1, #line; mov r0, #unit; svc
+
+patch :: [(Word32, Word32, Word32)] -> B.ByteString -> Either String B.ByteString
+patch changes image = do
+  forM_ changes $ \(at, old, _) -> unless (wordAt image (at - image4Base) == old) (Left ("the linked unit differs at " ++ hex at))
+  pure (foldl (\bytes (at, _, new) -> let o = fromIntegral (at - image4Base) in B.concat [B.take o bytes, U.putWord32 new, B.drop (o + 4) bytes]) image changes)
+
+placeExtents :: [(Word32, Word32)] -> B.ByteString -> B.ByteString -> Either String [Placed]
+placeExtents extents image4 staged = do
+  unless (B.length staged == B.length image4 && outside staged == outside image4) (Left "the staged image differs from stock outside the unit's extents")
+  pure [Placed low (slice image4 low high) (slice staged low high) | (low, high) <- extents]
+  where
+    slice bytes low high = B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low - image4Base)) bytes)
+    outside bytes = [slice bytes low high | (low, high) <- zip (image4Base : map snd extents) (map fst extents ++ [image4Base + fromIntegral (B.length image4)])]
+
+-- | Where a parent's links hold Thumb code, and where ARM code or data.
+data CodeMap = CodeMap {thumbCode, otherContent :: [(Word32, Word32)]}
+
+instance Semigroup CodeMap where
+  CodeMap thumb other <> CodeMap thumb' other' = CodeMap (thumb ++ thumb') (other ++ other')
+
+instance Monoid CodeMap where
+  mempty = CodeMap [] []
+
+-- | The map of a link whose allocated sections @boot@ holds, from its mapping symbols.
+codeMap :: E.Elf -> B.ByteString -> Either String CodeMap
+codeMap elf boot = do
+  forM_ held $ \s -> unless (cut boot (E.sectionAddress s) (E.sectionSize s) == cut (E.elfBytes elf) (E.sectionOffset s) (E.sectionSize s)) $
+    Left ("the parent does not hold the link's section " ++ E.sectionName s)
+  let mapped = concatMap extents held
+  pure (CodeMap [extent | ("$t", extent) <- mapped] [extent | (kind, extent) <- mapped, kind /= "$t"])
+  where
+    held = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1, E.sectionSize s > 0]
+    cut bytes low size = B.take (fromIntegral size) (B.drop (fromIntegral low) bytes)
+    marks = sortOn snd [(take 2 (E.symbolName s), E.symbolValue s) | s <- E.elfSymbols elf, any (`isPrefixOf` E.symbolName s) ["$t", "$a", "$d"]]
+    extents s = [(kind, (at, next)) | ((kind, at), next) <- zip inside (drop 1 (map snd inside) ++ [end])]
+      where
+        end = E.sectionAddress s + E.sectionSize s
+        inside = [mark | mark@(_, at) <- marks, at >= E.sectionAddress s, at < end]
+
+-- | References from @boot@ into a unit's regions that stock's images do not make at the same place, other than to the
+-- unit's entries. Each site is read as what @known@ says it is, elsewhere as both ARM and Thumb. A word that is not 4-aligned is not counted as an address, and an address the code computes from a base
+-- outside the regions is missed.
+newReferences :: [Carrier] -> [GuestAddress] -> CodeMap -> Stock -> B.ByteString -> [String]
+newReferences regions entries known stock boot =
+  [ hitListing hit | region <- regions, hit <- scanReferences region images S.empty, let GuestAddress target = hitTarget hit
+  , hitReference hit /= WordInto || target .&. 3 == 0
+  , GuestAddress target `notElem` entries, not (inRegions (hitSite hit)), let GuestAddress site = hitSite hit, not (site `within` thumb), (site, target) `notElem` reviewedSites, not (asStock (hitReference hit) site) ]
+  ++ [ "the font at " ++ hex fontStart ++ " is not stock's" | SHA.sha256Hex (SHA.sha256 (cut fontStart fontEnd)) /= "28cc50c8d3acb34b7c5c6b023414b24e124cc103062dadae3cd10b30a3d620d8" ]
+  ++ [ "Thumb " ++ hex site ++ " refers to " ++ hex target | (site, target, keepsThumb) <- thumbReferences 0xaca400 (cut 0xaca400 0xbf1a00)
+     , inRegions (GuestAddress target), not (inRegions (GuestAddress site)), not (site `within` other), keepsThumb || GuestAddress target `notElem` entries, (site, target) `notElem` reviewedSites ]
+  where
+    images = [(ScanPlain, Image (hex low) "" low (cut low high)) | (low, high) <- [(0, 0x40000), (0x37bac8, fontStart), (fontEnd, 0x61c400), (0xaca400, 0xbf1a00)]] ++ [(label, Image (show label) "" base (cut base (base + fromIntegral (B.length bytes)))) | (label, base, bytes) <- stockImages stock]
+    (fontStart, fontEnd) = (0x3bc000, 0x438fd4)  -- FDL glyph data
+    cut :: Word32 -> Word32 -> B.ByteString
+    cut low high = B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) boot)
+    held = M.fromList [(base, bytes) | (_, base, bytes) <- stockImages stock]
+    -- A pair is stock's when both its halves are.
+    asStock reference site = all (\at -> stockWord at == Just (wordAt boot at)) (case reference of
+      MovPairInto _ -> [site, site + 4 .. site + 32]
+      _ -> [site])
+    stockWord at = case M.lookupLE at held of
+      Just (base, bytes) | at - base + 4 <= fromIntegral (B.length bytes) -> Just (wordAt bytes (at - base))
+      _ -> Nothing
+    thumb = M.fromList (thumbCode known)
+    other = M.fromList (otherContent known)
+    site `within` extents = maybe False ((site <) . snd) (M.lookupLE site extents)
+    inRegions (GuestAddress at) = or [low <= at && at < high | Carrier (GuestAddress low) (GuestAddress high) <- regions]
+
+-- | Sites and the values read there that are not references: a property's table row, a literal of the file service,
+-- two rows of a halfword table, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
+reviewedSites :: [(Word32, Word32)]
+reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
+
+-- | Every halfword read as a Thumb-2 @BL@, @BLX@, @B.W@ or the @MOVW@ of a pair whose @MOVT@ follows within 16 halfwords:
+-- site, target, and whether it enters the target in Thumb state.
+thumbReferences :: Word32 -> B.ByteString -> [(Word32, Word32, Bool)]
+thumbReferences base bytes = concatMap at [0 .. B.length bytes `div` 2 - 2]
+  where
+    half :: Int -> Word32
+    half index = fromIntegral (B.index bytes (2 * index)) .|. fromIntegral (B.index bytes (2 * index + 1)) `shiftL` 8
+    at index = [(site, target, keepsThumb) | (target, keepsThumb) <- branch ++ [(target, False) | target <- pair]]
+      where
+        site = base + 2 * fromIntegral index
+        first = half index
+        second = half (index + 1)
+        bit word place = (word `shiftR` place) .&. 1
+        sign = bit first 10
+        joined place = 1 - (bit second place `xor` sign)
+        offset = (if sign == 1 then 0xff000000 else 0) .|. joined 13 `shiftL` 23 .|. joined 11 `shiftL` 22
+          .|. (first .&. 0x3ff) `shiftL` 12 .|. (second .&. 0x7ff) `shiftL` 1
+        branch = case (first .&. 0xf800, second .&. 0xd000) of
+          (0xf000, 0xd000) -> [(site + 4 + offset, True)]
+          (0xf000, 0x9000) -> [(site + 4 + offset, True)]
+          (0xf000, 0xc000) | bit second 0 == 0 -> [(((site + 4) .&. complement 3) + offset, False)]
+          _ -> []
+        pair = take 1
+          [ immediate later (index + 1 + step) | moves 0xf240 index, step <- [1 .. 16], index + step + 1 < B.length bytes `div` 2
+          , let later = half (index + step), later .&. 0xfbf0 == 0xf2c0, register (index + step) == register index, half (index + step + 1) .&. 0x8000 == 0 ]
+        moves opcode place = half place .&. 0xfbf0 == opcode && half (place + 1) .&. 0x8000 == 0
+        register place = (half (place + 1) `shiftR` 8) .&. 15
+        value high low = (high .&. 15) `shiftL` 12 .|. bit high 10 `shiftL` 11 .|. ((low `shiftR` 12) .&. 7) `shiftL` 8 .|. (low .&. 0xff)
+        immediate later place = value later (half place) `shiftL` 16 .|. value first second
+
+propertyReferences, recordReferences :: CodeMap -> Stock -> B.ByteString -> [String]
+propertyReferences = newReferences [Carrier (GuestAddress low) (GuestAddress high) | (low, high) <- propertyExtents] [GuestAddress 0x61e110, GuestAddress 0x624694]
+recordReferences = newReferences Records.retiredRegions Records.entryAddresses
+
+image4Base :: Word32
+image4Base = 0x61c400
+
+hex :: Word32 -> String
+hex value = "0x" ++ showHex value ""

@@ -4,6 +4,10 @@
 #[path = "../src/lib.rs"]
 mod data_queue;
 
+#[cfg(feature = "k2")]
+#[path = "queue_progress.rs"]
+mod queue_progress;
+
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 use data_queue::*;
@@ -83,6 +87,16 @@ extern "C" {
     fn xm1_rtos_data_queue_stock_remove_timer(record: KernelContext, entry: GuestAddress);
 }
 
+/// Stock's CPSR mask pairs: each mask returns the old I/F bits it set, each restore puts back only those.
+#[cfg(feature = "k2")]
+extern "C" {
+    fn xm1_rtos_data_queue_stock_mask_if() -> u32;
+    fn xm1_rtos_data_queue_stock_restore_if(saved: u32);
+    fn xm1_rtos_data_queue_stock_mask_i() -> u32;
+    fn xm1_rtos_data_queue_stock_restore_i(saved: u32);
+    fn xm1_rtos_data_queue_stock_wait_release(owner: KernelContext, task: Task) -> u32;
+}
+
 struct Cpu;
 
 #[inline(always)]
@@ -130,6 +144,7 @@ impl Env for Cpu {
         unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
     }
 
+    #[cfg(not(feature = "k2"))]
     fn mask_if(&self) -> SavedInterrupts {
         let saved: u32;
         unsafe {
@@ -138,10 +153,12 @@ impl Env for Cpu {
         SavedInterrupts(saved)
     }
 
+    #[cfg(not(feature = "k2"))]
     fn restore_if(&self, saved: SavedInterrupts) {
         unsafe { asm!("msr cpsr_fc, {saved}", saved = in(reg) saved.0, options(nostack)) };
     }
 
+    #[cfg(not(feature = "k2"))]
     fn mask_i(&self) -> SavedMask {
         let saved: u32;
         unsafe {
@@ -150,10 +167,36 @@ impl Env for Cpu {
         SavedMask(saved)
     }
 
+    #[cfg(not(feature = "k2"))]
     fn restore_i(&self, saved: SavedMask) {
         unsafe { asm!("msr cpsr_fc, {saved}", saved = in(reg) saved.0, options(nostack)) };
     }
 
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn mask_if(&self) -> SavedInterrupts {
+        SavedInterrupts(unsafe { xm1_rtos_data_queue_stock_mask_if() })
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn restore_if(&self, saved: SavedInterrupts) {
+        unsafe { xm1_rtos_data_queue_stock_restore_if(saved.0) };
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn mask_i(&self) -> SavedMask {
+        SavedMask(unsafe { xm1_rtos_data_queue_stock_mask_i() })
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn restore_i(&self, saved: SavedMask) {
+        unsafe { xm1_rtos_data_queue_stock_restore_i(saved.0) };
+    }
+
+    #[inline(always)]
     fn with_object_lock_after<R>(
         &self,
         lock: LockRecord,
@@ -169,10 +212,12 @@ impl Env for Cpu {
         result
     }
 
+    #[inline(always)]
     fn with_object_lock<R>(&self, lock: LockRecord, body: impl FnOnce() -> R) -> R {
         self.with_object_lock_after(lock, body, |_| {})
     }
 
+    #[inline(always)]
     fn with_scheduler_lock<R>(&self, owner: Domain, body: impl FnOnce() -> R) -> R {
         let saved = self.mask_i();
         let lock = ENTRY.words().context(owner).scheduler_lock();
@@ -195,7 +240,8 @@ impl Env for Cpu {
         unsafe { xm1_rtos_scheduler_remove(owner, task) };
     }
 
-    #[inline(never)]
+    #[cfg_attr(not(feature = "k2"), inline(never))]
+    #[cfg_attr(feature = "k2", inline(always))]
     fn queue_wait(&self, _owner: KernelContext, task: Task, queue: data_queue::layout::WaitQueue, order: QueueOrder) {
         let head = queue.0;
         let (mut at, mut next) = (GuestAddress(load(queue.prev())), head);
@@ -259,7 +305,10 @@ impl Env for Cpu {
         match DomainId::from_word(load(task.domain())) {
             Some(DomainId::A) => Domain::A,
             Some(DomainId::B) => Domain::B,
+            #[cfg(not(feature = "k2"))]
             _ => panic!("waiting task has no domain tag"),
+            #[cfg(feature = "k2")]
+            _ => loop {},
         }
     }
 
@@ -281,7 +330,50 @@ impl Env for Cpu {
     fn request_delayed_dispatch(&self) {
         store(ENTRY.words().reschedule, 1);
     }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn stock_release(&self, owner: KernelContext, task: Task) -> Option<Selection> {
+        Some(match unsafe { xm1_rtos_data_queue_stock_wait_release(owner, task) } {
+            0 => Selection::Unchanged,
+            _ => Selection::Changed,
+        })
+    }
+
+    #[cfg(feature = "k2")]
+    fn note_depth(&self, id: DataQueueId, count: u32) {
+        queue_progress::raise(block(id), id.slot.get(), count);
+    }
+
+    #[cfg(feature = "k2")]
+    fn note_full(&self, id: DataQueueId) {
+        use xm1_trace_wire::queue_progress as page;
+        let slot = id.slot.get();
+        if queue_progress::count(block(id), page::CHANNELS + 4 * (slot - 1), page::DROP_SHIFT, 0xffff, page::DROPS, slot) {
+            queue_progress::first_drop(block(id), slot);
+        }
+    }
+
+    #[cfg(feature = "queue-full-control")]
+    fn control_full(&self, id: DataQueueId) -> bool {
+        id.domain == Domain::A
+            && id.slot.get() == CONTROL_CHANNEL
+            && queue_progress::control(block(id)) >= CONTROL_ACCEPTED
+    }
 }
+
+#[cfg(feature = "k2")]
+#[inline(always)]
+fn block(id: DataQueueId) -> queue_progress::Block {
+    queue_progress::Block(id.domain.id().word() - 1)
+}
+
+/// The queue-full control's channel: Task 59's, domain A.
+#[cfg(feature = "queue-full-control")]
+const CONTROL_CHANNEL: u32 = 0x3b;
+/// Poll sends to `CONTROL_CHANNEL` accepted before every later one is refused as full.
+#[cfg(feature = "queue-full-control")]
+const CONTROL_ACCEPTED: u32 = 4;
 
 #[inline(always)]
 fn entry() -> Entry {
@@ -308,6 +400,7 @@ fn facts(config: DataQueueConfig) -> Facts {
     }
 }
 
+#[inline(always)]
 fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: ServiceOperand) -> i32 {
     let timeout = match service {
         Service::SendTimeout | Service::ReceiveTimeout => Some(timeout.0),
@@ -337,30 +430,18 @@ fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: Servi
     };
     let payload = Payload(operand.0);
     let out = OutWord(GuestAddress(operand.0));
-    let blocking = matches!(
-        service,
-        Service::Send | Service::SendTimeout | Service::Receive | Service::ReceiveTimeout
-    );
-    let mut attempt = || -> Result<Attempt<i32>, ObjectStatus> {
-        match service {
-            Service::Send => attempt_send(&cpu, admitted.object, payload, SendInvocation::Plain),
-            Service::SendPoll => attempt_send_poll(&cpu, admitted.object, payload, false),
-            Service::SendPollHandler => attempt_send_poll(&cpu, admitted.object, payload, true),
-            Service::SendTimeout => attempt_send(&cpu, admitted.object, payload, SendInvocation::Timed(admitted.timeout)),
-            Service::ForceSend => attempt_force_send(&cpu, admitted.object, payload, false),
-            Service::ForceSendHandler => attempt_force_send(&cpu, admitted.object, payload, true),
-            Service::Receive => attempt_receive(&cpu, admitted.object, out, admitted.timeout),
-            Service::ReceivePoll => attempt_receive_poll(&cpu, admitted.object, out),
-            Service::ReceiveTimeout => attempt_receive_timeout(&cpu, admitted.object, out, admitted.timeout),
-        }
-    };
-    let result = if blocking {
-        retry_masked(&cpu, &mut attempt)
-    } else {
-        attempt().map(|attempt| match attempt {
-            Attempt::Done(code) => code,
-            Attempt::Retry => -49,
-        })
+    let object = admitted.object;
+    // One closure per service, so each entry body instantiates only its own operation.
+    let result = match service {
+        Service::Send => retry_masked(&cpu, || attempt_send(&cpu, object, payload, SendInvocation::Plain)),
+        Service::SendTimeout => retry_masked(&cpu, || attempt_send(&cpu, object, payload, SendInvocation::Timed(admitted.timeout))),
+        Service::Receive => retry_masked(&cpu, || attempt_receive(&cpu, object, out, admitted.timeout)),
+        Service::ReceiveTimeout => retry_masked(&cpu, || attempt_receive_timeout(&cpu, object, out, admitted.timeout)),
+        Service::SendPoll => done(attempt_send_poll(&cpu, object, payload, false)),
+        Service::SendPollHandler => done(attempt_send_poll(&cpu, object, payload, true)),
+        Service::ForceSend => done(attempt_force_send(&cpu, object, payload, false)),
+        Service::ForceSendHandler => done(attempt_force_send(&cpu, object, payload, true)),
+        Service::ReceivePoll => done(attempt_receive_poll(&cpu, object, out)),
     };
     match result {
         Ok(code) => code,
@@ -369,7 +450,16 @@ fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: Servi
 }
 
 
-#[inline(never)]
+#[inline(always)]
+fn done(attempt: Result<Attempt<i32>, ObjectStatus>) -> Result<i32, ObjectStatus> {
+    attempt.map(|attempt| match attempt {
+        Attempt::Done(code) => code,
+        Attempt::Retry => -49,
+    })
+}
+
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_send(cpu: &Cpu, object: DataQueueId, payload: Payload, invocation: SendInvocation) -> Result<Attempt<i32>, ObjectStatus> {
     let result = match invocation {
         SendInvocation::Plain => send(cpu, EntryDomain::new(ENTRY), object, payload),
@@ -392,7 +482,8 @@ fn attempt_send(cpu: &Cpu, object: DataQueueId, payload: Payload, invocation: Se
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_send_poll(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: bool) -> Result<Attempt<i32>, ObjectStatus> {
     match send_poll(cpu, object, payload, handler) {
         Ok(outcome) => Ok(Attempt::Done(outcome.code())),
@@ -401,7 +492,8 @@ fn attempt_send_poll(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: 
 }
 
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_force_send(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: bool) -> Result<Attempt<i32>, ObjectStatus> {
     match force_send(cpu, object, payload, handler) {
         Ok(()) => Ok(Attempt::Done(0)),
@@ -409,7 +501,8 @@ fn attempt_force_send(cpu: &Cpu, object: DataQueueId, payload: Payload, handler:
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeout) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, timeout) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),
@@ -425,7 +518,8 @@ fn attempt_receive(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeou
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive_poll(cpu: &Cpu, object: DataQueueId, out: OutWord) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, Timeout::Poll) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),
@@ -435,7 +529,8 @@ fn attempt_receive_poll(cpu: &Cpu, object: DataQueueId, out: OutWord) -> Result<
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive_timeout(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeout) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, timeout) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),

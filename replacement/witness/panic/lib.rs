@@ -1,0 +1,77 @@
+//! The shared owned panic: the unit id in r0, the source line in r1, then `svc #SVC_IMMEDIATE; b .`. Stock's SVC
+//! vector sends any nonzero immediate to `kernel_exception_dispatch` as class 2, whose record (`0x4004f118` /
+//! `0x400df0d8`) then holds r0 and r1 in frame words 0 and 1. W2 takes an entry as an owned panic only when the
+//! instruction before its saved pc is this `svc`, and then blinks the unit and line.
+#![no_std]
+
+use core::arch::asm;
+
+/// Owned unit ids, the value of r0 in a panic's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Unit {
+    DisplayScanout = 0x01,
+    DisplayScanoutS2Bank = 0x02,
+    FileServiceCold = 0x03,
+    RtosTimer = 0x04,
+    RtosDataQueue = 0x05,
+    RtosObjectsK4 = 0x06,
+    RtosObjectsK5 = 0x07,
+    RtosSchedulerS3d = 0x08,
+    K7aTasks = 0x09,
+    K7bS3d = 0x0a,
+    K7cRecords = 0x0b,
+    K8Cyclic = 0x0c,
+    Core1Regions = 0x0d,
+    C1Telemetry = 0x0e,
+    Witness = 0x0f,
+    /// The witness stage's thunk at stock `cpu_stack_guard_tick`'s park; the line is the failing task id.
+    StackGuard = 0x10,
+    K9Scheduler = 0x11,
+    K10Dispatcher = 0x12,
+    /// The bounded waits' lamp codes, which halt nothing.
+    WaitIrqVector = 0x13,
+    WaitCriticalPair = 0x14,
+    WaitSchedulerAcquire = 0x15,
+    /// Stock's held one-word loops, by interrupt source; the line is the loop's place in `Replacement.Witness.HeldLoops`.
+    HeldSource54 = 0x16,
+    HeldSource57 = 0x17,
+    HeldSource36 = 0x18,
+    HeldSource102 = 0x19,
+    HeldTask = 0x1a,
+    /// The runtime-helper check's lamp frames, which halt nothing.
+    HelperCheck = 0x1b,
+    ThumbProbe = 0x1c,
+    PropertyService = 0x1d,
+    RecordStore = 0x1e,
+    /// Root's separate image.
+    SaclacRoot = 0x1f,
+}
+
+/// Lines of `Unit::Witness` panics that are not source lines.
+pub mod witness_line {
+    /// The scheduled test terminal Task 28 takes once the witness trigger is due.
+    pub const TEST_TERMINAL: u32 = 1;
+    /// The same terminal after core 1's step ran in the bank.
+    pub const CORE1_PROVEN: u32 = 2;
+}
+
+/// The panic's ARM svc immediate. No ARM svc in the boot ROM, the two boot records, the two loaders or images 4 to 6
+/// carries it, and a Thumb svc's 8-bit immediate cannot.
+pub const SVC_IMMEDIATE: u32 = 0x57_544e;
+
+#[inline(always)]
+pub fn halt(unit: Unit, line: u32) -> ! {
+    unsafe { asm!("svc #{imm}", "b .", imm = const SVC_IMMEDIATE, in("r0") unit as u32, in("r1") line, options(noreturn, nostack)) }
+}
+
+/// Defines the crate's `#[panic_handler]` as `halt(unit, line of the panic)`.
+#[macro_export]
+macro_rules! panic_handler {
+    ($unit:expr) => {
+        #[panic_handler]
+        fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+            $crate::halt($unit, info.location().map_or(0, |location| location.line()))
+        }
+    };
+}

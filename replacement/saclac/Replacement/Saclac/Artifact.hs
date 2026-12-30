@@ -10,6 +10,7 @@ module Replacement.Saclac.Artifact
   , Entry (..)
   , entries
   , loadingEntries
+  , startupPlainPublications
   , heapEntries
   , issuerGuards
   , lockGuards
@@ -120,13 +121,32 @@ decoderEntries =
   , (0x6ae3f4, "xm1_decoder_finish")
   ]
 
--- | The stock task60 constructor, request and cancel wrappers.
+-- | The Task60 entries and Task95 receive call.
 loadingEntries :: [(Word32, String)]
 loadingEntries =
   [ (0x73ac74, "xm1_loading_startup")
   , (0x73ac94, "xm1_loading_legacy_request")
   , (0x73aca4, "xm1_loading_legacy_cancel")
+  , (0x73bd1c, "xm1_loading_overlay_receive")
   ]
+
+startupPlainCalls :: [(String, Word32, Word32)]
+startupPlainCalls =
+  [ ("xm1_loading_startup_plain_issue", 0x73cd44, 0xebfff7d2)
+  , ("xm1_loading_startup_plain_receive", 0x73e0a4, 0xebff9c9b)
+  , ("xm1_loading_startup_plain_resume", 0xd0c3c8, 0xeb02b11a)
+  ]
+
+startupPlainPublications :: [F.Symbol] -> Either String [Fixed.Publication]
+startupPlainPublications symbols = case [(name, F.lookupSymbol symbols name, site, old) | (name, site, old) <- startupPlainCalls] of
+  bindings | all (\(_, result, _, _) -> either (const True) (const False) result) bindings -> Right []
+  bindings -> forM bindings $ \(name, result, site, old) -> do
+    target <- F.symbolAddress <$> result
+    let delta = toInteger target - toInteger site - 8
+    unless (target `mod` 4 == 0 && extentContains fixedExtent target && delta >= -0x2000000 && delta < 0x2000000)
+      (Left ("startup publication target leaves the fixed body: " ++ name))
+    let branch = 0xeb000000 .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+    Fixed.publication site old branch
 
 -- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
 heapEntries :: [(Word32, String)]
@@ -238,7 +258,8 @@ loadingRetained =
   , Retained "xm1_loading_segment" 0x657114
   , Retained "xm1_loading_extents" 0x6571a0
   , Retained "xm1_loading_mode" 0x657184
-  , Retained "xm1_loading_plain_progress" 0x73b924
+  , Retained "xm1_loading_progress_trace" 0x4208c
+  , Retained "xm1_loading_overlay_notice" 0x73b760
   , Retained "xm1_loading_take" 0x724b68
   , Retained "xm1_loading_give" 0x724c00
   , Retained "xm1_loading_delay" 0x723ce8
@@ -252,10 +273,8 @@ loadingRetained =
   , Retained "xm1_loading_register_completion" 0x6c1444
   , Retained "xm1_loading_release_task" 0x73b378
   , Retained "xm1_loading_sleep" 0x7240c8
+  , Retained "xm1_loading_retained_resume" 0xdb8838
   , Retained "xm1_loading_auxiliary" 0x6aa838
-  , Retained "xm1_loading_fill_request" 0x66609c
-  , Retained "xm1_loading_fill_done" 0x6a8bec
-  , Retained "xm1_loading_fill_flag" 0x89f8ac
   , Retained "xm1_lower_read_clean_invalidate" 0x42634
   , Retained "xm1_lower_read_clock_mask" 0x42560
   , Retained "xm1_lower_read_clock_restore" 0x42568
@@ -475,6 +494,7 @@ data PlacementError
   | ExtentImageMismatch Word32 Int
   | FillDiffers Word32
   | OwnedArrayMissing String
+  | OwnedArrayLayout String
   | TableLengthMismatch String Int Word32 Word32
   | SafetyMarkerInvalid
   | ElfRejected String
@@ -763,6 +783,7 @@ bankStackEntries union admitted = do
   pure $
     [(entryBody entry, owned) | entry <- entries]
     ++ [(name, owned) | (_, name) <- decoderEntries ++ loadingEntries]
+    ++ [(name, unitStackBudget) | (name, _, _) <- startupPlainCalls, Right _ <- [F.lookupSymbol symbols name]]
     ++ [ (Agg.carrierEntrySymbol entry, owned)
        | entry <- Agg.carrierEntriesA union ++ Agg.carrierEntriesB union, Agg.carrierEntryBody entry == Agg.BankBody ]
     ++ [("xm1_saclac_create_task", fromIntegral constructorOwnedStackBudget), ("xm1_loading_task", fromIntegral loadingTaskStackBytes)]
@@ -787,7 +808,13 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
         (const (Left (OwnedArrayMissing (ownedArraySymbol array))))
         Right
         (F.lookupSymbol symbols (ownedArraySymbol array))
-      pure (array, F.symbolAddress symbol, F.symbolSize symbol)
+      let address = F.symbolAddress symbol
+          bytes = F.symbolSize symbol
+          expectedBytes = 2 * (if array == OwnedRowMap then 61 else fromIntegral (length machineLengths))
+      require (bytes == expectedBytes && address `mod` 2 == 0
+        && extentContains fixedExtent address && toInteger address + toInteger bytes <= toInteger (extentHigh fixedExtent))
+        (OwnedArrayLayout (ownedArraySymbol array))
+      pure (array, address, bytes)
   let admitted = Admitted elfBytes bin symbolsBytes disasm sectionsBytes sections symbols ownedArrays
       published = filter publishedSection sections
       inPublished address = any (\section -> sectionLow section <= address
@@ -814,6 +841,16 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
                            (ELF.sectionAllocated section) (ELF.sectionWritable section) (ELF.sectionType section == 8)
                        | section <- ELF.elfSections elf, ELF.sectionType section `elem` [1, 8] ])
     SectionsDifferFromElf
+  forM_ ownedArrays $ \(array, address, bytes) -> do
+    let name = ownedArraySymbol array
+        linked = [(ELF.symbolValue symbol, ELF.symbolSize symbol) | symbol <- ELF.elfSymbols elf,
+                   ELF.symbolName symbol == name, ELF.symbolSection symbol /= ELF.Undefined]
+        covered section = sectionAllocated section && not (sectionWritable section) && not (sectionNoBits section)
+          && sectionLow section <= address
+          && toInteger address + toInteger bytes <= toInteger (sectionLow section) + toInteger (sectionBytes section)
+    require (linked == [(address, bytes)] && any covered sections
+      && address >= binBase admitted && toInteger (address - binBase admitted) + toInteger bytes <= toInteger (B.length bin))
+      (OwnedArrayLayout name)
   forM_ published $ \section -> do
     let low = sectionLow section
     require (low `mod` 4 == 0 && sectionBytes section `mod` 4 == 0) (SectionOutside (sectionName section) low (sectionBytes section))
@@ -842,18 +879,14 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
     _ -> Left SafetyMarkerInvalid
   require (F.symbolSize marker == 4 && wordAt admitted (F.symbolAddress marker) == 1) SafetyMarkerInvalid
   forM_ (zip [0 :: Int ..] machineLengths) $ \(index, lengths) -> do
-    let wordOf array =
-          case [address | (other, address, _) <- ownedArrays, other == array] of
-            (address : _) -> wordAt admitted (address + 4 * fromIntegral index)
-            [] -> 0
-    require (wordOf OwnedCellCounts == machineCellCount lengths)
-      (TableLengthMismatch "SACLAC_CELL_COUNTS" index (machineCellCount lengths) (wordOf OwnedCellCounts))
-    require (wordOf OwnedActionCounts == machineActionWords lengths)
-      (TableLengthMismatch "SACLAC_ACTION_COUNTS" index (machineActionWords lengths) (wordOf OwnedActionCounts))
-    require (wordOf OwnedSecondCounts == machineSecondWords lengths)
-      (TableLengthMismatch "SACLAC_SECOND_COUNTS" index (machineSecondWords lengths) (wordOf OwnedSecondCounts))
-    require (wordOf OwnedRowCounts == machineRowCount lengths)
-      (TableLengthMismatch "SACLAC_ROW_COUNTS" index (machineRowCount lengths) (wordOf OwnedRowCounts))
+    forM_ [(OwnedCellCounts, machineCellCount lengths), (OwnedActionCounts, machineActionWords lengths),
+           (OwnedSecondCounts, machineSecondWords lengths), (OwnedRowCounts, machineRowCount lengths)] $ \(array, expected) -> do
+      let name = ownedArraySymbol array
+      base <- case [address | (other, address, _) <- ownedArrays, other == array] of
+        [address] -> Right (fromIntegral (address - binBase admitted))
+        _ -> Left (OwnedArrayMissing name)
+      let actual = fromIntegral (U.word16At bin (base + 2 * index))
+      require (actual == expected) (TableLengthMismatch name index expected actual)
   checkTaskStackContract admitted
   checkReferences (loaderEntryAddresses union) elfBytes admitted
   checkControl (loaderEntryAddresses union) admitted instructions dataWords
@@ -1028,7 +1061,9 @@ decoderPublications image4 admitted = do
     let delta = toInteger target - toInteger address - 8
     H.ensure (delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000) ("image4 entry leaves A32 branch range: " ++ name)
     let old = U.word32At image4 (fromIntegral (address - 0x61c400))
-        new = 0xea000000 .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+        opcode = if address == 0x73bd1c then 0xeb000000 else 0xea000000
+        new = opcode .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+    H.ensure (address /= 0x73bd1c || old == 0xebffa57d) "Task95 receive call preimage differs"
     either H.failH pure (Fixed.publication address old new)
 
 -- | The display scanout's stock-entry branches, when the bank links the scanout; a partial
@@ -1077,7 +1112,10 @@ stageSaclac tools scratch dat image5 image4 elf bin symbolsBytes disasm sections
         | otherwise = Nothing
       symbol name = F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name
   renderUnitPublications <- either H.failH pure (Unit.unitPublications stockWord symbol)
-  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications ++ renderUnitPublications
+  startupPublications <- either H.failH pure (startupPlainPublications (admittedSymbols admitted))
+  forM_ startupPublications $ \(Fixed.Publication _ address old _) ->
+    H.ensure (stockWord address == Just old) "plain startup caller preimage differs"
+  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications ++ renderUnitPublications ++ startupPublications
       addresses = [address | Fixed.Publication _ address _ _ <- publications]
   H.ensure (S.size (S.fromList addresses) == length addresses) "two publications name one word"
   scratchDirectory <- Tools.validateScratchDirectory scratch

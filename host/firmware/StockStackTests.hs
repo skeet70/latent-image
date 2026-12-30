@@ -131,13 +131,21 @@ main = do
         , ("a supplied entry inside owned code is taken at its depth",
             stockDepth (stockCode [(base, B.pack (concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]) [pushR4Lr, branch always 1 3, bxLr]))] [(at 3, at 4)])
               (Supplied (M.fromList [(at 3, StackDepth 100)])) noTargets noSwitches base
-              == Right (StackReport (StackDepth 108) [at 3] [base, at 3] S.empty [base]))
+              == Right (StackReport (StackDepth 108) [at 3] [base, at 3] S.empty [base] (S.fromList [base, at 1])))
+        , ("the walked set holds the caller's and the callee's words and no supplied entry",
+            fmap reportVisited (depth [pushR4Lr, bl 1 4, bl 2 6, popR4Pc, bxLr, 0xffffffff, 0xffffffff] (Supplied (M.fromList [(at 6, StackDepth 8)])) noTargets noSwitches)
+              == Right (S.fromList [base, at 1, at 2, at 3, at 4]))
         , ("entering owned code refuses",
             stockDepth (stockCode [(base, B.pack (concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]) [pushR4Lr, bl 1 3, popR4Pc, bxLr]))] [(at 3, at 4)])
               none noTargets noSwitches base == Left (OwnedCode (at 3)))
         , ("a jump table bounded by its cmp is followed",
             -- cmp r0, #1; ldrls pc, [pc, r0, lsl #2]; b 6; .word 5; .word 7; target 5: push {r4-r7,lr}...; 7: bx lr
             bytesOf (depth [0xe3500001, 0x979ff100, branch always 2 7, at 5, at 7, push47Lr, pop47Pc, bxLr] none noTargets noSwitches) == Just 20)
+        , ("an inline table addressed by add rB, pc is followed to every entry",
+            -- add r2, pc, #4; add r1, r0, #1; ldr pc, [r2, r1, lsl #2]; .word 5; .word 7; 5: push {r4-r7,lr}; pop; 7: bx lr
+            bytesOf (depth [0xe28f2004, 0xe2801001, 0xe792f101, at 5, at 7, push47Lr, pop47Pc, bxLr] none noTargets noSwitches) == Just 20)
+        , ("an inline-table branch without an add rB, pc base refuses",
+            depth [0xe2801001, 0xe792f101, at 4, at 4, bxLr] none noTargets noSwitches == Left (Refusal (at 1) W.LoadedBranch))
         , ("a switch end ends the path at its depth",
             bytesOf (depth [pushR4Lr, 0xe591d018, 0xe3a0d000] none noTargets (SwitchModel (S.singleton (at 1)) M.empty S.empty)) == Just 8)
         , ("a resume edge continues at the saved offset",
@@ -146,6 +154,12 @@ main = do
               (SwitchModel (S.singleton (at 2)) (M.singleton (at 1) (at 3)) S.empty)) == Just 20)
         , ("an IRQ mask through mrs/orr/msr keeps the mode",
             bytesOf (depth [pushR4Lr, 0xe10f0000, 0xe3800080, 0xe121f000, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("an IRQ mask inserted by bfi at bit 7 keeps the mode",
+            -- push {r4, lr}; mrs r0, apsr; bfi r0, r1, #7, #1; msr cpsr_c, r0; pop {r4, pc}
+            bytesOf (depth [pushR4Lr, 0xe10f0000, 0xe7c70391, 0xe121f000, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("a bfi into the mode field refuses the msr",
+            -- push {r4, lr}; mrs r0, apsr; bfi r0, r1, #0, #5; msr cpsr_c, r0; pop {r4, pc}
+            depth [pushR4Lr, 0xe10f0000, 0xe7c40011, 0xe121f000, popR4Pc] none noTargets noSwitches == Left (ModeChange (at 3)))
         , ("an msr to another mode refuses",
             depth [pushR4Lr, 0xe3a00012, 0xe121f000, popR4Pc] none noTargets noSwitches == Left (ModeChange (at 2)))
         , ("stack-neutral system instructions continue",

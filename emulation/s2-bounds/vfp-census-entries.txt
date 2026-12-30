@@ -1,0 +1,17 @@
+irq_enter 0x40d50
+irq_leave 0x40d60
+core_index 0x411d0
+scanout_commit_one 0x6cb0d8
+scanout_isr_one 0x6c6eb0
+scanout_isr_zero 0x6c70e4
+timer_tick_a 0x44d8c
+timer_tick_b 0xd4d4c
+expiry_timeout_a 0x44318
+expiry_delay_a 0x44634
+expiry_cyclic_a 0x4beb0
+expiry_timeout_b 0xd42d8
+expiry_delay_b 0xd45f4
+expiry_cyclic_b 0xdbe70
+interrupt_release_a 0x467b4
+helper_release_a 0x44568
+helper_forced_a 0x44744

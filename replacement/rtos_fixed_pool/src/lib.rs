@@ -31,7 +31,9 @@ pub use admission::{admit, Admitted, Counts, Entry, Request, Service};
 pub use id::{own_pool_slot, resolve_pool, EncodedId, EntryDomain, PoolId};
 pub use create::{create_pool, PoolAttributes, PoolCreate};
 pub use get::{get, poll, poll_unchecked, resume, OutWord, Pending, PoolBlocking, PoolResume};
-pub use machine::{Block, DivMod, DispatchTarget, Enqueue, Irq, Locks, Machine, SaveIrq, SavedInterrupts, Selection, Wake};
+pub use machine::{
+    Block, DivMod, DispatchTarget, Enqueue, Irq, Locks, Machine, PoolEvent, SaveIrq, SavedInterrupts, Selection, Wake,
+};
 pub use release::release;
 pub use status::{PoolStatus, WaitOutcome};
 pub use take::{take, BlockAddress};

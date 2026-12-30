@@ -1,3 +1,4 @@
+use crate::id::DataQueueId;
 use crate::layout::{
     Domain, GuestAddress, KernelContext, LockRecord, Task, TaskFlags, TaskState, WaitQueue,
 };
@@ -31,11 +32,7 @@ pub struct TimeoutCallback(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TimerEntryAddress(pub GuestAddress);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Selection {
-    Unchanged,
-    Changed,
-}
+pub use crate::wait::Readied as Selection;
 
 /// `Remote` rang the peer's IRQ 120.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,6 +119,19 @@ pub trait Env {
     fn notify(&self, id: u32) -> DispatchTarget;
     fn dispatch(&self, code: i32);
     fn request_delayed_dispatch(&self);
+
+    /// A send left `count` words in the ring of `id`; called under its object lock.
+    fn note_depth(&self, _id: DataQueueId, _count: u32) {}
+    /// A poll send to `id` was refused as a full ring; called under its object lock.
+    fn note_full(&self, _id: DataQueueId) {}
+    /// The queue-full control refuses this poll send to `id` as if its ring were full.
+    fn control_full(&self, _id: DataQueueId) -> bool {
+        false
+    }
+    /// Releases `task` with `WaitCompletion::Satisfied` through the stock wait release, when the image calls it.
+    fn stock_release(&self, _owner: KernelContext, _task: Task) -> Option<Selection> {
+        None
+    }
 }
 
 /// One masked blocking attempt: retry after reopening the caller's I mask, or finish.
@@ -132,6 +142,7 @@ pub enum Attempt<T> {
 
 /// Runs a blocking attempt with the caller's I mask held across enqueue and save. A retry
 /// reopens the caller's mask after the attempt released its locks, then masks again.
+#[cfg_attr(feature = "k2", inline(always))]
 pub fn retry_masked<M: Env, T>(
     m: &M,
     mut attempt: impl FnMut() -> Result<Attempt<T>, crate::status::ObjectStatus>,
@@ -155,7 +166,8 @@ pub fn retry_masked<M: Env, T>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub(crate) fn unlink<M: Env>(m: &M, task: Task) {
     let prev = m.load_word(task.prev());
     let next = m.load_word(task.next());
@@ -163,38 +175,63 @@ pub(crate) fn unlink<M: Env>(m: &M, task: Task) {
     m.store_word(GuestAddress(next).offset(0x04), prev);
 }
 
-/// The stock wait release, A `0x44568` / B `0xd4528`.
-#[inline(never)]
-pub fn release<M: Env>(m: &M, owner: KernelContext, task: Task, completion: WaitCompletion) -> Selection {
-    let wait = GuestAddress(m.load_word(task.wait()));
-    let entry = m.load_word(wait);
-    if entry != 0 {
-        m.remove_timer(owner, GuestAddress(entry));
+/// [`Env`] as the shared release's machine.
+struct Waits<'a, M>(&'a M);
+
+impl<M: Env> crate::wait::WaitMachine for Waits<'_, M> {
+    #[inline(always)]
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        self.0.load_word(at)
     }
-    m.store_word(wait, completion.code() as u32);
-    if m.load_word(task.terminate_pending()) != 0 {
-        m.reset_task(task);
-        m.store_word(task.context_discarded(), 1);
-        let flags = m.load_byte(task.flags());
-        if flags & TaskFlags::QUEUED_ACTIVATION.0 == 0 {
-            return Selection::Unchanged;
-        }
-        m.store_byte(task.flags(), flags & !TaskFlags::QUEUED_ACTIVATION.0);
-        return m.prepare(owner, task);
+    #[inline(always)]
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        self.0.store_word(at, value)
     }
-    if m.load_word(task.priority_change_pending()) != 0 {
-        m.store_byte(task.priority(), m.load_word(task.pending_priority()) as u8);
-        m.store_word(task.priority_change_pending(), 0);
+    #[inline(always)]
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        self.0.load_byte(at)
     }
-    m.store_word(task.cancel_pending(), 0);
-    if m.load_byte(task.state()) & TaskState::SUSPENDED.bits() != 0 {
-        m.store_byte(task.state(), TaskState::SUSPENDED.bits());
-        return Selection::Unchanged;
+    #[inline(always)]
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        self.0.store_byte(at, value)
     }
-    m.insert(owner, task)
+    #[inline(always)]
+    fn remove_timer(&self, owner: KernelContext, entry: GuestAddress) {
+        self.0.remove_timer(owner, entry)
+    }
+    #[inline(always)]
+    fn reset_task(&self, task: Task) {
+        self.0.reset_task(task)
+    }
+    #[inline(always)]
+    fn prepare(&self, owner: KernelContext, task: Task) -> Selection {
+        self.0.prepare(owner, task)
+    }
+    #[inline(always)]
+    fn insert(&self, owner: KernelContext, task: Task) -> Selection {
+        self.0.insert(owner, task)
+    }
 }
 
-#[inline(never)]
+/// The stock wait release A `0x44568` / B `0xd4528` ([`crate::wait::release`]). `WaitCompletion::Released` is the
+/// forced release of a waiter the delete already unlinked: [`crate::wait::forced_release`] without its queue half.
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
+pub fn release<M: Env>(m: &M, owner: KernelContext, task: Task, completion: WaitCompletion) -> Selection {
+    match completion {
+        WaitCompletion::Satisfied => match m.stock_release(owner, task) {
+            Some(selection) => selection,
+            None => crate::wait::release(&Waits(m), owner, task),
+        },
+        WaitCompletion::Released => {
+            let wait = crate::wait::detach_timer(&Waits(m), owner, task);
+            crate::wait::finish(&Waits(m), owner, task, wait, crate::wait::WaitResult::Released)
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub(crate) fn dispatch_after<M: Env>(m: &M, owner: KernelContext, released: Selection) -> bool {
     match released {
         Selection::Unchanged => false,

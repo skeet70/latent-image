@@ -1,6 +1,9 @@
 use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
-use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
+use crate::ff80::{Ff80, RendezvousInputs};
+use crate::guest::{PhysicalShutterPosition, RouteKey};
+use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
+use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
 use crate::sd_host::{Backing, DmaAddress, MediaImage};
@@ -9,7 +12,7 @@ use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
 use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
 
@@ -183,6 +186,221 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     observe_vector(&mut machine, length, &identities, Path::new(receipt)).map(|_| ())
 }
 
+pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, gate, plan, output] = args else {
+        return Err("observe-startup-journal RUN ROM DAT COMMITTED_NAND CARD GATE PLAN OUTPUT".into());
+    };
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    if std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
+        return Err("startup journal requires a native reset".into());
+    }
+    let gate = Gate::read(Path::new(gate))?;
+    gate.admit_input(&inputs)?;
+    let plan = JournalPlan::read(Path::new(plan))?;
+    plan.admit_geometry(identities.card.sectors)?;
+    let (mut machine, _) = inputs.into_machine()?;
+    let output = Path::new(output);
+    std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    let vector = observe_vector(&mut machine, gate.length(), &identities, &output.join("rom-to-vector.json"))?;
+    let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
+    gate.observe_startup_journal(&mut bridge, vector, &plan, output)
+}
+
+const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
+/// Ticks after the vector one native run may last, 60 s of board time.
+const NATIVE_RUN_LIMIT: u64 = 60_000 * TICKS_PER_MS;
+const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
+
+/// One physical read: address and byte count.
+#[derive(Deserialize)]
+struct SampleRange(u64, u64);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action> }
+
+/// What a native run does once its sample is taken. An action that fails is reported beside its sample.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+enum Action {
+    Key(RouteKey),
+    Play,
+    /// Moves the shutter button; a finger passes `half` on the way to `full`.
+    Shutter(PhysicalShutterPosition),
+    /// From here on records every message either kernel commits to a queue, with its header and first payload words, and every fault
+    /// reaction of task 43 with its stack.
+    TracePosts,
+    /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
+    ShootWithoutLens,
+    /// Attaches the USB cable and enumerates.
+    Attach,
+    /// Reads RAM through the FF80 service.
+    UsbRead(u32, u32),
+    PowerOff { budget_instructions: u64 },
+}
+
+/// The kernels' service tables, one pointer per core, and the slots that commit a message block from a task and from a
+/// handler: `r0` names the queue and `r1` the block, whose header starts at its second word.
+const SERVICE_TABLES: u64 = 0x4096_bd20;
+/// Task 43's fault reaction, which a controller enters for an event its state has no row for.
+const FAULT_REACTION: u32 = 0x00f4_6c20;
+const FAULT_SITE: &str = "fault";
+const COMMITS: [(u64, &str); 2] = [(0xac, "post"), (0xb0, "post-from-handler")];
+
+fn trace_posts(bridge: &mut Ff80) -> Result<Value, String> {
+    let machine = &mut bridge.machine;
+    let mut sites = std::collections::BTreeMap::new();
+    for core in 0..2 {
+        let table = u64::from(machine.word(SERVICE_TABLES + 4 * core)?);
+        for (slot, label) in COMMITS {
+            let entry = machine.word((table | DRAM) + slot)? & !(1 | DRAM as u32);
+            for address in [entry, entry | DRAM as u32] {
+                machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 1, offset: 4, bytes: 48, indirect: false }]);
+                sites.insert(address, label.to_owned());
+            }
+        }
+    }
+    for address in [FAULT_REACTION, FAULT_REACTION | DRAM as u32] {
+        machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 13, offset: 0, bytes: 2048, indirect: false }]);
+        sites.insert(address, FAULT_SITE.to_owned());
+    }
+    let entries: Vec<_> = sites.keys().map(|address| format!("{address:#x}")).collect();
+    machine.traces.bound_registers(NonZeroUsize::new(200_000).unwrap(), RegisterCapture::General);
+    machine.traces.arm(&machine.session, sites)?;
+    Ok(json!(entries))
+}
+
+fn shoot_without_lens(bridge: &mut Ff80, pulse: KeyPulse) -> Result<Value, String> {
+    const ROW: u32 = 20;
+    const SETTING: u32 = 0xa3;
+    const ON: u32 = 0;
+    let mut press = |key| -> Result<[u32; 3], String> {
+        bridge.key(key, pulse)?;
+        bridge.advance_ticks(300 * TICKS_PER_MS)?;
+        let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
+        Ok([menu.menu_id, menu.setting_id, menu.cursor])
+    };
+    let mut at = press(RouteKey::Ok)?;
+    for _ in 0..64 {
+        if at[2] == ROW { break; }
+        at = press(RouteKey::Down)?;
+    }
+    let editor = press(RouteKey::Right)?;
+    let on = press(RouteKey::Up)?;
+    if editor[1] != SETTING || on[1..] != [SETTING, ON] { return Err(format!("the menu shows {at:?}, {editor:?}, {on:?}, not SHOOT WITHOUT LENS")); }
+    let committed = press(RouteKey::Ok)?;
+    bridge.key(RouteKey::Back, pulse)?;
+    Ok(json!({"row": at, "editor": editor, "on": on, "committed": committed}))
+}
+
+impl Action {
+    fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
+        const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
+        Ok(match self {
+            Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
+            Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
+            Self::TracePosts => trace_posts(bridge)?,
+            Self::ShootWithoutLens => shoot_without_lens(bridge, PULSE)?,
+            Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
+            Self::Attach => {
+                let enumeration = bridge.enumerate().map_err(String::from)?;
+                json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
+            }
+            Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
+            Self::PowerOff { budget_instructions } => {
+                let off = bridge.power_off(*budget_instructions)?;
+                json!({"switched_instructions": off.switched, "terminal_instructions": off.terminal})
+            }
+        })
+    }
+}
+
+/// The run's end and the reads taken on the way, in ascending tick order.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRunPlan { until_after_vector_ticks: u64, samples: Vec<Sample> }
+
+impl NativeRunPlan {
+    fn read(path: &Path) -> Result<Self, String> {
+        let plan: Self = serde_json::from_slice(&read(path)?).map_err(|error| format!("native run samples: {error}"))?;
+        let total: u64 = plan.samples.iter().flat_map(|sample| sample.ranges.iter().map(|range| range.1)).sum();
+        if plan.until_after_vector_ticks == 0 || plan.until_after_vector_ticks > NATIVE_RUN_LIMIT
+            || plan.samples.windows(2).any(|pair| pair[0].after_vector_ticks > pair[1].after_vector_ticks)
+            || plan.samples.last().is_some_and(|sample| sample.after_vector_ticks > plan.until_after_vector_ticks)
+            || plan.samples.iter().flat_map(|sample| &sample.ranges).any(|range| range.1 == 0 || range.0.checked_add(range.1).is_none())
+            || total > NATIVE_RUN_READ_LIMIT {
+            return Err("native run samples are unordered, empty, past the run or over the read limit".into());
+        }
+        Ok(plan)
+    }
+}
+
+/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
+/// sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error ends the run and is reported in `native-run.json`.
+pub fn run_native(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
+    let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(NATIVE_RUN_USAGE)?;
+    if std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
+        return Err("native run requires a native reset".into());
+    }
+    let plan = NativeRunPlan::read(Path::new(samples))?;
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    let (mut machine, _) = inputs.into_machine()?;
+    let output = Path::new(output);
+    std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+    let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
+    let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
+        while bridge.machine.session.board.now() < until {
+            bridge.advance_to_tick(until)?;
+        }
+        Ok(())
+    };
+    let mut taken = Vec::new();
+    let mut failure = None;
+    for sample in &plan.samples {
+        if let Err(error) = advance(&mut bridge, vector.tick + sample.after_vector_ticks) {
+            failure = Some(error);
+            break;
+        }
+        let mut reads = Vec::new();
+        for range in &sample.ranges {
+            let mut bytes = vec![0; range.1 as usize];
+            bridge.machine.session.board.read_physical(range.0, &mut bytes)?;
+            reads.push(json!({"address": format!("{:#010x}", range.0), "bytes": crate::ff80::encode_hex(&bytes)}));
+        }
+        let frame = match bridge.machine.frame() {
+            Ok(Some(png)) => { write(&output.join(format!("{}.png", sample.label)), &png)?; json!(sha256(&png)) }
+            Ok(None) => Value::Null,
+            Err(error) => json!({"refused": error}),
+        };
+        let tick = bridge.machine.session.board.now();
+        let action = sample.action.as_ref().map(|action| match action.perform(&mut bridge) {
+            Ok(answer) => json!({"done": answer, "end_tick": bridge.machine.session.board.now()}),
+            Err(error) => json!({"failed": error, "end_tick": bridge.machine.session.board.now()}),
+        });
+        taken.push(json!({"label": sample.label, "tick": tick, "reads": reads, "frame_sha256": frame, "action": action}));
+    }
+    if failure.is_none() {
+        failure = advance(&mut bridge, vector.tick + plan.until_after_vector_ticks).err();
+    }
+    let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
+        .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
+    let machine = &bridge.machine;
+    let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
+    let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
+    let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
+        "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
+        "posts": posts,
+        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
+        "retired": machine.retired.receipt()});
+    write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    match failure {
+        None => Ok(()),
+        Some(error) => Err(error),
+    }
+}
+
 pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, image, receipt] = args else {
         return Err("observe-substituted-vector RUN ROM DAT COMMITTED_NAND CARD FFBOOT RECEIPT".into());
@@ -210,7 +428,7 @@ pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
     }
 }
 
-fn load_inputs([scenario, rom, dat, nand, card]: [&OsStr; 5]) -> Result<(Inputs, RomInputs), String> {
+pub fn load_inputs([scenario, rom, dat, nand, card]: [&OsStr; 5]) -> Result<(Inputs, RomInputs), String> {
     let document_bytes = read(Path::new(scenario))?;
     let retained = load_card(&document_bytes, Path::new(card), Backing::Sparse)?;
     let boot_rom = read(Path::new(rom))?;

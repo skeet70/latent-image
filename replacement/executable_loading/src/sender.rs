@@ -5,26 +5,24 @@ use crate::nand::dma_read::Deadline;
 
 pub struct Sender {
     next_id: Option<RequestId>,
-    /// At most one outstanding request per command kind.
     pending: [Option<Request>; COMMAND_COUNT],
     retained: bool,
 }
 
 impl Sender {
-    pub fn new<K: SenderKernel>(kernel: &mut K) -> Result<Self, ProtocolError> {
+    pub const fn new() -> Self { Self { next_id: RequestId::new(1), pending: [None; COMMAND_COUNT], retained: false } }
+
+    /// Creates the queue, then the task that receives from it.
+    pub fn start<K: SenderKernel>(&mut self, kernel: &mut K) -> Result<(), ProtocolError> {
         kernel.initialize_queue(QUEUE_ID, QUEUE_MESSAGES, QUEUE_MESSAGE_BYTES)?;
-        let sender = Self { next_id: RequestId::new(1), pending: [None; COMMAND_COUNT], retained: false };
-        kernel.start_receiver()?;
-        Ok(sender)
+        kernel.start_receiver()
     }
 
     pub fn send<C: Clock, K: SenderKernel>(&mut self, kind: CommandKind, deadline: Deadline, callback: Callback, argument: CallbackArgument, clock: &mut C, kernel: &mut K) -> Result<Request, ProtocolError> {
         self.reap_completed(kernel);
         if self.retained { return Err(ProtocolError::RetainedOperation); }
-        if self.pending.iter().flatten().any(|request| request.kind == kind) {
-            return Err(ProtocolError::Outstanding);
-        }
-        let slot = self.pending.iter().position(Option::is_none).ok_or(ProtocolError::Outstanding)?;
+        let slot = kind.index();
+        if self.pending[slot].is_some() { return Err(ProtocolError::Outstanding); }
         let now = clock.now();
         if self.pending.iter().flatten().any(|request| !request.live(now)) {
             return Err(ProtocolError::RetainedOperation);
@@ -44,12 +42,15 @@ impl Sender {
             let Some(completion) = kernel.peek_completion(request.id, request.kind) else { continue; };
             self.retained |= matches!(completion.outcome,
                 CompletionOutcome::Failed { retention: crate::Retention::HeldQuiescent | crate::Retention::Unproved, .. });
-            *slot = None;
+            if !kernel.completion_reserved(request.kind) {
+                *slot = None;
+            }
         }
     }
 
     pub fn wait<C: Clock, K: SenderKernel>(&mut self, request: Request, clock: &mut C, kernel: &mut K) -> Result<Completion, ProtocolError> {
-        let slot = self.pending.iter().position(|pending| *pending == Some(request)).ok_or(ProtocolError::InvalidRequest)?;
+        let slot = request.kind.index();
+        if self.pending[slot] != Some(request) { return Err(ProtocolError::InvalidRequest); }
         loop {
             if !request.live(clock.now()) { return Err(ProtocolError::Expired); }
             if let Some(completion) = kernel.take_completion(request.id, request.kind) {
@@ -58,8 +59,8 @@ impl Sender {
                 }
                 self.retained |= matches!(completion.outcome,
                     CompletionOutcome::Failed { retention: crate::Retention::HeldQuiescent | crate::Retention::Unproved, .. });
-                if !request.live(clock.now()) { return Err(ProtocolError::Expired); }
                 self.pending[slot] = None;
+                if !request.live(clock.now()) { return Err(ProtocolError::Expired); }
                 return Ok(completion);
             }
             kernel.wait(request.id, request.kind, request.deadline)?;
@@ -67,7 +68,7 @@ impl Sender {
     }
 
     pub fn pending_for_kind(&self, kind: CommandKind) -> Option<Request> {
-        self.pending.iter().flatten().filter(|request| request.kind == kind).min_by_key(|request| request.id.word()).copied()
+        self.pending[kind.index()]
     }
 
     pub fn request_sync<C: Clock, K: SenderKernel>(&mut self, kind: CommandKind, deadline: Deadline, clock: &mut C, kernel: &mut K) -> Result<Completion, ProtocolError> {

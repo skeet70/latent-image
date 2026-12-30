@@ -21,6 +21,9 @@ module Replacement.PersistenceCheck
   , checkImage
   , reportFailed
   , missingGuards
+  , GuardedImage (..)
+  , backupAdmittedFor
+  , imageAdmissions
   , backupAdmitted
   , backupAdmissionsExact
   ) where
@@ -113,13 +116,32 @@ data Report = Report
   , reportBackupAdmitted :: Maybe [(Word32, Word32, Word32, Word32)]  -- ^ the backup guard's admitted (key, value, mode, caller LR)
   } deriving (Eq, Show)
 
--- | The only backup writes C1 performs (architect's rule, `writers.md`), as (key, value, mode,
--- caller LR): boot's register 0x68 = 0x00 (key 0x22 from the call at 0x69d20c), power-off's
--- register 0x60 = 0xf0 (key 0x05 from `power_pin_write_f0`'s call at 0x6a5c8c), and boot's masked
--- clear of register 0x60 bit 2 (key 0x07, mode 1, from the calls returning to 0x6a5b34 and
--- 0x69d0c0).
+-- | Which image a guard's admitted backup writes belong to: C1, or a K image, with the return address of owned Root104's
+-- register-0x68 clear.
+data GuardedImage = C1Image | KImage Word32 deriving (Eq, Show)
+
+-- | The backup writes an image performs, as (key, value, mode, caller LR). C1 (`writers.md`): boot's register 0x68 = 0x00
+-- (key 0x22 from the call at 0x69d20c), power-off's register 0x60 = 0xf0 (key 0x05 from `power_pin_write_f0`'s call at
+-- 0x6a5c8c), and boot's masked clear of register 0x60 bit 2 (key 0x07, mode 1, from the calls returning to 0x6a5b34 and
+-- 0x69d0c0). A K image adds the rest of stock's power control and the clock chip's fixed set-up after a power loss.
+backupAdmittedFor :: GuardedImage -> [(Word32, Word32, Word32, Word32)]
+backupAdmittedFor image = (0x22, 0x00, 0, rootCaller) : (0x05, 0xf0, 0, 0x006a5c90) : (0x07, 0x00, 1, 0x006a5b34) : (0x07, 0x00, 1, 0x0069d0c0) : added
+  where
+    (rootCaller, added) = case image of
+      C1Image -> (0x0069d210, [])
+      KImage caller -> (caller,
+        [ (0x00, 0x02, 0, 0x0069cfd0), (0x01, 0x02, 0, 0x0069cfe0), (0x02, 0xf0, 0, 0x0069cff0), (0x03, 0x0e, 0, 0x0069d000), (0x04, 0x02, 0, 0x0069d010)
+        , (0x05, 0xf0, 0, 0x0069d020), (0x07, 0x00, 1, 0x0069d04c), (0x05, 0xf0, 0, 0x0069d0a0), (0x07, 0x00, 1, 0x0069d158), (0x05, 0xf4, 0, 0x006a5c00) ])
+
+-- | The rows the KD1 guard unit in a fixed image compares against, through its table pointer and its length
+-- (@cmp r4, #bytes@).
+imageAdmissions :: (Word32 -> Word32) -> [(Word32, Word32, Word32, Word32)]
+imageAdmissions word =
+  [(word at, word (at + 4), word (at + 8), word (at + 12)) | offset <- [0, 16 .. bytes - 1], let at = word 0xaefb80 + offset]
+  where bytes = word 0xaef988 .&. 0xff
+
 backupAdmitted :: [(Word32, Word32, Word32, Word32)]
-backupAdmitted = [(0x22, 0x00, 0, 0x0069d210), (0x05, 0xf0, 0, 0x006a5c90), (0x07, 0x00, 1, 0x006a5b34), (0x07, 0x00, 1, 0x0069d0c0)]
+backupAdmitted = backupAdmittedFor C1Image
 
 -- | The image's `XM1_C1_GUARD_BACKUP_ADMITTED` (when it links one) holds exactly `backupAdmitted`.
 backupAdmissionsExact :: Report -> Bool

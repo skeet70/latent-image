@@ -1,4 +1,6 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":k7b.bzl", "K7B_BUILDS")
+load(":k9.bzl", "K9_BUILDS")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -19,7 +21,7 @@ exports_files([
         data = [
             "src/entries.rs",
             "src/s3b.rs",
-            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain],
     )
@@ -46,7 +48,7 @@ genrule(
     srcs = [
         "src/lib.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["scheduler-host-tests-bin"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) $(location src/lib.rs) -o $@",
@@ -129,12 +131,77 @@ exports_files(["regions-s2.json", "regions-s3a.json"])
     for domain in ["a", "b"]
 ]
 
+# K10: loader A's S2 in place, its route stubs in the bank counting into `dispatch_progress`. Each variant is (suffix,
+# features): the build, the two body-run controls and the native mutant.
+_K10_BUILDS = [
+    ("", []),
+    ("-skip-dispatch-request-control", ["skip-dispatch-request-control"]),
+    ("-no-fpexc-clear-control", ["no-fpexc-clear-control"]),
+    ("-mutant-skip-dispatch-request", ["mutant-skip-dispatch-request"]),
+]
+
+_K10_RUNS = {
+    "doorbell": [".s2_doorbell"],
+    "dispatcher": [".s2_save", ".s2_resume", ".s2_select", ".s2_first_entry", ".s2_irq_return", ".s2_irq_resume"],
+    "bank": [".bank"],
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k10%s-a-rust" % variant,
+        src = "src/s2.rs",
+        crate_name = "xm1_rtos_scheduler_s2",
+        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "k10"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _K10_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k10%s-a" % variant,
+        rust_staticlib = ":k10%s-a-rust" % variant,
+        entry = "xm1_rtos_scheduler_save",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k10-a.ld",
+        link_includes = ["scheduler-s2-a-placement.ld"],
+    )
+    for variant, _ in _K10_BUILDS
+]
+
+[
+    genrule(
+        name = "k10%s-a-runs" % variant,
+        srcs = [":k10%s-a.elf" % variant],
+        outs = ["k10%s-a-%s.bin" % (variant, run) for run in _K10_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary %s $(location :k10%s-a.elf) $(location k10%s-a-%s.bin)" % (
+                " ".join(["-j " + section for section in sections]),
+                variant,
+                variant,
+                run,
+            )
+            for run, sections in _K10_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K10_BUILDS
+]
+
 [
     xm1_rust_staticlib(
         name = "s3a-%s-rust" % domain,
         src = "src/lib.rs",
         crate_name = "xm1_rtos_scheduler_s3a",
-        data = ["src/entries.rs", "src/s3a.rs", "src/s3b.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["src/entries.rs", "src/s3a.rs", "src/s3b.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"s3a\"'"],
     )
     for domain in ["a", "b"]
@@ -171,7 +238,7 @@ exports_files(["regions-s3c.json"])
         name = "s3c-%s-rust" % domain,
         src = "src/s3c.rs",
         crate_name = "xm1_rtos_scheduler_s3c",
-        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain],
     )
     for domain in ["a", "b"]
@@ -188,18 +255,150 @@ exports_files(["regions-s3c.json"])
     for domain in ["a", "b"]
 ]
 
+# K7a: loader A's S3a, S3b and S3c in place over K6, counting into `task_progress`. Each variant is (suffix,
+# features): the build, the three body-run controls, two native mutants and the build without the note and gate calls.
+_K7A_BUILDS = [
+    ("", []),
+    ("-no-telemetry", ["no-telemetry"]),
+    ("-lost-wake-control", ["lost-wake-control"]),
+    ("-lost-queued-control", ["lost-queued-control"]),
+    ("-no-dispatch-request-control", ["no-dispatch-request-control"]),
+    ("-mutant-skip-release", ["mutant-skip-release"]),
+    ("-mutant-ignore-queued", ["mutant-ignore-queued"]),
+]
+
+_K7A_RUNS = {
+    "exception": ".exception",
+    "note": ".note",
+    "gate": ".gate",
+    "activation": ".activation",
+    "priority-sleep": ".priority_sleep",
+    "wake": ".wake",
+    "suspension": ".suspension",
+    "exception-services": ".exception_services",
+    "rotation": ".rotation",
+    "dispatch": ".dispatch",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k7a%s-a-rust" % variant,
+        src = "src/lib.rs",
+        crate_name = "xm1_rtos_scheduler",
+        data = [
+            "src/entries.rs",
+            "src/k7a.rs",
+            "src/s3a.rs",
+            "src/s3b.rs",
+            "src/s3c.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "s3a", "k7a"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _K7A_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k7a%s-a" % variant,
+        rust_staticlib = ":k7a%s-a-rust" % variant,
+        entry = "xm1_s3a_exit_task",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k7a-a.ld",
+    )
+    for variant, _ in _K7A_BUILDS
+]
+
+[
+    genrule(
+        name = "k7a%s-a-runs" % variant,
+        srcs = [":k7a%s-a.elf" % variant],
+        outs = ["k7a%s-a-%s.bin" % (variant, run) for run in _K7A_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k7a%s-a.elf) $(location k7a%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K7A_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K7A_BUILDS
+]
+
 genrule(
     name = "scheduler-host-rlib",
     srcs = [
         "src/lib.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["libxm1_rtos_scheduler.rlib"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --crate-name=xm1_rtos_scheduler --crate-type=rlib -o $@ $(location src/lib.rs)",
     tools = ["@lab_rustc//:bin/rustc"],
 )
 
-exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/s3d_cpu.rs"])
+exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/k7b.rs", "src/s3d.rs", "src/s3d_cpu.rs", "src/timeout.rs", "k7b-a-sites.txt"])
+
+# The declared targets of k7b-a's register calls, for stack and census walkers.
+sh_test(
+    name = "k7b-sites-tests",
+    size = "small",
+    srcs = ["check-k7b-sites.sh"],
+    args = ["$(location k7b-a-sites.txt)", "$(location :k7b-a.disasm)"],
+    data = ["k7b-a-sites.txt", ":k7b-a.disasm"],
+)
+
+_K7B_RUNS = {
+    "timeout": ".timeout",
+    "delay-callback": ".delay_callback",
+    "requeue": ".requeue",
+    "terminate-priority": ".terminate_priority",
+    "timed-sleep": ".timed_sleep",
+    "release": ".release",
+    "delay": ".delay",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_elf(
+        name = "k7b%s-a" % variant,
+        rust_staticlib = "//replacement/rtos_scheduler/stage:k7b%s-a-rust" % variant,
+        entry = "s3d_terminate",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k7b-a.ld",
+    )
+    for variant, _ in K7B_BUILDS
+]
+
+[
+    genrule(
+        name = "k7b%s-a-runs" % variant,
+        srcs = [":k7b%s-a.elf" % variant],
+        outs = ["k7b%s-a-%s.bin" % (variant, run) for run in _K7B_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k7b%s-a.elf) $(location k7b%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K7B_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in K7B_BUILDS
+]
 
 [
     xm1_rust_elf(
@@ -221,7 +420,7 @@ genrule(
         "src/s3d.rs",
         "src/s3d_tests.rs",
         "src/timeout.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["s3d-host-tests-bin"],
@@ -240,6 +439,71 @@ sh_test(
     args = ["$(location :s3d-host-tests-build)"],
     data = [":s3d-host-tests-build"],
 )
+
+# K9: loader A's scheduler core over KD1, the list entries in the bank counting into `scheduler_progress`.
+_K9_RUNS = {
+    "lock": ".lock",
+    "lists": ".lists",
+    "prepare": ".prepare",
+    "tail": ".tail",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k9%s-a-rust" % variant,
+        src = "src/lib.rs",
+        crate_name = "xm1_rtos_scheduler",
+        data = [
+            "src/entries.rs",
+            "src/k9.rs",
+            "src/s3b.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "k9"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in K9_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k9%s-a" % variant,
+        rust_staticlib = ":k9%s-a-rust" % variant,
+        entry = "xm1_rtos_scheduler_acquire",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k9-a.ld",
+    )
+    for variant, _ in K9_BUILDS
+]
+
+[
+    genrule(
+        name = "k9%s-a-runs" % variant,
+        srcs = [":k9%s-a.elf" % variant],
+        outs = ["k9%s-a-%s.bin" % (variant, run) for run in _K9_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k9%s-a.elf) $(location k9%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K9_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in K9_BUILDS
+]
 
 filegroup(
     name = "shim-catalog-data",

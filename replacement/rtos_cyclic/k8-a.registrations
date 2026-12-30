@@ -1,0 +1,2 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+timer-entry timer-insert-a xm1_k8_expire self tick-masked

@@ -13,13 +13,13 @@ use crate::adjust::configuration::MotionRecord;
 use crate::adjust::lens::{BiasTable, LensConfiguration};
 use crate::adjust::motion::ports::LensTables;
 use crate::adjust::profile_adjustment::{LensSteps, StepTable};
-use crate::exposure::ports::{Lens, ProfileAccess, Properties, Property};
+use crate::exposure::ports::{Lens, ProfileAccess, Properties, Property, StockMemory};
 use crate::exposure::settings;
 use crate::stock::scene_recognition as stock;
 
-pub trait FramePorts: Properties + ProfileAccess + SubjectQuery + Lens + LensSteps + LensConfiguration + LensTables + LensServices {}
+pub trait FramePorts: Properties + StockMemory + ProfileAccess + SubjectQuery + Lens + LensSteps + LensConfiguration + LensTables + LensServices {}
 
-impl<T: Properties + ProfileAccess + SubjectQuery + Lens + LensSteps + LensConfiguration + LensTables + LensServices> FramePorts for T {}
+impl<T: Properties + StockMemory + ProfileAccess + SubjectQuery + Lens + LensSteps + LensConfiguration + LensTables + LensServices> FramePorts for T {}
 
 /// A response curve point's value and response, configured in hundreds.
 fn curve_point(ports: &mut impl Properties, [value, response]: [Property; 2]) -> (u32, i32) {
@@ -129,8 +129,9 @@ impl SceneRecognition {
                 let live = frame.live;
                 features.reference = live.reference;
                 features.state = live.state;
-                self.level_offset = settings::level_step(ports, stock::LIVE_LEVEL_STEP);
-                self.lens_offset = ports.profile().read_shared(handle, &group_27::AT_0712);
+                let level = settings::level_step(ports, stock::LIVE_LEVEL_STEP);
+                let lens = ports.profile().read_shared(handle, &group_27::AT_0712);
+                super::store_offsets(ports, level, lens);
                 let converted = ports.converted_difference(2, u32::from(stock::LIVE_LEVEL_STEP));
                 let lens_offset = ports.reference_offset(live.reference);
                 let base = converted.wrapping_add(lens_offset);

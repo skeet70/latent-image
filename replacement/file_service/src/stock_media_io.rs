@@ -2,12 +2,14 @@
 //! the media task or the pattern pass 0x715b34 passes, and the retained volume, page,
 //! filesystem and local-source services.
 
+use crate::boundary::Lane;
 use crate::completion::RawStatus;
 use crate::handles::FileIndex;
 use crate::media_io::{self, Device, Direction, Geometry, LocalRecord, LocalStatus, Pages, Pattern, Port, Sectors, Step};
 use crate::requests::Callback;
 use crate::stock::{read_byte, read_half, read_word, write_word, ATTACH_STATE};
 use crate::workers::Offset;
+use xm1_trace_wire::journal::site;
 
 const CONTEXT: u32 = 0x910204;
 const CONTEXT_DEVICE: u32 = 0x114;
@@ -37,11 +39,12 @@ extern "C" {
 struct StockStorage {
     header: u32,
     payload: u32,
+    lane: Lane,
 }
 
 impl StockStorage {
-    fn new(header: u32) -> StockStorage {
-        StockStorage { header, payload: read_word(header + 8) }
+    fn new(header: u32, lane: Lane) -> StockStorage {
+        StockStorage { header, payload: read_word(header + 8), lane }
     }
 }
 
@@ -86,7 +89,8 @@ impl Port for StockStorage {
     }
 
     fn lookup(&mut self, tag: u32) -> FileIndex {
-        FileIndex(crate::stock::xm1_file_service_map_lookup(tag))
+        crate::retained!(self.lane, site::HANDLE, crate::stock::xm1_file_service_map_lookup,
+            FileIndex(crate::stock::xm1_file_service_map_lookup(tag)), |value: &FileIndex| value.0)
     }
 
     fn translate(&mut self, raw: RawStatus) -> u32 {
@@ -95,15 +99,19 @@ impl Port for StockStorage {
 
     fn complete(&mut self, callback: Callback, status: u32, value: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::STORAGE, callback.0);
             let function: extern "C" fn(u32, u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status, value)
+            function(status, value);
+            self.lane.retained_return(site::STORAGE, callback.0, status);
         }
     }
 
     fn complete_status(&mut self, callback: Callback, status: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::STORAGE, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status)
+            function(status);
+            self.lane.retained_return(site::STORAGE, callback.0, status);
         }
     }
 
@@ -113,23 +121,30 @@ impl Port for StockStorage {
 
     fn geometry(&mut self, device: Device) -> Geometry {
         let mut record = [0u8; GEOMETRY_BYTES];
-        unsafe { file_service_volume_geometry(device.0, record.as_mut_ptr()) };
-        Geometry { low: word_at(&record, GEOMETRY_LOW), high: word_at(&record, GEOMETRY_HIGH) }
+        let geometry = crate::retained!(self.lane, site::STORAGE, file_service_volume_geometry, {
+            unsafe { file_service_volume_geometry(device.0, record.as_mut_ptr()) };
+            Geometry { low: word_at(&record, GEOMETRY_LOW), high: word_at(&record, GEOMETRY_HIGH) }
+        }, |_: &Geometry| 0);
+        geometry
     }
 
     fn geometry_flag(&mut self, device: Device) -> (RawStatus, u32) {
         let mut flag = 0;
-        let raw = unsafe { file_service_volume_flag(device.0, &mut flag) };
-        (RawStatus(raw), flag)
+        crate::retained!(self.lane, site::STORAGE, file_service_volume_flag, {
+            let raw = unsafe { file_service_volume_flag(device.0, &mut flag) };
+            (RawStatus(raw), flag)
+        }, |value: &(RawStatus, u32)| value.0.0)
     }
 
     fn geometry_units(&mut self, device: Device) -> u32 {
-        unsafe { file_service_volume_units(device.0) }
+        crate::retained!(self.lane, site::STORAGE, file_service_volume_units,
+            unsafe { file_service_volume_units(device.0) }, |value: &u32| *value)
     }
 
     fn query_path(&mut self, path: u32, flag: u8) -> u32 {
         let mut output = [0u8; QUERY_BYTES];
-        unsafe { file_service_query_path(path, output.as_mut_ptr(), u32::from(flag)) }
+        crate::retained!(self.lane, site::STORAGE, file_service_query_path,
+            unsafe { file_service_query_path(path, output.as_mut_ptr(), u32::from(flag)) }, |value: &u32| *value)
     }
 
     fn transfer_pages(&mut self, direction: Direction, device: Device, pages: Pages) -> RawStatus {
@@ -137,75 +152,106 @@ impl Port for StockStorage {
             Direction::Read => file_service_read_pages,
             Direction::Write => file_service_write_pages,
         };
-        RawStatus(unsafe { transfer(device.0, pages.first.0, pages.count.0, pages.buffer) })
+        crate::retained!(self.lane, site::STORAGE, transfer,
+            RawStatus(unsafe { transfer(device.0, pages.first.0, pages.count.0, pages.buffer) }), |value: &RawStatus| value.0)
     }
 
     fn pattern_pass(&mut self, pattern: Pattern, step: Step) -> u32 {
-        unsafe { file_service_pattern_pass(self.header, pattern.0, step.0) }
+        crate::retained!(self.lane, site::STORAGE, file_service_pattern_pass,
+            unsafe { file_service_pattern_pass(self.header, pattern.0, step.0) }, |value: &u32| *value)
     }
 
     fn fs_read(&mut self, index: FileIndex, buffer: u32, length: u32) -> (u32, RawStatus) {
         let mut raw = 0;
-        let count = unsafe { file_service_fs_read(index.0, buffer, length, &mut raw) };
-        (count, RawStatus(raw))
+        crate::retained!(self.lane, site::STORAGE, file_service_fs_read, {
+            let count = unsafe { file_service_fs_read(index.0, buffer, length, &mut raw) };
+            (count, RawStatus(raw))
+        }, |value: &(u32, RawStatus)| value.1.0)
     }
 
     fn local_record(&mut self) -> LocalRecord {
         let mut record = [0u32; 4];
-        unsafe { file_service_local_record(record.as_mut_ptr()) };
-        let [mode, handle, cursor, position] = record;
-        LocalRecord { mode, handle, cursor, position }
+        crate::retained!(self.lane, site::STORAGE, file_service_local_record, {
+            unsafe { file_service_local_record(record.as_mut_ptr()) };
+            let [mode, handle, cursor, position] = record;
+            LocalRecord { mode, handle, cursor, position }
+        }, |_: &LocalRecord| 0)
     }
 
     fn local_size(&mut self, handle: u32) -> (LocalStatus, u32) {
         let mut size = [0u32; 2];
-        let status = unsafe { file_service_local_size(handle, size.as_mut_ptr()) };
-        (LocalStatus(status), size[1])
+        crate::retained!(self.lane, site::STORAGE, file_service_local_size, {
+            let status = unsafe { file_service_local_size(handle, size.as_mut_ptr()) };
+            (LocalStatus(status), size[1])
+        }, |value: &(LocalStatus, u32)| value.0.0)
     }
 
     fn local_read(&mut self, record: &LocalRecord, buffer: u32, length: u32) -> LocalStatus {
-        LocalStatus(unsafe { file_service_local_read(record.handle, record.cursor, buffer, record.position, length) })
+        crate::retained!(self.lane, site::STORAGE, file_service_local_read,
+            LocalStatus(unsafe { file_service_local_read(record.handle, record.cursor, buffer, record.position, length) }),
+            |value: &LocalStatus| value.0)
     }
 
     fn local_position(&mut self, position: u32) {
-        unsafe { file_service_local_position(position) }
+        crate::retained!(self.lane, site::STORAGE, file_service_local_position,
+            unsafe { file_service_local_position(position) }, |_: &()| 0);
     }
 }
 
 /// Entered at 0x715a58 by the media task for code 0x2c26.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_capacity_worker(header: u32) -> u32 {
-    media_io::capacity(&mut StockStorage::new(header))
+    let lane = Lane::enter(header);
+    let result = media_io::capacity(&mut StockStorage::new(header, lane));
+    lane.owned_return(result);
+    #[cfg(file_service_journal_startup_probe)]
+    crate::journal_writer::after_worker_return(&lane);
+    result
 }
 
 /// Entered at 0x715de4 by the media task for code 0x2c2a.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_pattern_worker(header: u32) -> u32 {
-    media_io::pattern_test(&mut StockStorage::new(header))
+    let lane = Lane::enter(header);
+    let result = media_io::pattern_test(&mut StockStorage::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71ded4 by the media task for code 0x2c1e.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_query_worker(header: u32) -> u32 {
-    media_io::query_device(&mut StockStorage::new(header))
+    let lane = Lane::enter(header);
+    let result = media_io::query_device(&mut StockStorage::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71e828 by the media task for code 0x2c13 and by the `bl` at 0x715cd4 in the
 /// pattern pass, which reads the returned status.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_read_pages_worker(header: u32) -> u32 {
-    media_io::transfer(&mut StockStorage::new(header), Direction::Read)
+    let lane = Lane::enter(header);
+    let result = media_io::transfer(&mut StockStorage::new(header, lane), Direction::Read);
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71e8c4 by the media task for code 0x2c14 and by the `bl` at 0x715c30 in the
 /// pattern pass, which reads the returned status.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_write_pages_worker(header: u32) -> u32 {
-    media_io::transfer(&mut StockStorage::new(header), Direction::Write)
+    let lane = Lane::enter(header);
+    let result = media_io::transfer(&mut StockStorage::new(header, lane), Direction::Write);
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71edbc by the media task for code 0x2c18.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_read_worker(header: u32) -> u32 {
-    media_io::read(&mut StockStorage::new(header))
+    let lane = Lane::enter(header);
+    let result = media_io::read(&mut StockStorage::new(header, lane));
+    lane.owned_return(result);
+    result
 }

@@ -133,7 +133,7 @@ panicGate elf entries = GateResult roots missing (M.size visited) panics indirec
           in walk (M.insert (functionStart f) (f, path') seen) (rest ++ next)
     visited = walk M.empty [(f, []) | f <- rootFunctions]
     panics = [Reached (functionName f) path | (f, path) <- M.elems visited, isPanicSink (functionName f)]
-    indirect =
+    indirect = maybe [] (\address -> [("", address, "Thumb code")]) (E.thumbCode elf) ++
       [ (functionName f, address, why)
       | (f, _) <- M.elems visited, not (isPanicSink (functionName f)), (address, why) <- snd (transfers f) ]
     external = S.fromList [t | (f, _) <- M.elems visited, t <- fst (transfers f), isNothing (owner t)]

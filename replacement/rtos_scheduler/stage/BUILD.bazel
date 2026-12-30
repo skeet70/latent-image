@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/rtos_scheduler:k7b.bzl", "K7B_BUILDS")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -8,10 +9,39 @@ package(default_visibility = ["//visibility:public"])
         name = "s3d-%s-rust" % domain,
         src = "s3d_abi.rs",
         crate_name = "xm1_rtos_scheduler_s3d",
-        data = ["//replacement/rtos_scheduler:src/s3d.rs", "//replacement/rtos_scheduler:src/s3d_cpu.rs", "//replacement/rtos_scheduler:src/timeout.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["//replacement/rtos_scheduler:src/s3d.rs", "//replacement/rtos_scheduler:src/s3d_cpu.rs", "//replacement/rtos_scheduler:src/timeout.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"stage\"'", "--cfg", "'feature=\"timer-entry\"'"],
     )
     for domain in ["a", "b"]
+]
+
+# K7b: loader A's S3d services and tick callbacks over stock S1/S2 and K1's timer, counting into
+# `lifecycle_progress`.
+[
+    xm1_rust_staticlib(
+        name = "k7b%s-a-rust" % variant,
+        src = "s3d_abi.rs",
+        crate_name = "xm1_rtos_scheduler_s3d",
+        data = [
+            "//replacement/rtos_scheduler:src/k7b.rs",
+            "//replacement/rtos_scheduler:src/s3d.rs",
+            "//replacement/rtos_scheduler:src/s3d_cpu.rs",
+            "//replacement/rtos_scheduler:src/timeout.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "stage", "timer-entry", "k7b"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in K7B_BUILDS
 ]
 
 haskell_library(

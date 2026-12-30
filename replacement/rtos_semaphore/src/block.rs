@@ -32,6 +32,15 @@ pub trait Block: Locks + Wake {
         wait: WaitBlock,
         how: Enqueue,
     );
+
+    /// A wait on `id` blocked and left `queue`; called under its object lock.
+    #[inline(always)]
+    fn note_blocked(&self, _id: SemaphoreId, _queue: WaitQueue) {}
+    /// The bus-lock timeout control ends this timed wait on `id` with -50; called under its object lock.
+    #[inline(always)]
+    fn control_timeout(&self, _id: SemaphoreId) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,6 +122,11 @@ pub fn block<M: Block>(
     m.disable_irq();
     loop {
         m.lock(object_lock);
+        if timed && m.control_timeout(id) {
+            m.unlock(object_lock);
+            m.enable_irq();
+            return Ok(SemaphoreBlocking::Ready(WaitOutcome::TimedOut));
+        }
         let count = Count::from_word(m.load_word(control.count()));
         if count.get() != 0 {
             m.store_word(control.count(), count.decrement().get());
@@ -145,6 +159,7 @@ pub fn block<M: Block>(
         Enqueue::Plain
     };
     m.enqueue(entry.domain(), m.context(id.domain), control.queue(), wait, how);
+    m.note_blocked(id, control.queue());
     m.unlock(scheduler_lock);
     m.unlock(object_lock);
     m.dispatch(if timed { -39 } else { -37 });

@@ -19,6 +19,7 @@ _CORE_DEFECTS = [
     "storage_read_before_open", "storage_pair_before_close", "storage_record_save_at_bank",
     "storage_slot_defaults_moved", "storage_tail_defaults_moved", "storage_tail16_moved",
     "storage_tail16_byte", "storage_bank_slot_swap",
+    "storage_shared_mask", "storage_halfword_split",
 ]
 
 [
@@ -157,9 +158,9 @@ sh_test(name = "settings-storage-tests", srcs = [":rust-test-binary"])
 # The C1 backing (`--cfg xm1_c1`): the refusing backup driver and its trace records.
 genrule(
     name = "rust-c1-test-binary",
-    srcs = ["src/lib.rs", "//replacement/trace:host"] + _RUST_DATA + _HOST_DEPS,
+    srcs = ["src/lib.rs", "//replacement/trace:host", "//replacement/trace/wire:host"] + _RUST_DATA + _HOST_DEPS,
     outs = ["settings-storage-c1-tests-bin"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
     executable = True,
     testonly = True,

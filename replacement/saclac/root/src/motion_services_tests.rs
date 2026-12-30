@@ -3,6 +3,9 @@ use xm1_saclac_calc::adjust::motion::readings::SelectionLists;
 use xm1_saclac_profile_geometry::{controller::ProfileGeometry, profile::Profiles, stock::StockTables};
 use xm1_saclac_shared::stock::{Argument, Machine};
 
+const PEAK_STATE: u32 = 3;
+const TICKS: u32 = 0x0123_4567;
+
 #[derive(Clone)]
 struct Frames;
 impl Machine for Frames {
@@ -24,6 +27,14 @@ impl Machine for Frames {
                 for (bytes, value) in output[*at..*at + 16].chunks_exact_mut(4).zip([0, 0, width, height]) {
                     bytes.copy_from_slice(&value.to_le_bytes());
                 }
+                0
+            }
+            (0x743dc8, [Argument::Buffer(at)]) => {
+                output[*at..*at + 4].copy_from_slice(&TICKS.to_le_bytes());
+                0
+            }
+            (0x6b7820, [Argument::Buffer(at)]) => {
+                output[*at..*at + 4].copy_from_slice(&PEAK_STATE.to_le_bytes());
                 0
             }
             _ => panic!("unexpected frame service"),
@@ -59,4 +70,12 @@ fn prepared_candidate_areas_use_relative_non_square_capture_dimensions() {
     expected[0x38..0x3c].copy_from_slice(&0x87654321u32.to_le_bytes());
     assert_eq!((area.at_18, area.rest), (0x12345678, expected));
     assert_eq!((converted.areas[1].x, converted.areas[1].height), (71, 39));
+}
+
+/// Both entries answer 0, their status, and store a different word.
+#[test]
+fn stored_results_are_read_from_the_output_word_and_not_the_status() {
+    assert_eq!(crate::motion_services::stored_ticks(&Frames, 0x743dc8), TICKS);
+    let mut bindings = GeometryBindings { stages: StageDriver { isp: (), arguments: StageMemory, machine: Frames }, peers: () };
+    assert_eq!(xm1_saclac_profile_geometry::ports::PeakService::state(&mut bindings), PEAK_STATE);
 }

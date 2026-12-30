@@ -15,6 +15,8 @@ import Replacement.RtosScheduler.Oracle (mkEnv,runCases)
 import Replacement.RtosScheduler.Regions (parseSchedulerRegions)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3a
+import Emulation.SchedulerLockValue (schedulerLocks,underStockValue)
+import Replacement.RtosScheduler.Staged (readBanks,stagedAcquires)
 import System.Directory (canonicalizePath,createDirectoryIfMissing,doesPathExist,makeAbsolute,removeDirectoryRecursive,setCurrentDirectory)
 import System.Environment (getArgs,lookupEnv)
 import System.Exit (exitFailure)
@@ -29,6 +31,9 @@ optional args flag = case dropWhile (/= flag) args of
   [_] -> fail (flag ++ " needs a value")
   _ : value : _ -> Just <$> canonicalizePath value
 
+flagValues :: String -> [String] -> [String]
+flagValues flag args = [value | (name, value) <- zip args (drop 1 args), name == flag]
+
 main :: IO ()
 main=do
   args<-getArgs
@@ -36,12 +41,20 @@ main=do
   runner<-input "--runner"
   regionsPath<-input "--regions"
   layoutPath<-input "--layout"
-  ownedPaths<-mapM input ["--owned-a","--owned-b"]
+  -- K7a: `--staged-ffboot` runs domain A only, with the staged FFBOOT's whole loader A as the owned role.
+  stagedPath<-optional args "--staged-ffboot"
+  ownedPaths<-maybe (mapM input ["--owned-a","--owned-b"]) (const (pure [])) stagedPath
   symbolsPaths<-mapM (optional args) ["--symbols-a","--symbols-b"]
   placementPaths<-mapM (optional args) ["--placements-a","--placements-b"]
   lookupEnv "BUILD_WORKSPACE_DIRECTORY" >>= mapM_ setCurrentDirectory
   loaders<-mapM (\name->input name >>= B.readFile) ["--loader-a","--loader-b"]
-  owned<-mapM B.readFile ownedPaths
+  owned<-case (stagedPath, loaders) of
+    (Just path, loaderA : _) -> do
+      ffboot<-B.readFile path
+      pure [B.take (B.length loaderA) (B.drop 0x40000 ffboot)]
+    _ -> mapM B.readFile ownedPaths
+  -- K9: `--staged-bank-symbols` (repeated) maps each bank body its link symbols bound.
+  banks<-maybe (pure []) (\path -> readBanks path (flagValues "--staged-bank-symbols" args)) stagedPath
   parsedSymbols<-mapM (traverse (\path->either fail pure . Agg.parseAggregateSymbols =<< B.readFile path)) symbolsPaths
   placements<-mapM (traverse (\path->either fail pure . Agg.parsePlacements =<< B.readFile path)) placementPaths
   work<-required args "--work" >>= makeAbsolute
@@ -57,9 +70,10 @@ main=do
     forM services $ \service->do
       let rows=zip [0::Int ..] (scenarios service)
           label role index=role++"-"++show index
-          linked = case (symbolRows, placementRows) of
-            (Just parsed, Just plans) -> Just (Aggregate bin parsed plans)
-            (Just parsed, Nothing) -> Just (Aggregate bin parsed [])
+          linked = case (stagedPath, symbolRows, placementRows) of
+            (Just _, _, _) -> Just (Staged bin banks)
+            (_, Just parsed, Just plans) -> Just (Aggregate bin parsed plans)
+            (_, Just parsed, Nothing) -> Just (Aggregate bin parsed [])
             _ -> Just (Standalone bin)
           spec role index row=makeSpec env domain loader (if role `elem` ["owned","mutant"] then linked else Nothing) service row (label role index)
           build role index row=let raw=spec role index row in case role of "equivalent"->controlSpec True raw; "mutant"->controlSpec False raw; _->raw
@@ -68,7 +82,9 @@ main=do
           directory=work </> domainLabel domain++"-"++serviceName service
       results<-runCases runner directory cases
       let reference index=results M.! label "stock" index
-          observation role index=results M.! label role index
+          -- K9's acquire stores its return address in the lock words, stock's 1.
+          acquires=stagedAcquires bin banks
+          observation role index=(if stagedPath/=Nothing && role `elem` ["owned","mutant","equivalent"] then underStockValue acquires schedulerLocks (spec "owned" index (scenarios service !! index)) else id) (results M.! label role index)
           diffs role index row=difference (spec "stock" index row) (reference index) (observation role index)
           badStock=[(index,show row,runnerStatusLabel (nativeStatus (reference index))) | (index,row)<-rows,not (contractHolds env domain service row (spec "stock" index row) (reference index))]
           mismatch role=[(index,show row,show (diffs role index row)) | (index,row)<-rows,not (null (diffs role index row))]

@@ -7,7 +7,7 @@ fn call(entry: Entry) -> Call {
         entry, caller: Caller::Retained, head: engine.is_some(), engine, arguments: Vec::new(), result: None, selection: [1, 0], slots: Vec::new(),
         pending: 0, front: None, saved: Vec::new(), before_drain: 0, bus: Vec::new(), callbacks: Vec::new(), changes: Vec::new(), item: None, returned: true,
         request: None, output: None, stack: 0, entry_words: vec![0; region_addresses().count()], reads: BTreeSet::new(), writes: BTreeSet::new(),
-        instructions: [0, 0], ticks: [0, 0], core_instructions: [0, 0],
+        instructions: [0, 0], ticks: [0, 0], core_instructions: [0, 0], vector: None, stack_low: None, stack_words: Vec::new(),
     }
 }
 
@@ -323,4 +323,45 @@ fn a_publication_consumed_one_frame_later_is_refused() {
     };
     let difference = first_difference(&[drain(true), drain(false)], &[drain(false), drain(true)]).unwrap();
     assert_eq!((difference.context, difference.boundary_call), (Context::Interrupt, 0));
+}
+
+/// One interrupt commit per 400,000-tick frame at `phase`, the k-th writing `values[k]` to a layer register.
+fn layer_frames(phase: u64, values: &[u32]) -> Vec<Call> {
+    values.iter().enumerate().map(|(frame, value)| {
+        let tick = phase + 400_000 * frame as u64;
+        Call { ticks: [tick, tick + 4], bus: vec![Bus { address: 0xfff6e16c, write: true, value: *value }], ..interrupt(Entry::CommitOne) }
+    }).collect()
+}
+
+#[test]
+fn a_role_presenting_a_change_one_frame_early_is_one_lead() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 2, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 0, 0, 0, 0])).unwrap();
+    assert_eq!(matched.difference, None);
+    assert_eq!(matched.phase_difference, 181);
+    assert_eq!(matched.leads.iter().map(|lead| (lead.frame, lead.leader, lead.registers.clone())).collect::<Vec<_>>(), [(2, Leader::Owned, vec![0xfff6e16c])]);
+}
+
+#[test]
+fn the_earlier_role_presenting_a_change_first_is_one_lead() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 0, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 2, 0, 0, 0])).unwrap();
+    assert_eq!(matched.difference, None);
+    assert_eq!(matched.leads.iter().map(|lead| (lead.frame, lead.leader)).collect::<Vec<_>>(), [(2, Leader::Stock)]);
+}
+
+#[test]
+fn a_frame_that_matches_neither_role_s_next_frame_is_refused() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 1, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 3, 0, 0, 0])).unwrap();
+    assert!(matched.difference.is_some());
+}
+
+#[test]
+fn a_lead_of_two_frames_is_refused() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 2, 2, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 0, 0, 0, 0, 0])).unwrap();
+    assert!(matched.difference.is_some());
+}
+
+#[test]
+fn leads_in_consecutive_frames_are_refused() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 2, 1, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 1, 0, 0, 0, 0])).unwrap();
+    assert!(matched.difference.is_some());
 }

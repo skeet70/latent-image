@@ -11,6 +11,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.ByteString.Lazy as L
 import qualified Emulation.OwnFirstPairCheck as Q
+import Emulation.SchedulerLockValue (noAcquireSites)
 import Emulation.SchedulerPairCheck
 import Emulation.SchedulerPairDecode (decodeCheckedObservation, decodeControlObservation)
 import Emulation.SchedulerPairEvidence (emptyCallEvidence, accumulateEvidence, qualifyEvidence, qualifyControlEvidence, checkControlEvidence)
@@ -26,7 +27,7 @@ assert :: String -> Bool -> IO ()
 assert label value = unless value (error label)
 plan :: Plan
 plan = Plan Owned "dat" [Entry DomainA (HelperSemantic Notify) (Address 0x44018),Entry DomainB (HelperSemantic Notify) (Address 0xd3fd4)]
-  [Guard DomainA (Address 0x44018) (Address 0x44044) "a",Guard DomainB (Address 0xd3fd4) (Address 0xd4004) "b"] [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries Owned)
+  [Guard DomainA (Address 0x44018) (Address 0x44044) "a",Guard DomainB (Address 0xd3fd4) (Address 0xd4004) "b"] [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries Owned) noAcquireSites
 planBytes :: B.ByteString
 planBytes = "synthetic-plan"
 call :: Call

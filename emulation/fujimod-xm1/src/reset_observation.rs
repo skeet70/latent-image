@@ -95,6 +95,12 @@ impl Spec {
         &self.sites
     }
 
+    pub(crate) fn write_watch_ranges(&self) -> impl Iterator<Item = WatchRange> + '_ {
+        self.write_ranges.iter().map(|range| WatchRange {
+            start: u64::from(range[0]), end: u64::from(range[1]), kinds: WatchKinds::WRITES,
+        })
+    }
+
     pub(crate) fn arm_trace(&self, machine: &mut Machine) -> Result<(), String> {
         machine.traces.bound_registers(self.hit_limit, self.registers);
         machine.traces.arm_with_task_capture(&machine.session, self.sites.clone(), self.task)?;
@@ -196,9 +202,7 @@ impl ResetObserver {
 
     fn arm(machine: &mut Machine, spec: &Spec, bytes: Vec<u8>) -> Result<Self, String> {
         spec.arm_trace(machine)?;
-        let region_ranges: Vec<_> = spec.write_ranges.iter().map(|range| WatchRange {
-            start: u64::from(range[0]), end: u64::from(range[1]), kinds: WatchKinds::WRITES,
-        }).collect();
+        let region_ranges: Vec<_> = spec.write_watch_ranges().collect();
         let ranges = region_ranges.iter().cloned()
             .chain(spec.read_ranges.iter().map(|range| WatchRange {
                 start: u64::from(range[0]), end: u64::from(range[1]), kinds: WatchKinds::CPU_READ,

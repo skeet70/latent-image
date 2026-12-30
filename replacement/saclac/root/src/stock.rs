@@ -6,6 +6,7 @@
 pub mod acquisition;
 pub mod shot;
 pub mod callbacks;
+pub(crate) mod drops;
 pub(crate) mod capture_moves;
 pub(crate) mod capture_statistics;
 pub mod statistics;
@@ -45,8 +46,6 @@ pub const CURRENT_COMPLETION_STATUS: u32 = 0x169_d380;
 pub const CALC_FRAME_HEADER_SOURCE: u32 = 0x16c_d23c;
 /// Root rendezvous waiter task words: lens at +0 and adjustment at +4 (f47288..f472f4).
 pub const RENDEZVOUS_WAITERS: u32 = 0x16c_2214;
-/// Shared adjustment service: invokes the supplied callback after synchronizing (f472a0).
-pub const REQUEST_ADJUSTMENT_SYNCHRONIZATION: u32 = 0x74_4c48;
 /// Subject selection registers task at16a049c+8 before eeccc0 (f157e0..f157fc).
 pub const SUBJECT_SELECTION_WAITER: u32 = 0x16a_04a4;
 pub const START_SUBJECT_SELECTION: u32 = 0xee_ccc0;

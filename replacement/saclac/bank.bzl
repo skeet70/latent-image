@@ -66,6 +66,7 @@ BANK_ARM_SEARCH_DEPS = [
     "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
     "//replacement/lens_transport:libxm1_lens_transport",
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
+    "//replacement/trace/wire:arm",
 ]
 
 def _variant(cfgs = [], deps = {}, search = {}, entry = _DISPATCH, testonly = False, layout = "", wrapped = [], roots = []):
@@ -227,11 +228,11 @@ C1_WRAPPED = [
     "xm1_loading_current_task",
     "xm1_loading_delay",
     "xm1_loading_extents",
-    "xm1_loading_fill_request",
     "xm1_loading_give",
     "xm1_loading_initialize_storage",
     "xm1_loading_mode",
-    "xm1_loading_plain_progress",
+    "xm1_loading_overlay_notice",
+    "xm1_loading_progress_trace",
     "xm1_loading_receive_message",
     "xm1_loading_region",
     "xm1_loading_register_completion",
@@ -315,6 +316,19 @@ def c1_wrap_source(symbols):
 BANK_VARIANTS = dict(
     [
         ("", _variant()),
+        ("-startup-publication", _variant(
+            deps = {
+                "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-shared",
+                "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-shared",
+                "xm1_executable_loading": "//replacement/executable_loading:arm-root-startup",
+                "xm1_loading_policy": "//replacement/executable_loading:policy-fujimod-root-startup",
+            },
+            roots = [
+                "xm1_loading_startup_plain_issue",
+                "xm1_loading_startup_plain_receive",
+                "xm1_loading_startup_plain_resume",
+            ],
+        )),
         ("-wrong-r3", _variant(cfgs = ["saclac_wrong_r3"])),
         ("-wrong-driver-store", _variant(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
         # The defect is the cfg-compiled root rlib's `publish_history` index advance.

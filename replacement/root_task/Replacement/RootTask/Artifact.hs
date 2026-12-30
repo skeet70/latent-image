@@ -2,7 +2,7 @@
 module Replacement.RootTask.Artifact
   ( CanonicalSource, LinkedArtifact, LinkedAppCallback, StagedImage4, StagedCandidate, ArtifactError (..)
   , canonicalSource, canonicalProof, deriveArtifact, artifactProof, artifactBytes
-  , deriveAppCallback, appCallbackBytes, stageAppImage4
+  , deriveAppCallback, appCallbackBytes, appCallbackPatches, stageAppImage4
   , stageImage4, stagedBytes, contractValue
   , stageCandidate, candidateBytes, candidateContractValue
   ) where
@@ -145,20 +145,21 @@ deriveAppCallback bytes symbolBytes = do
 appCallbackBytes :: LinkedAppCallback -> B.ByteString
 appCallbackBytes (LinkedAppCallback bytes _ _) = bytes
 
-stageAppImage4 :: B.ByteString -> LinkedAppCallback -> B.ByteString
-stageAppImage4 image artifact =
+appCallbackPatches :: LinkedAppCallback -> [(Word32, B.ByteString)]
+appCallbackPatches artifact =
   let linked = appCallbackBytes artifact
-      dispatchOffset = fromIntegral (appDispatchOrigin - 0x61c400)
-      dispatchSize = fromIntegral (appDispatchLimit - appDispatchOrigin)
-      registerOffset = fromIntegral (appOrigin - 0x61c400)
-      registerBytes = B.drop (fromIntegral (appOrigin - appDispatchOrigin)) linked
-  in B.concat
-      [ B.take dispatchOffset image
-      , B.take dispatchSize linked
-      , B.take (registerOffset - dispatchOffset - dispatchSize) (B.drop (dispatchOffset + dispatchSize) image)
-      , registerBytes
-      , B.drop (registerOffset + B.length registerBytes) image
-      ]
+  in [ (appDispatchOrigin, B.take (fromIntegral (appDispatchLimit - appDispatchOrigin)) linked)
+     , (appOrigin, B.drop (fromIntegral (appOrigin - appDispatchOrigin)) linked)
+     ]
+
+stageAppImage4 :: B.ByteString -> LinkedAppCallback -> B.ByteString
+stageAppImage4 image = B.concat . splice 0 . appCallbackPatches
+  where
+    splice cursor [] = [B.drop cursor image]
+    splice cursor ((address, replacement) : rest) =
+      let offset = fromIntegral (address - 0x61c400)
+      in B.take (offset - cursor) (B.drop cursor image)
+           : replacement : splice (offset + B.length replacement) rest
 
 stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
 stageImage4 source@(CanonicalSource _ (DecodedImage4 original) _ _) artifact =

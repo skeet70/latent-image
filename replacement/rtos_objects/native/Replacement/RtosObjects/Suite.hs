@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RtosObjects.Suite
-  ( Image (..), AggregatePayload (..), Payload (..), FamilyRun (..), extents, retainedStock, runFamily ) where
+  ( Image (..), AggregatePayload (..), Payload (..), StagedPayload (..), FamilyRun (..), extents, retainedStock, runFamily ) where
 
 import Control.Monad (forM, unless)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
@@ -9,6 +9,7 @@ import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, ResultPolicy (..), cachedObservedBatchWith)
+import Emulation.SchedulerLockValue (acquireSitesIn, schedulerLocks, underStockValue)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import qualified Emulation.NativeObservation as N
@@ -23,7 +24,7 @@ import System.FilePath ((</>), takeDirectory)
 newtype Slot = Slot Word32 deriving (Eq, Show)
 data Family = SetFlag | SetHandler | Clear | Wait | Poll | TimedWait | Create | Delete | Send | MailboxCreate | MailboxDelete | MailboxPoll deriving (Eq, Show)
 data Helper = WaitRelease Domain | WaitBlock Domain | WaitBlockTimed Domain | Check Domain deriving (Eq, Show)
-data Direct = Receive Domain | TimedReceive Domain deriving (Eq, Show)
+data Direct = Receive Domain | TimedReceive Domain | Sleep Domain | TimedSleep Domain | Terminate Domain deriving (Eq, Show)
 data Call
   = ObjectService Family Domain
   | OwnerRelease Domain
@@ -52,11 +53,15 @@ data Case = Case
   , caseWaker :: Maybe Waker
   , caseOwnedExpect :: [Expect]
   , caseStockBudget :: Maybe Word32
+  , caseFlagPage :: Bool
   }
 
 -- | The task the blocking wait hands control to: it calls one stock or owned service on the
--- blocked waiter and then re-enters the dispatcher, which resumes the caller.
-data WakerTarget = WakerSet | WakerTick Int | WakerDelete deriving (Eq, Show)
+-- blocked waiter and then re-enters the dispatcher, which resumes the caller. `WakerRelease` calls stock `+0x38`
+-- on the waker's arguments; `WakerRequeue` calls stock `+0x1c` on them, then sets flag 1 with 0x11. `WakerWake`
+-- calls stock `+0x2c`; `WakerInterruptWake` and `WakerHandlerRelease` call stock `+0x30` and `+0x3c` with the
+-- handler-context word set, as `WakerTick` runs the tick.
+data WakerTarget = WakerSet | WakerTick Int | WakerDelete | WakerRelease | WakerRequeue | WakerWake | WakerInterruptWake | WakerHandlerRelease deriving (Eq, Show)
 data Waker = Waker { wakerTarget :: WakerTarget, wakerArguments :: [(Register, Word32)] }
 
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
@@ -70,11 +75,109 @@ data AggregatePayload = AggregatePayload
   , aggregateBank :: Agg.BankImage
   }
 
-data Payload = Standalone Image | Aggregate AggregatePayload
+-- | K4: a whole staged loader A (K1's timer in place, the flag entry veneers) and its bank body, over the stock
+-- scheduler, helpers and mailboxes. K5 adds the wait helpers' entry stubs and runs and their bank body
+-- (`stagedHelpers`).
+data StagedPayload = StagedPayload
+  { stagedLoader :: Image
+  , stagedBanks :: [Agg.BankImage]
+  , stagedVeneers :: [(Word32, Word32)]
+  , stagedRuns :: [(Word32, Word32)]
+  , stagedHelpers :: Bool
+  }
+
+data Payload = Standalone Image | Aggregate AggregatePayload | Staged StagedPayload
 
 isAggregate :: Payload -> Bool
 isAggregate (Aggregate _) = True
 isAggregate _ = False
+
+isStaged :: Payload -> Bool
+isStaged (Staged _) = True
+isStaged _ = False
+
+helpersStaged :: Payload -> Bool
+helpersStaged (Staged staged) = stagedHelpers staged
+helpersStaged _ = False
+
+-- | The cases a staged run adds; they need stock parity of the delete and stock task services in the image.
+stagedRows :: [String]
+stagedRows = ["delete-waiter", "set-handler-waiter-peer", "wait-resume-release", "wait-requeue-set"]
+
+-- | The rows a staged run drops: the stock helpers, releases and mailboxes stay stock, and the C1 delete
+-- correction is replaced by stock parity (`delete-waiter`).
+stagedDropped :: Case -> Bool
+stagedDropped one = case caseCall one of
+  ObjectService family _ -> family `elem` [Send, MailboxCreate, MailboxDelete, MailboxPoll] || caseName one == CaseId "wait-resume-delete"
+  _ -> True
+
+-- | The cases a K5 run adds: stock services and helpers whose waits the owned helpers enqueue, arm or release.
+helperRows :: [String]
+helperRows =
+  [ "sleep-wake-return", "sleep-interrupt-wake-return", "timed-sleep-wake-return", "timed-sleep-expiry-return"
+  , "sleep-release-return", "timed-sleep-handler-release-return", "wait-handler-release-return", "timed-wait-release-return"
+  , "release-cancel-pending", "mailbox-priority-enqueue", "terminate-flag-waiter"
+  , "terminate-owner-lock-waiter" ]
+
+-- | The rows a K5 run drops: the flag pattern check `0x480cc` is K4's and retired, and the C1 delete correction is
+-- replaced by stock parity (`delete-waiter`).
+helperDropped :: Case -> Bool
+helperDropped one = case caseCall one of
+  HelperEntry (Check _) -> True
+  _ -> caseName one == CaseId "wait-resume-delete"
+
+-- | `xm1_trace_wire::flag_progress`, and `helper_progress` through `scheduler_progress`, through the uncached alias the
+-- K4 to K9 bodies write them by.
+flagProgressBase, flagProgressBytes, helperProgressBase, helperProgressBytes :: Word32
+flagProgressBase = 0x40b1e000
+flagProgressBytes = 0x880
+helperProgressBase = 0x40b20000
+helperProgressBytes = 0xc00
+
+-- | Stock `+0x38`, `+0x1c` and the wait-queue requeue `+0x1c` calls, A then B.
+releaseWait, priorityChange, waitRequeue :: Domain -> (Word32, Word32)
+releaseWait DomainA = (0x46534, 0x280)
+releaseWait DomainB = (0xd64f4, 0x280)
+priorityChange DomainA = (0x4582c, 0x314)
+priorityChange DomainB = (0xd57ec, 0x314)
+waitRequeue DomainA = (0x449c0, 0x90)
+waitRequeue DomainB = (0xd4980, 0x90)
+
+-- | Stock `+0x2c`, `+0x30` and `+0x3c`, A then B.
+wakeTask, interruptWake, handlerRelease :: Domain -> (Word32, Word32)
+wakeTask domain = s3dExtent domain 0x46004 0x1fc
+interruptWake domain = s3dExtent domain 0x46200 0x198
+handlerRelease domain = s3dExtent domain 0x467b4 0x24c
+
+-- | A domain A task-service extent and its loader B twin, 0x8ffc0 higher.
+s3dExtent :: Domain -> Word32 -> Word32 -> (Word32, Word32)
+s3dExtent DomainA address size = (address, size)
+s3dExtent DomainB address size = (address + 0x8ffc0, size)
+
+wakerExtents :: Domain -> Case -> [(Word32, Word32)]
+wakerExtents domain one = (case wakerTarget <$> caseWaker one of
+  Just WakerRelease -> [releaseWait domain]
+  Just WakerRequeue -> [priorityChange domain, waitRequeue domain]
+  Just WakerWake -> [wakeTask domain]
+  Just WakerInterruptWake -> [interruptWake domain]
+  Just WakerHandlerRelease -> [handlerRelease domain]
+  _ -> [])
+  ++ case caseCall one of
+    DirectEntry direct | Just extent <- serviceExtent domain direct -> [extent]
+    _ -> []
+
+-- | Stock `+0x24`, `+0x28` and `+0x18`, which the extents table does not hold.
+serviceExtent :: Domain -> Direct -> Maybe (Word32, Word32)
+serviceExtent domain direct = case direct of
+  Sleep _ -> Just (s3dExtent domain 0x45cd4 0x180)
+  TimedSleep _ -> Just (s3dExtent domain 0x45e54 0x1b0)
+  Terminate _ -> Just (s3dExtent domain 0x454f0 0x33c)
+  _ -> Nothing
+
+-- | K1's owned timer, one function over its in-place extent.
+timerExtent :: Domain -> (Word32, Word32)
+timerExtent DomainA = (0x44a50, 0x4dc)
+timerExtent DomainB = (0xd4a10, 0x4dc)
 data Page = Page RegionId GuestAddress Int Permission B.ByteString
 
 data FamilyRun = FamilyRun
@@ -140,6 +243,11 @@ tickEntry DomainB = 0xd4d4c
 timerStub :: B.ByteString
 timerStub = assemble [0xe3002000, 0xe3402096, 0xe5820000, 0xe5821004, 0xe3a00000, 0xe12fff1e]
 
+-- | Task slot 1's sleep timer entry, A 0x4005495c / B 0x400e491c.
+sleepTimer :: Domain -> Word32
+sleepTimer DomainA = 0x4005495c
+sleepTimer DomainB = 0x400e491c
+
 timerEntry, releaseEntry, trampoline, resumeEntry :: Domain -> Word32
 timerEntry DomainA = 0x44ca8
 timerEntry DomainB = 0xd4c68
@@ -197,16 +305,19 @@ helperEntry DomainB helper = case helper of
   Check _ -> 0xd808c
 
 directEntry :: Domain -> Direct -> Word32
-directEntry DomainA direct = case direct of
-  Receive _ -> 0x4ad48
-  TimedReceive _ -> 0x4b0e4
-directEntry DomainB direct = case direct of
-  Receive _ -> 0xdad08
-  TimedReceive _ -> 0xdb0a4
+directEntry domain direct = case (domain, direct) of
+  (DomainA, Receive _) -> 0x4ad48
+  (DomainA, TimedReceive _) -> 0x4b0e4
+  (DomainB, Receive _) -> 0xdad08
+  (DomainB, TimedReceive _) -> 0xdb0a4
+  _ -> maybe (error "direct entry has no extent") fst (serviceExtent domain direct)
 
 directDomain :: Direct -> Domain
 directDomain (Receive domain) = domain
 directDomain (TimedReceive domain) = domain
+directDomain (Sleep domain) = domain
+directDomain (TimedSleep domain) = domain
+directDomain (Terminate domain) = domain
 
 callEntry :: Domain -> Call -> Word32
 callEntry executing call = case call of
@@ -321,6 +432,18 @@ cases facts executing =
           , eq controlQueue controlQueue, eq (controlQueue + factsWaitQueuePrev facts) controlQueue ]
       , caseStockBudget = Just 20000
       }
+  , service "delete-waiter" Delete executing NoWaiter CallerReturn [] (flagWaiter executing executing 1)
+      [ Result 0, eq (flag + factsFlagConfigExists facts) 0, eq patternCell 0
+      , eq controlQueue controlQueue, eq (controlQueue + factsWaitQueuePrev facts) controlQueue, state executing queued ]
+  , serviceWith HandlerContext "set-handler-waiter-peer" SetHandler executing (Released remote) CallerReturn [(R1, 1)]
+      (flagWaiter remote executing 1) [Result 0, eq patternCell 1]
+  , (resumed "wait-resume-release" Wait 0 (Waker WakerRelease [(R0, 1)])
+      [ eq (blockWait + factsWaitBlockResult facts) 0xffffffcf, eq outputCell 0, Result 0xffffffcf ])
+      { caseWords = [poke patternCell 0, poke (runningDefinition + 0x24) 1] }
+  , (resumed "wait-requeue-set" Wait 0 (Waker WakerRequeue [(R0, 1), (R1, 3)])
+      [ eq (blockWait + factsWaitBlockResult facts) 0, eq outputCell 0x11, Result 0
+      , byte (runningTask + factsTaskPriority facts) 2 ])
+      { caseWords = [poke patternCell 0, poke (runningDefinition + 0x24) 1] }
   , service "create-fresh" Create executing NoWaiter CallerReturn [(R1, requestPointer)]
       [poke (flag + factsFlagConfigExists facts) 0, poke requestPointer 0, poke (requestPointer + 4) 0x5a]
       [Result 0, eq (flag + factsFlagConfigExists facts) 1, eq (flag + factsFlagConfigAttributes facts) 0
@@ -413,8 +536,56 @@ cases facts executing =
       , byte (runningTask + factsTaskState facts) (factsStateWait facts .|. factsStateObjectQueued facts .|. factsStateOwnerLockQueued facts)
       , eq mailControl runningTask, eq (dfTimerCount ownWords) 1, eq (mailTimer1 + 4) timeoutCallback
       , eq (mailTimer1 + 8) runningTask, eq outputCell 0 ]
+  , sleeper "sleep-wake-return" (Sleep executing) 0 (Waker WakerWake [(R0, runningHandle)]) [Result 0, eq sleepSlot 0]
+  , sleeper "sleep-interrupt-wake-return" (Sleep executing) 0 (Waker WakerInterruptWake [(R0, runningHandle)]) [Result 0, eq sleepSlot 0]
+  , sleeper "timed-sleep-wake-return" (TimedSleep executing) 50 (Waker WakerWake [(R0, runningHandle)])
+      [Result 0, eq sleepSlot 0, eq (dfTimerCount ownWords) 0]
+  , sleeper "timed-sleep-expiry-return" (TimedSleep executing) 5 (Waker (WakerTick 2) [])
+      [Result 0xffffffce, eq (dfTimerCount ownWords) 0]
+  , sleeper "sleep-release-return" (Sleep executing) 0 (Waker WakerRelease [(R0, 1)]) [Result 0xffffffcf, eq sleepSlot 0xffffffcf]
+  , sleeper "timed-sleep-handler-release-return" (TimedSleep executing) 50 (Waker WakerHandlerRelease [(R0, 1)])
+      [Result 0xffffffcf, eq (dfTimerCount ownWords) 0]
+  , (resumed "wait-handler-release-return" Wait 0 (Waker WakerHandlerRelease [(R0, 1)])
+      [ eq (blockWait + factsWaitBlockResult facts) 0xffffffcf, eq outputCell 0, Result 0xffffffcf ])
+      { caseWords = [poke patternCell 0, poke (runningDefinition + 0x24) 1] }
+  , (resumed "timed-wait-release-return" TimedWait 50 (Waker WakerRelease [(R0, 1)])
+      [ eq (blockWait + factsWaitBlockResult facts) 0xffffffcf, eq outputCell 0, Result 0xffffffcf, eq (dfTimerCount ownWords) 0 ])
+      { caseWords = [poke patternCell 0, poke (runningDefinition + 0x24) 1] }
+  , release "release-cancel-pending" executing TaskInvocation [poke (localTask + factsTaskCancelPending facts) 1]
+      [Result 1, ready executing, eq (localTask + factsTaskCancelPending facts) 0]
+  , helper "mailbox-priority-enqueue" (DirectEntry (Receive executing)) TaskArrival [(R1, outputCell)]
+      ([ poke (runningDefinition + 0x20) 1, poke (mailbox + factsMailboxConfigAttributes facts) 1
+       , poke mailControl secondTask, poke (mailControl + factsWaitQueuePrev facts) secondTask
+       , poke (secondTask + factsTaskNext facts) mailControl, poke (secondTask + factsTaskPrev facts) mailControl
+       , poke (secondTask + factsTaskState facts) (packedState (queued .|. factsStateOwnerLockQueued facts) 12)
+       , poke (secondTask + factsTaskWait facts) secondWait
+       , poke (secondWait + factsWaitBlockQueue facts) mailControl, poke (secondWait + factsWaitBlockOwner facts) ownerWord ])
+      [ eq (mailWait1 + factsWaitBlockResult facts) 0, eq (mailWait1 + factsWaitBlockQueue facts) mailControl
+      , eq (mailWait1 + factsWaitBlockOwner facts) ownerWord, eq (runningTask + factsTaskWait facts) mailWait1
+      , byte (runningTask + factsTaskState facts) (factsStateWait facts .|. factsStateObjectQueued facts .|. factsStateOwnerLockQueued facts)
+      , eq mailControl runningTask, eq (runningTask + factsTaskPrev facts) mailControl
+      , eq (runningTask + factsTaskNext facts) secondTask, eq (secondTask + factsTaskPrev facts) runningTask
+      , eq (secondTask + factsTaskNext facts) mailControl, eq (mailControl + factsWaitQueuePrev facts) secondTask ]
+  , helper "terminate-flag-waiter" (DirectEntry (Terminate executing)) CallerReturn [(R0, waiterHandle)]
+      (flagWaiter executing executing 1 ++ [poke (waiterDefinition + 0x24) 1])
+      [Result 0, state executing (factsStateDormant facts), eq controlQueue controlQueue, eq (controlQueue + factsWaitQueuePrev facts) controlQueue]
+  , helper "terminate-owner-lock-waiter" (DirectEntry (Terminate executing)) CallerReturn [(R0, waiterHandle)]
+      (flagWaiter executing executing 1 ++ [ poke (waiterDefinition + 0x24) 1
+        , poke (localTask + factsTaskState facts) (packedState (queued .|. factsStateOwnerLockQueued facts) 3)
+        , poke (flagWait facts executing 2 + factsWaitBlockOwner facts) ownerWord ])
+      [Result 0, state executing (factsStateDormant facts), eq controlQueue controlQueue, eq (controlQueue + factsWaitQueuePrev facts) controlQueue]
   ]
   where
+    runningHandle = (ownerWord `shiftL` 16) .|. 1
+    waiterHandle = (ownerWord `shiftL` 16) .|. slotWord waiterSlot
+    waiterDefinition = definitionAddress facts executing waiterSlot
+    -- Task slot 1's sleep result word, A 0x4005477c / B 0x400e473c (`rtos_slot_contracts.json` `+0x24`).
+    sleepSlot = case executing of DomainA -> 0x4005477c; DomainB -> 0x400e473c
+    secondTask = taskAt facts executing (Slot 4)
+    secondWait = mailboxWait facts executing 4
+    sleeper name direct timeout waker checks =
+      Case (CaseId name) (DirectEntry direct) TaskInvocation NoWaiter [(R0, timeout)] [poke (runningDefinition + 0x24) 1]
+        CallerReturn checks Nothing Nothing [] (Just waker) [] Nothing False
     ownWords = domainFacts facts executing
     remote = peer executing
     remoteWords = domainFacts facts remote
@@ -465,13 +636,13 @@ cases facts executing =
         }
     service = serviceWith TaskInvocation
     serviceWith invocation name family objectDomain outcome boundary args words' checks =
-      Case (CaseId name) (ObjectService family objectDomain) invocation outcome args words' boundary checks Nothing Nothing [] Nothing [] Nothing
+      Case (CaseId name) (ObjectService family objectDomain) invocation outcome args words' boundary checks Nothing Nothing [] Nothing [] Nothing False
     helper name call boundary args words' checks =
-      Case (CaseId name) call TaskInvocation (Released executing) args (helperWords call ++ words') boundary checks Nothing Nothing [] Nothing [] Nothing
+      Case (CaseId name) call TaskInvocation (Released executing) args (helperWords call ++ words') boundary checks Nothing Nothing [] Nothing [] Nothing False
     helperWords (HelperEntry _) = [poke (dfSchedulerLock ownWords) 1, poke (dfObjectLock ownWords) 1]
     helperWords _ = []
     release name owner invocation words' checks =
-      Case (CaseId name) (OwnerRelease owner) invocation (Released owner) [(R1, taskAt facts owner waiterSlot)] (releaseWords owner ++ words') CallerReturn checks Nothing Nothing [] Nothing [] Nothing
+      Case (CaseId name) (OwnerRelease owner) invocation (Released owner) [(R1, taskAt facts owner waiterSlot)] (releaseWords owner ++ words') CallerReturn checks Nothing Nothing [] Nothing [] Nothing False
     flagWaiter owner objectDomain wanted =
       let queue = flagControl facts objectDomain 1
           wait = flagWait facts owner 2
@@ -503,7 +674,7 @@ cases facts executing =
 
 bindTimer :: Facts -> Domain -> Payload -> Case -> Case
 bindTimer facts _executing payload one
-  | isAggregate payload, Just _ <- caseTimer one =
+  | isAggregate payload || isStaged payload, Just _ <- caseTimer one =
       let owner = case caseWake one of Released domain -> domain; _ -> error "timer case has no owner"
           dw = domainFacts facts owner
           entry = dfFlagTimers dw + factsTimerEntrySize facts
@@ -639,6 +810,8 @@ pages facts one =
      , page "bank-b" (bank DomainB) 4 Device
      ]
      ++ [page "waker-stack" (GuestAddress (wakerStack - 0x400)) 0x400 ReadWrite | case caseWaker one of Just _ -> True; Nothing -> False]
+     ++ [page "flag-progress" (GuestAddress flagProgressBase) (fromIntegral flagProgressBytes) ReadWrite | caseFlagPage one]
+     ++ [page "helper-progress" (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes) ReadWrite | caseFlagPage one]
   where page name address size permission = Page (RegionId name) address size permission (B.replicate size 0)
 
 contains :: GuestAddress -> Int -> Page -> Bool
@@ -659,6 +832,7 @@ codeBounds domain payload =
   let spans = extents domain ++ retained domain ++ case payload of
         Standalone _ -> []
         Aggregate aggregate -> [(Agg.imageBase (aggregateImage aggregate), fromIntegral (B.length (Agg.imageBytes (aggregateImage aggregate))))]
+        Staged staged -> [(imageBase (stagedLoader staged), fromIntegral (B.length (imageBytes (stagedLoader staged))))]
    in (minimum (map fst spans), maximum [address + size | (address, size) <- spans])
 
 codeBytes :: Domain -> ObservationRole -> Image -> Payload -> B.ByteString
@@ -669,6 +843,12 @@ codeBytes domain role loader payload = case payload of
         (aggregatePlacements aggregate) (aggregateImage aggregate)
         [(lo, hi - lo) | Regions.Extent (GuestAddress lo) (GuestAddress hi) <- aggregateCarriers aggregate])
   Aggregate _ -> original
+  Staged staged | role == OwnedObservation ->
+    let loaded = stagedLoader staged
+        lo = max base (imageBase loaded)
+        hi = min top (imageBase loaded + fromIntegral (B.length (imageBytes loaded)))
+     in install lo (slice loaded lo (hi - lo)) original
+  Staged _ -> original
   Standalone owned -> install (timerEntry domain) timerStub
     (foldl (\current (address, size) -> install address (slice owned address size) current) original (extents domain))
   where
@@ -689,6 +869,9 @@ retainedStock domain payload = case payload of
     let allocated = [(lo, hi - lo) | Regions.Extent (GuestAddress lo) (GuestAddress hi) <- aggregateCarriers aggregate]
         overlaps (lo,size) (at,width) = lo < at + width && at < lo + size
      in filter (\extent -> not (any (overlaps extent) allocated)) (extents domain ++ retained domain)
+  Staged staged ->
+    let overlaps (lo,size) (at,width) = lo < at + width && at < lo + size
+     in filter (\extent -> not (any (overlaps extent) (timerExtent domain : stagedRuns staged))) (extents domain ++ retained domain)
   Standalone _ -> []
 
 functionSpans :: Domain -> ObservationRole -> Payload -> [(Word32, Word32)]
@@ -704,6 +887,23 @@ functionSpans domain role payload = case payload of
         cuts = sort (nub (concat [[at, at + size] | (at, size) <- spans]))
      in [(lo, hi - lo) | (lo,hi) <- zip cuts (drop 1 cuts), any (\(at,size) -> at <= lo && hi <= at + size) spans]
           ++ [bankSpan (aggregateBank aggregate)]
+  Staged staged | role == OwnedObservation ->
+    let overlaps (lo,size) (at,width) = lo < at + width && at < lo + size
+        kept = filter (\extent -> not (any (overlaps extent) (timerExtent domain : stagedRuns staged))) (extents domain ++ retained domain)
+        spans = stagedVeneers staged ++ kept ++ [timerExtent domain]
+        starts = nub (map fst spans)
+        merged = foldr absorb [] (sort spans)
+        absorb (at, size) ((next, width) : rest)
+          | at + size >= next = (at, max (at + size) (next + width) - at) : rest
+        absorb piece rest = piece : rest
+     in [ (lo, hi - lo)
+        | (at, size) <- merged
+        , let bounds = sort (nub (at : at + size : [start | start <- starts, start > at, start < at + size]))
+        , (lo, hi) <- zip bounds (drop 1 bounds) ]
+          ++ map bankSpan (stagedBanks staged)
+  Staged _ ->
+    let base = timerEntry domain - 0x1e8
+     in extents domain ++ retained domain ++ [(base, 0xc4), (base + 0xc4, 0xdc), (timerEntry domain, 0xe4)]
   Aggregate _ ->
     let base = timerEntry domain - 0x1e8
      in extents domain ++ retained domain ++ [(base, 0xc4), (base + 0xc4, 0xdc), (timerEntry domain, 0xe4)]
@@ -724,6 +924,7 @@ caseFor facts executing role loader payload one
           "Private compiler frames are not byte-compared. Dispatch checks selected-task arrival and the live S1 continuation, not the original service or receiver return. Handler callbacks enter SVC, not IRQ mode. Standalone timer receipts prove arguments; aggregate rows execute timer removal."
             ++ case payload of
               Aggregate _ -> " Extents outside the carrier union execute retained stock loader bytes."
+              Staged _ -> " The owned role boots the staged FFBOOT's loader A with its bank body; the timer is K1's in both the image and its timer cases, and the stock role's is stock."
               Standalone _ -> ""
       , caseEntry = wireAddress (GuestAddress entry)
       , caseExit = wireAddress (GuestAddress exitAddress)
@@ -733,7 +934,7 @@ caseFor facts executing role loader payload one
             ++ [mkRegion ident (wireAddress address) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wireAddress (GuestAddress exitAddress)) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes facts executing one)]
       , caseFunctions =
-          [(wireAddress (GuestAddress address), size) | (address, size) <- functionSpans executing role payload]
+          [(wireAddress (GuestAddress address), size) | (address, size) <- functionSpans executing role payload ++ wakerExtents executing one]
             ++ [(wireAddress (GuestAddress wakerStubBase), stubSize) | Just _ <- [caseWaker one]]
       , caseInitial = initialRegisters facts executing one
       , caseExpectedStatus = if caseBudget == Nothing then (if caseBoundary one == CallerReturn then Returned else StopAddress) else InstructionBudget
@@ -761,6 +962,9 @@ caseFor facts executing role loader payload one
       (OwnedObservation, Aggregate aggregate) ->
         let Agg.BankImage bankAt bankContent = aggregateBank aggregate
          in [mkRegion (RegionId "bank") (wireAddress (GuestAddress bankAt)) (B.length bankContent) ReadExecute bankContent]
+      (OwnedObservation, Staged staged) ->
+        [ mkRegion (RegionId ("bank" ++ if index == 0 then "" else "-" ++ show index)) (wireAddress (GuestAddress bankAt)) (B.length bankContent) ReadExecute bankContent
+        | (index, Agg.BankImage bankAt bankContent) <- zip [0 :: Int ..] (stagedBanks staged) ]
       _ -> []
     dataPages = pages facts one
     words' = layoutWords facts one ++ [poke (dfHandlerContext (domainFacts facts executing)) (if caseInvocation one `elem` [HandlerCallback, HandlerContext] then 1 else 0)] ++ caseWords one
@@ -812,7 +1016,7 @@ stubWords facts executing waker = assembleStub wakerStubBase (prologue ++ argume
       , StubWord 0xf1080080
       ]
         ++ case wakerTarget waker of
-          WakerTick _ ->
+          target | target `elem` [WakerInterruptWake, WakerHandlerRelease] || isTick target ->
             [ StubWord (movw 3 (handler .&. 0xffff))
             , StubWord (movt 3 (handler `shiftR` 16))
             , StubWord 0xe3a00001
@@ -829,6 +1033,14 @@ stubWords facts executing waker = assembleStub wakerStubBase (prologue ++ argume
       WakerTick count -> replicate count (StubBranchLink (tickEntry executing)) ++ handlerTail
       WakerSet -> [StubBranchLink (entryAddress executing SetFlag)] ++ driverTail
       WakerDelete -> [StubBranchLink (entryAddress executing Delete)] ++ driverTail
+      WakerRelease -> [StubBranchLink (fst (releaseWait executing))] ++ driverTail
+      WakerWake -> [StubBranchLink (fst (wakeTask executing))] ++ driverTail
+      WakerInterruptWake -> [StubBranchLink (fst (interruptWake executing))] ++ handlerTail
+      WakerHandlerRelease -> [StubBranchLink (fst (handlerRelease executing))] ++ handlerTail
+      WakerRequeue ->
+        [StubBranchLink (fst (priorityChange executing))]
+          ++ concatMap argumentWord [(R0, (dfId (domainFacts facts executing) `shiftL` 16) .|. 1), (R1, 0x11)]
+          ++ [StubBranchLink (entryAddress executing SetFlag)] ++ driverTail
     handlerTail =
       [ StubWord (movw 3 (handler .&. 0xffff))
       , StubWord (movt 3 (handler `shiftR` 16))
@@ -844,6 +1056,10 @@ stubWords facts executing waker = assembleStub wakerStubBase (prologue ++ argume
       , StubBranchLink (dispatcherEntry executing)
       , StubWord 0xeafffffe
       ]
+
+isTick :: WakerTarget -> Bool
+isTick (WakerTick _) = True
+isTick _ = False
 
 assembleStub :: Word32 -> [StubInstruction] -> [Word32]
 assembleStub base = go base
@@ -890,7 +1106,7 @@ initialRegisters facts executing one =
         WaitBlock owner -> dfId (domainFacts facts owner)
         WaitBlockTimed owner -> dfId (domainFacts facts owner)
         Check _ -> flagControl facts executing 1
-      DirectEntry direct -> (dfId (domainFacts facts (directDomain direct)) `shiftL` 16) .|. 1
+      DirectEntry direct -> maybe ((dfId (domainFacts facts (directDomain direct)) `shiftL` 16) .|. 1) id (lookup R0 (caseArguments one))
     value register = maybe (seed register) id (lookup register (caseArguments one))
 
 emittedId :: Domain -> Case -> String
@@ -959,7 +1175,7 @@ compareFamily facts executing payload one description stock owned =
         _ -> Nothing
     expectedResume _ = Just (resumeEntry executing)
     inOwnedCode role address = any (\(base,size) -> base <= address && address < base+size) (functionSpans executing role payload)
-    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId (["stack","target-stack","waker-stack"] ++ ["timer-seam" | Just _ <- [caseWaker one]])]
+    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId (["stack","target-stack","waker-stack","flag-progress","helper-progress"] ++ ["timer-seam" | Just _ <- [caseWaker one]])]
     memory observation = M.fromList [(ident, normalizeTimer ident (normalize ident bytes)) | (ident,bytes) <- nativeMemory observation, ident `elem` compared]
     normalize ident bytes
       | caseBoundary one == TaskArrival && ident == region =
@@ -973,9 +1189,16 @@ compareFamily facts executing payload one description stock owned =
             ([ savedSpAddress, savedPcAddress
              , taskAt facts executing wakerSlot + factsTaskSavedSp facts
              , taskAt facts executing wakerSlot + factsTaskResumePc facts
-             ] ++ [dfFlagTimers (domainFacts facts executing) | WakerTick _ <- [wakerTarget waker]])
+             ] ++ [dfFlagTimers (domainFacts facts executing) | WakerTick _ <- [wakerTarget waker]]
+               ++ [timerEntry' | timed, timerEntry' <- [dfFlagTimers (domainFacts facts executing), sleepTimer executing]])
       | otherwise = bytes
     region = RegionId (if executing == DomainA then "kernel-a" else "kernel-b")
+    -- A waited timer K1 removed or expired: K1 clears the entry's index word and stock leaves it (the same
+    -- declared difference).
+    timed = case caseCall one of
+      ObjectService TimedWait _ -> any (> 0) (take 1 (caseStackArguments one))
+      DirectEntry (TimedSleep _) -> any (\(register, value) -> register == R0 && value > 0 && value < 0x80000000) (caseArguments one)
+      _ -> False
     (GuestAddress kernelBase, _) = kernelBounds facts executing
     offsetOf address = fromIntegral (address - kernelBase)
     clear bytes offset = B.take offset bytes <> word32le 0 <> B.drop (offset + 4) bytes
@@ -1021,7 +1244,10 @@ compareFamily facts executing payload one description stock owned =
       ObjectService family objectDomain
         | family `elem` [Create, Delete, MailboxCreate, MailboxDelete] -> []
         | otherwise -> objectInterval objectDomain ++ nesting objectDomain
-      DirectEntry direct -> objectInterval (directDomain direct)
+      DirectEntry direct
+        | Just _ <- serviceExtent executing direct ->
+            ["scheduler lock or its release barrier differs" | lockInterval events (GuestAddress (dfSchedulerLock (domainFacts facts executing))) == Nothing]
+        | otherwise -> objectInterval (directDomain direct)
       where
         objectInterval objectDomain =
           let objectLock = GuestAddress (dfObjectLock (domainFacts facts objectDomain))
@@ -1044,7 +1270,7 @@ compareFamily facts executing payload one description stock owned =
             ([(index,_)], Just (acquired,released)) ->
               ["notification is outside the waiter scheduler lock" | not (acquired < index && index < released)]
                 ++ ["notification has no completion DSB" | not (any (\(after,event) -> released < after && event == OrderedBarrier Dsb) (zip [0::Int ..] events))]
-                ++ ["owned notification has no preceding DSB" | role == OwnedObservation, not (any (\(before,event) -> before < index && event == OrderedBarrier Dsb) (zip [0::Int ..] events))]
+                ++ ["owned notification has no preceding DSB" | role == OwnedObservation, not (isStaged payload), not (any (\(before,event) -> before < index && event == OrderedBarrier Dsb) (zip [0::Int ..] events))]
             _ -> ["notification or waiter scheduler lock is missing"]
     timerChecks events = case caseTimer one of
       Nothing -> ["unexpected timer removal" | not (null (writes events (GuestAddress receiptAddress))) || not (null (writes events (GuestAddress (receiptAddress+4))))]
@@ -1101,6 +1327,7 @@ semanticControls facts domain payload one spec stock owned =
 
 storageGuards :: Payload -> CaseSpec -> [CaseSpec]
 storageGuards (Standalone _) _ = []
+storageGuards (Staged _) _ = []
 storageGuards (Aggregate aggregate) spec =
   let probeAddress = 0x00957000
       readonly = [Agg.placementAddress p | p <- aggregatePlacements aggregate, Agg.placementBytes p >= 4, not (Agg.placementExecutable p)]
@@ -1125,7 +1352,13 @@ storageGuardResult spec observation =
 
 runFamily :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Payload -> IO FamilyRun
 runFamily runner cacheRoot directory facts executing stock owned = do
-  let selected = map (bindTimer facts executing owned) (cases facts executing)
+  let staged = isStaged owned
+      chosen = [ if staged then one {caseFlagPage = True} else one
+               | one <- cases facts executing
+               , if helpersStaged owned then not (helperDropped one)
+                 else if staged then not (stagedDropped one) && caseIdText (caseName one) `notElem` helperRows
+                 else caseIdText (caseName one) `notElem` stagedRows ++ helperRows ]
+      selected = map (bindTimer facts executing owned) chosen
       stockPayload = case owned of Standalone _ -> Standalone stock; _ -> owned
       stockCases = [(one,caseFor facts executing StockObservation stock stockPayload one) | one <- selected]
       ownedCases = [(one,caseFor facts executing OwnedObservation stock owned one) | one <- selected]
@@ -1134,7 +1367,11 @@ runFamily runner cacheRoot directory facts executing stock owned = do
   (stockReuse, stockRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner stockBatch
   (ownedReuse, ownedRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner ownedBatch
   let reference = M.fromList [(caseIdText ident,observation) | (ident,observation) <- stockRaw]
-      subject = M.fromList [(caseIdText ident,observation) | (ident,observation) <- ownedRaw]
+      -- K9's acquire stores its return address in the lock words, stock's 1.
+      declared = case owned of
+        Staged image -> underStockValue (acquireSitesIn ((imageBase (stagedLoader image),imageBytes (stagedLoader image)) : [(at,bytes) | Agg.BankImage at bytes <- stagedBanks image])) schedulerLocks
+        _ -> const id
+      subject = M.fromList [(caseIdText ident,declared description observation) | ((_,description),(ident,observation)) <- zip ownedCases ownedRaw]
   results <- forM stockCases $ \(one,description) -> do
     let ident = emittedId executing one
     pure (caseIdText (caseName one),case (M.lookup ident reference,M.lookup ident subject) of

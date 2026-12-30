@@ -22,12 +22,13 @@ import Replacement.ExecutableLoading.Image4Classes
 import Replacement.FixedImage.Layout
 import Replacement.FixedImage.Record
 import qualified Replacement.DisplayScanout.Artifact as Scanout
+import qualified Replacement.Saclac.Artifact as Saclac
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
-data Entry = LoaderInit | LoaderRequest | LoaderCancel | DecoderInit | DecoderFeed | DecoderProgress | DecoderComplete | DecoderFinish
+data Entry = LoaderInit | LoaderRequest | LoaderCancel | WorkerReceive | DecoderInit | DecoderFeed | DecoderProgress | DecoderComplete | DecoderFinish
   deriving (Bounded, Enum, Show)
 
 entryName :: Entry -> String
@@ -35,6 +36,7 @@ entryName entry = case entry of
   LoaderInit -> "xm1_loading_startup"
   LoaderRequest -> "xm1_loading_legacy_request"
   LoaderCancel -> "xm1_loading_legacy_cancel"
+  WorkerReceive -> "xm1_loading_overlay_receive"
   DecoderInit -> "xm1_decoder_init"
   DecoderFeed -> "xm1_decoder_feed"
   DecoderProgress -> "xm1_decoder_progress"
@@ -46,6 +48,7 @@ entryAddress entry = case entry of
   LoaderInit -> 0x73ac74
   LoaderRequest -> 0x73ac94
   LoaderCancel -> 0x73aca4
+  WorkerReceive -> 0x73bd1c
   DecoderInit -> 0x6ae360
   DecoderFeed -> 0x6ae500
   DecoderProgress -> 0x6ae1dc
@@ -78,11 +81,14 @@ linked bodyPath symbolsPath = do
     H.ensure (F.symbolAddress exported >= start && F.symbolAddress exported < end && F.symbolAddress exported .&. 3 == 0 && F.symbolSize exported > 0) "loading/decoder entry leaves contiguous body"
   pure (body, symbols, bssStart, bssEnd)
 
-branch :: Word32 -> Word32 -> IO Word32
-branch site target = do
-  let offset = toInteger target - toInteger site - 8
-  H.ensure (offset `mod` 4 == 0 && offset >= -0x2000000 && offset < 0x2000000) "entry veneer leaves A32 branch range"
-  pure (0xea000000 .|. (fromInteger (offset `div` 4) .&. 0xffffff))
+branch :: Entry -> Word32 -> IO Word32
+branch entry target = do
+  let offset = toInteger target - toInteger (entryAddress entry) - 8
+      opcode = case entry of
+        WorkerReceive -> 0xeb000000
+        _ -> 0xea000000
+  H.ensure (offset `mod` 4 == 0 && offset >= -0x2000000 && offset < 0x2000000) "entry publication leaves A32 branch range"
+  pure (opcode .|. (fromInteger (offset `div` 4) .&. 0xffffff))
 
 readRows :: B.ByteString -> IO [Publication]
 readRows bytes = do
@@ -122,31 +128,48 @@ main = do
           image4Rows = [row | row@(Publication Image4 _ _ _) <- rows]
       veneers <- forM [minBound .. maxBound :: Entry] $ \entry -> do
         target <- F.symbolAddress <$> symbol symbols (entryName entry)
-        new <- branch (entryAddress entry) target
+        new <- branch entry target
         pure (Publication Image4 (entryAddress entry) (word (entryAddress entry)) new)
       scanoutSymbols <- H.readRegular (64 * 1024 * 1024) symbolsPath
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
       renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes)
       heapBreak <- either H.failH pure (heapBreakRows elf image4Rows)
-      classes <- either H.failH pure (classifyImage4 (Expected veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
+      startup <- either H.failH pure (Saclac.startupPlainPublications symbols)
+      let startup4 = [row | row@(Publication Image4 _ _ _) <- startup]
+          startup5 = [row | row@(Publication Image5 _ _ _) <- startup]
+      forM_ startup $ \row -> H.ensure (row `elem` rows) "startup call binding is absent from the publication list"
+      classes <- either H.failH pure (classifyImage4 (Expected (veneers ++ startup4) [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
       expected <- either (H.failH . show) pure (applyPublications Image4 (LoadAddress 0x61c400) (reservationPublications ++ rows) image)
       candidate <- H.readRegular (64 * 1024 * 1024) candidatePath
       parsed <- either H.failH pure (U.parseContainer candidate)
       H.ensure (all U.checkPassed (U.checks parsed ++ U.carriedChecks parsed)) "candidate container checks differ"
-      work <- getEnv "XM1_RUN_WORK"
-      H.withTemporaryAt work "loading-contract-" $ \temporary -> do
-        let record = U.partRecord4 (U.parsedParts parsed)
-            stream = temporary </> "image4-record.bin"
-            decoded = temporary </> "image4.bin"
-        B.writeFile stream (B.map complement (U.serializeRecord record))
-        (timed, status, _, errors) <- H.runBounded 1800000000 1048576 decoder [stream, "0", decoded, show (U.recDecodedSize (U.recHeader record))] B.empty
-        H.ensure (not timed && status == ExitSuccess) ("image4 decode failed: " ++ C.unpack errors)
-        actual <- H.readRegular 0x400000 decoded
-        H.ensure (actual == expected) "candidate image4 differs from canonical source plus exact publications"
       let parts = U.parsedParts parsed
+          record5 = U.partRecord5 parts
+          image5Bytes = 0x4f1e60
+      plain <- either H.failH pure (U.extractPlain parts)
+      let plainBytes = U.mediaImageBytes plain
+      H.ensure (B.length plainBytes == 0x360000) "candidate plain extent differs"
       image5 <- case filter ((== 5) . U.segId) (U.partSegments parts) of
         [segment] -> pure segment
         _ -> H.failH "candidate lacks unique image5 segment"
+      H.ensure (U.segLoad image5 == 0xbf1a00 && U.recDecodedSize (U.recHeader record5) == image5Bytes)
+        "candidate image5 decoded extent differs"
+      work <- getEnv "XM1_RUN_WORK"
+      image5Digest <- H.withTemporaryAt work "loading-contract-" $ \temporary -> do
+        let decode label limit record = do
+              let stream = temporary </> (label ++ "-record.bin")
+                  decoded = temporary </> (label ++ ".bin")
+              B.writeFile stream (B.map complement (U.serializeRecord record))
+              (timed, status, _, errors) <- H.runBounded 1800000000 1048576 decoder [stream, "0", decoded, show (U.recDecodedSize (U.recHeader record))] B.empty
+              H.ensure (not timed && status == ExitSuccess) (label ++ " decode failed: " ++ C.unpack errors)
+              H.readRegular limit decoded
+        actual <- decode "image4" 0x400000 (U.partRecord4 parts)
+        H.ensure (actual == expected) "candidate image4 differs from canonical source plus exact publications"
+        actual5 <- decode "image5" (fromIntegral image5Bytes) record5
+        H.ensure (B.length actual5 == fromIntegral image5Bytes) "candidate image5 decode returned a different extent"
+        forM_ startup5 $ \(Publication _ site _ branchWord) ->
+          H.ensure (U.word32At actual5 (fromIntegral (site - 0xbf1a00)) == branchWord) "candidate image5 startup replay call differs"
+        pure (identity actual5)
       let postStart = toInteger (U.segFlash image5) + toInteger U.recordHeaderBytes + toInteger (B.length (U.recStream (U.partRecord5 parts)))
           offset = toInteger recordFlash - postStart
           recordLength = fromIntegral headerBytes + B.length body
@@ -157,20 +180,38 @@ main = do
       exports <- forM [minBound .. maxBound :: Entry] $ \entry -> do
         value <- symbol symbols (entryName entry)
         pure (object ["kind" .= show entry, "symbol" .= entryName entry, "veneer" .= entryAddress entry, "address" .= F.symbolAddress value, "bytes" .= F.symbolSize value])
+      receipts <- forM [("final_offer", "XM1_LOADING_PLAIN_FINAL_OFFER", 4),
+                        ("notice", "XM1_LOADING_PLAIN_NOTICE", 8),
+                        ("final_cycle", "XM1_LOADING_PLAIN_FINAL_CYCLE", 4)] $ \(field, name, size) -> do
+        value <- symbol symbols name
+        let address = F.symbolAddress value
+        H.ensure (address >= bssStart && address <= bssEnd && bssEnd - address >= size && F.symbolSize value == size)
+          ("plain publication receipt leaves fixed BSS: " ++ name)
+        pure (field .= address)
+      startupState <- if null startup then pure Nothing else do
+        value <- symbol symbols "XM1_LOADING_STARTUP_PLAIN"
+        let address = F.symbolAddress value
+        H.ensure (address >= bssStart && address <= bssEnd && bssEnd - address >= 16 && F.symbolSize value == 16)
+          "plain startup state leaves fixed BSS"
+        pure (Just address)
       symbolBytes <- H.readRegular (64 * 1024 * 1024) symbolsPath
       B.writeFile output (encodeCanonical (object
-        [ "schema" .= (1 :: Int)
+        [ "schema" .= (3 :: Int)
         , "composition" .= ("root-fixed-bank" :: String)
         , "firmware_sha256" .= identity source
         , "staging_dat_sha256" .= identity staging
         , "candidate_dat_sha256" .= identity candidate
         , "candidate_image4_sha256" .= identity expected
+        , "candidate_image5_sha256" .= image5Digest
+        , "candidate_plain_sha256" .= identity plainBytes
         , "body_sha256" .= identity body
         , "symbols_sha256" .= identity symbolBytes
         , "body_bytes" .= B.length body
         , "body_start" .= (imageBase + headerBytes)
         , "bss" .= [bssStart, bssEnd]
         , "entries" .= exports
+        , "plain_receipt" .= object receipts
+        , "plain_startup_state" .= startupState
         , "publications" .= rowsValue (reservationPublications ++ rows)
         , "render_unit_publications" .= rowsValue (classRenderUnit classes)
         , "heap_break_publications" .= rowsValue (classHeapBreak classes)

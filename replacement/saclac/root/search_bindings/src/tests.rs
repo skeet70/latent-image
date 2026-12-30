@@ -288,13 +288,11 @@ impl Fixture {
             (0x1004ce0, 0),
             (0xee9ab0, 10000),
             (0xee99f0, 0),
-            (0xee9928, 0),
             (0xf77ef8, 3),
             (0xf784f8, 10),
             (0xf78d24, 30),
             (0xf46c20, 0),
             (0xfeaacc, 0),
-            (0x6b7830, 0x80008000),
             (0x6b7840, 0),
             (0x1110918, 0),
             (0x64744c, 0),
@@ -310,6 +308,8 @@ impl Fixture {
             (0xfea7bc, vec![6]),
             (0xf77c8c, vec![11]),
             (0x7257a8, vec![123]),
+            (0xee9928, vec![0]),
+            (0x6b7830, vec![0x80008000]),
         ] {
             machine.reply(address, words(&values));
         }
@@ -326,7 +326,7 @@ impl Fixture {
         machine.scalar(0x7461a8, 0);
         machine.scalar(0x747408, 0);
         machine.scalar(0x749be4, 0);
-        machine.scalar(0xee97f0, 100);
+        machine.reply(0xee97f0, words(&[100]));
         let mut snapshot = vec![0; xm1_saclac_focus_search::stock::intake::FRAME_SNAPSHOT_BYTES];
         for (at, value) in [
             (0, 5),
@@ -658,6 +658,28 @@ fn s1_frames_are_evaluated_once_and_cancel_drains_before_release() {
         ChildOutcome::Complete
     );
     assert!(!observer.calls().iter().any(|c| c.0 == 0xf46c20));
+}
+
+/// Each entry answers 0, its status, and stores a different word.
+#[test]
+fn stored_results_are_read_from_the_output_word_and_not_the_status() {
+    let mut f = Fixture::new();
+    let machine = f.machine.clone();
+    for (entry, value) in [(0x6b7830, 0x0123_4567), (0xee9928, 830), (0xee97f0, 996)] {
+        machine.reply(entry, words(&[value]));
+    }
+    let mut peers = ();
+    let record = RecordBinding::new(f.record);
+    let bindings = RefCell::new(Bindings::new(&mut f.machine, &mut f.records, &mut f.entries, &mut peers, &mut f.state));
+    let mut ports = Session::new(&bindings, &record);
+    assert_eq!(Platform::angular_rate(&mut ports), 0x0123_4567);
+    assert_eq!(Platform::contrast_log(&mut ports, 1000), 830);
+    machine.scalar(0xef74e4, 40);
+    assert_eq!(xm1_saclac_focus_search::intake::RecordReads::converted_decade(&mut ports), 40);
+    assert_eq!(machine.calls().last(), Some(&(0xef74e4, vec![1])), "an unselected record's grid layout is 1");
+    let mut tables = super::calc::Tables(&machine);
+    assert_eq!(xm1_saclac_calc::adjust::peak::Logarithms::centi_log2(&mut tables, 1000), Some(996));
+    assert_eq!(xm1_saclac_calc::adjust::peak::Logarithms::centi_log2(&mut tables, 0), None);
 }
 
 #[test]

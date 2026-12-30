@@ -40,6 +40,11 @@ let
     # completion before the first is acknowledged stops as an unsupported
     # overrun. The one-frame transfer clocks stay declared assumptions
     # (E-XM1-IMAGE-PIPELINE-EVENT-BOUNDARY-150); see the patch header.
+    # The exception-entry patch takes the ARMv7-R supervisor call, undefined
+    # (UDF and disabled VFP) and PMSAv7 permission abort exceptions through one
+    # entry, whose laws are emulator premises from the architecture.
+    # The ARM exit patch clears the flag a Thumb IT block leaves set, so ARM
+    # instruction hooks that replace their instruction take effect.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -61,6 +66,8 @@ let
       ./fujimod-lz-diagnostics.patch
       ./fujimod-code-tracker-invalidation.patch
       ./fujimod-frame-edge-completion.patch
+      ./fujimod-rprofile-exception-entry.patch
+      ./fujimod-arm-exit-after-it.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's

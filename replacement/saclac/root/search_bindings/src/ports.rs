@@ -12,7 +12,7 @@ use xm1_saclac_calc::adjust::{
     peak::{self, PeakCurve},
     scan_drive, search_targets,
 };
-use xm1_saclac_calc::profile::selection_code;
+use xm1_saclac_calc::profile::{selection_code, Profile};
 use xm1_saclac_config::{
     channel, limits,
     ports::RangeQuery,
@@ -42,6 +42,8 @@ use xm1_saclac_profile_records::stock::{
     },
 };
 use xm1_saclac_profile_records::{Memory, SharedHeaderByte, StatisticsInUse, StockEntries};
+#[cfg(xm1_root_placed)]
+use xm1_saclac_shared::lens_entries::LensEntry;
 use xm1_saclac_shared::settings::Channel;
 use xm1_saclac_shared::stock::Machine;
 
@@ -85,6 +87,12 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Session<'_, '_, M, R, E, P> {
     }
     fn enter(&self, entry: stock::Entry, args: &[u32]) -> u32 {
         call(&*self.bindings.borrow().machine, entry, args)
+    }
+    /// The word an entry stores through its `out(0)` argument.
+    fn stored_word(&self, entry: stock::Entry, args: &[xm1_saclac_shared::stock::Argument]) -> u32 {
+        let mut bytes = [0; 4];
+        buffer(&*self.bindings.borrow().machine, entry, args, &mut bytes);
+        stock::word(&bytes, 0)
     }
     fn snapshot(&self) -> [u8; xm1_saclac_focus_search::stock::intake::FRAME_SNAPSHOT_BYTES] {
         let mut bytes = [0; xm1_saclac_focus_search::stock::intake::FRAME_SNAPSHOT_BYTES];
@@ -510,7 +518,7 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         search_targets::fell_from_peak(&mut Tables(&*self.bindings.borrow().machine), series)
     }
     fn contrast_log(&mut self, value: u32) -> u32 {
-        self.enter(stock::CONTRAST_LOG, &[value])
+        self.stored_word(stock::CONTRAST_LOG, &[w(value), out(0)])
     }
     fn fit_peak(&mut self, points: [FitPoint; 3]) -> LensPosition {
         let b = self.bindings.borrow();
@@ -616,10 +624,7 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         table::primary_rounded_word(&area, TableStep(parameter % table::bank_size(&area))) as u16
     }
     fn ticks(&mut self) -> u32 {
-        let b = self.bindings.borrow();
-        let mut bytes = [0; 4];
-        buffer(&*b.machine, stock::TICKS, &[out(0)], &mut bytes);
-        stock::word(&bytes, 0)
+        self.stored_word(stock::TICKS, &[out(0)])
     }
     fn append_focus_log(&mut self, log: &FocusLog) {
         stock::append_log(&mut *self.bindings.borrow_mut().machine, log);
@@ -630,11 +635,24 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
     fn show_debug_text(&mut self, text: &[u8], column: u8, row: u8) {
         stock::debug_text(&*self.bindings.borrow().machine, text, column, row);
     }
+    #[cfg(not(xm1_root_placed))]
     fn angular_rate(&mut self) -> u32 {
-        self.enter(stock::ANGULAR_RATE, &[])
+        self.stored_word(stock::ANGULAR_RATE, &[out(0)])
     }
+    #[cfg(not(xm1_root_placed))]
     fn request_angular_rate(&mut self) {
         self.enter(stock::REQUEST_ANGULAR_RATE, &[]);
+    }
+    /// 0, stock's failed reading, when withheld.
+    #[cfg(xm1_root_placed)]
+    fn angular_rate(&mut self) -> u32 {
+        let mut bytes = [0; 4];
+        let _ = self.bindings.borrow().machine.enter_lens_with(LensEntry::ReadAngularRate, &[out(0)], &mut bytes);
+        stock::word(&bytes, 0)
+    }
+    #[cfg(xm1_root_placed)]
+    fn request_angular_rate(&mut self) {
+        let _ = self.bindings.borrow().machine.enter_lens(LensEntry::RequestAngularRate, &[]);
     }
     fn stage(&mut self) -> StageRecord {
         stock::stage(&self.bytes(&group_15::AT_074C))
@@ -718,7 +736,11 @@ impl<M: Machine, R: Memory, E: StockEntries, P> RecordReads for Session<'_, '_, 
         [stock::word(&bytes, 0), stock::word(&bytes, 4)]
     }
     fn converted_decade(&mut self) -> u16 {
-        self.enter(stock::CONVERTED_DECADE, &[]) as u16
+        let layout = {
+            let b = &mut *self.bindings.borrow_mut();
+            Profile::new(&*b.records, &mut *b.entries).grid_layout(self.handle())
+        };
+        self.enter(stock::CONVERTED_DECADE, &[u32::from(layout)]) as u16
     }
     fn zone_limit(&mut self, zone: Zone) -> i16 {
         self.enter(stock::ZONE_LIMIT, &[zone.0]) as i16

@@ -153,7 +153,7 @@ pub(crate) fn ready(core: usize) -> bool {
 /// without initialising the trace, and a later clean (the lazy initialisation's) would otherwise
 /// write zero-filled dirty lines over their counts.
 #[cfg(target_arch = "arm")]
-pub fn prepare() { clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES); }
+pub fn prepare() { #[cfg(not(xm1_trace_null))] clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES); }
 
 /// DCCIMVAC per 32-byte line over `[start, start + bytes)`, then DSB.
 #[cfg(target_arch = "arm")]
@@ -168,8 +168,7 @@ fn clean_invalidate(start: usize, bytes: usize) {
     unsafe { core::arch::asm!("dsb", options(nostack, preserves_flags)) };
 }
 
-/// C entries for assembly paths. A kind outside 1..=13 or a counter past the table is dropped and
-/// counted in the core's `rejected` (`Trace::record`, `Trace::count`).
+/// Unsupported kinds and out-of-range counters are dropped and counted in the core's `rejected`.
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_trace_record(site: u32, kind: u32, context: u32, a: u32, b: u32) {
@@ -238,7 +237,7 @@ extern "C" {
 /// 0 once both loaders have started (any bank entry); a word already naming the hook is left. A
 /// loader that registers its hook later replaces this one, and its core records nothing.
 #[cfg(target_arch = "arm")]
-pub fn install_exception_hooks() {
+pub fn install_exception_hooks() { if cfg!(xm1_trace_null) { return; }
     let entry = xm1_trace_exception_hook as unsafe extern "C" fn() as usize as u32;
     masked(|_| {
         if !ready(current_core()) {
@@ -442,7 +441,7 @@ fn refresh_handler_mark(core: usize, now: u32) {
 /// core 0, the marks of the bank's painted stacks (task 43's, the menu engine's), read through
 /// core 0's own cached view. Milestones call it; the bank may call it at any other point.
 #[cfg(target_arch = "arm")]
-pub fn refresh_stack_marks() {
+pub fn refresh_stack_marks() { if cfg!(xm1_trace_null) { return; }
     let core = current_core();
     paint_handler_stack(core);
     let now = clock();

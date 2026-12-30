@@ -21,8 +21,6 @@ module Replacement.PlaybackActor.Actor
   , message119Sent
   , CopySite (..)
   , messageCopies
-  , appCopyLoads
-  , appCopyStores
   , provenanceMemory
   ) where
 
@@ -254,11 +252,6 @@ requestCopies =
   , 0x01249864, 0x012499c4, 0x012499fc, 0x01249a20, 0x01249a44, 0x01249a68, 0x01249a84, 0x01249ab0
   , 0x01249adc
   ]
-
--- | The loads and stores of `0x722054`; it branches only on its addresses and length.
-appCopyLoads, appCopyStores :: [Word32]
-appCopyLoads = [0x00722080, 0x007220c4, 0x007220e8, 0x00722130, 0x00722150, 0x0072215c]
-appCopyStores = [0x00722084, 0x007220c8, 0x007220ec, 0x00722134, 0x00722154, 0x00722160]
 
 -- | Physical memory every observation watches for reads and writes of the message: the
 -- builder's frames on the task-1 stack (payload at 0x00a4cb04 or 0x00a4cb14 on the card routes),

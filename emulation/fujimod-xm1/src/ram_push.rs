@@ -35,7 +35,6 @@ use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
-use fujimod_emulator_exr2_serial::spi::SpiController;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -973,12 +972,6 @@ enum NandExport {
     Refused { reason: NandExportRefusal },
 }
 
-/// The backup companion: the register file behind `serial_spi1`'s clocked route.
-const BACKUP_NODE: &str = "serial_spi1";
-
-/// `ClockOptions` of FujiMod's serial register file, as its fingerprint carries it.
-#[derive(Deserialize)]
-struct BackupClock { registers: [u8; 4], initial_seconds: u32, ticks_per_second: u64, maximum_seconds: u32, started: u64 }
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct PressName {
@@ -1301,24 +1294,10 @@ impl Server {
             return Err("backup export requires a guest with no capture or rendezvous in flight".into());
         }
         let machine = &self.bridge.machine;
-        let node = machine.session.node(BACKUP_NODE)?;
-        let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
         let now = machine.session.board.now();
-        let clocked: Vec<&Value> = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
-            .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null()).collect();
-        let [part] = clocked.as_slice() else {
-            return Err(format!("{BACKUP_NODE} has no single clocked register file"));
-        };
-        let decode = |field: &str| part[field].clone();
-        let clock: BackupClock = serde_json::from_value(decode("clock")).map_err(|e| e.to_string())?;
-        let values: Vec<u8> = serde_json::from_value(decode("values")).map_err(|e| e.to_string())?;
-        let present: Vec<bool> = serde_json::from_value(decode("present")).map_err(|e| e.to_string())?;
-        let registers: Vec<(usize, u8)> = values.iter().zip(&present).enumerate()
-            .filter(|(_, (_, present))| **present).map(|(address, (value, _))| (address, *value)).collect();
-        let seconds = (u64::from(clock.initial_seconds) + now.saturating_sub(clock.started) / clock.ticks_per_second)
-            .min(u64::from(clock.maximum_seconds));
-        let export = json!({"node": BACKUP_NODE, "registers": registers,
-            "clock": {"registers": clock.registers, "seconds": seconds},
+        let backup = crate::bridge::companion_backup(machine)?;
+        let export = json!({"node": crate::bridge::BACKUP_NODE, "registers": backup.registers,
+            "clock": {"registers": backup.clock.registers, "seconds": backup.clock.seconds_at(now)},
             "board_ticks": now, "instructions": machine.instructions(), "inputs": self.key.inputs});
         let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.output).map_err(|e| e.to_string())?;
@@ -1784,8 +1763,13 @@ impl Server {
             }
             Request::Enumerate => {
                 let enumeration = self.bridge.enumerate_attached()?;
-                json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
-                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
+                let reply = json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
+                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()});
+                if self.attachment.configuration.is_empty() {
+                    self.attachment.device = enumeration.device;
+                    self.attachment.configuration = enumeration.configuration;
+                }
+                reply
             }
             Request::TraceSites { sites, reads, task, pauses } => {
                 let mut normalized = BTreeMap::new();
@@ -2324,6 +2308,7 @@ impl Server {
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
             "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
+            "retired": self.bridge.machine.retired.receipt(),
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
             receipt["second_filter_scenario"] = scenario;
@@ -2521,6 +2506,12 @@ fn drive() -> Result<(), String> {
     fujimod_emulator_models::register();
     if command_args.first().is_some_and(|command| command == "observe-sd-rom") {
         return fujimod_xm1::sd_rom_observe::run(&command_args[1..]);
+    }
+    if command_args.first().is_some_and(|command| command == "observe-startup-journal") {
+        return fujimod_xm1::sd_rom_observe::run_startup_journal(&command_args[1..]);
+    }
+    if command_args.first().is_some_and(|command| command == "observe-native-run") {
+        return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
     }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
@@ -2788,6 +2779,14 @@ fn drive() -> Result<(), String> {
     };
     let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
     server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
+    if let Some(watch) = native_app.take_if(|watch| watch.ends_at_ready()) {
+        let path = server.output.join("native-application.json");
+        watch.finish(&server.bridge.machine, &server.output, None)?;
+        server.attachment.pre_attach["application_observation"] = json!({
+            "end": "ready", "tick": server.bridge.machine.session.board.now(),
+            "instructions": server.bridge.machine.instructions(), "sha256": sha256(&read(&path)?),
+        });
+    }
     let result = server.serve();
     if let Some(watch) = native_app {
         watch.finish(&server.bridge.machine, &server.output, result.as_ref().err().map(String::as_str))?;

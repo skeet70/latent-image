@@ -9,7 +9,9 @@ import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (isJust)
-import Data.List (intercalate)
+import Data.List (intercalate, sort)
+import Data.Word (Word32)
+import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.SuiteAudit (word32Hex)
@@ -21,7 +23,7 @@ import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
 import System.FilePath ((</>), takeDirectory)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
-import Replacement.RtosSemaphore.Oracle (Domain (..), Image (..), Run (..), extents, parseFacts, runCases, runControls, runDomain, runFamily, runReuse)
+import Replacement.RtosSemaphore.Oracle (Domain (..), Image (..), Run (..), Staged (..), extents, parseFacts, runCases, runControls, runDomain, runFamily, runReuse)
 
 main :: IO ()
 main = do
@@ -34,8 +36,14 @@ main = do
   layoutPath <- required "--layout"
   loaderA <- required "--loader-a"
   loaderB <- required "--loader-b"
-  ownedA <- required "--owned-a-bin"
-  ownedB <- required "--owned-b-bin"
+  -- K3: the owned role boots the staged FFBOOT's loader A with its bank body, named by the K3 link symbols.
+  -- Loader B is stock in K3 and is not run.
+  stagedFfboot <- optional "--staged-ffboot"
+  stagedSymbols <- optional "--staged-symbols"
+  helperSymbols <- optional "--staged-helper-symbols"
+  let staged = isJust stagedFfboot
+  ownedA <- maybe (required "--owned-a-bin") pure stagedFfboot
+  ownedB <- if staged then pure loaderB else required "--owned-b-bin"
   symbolsAPath <- optional "--symbols-a"
   symbolsBPath <- optional "--symbols-b"
   placementsAPath <- optional "--placements-a"
@@ -95,9 +103,18 @@ main = do
   wrongDigestB <- traverse (fmap sha256Hex . sha256File) (if isJust wrongBankPath then wrongBankPath else wrongBPath)
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
-  let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing
-      stockB = Image 0xd0000 loaderBBytes [] [] [] 0 Nothing
-      ownedAImage = ownedImage DomainA ownedABytes symbolsA placementsA carriers bank
+  stagedTable <- traverse readFile stagedSymbols
+  helperTable <- traverse readFile helperSymbols
+  stagedA <- case (stagedFfboot, stagedTable) of
+    (Just _, Just table) -> do
+      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` (repeated) add each slice's bank body.
+      sliceTables <- mapM B.readFile =<< repeatedPaths ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
+      Just <$> stagedImage ownedABytes table helperTable sliceTables
+    (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
+    _ -> pure Nothing
+  let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing Nothing
+      stockB = Image 0xd0000 loaderBBytes [] [] [] 0 Nothing Nothing
+      ownedAImage = maybe (ownedImage DomainA ownedABytes symbolsA placementsA carriers bank) id stagedA
       ownedBImage = ownedImage DomainB ownedBBytes symbolsB placementsB carriers bank
       wrongAImage = case (wrongABytes, wrongSymbolsA, wrongPlacementsA) of
         (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainA bytes (Just symbols) (Just placements) carriers wrongBank)
@@ -106,10 +123,11 @@ main = do
         (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainB bytes (Just symbols) (Just placements) carriers wrongBank)
         _ -> Nothing
   runA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA ownedAImage
-  runB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
+  runB <- if staged then pure Nothing
+    else Just <$> runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
   wrongRunA <- traverse (\image -> runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-a") facts DomainA stockA image) wrongAImage
   wrongRunB <- traverse (\image -> runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-b") facts DomainB stockB image) wrongBImage
-  let runs = [runA, runB]
+  let runs = runA : maybe [] pure runB
       wrongRuns = [(DomainA, run) | Just run <- [wrongRunA]] ++ [(DomainB, run) | Just run <- [wrongRunB]]
       requiredVariantCases = ["delete-waiter"]
       variantDiffers (Left _) = True
@@ -212,7 +230,8 @@ main = do
           ]
       reportDirectory = takeDirectory resultsPath
   BL.writeFile (reportDirectory </> "judge-report-a.json") (encode (judgeReport "a" DomainA runA loaderDigestA ownedDigestA))
-  BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport "b" DomainB runB loaderDigestB ownedDigestB))
+  forM_ runB $ \run ->
+    BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport "b" DomainB run loaderDigestB ownedDigestB))
   forM_ (zip wrongRuns [wrongDigestA, wrongDigestB]) $ \((domain, run), digest) -> do
     let (label, loaderDigest) = if domain == DomainA then ("a", loaderDigestA) else ("b", loaderDigestB)
     forM_ digest $ \imageDigest ->
@@ -231,8 +250,42 @@ unique (first : rest) = first : unique (filter (/= first) rest)
 familyOf :: String -> String
 familyOf = takeWhile (/= '-')
 
+-- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
+-- `__k3_bank_start` and `__k3_bank_end`; with K5's symbols also the five helper entry stubs and their bank body
+-- between `__k5_bank_start` and `__k5_bank_end`.
+stagedImage :: B.ByteString -> String -> Maybe String -> [B.ByteString] -> IO Image
+stagedImage ffboot table helperTable sliceTables = do
+  let base = 0x40000
+      slice :: Word32 -> Word32 -> B.ByteString
+      slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
+      rows = [(address, size, symbol) | row <- lines table, [a, s, _, symbol] <- [words row]
+             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+      at name = [address | (address, _, symbol) <- rows, symbol == name]
+      veneers = [(address, size) | (address, size, _) <- rows, size > 0, address < 0xb00000]
+      runs = [(0x47604, 0xa40), (0x4d2a8, 0xf4)]
+  bank <- case (at "__k3_bank_start", at "__k3_bank_end") of
+    ([low], [high]) -> pure (Agg.BankImage low (slice low (high - low)))
+    _ -> failH "the K3 symbols do not bound one bank body"
+  unless (length veneers == 7 && all (\(address, size) -> size == 4 && any (\(lo, width) -> address >= lo && address < lo + width) runs) veneers)
+    (failH "the K3 symbols do not name seven entry veneers inside the semaphore runs")
+  sliceBanks <- either failH pure (mapM (Agg.stagedBank ffboot) sliceTables)
+  (stubs, helperRuns, helperBank) <- case helperTable of
+    Nothing -> pure ([], [], Nothing)
+    Just text -> do
+      let helperRows = [(address, size, symbol) | row <- lines text, [a, s, _, symbol] <- [words row]
+                       , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+          helperAt name = [address | (address, _, symbol) <- helperRows, symbol == name]
+          stubs' = [(address, size) | (address, size, _) <- helperRows, size > 0, address < 0xb00000]
+      helperBody <- case (helperAt "__k5_bank_start", helperAt "__k5_bank_end") of
+        ([low], [high]) -> pure (Agg.BankImage low (slice low (high - low)))
+        _ -> failH "the K5 symbols do not bound one bank body"
+      unless (sort (map fst stubs') == [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] && all ((== 16) . snd) stubs')
+        (failH "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
+      pure (stubs', [(0x444e4, 0x150), (0x44744, 0x27c)], Just helperBody)
+  pure (Image base (slice base (0x4da80 - base)) [] [] [] 0 (Just bank) (Just (Staged (veneers ++ stubs) (runs ++ helperRuns) helperBank sliceBanks)))
+
 ownedImage :: Domain -> B.ByteString -> Maybe [Agg.AggregateSymbol] -> Maybe [Agg.SectionPlacement] -> Maybe Agg.CarrierUnion -> Maybe Agg.BankImage -> Image
-ownedImage domain bytes Nothing _ _ _ = Image (minimum (map fst (extents domain))) bytes [] [] [] 0 Nothing
+ownedImage domain bytes Nothing _ _ _ = Image (minimum (map fst (extents domain))) bytes [] [] [] 0 Nothing Nothing
 ownedImage domain bytes (Just symbols) placements carriers bank =
   let image = either error id (Agg.aggregateImage symbols bytes)
       union = maybe (error ("carrier extents are missing for " ++ show domain)) id carriers
@@ -241,7 +294,7 @@ ownedImage domain bytes (Just symbols) placements carriers bank =
         DomainA -> Agg.carrierExtentsA union
         DomainB -> Agg.carrierExtentsB union
       selected = [(lo, hi - lo) | (lo, hi) <- extents']
-   in Image (Agg.imageBase image) (Agg.imageBytes image) symbols (maybe [] id placements) selected (Agg.carrierFill union) (Just fixed)
+   in Image (Agg.imageBase image) (Agg.imageBytes image) symbols (maybe [] id placements) selected (Agg.carrierFill union) (Just fixed) Nothing
 
 -- | The fixed bank that bank-bodied entry veneers branch into.
 readBank :: String -> String -> IO Agg.BankImage
@@ -259,6 +312,12 @@ readPlacements path = either fail pure . Agg.parsePlacements =<< B.readFile path
 readCarriers :: FilePath -> IO Agg.CarrierUnion
 readCarriers path = either fail pure . Agg.parseCarrierUnion =<< B.readFile path
 
+-- | Every value of each flag, flag by flag.
+repeatedPaths :: [String] -> IO [FilePath]
+repeatedPaths flags = do
+  arguments <- getArgs
+  pure [value | flag <- flags, (key, value) <- zip arguments (drop 1 arguments), key == flag]
+
 optional :: String -> IO (Maybe FilePath)
 optional flag = do
   arguments <- getArgs
@@ -274,3 +333,4 @@ required flag = do
     [] -> failH (flag ++ " is required")
     [_] -> failH (flag ++ " needs a value")
     _ : value : _ -> pure value
+

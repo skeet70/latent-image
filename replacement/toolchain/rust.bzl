@@ -3,6 +3,7 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 load(":c1.bzl", "C1_CFG", "C1_FLAVOURS", "C1_RLIBS", "C1_TRACE", "c1_flavours", "c1_label", "c1_out")
+load(":profiles.bzl", "root_crate")
 
 _RUSTC = "@lab_xm1_rust//:bin/rustc"
 _CLANG = "@lab_clang//:bin/clang"
@@ -23,6 +24,8 @@ _TARGET_FLAGS_HEAD = [
     "codegen-units=1",
 ]
 
+# The trace crate's own dependency, which every C1 twin links through `C1_TRACE`.
+_TRACE_WIRE = "//replacement/trace/wire:arm"
 _FIXED_BODY_CODEGEN = "//replacement/toolchain:fixed_body_codegen"
 _FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:fixed_body_without_jump_tables"
 _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:debug_fixed_body_without_jump_tables"
@@ -63,6 +66,13 @@ def _jump_table_flags(fixed_body):
 def _strict_align_flags(strict_align):
     return ["-C", "target-feature=" + ("+strict-align" if strict_align else "-strict-align")]
 
+# The selected profile's flags (`profiles.bzl`), empty unless a Root image selects one.
+_PROFILE_TOOLCHAINS = ["//replacement/toolchain:rust_profile_flags"]
+_PROFILE_ENV = "$(XM1_RUST_PROFILE_ENV)"
+_PROFILE = "$(XM1_RUST_PROFILE)"
+_PROFILE_ROOT = "$(XM1_RUST_PROFILE_ROOT)"
+_PROFILE_BANK = "$(XM1_RUST_PROFILE_BANK)"
+
 _DEBUGINFO_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_2"
 _LAYOUT_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_layout"
 
@@ -102,8 +112,9 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
         name = name,
         srcs = srcs,
         outs = outs,
-        cmd = xm1_rust_debuginfo_cmd(cmd) if debuginfo else cmd,
+        cmd = _profiled(cmd, debuginfo),
         tools = tools,
+        toolchains = _PROFILE_TOOLCHAINS,
         testonly = testonly,
         visibility = visibility,
     )
@@ -119,16 +130,24 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
             if c1_label(label, package, flavour) != label:
                 twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package, flavour))
         cfgs = "".join([" --cfg %s" % cfg for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs])
-        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE)
+        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE, _TRACE_WIRE)
         native.genrule(
             name = name + flavour,
-            srcs = [c1_label(label, package, flavour) for label in srcs] + [C1_TRACE],
+            srcs = [c1_label(label, package, flavour) for label in srcs if label != _TRACE_WIRE] + [C1_TRACE, _TRACE_WIRE],
             outs = [c1_out(out, flavour) for out in outs],
-            cmd = xm1_rust_debuginfo_cmd(twin) if debuginfo else twin,
+            cmd = _profiled(twin, debuginfo),
             tools = tools,
+            toolchains = _PROFILE_TOOLCHAINS,
             testonly = testonly,
             tags = ["manual"],
         )
+
+def _crate_profile(crate_name):
+    return _PROFILE + (_PROFILE_ROOT if root_crate(crate_name) else "")
+
+def _profiled(cmd, debuginfo):
+    cmd = _PROFILE_ENV + cmd + _PROFILE
+    return xm1_rust_debuginfo_cmd(cmd) if debuginfo else cmd
 
 def xm1_rust_debuginfo_cmd(cmd):
     """Adds DWARF only when `--define=xm1_rust_debuginfo=2` is set.
@@ -209,7 +228,7 @@ def xm1_rust_staticlib(
         crate_name = name.replace("-", "_")
 
     def make_cmd(debuginfo, fixed_body):
-        return _rlib_archive_setup(dependency_archives) + " ".join(
+        return _PROFILE_ENV + _rlib_archive_setup(dependency_archives) + " ".join(
             ["%s=%s" % (variable, value) for variable, value in env.items()] + [
                 "$(location %s)" % _RUSTC,
                 "--crate-name=%s" % crate_name,
@@ -228,12 +247,13 @@ def xm1_rust_staticlib(
                 "-o",
                 "$@",
             ],
-        )
+        ) + _crate_profile(crate_name) + _PROFILE_BANK
 
     native.genrule(
         name = name,
         srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [name + ".a"],
+        toolchains = _PROFILE_TOOLCHAINS,
         cmd = _rust_cmd(make_cmd, debuginfo_override),
         message = "Cross-compiling %s for armv7r-none-eabi" % crate_name,
         testonly = testonly,
@@ -463,7 +483,8 @@ def xm1_rust_rlib(
             testonly = testonly,
             tags = tags + ["manual"],
             visibility = visibility,
-            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps],
+            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps if label != _TRACE_WIRE] +
+                               ([] if _TRACE_WIRE in [c1_label(label, package, flavour) for label in (rlib_deps | c1_rlib_deps).values()] else [_TRACE_WIRE]),
             dependency_archives = dependency_archives,
             debuginfo_override = debuginfo_override,
         )
@@ -487,7 +508,7 @@ def _xm1_rust_rlib(
         dependency_archives,
         debuginfo_override):
     def make_cmd(debuginfo, fixed_body):
-        return _rlib_archive_setup(dependency_archives) + " ".join(
+        return _PROFILE_ENV + _rlib_archive_setup(dependency_archives) + " ".join(
             (["RUSTC_BOOTSTRAP=1"] if debuginfo == "layout" else []) +
             ["%s=%s" % (variable, value) for variable, value in env.items()] + [
                 "$(location %s)" % _RUSTC,
@@ -509,12 +530,13 @@ def _xm1_rust_rlib(
                 "-o",
                 "$@",
             ],
-        )
+        ) + _crate_profile(crate_name)
 
     native.genrule(
         name = name,
         srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [out],
+        toolchains = _PROFILE_TOOLCHAINS,
         cmd = _rust_cmd(make_cmd, debuginfo_override, layout_receipt = crate_name == "xm1_saclac_root"),
         message = "Cross-compiling %s as an rlib" % crate_name,
         testonly = testonly,

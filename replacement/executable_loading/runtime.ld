@@ -8,6 +8,7 @@ EXTERN(xm1_decoder_progress)
 EXTERN(xm1_decoder_complete)
 EXTERN(xm1_decoder_finish)
 EXTERN(xm1_loading_qualification_drive)
+EXTERN(xm1_loading_qualification_worker)
 
 xm1_loading_create_channel = 0x724cdc;
 xm1_loading_create_task = 0x725dd8;
@@ -20,7 +21,8 @@ xm1_loading_signal_reserved = 0x724c00;
 xm1_loading_segment = 0x657114;
 xm1_loading_extents = 0x6571a0;
 xm1_loading_mode = 0x657184;
-xm1_loading_plain_progress = 0x73b924;
+xm1_loading_progress_trace = 0x4208c;
+xm1_loading_overlay_notice = 0x73b760;
 xm1_loading_take = 0x724b68;
 xm1_loading_give = 0x724c00;
 xm1_loading_delay = 0x723ce8;
@@ -35,9 +37,6 @@ xm1_loading_register_completion = 0x6c1444;
 xm1_loading_release_task = 0x73b378;
 xm1_loading_sleep = 0x7240c8;
 xm1_loading_auxiliary = 0x6aa838;
-xm1_loading_fill_request = 0x66609c;
-xm1_loading_fill_done = 0x6a8bec;
-xm1_loading_fill_flag = 0x89f8ac;
 
 xm1_power_semaphore_wait = 0x724b68;
 xm1_power_semaphore_signal = 0x724c00;

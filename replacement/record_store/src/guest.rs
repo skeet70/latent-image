@@ -267,7 +267,7 @@ pub unsafe extern "C" fn record_store_read_at(kind: u32, position: u32, length: 
 #[no_mangle]
 pub extern "C" fn record_store_zero() -> i32 { 0 }
 
-#[cfg(all(target_os = "none", not(feature = "unit-panic")))]
+#[cfg(all(target_os = "none", not(feature = "unit-panic"), not(xm1_root_panic)))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop { core::hint::spin_loop(); } }
 
@@ -278,7 +278,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop { core::hint::spin_loop(); 
 /// `rb_unit_panic_record` and stops in `rb_unit_park`, which parks a task and spins masked in a handler. The location
 /// is the address of its `core::panic::Location` (whose file name the image's bytes hold), its line and its column;
 /// the bank links no out-of-line `core` code, which `Location::file` is.
-#[cfg(all(target_os = "none", feature = "unit-panic"))]
+#[cfg(all(target_os = "none", feature = "unit-panic", not(xm1_root_panic)))]
 #[panic_handler]
 fn unit_panic(info: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {

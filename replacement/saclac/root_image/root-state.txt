@@ -1,0 +1,16 @@
+# Writable state a separate Root image may hold, by demangled symbol. State another image owns is entered through that
+# image's entry and never linked here.
+XM1_SACLAC_ROOT_STATISTICS_RESULTS
+XM1_SACLAC_SELECTION_HALT
+xm1_kernel::slot_table::c1_refresh_marks::QUERIES
+xm1_power_lifecycle::record_native_boundary::GUEST_STACK
+xm1_root_soak_stack
+xm1_saclac::c1::xm1_trace_config::HALTS
+xm1_saclac::task_stack::STACK
+xm1_saclac_controllers::root::C1_FIRST_IDLE
+xm1_saclac_controllers::root::C1_ROOT_ENABLE
+xm1_saclac_root::stock::composition::OWNER
+xm1_saclac_root::stock::composition::READY
+xm1_saclac_root::stock::composition::RECOGNITION
+xm1_saclac_root::stock::statistics::PIPELINE_PROGRESS
+xm1_saclac_root::stock::statistics::S1_REPORTS

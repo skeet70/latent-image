@@ -45,9 +45,14 @@ pub fn receive_one<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>,
 }
 
 pub fn run<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>, ports: &mut impl Ports) -> ! {
+    #[cfg(target_arch = "arm")]
+    let mut messages = 0u32;
     loop {
         #[cfg(target_arch = "arm")]
-        crate::task_stack::xm1_saclac_check_stack_guard();
+        {
+            crate::task_stack::xm1_saclac_check_stack_guard(if messages % WHOLE_GUARD_MESSAGES == 0 { GuardSpan::Whole } else { GuardSpan::Lowest });
+            messages = messages.wrapping_add(1);
+        }
         receive_one(queue, caller, ports);
     }
 }
@@ -55,12 +60,22 @@ pub fn run<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>, ports: 
 #[cfg(any(test, target_arch = "arm"))]
 pub(super) const GUARD_BYTES: u32 = 4096;
 
+/// Live view handles 42 messages a second.
+#[cfg(target_arch = "arm")]
+const WHOLE_GUARD_MESSAGES: u32 = 32;
+
+/// How much of the guard band a check reads, from the stack's lowest word up.
+#[cfg(any(test, target_arch = "arm"))]
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum GuardSpan { Lowest = 64, Whole = GUARD_BYTES }
+
 #[cfg(any(test, target_arch = "arm"))]
 pub(super) const TASK: u8 = 43;
 
 #[cfg(any(test, target_arch = "arm"))]
-pub(super) fn check_stack_paint(mut read: impl FnMut(u32) -> u32, halt: fn() -> !) {
-    for at in (0..GUARD_BYTES).step_by(size_of::<u32>()) {
+pub(super) fn check_stack_paint(span: GuardSpan, mut read: impl FnMut(u32) -> u32, halt: fn() -> !) {
+    for at in (0..span as u32).step_by(size_of::<u32>()) {
         if read(at) != u32::from_ne_bytes([TASK; size_of::<u32>()]) {
             halt();
         }
@@ -75,10 +90,10 @@ fn changed_stack_paint_does_not_return() {
 
     const PAINT: u32 = 0x2b2b_2b2b;
     let mut band = [PAINT; 1024];
-    check_stack_paint(|at| band[at as usize / 4], halt);
+    check_stack_paint(GuardSpan::Whole, |at| band[at as usize / 4], halt);
     for word in [0, 521, 1023] {
         band[word] ^= 0x0000_0100;
-        let result = std::panic::catch_unwind(|| check_stack_paint(|at| band[at as usize / 4], halt));
+        let result = std::panic::catch_unwind(|| check_stack_paint(GuardSpan::Whole, |at| band[at as usize / 4], halt));
         assert!(result.is_err_and(|failure| failure.is::<Halted>()));
         band[word] = PAINT;
     }

@@ -58,8 +58,18 @@ unsafe extern "C" {
 }
 
 // The callback extent 0x10029a8..0x10029bc changes no application state.
+#[cfg(not(xm1_root_placed))]
 #[no_mangle]
 pub extern "C" fn xm1_power_record_helper_10029a8() {}
+
+/// The capture selection's empty hook. No caller is known, so the separate Root image registers stock's.
+#[inline(always)]
+pub fn selection_hook() -> u32 {
+    #[cfg(not(xm1_root_placed))]
+    return xm1_power_record_helper_10029a8 as *const () as usize as u32;
+    #[cfg(xm1_root_placed)]
+    0x100_29a8
+}
 
 unsafe fn load_record(index:u8,record:*mut u8) {
     let mut source=MaybeUninit::<[u32;42]>::uninit();
@@ -173,7 +183,7 @@ pub unsafe extern "C" fn xm1_power_record_helper_f2a468() {
             xm1_power_record_helper_103b054(word(word(request+12)+80));
         }
         xm1_power_record_helper_740a00();
-        set(word(request+56)+104,xm1_power_record_helper_10029a8 as *const () as usize as u32);
+        set(word(request+56)+104,selection_hook());
         xm1_power_record_helper_758360(item(),1);
         xm1_power_record_helper_f290d8();
     }

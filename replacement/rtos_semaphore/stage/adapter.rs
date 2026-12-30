@@ -4,6 +4,13 @@
 #[path = "../src/lib.rs"]
 mod semaphore;
 
+#[cfg(feature = "k3")]
+#[path = "semaphore_progress.rs"]
+mod semaphore_progress;
+
+#[cfg(feature = "k3")]
+mod k3;
+
 use core::arch::asm;
 use semaphore::layout::*;
 use semaphore::*;
@@ -36,6 +43,13 @@ extern "C" {
         timer: GuestAddress,
         timeout: i32,
     );
+}
+
+/// Stock's I mask pair: the mask returns the old I bit, the restore puts back the I bit it is given.
+#[cfg(feature = "k3")]
+extern "C" {
+    fn xm1_semaphore_stock_mask_i() -> u32;
+    fn xm1_semaphore_stock_restore_i(saved: u32);
 }
 
 const PLAIN: i32 = i32::MIN;
@@ -114,6 +128,21 @@ impl Machine for Cpu {
     }
 }
 
+/// Entries are admitted only with I clear, so `enable_irq` restores I clear.
+#[cfg(feature = "k3")]
+impl IrqScope for Cpu {
+    #[inline(always)]
+    fn disable_irq(&self) {
+        unsafe { xm1_semaphore_stock_mask_i() };
+    }
+
+    #[inline(always)]
+    fn enable_irq(&self) {
+        unsafe { xm1_semaphore_stock_restore_i(0) };
+    }
+}
+
+#[cfg(not(feature = "k3"))]
 impl IrqScope for Cpu {
     #[inline(always)]
     fn disable_irq(&self) {
@@ -204,12 +233,38 @@ impl Wake for Cpu {
         store(ENTRY.words().reschedule, 1);
     }
 
+    #[cfg(not(feature = "k3"))]
     #[inline(always)]
     fn finish_dispatch(&self, code: i32) {
         unsafe { xm1_semaphore_stage_dispatch(code) };
     }
+
+    #[cfg(feature = "k3")]
+    #[inline(always)]
+    fn note_signal(&self, id: SemaphoreId, mode: WakeMode, woke: bool) {
+        k3::note_signal(id, mode, woke);
+    }
+
+    #[cfg(feature = "k3")]
+    #[inline(always)]
+    fn note_overflow(&self, id: SemaphoreId) {
+        k3::note_overflow(id);
+    }
+
+    #[cfg(feature = "k3")]
+    #[inline(always)]
+    fn note_delete_waiters(&self, id: SemaphoreId) {
+        k3::note_delete_waiters(id);
+    }
+
+    #[cfg(feature = "signal-loss-control")]
+    #[inline(always)]
+    fn control_lose(&self, id: SemaphoreId) -> bool {
+        k3::control_lose(id)
+    }
 }
 
+#[cfg(not(feature = "k3"))]
 #[inline(never)]
 #[link_section = ".text.sem_signal_body"]
 extern "C" fn xm1_semaphore_stage_dispatch(code: i32) {
@@ -237,6 +292,18 @@ impl Block for Cpu {
                 xm1_semaphore_stock_wait_enqueue_timed(owner, queue, wait, timer.0, timeout)
             },
         }
+    }
+
+    #[cfg(feature = "k3")]
+    #[inline(always)]
+    fn note_blocked(&self, id: SemaphoreId, queue: WaitQueue) {
+        k3::note_blocked(id, queue);
+    }
+
+    #[cfg(feature = "bus-lock-timeout-control")]
+    #[inline(always)]
+    fn control_timeout(&self, id: SemaphoreId) -> bool {
+        k3::control_timeout(id)
     }
 }
 
@@ -283,6 +350,7 @@ fn resumed(pending: SemaphorePending) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_admit"]
@@ -300,6 +368,7 @@ extern "C" fn xm1_rtos_semaphore_admit(
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_signal_body"]
@@ -310,6 +379,7 @@ extern "C" fn xm1_rtos_semaphore_signal_body(semaphore: SemaphoreId, mode: WakeM
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_block_body"]
@@ -322,6 +392,7 @@ extern "C" fn xm1_rtos_semaphore_block_body(semaphore: SemaphoreId, timeout: i32
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_create_body"]
@@ -337,6 +408,7 @@ extern "C" fn xm1_rtos_semaphore_create_body(semaphore: SemaphoreId, request: u3
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_delete_body"]
@@ -347,6 +419,7 @@ extern "C" fn xm1_rtos_semaphore_delete_body(semaphore: SemaphoreId) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_signal"]
@@ -357,6 +430,7 @@ pub extern "C" fn xm1_rtos_semaphore_signal(id: i32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_isignal"]
@@ -367,6 +441,7 @@ pub extern "C" fn xm1_rtos_semaphore_interrupt_signal(id: i32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_wait"]
@@ -377,6 +452,7 @@ pub extern "C" fn xm1_rtos_semaphore_wait(id: i32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_timed_wait"]
@@ -387,6 +463,7 @@ pub extern "C" fn xm1_rtos_semaphore_timed_wait(id: i32, timeout: i32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_poll"]
@@ -400,6 +477,7 @@ pub extern "C" fn xm1_rtos_semaphore_poll(id: i32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_create"]
@@ -410,6 +488,7 @@ pub extern "C" fn xm1_rtos_semaphore_create(id: u32, request: u32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "k3"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.sem_delete"]

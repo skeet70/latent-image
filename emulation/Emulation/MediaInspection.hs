@@ -1,6 +1,6 @@
 {-# LANGUAGE BangPatterns, OverloadedStrings #-}
 module Emulation.MediaInspection
-  ( SectorExtent, sectorExtent, extentByteOffset, extentByteCount
+  ( SectorExtent, sectorExtent, extentFirst, extentSectors, extentByteOffset, extentByteCount, extentOutside
   , Inspection, inspect, inspectionMatches, inspectionValue
   ) where
 
@@ -13,17 +13,34 @@ import Numeric (showHex)
 -- | One bounded read of the declared 4 GiB fixture.
 data SectorExtent = SectorExtent Word32 Word32 deriving (Eq, Show)
 
-sectorExtent :: Word32 -> Word32 -> Either String SectorExtent
-sectorExtent first count
+sectorExtent :: Word32 -> Word32 -> Word32 -> Either String SectorExtent
+sectorExtent card first count
   | count == 0 || count > 512 = Left "sector inspection requires 1..512 sectors"
-  | toInteger first + toInteger count > 8388608 = Left "sector inspection exceeds the 4 GiB fixture"
+  | toInteger first + toInteger count > toInteger card = Left "sector inspection exceeds the card capacity"
   | otherwise = Right (SectorExtent first count)
+
+extentFirst :: SectorExtent -> Word32
+extentFirst (SectorExtent first _) = first
+
+extentSectors :: SectorExtent -> Word32
+extentSectors (SectorExtent _ count) = count
 
 extentByteOffset :: SectorExtent -> Integer
 extentByteOffset (SectorExtent first _) = toInteger first * 512
 
 extentByteCount :: SectorExtent -> Int
 extentByteCount (SectorExtent _ count) = fromIntegral count * 512
+
+extentOutside :: [SectorExtent] -> SectorExtent -> [SectorExtent]
+extentOutside excluded (SectorExtent first count) = go first (first + count)
+  where
+    go start end
+      | start >= end = []
+      | otherwise = case [ e | e@(SectorExtent f c) <- excluded, f <= start, start < f + c ] of
+          (SectorExtent f c) : _ -> go (f + c) end
+          [] -> case [ f | SectorExtent f _ <- excluded, start < f, f < end ] of
+            [] -> [SectorExtent start (end - start)]
+            next -> let f = minimum next in SectorExtent start (f - start) : go f end
 
 data Inspection = Inspection SectorExtent B.ByteString B.ByteString
 

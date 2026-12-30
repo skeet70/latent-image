@@ -16,7 +16,7 @@
   "known_exceptions": [
     {"path": "src/lib.rs", "lines": [53], "reason": "Legacy root-level contract-trap ABI call remains in place to preserve qualified images."},
     {"path": "src/lib.rs", "lines": [64, 65], "reason": "PreviousValues core ownership uses raw-pointer reborrows; replacing them requires a byte-changing qualification."},
-    {"path": "src/lib.rs", "lines": [253, 255, 262, 264, 271, 273], "reason": "MirrorSession defect controls perform raw stock-memory reads and area-3 calls from core logic."},
+    {"path": "src/lib.rs", "lines": [258, 260, 267, 269, 276, 278], "reason": "MirrorSession defect controls perform raw stock-memory reads and area-3 calls from core logic."},
     {"path": "src/custom.rs", "lines": [65], "reason": "CustomCodec core calls its own raw-slice ABI adapter; the safe-core cutover is deferred to a byte-changing qualification."}
   ]
 }

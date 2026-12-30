@@ -1,3 +1,4 @@
+load(":profiles.bzl", "rust_profile", "rust_profile_flags")
 load(":rust.bzl", "fixed_body_codegen_setting")
 
 package(default_visibility = ["//visibility:public"])
@@ -10,6 +11,16 @@ config_setting(
 fixed_body_codegen_setting(
     name = "fixed_body_codegen",
     build_setting_default = False,
+)
+
+rust_profile(
+    name = "rust_profile",
+    build_setting_default = "",
+)
+
+rust_profile_flags(
+    name = "rust_profile_flags",
+    profile = ":rust_profile",
 )
 
 config_setting(

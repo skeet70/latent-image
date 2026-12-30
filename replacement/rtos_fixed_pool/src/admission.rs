@@ -79,7 +79,8 @@ pub struct Admitted {
 }
 
 /// The stock order: context, IRQ mask, dispatch word, class, index, timeout, then exists.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_admit")]
 pub fn admit(
     request: &Request,

@@ -11,6 +11,7 @@ pub mod in_place;
 pub mod image_registers;
 pub mod lens;
 pub mod lens_com;
+pub mod lens_entries;
 pub mod settings;
 pub mod sort;
 #[allow(unsafe_code)]
@@ -24,6 +25,8 @@ mod display_tests;
 mod image_registers_tests;
 #[cfg(test)]
 mod lens_com_tests;
+#[cfg(test)]
+mod lens_entries_tests;
 #[cfg(test)]
 mod lens_tests;
 #[cfg(test)]

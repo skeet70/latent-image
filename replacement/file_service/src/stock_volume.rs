@@ -2,12 +2,14 @@
 //! media-state words at 0x910204 and 0x910208, and the retained volume, format and memory
 //! services.
 
+use crate::boundary::Lane;
 use crate::requests::Callback;
 use crate::stock::{
     file_service_copy_memory, file_service_fill_memory, read_byte, read_word, write_byte, write_half, write_word, ATTACH_STATE,
 };
 use crate::volume::{self, Context, Field, Letter, Port, Residue, Volume};
 use crate::workers::Offset;
+use xm1_trace_wire::journal::site;
 
 const CONTEXT: u32 = 0x910204;
 const DEFAULTS: u32 = 0x814558;
@@ -37,11 +39,12 @@ extern "C" {
 struct StockVolume {
     header: u32,
     payload: u32,
+    lane: Lane,
 }
 
 impl StockVolume {
-    fn new(header: u32) -> StockVolume {
-        StockVolume { header, payload: read_word(header + 8) }
+    fn new(header: u32, lane: Lane) -> StockVolume {
+        StockVolume { header, payload: read_word(header + 8), lane }
     }
 }
 
@@ -92,8 +95,10 @@ impl Port for StockVolume {
 
     fn complete(&mut self, callback: Callback, value: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::VOLUME, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(value)
+            function(value);
+            self.lane.retained_return(site::VOLUME, callback.0, value);
         }
     }
 
@@ -106,11 +111,19 @@ impl Port for StockVolume {
     }
 
     fn release_volume(&mut self, volume: Volume) -> Residue {
-        Residue(unsafe { file_service_volume_release(volume.0) })
+        let target = file_service_volume_release as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_volume_release(volume.0) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn switch_volume(&mut self, from: Volume, to: Volume) -> Residue {
-        Residue(unsafe { file_service_volume_switch(from.0, to.0) })
+        let target = file_service_volume_switch as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_volume_switch(from.0, to.0) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn other_volume(&mut self, volume: Volume) -> Volume {
@@ -118,23 +131,43 @@ impl Port for StockVolume {
     }
 
     fn attach(&mut self) -> Residue {
-        Residue(unsafe { file_service_volume_attach(self.header) })
+        let target = file_service_volume_attach as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_volume_attach(self.header) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn reattach(&mut self) -> Residue {
-        Residue(unsafe { file_service_volume_reattach(self.header) })
+        let target = file_service_volume_reattach as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_volume_reattach(self.header) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn detach(&mut self) -> Residue {
-        Residue(unsafe { file_service_volume_detach(self.header) })
+        let target = file_service_volume_detach as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_volume_detach(self.header) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn format(&mut self, volume: Volume) -> u32 {
-        unsafe { file_service_volume_format(self.header, volume.0) }
+        let target = file_service_volume_format as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let result = unsafe { file_service_volume_format(self.header, volume.0) };
+        self.lane.retained_return(site::VOLUME, target, result);
+        result
     }
 
     fn reformat(&mut self, volume: Volume) -> u32 {
-        unsafe { file_service_volume_reformat(self.header, volume.0) }
+        let target = file_service_volume_reformat as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let result = unsafe { file_service_volume_reformat(self.header, volume.0) };
+        self.lane.retained_return(site::VOLUME, target, result);
+        result
     }
 
     fn copy_defaults(&mut self, context: Context, at: Field) -> Residue {
@@ -150,46 +183,78 @@ impl Port for StockVolume {
     }
 
     fn set_level(&mut self, slot: u32, level: u32) {
-        unsafe { file_service_set_level(slot, level) }
+        let target = file_service_set_level as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        unsafe { file_service_set_level(slot, level) };
+        self.lane.retained_return(site::VOLUME, target, 0);
     }
 
     fn flagged_prepare(&mut self) {
-        unsafe { file_service_flagged_prepare() }
+        let target = file_service_flagged_prepare as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        unsafe { file_service_flagged_prepare() };
+        self.lane.retained_return(site::VOLUME, target, 0);
     }
 
     fn catalog_rebuild(&mut self, first: u32, second: u32) -> Residue {
-        Residue(unsafe { file_service_catalog_rebuild(first, second) })
+        let target = file_service_catalog_rebuild as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_catalog_rebuild(first, second) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn flagged_select(&mut self, first: u32, second: u32) -> Residue {
-        Residue(unsafe { file_service_flagged_select(first, second) })
+        let target = file_service_flagged_select as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_flagged_select(first, second) });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 
     fn no_volume_status(&mut self) -> Residue {
-        Residue(unsafe { file_service_no_volume_status() })
+        let target = file_service_no_volume_status as usize as u32;
+        self.lane.retained_enter(site::VOLUME, target);
+        let residue = Residue(unsafe { file_service_no_volume_status() });
+        self.lane.retained_return(site::VOLUME, target, residue.0);
+        residue
     }
 }
 
 /// Entered at 0x7120d8 by the media task for code 0x2c00.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_volume_attach_worker(header: u32) -> u32 {
-    volume::attach(&mut StockVolume::new(header))
+    let lane = Lane::enter(header);
+    let result = volume::attach(&mut StockVolume::new(header, lane));
+    lane.owned_return(result);
+    #[cfg(file_service_journal_startup_probe)]
+    crate::journal_writer::after_worker_return(&lane);
+    result
 }
 
 /// Entered at 0x7122dc by the media task for code 0x2c01.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_volume_detach_worker(header: u32) -> u32 {
-    volume::detach_all(&mut StockVolume::new(header))
+    let lane = Lane::enter(header);
+    let result = volume::detach_all(&mut StockVolume::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x7123b4 by the media task for code 0x2c11.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_volume_format_armed_worker(header: u32) -> u32 {
-    volume::format_armed(&mut StockVolume::new(header))
+    let lane = Lane::enter(header);
+    let result = volume::format_armed(&mut StockVolume::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x712580 by the media task for code 0x2c12.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_volume_format_worker(header: u32) -> u32 {
-    volume::format(&mut StockVolume::new(header))
+    let lane = Lane::enter(header);
+    let result = volume::format(&mut StockVolume::new(header, lane));
+    lane.owned_return(result);
+    result
 }

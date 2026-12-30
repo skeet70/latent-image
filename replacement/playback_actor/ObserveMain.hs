@@ -45,6 +45,7 @@ import EmulatorUsb
 import Numeric (readHex, showHex)
 import Replacement.PlaybackActor.Actor
 import qualified Replacement.PlaybackActor.Provenance as P
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..), copyLength, copyStart, installedCopy, stockCopy)
 import System.Directory (createDirectory, doesPathExist, makeAbsolute)
 import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
@@ -178,8 +179,8 @@ watchSummary boundary masks watch =
 
 -- * Provenance of message 0x119
 
-provenanceConfig :: P.Config
-provenanceConfig = P.Config [(s, e) | Span s e <- provenanceMemory] appCopyLoads appCopyStores
+provenanceConfig :: CopyRoutine -> P.Config
+provenanceConfig routine = P.Config [(s, e) | Span s e <- provenanceMemory] (map accessPc (copyLoads routine)) (map accessPc (copyStores routine))
 
 -- | A guest DRAM address with the `0x40000000` alias removed.
 dramPhysical :: Word32 -> Word32
@@ -419,7 +420,7 @@ observe inputs directory record = do
   steps <- newIORef []
   cursor <- newIORef (0 :: Int)
   pending <- newIORef ([] :: [(Int, Value)])
-  provenance <- newIORef (P.tracker provenanceConfig, [])
+  provenance <- newIORef (P.tracker (provenanceConfig stockCopy), [])
   withBinaryFile (directory </> "hits.jsonl") WriteMode $ \hits -> do
     let drain emulator = do
           start <- readIORef cursor
@@ -467,6 +468,12 @@ observe inputs directory record = do
     bracket (startEmulator (paths M.! "bridge") directory bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, ()) -> readIORef gone >>= \g -> unless g (stopEmulator emulator)) $ \(emulator, start, ()) -> do
       need (bootStart start == FreshBootStart) "bridge did not fresh boot"
       record "emulator_start" (startRecord start)
+      copyReply <- emulatorBridgeCommand emulator (object ["command" .= ("read-memory" :: T.Text), "address" .= copyStart, "count" .= copyLength])
+      routine <- either (ioError . userError) pure $ case field "bytes" copyReply of
+        String hexBytes -> byteList hexBytes >>= installedCopy . B.pack
+        _ -> Left "read-memory returned no bytes"
+      writeIORef provenance (P.tracker (provenanceConfig routine), [])
+      record "byte_copy_sha256" (A.toJSON (copyDigest routine))
       attached <- drain emulator
       reset <- B.readFile (directory </> "reset-observation.json") >>= either (ioError . userError) pure . A.eitherDecodeStrict'
       segments <- forM (arrayOf (field "segments" reset)) $ \s -> do

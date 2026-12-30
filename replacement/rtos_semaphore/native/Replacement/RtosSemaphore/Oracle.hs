@@ -23,6 +23,7 @@ module Replacement.RtosSemaphore.Oracle
   , Case (..)
   , Service (..)
   , Image (..)
+  , Staged (..)
   , Run (..)
   , extents
   , entries
@@ -34,8 +35,8 @@ import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:))
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
-import Data.List (sortOn)
-import Data.Maybe (isJust)
+import Data.List (nub, sort, sortOn)
+import Data.Maybe (catMaybes, isJust)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -327,7 +328,9 @@ data Expectation = Expectation
 
 data Boundary = TaskArrival | CallerReturn deriving (Eq, Show)
 
-data WakerTarget = WakerSignal | WakerDelete | WakerTick Int deriving (Eq, Show)
+-- | `WakerRequeue` calls stock `+0x1c` on task slot 1 with priority 3, then the signal. `WakerRelease` calls stock
+-- `+0x38` on the waker's arguments.
+data WakerTarget = WakerSignal | WakerDelete | WakerTick Int | WakerRequeue | WakerRelease deriving (Eq, Show)
 
 data Waker = Waker
   { wakerTarget :: WakerTarget
@@ -358,7 +361,37 @@ data Case = Case
   , caseTimerIndex :: Maybe TimerIndexCell
   }
 
-data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbols :: [Agg.AggregateSymbol], imagePlacements :: [Agg.SectionPlacement], imageCarriers :: [(Word32, Word32)], imageFill :: Word32, imageBank :: Maybe Agg.BankImage}
+data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbols :: [Agg.AggregateSymbol], imagePlacements :: [Agg.SectionPlacement], imageCarriers :: [(Word32, Word32)], imageFill :: Word32, imageBank :: Maybe Agg.BankImage, imageStaged :: Maybe Staged}
+
+-- | K3: a whole staged loader A over the stock scheduler and helpers and K1's timer, its K3 entry veneers and
+-- the stock runs they replace. On K5 the spans and runs include the wait helpers' entry stubs and runs, and
+-- `stagedHelperBank` is their bank body.
+-- `stagedSliceBanks` are K7b's and K9's bank bodies, whose entry veneers lie in stock extents the suite already lists.
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedSliceBanks :: [Agg.BankImage]}
+
+-- | The rows whose C1 correction K3's `stock-parity` build replaces with stock's behaviour.
+stockParityRows :: [String]
+stockParityRows = ["delete-waiter", "delete-two-waiters", "delete-handler-defers", "wait-delete-return"]
+
+-- | `xm1_trace_wire::semaphore_progress`, through the uncached alias the K3 bodies write it by.
+semaphoreProgressBase, semaphoreProgressBytes, helperProgressBase, helperProgressBytes :: Word32
+-- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write the same way.
+helperProgressBase = 0x40b20000
+helperProgressBytes = 0xc00
+semaphoreProgressBase = 0x40b1a000
+semaphoreProgressBytes = 0x920
+
+-- | Stock `+0x1c` and the wait-queue requeue it calls on a queued waiter, A then B.
+-- | Stock `+0x38` (release-wait), A then B.
+releaseWait :: Domain -> (Word32, Word32)
+releaseWait DomainA = (0x46534, 0x280)
+releaseWait DomainB = (0xd64f4, 0x280)
+
+priorityChange, waitRequeue :: Domain -> (Word32, Word32)
+priorityChange DomainA = (0x4582c, 0x314)
+priorityChange DomainB = (0xd57ec, 0x314)
+waitRequeue DomainA = (0x449c0, 0x90)
+waitRequeue DomainB = (0xd4980, 0x90)
 
 newtype TimerIndexCell = TimerIndexCell GuestAddress
 
@@ -366,6 +399,7 @@ data TimerContract = RecordingTimer | OwnedTimer deriving (Eq)
 
 timerContract :: Image -> TimerContract
 timerContract image
+  | isJust (imageStaged image) = OwnedTimer
   | all (`elem` names) ["xm1_rtos_timer_remove_body", "xm1_rtos_timer_tick_body"] = OwnedTimer
   | otherwise = RecordingTimer
   where
@@ -413,7 +447,7 @@ extents DomainB =
 
 retained :: Domain -> [(Word32, Word32)]
 retained DomainA =
-  [ (0x4252c, 40), (0x42560, 8), (0x42568, 12), (0x4259c, 20), (0x425b0, 24)
+  [ (0x4252c, 40), (0x42560, 8), (0x42568, 12), (0x42574, 8), (0x4257c, 12), (0x4259c, 20), (0x425b0, 24)
   , (0x433e4, 96), (0x43444, 96), (0x444e4, 132)
   , (0x43640, 40), (0x43668, 32), (0x43688, 28), (0x436a4, 8), (0x436ac, 124), (0x43728, 52), (0x4375c, 72)
   , (0x437a4, 56), (0x437fc, 20), (0x439d8, 60), (0x43a14, 40), (0x44018, 44)
@@ -424,7 +458,7 @@ retained DomainA =
   , (0x44c60, 72), (0x44ca8, 24)
   ]
 retained DomainB =
-  [ (0xd252c, 40), (0xd2560, 8), (0xd2568, 12), (0xd259c, 20), (0xd25b0, 24)
+  [ (0xd252c, 40), (0xd2560, 8), (0xd2568, 12), (0xd2574, 8), (0xd257c, 12), (0xd259c, 20), (0xd25b0, 24)
   , (0xd33e4, 96), (0xd3444, 96), (0xd44a4, 132)
   , (0xd3640, 40), (0xd3668, 32), (0xd3688, 28), (0xd36a4, 8), (0xd36ac, 124), (0xd3728, 52), (0xd375c, 72)
   , (0xd37a4, 56), (0xd37fc, 20), (0xd398c, 60), (0xd39c8, 40), (0xd3fd4, 48)
@@ -758,6 +792,14 @@ cases facts executing =
       (Expectation 0 False 0 [] Nothing (Just (InstructionLimit 20000)) Nothing)
       (Just (Expectation released False 0 (returnChecks released True) Nothing Nothing Nothing))
       (Just "semaphore-delete-releases-waiters")
+  , (resumed "wait-requeue-signal-return" Wait 0 (Waker WakerRequeue [(R0, 1), (R1, 3)]) 0 0x93 Nothing
+      (Expectation 0 False 0 requeueChecks Nothing Nothing Nothing) Nothing Nothing)
+      { caseWords = created facts executing 1 (cfgPriorityOrder (factsConfig facts)) 0 1
+          ++ waiterAt facts executing 1 executing 4 5
+          ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
+  , (resumed "wait-release-return" Wait 0 (Waker WakerRelease [(R0, 1)]) released 0x93 Nothing
+      (Expectation released False 0 (returnChecks released False) Nothing Nothing Nothing) Nothing Nothing)
+      { caseWords = created facts executing 1 0 0 1 ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
   ]
   where
     timedOut = fromIntegral (-50 :: Int)
@@ -777,6 +819,8 @@ cases facts executing =
       where
         stockDriver = case wakerTarget waker of
           WakerSignal -> Nothing
+          WakerRequeue -> Nothing
+          WakerRelease -> Nothing
           _ -> Just mask
         ownedDriver = case wakerTarget waker of
           WakerTick _ -> Just mask
@@ -797,6 +841,20 @@ cases facts executing =
     timeoutChecks =
       [ eq (dfTimerCount (domainFacts facts executing)) 0
       , eq (dfReschedule (domainFacts facts executing)) 1
+      ]
+    -- Stock `+0x1c` moved slot 1 (priority 10 -> 2) ahead of slot 4 (priority 5); the signal readied it.
+    requeueChecks =
+      [ eq (waitResult facts executing runningSlot) 0
+      , byte (taskAddress facts executing runningSlot + tfState (factsTask facts)) (stReady (factsStates facts))
+      , byte (taskAddress facts executing runningSlot + tfPriority (factsTask facts)) 2
+      , eq (taskAddress facts executing runningSlot + tfPriorityChangePending (factsTask facts)) 0
+      , eq (readyHeadAt 2) (taskAddress facts executing runningSlot)
+      , eq (dfRunning (domainFacts facts executing)) (taskAddress facts executing runningSlot)
+      , eq (queueCell facts executing 1) (taskAddress facts executing 4)
+      , eq (queueCell facts executing 1 + wqPrev (factsWaitQueue facts)) (taskAddress facts executing 4)
+      , eq (taskAddress facts executing 4 + tfNext (factsTask facts)) (queueCell facts executing 1)
+      , byte (taskAddress facts executing 4 + tfState (factsTask facts)) (queuedState facts)
+      , eq (countCell facts executing 1) 0
       ]
     readyHeadAt priority =
       dfReadyHeads (domainFacts facts executing) + priority * hfSize (factsHead facts)
@@ -1003,6 +1061,10 @@ pages facts loaderImage one =
     ++ [ Page (RegionId "waker-stack") (GuestAddress (wakerStack - 0x400)) 0x400 ReadWrite (B.replicate 0x400 0)
        | isJust (caseWaker one)
        ]
+    ++ [ Page (RegionId "semaphore-progress") (GuestAddress semaphoreProgressBase) (fromIntegral semaphoreProgressBytes)
+           ReadWrite (B.replicate (fromIntegral semaphoreProgressBytes) 0)
+       , Page (RegionId "helper-progress") (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes)
+           ReadWrite (B.replicate (fromIntegral helperProgressBytes) 0) ]
 
 contains :: GuestAddress -> Int -> Page -> Bool
 contains (GuestAddress address) width (Page _ (GuestAddress base) size _ _) =
@@ -1033,16 +1095,21 @@ symbolSpans image = [(Agg.symbolAddress symbol, Agg.symbolSize symbol) | symbol 
 ownedSpans :: Domain -> Role -> Image -> [(Word32, Word32)]
 ownedSpans domain role owned
   | role == OwnedRole, aggregate owned = symbolSpans owned
+  | role == OwnedRole, isJust (imageStaged owned) = [storageSpan owned]
   | otherwise = extents domain
+
+storageSpan :: Image -> (Word32, Word32)
+storageSpan image = (imageBase image, fromIntegral (B.length (imageBytes image)))
 
 -- | The fixed bank an owned aggregate maps beside its loader code.
 bankSpans :: Role -> Image -> [(Word32, Word32)]
-bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- [imageBank owned]]
+bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole
+  , fixed <- catMaybes [imageBank owned, stagedHelperBank =<< imageStaged owned] ++ maybe [] stagedSliceBanks (imageStaged owned)]
 
 codeBounds :: Domain -> Role -> Image -> [(Word32, Word32)] -> (Word32, Word32)
 codeBounds domain role owned extra =
   let placementSpans = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned]
-      spans = extents domain ++ retained domain ++ extra ++ (if role == OwnedRole then symbolSpans owned ++ placementSpans ++ [(imageBase owned, fromIntegral (B.length (imageBytes owned))) | aggregate owned] else [])
+      spans = extents domain ++ retained domain ++ extra ++ (if role == OwnedRole then symbolSpans owned ++ placementSpans ++ [storageSpan owned | aggregate owned || isJust (imageStaged owned)] else [])
    in (minimum (map fst spans), maximum [address + size | (address, size) <- spans])
 
 mergeSpans :: [(Word32, Word32)] -> [(Word32, Word32)]
@@ -1093,6 +1160,8 @@ timeoutExtents DomainB = [(0xd42d8, 0x1cc), (0xd4d4c, 0x1a0)]
 wakerCodeExtents :: Domain -> Case -> [(Word32, Word32)]
 wakerCodeExtents domain one = case caseWaker one of
   Just (Waker (WakerTick _) _) -> timeoutExtents domain
+  Just (Waker WakerRequeue _) -> [priorityChange domain, waitRequeue domain]
+  Just (Waker WakerRelease _) -> [releaseWait domain]
   _ -> []
 
 data StubInstruction = StubWord Word32 | StubBranchLink Word32
@@ -1123,6 +1192,13 @@ stubWords facts domain waker = assembleStub wakerStubBase (stubProgram facts dom
       WakerTick count -> tickCalls facts' domain' count
       WakerSignal -> tailCalls domain' (entries domain' Signal)
       WakerDelete -> tailCalls domain' (entries domain' Delete)
+      WakerRelease -> tailCalls domain' (fst (releaseWait domain'))
+      WakerRequeue ->
+        [ StubBranchLink (fst (priorityChange domain'))
+        , StubWord (movw 0 1)
+        , StubWord (movt 0 0)
+        ]
+          ++ tailCalls domain' (entries domain' Signal)
     tickCalls facts' domain' count =
       replicate count (StubBranchLink (tickEntry domain'))
         ++ [ StubWord (movw 3 (handler .&. 0xffff))
@@ -1201,10 +1277,13 @@ caseSpec contract facts executing role loader owned one
       , caseRegions =
           [mkRegion (RegionId "code") (wire codeBase) (fromIntegral (codeTop - codeBase)) ReadExecute (codeBytes contract executing role loader owned extra)]
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
+            ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
+            ++ [mkRegion (RegionId ("bank-2-" ++ show index)) (wire bankAt) (B.length bankContent) ReadExecute bankContent
+               | role == OwnedRole, Just staged <- [imageStaged owned], (index, Agg.BankImage bankAt bankContent) <- zip [0 :: Int ..] (stagedSliceBanks staged)]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes facts executing one)]
       , caseFunctions =
-          [(wire address, size) | (address, size) <- mergeSpans functionSpans ++ bankSpans role owned]
+          [(wire address, size) | (address, size) <- (if isJust (imageStaged owned) && role == OwnedRole then functionSpans else mergeSpans functionSpans) ++ bankSpans role owned]
             ++ [(wire wakerStubBase, 0x80) | isJust (caseWaker one)]
       , caseInitial = initialRegisters executing one
       , caseExpectedStatus = if isJust budget then InstructionBudget else if arrival then StopAddress else Returned
@@ -1227,7 +1306,26 @@ caseSpec contract facts executing role loader owned one
     allocated = symbolSpans owned ++ [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned]
     overlaps (left, size) (right, bytes) = left < right + bytes && right < left + size
     preserved = [extent | extent <- retained executing ++ extra, role /= OwnedRole || not (any (overlaps extent) allocated)]
-    functionSpans = ownedSpans executing role owned ++ preserved ++ placementFunctions
+    functionSpans
+      -- K1's owned timer is one function over its extent: stock's helper starts inside it are not K1's.
+      | role == OwnedRole, Just staged <- imageStaged owned = disjoint (stagedSpans staged
+          ++ [extent | extent <- retained executing ++ extra, not (any (overlaps extent) (timerExtent : dispatcherExtent : stagedRuns staged))]
+          ++ [timerExtent, dispatcherExtent])
+      | otherwise = ownedSpans executing role owned ++ preserved ++ placementFunctions
+    -- No-save and select, which K10 falls through where stock starts a helper at `0x436ac`.
+    dispatcherExtent = if executing == DomainA then (0x43688, 0xa0) else (0xd3688, 0xa0)
+    timerExtent = if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)
+    -- The union of the spans, cut at every span start.
+    disjoint spans =
+      let merged = foldr absorb [] (sort spans)
+          absorb (address, size) ((next, width) : rest)
+            | address + size >= next = (address, max (address + size) (next + width) - address) : rest
+          absorb piece rest = piece : rest
+          starts = nub (map fst spans)
+       in [ (lo, hi - lo)
+          | (address, size) <- merged
+          , let bounds = sort (nub (address : address + size : [start | start <- starts, start > address, start < address + size]))
+          , (lo, hi) <- zip bounds (drop 1 bounds) ]
     (codeBase, codeTop) = codeBounds executing role owned extra
     dataPages = pages facts loader one
     words' = layoutWords facts executing one
@@ -1426,9 +1524,17 @@ compareFamily facts executing loader one stockSpec ownedSpec stock owned =
        )
   where
     ownedExpectation = maybe (caseStock one) id (caseOwned one)
-    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack"]]
+    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack", "semaphore-progress", "helper-progress"]]
     memory observation = M.fromList [(ident, normalize ident bytes) | (ident, bytes) <- nativeMemory observation, ident `elem` compared]
-    normalize ident = normalizeTimer ident . normalizeFrame ident
+    normalize ident = normalizeMasks ident . normalizeTimer ident . normalizeFrame ident
+    -- The recorded CPSR words keep their I/F/mode bits; the flags are excluded.
+    normalizeMasks ident bytes
+      | ident == RegionId "timer-seam" = foldl keepControl bytes [maskAddress - receiptAddress, dispatchMaskAddress - receiptAddress]
+      | otherwise = bytes
+    keepControl bytes offset' =
+      let offset = fromIntegral offset'
+       in if offset + 4 > B.length bytes then bytes
+          else B.take offset bytes <> word32le (readWordAt bytes offset .&. 0x1ff) <> B.drop (offset + 4) bytes
     normalizeFrame ident bytes
       | expectationArrival (caseStock one) || maybe False expectationArrival (caseOwned one) =
           if ident == region then clear (clear bytes savedSpOffset) resumeOffset else bytes
@@ -1501,7 +1607,10 @@ timerControls facts executing loader one stockSpec ownedSpec stock owned = case 
 runFamily :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Image -> IO Run
 runFamily runner cacheRoot directory facts executing stock owned = do
   let contract = timerContract owned
-      selected = map (bindTimer contract facts executing) (cases facts executing)
+      parity one
+        | isJust (imageStaged owned) && caseName one `elem` stockParityRows = one {caseOwned = Nothing, caseDifference = Nothing}
+        | otherwise = one
+      selected = map (bindTimer contract facts executing . parity) (cases facts executing)
       stockCases = [(one, caseSpec contract facts executing StockRole stock stock one) | one <- selected]
       ownedCases = [(one, caseSpec contract facts executing OwnedRole stock owned one) | one <- selected]
   stockBatch <- writeBatch (directory </> "stock") (map snd stockCases)

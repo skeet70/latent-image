@@ -254,22 +254,28 @@ const RESTORE_CALL: u32 = 0x0063_7ee4;
 const RESTORE_RETURN: u32 = 0x0063_7ee8;
 
 fn stock_reload() -> Value {
-    json!({"call": RELOAD_CALL, "return": RELOAD_RETURN, "copy_store": COPY_STORE, "target": [RELOAD_START, RELOAD_END]})
+    json!({"call": RELOAD_CALL, "return": RELOAD_RETURN, "target": [RELOAD_START, RELOAD_END]})
 }
 fn stock_restore() -> Value {
-    json!({"call": RESTORE_CALL, "return": RESTORE_RETURN, "copy_store": COPY_STORE, "target": [SETTINGS, SETTINGS + 450]})
+    json!({"call": RESTORE_CALL, "return": RESTORE_RETURN, "target": [SETTINGS, SETTINGS + 450]})
 }
 fn stock_header_reload() -> Value {
-    json!({"call": 0x0062_fef0, "return": 0x0062_fef4, "copy_store": COPY_STORE, "target": [SETTINGS, RELOAD_START]})
+    json!({"call": 0x0062_fef0, "return": 0x0062_fef4, "target": [SETTINGS, RELOAD_START]})
 }
 fn reload_request(reloads: Value) -> Value {
     let mut value = request();
     value["settings_writers"] = json!([[0x0062_4694, 0x0063_09c4]]);
     value["settings_reloads"] = reloads;
+    value["settings_copy_stores"] = json!([{"pc": COPY_STORE, "width": 2}]);
     value
 }
 fn reload_fixture() -> LifetimeMonitor {
-    let config = config(reload_request(json!([stock_reload(), stock_restore(), stock_header_reload()]))).unwrap();
+    reload_fixture_for(json!([{"pc": COPY_STORE, "width": 2}]))
+}
+fn reload_fixture_for(copy_stores: Value) -> LifetimeMonitor {
+    let mut request = reload_request(json!([stock_reload(), stock_restore(), stock_header_reload()]));
+    request["settings_copy_stores"] = copy_stores;
+    let config = config(request).unwrap();
     let mut memory = Memory::default();
     for (extent, bytes) in config.readonly_images() { memory.store(extent.start().0, bytes); }
     memory.store(SETTINGS, &[0x5a; 450]);
@@ -296,6 +302,39 @@ fn reload_copy_stores_inside_the_bracket_are_admitted_counted_and_become_the_exp
         assert_eq!((receipt.admitted_reload_writes, receipt.admitted_settings_writes, receipt.failure), (2, 0, None));
         store_on(&mut monitor, core, 0x1000, RELOAD_START, &[0xc9, 0xa9], 0xa9c9).unwrap();
         assert_eq!(store_on(&mut monitor, core, 0x1000, RELOAD_START, &[0x5a, 0x5a], 0x5a5a), Err(LifetimeFailure::ResourceChanged));
+    }
+}
+
+#[test]
+fn each_declared_copy_store_is_admitted_at_its_own_width_only() {
+    const WORD_STORE: u32 = 0x0072_20cc;
+    const HALFWORD_STORE: u32 = 0x0072_2150;
+    let owned = || {
+        let mut monitor = reload_fixture_for(json!([{"pc": WORD_STORE, "width": 4}, {"pc": HALFWORD_STORE, "width": 2}]));
+        fetch(&mut monitor, 0, RELOAD_CALL).unwrap();
+        monitor
+    };
+    let mut monitor = owned();
+    store_on(&mut monitor, 0, WORD_STORE, RELOAD_START, &[0x5a; 4], 0xa9c9_5a5a).unwrap();
+    store_on(&mut monitor, 0, HALFWORD_STORE, RELOAD_START + 4, &[0x5a; 2], 0x1234).unwrap();
+    assert_eq!((monitor.receipt().admitted_reload_writes, monitor.receipt().failure), (2, None));
+    assert_eq!(store_on(&mut owned(), 0, COPY_STORE, RELOAD_START, &[0x5a; 2], 0xa9c9), Err(LifetimeFailure::ResourceChanged));
+    assert_eq!(store_on(&mut owned(), 0, WORD_STORE, RELOAD_START, &[0x5a; 2], 0xa9c9), Err(LifetimeFailure::ResourceChanged));
+    assert_eq!(store_on(&mut owned(), 0, WORD_STORE, RELOAD_START + 4, &[0x5a; 4], 0xa9c9_5a5a), Err(LifetimeFailure::ResourceChanged));
+}
+
+#[test]
+fn copy_stores_are_aligned_sized_distinct_and_outside_the_setter() {
+    for stores in [
+        json!([{"pc": COPY_STORE + 2, "width": 2}]),
+        json!([{"pc": COPY_STORE, "width": 3}]),
+        json!([{"pc": COPY_STORE, "width": 2}, {"pc": COPY_STORE, "width": 4}]),
+        json!([{"pc": 0x0062_ff54, "width": 2}]),
+        json!((0..17u32).map(|index| json!({"pc": COPY_STORE + index * 4, "width": 2})).collect::<Vec<_>>()),
+    ] {
+        let mut request = reload_request(json!([stock_reload()]));
+        request["settings_copy_stores"] = stores.clone();
+        assert!(config(request).is_err(), "{stores}");
     }
 }
 
@@ -418,20 +457,19 @@ fn settings_reloads_are_aligned_bounded_inside_the_block_and_outside_watched_cod
     for reloads in [
         json!([with("call", json!(RELOAD_CALL + 2))]),
         json!([with("return", json!(RELOAD_RETURN + 1))]),
-        json!([with("copy_store", json!(COPY_STORE + 2))]),
         json!([with("return", json!(RELOAD_CALL))]),
         json!([with("target", json!([SETTINGS - 2, RELOAD_END]))]),
         json!([with("target", json!([RELOAD_START, SETTINGS + 452]))]),
         json!([with("target", json!([RELOAD_START, RELOAD_START]))]),
         json!([with("call", json!(0x00cf_59e4))]),
         json!([with("return", json!(INSTALL + 0x100))]),
-        json!([with("copy_store", json!(0x0062_ff54))]),
         json!([stock_reload(), stock_reload()]),
         Value::Array(vec![stock_reload(), { let mut restore = stock_restore(); restore["return"] = json!(RELOAD_CALL); restore }]),
         json!((0..5u32).map(|index| with("call", json!(0x0050_0000 + index * 8))).collect::<Vec<_>>()),
     ] {
         assert!(config(reload_request(reloads.clone())).is_err(), "{reloads}");
     }
+    assert!(serde_json::from_value::<LifetimeRequest>(reload_request(json!([with("copy_store", json!(COPY_STORE))]))).is_err());
     let mut retired = reload_request(json!([stock_reload()]));
     retired["retired"] = json!([[RELOAD_CALL, RELOAD_CALL + 4]]);
     assert!(matches!(config(retired), Err(LifetimeFailure::InvalidSource)));

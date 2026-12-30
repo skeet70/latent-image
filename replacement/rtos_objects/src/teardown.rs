@@ -58,7 +58,29 @@ fn release_all<M: Wake>(m: &M, queue: WaitQueue) -> bool {
     dispatch
 }
 
+/// Slot `+0x84` as stock: resets the record and leaves a queued waiter linked, under the object lock.
+#[cfg(feature = "delete-leaves-waiters")]
+pub fn delete_flag<M: Wake>(m: &M, id: FlagId) -> DispatchDecision {
+    let words = id.domain.words();
+    let control = words.flag_control(id.slot);
+    let config = words.flag_config(id.slot);
+    let lock = words.context(id.domain).object_lock();
+    let mut object = m.lock_object(lock);
+    if m.load_word(control.queue().next()) != control.0 .0 {
+        m.note_delete_waiter(id);
+    }
+    m.store_word(config.attributes(), 0);
+    m.store_word(config.initial(), 0);
+    m.store_word(config.exists(), 0);
+    m.store_word(control.queue().next(), control.0 .0);
+    m.store_word(control.queue().prev(), control.0 .0);
+    m.store_word(control.pattern(), 0);
+    object.release();
+    DispatchDecision::NotRequired
+}
+
 /// Slot `+0x84`; the caller dispatches after restoring the mask it held across the call.
+#[cfg(not(feature = "delete-leaves-waiters"))]
 #[cfg_attr(feature = "family", inline(never))]
 pub fn delete_flag<M: Wake>(m: &M, id: FlagId) -> DispatchDecision {
     let words = id.domain.words();
@@ -67,6 +89,9 @@ pub fn delete_flag<M: Wake>(m: &M, id: FlagId) -> DispatchDecision {
     let lock = words.context(id.domain).object_lock();
     let mut object = m.lock_object(lock);
     let dispatch = (|| {
+        if m.load_word(control.queue().next()) != control.0 .0 {
+            m.note_delete_waiter(id);
+        }
         let dispatch = release_all(m, control.queue());
         m.store_word(config.attributes(), 0);
         m.store_word(config.initial(), 0);
