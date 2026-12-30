@@ -452,26 +452,36 @@ The task-99 control modules implement the six-state opcode dispatcher, initializ
 
 [`develop/`](develop/) holds the develop transaction framework, the image, sensor, processing, output, metadata and font pipeline stages, and the portable calibration and font cores other units mount. `//replacement/develop:develop-candidate` links the whole unit for ARM with no duplicate or undefined symbol. `//replacement/develop:portable-cores-tests` executes the calibration and font cores, including the shaping capacity and classification boundaries; `//replacement/develop:model-catalogue-test` keeps every `model/*.hs` module named by the stage catalogue.
 
-`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME LIMIT` runs one stage natively, each case first on stock's functions and then on ours from the same inputs.
+`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME SELECTION` runs one stage natively, each case first on stock's functions and then on ours from the same inputs. SELECTION is a number of cases or a list of case ids.
+
+**Two kinds of run.** First a script answers every service the case names. A case that cannot run this way runs again composed: both sides execute their own callees, and only the kernel, cache maintenance, interrupt masks and callbacks are stubs, which log their arguments. Device registers then hold what was written, and six device resets answer at the first read, in a second run at the fourth. These two numbers are inputs, not measured times.
 
 **What a case maps:** the stock functions its entry reaches by direct branch, then whatever its own run asks for: a called stock function, a page of a stock image it reads or writes, or a page of RAM. A page of RAM that the case does not declare starts as zero and is listed under `assumed_zero_pages`. Stock bytes come from the pinned loader A, image 4, image 5 and plain image, function sizes from the decomp index at x70view `55436fc85c0560dd252b0410af6f2427fe198cd3`; `develop-qualification` checks the digest of each.
 
-**What it refuses:** any access to a device register the case does not declare, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
+**What it refuses:** in the scripted run, any access to a device register the case does not declare; in both, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
 
 | Verdict | Meaning |
 | --- | --- |
 | `passed` | stock and ours leave the same memory, result and service calls, meet the expected values and write in the same order |
 | `passed-write-order-differs`, `passed-write-log-truncated` | the same, but the order of writes differs, or the log of 4,096 accesses is too short to tell |
 | `equal-against-expectation` | stock and ours agree, and the expected value in the case does not |
+| `equal-composed` | equal in the composed run: memory, result, stub calls, and the order of device writes where the log is complete |
 | `different` | stock and ours disagree |
 | `intentional-difference` | a declared difference, with its issue |
 | `not-run`, `not-generated` | one side did not return, or the case could not be built |
 
 An address of one of our functions counts as equal to the stock function it replaces, and two addresses in the private stack count as equal.
 
-**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,405 are equal to stock, 5,147 of them `passed`; 8 are declared differences, 31 are different, 612 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
+**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,736 are equal to stock, 5,281 of them `passed` and 185 `equal-composed`; 8 are declared differences, 34 are different, 278 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
 
-The 31 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs and 9 pointers to a table or function without a published pair.
+The 34 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs, 10 pointers to a table or function without a published pair, and one crop interrupt case in two stages where ours takes one more critical pair. Of the 278, 204 are font cases.
+
+| Step stage | Cases | Scripted | Composed | Different | Not run | Not built |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `outputs` | 85 | 46 | 39 | 0 | 0 | 0 |
+| `processing` | 128 | 74 | 51 | 0 | 3 | 0 |
+| `transforms` | 71 | 14 | 30 | 1 | 24 | 2 |
+| `preparation` | 86 | 59 | 16 | 0 | 11 | 0 |
 
 ```sh
 devenv shell -- host-build build //replacement/develop:develop-qualification //replacement/develop:develop-candidate //emulation:native-runner //emulation:emulator-slot
