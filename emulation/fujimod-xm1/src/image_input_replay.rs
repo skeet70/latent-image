@@ -73,11 +73,11 @@ const PROMPT: Answers = Answers { ready: Some(0), timer_step: 7, attach: true };
 #[derive(Clone, Debug, Serialize)]
 enum Step { Call(u32, Vec<Argument>), Registers(u32), Device(Answers), Recorded(Recorded) }
 
-/// A call of the emulator: its registers, memory it was given and stock's state, as hexadecimal bytes by address, and the
-/// handle its interrupt attachment got.
+/// A call of the emulator, the first stock's start-up: its registers, memory it was given and stock's state, as hexadecimal bytes by address, and the
+/// handle its interrupt attachment got. `pending` has a bit for each plane whose setting the device has not taken.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Recorded { entry: u32, registers: [u32; 4], memory: Vec<(u32, String)>, state: Vec<(u32, String)>, attached: u32 }
+struct Recorded { entry: u32, registers: [u32; 4], memory: Vec<(u32, String)>, state: Vec<(u32, String)>, attached: u32, pending: u32 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Halt }
@@ -100,8 +100,8 @@ fn fail(cpu: &dyn Cpu, state: &mut State, what: String) { state.failure.get_or_i
 const CONTROL: usize = 0;
 const REMAINING: [usize; 2] = [0x160 / 4, 0x260 / 4];
 const RUNS: [usize; 2] = [0x154 / 4, 0x254 / 4];
-/// The planes' controls, whose bit 16 the device clears between two calls of a recording.
-const TAKEN: [usize; 6] = [0xc4 / 4, 0xd8 / 4, 0xec / 4, 0x100 / 4, 0x114 / 4, 0x128 / 4];
+/// The planes' controls, whose bit 16 the device clears when it takes a setting.
+const PLANES: [usize; 6] = [0xc4 / 4, 0xd8 / 4, 0xec / 4, 0x100 / 4, 0x114 / 4, 0x128 / 4];
 impl State {
     /// The device is done with what `word` shows.
     fn settle(&mut self, word: usize) { self.registers[word] = if word == CONTROL { self.registers[CONTROL] | 3 } else { 0 }; }
@@ -240,7 +240,7 @@ impl Guest {
             Step::Recorded(call) => {
                 let state = self.state.get_mut();
                 state.attached = call.attached;
-                for word in TAKEN { state.registers[word] &= !(1 << 16); }
+                for (plane, word) in PLANES.into_iter().enumerate() { state.registers[word] = state.registers[word] & !(1 << 16) | (call.pending >> plane & 1) << 16; }
                 for (address, text) in &call.memory { cpu.write_memory(u64::from(*address), &bytes_of(text)?)?; }
                 (call.entry, call.registers)
             }
@@ -616,7 +616,7 @@ fn report() -> Result<bool> {
         None => scenarios(),
         Some(path) => vec![serde_json::from_slice::<Vec<Recorded>>(&read(&PathBuf::from(path))?).map_err(|error| error.to_string())?.into_iter().map(Step::Recorded).collect()],
     };
-    if recorded.is_some() { report.recorded = all[0].len(); all[0].insert(0, call(START_UP, &[])); }
+    if recorded.is_some() { report.recorded = all[0].len(); all[0].insert(0, Step::Registers(0)); }
     let callbacks: BTreeSet<u32> = all.iter().flatten().filter_map(|step| if let Step::Recorded(call) = step { (call.entry == START && call.registers[1] != 0).then_some(call.registers[1]) } else { None }).chain(CALLBACKS).collect();
     let callbacks: Vec<u32> = callbacks.into_iter().collect();
     let mut guests = [Guest::open(&stock, None, None, &callbacks)?, Guest::open(&stock, Some(&linked), None, &callbacks)?];
