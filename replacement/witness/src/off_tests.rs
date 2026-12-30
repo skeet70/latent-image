@@ -311,12 +311,12 @@ fn a_hung_switch_off_shows_how_far_it_came() {
     let form = &forms::k::FORM;
     let calls = guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS;
     let ticks = |machine: &mut Machine| {
-        (1..3000).find(|_| {
+        (1..7000).find(|_| {
             machine.advance_tick(false);
             off::tick(machine, form) == Some(Cause::StillPowered)
         })
     };
-    for (made, released, want) in [(0, false, 1501), (1, false, 1501), (5, true, 201)] {
+    for (made, released, want) in [(0, false, 6000), (1, false, 6000), (5, true, 201)] {
         let mut machine = machine();
         machine.put(calls, 3);
         machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
@@ -344,6 +344,27 @@ fn a_hung_switch_off_shows_how_far_it_came() {
 }
 
 #[test]
+fn stock_asks_no_part_before_a_picture_has_ended() {
+    let form = &forms::k::FORM;
+    for before in [0, off::ALL_PARTS] {
+        let mut machine = machine();
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        machine.put(off::PARTS_DONE, before);
+        for _ in 0..5000 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None, "{before:#x}");
+        }
+        let wait = |machine: &mut Machine| {
+            (1..7000).find(|_| {
+                machine.advance_tick(false);
+                off::tick(machine, form) == Some(Cause::StillPowered)
+            })
+        };
+        assert_eq!(wait(&mut machine), Some(1001), "{before:#x}: a picture that never ends");
+    }
+}
+
+#[test]
 fn a_file_task_that_is_still_busy_holds_the_hang_limit_back() {
     let form = &forms::k::FORM;
     let mut machine = machine();
@@ -364,22 +385,24 @@ fn a_file_task_that_is_still_busy_holds_the_hang_limit_back() {
 #[test]
 fn a_part_that_never_answers_is_reported_from_the_last_answer_on() {
     let form = &forms::k::FORM;
-    let mut machine = machine();
-    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
-    for parts in [0u32, 0x002, 0x00a, 0x1fe] {
-        machine.put(off::PARTS_DONE, parts);
-        for _ in 0..1000 {
-            machine.advance_tick(false);
-            assert_eq!(off::tick(&mut machine, form), None, "{parts:#x}");
+    for answers in [[0u32, 0x008, 0x1f8, 0x1fe], [0, 0x020, 0x068, 0x168]] {
+        let mut machine = machine();
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        for parts in answers {
+            machine.put(off::PARTS_DONE, parts);
+            for _ in 0..1000 {
+                machine.advance_tick(false);
+                assert_eq!(off::tick(&mut machine, form), None, "{parts:#x}");
+            }
         }
+        let ticks = (1..3000).find(|_| {
+            machine.advance_tick(false);
+            off::tick(&mut machine, form) == Some(Cause::StillPowered)
+        });
+        assert_eq!(ticks, Some(501), "{answers:#x?}");
+        off::announce(&mut machine, form);
+        assert_eq!(machine.get(STATE + state::CAUSE) >> state::CAUSE_PARTS_SHIFT, answers[3]);
     }
-    let ticks = (1..3000).find(|_| {
-        machine.advance_tick(false);
-        off::tick(&mut machine, form) == Some(Cause::StillPowered)
-    });
-    assert_eq!(ticks, Some(501));
-    off::announce(&mut machine, form);
-    assert_eq!(machine.get(STATE + state::CAUSE) >> state::CAUSE_PARTS_SHIFT, 0x1fe);
 }
 
 #[test]
@@ -393,11 +416,11 @@ fn a_hold_that_always_reads_0_neither_stops_a_start_nor_counts_as_released() {
         assert_eq!(off::tick(&mut machine, form), None);
     }
     machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
-    let ticks = (1..3000).find(|_| {
+    let ticks = (1..7000).find(|_| {
         machine.advance_tick(false);
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
-    assert_eq!(ticks, Some(1502));
+    assert_eq!(ticks, Some(6001));
     assert_eq!(machine.devices, OUTPUTS_LOW, "no pad is released");
     off::announce(&mut machine, form);
     assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN | off::ALL_PARTS << state::CAUSE_PARTS_SHIFT);

@@ -192,7 +192,7 @@ checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
   | rowEntry row == Released && null (rowArmed row) =
       ["the outputs are not driven low first " ++ show stores | not (idleStores `isPrefixOf` stores) || any ((/= 0) . (.&. 0xffff) . snd) [store | store@(at, _) <- stores, at .&. 0x3f == 0]]
-        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x60107]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x1ff60107]
   | not (switches row) =
       ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- lensOff]]
         ++ ["lamp stores" | lampStores subject /= 0]
