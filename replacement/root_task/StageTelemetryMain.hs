@@ -3389,6 +3389,8 @@ stageColdDomainB step loaderPath bootPath sysPath links = do
   H.ensure (null stray) ("words name the inside of a replaced run: " ++ unwords [showHex at ("->" ++ showHex to "") | (at, to) <- take 24 stray])
   stageColdChanges "cold-domain-b-sd.json" TwinKeepsParent
     [ "step" .= show step
+    -- Nothing in the image tests this: core 1 fetches from its bank before it could.
+    , "preconditions" .= ["KD2's core-1 step succeeded on the body, and KD1's region reading there matches what the emulator shows before core 1's first bank fetch" :: String]
     , "links" .= [object ["unit" .= DomainB.unitName unit, "elf_sha256" .= digest] | (unit, digest, _) <- files]
     , "bodies" .= map span' (DomainB.bodies made), "replaced" .= map span' (DomainB.replacedRuns made) ]
     (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step stock boot linked) bootPath sysPath bootPath
