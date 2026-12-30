@@ -24,14 +24,15 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
-data Unit = Unit {unitName :: String, unitElf :: E.Elf, unitGuard :: Word32}
+data Unit = Unit {unitName :: String, unitElf :: E.Elf, unitGuard, unitQuestion :: Word32}
 
 loadUnit :: String -> FilePath -> IO Unit
 loadUnit name path = do
   elf <- B.readFile path >>= either fail pure . E.parseElf
-  case [E.symbolValue s | s <- E.elfSymbols elf, E.symbolName s == "create_guard"] of
-    [at] -> pure (Unit name elf at)
-    _ -> fail (path ++ ": no single guard word")
+  let symbol wanted = case [E.symbolValue s | s <- E.elfSymbols elf, E.symbolName s == wanted] of
+        [at] -> pure (fromIntegral at)
+        _ -> fail (path ++ ": no single " ++ wanted)
+  Unit name elf <$> symbol "create_guard" <*> symbol "xm1_card_name_free"
 
 -- | Where `card-create.ld` links the unit, and the three words it puts into stock's open.
 unitStart :: Word32
@@ -71,19 +72,30 @@ openFunctions =
   , (0x7040a8, 716), (0x704838, 988), (0x705688, 64), (0x7084d4, 64), (0x708514, 64), (0x709120, 624), (0x7097b8, 672), (0x709690, 296), (0x709a58, 100), (0x709abc, 64)
   , (0x70707c, 164), (0x707d14, 1452), (0x709da8, 16), (0x709dd8, 28), (0x70a31c, 448), (0x70a5b4, 64), (0x70e650, 20), (0x70e748, 52), (0x70e77c, 216), (0x70e854, 48) ]
 
-data Expected = Taken | AsStock deriving (Eq, Show)
+-- | `Answers` is what the unit's question gives; stock has no such entry.
+data Expected = Taken | AsStock | Answers Word32 deriving (Eq, Show)
 
-data Case = Case {caseName :: String, casePath :: String, caseMode :: Char, caseExpected :: Expected}
+-- | @caseLast@ is the path without its extension that the unit holds as the last picture file created.
+data Case = Case {caseName :: String, casePath :: String, caseMode :: Char, caseLast :: String, caseExpected :: Expected}
 
 cases :: [Case]
 cases =
-  [ Case "create over a picture" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 'w' Taken
-  , Case "create over a picture, the other create mode" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 's' Taken
-  , Case "create over another spelling" "A:\\DCIM\\100_FUJI\\DSCF0002.JPG" 'w' Taken
-  , Case "create under a free name" "A:\\DCIM\\100_FUJI\\DSCF0003.JPG" 'w' AsStock
-  , Case "create over a file outside DCIM" "A:\\CONTIG.BIN" 'w' AsStock
-  , Case "open to read" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 'r' AsStock
-  , Case "open to read a missing file" "A:\\DCIM\\100_FUJI\\DSCF0009.JPG" 'r' AsStock ]
+  [ Case "create over a picture" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 'w' "" Taken
+  , Case "create over a picture, the other create mode" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 's' "" Taken
+  , Case "create over another spelling" "A:\\DCIM\\100_FUJI\\DSCF0002.JPG" 'w' "" Taken
+  , Case "create under a free name" "A:\\DCIM\\100_FUJI\\DSCF0003.JPG" 'w' "" AsStock
+  , Case "create over a file outside DCIM" "A:\\CONTIG.BIN" 'w' "" AsStock
+  , Case "open to read" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 'r' "" AsStock
+  , Case "open to read a missing file" "A:\\DCIM\\100_FUJI\\DSCF0009.JPG" 'r' "" AsStock
+  , Case "create of the partner of a RAW" "A:\\DCIM\\100_FUJI\\DSCF0001.JPG" 'w' "" Taken
+  , Case "create of the partner of another spelling's JPEG" "A:\\DCIM\\100_FUJI\\DSCF0002.RAF" 'w' "" Taken
+  , Case "the same picture's second file" "A:\\DCIM\\100_FUJI\\DSCF0001.JPG" 'w' "A:\\DCIM\\100_FUJI\\DSCF0001" AsStock
+  , Case "the same picture's second file over a taken name" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" 'w' "A:\\DCIM\\100_FUJI\\DSCF0001" Taken
+  , Case "create of a movie beside a RAW" "A:\\DCIM\\100_FUJI\\DSCF0001.MOV" 'w' "" AsStock
+  , Case "ask for a taken name" "A:\\DCIM\\100_FUJI\\DSCF0001.RAF" '?' "" (Answers 21)
+  , Case "ask for a partner's name" "A:\\DCIM\\100_FUJI\\DSCF0001.JPG" '?' "" (Answers 21)
+  , Case "ask for a free name" "A:\\DCIM\\100_FUJI\\DSCF0003.JPG" '?' "" (Answers 0)
+  , Case "ask in a missing folder" "A:\\DCIM\\777_FUJI\\DSCF0001.JPG" '?' "" (Answers 0) ]
 
 pathText, scratch, table, buffer :: Word32
 pathText = 0xd1e000
@@ -91,16 +103,20 @@ scratch = 0xd20000
 table = 0xd21000
 buffer = 0xd22000
 
-openScenario :: B.ByteString -> Unit -> Case -> Scenario
-openScenario card unit test = Scenario "open" 0x705734 regions [stockMount, Call 0x701634 [pathText, fromIntegral (fromEnum (caseMode test)), 1, 0] [] True] [] [] Nothing
+openScenario :: B.ByteString -> Unit -> Role -> Case -> Scenario
+openScenario card unit role test = Scenario "open" 0x705734 regions [stockMount, call] [] [] Nothing
   where
+    call = case (caseExpected test, role) of
+      (Answers _, Owned _ _) -> Call (unitQuestion unit) [pathText] [] True
+      (Answers _, Stock) -> Call 0x701634 [pathText, fromIntegral (fromEnum 'r'), 1, 0] [] True
+      _ -> Call 0x701634 [pathText, fromIntegral (fromEnum (caseMode test)), 1, 0] [] True
     regions = [entry | entry <- stockRegions, dataName entry /= "handles"] ++
       [ region "card" cardBase card, region "path" pathText (C.pack (casePath test ++ replicate (0x30 - length (casePath test)) '\0'))
       , region "handles" 0xd13000 (words32le [maxBound, table, 0x40, 0, buffer, 0x200] <> zeros 0xde8)
       , region "scratch" scratch (zeros 0x100), region "cluster-list" table (zeros 0x40), region "file-buffer" buffer (zeros 0x200)
       , region "scratch-pointer" 0x93ad94 (word32le scratch), region "open-files" 0x93a914 (zeros 4), region "list-bytes" 0x917ff4 (word32le 0x40)
       , region "drive-a" 0x918848 (word32le 0x41), region "drive-b" 0x9188b8 (zeros 4), region "drive-c" 0x918928 (zeros 4)
-      , region "allocation" 0x955930 (zeros 0x2c), region "guard" (unitGuard unit) (zeros 4) ]
+      , region "allocation" 0x955930 (zeros 0x2c), region "guard" (unitGuard unit) (zeros 4 <> B.take 32 (C.pack (caseLast test) <> zeros 32)) ]
 
 data Answer = Answer {answerStop :: Maybe String, answerResult :: Word32, answerCard :: B.ByteString} deriving (Eq)
 
@@ -112,6 +128,7 @@ judge :: B.ByteString -> Expected -> Answer -> Answer -> Bool
 judge card expected stock owned = answerStop stock == Nothing && answerStop owned == Nothing && case expected of
   Taken -> answerResult stock == 0 && answerResult owned == 21 && answerCard owned == card
   AsStock -> owned == stock
+  Answers status -> answerResult owned == status && answerCard owned == card
 
 main :: IO ()
 main = getArgs >>= \arguments -> case arguments of
@@ -128,7 +145,7 @@ main = getArgs >>= \arguments -> case arguments of
             let directory = output </> cardName card
             createDirectoryIfMissing True directory
             map answer <$> runRole runner directory (codeFor card unit) (imageFor card image4 (case role of Stock -> Nothing; Owned _ _ -> Just unit)) role
-              [(openScenario bytes unit test) {scenarioName = "case-" ++ show index} | (index, test) <- zip [0 :: Int ..] cases]
+              [(openScenario bytes unit role test) {scenarioName = "case-" ++ show index} | (index, test) <- zip [0 :: Int ..] cases]
       stocks <- run owned Stock
       owneds <- run owned (Owned "owned" (unitElf owned))
       controls <- run control (Owned (unitName control) (unitElf control))

@@ -33,7 +33,7 @@ fn exfat_set(name: &str, live: u8) -> [Slot; 3] {
 }
 
 fn found(slots: &[Slot], format: Format, padded: &[u8; 11]) -> bool {
-    holds(&mut Slots(slots.iter()), format, &Name::from_padded(padded)).unwrap()
+    holds(&mut Slots(slots.iter()), format, &[*padded]).unwrap()
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_folder_that_cannot_be_read_is_not_a_free_name() {
             Err(Failure(0x104))
         }
     }
-    assert_eq!(holds(&mut Broken, Format::Fat, &Name::from_padded(b"DSCF0001JPG")), Err(Failure(0x104)));
+    assert_eq!(holds(&mut Broken, Format::Fat, &[*b"DSCF0001JPG"]), Err(Failure(0x104)));
 }
 
 #[test]
@@ -85,4 +85,33 @@ fn only_creates_below_dcim_are_guarded() {
         assert!(!below_dcim(path));
     }
     assert!([b'w', b's', b'W', b'S'].into_iter().all(creates) && ![b'r', b'a'].into_iter().any(creates));
+}
+
+#[test]
+fn a_short_name_counts_unless_it_is_deleted_or_a_label() {
+    let short = |name: &[u8; 11], attributes: u8| {
+        let mut slot = [0; 32];
+        slot[..11].copy_from_slice(name);
+        slot[11] = attributes;
+        slot
+    };
+    assert!(found(&[short(b"DSCF0001RAF", 0x20)], Format::Fat, b"DSCF0001RAF"));
+    assert!(!found(&[short(b"\xe5SCF0001RAF", 0x20)], Format::Fat, b"DSCF0001RAF"));
+    assert!(!found(&[short(b"DSCF0001RAF", 8)], Format::Fat, b"DSCF0001RAF"));
+}
+
+#[test]
+fn raw_and_jpeg_are_partners_and_nothing_else_is() {
+    assert_eq!(Name::partner(b"DSCF0001JPG"), Some(*b"DSCF0001RAF"));
+    assert_eq!(Name::partner(b"DSCF0001RAF"), Some(*b"DSCF0001JPG"));
+    assert_eq!(Name::partner(b"DSCF0001MOV"), None);
+}
+
+#[test]
+fn one_pictures_two_files_have_the_same_stem() {
+    let stem = |path: &str| Stem::of(path.bytes().chain([0]));
+    assert_eq!(stem("A:\\DCIM\\100_FUJI\\DSCF0001.RAF"), stem("a:\\DCIM\\100_FUJI\\dscf0001.jpg"));
+    assert_ne!(stem("A:\\DCIM\\100_FUJI\\DSCF0001.RAF"), stem("A:\\DCIM\\101_FUJI\\DSCF0001.JPG"));
+    assert_eq!(stem("A:\\DCIM\\100_FUJI"), None);
+    assert_eq!(stem("A:\\DCIM\\100_FUJI\\A_NAME_PAST_32_BYTES.JPG"), None);
 }

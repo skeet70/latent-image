@@ -1,6 +1,6 @@
 //! Stock's side: the entry of its file open, its two folder searches and its folder pages. All of it runs on Task 28.
 
-use crate::{below_dcim, creates, holds, Failure, Folder, Format, Name, Slot};
+use crate::{below_dcim, creates, holds, Failure, Folder, Format, Name, Slot, Stem};
 use core::ptr::{addr_of, read_volatile, write_volatile};
 
 extern "C" {
@@ -42,6 +42,10 @@ const FOLDER_UNREADABLE: u32 = 0x104;
 /// The open's result for a taken name. `file_service` hands it on as status 10.
 const NAME_TAKEN: u32 = 21;
 
+/// The open's result for a folder that does not exist, in a mode that creates none.
+const NO_FOLDER: u32 = 8;
+const NAME_FREE: u32 = 0;
+
 /// Holds the address of stock's volume records.
 const VOLUMES: u32 = 0x8f_c87c;
 const VOLUME_BYTES: u32 = 0xa4;
@@ -56,12 +60,21 @@ const LONGEST_FOLDER: u32 = 0x3000;
 enum Guard {
     Open = 0,
     Armed = 1,
-    Taken = 2,
+    /// The second file of the picture whose first was created last: only its own name counts.
+    ArmedForPartner = 2,
+    Asked = 3,
+    Taken = 4,
+    Free = 5,
 }
 
 #[link_section = ".data.guard"]
 #[export_name = "create_guard"]
 static mut GUARD: Guard = Guard::Open;
+
+/// The last picture file created.
+#[link_section = ".data.guard_created"]
+#[export_name = "create_last"]
+static mut CREATED: Stem = Stem::NONE;
 
 fn guard() -> Guard {
     unsafe { read_volatile(addr_of!(GUARD)) }
@@ -73,13 +86,34 @@ fn set_guard(value: Guard) {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_create_open(path: *const u8, mode: u32, index: u32, word: u32) -> u32 {
     let armed = creates(mode as u8) && below_dcim(unsafe { &*path.cast() });
-    set_guard(if armed { Guard::Armed } else { Guard::Open });
+    let stem = if armed { unsafe { stem_of(path) } } else { None };
+    let partner = stem.is_some_and(|stem| stem == unsafe { read_volatile(addr_of!(CREATED)) });
+    set_guard(if partner { Guard::ArmedForPartner } else if armed { Guard::Armed } else { Guard::Open });
     let result = unsafe { create_stock_open(path, mode, index, word) };
     if guard() == Guard::Taken {
-        NAME_TAKEN
-    } else {
-        result
+        return NAME_TAKEN;
     }
+    if let (0, Some(stem)) = (result, stem) {
+        unsafe { write_volatile(core::ptr::addr_of_mut!(CREATED), stem) };
+    }
+    result
+}
+
+/// Asks whether a create of `path` would find its name free: 0, 21, or stock's error. Nothing is written.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_card_name_free(path: *const u8) -> u32 {
+    set_guard(Guard::Asked);
+    let result = unsafe { create_stock_open(path, b'r'.into(), 0, 0) };
+    match guard() {
+        Guard::Taken => NAME_TAKEN,
+        Guard::Free => NAME_FREE,
+        _ if result == NO_FOLDER => NAME_FREE,
+        _ => result,
+    }
+}
+
+unsafe fn stem_of(path: *const u8) -> Option<Stem> {
+    Stem::of((0..).map(|index| unsafe { read_volatile(path.add(index)) }))
 }
 
 #[no_mangle]
@@ -95,29 +129,32 @@ pub unsafe extern "C" fn xm1_create_search_exfat(search: *mut Search) -> u32 {
 unsafe fn search_folder(search: *mut Search, stock: unsafe extern "C" fn(*mut Search) -> u32) -> u32 {
     let start = unsafe { search.read() };
     let result = unsafe { stock(search) };
-    if guard() != Guard::Armed || start.status != CREATE {
-        return result;
+    let asked = guard();
+    match asked {
+        Guard::Armed | Guard::ArmedForPartner if start.status == CREATE => {}
+        Guard::Asked => {}
+        _ => return result,
     }
     let taken = match result {
         0 => true,
         NOT_FOUND if cfg!(card_create_control_stock_search_only) => false,
-        NOT_FOUND => match other_spelling(&start) {
+        NOT_FOUND => match other_name(&start, asked != Guard::ArmedForPartner) {
             Ok(taken) => taken,
             Err(Failure(code)) => return code,
         },
         failure => return failure,
     };
-    if !taken {
+    if !taken && asked != Guard::Asked {
         return result;
     }
-    set_guard(Guard::Taken);
+    set_guard(if taken { Guard::Taken } else { Guard::Free });
     // Stock's open returns here without a change to the card.
     FOLDER_UNREADABLE
 }
 
 /// Out of line: its frame then does not lie under stock's search.
 #[inline(never)]
-fn other_spelling(start: &Search) -> Result<bool, Failure> {
+fn other_name(start: &Search, pair: bool) -> Result<bool, Failure> {
     let record = unsafe { read_volatile(VOLUMES as *const u32) } + start.volume * VOLUME_BYTES;
     let format = if unsafe { read_volatile((record + 0x4b) as *const u8) } == EXFAT { Format::ExFat } else { Format::Fat };
     let sectors = if start.fixed_root != 0 {
@@ -126,7 +163,10 @@ fn other_spelling(start: &Search) -> Result<bool, Failure> {
         unsafe { read_volatile((record + 0x48) as *const u16) }.into()
     };
     let mut folder = StockFolder { start, format, sectors, cluster: start.cluster, sector: start.sector, slot: start.slot as usize, passed: 0, page: core::ptr::null() };
-    holds(&mut folder, format, &Name::from_padded(&start.name))
+    match Name::partner(&start.name).filter(|_| pair) {
+        Some(partner) => holds(&mut folder, format, &[start.name, partner]),
+        None => holds(&mut folder, format, &[start.name]),
+    }
 }
 
 struct StockFolder<'a> {

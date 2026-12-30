@@ -11,7 +11,7 @@ SECTIONS {
   .search_fat 0x7018ec : { KEEP(*(.text.create_search_calls)) }
   .search_exfat 0x7018fc : { KEEP(*(.text.create_search_calls_exfat)) }
   /* A piece of Root's old code, free once an image with trap words there has passed. */
-  .body 0xf07de8 : { *(.text*) *(.rodata*) . = ALIGN(4); KEEP(*(.data.guard)) }
+  .body 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text*) *(.rodata*) . = ALIGN(4); KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
   .data : { *(.data*) *(.got*) }
   .bss : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

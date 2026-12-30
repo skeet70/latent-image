@@ -1,6 +1,7 @@
 //! Keeps stock's file open from creating over a name that a folder below `DCIM` already holds.
 //!
 //! Stock's own search compares 8.3 names on FAT and does not fold case on exFAT. [`holds`] finds the spellings it misses.
+//! A picture's RAW and JPEG share a number, so a name counts as taken when the folder holds either of the two.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -48,6 +49,17 @@ impl Name {
         name
     }
 
+    /// The other file of a picture: `.JPG` for `.RAF`, `.RAF` for `.JPG`.
+    pub fn partner(padded: &[u8; 11]) -> Option<[u8; 11]> {
+        let [a, b, c, d, e, f, g, h, extension @ ..] = *padded;
+        let [x, y, z] = match &extension {
+            b"JPG" => *b"RAF",
+            b"RAF" => *b"JPG",
+            _ => return None,
+        };
+        Some([a, b, c, d, e, f, g, h, x, y, z])
+    }
+
     fn push(&mut self, byte: u8) {
         if let Some(place) = self.bytes.get_mut(self.length) {
             *place = byte;
@@ -78,36 +90,64 @@ const ONLY_LONG_SLOT: u8 = 0x41;
 const LONG_NAME: u8 = 0x0f;
 const FILE: u8 = 0x85;
 const STREAM: u8 = 0xc0;
+const LABEL: u8 = 8;
 const LETTERS: u8 = 0xc1;
 
-/// Whether a long name in `folder` equals `name`. A damaged entry set that holds the name counts.
-pub fn holds(folder: &mut impl Folder, format: Format, name: &Name) -> Result<bool, Failure> {
+/// Whether a name in `folder` equals one of the `padded` ones. A damaged entry set that holds the name counts.
+pub fn holds(folder: &mut impl Folder, format: Format, padded: &[[u8; 11]]) -> Result<bool, Failure> {
     let mut previous = 0;
-    let mut same_length = false;
+    let mut length = 0;
     while let Some(slot) = folder.next()? {
+        for padded in padded {
+            if is_in(&slot, format, padded, if previous == STREAM { length } else { 0 }) {
+                return Ok(true);
+            }
+        }
         let kind = slot[0];
-        let found = match format {
-            Format::Fat => {
-                kind == ONLY_LONG_SLOT && slot[11] == LONG_NAME
-                    && letters(&slot[1..11]).chain(letters(&slot[14..26])).chain(letters(&slot[28..])).enumerate().all(|(index, unit)| name.is_at(index, unit))
-            }
-            Format::ExFat => {
-                if kind == STREAM {
-                    same_length = previous == FILE && usize::from(slot[3]) == name.length;
-                }
-                kind == LETTERS && previous == STREAM && same_length && letters(&slot[2..]).take(name.length).enumerate().all(|(index, unit)| name.is_at(index, unit))
-            }
-        };
-        if found {
-            return Ok(true);
+        if kind == STREAM {
+            length = if previous == FILE { slot[3].into() } else { 0 };
         }
         previous = kind;
     }
     Ok(false)
 }
 
+/// `length` is the name's, from the slot before an exFAT name's letters.
+#[inline(never)]
+fn is_in(slot: &Slot, format: Format, padded: &[u8; 11], length: usize) -> bool {
+    let name = Name::from_padded(padded);
+    match format {
+        Format::Fat if slot[11] == LONG_NAME => {
+            slot[0] == ONLY_LONG_SLOT && letters(&slot[1..11]).chain(letters(&slot[14..26])).chain(letters(&slot[28..])).enumerate().all(|(index, unit)| name.is_at(index, unit))
+        }
+        Format::Fat => slot[11] & LABEL == 0 && slot[..11] == *padded,
+        Format::ExFat => slot[0] == LETTERS && length == name.length && letters(&slot[2..]).take(length).enumerate().all(|(index, unit)| name.is_at(index, unit)),
+    }
+}
+
 pub fn below_dcim(path: &[u8; 8]) -> bool {
     path[1..3] == *b":\\" && path[3..7].eq_ignore_ascii_case(b"DCIM") && path[7] == b'\\'
+}
+
+/// A path without its extension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stem([u8; 32]);
+
+impl Stem {
+    pub const NONE: Self = Self([0; 32]);
+
+    /// `None` for a path without an extension in its first 32 bytes.
+    pub fn of(path: impl Iterator<Item = u8>) -> Option<Self> {
+        let mut stem = Self::NONE;
+        for (place, byte) in stem.0.iter_mut().zip(path) {
+            match byte {
+                b'.' => return Some(stem),
+                0 => return None,
+                byte => *place = byte.to_ascii_uppercase(),
+            }
+        }
+        None
+    }
 }
 
 pub fn creates(mode: u8) -> bool {
