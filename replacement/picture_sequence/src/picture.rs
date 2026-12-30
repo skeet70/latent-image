@@ -238,13 +238,12 @@ impl Sequence {
                 Some(Actions::new(request.id, START))
             }
             (Input::Request(request), _) => Some(Actions::new(request.id, REFUSE)),
-            (Input::EndedByStock(id), state) => {
-                if let State::Busy(picture) = state && picture.id == id {
-                    self.state = State::Free;
-                    self.overruled = self.overruled.saturating_add(1);
-                }
+            (Input::EndedByStock(id), State::Busy(picture)) if picture.id == id => {
+                self.state = State::Free;
+                self.overruled = self.overruled.saturating_add(1);
                 None
             }
+            (Input::EndedByStock(_), _) => None,
             (Input::ExposureFailed(failure), State::Busy(Picture { id, phase: Phase::Taking { exposure, .. } })) => Some(match (failure, exposure) {
                 (ExposureFailure::NotStarted, Exposure::Requested) => {
                     let phase = Phase::Returning { until: now.after(self.limits.live_view) };
