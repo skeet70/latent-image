@@ -236,8 +236,9 @@ enum Action {
     /// From here on records every message either kernel commits to a queue, whole, and every fault reaction of task 43 with
     /// its stack.
     TracePosts,
-    /// `trace-posts`, and each entry of `sites` (address to label) with the memory `reads` names for its address.
-    Trace { sites: Labels, reads: Reads },
+    /// `trace-posts`, and each entry of `sites` (address to label) with the memory `reads` names for its address. `thin`
+    /// limits the reads of the labels it names.
+    Trace { sites: Labels, reads: Reads, #[serde(default)] thin: Thin },
     /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
     ShootWithoutLens,
     /// Attaches the USB cable and enumerates.
@@ -251,6 +252,7 @@ enum Action {
 
 type Labels = std::collections::BTreeMap<String, String>;
 type Reads = std::collections::BTreeMap<String, Vec<SiteRead>>;
+type Thin = std::collections::BTreeMap<String, crate::trace::Thinning>;
 
 /// A stretch of slices with IRQ masked, from the first masked slice end to the last.
 struct MaskedStretch { from: u64, to: u64, pcs: std::collections::BTreeSet<u64> }
@@ -310,8 +312,16 @@ fn labelled_sites(sites: &Labels, reads: &Reads) -> Result<Vec<(u32, String, Vec
     }).collect()
 }
 
-fn trace_posts(bridge: &mut Ff80, labelled: Vec<(u32, String, Vec<SiteRead>)>) -> Result<Value, String> {
+fn checked_thinning(sites: &Labels, thin: &Thin) -> Result<(), String> {
+    match thin.keys().find(|label| !sites.values().any(|site| site == *label)) {
+        Some(label) => Err(format!("no trace site has the label {label} to thin")),
+        None => Ok(()),
+    }
+}
+
+fn trace_posts(bridge: &mut Ff80, labelled: Vec<(u32, String, Vec<SiteRead>)>, thin: &Thin) -> Result<Value, String> {
     let machine = &mut bridge.machine;
+    machine.traces.thinned = thin.iter().map(|(label, thinning)| (label.clone(), (*thinning, 0))).collect();
     let mut sites = std::collections::BTreeMap::new();
     for (address, label, reads) in labelled {
         for address in [address, address | DRAM as u32] {
@@ -379,8 +389,8 @@ impl Action {
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
-            Self::TracePosts => trace_posts(bridge, Vec::new())?,
-            Self::Trace { sites, reads } => trace_posts(bridge, labelled_sites(sites, reads)?)?,
+            Self::TracePosts => trace_posts(bridge, Vec::new(), &Thin::new())?,
+            Self::Trace { sites, reads, thin } => trace_posts(bridge, labelled_sites(sites, reads)?, thin)?,
             Self::ShootWithoutLens => shoot_without_lens(bridge, PULSE)?,
             Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
             Self::Attach => {
@@ -422,7 +432,10 @@ impl NativeRunPlan {
             return Err("native run samples are unordered, empty, past the run or over the read limit".into());
         }
         for sample in &plan.samples {
-            if let Some(Action::Trace { sites, reads }) = &sample.action { labelled_sites(sites, reads)?; }
+            if let Some(Action::Trace { sites, reads, thin }) = &sample.action {
+                labelled_sites(sites, reads)?;
+                checked_thinning(sites, thin)?;
+            }
         }
         Ok(plan)
     }

@@ -4462,6 +4462,24 @@ mod tests {
     }
 
     #[test]
+    fn a_thinned_site_reads_its_first_hits_and_then_every_nth() {
+        let mut server = server(&[0xe2800001, 0xeafffffd, 0x0000000c, 0x55aa55aa]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"pointer": 8, "bytes": 4}]}}))).unwrap();
+        server.bridge.machine.traces.thinned = [("loop".to_owned(),
+            (serde_json::from_value(json!({"first": 2, "every": 3})).unwrap(), 0))].into();
+        assert_eq!(server.bridge.machine.run(100), RunOutcome::Completed);
+        let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+        let hits = hits["hits"].as_array().unwrap();
+        assert!(hits.len() > 8);
+        for (index, hit) in hits.iter().enumerate() {
+            let read = index < 2 || (index - 2) % 3 == 0;
+            assert_eq!(hit.get("memory").is_some(), read, "hit {index}");
+            if read { assert_eq!(hit["memory"], json!(["aa55aa55"])); }
+        }
+    }
+
+    #[test]
     fn a_traced_message_is_as_long_as_its_header_says() {
         let read = |size: u32, most: u32| {
             let mut server = server(&[0xe3a0100c, 0xeafffffe, 0, 0, 0x2c2b3c0c, size, 0x11111111, 0x22222222]);
