@@ -295,6 +295,15 @@ Classification: `linked`. [Declarations](capture/shims.json).
 | `capture.ld`, `high.ld`, `low.ld` placements and the `deps/` low/high fault variants | veneer or carrier at a stock address | stock callers of the capture step and the qualification controls | no | the capture entry is called directly | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Publication, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Publication, 1 symbols, 0 definite references); `//replacement/capture:capture-candidate` (Publication, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/capture:capture-candidate` (RetainedEntry, 0 symbols, 7 definite references) |
 
+## clock_chip
+
+The hardware-free part of the owned clock and power unit: the companion chip's transactions, the calendar, the start rules and the power switch. A crate without unsafe code that no image links; it presents no stock shape.
+
+Classification: `module`. [Declarations](clock_chip/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## completion_delay
 
 A loader-A completion-delay carrier entered by a patched `bl` and returning to the original site.
@@ -1342,6 +1351,15 @@ Classification: `linked`. [Declarations](startup_dispatch/shims.json).
 | `xm1_startup_dispatch` and `xm1_startup_dispatch_entry` in `entry.S`/`src.rs`, placed by `startup-dispatch.ld` | veneer or carrier at a stock address | the stock phase entry at `0x69cdf8` | no | the phase entry is owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_startup_clear`, `xm1_startup_install`, `xm1_startup_mode`, `xm1_startup_submit` retained services | trampoline into retained stock | stock startup clear/install/mode/submit services | no | those services are owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Import, 4 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
+
+## stock_compare
+
+Host library that gives stock's functions, run in Unicorn, and owned Rust the same random input. No image links it.
+
+Classification: `module`. [Declarations](stock_compare/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## task1_actor
 
