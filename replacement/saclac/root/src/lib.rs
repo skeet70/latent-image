@@ -42,7 +42,7 @@ pub mod exposure_services;
 pub mod shot_services;
 pub mod shot_native;
 #[cfg(xm1_root_placed)]
-mod measured_shot;
+pub mod measured_shot;
 mod shot_replies;
 mod shot_lens;
 mod shot_grid;

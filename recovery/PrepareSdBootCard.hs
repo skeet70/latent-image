@@ -273,6 +273,7 @@ write :: Maybe JournalInput -> [String] -> IO ()
 write journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
   sectors <- sectorsArgument sectorsText
   inputs <- readInputs boot system dcim
+  either H.failH pure (admitForCamera (inputBoot inputs))
   bootActual <- H.sha256 (inputBoot inputs)
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")

@@ -5,10 +5,11 @@ use core::cell::{Cell, RefCell};
 use xm1_kernel::PostError;
 use xm1_saclac_interface::ImgDcOperation::{self, *};
 
-use super::{send, DriveCommands, MeasuredShot, ShotLimits, ShotRefusal, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
+use super::{send, DriveCommands, MeasuredShot, ShotLimits, ShotRefusal, ShotSource, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
 use crate::PeerError;
 
 const SHOT: MeasuredShot = MeasuredShot {
+    source: ShotSource::Camera,
     callbacks: [true, false, true, true, true, true],
     request: { let mut bytes = [7; REQUEST_BYTES]; bytes[FLASH_BYTE] = 0; bytes },
     varies: &[(0x20, 0x24)],

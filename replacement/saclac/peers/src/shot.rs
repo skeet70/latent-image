@@ -13,9 +13,17 @@ const TICK_US: u64 = 10_000;
 /// `xm1_trace_wire::switch_off_progress` compares ticks within half of 30 bits.
 const TICK_LIMIT: u64 = 1 << 29;
 
-/// Read on the body from stock's own shot, except `reserve_percent`, which the session's page states.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShotSource {
+    Camera,
+    /// No camera may run it: the card tool refuses its image.
+    Emulator,
+}
+
+/// Read from stock's own shot, except `reserve_percent`, which the session's page states.
 #[derive(Clone, Copy, Debug)]
 pub struct MeasuredShot {
+    pub source: ShotSource,
     /// Which of 0x3f49's six callback words are not 0.
     pub callbacks: [bool; CALLBACKS],
     /// The bytes after the callbacks.
@@ -69,6 +77,8 @@ impl ShotLimits {
         }
         Ok(Self { shot, ticks: ticks as u32 })
     }
+
+    pub const fn source(&self) -> ShotSource { self.shot.source }
 
     /// Ticks of 10 ms from the send to the time by which every output must be off.
     pub const fn ticks(&self) -> u32 { self.ticks }

@@ -89,12 +89,14 @@ spec images label row =
         ]
           ++ [ region | not stock, region <-
                  [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
-                 , mkRegion (RegionId "ticks") (ga 0xb35900) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "ticks") (ga 0xb26800) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "log") (ga 0x40b20dc0) 0x200 ReadWrite (B.replicate 0x200 0)
+                 , mkRegion (RegionId "motor-commands") (ga 0x016f8648) 8 ReadOnly (le [0, 0])
                  , mkRegion (RegionId "backup-calls") (ga 0x40adc004) 4 ReadOnly (le [4])
                  , mkRegion (RegionId "screen-state") (ga 0x009500ec) 4 ReadOnly (le [if rowEntry row == Released then 0xd else 0])
                  , mkRegion (RegionId "guard-refusal") (ga 0x40b20bfc) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "core1") (ga 0xb35800) (B.length (core1 images)) ReadExecute (core1 images)
-                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if rowEntry row /= Released then 0 else case class' of 8 -> tickNow - 200; 6 -> 0xc0000003; _ -> 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
+                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if rowEntry row /= Released then 0 else case class' of 8 -> tickNow - 200; 6 -> 0xd0000003; _ -> 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
                  , mkRegion (RegionId "tick-cell") (ga 0x400c0800) 4 ReadOnly (le [tickNow])
                  , withCountingTimer 3750 30000 [] (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, 30000, 0x23]))
                  , mkRegion (RegionId "timers") (ga 0xfffa9000) 4 ReadWrite (le [0])
@@ -103,7 +105,7 @@ spec images label row =
                  , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
                  , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
-    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35900, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb26800, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
     , caseInitial = initial
     , caseExpectedStatus = if switches row || rowEntry row == Released && null (rowArmed row) then InstructionBudget else Returned
     , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
@@ -189,7 +191,7 @@ checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
   | rowEntry row == Released && null (rowArmed row) =
       ["the outputs are not driven low first " ++ show stores | not (idleStores `isPrefixOf` stores) || any ((/= 0) . (.&. 0xffff) . snd) [store | store@(at, _) <- stores, at .&. 0x3f == 0]]
-        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x20107]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x60107]
   | not (switches row) =
       ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- lensOff]]
         ++ ["lamp stores" | lampStores subject /= 0]

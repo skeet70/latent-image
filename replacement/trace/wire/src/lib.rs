@@ -874,7 +874,7 @@ pub mod switch_off_progress {
     pub const CHARGER: u32 = 2;
     pub const CLEANING: u32 = 3;
     /// The shutter motors' reset at the start of live view. From its tick on, core 0's tick clears the word once both motors
-    /// stand. A later attempt stores a new tick over it.
+    /// stand, and `RESET_GRACE_TICKS` later in any case. A later attempt stores a new tick over it.
     pub const MOTOR_RESET: u32 = 4;
     pub const CLASSES: u32 = 5;
     pub const ARMED_BIT: u32 = 1 << 31;
@@ -887,9 +887,9 @@ pub mod switch_off_progress {
     pub const LENS_DRIVE_TICKS: u32 = 300;
     /// From each `0x3f26` and `0x3f27`.
     pub const RESET_WATCH_TICKS: u32 = 300;
-    /// One motor's run in a reset. Stock's return takes 300 ms in the emulator, 600 ms if its timer counts in 4 us.
-    pub const RESET_DRIVE_TICKS: u32 = 90;
-    /// One motor's run in a shot. A placeholder for the emulator until ST1 has measured it.
+    /// Stock's three attempts take 2.3 s in the emulator.
+    pub const RESET_GRACE_TICKS: u32 = 300;
+    /// One motor's run in a shot. A placeholder for the emulator until ST1 has measured it. A run in a reset has no limit.
     pub const SHOT_DRIVE_TICKS: u32 = 45;
     /// The core that switches off, plus one, from `OWNER_SHIFT`, and its step below; 0 before.
     pub const CLAIM: u32 = 0x14;
@@ -897,13 +897,17 @@ pub mod switch_off_progress {
     pub const STEP_MASK: u32 = 0xff;
     /// The power hold's register as read back after its release.
     pub const HOLD: u32 = 0x18;
-    /// The same word before a claim, kept by core 0's tick, 0 until stock's switch-off: `BEGUN_BIT` once it has begun, with
-    /// `guard_progress::BACKUP_REQUESTS` of that moment in the low half, and `RELEASED_BIT` once the hold is released.
+    /// The same word before a claim, kept by core 0's tick: `HELD_BIT` once the hold has read 1, `BEGUN_BIT` once stock's
+    /// switch-off has begun, with `guard_progress::BACKUP_REQUESTS` of that moment in the low half, and `RELEASED_BIT` once it
+    /// has released the hold.
     pub const SWITCH_OFF: u32 = HOLD;
     pub const BEGUN_BIT: u32 = 1 << 31;
     pub const RELEASED_BIT: u32 = 1 << 30;
     /// The known outputs have been driven low after that release.
     pub const LOW_BIT: u32 = 1 << 29;
+    pub const HELD_BIT: u32 = 1 << 28;
+    /// A reset's word was cleared by time, with a motor still commanded to run.
+    pub const RESET_LATE_BIT: u32 = 1 << 27;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;
     pub const FAULTED_SHIFT: u32 = 8;
@@ -911,18 +915,44 @@ pub mod switch_off_progress {
     /// switch-off was seen to begin, with the guard's calls since then in bits 8 to 15.
     pub const CAUSE_REFUSED: u32 = 1 << 16;
     pub const CAUSE_BEGUN: u32 = 1 << 17;
-    /// The frame's third word. Before a claim, the tick the hold was first seen released, 0 while it is held.
+    /// Also with it: the hold read 1 in this boot. Without this bit the frame's hold word says nothing about a release.
+    pub const CAUSE_HELD: u32 = 1 << 18;
+    /// Also with it: `RESET_LATE_BIT`.
+    pub const CAUSE_RESET_LATE: u32 = 1 << 19;
+    /// The frame's third word. Before a claim, the tick at which `off::still_powered` began to count, else 0.
     pub const DETAIL: u32 = 0x20;
-    /// Ticks in a row each motor's pins differed, motor A in the low half. Bit 31 says that they count with the shutter or its
-    /// motors' reset armed; both start at 0 when that changes.
+    /// Ticks in a row stock's last command let each motor run, motor A in the low half. Bit 31 says that they count with the
+    /// shutter armed; both start at 0 when that changes.
     pub const RUNS: u32 = 0x24;
-    /// All such ticks since the boot in the low half, and above them the longest run with neither the shutter nor its motors'
-    /// reset armed.
+    /// All ticks since the boot at which a motor's pins differed in the low half, and above them the longest run with the
+    /// shutter not armed.
     pub const UNEQUAL_TICKS: u32 = 0x28;
     /// Five words of pad levels (`off::read_back`).
     pub const READBACK: u32 = 0x2c;
     pub const BYTES: u32 = 0x40;
     const _: () = assert!(BASE + BYTES <= 0xb2_1000);
+
+    /// The level registers of the shutter's motors and stock's last commands to them, as core 0's tick read them: the changes
+    /// seen in the low half, the last levels, then the first `LOG_ENTRIES` changes, a tick and the levels each. Levels are
+    /// port 3's low half above port 1's. A tick or count carries motor A's command (1 runs, 2 both pins high, 0 both low) from
+    /// bit 28 and drive B's (1 and 2 its directions, 0 both high) from bit 30.
+    pub const LOG: u32 = 0xb2_0cc0;
+    pub const LOG_COUNT: u32 = 0x00;
+    pub const LOG_LAST: u32 = 0x04;
+    pub const LOG_FIRST: u32 = 0x08;
+    pub const LOG_ENTRY_BYTES: u32 = 8;
+    pub const LOG_COMMAND_A_SHIFT: u32 = 28;
+    pub const LOG_COMMAND_B_SHIFT: u32 = 30;
+    pub const LOG_TICK_MASK: u32 = (1 << LOG_COMMAND_A_SHIFT) - 1;
+    pub const LOG_ENTRIES: u32 = 63;
+    pub const LOG_BYTES: u32 = LOG_FIRST + LOG_ENTRY_BYTES * LOG_ENTRIES;
+    const _: () = assert!(LOG + LOG_BYTES <= BASE);
+
+    /// Set by core 0 before the first of its idle stores (`replacement/witness/idle-park.S`), so that a fault in one does not
+    /// repeat them.
+    pub const IDLE_MARKER: u32 = 0xb2_0cbc;
+    /// The flash charger's words end at 0xb20c40.
+    const _: () = assert!(IDLE_MARKER + 4 <= LOG && IDLE_MARKER >= 0xb2_0c40);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d

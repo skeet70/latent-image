@@ -12,7 +12,7 @@ module SdBootCard
   , JournalSlot, slotFirstSector, slotSectorCount, readJournalSlots
   , JournalCard (..), readJournalCard
   , DeviceFacts (..), checkDevice
-  , admitSwitchOff
+  , admitSwitchOff, admitForCamera
   ) where
 
 import Control.Monad (forM, unless, when)
@@ -34,6 +34,12 @@ admitSwitchOff boot = when (needs && not entered)
     entered = B.length boot > 0xb28610 && word 0xb25028 == 0xeb000d74 && word 0xb25008 == 0x0b000d7d && word 0xb28608 `shiftR` 24 == 0xea
     word :: Int -> Word32
     word at = sum [fromIntegral (B.index boot (at + i)) `shiftL` (8 * i) | i <- [0 .. 3]]
+
+-- | Refuses an FFBOOT whose Root takes the emulator's shot (`XM1_ROOT_SHOT_SOURCE` in
+-- `replacement/saclac/root_image/switch_off.rs`).
+admitForCamera :: B.ByteString -> Either String ()
+admitForCamera boot = unless (B.null (snd (B.breakSubstring (BC.pack "XM1:shot=emulate") boot)))
+  (Left "STOP this Root takes the emulator's shot, and no camera may run it")
 
 sectorBytes :: Int
 sectorBytes = 512
