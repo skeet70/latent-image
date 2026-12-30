@@ -14,6 +14,8 @@ const CURRENT: *mut Message = 0x14e_a6e4 as *mut Message;
 const SCREENS: u32 = 0x151_49a0;
 /// All RAM that the machines and the screens write.
 const RAM: [(u32, usize); 2] = [(0x14e_a400, 0x400), (0x151_4000, 0x800)];
+/// The command that starts the network. Its second word names the record it fills.
+const ENTER: u16 = 0x800;
 const NETWORK_ANSWERS: u16 = 0xe600;
 const QUEUED: usize = 32;
 const NODES: usize = 256;
@@ -125,6 +127,9 @@ static mut QUEUE: Queue = Queue { messages: [(0, 0, 0); QUEUED], taken: 0, held:
 static mut START: [[u32; 0x800]; 2] = [[0; 0x800]; 2];
 static mut GRAPH: [Node; NODES] = [Node { key: Key { states: [0; MACHINES as usize], first: 0, error: 0 }, from: 0, input: 0, leaves: false, next: [0; INPUTS.len()] }; NODES];
 static mut PAYLOAD: [u32; 64] = [0; 64];
+static mut ENTERED: [u32; 64] = [0; 64];
+#[no_mangle]
+static mut xm1_probe_picture: [u32; 512] = [0; 512];
 #[no_mangle]
 static mut xm1_probe_report: Report = unsafe { core::mem::zeroed() };
 
@@ -142,6 +147,9 @@ unsafe extern "C" fn xm1_probe_send(to: u32, message: &Message) -> u32 {
 unsafe fn deliver(event: u16, value: u32) -> u32 {
     let payload = &mut *addr_of_mut!(PAYLOAD);
     payload.fill(value);
+    if event == ENTER {
+        payload[1] = addr_of_mut!(ENTERED) as u32;
+    }
     write_volatile(CURRENT, Message { event, from: 0, to: PLAYBACK_TASK, length: 4 * payload.len() as u32, value: payload.as_ptr() });
     stock_wireless_event()
 }

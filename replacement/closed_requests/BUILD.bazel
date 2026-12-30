@@ -31,7 +31,7 @@ xm1_rust_elf(
     rust_staticlib = ":probe-rust",
     entry = "xm1_probe_walk",
     link_script = "probe.ld",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,xm1_probe_ask", "-Wl,-u,xm1_probe_send"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,xm1_probe_ask", "-Wl,-u,xm1_probe_send", "-Wl,-u,xm1_probe_picture"],
 )
 
 haskell_binary(

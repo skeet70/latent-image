@@ -33,7 +33,11 @@ put at part bytes = let place = fromIntegral (at - base) in B.take place bytes <
 -- | What the screens call outside themselves: drawing, posts to Task 4 that only refresh, file and image services.
 -- Each returns 0.
 silent :: [Word32]
-silent = [0x64982c, 0x6d15d4, 0x70f8fc, 0x71cd30, 0x723cb8, 0x72b680, 0x120bc20, 0x120c1a8, 0x121c968, 0x121ce80, 0x121d578, 0x121df50, 0x121e624, 0x121eb68, 0x121f3d0, 0x1220424, 0x122058c, 0x1225800, 0x1228b28, 0x12294b4, 0x12570e0, 0x125710c, 0x12574fc, 0x12575bc]
+silent = [0x64982c, 0x6d15d4, 0x70f8fc, 0x71cd30, 0x723cb8, 0x72b680, 0x120bc20, 0x120c1a8, 0x121c968, 0x121ce80, 0x121d578, 0x121df50, 0x121e624, 0x121eb68, 0x1220424, 0x122058c, 0x1228b28, 0x12294b4, 0x125710c, 0x12574fc, 0x12575bc]
+
+-- | Outside services that return a picture's record; here one of zeros.
+pictures :: [Word32]
+pictures = [0x121f3d0, 0x1225800, 0x12570e0]
 
 send :: Word32
 send = 0x72503c
@@ -86,12 +90,14 @@ main = getArgs >>= \arguments -> case arguments of
     boot <- B.readFile bootPath
     unit <- B.readFile unitPath >>= either fail pure . E.parseElf
     probe <- B.readFile probePath >>= either fail pure . E.parseElf
-    [walkEntry, askEntry, sendEntry, reportAt, stateEnd] <- mapM (symbol probe) ["xm1_probe_walk", "xm1_probe_ask", "xm1_probe_send", "xm1_probe_report", "probe_state_end"]
+    [walkEntry, askEntry, sendEntry, reportAt, stateEnd, recordAt] <- mapM (symbol probe) ["xm1_probe_walk", "xm1_probe_ask", "xm1_probe_send", "xm1_probe_report", "probe_state_end", "xm1_probe_picture"]
     let sections = [s | s <- E.elfSections unit, E.sectionAllocated s, E.sectionSize s > 0]
         laid = foldl (\bytes s -> put (E.sectionAddress s) (B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) (E.elfBytes unit))) bytes) (B.take 0x1460000 (B.drop (fromIntegral base) boot)) sections
-        image = foldl (\bytes (at, instructions) -> put at (words32le instructions) bytes) laid ((send, [0xe51ff004, sendEntry]) : [(at, [0xe3a00000, 0xe12fff1e]) | at <- silent])
+        image = foldl (\bytes (at, instructions) -> put at (words32le instructions) bytes) laid ((send, [0xe51ff004, sendEntry]) : [(at, [0xe3a00000, 0xe12fff1e]) | at <- silent]
+          ++ [(at, [load 0xe3000000 (recordAt `mod` 0x10000), load 0xe3400000 (recordAt `div` 0x10000), 0xe12fff1e]) | at <- pictures])
+        load opcode part = opcode .|. ((part `div` 0x1000) `shiftL` 16) .|. (part `mod` 0x1000)
         slice low size = B.take size (B.drop (fromIntegral (low - base)) (B.drop (fromIntegral base) boot))
-        small = [("silent-" ++ showHex at "", Extent at (at + 8)) | at <- send : silent]
+        small = [("silent-" ++ showHex at "", Extent at (at + 8)) | at <- send : silent] ++ [("picture-" ++ showHex at "", Extent at (at + 12)) | at <- pictures]
         probeCode = [s | s <- E.elfSections probe, E.sectionAllocated s, E.sectionSize s > 0, E.sectionType s /= 8]
         code = Code
           { codeImageBase = base
