@@ -1,0 +1,54 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+# `-writes-back` is the control the replay must refuse: its scan overwrites a settled state an interrupt has changed.
+[(
+    xm1_rust_staticlib(
+        name = "in-place-rust" + suffix,
+        src = "src/lib.rs",
+        crate_name = "xm1_input_driver",
+        data = _MODULES,
+        opt_level = "s",
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "-C", "llvm-args=-inline-threshold=75"] + flags,
+        rlib_deps = {
+            "input": "//replacement/input:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+    ),
+    xm1_rust_elf(
+        name = "in-place-image" + suffix,
+        rust_staticlib = ":in-place-rust" + suffix,
+        asm_srcs = ["entries.S"],
+        entry = "xm1_input_scan",
+        link_script = "in-place.ld",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_map = True,
+    ),
+) for suffix, flags in [
+    ("", []),
+    ("-writes-back", ["--cfg", "'feature=\"writes_back\"'"]),
+]]
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_input_driver",
+    data = _MODULES,
+    rlib_deps = {"input": "//replacement/input:host"},
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)

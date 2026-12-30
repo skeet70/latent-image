@@ -51,6 +51,7 @@ pub enum Unit {
     /// The start of the time services; the line is `xm1_time_services`'s step and status.
     TimeStart = 0x21,
     SerialPort = 0x30,
+    Input = 0x31,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
