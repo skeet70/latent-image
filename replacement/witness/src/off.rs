@@ -120,6 +120,9 @@ const HANG_TICKS: u32 = 1500;
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
 pub const SHOT_STATE: u32 = 0x016f_83ac;
+/// What stock last set motor A's and drive B's pins to, stored by its two setters (`0x1006f10`, `0x1007008`) on core 0.
+pub const COMMAND_A: u32 = 0x016f_864c;
+pub const COMMAND_B: u32 = 0x016f_8648;
 /// The user interface's current screen state (`0x639784`), and its value during stock's switch-off.
 pub const SCREEN_STATE: u32 = 0x0095_00ec;
 pub const SCREEN_SWITCHING_OFF: u32 = 0xd;
@@ -298,21 +301,25 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     let watch = bus.load32(reset);
     let motor_a = bus.load32(port(MOTOR_A) + LEVEL);
     let a = unequal(motor_a, 1);
-    let b = unequal(bus.load32(port(MOTOR_B) + LEVEL), 4);
-    let watched = (shot | watch != 0) as u32;
+    let motor_b = bus.load32(port(MOTOR_B) + LEVEL);
+    let b = unequal(motor_b, 4);
+    let armed = (shot != 0) as u32;
     let mut runs = bus.load32(STATE + state::RUNS);
-    if runs >> 31 != watched {
+    if shot | watch | runs << 1 != 0 || a || b {
+        log_levels(bus, tick, motor_b << 16 | motor_a & 0xffff);
+    }
+    if runs >> 31 != armed {
         runs = 0;
     }
     let run_a = if a { ((runs & 0xffff) + 1).min(0x7fff) } else { 0 };
     let run_b = if b { ((runs >> 16 & 0x7fff) + 1).min(0x7fff) } else { 0 };
-    bus.store32(STATE + state::RUNS, watched << 31 | run_b << 16 | run_a);
+    bus.store32(STATE + state::RUNS, armed << 31 | run_b << 16 | run_a);
     if a || b {
         let seen = bus.load32(STATE + state::UNEQUAL_TICKS);
-        let longest = if watched == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
+        let longest = if armed == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
         bus.store32(STATE + state::UNEQUAL_TICKS, longest << 16 | (seen + 1) & 0xffff);
     }
-    if watched != 0 {
+    if shot | watch != 0 {
         let over = shot_over(bus.load32(SHOT_STATE));
         if !a && !b {
             // Stock holds motor A's pins high from the end of a run until it lets go of them.
@@ -323,8 +330,8 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
                 bus.store32(reset, 0);
             }
         }
-        let limit = if watch != 0 { state::RESET_DRIVE_TICKS } else { state::SHOT_DRIVE_TICKS };
-        if run_a >= limit || run_b >= limit {
+        // A reset arms at every start, and no body has shown yet that the level registers read back.
+        if shot != 0 && run_a.max(run_b) >= state::SHOT_DRIVE_TICKS {
             return Some(Cause::Drive);
         }
         if shot != 0 && !over {
@@ -390,32 +397,39 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
     }
 }
 
-/// Whether, with nothing armed, the camera still runs `RELEASE_TICKS` after stock released the hold, or `HANG_TICKS` into a
-/// switch-off that has not. Until the path is claimed `DETAIL` keeps the tick that state began.
+/// Whether, with nothing armed and stock's switch-off begun, the camera still runs `RELEASE_TICKS` after the hold's release, or
+/// `HANG_TICKS` without one. A hold that never read 1 in this boot does not count as released. Until the path is claimed
+/// `DETAIL` keeps the tick that state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     let since = bus.load32(STATE + state::DETAIL);
-    let mut seen = bus.load32(STATE + state::SWITCH_OFF);
+    let before = bus.load32(STATE + state::SWITCH_OFF);
+    let mut seen = before;
+    let held = bus.load32(POWER_HOLD) & 1 != 0;
+    if held {
+        seen |= state::HELD_BIT;
+    }
     let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
     if begun != (seen & state::BEGUN_BIT != 0) {
         let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
-        seen = seen & (state::RELEASED_BIT | state::LOW_BIT) | if begun { state::BEGUN_BIT | calls } else { 0 };
+        seen = seen & (state::RELEASED_BIT | state::LOW_BIT | state::HELD_BIT) | if begun { state::BEGUN_BIT | calls } else { 0 };
+    }
+    if seen != before {
         bus.store32(STATE + state::SWITCH_OFF, seen);
     }
-    let released = bus.load32(POWER_HOLD) & 1 == 0;
-    if armed || !released && !begun {
+    if armed || !begun {
         if since != 0 {
             bus.store32(STATE + state::DETAIL, 0);
             bus.store32(STATE + state::SWITCH_OFF, seen & !(state::RELEASED_BIT | state::LOW_BIT));
         }
         return false;
     }
-    if since == 0 || released && seen & state::RELEASED_BIT == 0 {
+    let released = !held && seen & state::HELD_BIT != 0;
+    if since == 0 || released != (seen & state::RELEASED_BIT != 0) {
         bus.store32(STATE + state::DETAIL, tick.max(1));
-        if released {
-            bus.store32(STATE + state::SWITCH_OFF, seen | state::RELEASED_BIT);
-        }
+        let kept = seen & !(state::RELEASED_BIT | state::LOW_BIT);
+        bus.store32(STATE + state::SWITCH_OFF, if released { kept | state::RELEASED_BIT } else { kept });
         return false;
     }
     if !released {
@@ -444,6 +458,9 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
         let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS);
         cause |= state::CAUSE_BEGUN | (calls.wrapping_sub(begun) & 0xff) << state::FAULTED_SHIFT;
     }
+    if begun & state::HELD_BIT != 0 {
+        cause |= state::CAUSE_HELD;
+    }
     if form.guard.is_some_and(|guard| bus.load32(guard.last) != 0) {
         cause |= state::CAUSE_REFUSED;
     }
@@ -455,6 +472,26 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(port(LAMP_PORT) + WORD_08, 0x0001_0001 << LAMP_PIN);
     bus.store32(port(LAMP_PORT) + DIRECTION, 0x0001_0001 << LAMP_PIN);
     bus.dsb();
+}
+
+/// Logs `levels` and stock's last commands when either differs from the last ones.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+fn log_levels<B: Bus>(bus: &mut B, tick: u32, levels: u32) {
+    let log = bus.anchor(state::ALIAS | state::LOG);
+    let commands = bus.load32(COMMAND_B) << state::LOG_COMMAND_B_SHIFT | (bus.load32(COMMAND_A) & 3) << state::LOG_COMMAND_A_SHIFT;
+    let last = bus.load32(log + state::LOG_COUNT);
+    let count = last & 0xffff;
+    if count != 0 && last >> state::LOG_COMMAND_A_SHIFT == commands >> state::LOG_COMMAND_A_SHIFT && bus.load32(log + state::LOG_LAST) == levels {
+        return;
+    }
+    bus.store32(log + state::LOG_LAST, levels);
+    bus.store32(log + state::LOG_COUNT, commands | (count + 1).min(0xffff));
+    if count < state::LOG_ENTRIES {
+        let entry = log + state::LOG_FIRST + state::LOG_ENTRY_BYTES * count;
+        bus.store32(entry, commands | tick & state::LOG_TICK_MASK);
+        bus.store32(entry + 4, levels);
+    }
 }
 
 /// Keeps what the pads' level and input registers read, two halves a word: the lamp's port with the lamp lit, then dark, drive
