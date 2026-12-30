@@ -7,7 +7,7 @@ mod time;
 mod tests;
 
 pub use picture::{
-    Action, Actions, CardError, Ending, ExposureFailure, Fault, FrameEvent, Input, NextName, Notice, Picture, Refusal, Request, RequestId,
+    Action, Actions, CardError, Ending, ExposureFailure, Fault, File, FrameEvent, Input, NextName, Notice, Picture, Refusal, Request, RequestId,
     Sequence, ShutterWord,
 };
 pub use time::{FaultPathLimits, LimitError, Limits, Tick, Ticks};

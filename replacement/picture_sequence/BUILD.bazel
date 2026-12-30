@@ -1,5 +1,5 @@
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -11,6 +11,13 @@ xm1_rust_rlib(
     crate_name = "xm1_picture_sequence",
     data = _MODULES,
     out = "arm/libxm1_picture_sequence.rlib",
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_picture_sequence",
+    data = _MODULES,
 )
 
 xm1_rust_host_test(

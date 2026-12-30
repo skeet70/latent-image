@@ -5,7 +5,7 @@ use core::num::NonZeroU32;
 pub struct Tick(pub u32);
 
 impl Tick {
-    pub(crate) const fn after(self, wait: Ticks) -> Self { Self(self.0.wrapping_add(wait.get())) }
+    pub const fn after(self, wait: Ticks) -> Self { Self(self.0.wrapping_add(wait.get())) }
     pub(crate) const fn reached(self, now: Self) -> bool { now.0.wrapping_sub(self.0) <= u32::MAX / 2 }
     pub(crate) const fn earlier(self, other: Self) -> Self { if self.reached(other) { self } else { other } }
     pub const fn left(self, now: Self) -> u32 { if self.reached(now) { 0 } else { self.0.wrapping_sub(now.0) } }

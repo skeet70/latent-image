@@ -86,6 +86,13 @@ pub enum Fault {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum File {
+    Closed,
+    /// Failed, never begun, or left open: it may be incomplete.
+    NotSaved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Busy,
     Fault(Fault),
@@ -96,8 +103,8 @@ pub enum Ending {
     Saved,
     CardFailed,
     NotTaken,
-    /// No further picture until the next start. A file may be incomplete.
-    GivenUp(Fault),
+    /// No further picture until the next start.
+    GivenUp(Fault, File),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +151,7 @@ impl Actions {
 
     /// The flash charge stays held after a picture that was given up.
     pub fn iter(self) -> impl Iterator<Item = Action> {
-        let flash = self.ending.filter(|ending| !matches!(ending, Ending::GivenUp(_))).map(|_| Action::AllowFlashCharge);
+        let flash = self.ending.filter(|ending| !matches!(ending, Ending::GivenUp(..))).map(|_| Action::AllowFlashCharge);
         self.first.iter().copied().chain(self.ending.map(|ending| Action::Notify(Notice::Ended(ending)))).chain(flash)
     }
 }
@@ -166,11 +173,11 @@ enum Exposure { Requested, Sent, Ended }
 enum LiveView { SensorInUse { until: Tick }, Starting { until: Tick }, Runs, Lost }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum File {
+enum Saving {
     Open { until: Tick },
     Counting { result: Result<(), CardError>, until: Tick },
     Settled(Result<(), CardError>),
-    Lost(Fault),
+    Lost(Fault, File),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +189,7 @@ enum End {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Closing { live_view: LiveView, file: File, end: End }
+struct Closing { live_view: LiveView, file: Saving, end: End }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -286,7 +293,7 @@ impl Sequence {
 
     fn give_up(&mut self, id: RequestId, fault: Fault) -> Actions {
         self.state = State::Out(fault);
-        Actions::ended(id, Ending::GivenUp(fault))
+        Actions::ended(id, Ending::GivenUp(fault, File::NotSaved))
     }
 
     fn taking(&self, id: RequestId, input: Input, now: Tick, exposure: Exposure, sensor_free: bool, until: Tick) -> Option<(Phase, &'static [Action])> {
@@ -299,7 +306,7 @@ impl Sequence {
             FrameEvent::SensorFree(of) if of == id => Some((Phase::Taking { exposure, sensor_free: true, until }, &[])),
             FrameEvent::RawTaken(of) if of == id => {
                 let live_view = LiveView::SensorInUse { until: now.after(self.limits.live_view) };
-                let file = File::Open { until: now.after(self.limits.file) };
+                let file = Saving::Open { until: now.after(self.limits.file) };
                 let closing = Closing { live_view, file, end: End::Open { until: None } };
                 Some(if sensor_free { (Phase::Closing(self.sensor_freed(closing, now)), TAKEN_WITH_SENSOR_FREE) } else { (Phase::Closing(closing), TAKEN) })
             }
@@ -312,18 +319,18 @@ impl Sequence {
     }
 
     fn closing(&self, id: RequestId, input: Input, now: Tick, closing: Closing) -> Option<(Phase, &'static [Action])> {
-        let file = |result| Closing { file: File::Counting { result, until: now.after(self.limits.free_space) }, ..closing };
+        let file = |result| Closing { file: Saving::Counting { result, until: now.after(self.limits.free_space) }, ..closing };
         let (closing, actions): (Closing, &[Action]) = match (input, closing.live_view, closing.file) {
             (Input::Frame(FrameEvent::SensorFree(of)), LiveView::SensorInUse { .. }, _) if of == id =>
                 (self.sensor_freed(closing, now), &[Action::ReleaseHalfPress]),
             (Input::LiveViewRuns, LiveView::Starting { .. }, file) => {
-                let failed = matches!(file, File::Counting { result: Err(_), .. } | File::Settled(Err(_)));
+                let failed = matches!(file, Saving::Counting { result: Err(_), .. } | Saving::Settled(Err(_)));
                 (Closing { live_view: LiveView::Runs, ..closing }, if failed { RELEASE_DISPLAY_AFTER_ERROR } else { RELEASE_DISPLAY })
             }
             (Input::Frame(FrameEvent::DisplayReady(of)), _, _) if of == id => (closing, &[Action::Notify(Notice::DisplayReady)]),
-            (Input::Frame(FrameEvent::Saved(of)), _, File::Open { .. }) if of == id => (file(Ok(())), FILE_CLOSED),
-            (Input::Frame(FrameEvent::SaveFailed(of, error)), _, File::Open { .. }) if of == id => (file(Err(error)), FILE_CLOSED),
-            (Input::FreeSpaceRead, _, File::Counting { result, .. }) => (Closing { file: File::Settled(result), ..closing }, &[Action::ShowFreeSpace]),
+            (Input::Frame(FrameEvent::Saved(of)), _, Saving::Open { .. }) if of == id => (file(Ok(())), FILE_CLOSED),
+            (Input::Frame(FrameEvent::SaveFailed(of, error)), _, Saving::Open { .. }) if of == id => (file(Err(error)), FILE_CLOSED),
+            (Input::FreeSpaceRead, _, Saving::Counting { result, .. }) => (Closing { file: Saving::Settled(result), ..closing }, &[Action::ShowFreeSpace]),
             (Input::Frame(FrameEvent::Ended(of)), _, _) if of == id && closing.end != End::Reached => (Closing { end: End::Reached, ..closing }, &[]),
             _ => return None,
         };
@@ -337,17 +344,19 @@ impl Sequence {
         };
         self.state = match ending {
             None => State::Busy(Picture { id, phase }),
-            Some(Ending::GivenUp(fault)) => State::Out(fault),
+            Some(Ending::GivenUp(fault, _)) => State::Out(fault),
             Some(Ending::Saved | Ending::CardFailed | Ending::NotTaken) => State::Free,
         };
         Actions { id, first, ending }
     }
 }
 
+const fn file_of(result: Result<(), CardError>) -> File { match result { Ok(()) => File::Closed, Err(_) => File::NotSaved } }
+
 impl Closing {
     fn deadline(self) -> Option<Tick> {
         let live_view = match self.live_view { LiveView::SensorInUse { until } | LiveView::Starting { until } => Some(until), LiveView::Runs | LiveView::Lost => None };
-        let file = match self.file { File::Open { until } | File::Counting { until, .. } => Some(until), File::Settled(_) | File::Lost(_) => None };
+        let file = match self.file { Saving::Open { until } | Saving::Counting { until, .. } => Some(until), Saving::Settled(_) | Saving::Lost(..) => None };
         let end = match self.end { End::Open { until } => until, End::Reached | End::Lost => None };
         [live_view, file, end].into_iter().flatten().reduce(Tick::earlier)
     }
@@ -358,8 +367,8 @@ impl Closing {
             other => other,
         };
         let file = match self.file {
-            File::Open { until } if until.reached(now) => File::Lost(Fault::FileOverdue),
-            File::Counting { until, .. } if until.reached(now) => File::Lost(Fault::FreeSpaceOverdue),
+            Saving::Open { until } if until.reached(now) => Saving::Lost(Fault::FileOverdue, File::NotSaved),
+            Saving::Counting { result, until } if until.reached(now) => Saving::Lost(Fault::FreeSpaceOverdue, file_of(result)),
             other => other,
         };
         let end = match self.end { End::Open { until: Some(until) } if until.reached(now) => End::Lost, other => other };
@@ -368,7 +377,7 @@ impl Closing {
 
     fn await_end(self, now: Tick, limit: Ticks) -> Self {
         match self {
-            Self { live_view: LiveView::Runs, file: File::Settled(_), end: End::Open { until: None } } => Self { end: End::Open { until: Some(now.after(limit)) }, ..self },
+            Self { live_view: LiveView::Runs, file: Saving::Settled(_), end: End::Open { until: None } } => Self { end: End::Open { until: Some(now.after(limit)) }, ..self },
             other => other,
         }
     }
@@ -376,13 +385,13 @@ impl Closing {
     /// `None` while something is awaited. A lost part leaves the others their time.
     fn outcome(self) -> Option<Ending> {
         match (self.live_view, self.file, self.end) {
-            (LiveView::SensorInUse { .. } | LiveView::Starting { .. }, _, _) | (_, File::Open { .. } | File::Counting { .. }, _) => None,
-            (_, File::Lost(fault), _) => Some(Ending::GivenUp(fault)),
-            (LiveView::Lost, File::Settled(_), _) => Some(Ending::GivenUp(Fault::LiveViewLost)),
-            (LiveView::Runs, File::Settled(_), End::Lost) => Some(Ending::GivenUp(Fault::EndOverdue)),
-            (LiveView::Runs, File::Settled(_), End::Open { .. }) => None,
-            (LiveView::Runs, File::Settled(Ok(())), End::Reached) => Some(Ending::Saved),
-            (LiveView::Runs, File::Settled(Err(_)), End::Reached) => Some(Ending::CardFailed),
+            (LiveView::SensorInUse { .. } | LiveView::Starting { .. }, _, _) | (_, Saving::Open { .. } | Saving::Counting { .. }, _) => None,
+            (_, Saving::Lost(fault, file), _) => Some(Ending::GivenUp(fault, file)),
+            (LiveView::Lost, Saving::Settled(result), _) => Some(Ending::GivenUp(Fault::LiveViewLost, file_of(result))),
+            (LiveView::Runs, Saving::Settled(result), End::Lost) => Some(Ending::GivenUp(Fault::EndOverdue, file_of(result))),
+            (LiveView::Runs, Saving::Settled(_), End::Open { .. }) => None,
+            (LiveView::Runs, Saving::Settled(Ok(())), End::Reached) => Some(Ending::Saved),
+            (LiveView::Runs, Saving::Settled(Err(_)), End::Reached) => Some(Ending::CardFailed),
         }
     }
 }
