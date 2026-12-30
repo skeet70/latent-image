@@ -1,20 +1,27 @@
 use input::{Shutter, ShutterStage};
 
-/// What Root is told of the shutter button.
+/// What Root, or stock in its place, is told of the shutter button. It runs where the events arrive, so that no redraw
+/// delays a picture.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ShutterRelay {
+pub struct ShutterRelay {
     told: ShutterStage,
 }
 
 /// Up to two shutter events for Root, in order.
 pub type ShutterCommands = [Option<Shutter>; 2];
 
+impl Default for ShutterRelay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ShutterRelay {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self { told: ShutterStage::Released }
     }
     /// A full press counts only after a half press that Root was told of. `blocked` keeps a half press from Root.
-    pub(crate) fn event(&mut self, event: Shutter, blocked: bool) -> ShutterCommands {
+    pub fn event(&mut self, event: Shutter, blocked: bool) -> ShutterCommands {
         let next = match (event, self.told) {
             (Shutter::HalfPressed, ShutterStage::Released) if !blocked => ShutterStage::Half,
             (Shutter::FullPressed, ShutterStage::Half) => ShutterStage::Full,
@@ -26,7 +33,7 @@ impl ShutterRelay {
         [Some(event), None]
     }
     /// After lost events. An open half contact gives Root a half release even when none is due.
-    pub(crate) fn recover(&mut self, now: ShutterStage) -> ShutterCommands {
+    pub fn recover(&mut self, now: ShutterStage) -> ShutterCommands {
         let full = (self.told == ShutterStage::Full && now != ShutterStage::Full).then_some(Shutter::FullReleased);
         if full.is_some() {
             self.told = ShutterStage::Half;

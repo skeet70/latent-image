@@ -2,29 +2,31 @@ load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 xm1_rust_staticlib(
-    name = "ui-test-screen-rust",
+    name = "ui-interface-rust",
     src = "src/lib.rs",
-    crate_name = "xm1_ui_test_screen",
-    data = ["//replacement/ui_screens:examples/states.rs"],
+    crate_name = "xm1_ui_interface",
+    data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
     rlib_deps = {
         "input": "//replacement/input:arm",
         "settings_table": "//replacement/settings_table:arm",
         "ui_commit": "//replacement/ui_commit:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
         "ui_panel": "//replacement/ui_panel:arm",
+        "ui_control": "//replacement/ui_control:arm",
         "ui_screens": "//replacement/ui_screens:arm",
+        "ui_session": "//replacement/ui_session:arm",
     },
     rustc_flags = ["-C", "lto=fat"],
 )
 
-# For the emulator only; `stage-root-telemetry cold-ui-test-screen` places it.
+# For the emulator only; `stage-root-telemetry cold-ui-interface` places it.
 xm1_rust_elf(
-    name = "ui-test-screen",
+    name = "ui-interface",
     asm_srcs = ["entry.S"],
     entry = "xm1_ui_frame_entry",
     extra_ldflags = ["-Wl,--gc-sections"],
-    link_script = "ui-test-screen.ld",
-    rust_staticlib = ":ui-test-screen-rust",
+    link_script = "ui-interface.ld",
+    rust_staticlib = ":ui-interface-rust",
     visibility = ["//visibility:public"],
 )
 

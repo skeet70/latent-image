@@ -7,11 +7,10 @@ mod moves;
 mod shutter;
 
 pub use hold::HOLD_TICKS;
-pub use shutter::ShutterCommands;
+pub use shutter::{ShutterCommands, ShutterRelay};
 
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
-use shutter::ShutterRelay;
 use ui_screens::{ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
 
 /// How long after start an unknown dial position is waited for before the notice.
@@ -28,22 +27,10 @@ pub enum Command {
     OpenPlayback,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Outcome {
-    pub shutter: ShutterCommands,
-    pub command: Option<Command>,
-}
-
-impl Outcome {
-    const NOTHING: Self = Self { shutter: [None, None], command: None };
-}
-
 /// The camera as the interface finds it when an event arrives.
 pub struct Camera<'a> {
     pub settings: &'a Settings,
     pub focus_area: FocusArea,
-    /// A fault stops the shutter.
-    pub fault: bool,
     /// The tile that stock's record gives the Fn key, where it has one.
     pub fn_tile: Option<Tile>,
 }
@@ -75,7 +62,6 @@ pub struct Controller {
     holding: Holding,
     /// Down since before the interface could see them; they do nothing until released.
     stale: KeySet,
-    shutter: ShutterRelay,
 }
 
 const fn excluded(mode: ModePosition) -> Option<ExcludedPosition> {
@@ -120,8 +106,12 @@ impl Controller {
             left_on: OpenTile::FIRST,
             holding: Holding::Nothing,
             stale: snapshot.keys,
-            shutter: ShutterRelay::new(),
         }
+    }
+
+    /// Whether the dial's position takes pictures in this version.
+    pub fn shoots(&self) -> bool {
+        self.mode.is_some_and(|mode| excluded(mode).is_none())
     }
 
     pub fn view(&self, now: Tick) -> View {
@@ -153,14 +143,14 @@ impl Controller {
     }
 
     /// `snapshot` is read after lost events only.
-    pub fn handle(&mut self, event: InputEvent, camera: &Camera, snapshot: impl FnOnce() -> Snapshot) -> Outcome {
-        let shoots = self.mode.is_some_and(|mode| excluded(mode).is_none());
-        let command = match event.kind {
+    pub fn handle(&mut self, event: InputEvent, camera: &Camera, snapshot: impl FnOnce() -> Snapshot) -> Option<Command> {
+        let shoots = self.shoots();
+        match event.kind {
             InputKind::Shutter(shutter) => {
                 if shutter == input::Shutter::HalfPressed {
                     self.leave();
                 }
-                return Outcome { shutter: self.shutter.event(shutter, !shoots || camera.fault), command: None };
+                None
             }
             InputKind::Lost => {
                 let snapshot = snapshot();
@@ -168,7 +158,7 @@ impl Controller {
                 self.holding = Holding::Nothing;
                 self.mode = snapshot.mode.or(self.mode);
                 self.leave();
-                return Outcome { shutter: self.shutter.recover(snapshot.shutter), command: None };
+                None
             }
             InputKind::Mode(mode) => {
                 self.mode = Some(mode);
@@ -186,8 +176,7 @@ impl Controller {
                 Some(KeyChange::Pressed) if key == Key::Play => Some(Command::OpenPlayback),
                 _ => None,
             },
-        };
-        Outcome { command, ..Outcome::NOTHING }
+        }
     }
 
     fn leave(&mut self) {

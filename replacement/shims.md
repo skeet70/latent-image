@@ -94,7 +94,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-high` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
-| `//replacement/ui_test_screen:ui-test-screen` | ui_test_screen | Emulator-only test screen. Its staged image is refused as a parent. |
+| `//replacement/ui_interface:ui-interface` | ui_interface | The owned interface, staged for the emulator only. Its image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
@@ -1446,6 +1446,15 @@ Classification: `module`. [Declarations](ui_drawing/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## ui_interface
+
+The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](ui_interface/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_measure
 
 Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
@@ -1473,11 +1482,11 @@ Classification: `module`. [Declarations](ui_screens/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-## ui_test_screen
+## ui_session
 
-An emulator-only screen hooked into stock's frame step `0x6d7920`, the key event entry `0x6a1c50` and the interface task's receive at `0x11090bc`. The stager refuses its image as a parent, so no composition carries these hooks.
+The owned interface between its input, its screens and the display: when it takes the display from stock, what it shows and what it asks of stock's application task. It presents no stock shape and names no stock address.
 
-Classification: `module`. [Declarations](ui_test_screen/shims.json).
+Classification: `module`. [Declarations](ui_session/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |

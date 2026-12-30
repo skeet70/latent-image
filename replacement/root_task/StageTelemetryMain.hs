@@ -47,7 +47,7 @@ import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
-import qualified Replacement.RootTask.UiTestScreen as UiTestScreen
+import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -3050,26 +3050,26 @@ refuseControlParent bootPath = do
 controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
--- | An emulator image: @elfPath@ is `//replacement/ui_test_screen`'s link.
-stageColdUiTestScreen :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUiTestScreen elfPath bootPath sysPath twinPath = do
+-- | An emulator image: @elfPath@ is `//replacement/ui_interface`'s link.
+stageColdUiInterface :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterface elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
-  stageColdChanges "cold-ui-test-screen-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
-    (fmap ((,) [] . (controlMarker :)) . UiTestScreen.testScreenChanges elf) bootPath sysPath twinPath
+  stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
+    (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
-stageColdUiMeasure :: UiTestScreen.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
   parent <- H.readRegular 0x2000000 bootPath
   H.ensure (sha parent == uiMeasureParent) "the parent is not the measurement's pinned image"
-  let changes = UiTestScreen.measureChanges use elf
+  let changes = UiUnits.measureChanges use elf
       fields = ["elf_sha256" .= sha linked]
   case use of
-    UiTestScreen.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
-    UiTestScreen.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
+    UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
+    UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
 
 -- | The second composition's KD3b image.
 uiMeasureParent :: String
@@ -3813,9 +3813,9 @@ main = getArgs >>= \args -> case args of
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
-  ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiTestScreen.StripClear elf parentBoot parentSys twin
-  ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiTestScreen.StripInUse elf parentBoot parentSys twin
+  ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
+  ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
+  ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin

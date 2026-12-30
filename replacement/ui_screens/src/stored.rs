@@ -1,7 +1,7 @@
 //! The values' codes in the shared table of settings (`replacement/settings_table`), which also says what is offered.
 
 use crate::edit::Effect;
-use crate::state::{Editor, Exposure, IsoChoice, Settings, Shooting};
+use crate::state::{AreaSize, Editor, Exposure, FocusArea, IsoChoice, Settings, Shooting};
 use crate::values::*;
 use settings_table::{self as table, PropertyId, Setting, StoredCode};
 
@@ -132,6 +132,28 @@ impl ImageFormat {
             Self::Jpeg { quality: JpegQuality::Fine, with_raw: true, .. } => FINE_RAW,
             Self::Jpeg { quality: JpegQuality::Normal, with_raw: true, .. } => NORMAL_RAW,
         }
+    }
+}
+
+impl AreaSize {
+    const ALL: [Self; 5] = [Self::Percent50, Self::Percent75, Self::Percent100, Self::Percent125, Self::Percent150];
+}
+
+/// Stock counts the rows from the bottom.
+impl FocusArea {
+    pub fn read(get: impl Fn(PropertyId) -> StoredCode) -> Option<Self> {
+        let cell = |id| u8::try_from(get(id).0).ok();
+        let size = AreaSize::ALL.get(usize::from(get(table::focus_area_size::ID).0))?;
+        Self::new(cell(table::focus_point_x::ID)?, (Self::CELLS - 1).checked_sub(cell(table::focus_point_y::ID)?)?, *size)
+    }
+    /// The three properties that hold it: column, row and size.
+    pub fn stored(self) -> [Change; 3] {
+        let change = |property, code: u8| Change { property, code: StoredCode(code.into()) };
+        [
+            change(table::focus_point_x::ID, self.column()),
+            change(table::focus_point_y::ID, Self::CELLS - 1 - self.row()),
+            change(table::focus_area_size::ID, self.size as u8),
+        ]
     }
 }
 

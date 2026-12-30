@@ -25,9 +25,16 @@ fn aperture_priority() -> Exposure {
     Exposure::AperturePriority { shutter: ShutterSpeed::named("1/250"), aperture: Aperture::named("F4.0"), compensation: Stops::ZERO }
 }
 
-/// A controller with its camera and a clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Outcome {
+    shutter: ShutterCommands,
+    command: Option<Command>,
+}
+
+/// A controller and a shutter relay with their camera and a clock.
 struct Bench {
     controller: Controller,
+    relay: ShutterRelay,
     settings: Settings,
     fault: bool,
     now: u32,
@@ -36,14 +43,21 @@ struct Bench {
 
 impl Bench {
     fn new(shooting: Shooting, snapshot: Snapshot) -> Self {
-        Self { controller: Controller::new(Tick(1000), snapshot), settings: settings(shooting), fault: false, now: 1000, snapshot }
+        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, now: 1000, snapshot }
     }
     fn at_a() -> Self {
         Self::new(Shooting::Dial(aperture_priority()), QUIET)
     }
     fn send(&mut self, kind: InputKind) -> Outcome {
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fault: self.fault, fn_tile: Some(Tile::Sensitivity) };
-        self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot)
+        let blocked = self.fault || !self.controller.shoots();
+        let shutter = match kind {
+            InputKind::Shutter(event) => self.relay.event(event, blocked),
+            InputKind::Lost => self.relay.recover(self.snapshot.shutter),
+            _ => [None, None],
+        };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fn_tile: Some(Tile::Sensitivity) };
+        let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
+        Outcome { shutter, command }
     }
     fn press(&mut self, key: Key) -> Option<Command> {
         let down = self.send(InputKind::Key(key, KeyChange::Pressed)).command;

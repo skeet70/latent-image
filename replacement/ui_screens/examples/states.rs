@@ -1,4 +1,4 @@
-//! Fixed screens for the pictures, the tests and the emulator's test screen.
+//! Fixed screens for the pictures and the tests.
 
 use ui_screens::*;
 
