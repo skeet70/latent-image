@@ -1,12 +1,14 @@
-use crate::{Action::{self, *}, CardError, Ending, ExposureFailure, Fault, FrameEvent::{self, *}, Input, LimitError, Limits, NextName, Notice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
+use crate::{Action::{self, *}, CardError, Ending, ExposureFailure, Fault, FaultPathLimits, FrameEvent::{self, *}, Input, LimitError, Limits, NextName, Notice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
 const ID: RequestId = RequestId(0x2381);
 const NEXT: RequestId = RequestId(0x2382);
 
 fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 
+fn fault_path(shutter: u32, unasked: u32) -> FaultPathLimits { FaultPathLimits { shutter: ticks(shutter), unasked: ticks(unasked) } }
+
 /// Made up: shutter 100, taking 200, live view 100, file 1000, free space 50, end 40.
-fn limits() -> Limits { Limits::new(ticks(100), ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits") }
+fn limits() -> Limits { Limits::new(fault_path(100, 1291), ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits") }
 
 struct Camera { sequence: Sequence, now: Tick, shutter: ShutterWord, done: Vec<Action> }
 
@@ -261,9 +263,33 @@ fn limits_hold_across_the_tick_s_wrap() {
 
 #[test]
 fn a_picture_is_not_given_up_before_the_fault_path_has_acted() {
-    let with_taking = |taking| Limits::new(ticks(100), ticks(taking), ticks(1), ticks(1), ticks(1), ticks(1)).map(|_| ());
+    let with_taking = |taking| Limits::new(fault_path(100, 1000), ticks(taking), ticks(1), ticks(1), ticks(1), ticks(1)).map(|_| ());
     assert_eq!(with_taking(100), Err(LimitError::TakingNotBeyondShutter));
     assert_eq!(with_taking(101), Ok(()));
+}
+
+#[test]
+fn limits_that_outlast_the_fault_path_s_wait_at_a_switch_off_are_refused() {
+    let with = |live_view, file, unasked| Limits::new(fault_path(100, unasked), ticks(200), ticks(live_view), ticks(file), ticks(50), ticks(40)).map(|_| ());
+    let too_long = Err(LimitError::PictureOutlastsSwitchOff);
+    assert_eq!((with(100, 1000, 1290), with(100, 1000, 1291)), (too_long, Ok(())));
+    assert_eq!((with(600, 1000, 1440), with(600, 1000, 1441)), (too_long, Ok(())));
+}
+
+#[test]
+fn the_slowest_picture_ends_within_the_time_the_limits_allow() {
+    let mut camera = Camera::pressed();
+    camera.wait(201);
+    camera.frames(&[RawTaken(ID), SensorFree(ID)]);
+    camera.give(Input::LiveViewRuns);
+    camera.wait(999);
+    camera.frame(Saved(ID));
+    camera.wait(49);
+    camera.give(Input::FreeSpaceRead);
+    camera.wait(39);
+    assert_eq!(camera.endings(), []);
+    camera.wait(1);
+    assert_eq!(camera.endings(), [Ending::GivenUp(Fault::EndOverdue)]);
 }
 
 /// Without an end for every accepted picture the switch-off waits for good.

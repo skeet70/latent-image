@@ -30,6 +30,15 @@ impl Ticks {
     }
 }
 
+/// The fault path's own limits.
+#[derive(Clone, Copy, Debug)]
+pub struct FaultPathLimits {
+    /// From the request to the shutter's outputs off, beyond the exposure.
+    pub shutter: Ticks,
+    /// After a switch-off, from the shutter's word cleared to the stop of the recording task.
+    pub unasked: Ticks,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub(crate) taking: Ticks,
@@ -43,13 +52,23 @@ pub struct Limits {
 pub enum LimitError {
     /// The fault path has to have switched the shutter's outputs off before the picture is given up.
     TakingNotBeyondShutter,
+    /// A picture still being saved would be cut as a switch-off that hangs.
+    PictureOutlastsSwitchOff,
 }
 
 impl Limits {
-    /// `taking` is the time from the request to the raw frame beyond the exposure itself, `shutter` the fault path's limit
-    /// for the shutter counted the same way.
-    pub const fn new(shutter: Ticks, taking: Ticks, live_view: Ticks, file: Ticks, free_space: Ticks, end: Ticks) -> Result<Self, LimitError> {
-        if taking.get() <= shutter.get() { return Err(LimitError::TakingNotBeyondShutter); }
-        Ok(Self { taking, live_view, file, free_space, end })
+    /// `taking` is the time from the request to the raw frame beyond the exposure itself.
+    pub const fn new(fault_path: FaultPathLimits, taking: Ticks, live_view: Ticks, file: Ticks, free_space: Ticks, end: Ticks) -> Result<Self, LimitError> {
+        if taking.get() <= fault_path.shutter.get() { return Err(LimitError::TakingNotBeyondShutter); }
+        let limits = Self { taking, live_view, file, free_space, end };
+        if limits.longest_after_exposure() >= fault_path.unasked.get() { return Err(LimitError::PictureOutlastsSwitchOff); }
+        Ok(limits)
+    }
+
+    /// Live view waits twice, beside the file.
+    const fn longest_after_exposure(&self) -> u32 {
+        let live_view = 2 * self.live_view.get();
+        let file = self.file.get() + self.free_space.get();
+        self.taking.get() + if live_view > file { live_view } else { file } + self.end.get()
     }
 }

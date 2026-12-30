@@ -10,4 +10,4 @@ pub use picture::{
     Action, Actions, CardError, Ending, ExposureFailure, Fault, FrameEvent, Input, NextName, Notice, Picture, Refusal, Request, RequestId,
     Sequence, ShutterWord,
 };
-pub use time::{LimitError, Limits, Tick, Ticks};
+pub use time::{FaultPathLimits, LimitError, Limits, Tick, Ticks};
