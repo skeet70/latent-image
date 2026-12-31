@@ -1935,7 +1935,6 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-<<<<<<< HEAD
 mod tests {
     use super::*;
 
@@ -2006,7 +2005,10 @@ mod tests {
         assert_eq!(compare(Pictures::NoneExist, absent, Some(&picture)), (false, [1, 0], 2));
         assert_eq!(serde_json::to_value(Route::SdMenuEngineZero.pictures()).unwrap(), "none-exist");
         assert_eq!(serde_json::to_value(Route::SdPlay.pictures()).unwrap(), "at-every-checkpoint");
-=======
+    }
+}
+
+#[cfg(test)]
 mod shift_tests {
     use super::*;
 
@@ -2040,6 +2042,5 @@ mod shift_tests {
         let mut offsets = measured(5000);
         offsets[2500] += 200;
         assert_eq!(judge(&offsets), (false, 1));
->>>>>>> dbc6fb015 (scanout-pair tail: a constant shift inside stated bounds)
     }
 }
