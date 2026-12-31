@@ -260,7 +260,8 @@ impl Lens {
         let given = model.values.get(&id).copied().unwrap_or(0);
         match id {
             CommandId::STATUS => given | if self.moving.is_empty() { 0 } else { MOVES } | if self.zoomed { ZOOMED } else { 0 },
-            CommandId::FOCAL_LENGTH if model.zooms > 1 => self.zoom.0.into(),
+            // The lower byte is the way to the next focal length.
+            CommandId::FOCAL_LENGTH if model.zooms > 1 => u16::from(self.zoom.0) << 8,
             CommandId::PLACE => self.place(now).0 as u16,
             CommandId::APERTURE if model.sets_aperture => u16::from(self.stop.0) << 8,
             CommandId::PROFILE => model.data.profile_pages(),

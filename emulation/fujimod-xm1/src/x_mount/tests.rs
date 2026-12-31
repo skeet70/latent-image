@@ -289,7 +289,7 @@ fn a_turned_zoom_ring_shows_in_the_status_until_the_camera_asks() {
     let mut camera = Camera::new(|options| options["focal_lengths"] = json!([280, 350, 500])).started();
     assert_eq!((camera.ask(0x20, 0), camera.ask(0x24, 1)), (0x301, 0));
     camera.change(Change::Zoom(Zoom(2)));
-    assert_eq!((camera.ask(0x20, 0), camera.ask(0x24, 1), camera.ask(0x20, 0)), (0x321, 2, 0x301));
+    assert_eq!((camera.ask(0x20, 0), camera.ask(0x24, 1), camera.ask(0x20, 0)), (0x321, 0x200, 0x301));
 }
 
 #[test]
