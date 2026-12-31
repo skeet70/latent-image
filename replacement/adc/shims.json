@@ -1,0 +1,59 @@
+{
+  "unit": "adc",
+  "summary": "The ADC's start and reader over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "adc-01",
+      "shim": "The three `xm1_adc_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, key, battery and flash code and the owned key driver",
+      "owned": "partly",
+      "removal": "every caller uses the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/adc:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_adc_clear",
+            "xm1_adc_read",
+            "xm1_adc_start"
+          ],
+          "contract": "replacement/adc/in-place.ld",
+          "requirement": "The three entries stock callers branch to, with stock's arguments, results and error codes."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "adc-02",
+      "shim": "The delay in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "delay 0x723ffc",
+      "owned": "partly",
+      "removal": "the driver links the time crate",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/adc:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_adc_delay"
+          ],
+          "contract": "replacement/adc/in-place.ld",
+          "requirement": "The delay at its stock entry, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

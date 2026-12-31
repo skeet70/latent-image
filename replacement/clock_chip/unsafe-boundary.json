@@ -1,0 +1,8 @@
+{
+  "source_roots": ["image"],
+  "boundary_files": [
+    {"path": "image/stock.rs", "reason": "The retained serial entries, configuration, mask and yield, the pads' registers, the unit's state, and the entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

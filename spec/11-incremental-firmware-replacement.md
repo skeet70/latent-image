@@ -109,7 +109,7 @@ Required information:
 
 - Target identity: body, firmware, source/input provenance, replacement identity and compatibility or redesign mode.
 - Owned capability: behavior moved into our code, explicit non-goals and accepted differences.
-- Boundary: arguments/results, ABI, retained stock symbols, shared structures, device protocols and all known callers, callbacks and indirect references. Unresolved references remain explicit obligations.
+- Boundary: arguments/results, ABI, retained stock symbols, shared structures, device protocols and all known callers, callbacks and indirect references. Unresolved references remain explicit obligations. Code that switches a cache or invalidates the data cache keeps nothing on the stack and calls nothing.
 - Lifetime: admitted initial states, task/interrupt context, synchronization, ownership, asynchronous completion, cancellation, repeated entry, teardown and host-loss behavior where applicable.
 - Effects: permitted memory changes, device operations, persistent changes and resource budgets. Bounds cover the operation lifetime, not only an entry snapshot.
 - Verification: independently grounded expectations, reproducible input generators and seeds, scenario selection, observation projections, timing bounds and negative controls.

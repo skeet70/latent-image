@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b | Listed [Window] deriving (Eq, Show)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b | Sp1 | Adc1 | Clk1 | In1 | Listed [Window] deriving (Eq, Show)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -29,6 +29,10 @@ parsePlan name = case name of
   "kd4a" -> Just Kd4a
   "log" -> Just Log
   "kd4b" -> Just Kd4b
+  "sp1" -> Just Sp1
+  "adc1" -> Just Adc1
+  "clk1" -> Just Clk1
+  "in1" -> Just In1
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -69,14 +73,29 @@ playWindows plan receipt =
     Kd3b -> schedulerWindows
     Kd4a -> interruptWindows
     Log -> logWindows
-    Kd4b -> logWindows ++
-      [ Window 0x40b20f00 0xc0 "domain A's interrupt-control counters", Window 0x400544fc 4 "core 0's enters without a handler" ]
+    Kd4b -> bothInterruptWindows
+    Sp1 -> bothInterruptWindows ++ take 1 driverWindows
+    Adc1 -> bothInterruptWindows ++ take 2 driverWindows
+    Clk1 -> bothInterruptWindows ++ take 3 driverWindows
+    In1 -> bothInterruptWindows ++ driverWindows
     Root1 -> routedWindows ++ rootWindows ++
       -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
       [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
       , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
       , Window 0x008e1f5c 4 "lens driver's power flag" ]
   where alias = receipt + 0x40000000
+
+bothInterruptWindows :: [Window]
+bothInterruptWindows = logWindows ++
+  [ Window 0x40b20f00 0xc0 "domain A's interrupt-control counters", Window 0x400544fc 4 "core 0's enters without a handler" ]
+
+-- | One window each for the serial port, the converter and the clocks, then three for the keys and dials.
+driverWindows :: [Window]
+driverWindows =
+  [ Window 0x409c2694 16 "serial ports' longest waits", Window 0x00943248 8 "converter's first round", Window 0x409c1e30 24 "clock waits"
+  -- 412 bytes in two requests; then Task 37's stack from 1,280 to 1,032 bytes below its top.
+  , Window 0x0091690c 248 "keys and dials, first 248 bytes", Window 0x00916a04 164 "keys and dials, rest"
+  , Window 0x00a18d00 248 "Task 37's stack" ]
 
 startUpWindows :: [Window]
 startUpWindows = timeWindows ++

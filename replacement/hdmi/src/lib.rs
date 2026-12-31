@@ -10,6 +10,10 @@
 pub mod capabilities;
 #[cfg(test)]
 mod capabilities_tests;
+pub mod channel;
+pub mod driver;
+#[cfg(test)]
+mod driver_tests;
 pub mod output;
 #[cfg(test)]
 mod output_tests;

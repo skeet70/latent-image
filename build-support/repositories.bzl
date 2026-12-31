@@ -184,7 +184,6 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/heap_replay_state.rs",
     "//emulation:fujimod-xm1/src/heap_state.rs",
     "//emulation:fujimod-xm1/src/kernel_install.rs",
-    "//emulation:fujimod-xm1/src/linked_unit.rs",
     "//emulation:fujimod-xm1/src/continuation_view.rs",
     "//emulation:fujimod-xm1/src/loader_continuations.rs",
     "//emulation:fujimod-xm1/src/decoder_continuations.rs",
