@@ -258,7 +258,29 @@ fn an_empty_place_of_the_bank_can_only_be_filled() {
     bench.press(Key::Down);
     bench.press(Key::MenuOk);
     bench.turn(Dial::Main, Direction::Right, 9);
-    assert_eq!(bench.press(Key::MenuOk), Some(Command::ChangeBank(place(1), BankAction::Save)));
+    assert_eq!(bench.press(Key::MenuOk), None, "a name first");
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SaveEntry(place(1), EntryName::BLANK)));
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Bank(place(1))));
+}
+
+#[test]
+fn a_set_is_saved_under_the_name_that_was_turned_in() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    for key in [Key::MenuOk, Key::Down, Key::MenuOk, Key::Down, Key::MenuOk, Key::MenuOk] {
+        bench.press(key);
+    }
+    bench.turn(Dial::Main, Direction::Right, 1);
+    bench.press(Key::Right);
+    bench.press(Key::Up);
+    bench.press(Key::Up);
+    bench.turn(Dial::Sub, Direction::Right, 1);
+    bench.press(Key::Down);
+    let Some(Command::SaveEntry(slot, name)) = bench.press(Key::MenuOk) else { panic!("a save") };
+    assert_eq!((slot.index(), name.letters()), (1, &b"AB."[..]));
 }
 
 #[test]

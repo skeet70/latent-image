@@ -39,6 +39,8 @@ struct Camera {
     losses: Option<Losses>,
     saving: bool,
     unsaved: bool,
+    name: EntryName,
+    saved: Option<(BankSlot, EntryName)>,
     next_shot: NextShot,
     ready: bool,
     takes_pictures: bool,
@@ -90,6 +92,8 @@ impl Camera {
             losses: None,
             saving: false,
             unsaved: false,
+            name: EntryName::BLANK,
+            saved: None,
             next_shot: NextShot(0),
             ready: true,
             takes_pictures: true,
@@ -260,6 +264,8 @@ impl Body for Camera {
                 self.bank = self.bank.map(|_| bank(slot));
                 self.properties.insert(CUSTOM_PROGRAM, StoredCode(if slot.index() == 0 { 1 } else { 3 }));
             }
+            Request::NameEntry(part) => self.name = self.name.with(part),
+            Request::ChangeBank(slot, BankAction::Save) => self.saved = Some((slot, self.name)),
             Request::ChangeBank(..) => {}
             Request::KeepSettings => self.asked_to_keep += 1,
             Request::OpenPlayback => self.stock = StockScreen::Other,
@@ -813,6 +819,25 @@ fn the_menu_sets_the_size_and_the_aspect_each_without_the_other() {
     }
     assert!(shape(&bench)[0] == smaller && shape(&bench)[1] != aspect);
     assert!(!bench.camera.focus_rectangle, "stock's frame lies over the menu");
+}
+
+#[test]
+fn a_saved_set_gets_the_name_on_the_screen() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.camera.bank = Some(bank(BankSlot::new(0).expect("a place")));
+    bench.settle();
+    for key in [Key::MenuOk, Key::Down, Key::Right, Key::Right, Key::Right, Key::MenuOk, Key::Down, Key::MenuOk, Key::MenuOk, Key::MenuOk] {
+        bench.press(key);
+    }
+    let shown = bench.camera.panel().clone();
+    let mut turn = |dial, steps| bench.send(InputKind::Turn { dial, direction: Direction::Right, steps: NonZeroU8::new(steps).expect("steps") });
+    turn(Dial::Sub, 11);
+    turn(Dial::Main, 26);
+    bench.settle();
+    assert!(bench.camera.panel() != &shown);
+    bench.press(Key::MenuOk);
+    let (slot, name) = bench.camera.saved.expect("a save");
+    assert_eq!((slot.index(), name.letters().len(), name.letters().last()), (0, 12, Some(&b'Z')));
 }
 
 #[test]

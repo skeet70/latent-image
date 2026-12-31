@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicI8, AtomicU32, AtomicU8, Ordering};
 use input::Tick;
 use settings_table::{flash_mode, focus_area_size, image_size, sunlight_mode, PropertyId, StoredCode, SETTINGS};
-use ui_screens::{Aspect, Change, DateTime, FocusArea, ImageSize, Stored};
+use ui_screens::{Aspect, BankAction, Change, DateTime, EntryName, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
 use crate::bank;
@@ -215,9 +215,11 @@ struct Application {
     /// Codes stock is to get as if a key had posted them.
     due: [Option<StockCode>; 2],
     player: Teller,
+    /// For the next save at C.
+    name: EntryName,
 }
 
-static mut APPLICATION: Application = Application { gate: Gate::new(), due: [None; 2], player: Teller::new() };
+static mut APPLICATION: Application = Application { gate: Gate::new(), due: [None; 2], player: Teller::new(), name: EntryName::BLANK };
 
 impl Application {
     /// Carries out the interface's requests up to the next code for stock.
@@ -239,7 +241,10 @@ impl Application {
                 Request::SetClock(time) => set_clock(time),
                 Request::Player(command) => self.player.tell(command),
                 Request::UseEntry(slot) => bank::ask(bank::Verb::Use, slot),
-                Request::ChangeBank(slot, action) => bank::ask(action.into(), slot),
+                Request::NameEntry(part) => self.name = self.name.with(part),
+                Request::ChangeBank(slot, BankAction::Save) => bank::save(slot, self.name),
+                Request::ChangeBank(slot, BankAction::MakeDefault) => bank::ask(bank::Verb::MakeDefault, slot),
+                Request::ChangeBank(slot, BankAction::Clear) => bank::ask(bank::Verb::Clear, slot),
                 Request::KeepSettings => bank::keep_settings(),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
                 Request::OpenWhiteBalances => self.due = [Some(StockCode::RIGHT_PRESSED), Some(StockCode::RIGHT_RELEASED)],

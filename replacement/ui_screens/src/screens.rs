@@ -1,5 +1,6 @@
 //! Layouts, in panel pixels, after `reports/modern-ui-proposal.md` section 6.
 
+use crate::entry_name::{EntryName, NamePlace};
 use crate::menu::{ClockField, Group, Line, Menu, MenuFocus, RowLocked};
 use crate::shift::WhiteBalanceShift;
 use crate::state::*;
@@ -638,6 +639,10 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
             choices_of(list, 380, [("NO".into(), !keep), ("KEEP ON THIS CARD".into(), keep)].into_iter());
             "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
         }
+        MenuFocus::BankName(slot, name, place) => {
+            entry_name(list, slot, name, place);
+            "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: letter   \u{b7}   OK: save   \u{b7}   BACK: cancel"
+        }
         MenuFocus::Shift(shift) => {
             balance_shift(list, shift);
             "\u{25c0} \u{25b6} or sub-dial: red   \u{b7}   \u{25b2} \u{25bc} or main dial: blue   \u{b7}   OK: set   \u{b7}   BACK: cancel"
@@ -661,6 +666,22 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
 fn menu_title(list: &mut DisplayList, name: &'static str) {
     list.text(at(24, 38), Align::Start, ROW, SECONDARY, "MENU");
     list.text(at(104, 38), Align::Start, ROW, TEXT, name);
+}
+
+fn entry_name(list: &mut DisplayList, slot: BankSlot, name: EntryName, focused: NamePlace) {
+    menu_title(list, Line::Bank.name());
+    list.text(at(360, 160), Align::Middle, ROW, SECONDARY, Short::default().text("NAME FOR C").number(u32::from(slot.index()) + 1));
+    for (index, place) in (0i16..).zip(NamePlace::all()) {
+        let rect = Rect::new(18 + index * 57, 188, 52, 76);
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at((rect.left + rect.right) / 2, rect.top + 48), Align::Middle, ITEM, if place == focused { ACCENT } else { TEXT }, name.letter(place));
+        if place == focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+    list.text(at(360, 310), Align::Middle, CAPTION, SECONDARY, "Left blank, it keeps its name or its number.");
 }
 
 fn balance_shift(list: &mut DisplayList, shift: WhiteBalanceShift) {

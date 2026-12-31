@@ -1,6 +1,6 @@
 use settings_table::{PropertyId, StoredCode};
 use ui_control::{PlayerCommand, Toward};
-use ui_screens::{PageSize, PlaybackAction, Aspect, BankAction, BankSlot, Change, Counter, DateTime, FocusArea, ImageSize, Stored};
+use ui_screens::{PageSize, PlaybackAction, Aspect, BankAction, BankSlot, Change, Counter, DateTime, FocusArea, ImageSize, NamePart, Stored};
 
 /// What the interface asks stock's application task to do, where stock's own menus change the settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,7 +18,9 @@ pub enum Request {
     SetClock(DateTime),
     /// Loads an entry of the bank at C.
     UseEntry(BankSlot),
+    /// A save takes the name whose parts came before it.
     ChangeBank(BankSlot, BankAction),
+    NameEntry(NamePart),
     /// Lets the settings store use this card.
     KeepSettings,
     OpenPlayback,
@@ -49,6 +51,8 @@ const OK: u32 = 14;
 const SUB_DIAL: u32 = 15;
 const PLAYER: u32 = 16;
 const KEEP: u32 = 17;
+const NAME: u32 = 18;
+const LAST_NAME: u32 = NAME + NamePart::COUNT as u32 - 1;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -67,6 +71,7 @@ impl Request {
                 let kind = match action { BankAction::Save => SAVE_ENTRY, BankAction::MakeDefault => DEFAULT_ENTRY, BankAction::Clear => CLEAR_ENTRY };
                 [kind, slot.index().into()]
             }
+            Self::NameEntry(part) => [NAME + u32::from(part.index()), part.word()],
             Self::OpenPlayback => [PLAYBACK, 0],
             Self::OpenMenu => [MENU, 0],
             Self::OpenWhiteBalances => [WHITE_BALANCES, 0],
@@ -101,6 +106,7 @@ impl Request {
             SAVE_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::Save),
             DEFAULT_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::MakeDefault),
             CLEAR_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::Clear),
+            NAME..=LAST_NAME => Self::NameEntry(NamePart::new((kind - NAME) as u8, word)?),
             PLAYBACK => Self::OpenPlayback,
             MENU => Self::OpenMenu,
             WHITE_BALANCES => Self::OpenWhiteBalances,

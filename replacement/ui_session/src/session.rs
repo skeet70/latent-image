@@ -192,6 +192,12 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurem
             RowChange::Shape(size, aspect) => Request::SetPictureShape(size, aspect),
         }),
         Command::ChangeBank(slot, action) => Some(Request::ChangeBank(slot, action)),
+        Command::SaveEntry(slot, name) => {
+            for part in name.parts() {
+                body.request(Request::NameEntry(part));
+            }
+            Some(Request::ChangeBank(slot, BankAction::Save))
+        }
         Command::KeepSettings => Some(Request::KeepSettings),
         Command::Magnify => Some(Request::PushSubDial),
         Command::SetClock(time) => Some(Request::SetClock(time)),

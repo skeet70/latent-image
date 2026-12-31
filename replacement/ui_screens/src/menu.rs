@@ -2,6 +2,7 @@
 
 use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting, Store};
 use crate::values::{Aspect, Choice, ImageFormat, ImageSize, Stops};
+use crate::entry_name::{EntryName, NamePlace};
 use crate::shift::WhiteBalanceShift;
 use crate::stored::{Change, Stored};
 use settings_table::{self as table, PropertyId, StoredCode};
@@ -381,6 +382,8 @@ pub enum MenuFocus {
     Bank(BankSlot),
     /// What it would do with an entry.
     BankAction(BankSlot, BankAction),
+    /// The name under which it would save.
+    BankName(BankSlot, EntryName, NamePlace),
     /// The question whether this card is to keep the settings, and the answer in focus.
     KeepSettings(bool),
     /// The shift it would set.
@@ -407,7 +410,7 @@ impl Menu {
 
     pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, store: Store, get: impl Fn(PropertyId) -> StoredCode) -> Self {
         let lines = match focus {
-            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) | MenuFocus::Shift(_) => &[],
+            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) | MenuFocus::BankName(..) | MenuFocus::Shift(_) => &[],
             MenuFocus::Line(line) => line.group().lines(),
             MenuFocus::KeepSettings(_) => Line::Store.group().lines(),
             MenuFocus::Editing(row, _) => Line::Setting(row).group().lines(),

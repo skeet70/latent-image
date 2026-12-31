@@ -112,6 +112,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("menu-image", menu(&settings, MenuFocus::Line(Line::Setting(Row::Color)))),
         ("menu-image-end", menu(&settings, MenuFocus::Line(Line::Setting(Row::DateStamp)))),
         ("menu-camera", menu(&settings, MenuFocus::Line(Line::Clock))),
+        ("menu-bank-name", menu(&settings, MenuFocus::BankName(BankSlot::new(1).expect("a place"), EntryName::new("STREET B&W"), NamePlace::default().along(4)))),
         ("menu-white-balance-shift", menu(&settings, MenuFocus::Shift(WhiteBalanceShift::default().moved(3, -2)))),
         ("menu-keep-settings", menu(&settings, MenuFocus::KeepSettings(false))),
         ("menu-bank", menu(&settings, MenuFocus::Bank(BankSlot::new(1).expect("a place")))),

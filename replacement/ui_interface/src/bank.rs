@@ -2,7 +2,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use ui_drawing::Short;
-use ui_screens::{Bank, BankAction, BankSlot};
+use ui_screens::{Bank, BankSlot, EntryName};
 
 use crate::application::count_refusal;
 use crate::message::post_to_application;
@@ -59,28 +59,27 @@ pub enum Verb {
     MakeDefault = 4,
 }
 
-impl From<BankAction> for Verb {
-    fn from(action: BankAction) -> Self {
-        match action {
-            BankAction::Save => Self::Save,
-            BankAction::MakeDefault => Self::MakeDefault,
-            BankAction::Clear => Self::Clear,
-        }
-    }
-}
-
 /// In the application task, as the unit itself.
 pub fn ask(verb: Verb, slot: BankSlot) {
+    ask_with(verb, slot, &[]);
+}
+
+/// A blank name leaves the entry its own.
+pub fn save(slot: BankSlot, name: EntryName) {
+    ask_with(Verb::Save, slot, name.letters());
+}
+
+fn ask_with(verb: Verb, slot: BankSlot, name: &[u8]) {
     if matches!(read(), Shared::Absent) {
         return count_refusal();
     }
-    request((verb as u32) << 8 | u32::from(slot.index()));
+    request((verb as u32) << 8 | u32::from(slot.index()), name);
 }
 
 /// Lets the unit use the card in the camera.
 pub fn keep_settings() {
     const KEEP: u32 = 5 << 8;
-    request(KEEP);
+    request(KEEP, &[]);
 }
 
 /// The unit did not do the last request.
@@ -91,13 +90,17 @@ pub fn refused() -> bool {
     unsafe { read_volatile(REQUEST) == 0 && matches!(read_volatile(ANSWER), NOT_NOW | CARD_FAILED) }
 }
 
-fn request(word: u32) {
+fn request(word: u32, name: &[u8]) {
+    let mut bytes = [0; NAME_BYTES];
+    for (byte, letter) in bytes.iter_mut().zip(name) {
+        *byte = *letter;
+    }
     // SAFETY: these words belong to the unit's callers while the request is free, and this task alone asks.
     unsafe {
         if read_volatile(REQUEST) != 0 {
             return count_refusal();
         }
-        write_volatile(NEW_NAME, [0; NAME_BYTES]);
+        write_volatile(NEW_NAME, bytes);
         write_volatile(ANSWER, 0);
         write_volatile(REQUEST, word);
     }

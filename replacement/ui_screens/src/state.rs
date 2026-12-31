@@ -163,7 +163,7 @@ impl Bank {
     pub(crate) fn entries(&self) -> impl Iterator<Item = (BankSlot, Short)> + Clone + '_ {
         self.slots().map(|slot| (slot, self.name(slot)))
     }
-    pub(crate) fn name(&self, slot: BankSlot) -> Short {
+    pub fn name(&self, slot: BankSlot) -> Short {
         self.names[usize::from(slot.0)].unwrap_or_else(|| slot.number())
     }
 }

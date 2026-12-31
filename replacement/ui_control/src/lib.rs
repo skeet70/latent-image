@@ -14,7 +14,7 @@ pub use shutter::{ShutterCommands, ShutterPath, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, WhiteBalanceShift};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, WhiteBalanceShift, EntryName, NamePlace};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -36,7 +36,9 @@ pub enum Command {
     SetClock(DateTime),
     /// For the white balance in use.
     SetShift(WhiteBalanceShift),
+    /// Another action than a save.
     ChangeBank(BankSlot, BankAction),
+    SaveEntry(BankSlot, EntryName),
     /// Lets the settings store use this card.
     KeepSettings,
     OpenPlayback,
@@ -311,6 +313,13 @@ impl Controller {
                 self.place = Place::Menu(MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, steps)));
                 None
             }
+            (Place::Menu(MenuFocus::BankName(slot, name, place)), dial) => {
+                self.place = Place::Menu(match dial {
+                    Dial::Sub => MenuFocus::BankName(slot, name, place.along(steps)),
+                    Dial::Main => MenuFocus::BankName(slot, name.turned(place, steps), place),
+                });
+                None
+            }
             (Place::Menu(MenuFocus::Clock(field, time)), dial) => {
                 self.place = Place::Menu(match dial {
                     Dial::Sub => MenuFocus::Clock(field.along(steps), time),
@@ -463,6 +472,20 @@ impl Controller {
             (MenuFocus::Bank(_), Key::DispBack) => MenuFocus::Line(Line::Bank),
             (MenuFocus::BankAction(slot, action), Key::Left | Key::Up) => MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, -1)),
             (MenuFocus::BankAction(slot, action), Key::Right | Key::Down) => MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, 1)),
+            (MenuFocus::BankAction(slot, BankAction::Save), Key::MenuOk | Key::SubDial) => {
+                let bank = camera.bank.as_ref()?;
+                let name = if bank.is_filled(slot) { EntryName::new(bank.name(slot).as_str()) } else { EntryName::BLANK };
+                MenuFocus::BankName(slot, name, NamePlace::default())
+            }
+            (MenuFocus::BankName(slot, name, place), Key::Left) => MenuFocus::BankName(slot, name, place.along(-1)),
+            (MenuFocus::BankName(slot, name, place), Key::Right) => MenuFocus::BankName(slot, name, place.along(1)),
+            (MenuFocus::BankName(slot, name, place), Key::Up) => MenuFocus::BankName(slot, name.turned(place, 1), place),
+            (MenuFocus::BankName(slot, name, place), Key::Down) => MenuFocus::BankName(slot, name.turned(place, -1), place),
+            (MenuFocus::BankName(slot, name, _), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Bank(slot));
+                return Some(Command::SaveEntry(slot, name));
+            }
+            (MenuFocus::BankName(slot, ..), Key::DispBack) => MenuFocus::BankAction(slot, BankAction::Save),
             (MenuFocus::BankAction(slot, action), Key::MenuOk | Key::SubDial) => {
                 self.place = Place::Menu(MenuFocus::Bank(slot));
                 return Some(Command::ChangeBank(slot, action));

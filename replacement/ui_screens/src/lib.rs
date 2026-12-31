@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod edit;
+mod entry_name;
 mod exif;
 mod fonts;
 mod live;
@@ -18,6 +19,7 @@ mod theme;
 mod values;
 
 pub use edit::Effect;
+pub use entry_name::{EntryName, NamePart, NamePlace};
 pub use live::{frames_word, BatteryFlags, CardStop, LiveExposure, NextShot, SequenceStop, Warnings};
 pub use exif::Exposed;
 pub use loss::{FileReport, LossReason, Losses, Missing, PictureReport};
