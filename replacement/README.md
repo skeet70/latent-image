@@ -1005,6 +1005,12 @@ The full-system pair's stock role is the same one-bank image with only the file 
 - Stock lists an exFAT entry set with a wrong checksum. The owned reader passes over it and counts it.
 - Stock refuses FAT32 on a card of 2 GiB or less.
 
+## Picture erase
+
+`replacement/picture_erase` erases one picture from a FAT12, FAT16 or FAT32 card, and refuses exFAT. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and it shares the photo writer's `CardStop`: after a sector that reads neither as before nor as written, neither of them writes to the card until the next start.
+
+`:tests` cuts, tears and fails every write. `:controls` runs builds with one rule broken, and each must fail its test. `:computer-check` runs `fsck.fat` on the cut cards.
+
 ## Playback machines
 
 The queue-4 playback task (`playcont`, entry `0x1215480`, overlay 47 of the plain image) receives each message and enters the retained machine dispatcher `0x011e8bf8` for one of 95 table-driven machines. For machine `m` the dispatcher reads its event halfword at `0x014ea4ec + 2m` and state halfword at `0x014ea5ac + 2m`, selects the transition at `[0x01216fdc + 4m]` indexed by `event * states[m] + state` (`states` at `0x0121a67c`), calls the action named by the cell's first byte in the action table at `[0x01215510 + 4m]` and returns its result. Each machine's actions form one contiguous overlay-47 extent referenced only by its action table, so a machine is owned by replacing that extent and republishing its table rows; the dispatcher stays stock. On the playback card and PROTECT routes the dispatcher enters machines 0-8, 30, 34, 44-47, 61, 66 and 70, plus 56 and 57 on the final PROTECT OK; a cardless route never enters it.

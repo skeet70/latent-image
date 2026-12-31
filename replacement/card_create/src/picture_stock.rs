@@ -12,6 +12,15 @@ use crate::picture::{folder_below_dcim, Loss, OpenPath, Picture, PictureNumber, 
 use crate::{creates, stock, Stem};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
+#[cfg(card_erase)]
+#[path = "erase_stock.rs"]
+mod erase_stock;
+#[cfg(not(card_erase))]
+core::arch::global_asm!(
+    r#".section .entry.6ff84c,"ax",%progbits
+    b picture_erase_file"#
+);
+
 extern "C" {
     /// 0x700cd8
     fn picture_volume_read(volume: u32, first: u32, count: u32, buffer: *mut u8) -> u32;

@@ -607,7 +607,7 @@ def _xm1_rust_host_rlib(name, src, crate_name, data, rlib_deps, testonly, visibi
         visibility = visibility,
     )
 
-def xm1_rust_host_test(name, src, crate_name, data = [], rlib_deps = {}, size = "small", visibility = None, rlib_search_deps = [], dependency_archives = [], rustc_flags = []):
+def xm1_rust_host_test(name, src, crate_name, data = [], rlib_deps = {}, size = "small", visibility = None, rlib_search_deps = [], dependency_archives = [], rustc_flags = [], tags = []):
     """Builds and runs host tests with optional search-only rlibs and scoped dependency archives."""
     binary = name + "-binary"
     native.genrule(
@@ -630,5 +630,6 @@ def xm1_rust_host_test(name, src, crate_name, data = [], rlib_deps = {}, size = 
         args = ["$(location :%s)" % binary],
         data = [":" + binary],
         size = size,
+        tags = tags,
         visibility = visibility,
     )

@@ -15,7 +15,6 @@
     enter 701e18, xm1_picture_folder
     enter 6ff2b4, picture_erase_folder
     enter 6ff5ec, picture_erase_next
-    enter 6ff84c, picture_erase_file
     enter 70e1c4, picture_format
     enter 70e328, picture_format_guarded
     enter 702e30, picture_make_folder
@@ -59,6 +58,7 @@ picture_card_starts:
 @ Stock's erase and format do not look at open files. They answer 42 while a picture is being written.
 .macro held name, first:vararg
 .section .text.\name,"ax",%progbits
+.global \name
 .type \name,%function
 \name:
     push {r0, r1, r2, r3, r4, lr}

@@ -154,12 +154,14 @@ pub fn next_cluster(io:&mut impl SectorIo,layout:&Layout,cluster:Cluster)->Resul
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Cursor { cluster:Option<Cluster>, fixed_sector:Sector, fixed_entries:u32, index:u32, sectors:u32, remaining:Option<u64>, contiguous:bool, ended:bool }
+pub(crate) struct Cursor { cluster:Option<Cluster>, fixed_sector:Sector, fixed_entries:u32, index:u32, sectors:u32, remaining:Option<u64>, contiguous:bool, ended:bool }
 impl Cursor {
     const NONE:Self=Self {cluster:None,fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:None,contiguous:false,ended:true};
-    fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
+    pub(crate) fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
+    /// A FAT folder's clusters.
+    pub(crate) fn chain(first:Cluster)->Self { Self {cluster:Some(first),ended:false,..Self::NONE} }
     fn directory(entry:&Entry)->Self { Self {cluster:Some(entry.first_cluster),fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:if entry.contiguous {Some(entry.size.0/32)}else{None},contiguous:entry.contiguous,ended:false} }
-    fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
+    pub(crate) fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
         if self.ended || self.remaining==Some(0) {return Ok(None);}
         let entries=u32::from(layout.sector_bytes)/32;
         if self.cluster.is_some() && self.index>=entries*u32::from(layout.cluster_sectors) {
