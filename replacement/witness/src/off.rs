@@ -211,8 +211,8 @@ fn pause<B: Bus>(bus: &mut B, ticks: u32) {
     fault::wait(bus, ticks.saturating_mul(TIMER_RELOAD));
 }
 
-/// Switches the outputs off and releases the hold. True on a camera that is still running, false when the other core has the
-/// path.
+/// Switches the outputs off and releases the hold, or with the motors' reset alone armed keeps it and sets the outputs idle.
+/// True on a camera that is still running, false when the other core has the path.
 #[inline(always)]
 pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bool {
     let owner = core + 1 << state::OWNER_SHIFT;
@@ -234,11 +234,18 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         bus.store32(STATE + state::CAUSE, causes | 1 << state::FAULTED_SHIFT + faulted);
         (faulted + 1).min(step::BLINK)
     };
+    let stays_on = armed(bus) == 1 << state::MOTOR_RESET;
     while at < step::BLINK {
         bus.store32(claim, owner | at);
         bus.dsb();
         match at {
             step::IDLE | step::IDLE_AGAIN => store_all(bus, &IDLE, 0),
+            step::WAIT => pause(bus, RELEASE_TICKS),
+            step::HOLD if stays_on => {
+                let held = bus.load32(POWER_HOLD);
+                bus.store32(STATE + state::HOLD, held);
+            }
+            _ if stays_on => {}
             step::PORTS | step::PORTS_AGAIN => release_ports(bus),
             step::HOLD | step::HOLD_AGAIN => release_hold(bus),
             step::TIMERS => bus.store32(TIMERS, ALL_TIMERS_OFF),
@@ -248,7 +255,6 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
                     bus.store32(CLEANING, control & !1);
                 }
             }
-            step::WAIT => pause(bus, RELEASE_TICKS),
             _ => drive_low(bus),
         }
         at += 1;

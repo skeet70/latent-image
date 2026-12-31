@@ -44,6 +44,8 @@ rows =
   , ("fault-shutter", Row Fault [(0, armed 2000)]), ("fault-cleaning", Row Fault [(3, armed 2000)]), ("panic-shutter", Row Panic [(0, armed 2000)])
   , ("tick-before-due", Row Tick [(2, armed 1001)]), ("tick-due", Row Tick [(2, armed 1000)]), ("tick-damaged", Row Tick [(1, 5)])
   , ("core1-shutter", Row Core1 [(0, armed 2000)]), ("test", Row Test [])
+  , ("fault-reset", Row Fault [(4, armed 2000)]), ("panic-reset", Row Panic [(4, armed 2000)]), ("core1-reset", Row Core1 [(4, armed 2000)])
+  , ("fault-reset-shutter", Row Fault [(0, armed 2000), (4, armed 2000)])
   , ("lens-due", Row Tick [(1, armed 1000)]), ("still-powered", Row Released []), ("released-armed", Row Released [(2, armed 1001)])
   , ("watched-tick-unarmed", Row WatchedTick []), ("watched-tick-due", Row WatchedTick [(2, armed 1000)])
   , ("leaf-unarmed", Row Leaf []), ("leaf-armed", Row Leaf [(0, armed 2000)])
@@ -201,6 +203,10 @@ checks stock row subject
         ++ ["r0" | rowEntry row `elem` [Fault, Tick, Released], registerValue subject R0 /= argument]
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
         ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]
+  | map fst (rowArmed row) == [4] =
+      ["the outputs are not set idle twice and nothing else " ++ show stores | stores /= idleStores ++ idleStores]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim is not core " ++ show core | claim `shiftR` 8 /= core + 1]
+        ++ ["the frame's hold" | hold /= 1]
   | otherwise =
       ["the outputs, the ports or the hold differ from stock's: " ++ difference | not (wanted `isPrefixOf` stores)]
         ++ ["the timers do not follow the hold" | take 1 (drop (length wanted) stores) /= [(0xfffa9000, 0x0fff0000)]]
@@ -217,6 +223,7 @@ checks stock row subject
     core = if onCore1 row then 1 else 0
     cause = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x1c
     claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14
+    hold = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x18
 
 main :: IO ()
 main = do

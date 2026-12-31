@@ -1,7 +1,7 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
-  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, armedFaultChanges, armedTerminalChanges
+  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, Armed (..), armedFaultChanges, armedTerminalChanges
   ) where
 
 import Control.Monad (forM_, unless)
@@ -181,13 +181,16 @@ idleMoved = idleBank + moved
 idleBlocks :: [(Word32, Word32)]
 idleBlocks = [(0xb28600, 0xb286d0), (0xb28780, 0xb287c0)]
 
--- | A control over an image with the path: the shutter's word is armed and an undefined instruction runs in place of the
--- timeout handler of the shutter's motor A at the start of live view, with the motor still driven.
-armedFaultChanges :: B.ByteString -> Either String [Change]
-armedFaultChanges boot = do
+-- | What a control arms.
+data Armed = Shutter | MotorReset deriving (Eq, Show)
+
+-- | A control over an image with the path: the word is armed and an undefined instruction runs in place of the timeout handler of
+-- the shutter's motor A at the start of live view, with the motor still driven.
+armedFaultChanges :: Armed -> B.ByteString -> Either String [Change]
+armedFaultChanges armed boot = do
   toFault <- jump motorTimeout code
   let words' =
-        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        [ if armed == Shutter then 0xe3001fc0 else 0xe3001fd0, 0xe34410b2 -- r1 = 0x40b20fc0 or 0x40b20fd0, the word
         , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
         , 0xe5810000 -- str r0, [r1]
         , 0xf57ff04f -- dsb
