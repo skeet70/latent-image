@@ -932,7 +932,7 @@ fn encode_sample(sample: &Sample, bytes: &mut [u8; BYTES], reads: [u32; 2], capa
 
 #[cfg(file_service_journal_startup_probe)]
 fn encode(sample: &Sample, bytes: &mut [u8; BYTES], generation: u32, reads: [u32; 2], capacity: u32) {
-    bytes.fill(0);
+    bytes.fill(0); clean_data_cache();
     bytes[..16].copy_from_slice(HEADER);
     let common = [generation, sample.build, sample.tick, reads[0], reads[1], capacity];
     for (word, out) in common.into_iter().chain(sample.root).chain(sample.startup).zip(bytes[16..168].chunks_exact_mut(4)) {
@@ -1292,7 +1292,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     })
 }
 
-// The two calls share a line with the statement before them and this stands last: the frozen journal's image carries
+// The calls share a line with the statement before them and this stands last: the frozen journal's image carries
 // the line numbers of its panics.
 #[cfg(file_service_vector_switch)]
 extern "C" {
@@ -1310,3 +1310,18 @@ fn stack_readings() -> [u32; 4] {
     let (low, high) = state::STARTED_IRQ_PAINTED;
     [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
 }
+#[cfg(file_service_state_clean)]
+extern "C" {
+    /// Stock `0x4263c`; a zero start or length cleans the whole data cache. It ends without a barrier.
+    fn xm1_kernel_clean_data(start: u32, length: u32) -> u32;
+}
+/// Brings this core's cached writes to the memory that the encoders read through the alias.
+#[cfg(file_service_state_clean)]
+fn clean_data_cache() {
+    unsafe {
+        xm1_kernel_clean_data(0, 0);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+#[cfg(all(file_service_journal_startup_probe, not(file_service_state_clean)))]
+fn clean_data_cache() {}
