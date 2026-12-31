@@ -5,7 +5,7 @@ use crate::{Body, Custom, Desk, EntryName, Event, Keeper, Payload, Reply, Reques
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::raw::{Card, Raw, Transfer};
-use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Counter, EntryIndex, Note, RECORD_BYTES};
+use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Counter, EntryIndex, Gains, Note, RECORD_BYTES};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_table::{exposure_compensation, film_simulation, white_balance, PropertyId, StoredCode, SETTINGS};
 
@@ -103,6 +103,7 @@ struct Hands {
     reply: Option<Reply>,
     bank: Option<Shown>,
     counter: Option<Counter>,
+    gains: [u16; 6],
 }
 
 /// The first of a payload's 40 bytes; the others are 0.
@@ -129,6 +130,8 @@ impl Body for Hands {
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.applied.extend(settings) }
     fn counter(&self) -> Counter { self.counter.unwrap_or(FROM_STOCK) }
     fn put_counter(&mut self, counter: Counter) { self.counter = Some(counter) }
+    fn gains(&self) -> Gains { Gains(self.gains) }
+    fn put_gains(&mut self, gains: Gains) { self.gains = gains.0 }
     fn new_card_number(&self) -> CardNumber { CardNumber(*b"ordinary") }
     fn tell_media(&mut self) -> bool {
         self.told += usize::from(!self.deaf);
@@ -532,6 +535,8 @@ impl Body for Closing<'_, '_> {
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
     fn counter(&self) -> Counter { self.hands.counter() }
     fn put_counter(&mut self, counter: Counter) { self.hands.put_counter(counter) }
+    fn gains(&self) -> Gains { self.hands.gains() }
+    fn put_gains(&mut self, gains: Gains) { self.hands.put_gains(gains) }
     fn new_card_number(&self) -> CardNumber { self.hands.new_card_number() }
     fn tell_media(&mut self) -> bool { self.hands.tell_media() }
     fn wake_later(&mut self) { self.hands.wake_later() }
@@ -872,4 +877,30 @@ fn an_ordinary_card_keeps_this_sessions_changes_and_the_number_once_the_owner_sa
     let lower = Counter { folder: 100, file: 1 };
     let next = started_with(&card, lower);
     assert_eq!((next.hands.applied, next.hands.counter), (vec![Note { id: FILM, code: VELVIA }], Some(FROM_STOCK)));
+}
+
+#[test]
+fn a_measured_white_balance_is_kept_with_its_gains_and_a_new_measurement_replaces_them() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    for gains in [[300, 256, 400, 300, 256, 400], [310, 256, 390, 310, 256, 390]] {
+        session.commit(white_balance::ID, white_balance::CUSTOM);
+        // Stock stores what it measured after the choice.
+        session.hands.gains = gains;
+        assert!(session.keeper.has_news(&session.hands));
+        session.step();
+        (0..4).for_each(|_| session.second(true));
+        let next = Session::started(&card);
+        assert_eq!((next.hands.gains, next.hands.applied), (gains, vec![Note { id: white_balance::ID, code: white_balance::CUSTOM }]));
+    }
+}
+
+#[test]
+fn the_choice_of_a_measured_white_balance_without_a_measurement_is_not_applied() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    session.commit(white_balance::ID, white_balance::CUSTOM);
+    (0..4).for_each(|_| session.second(true));
+    assert_eq!(Session::started(&card).hands.applied, [Note { id: FILM, code: VELVIA }]);
 }

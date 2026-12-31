@@ -1,6 +1,6 @@
 //! One slot's record: header, sections and CRC. Sections and overlay entries are both `number, length, bytes` with rising numbers.
 
-use xm1_settings_table::{PropertyId, StoredCode, Table};
+use xm1_settings_table::{white_balance, PropertyId, StoredCode, Table};
 
 pub const RECORD_BYTES: usize = 4032;
 pub type Record = [u8; RECORD_BYTES];
@@ -27,6 +27,7 @@ mod section {
     pub const OVERLAY: u16 = 1;
     pub const BANK: u16 = 2;
     pub const COUNTER: u16 = 3;
+    pub const GAINS: u16 = 4;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +160,29 @@ pub(crate) enum Verdict {
     NotKept,
 }
 
+/// The measured white balance: three gains, twice, as stock keeps them for custom white balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gains(pub [u16; 6]);
+
+impl Gains {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; 12] = bytes.try_into().ok()?;
+        let gains = Self(core::array::from_fn(|at| u16::from_le_bytes([bytes[2 * at], bytes[2 * at + 1]])));
+        gains.are_measured().then_some(gains)
+    }
+
+    pub fn are_measured(&self) -> bool {
+        !self.0.contains(&0)
+    }
+}
+
+/// The choice that needs `Gains`. The table does not allow it.
+pub const MEASURED: Note = Note { id: white_balance::ID, code: white_balance::CUSTOM };
+
 pub(crate) fn judge<const N: usize>(table: &Table<N>, note: Note) -> Verdict {
+    if note == MEASURED {
+        return Verdict::Allowed;
+    }
     match table.get(note.id) {
         Some(setting) if !setting.kept => Verdict::NotKept,
         Some(setting) if setting.allows(note.code) => Verdict::Allowed,
@@ -232,7 +255,8 @@ impl<'a> Slot<'a> {
 
     /// The overlay's values the table allows, in rising number order.
     pub fn settings<const N: usize>(&self, table: &'a Table<N>) -> impl Iterator<Item = Note> + 'a {
-        self.overlay().filter_map(note).filter(|&note| judge(table, note) == Verdict::Allowed)
+        let measured = self.gains().is_some();
+        self.overlay().filter_map(note).filter(move |&note| judge(table, note) == Verdict::Allowed && (note != MEASURED || measured))
     }
 
     pub fn bank(&self) -> Bank<'a> {
@@ -241,6 +265,10 @@ impl<'a> Slot<'a> {
 
     pub fn counter(&self) -> Option<Counter> {
         self.section(section::COUNTER).and_then(parse_counter)
+    }
+
+    pub fn gains(&self) -> Option<Gains> {
+        self.section(section::GAINS).and_then(Gains::parse)
     }
 
     fn overlay(&self) -> Parts<'a> {
@@ -323,6 +351,7 @@ pub struct Changes<'a> {
     pub default: Option<Option<EntryIndex>>,
     pub current: Option<EntryIndex>,
     pub counter: Option<Counter>,
+    pub gains: Option<Gains>,
 }
 
 pub struct Header {
@@ -353,7 +382,10 @@ pub fn build(page: &mut Record, header: &Header, base: &Slot, changes: &Changes)
             writer.write(&counter.file.to_le_bytes())
         })?;
     }
-    Parts(base.sections).filter(|part| part.number > section::COUNTER).try_for_each(|part| writer.part(part))?;
+    if let Some(gains) = changes.gains.or(base.gains()) {
+        writer.section(section::GAINS, |writer| gains.0.iter().try_for_each(|gain| writer.write(&gain.to_le_bytes())))?;
+    }
+    Parts(base.sections).filter(|part| part.number > section::GAINS).try_for_each(|part| writer.part(part))?;
     let used = writer.at as u32;
     put(page, at::USED, &used.to_le_bytes());
     let crc = crc32(&[&page[..CRC_AT]]);

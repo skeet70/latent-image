@@ -1,5 +1,5 @@
 use xm1_settings_file::notes::{Notes, Tick, Urgency};
-use xm1_settings_file::record::{CardNumber, Counter, Note};
+use xm1_settings_file::record::{CardNumber, Counter, Gains, Note, MEASURED};
 use xm1_settings_file::store::{Busy, MediumError, NotKept};
 use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
 use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
@@ -19,6 +19,9 @@ pub trait Body: Custom {
     /// The pair stock numbers from: the last picture's, and the lowest the next one may follow.
     fn counter(&self) -> Counter;
     fn put_counter(&mut self, counter: Counter);
+    /// What stock measured last for custom white balance.
+    fn gains(&self) -> Gains;
+    fn put_gains(&mut self, gains: Gains);
     /// A number no card has yet.
     fn new_card_number(&self) -> CardNumber;
     /// Tells the media task that something is asked for.
@@ -46,6 +49,7 @@ pub struct Keeper<const N: usize> {
     notes: Notes<N>,
     dial: Dial,
     counter: Option<Counter>,
+    gains: Option<Gains>,
     /// The camera has started. What is read from now on is not applied.
     started: bool,
     late: bool,
@@ -54,7 +58,7 @@ pub struct Keeper<const N: usize> {
 
 impl<const N: usize> Keeper<N> {
     pub const fn new(table: &'static Table<N>) -> Self {
-        Self { table, notes: Notes::new(), dial: Dial::new(), counter: None, started: false, late: false, not_kept: Some(NotKept::Unread) }
+        Self { table, notes: Notes::new(), dial: Dial::new(), counter: None, gains: None, started: false, late: false, not_kept: Some(NotKept::Unread) }
     }
 
     /// Before the settings task takes its first message. It has the slots read and applies them.
@@ -82,12 +86,17 @@ impl<const N: usize> Keeper<N> {
             return;
         }
         let urgency = if DIALLED.contains(&id) { Urgency::Deferred } else { Urgency::Settled };
-        let _ = self.notes.setting(self.table, Note { id, code }, urgency, body.now());
+        let note = Note { id, code };
+        if note == MEASURED && body.gains().are_measured() {
+            self.notes.measured(body.gains(), body.now());
+        }
+        let _ = self.notes.setting(self.table, note, urgency, body.now());
     }
 
-    /// Whether the dial has come to C or left it, or a picture was taken, since the last `step` that had the slots.
+    /// Whether the dial has come to C or left it, a picture was taken or a white balance measured, since the last `step` that had the slots.
     pub fn has_news(&self, body: &impl Body) -> bool {
         self.dial.moved(body) || self.counter.is_some_and(|counter| counter != body.counter())
+            || self.gains.is_some_and(|gains| gains != body.gains())
     }
 
     /// Stock took the whole record back.
@@ -143,6 +152,9 @@ impl<const N: usize> Keeper<N> {
                         if self.started {
                             self.late = true;
                         } else {
+                            if let Some(gains) = slot.gains() {
+                                body.put_gains(gains);
+                            }
                             body.put(slot.settings(self.table));
                             self.dial.start(&self.notes, &slot.bank(), body);
                         }
@@ -154,6 +166,10 @@ impl<const N: usize> Keeper<N> {
             if let Some(last) = self.counter.replace(counter).filter(|&last| last != counter) {
                 let count = if last.folder == counter.folder { counter.file.saturating_sub(last.file).clamp(1, 255) } else { 1 };
                 self.notes.pictures_taken(counter, count as u8, now);
+            }
+            let gains = body.gains();
+            if self.gains.replace(gains).is_some_and(|last| last != gains) && gains.are_measured() {
+                self.notes.measured(gains, now);
             }
             let claims = body.request() == Some(Request::KeepOnCard) && {
                 let claims = !busy.any() && store.claim(body.new_card_number());

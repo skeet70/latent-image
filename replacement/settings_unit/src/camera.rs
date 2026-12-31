@@ -1,7 +1,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_settings_file::notes::Tick;
-use xm1_settings_file::record::{crc32, CardNumber, Counter, Note};
+use xm1_settings_file::record::{crc32, CardNumber, Counter, Gains, Note};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_keeper::{Body, Custom, Payload, Reply, Request, Shown};
 use xm1_settings_table::{PropertyId, StoredCode};
@@ -18,6 +18,7 @@ const PREVIOUS: u32 = 0x0089_ec00;
 const RECORD_BODY: u32 = RECORD + 0x10;
 /// The header's live copy: file number, folder number.
 const HEADER: u32 = 0x409c_281c;
+const GAINS: u32 = HEADER + 0x134;
 /// The record a value belongs to: 0 for C's own.
 const ORDINARY: u32 = 1;
 
@@ -150,6 +151,17 @@ impl Body for Camera {
 
     fn counter(&self) -> Counter {
         unsafe { Counter { folder: stock(HEADER + 2), file: stock(HEADER) } }
+    }
+
+    fn gains(&self) -> Gains {
+        unsafe { stock(GAINS) }
+    }
+
+    /// Stock reads them here each time it needs them.
+    fn put_gains(&mut self, gains: Gains) {
+        for (at, gain) in (GAINS..).step_by(2).zip(gains.0) {
+            unsafe { write_volatile(at as *mut u16, gain) };
+        }
     }
 
     /// From the ticks since the start, the timer below them and the body.
