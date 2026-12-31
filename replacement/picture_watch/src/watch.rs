@@ -206,7 +206,7 @@ impl Watch {
             task.ask_for_restart(Restart::DeviceLost);
         }
         match meaning {
-            Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) if device_lost || task.mode() == Mode::LeftOut || self.comes_too_early(press, task) =>
+            Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) if device_lost || task.mode() == Mode::LeftOut || task.shutter() == ShutterWord::Set || self.comes_too_early(press, task) =>
                 return self.refuse(id, task),
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));

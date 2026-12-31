@@ -46,14 +46,14 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, shutter: ShutterWord, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
     fn devices(&mut self) -> Devices { self.devices }
     fn mode(&mut self) -> Mode { self.mode }
-    fn shutter(&mut self) -> ShutterWord { ShutterWord::Clear }
+    fn shutter(&mut self) -> ShutterWord { self.shutter }
     fn state(&mut self, machine: Machine) -> u16 {
         match machine { Machine::SinglePicture => self.single_picture, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
     }
@@ -69,7 +69,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, shutter: ShutterWord::Clear, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -230,6 +230,16 @@ fn a_mode_that_shows_only_after_the_press_ends_it_as_a_fault_and_the_camera_stil
     assert_eq!((camera.task.restart, camera.watch.counts().unfollowed_modes), (Some(Restart::PictureLost), 1));
     assert_eq!((camera.press(NEXT), camera.stop()), (Verdict::Kept, Verdict::Kept));
     assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT), ACCEPTED, To(StopLiveView)]);
+}
+
+#[test]
+fn a_full_press_is_refused_as_long_as_the_shutter_s_word_is_set() {
+    let mut camera = Camera::new();
+    camera.task.shutter = ShutterWord::Set;
+    assert_eq!((camera.half_press(), camera.press(PICTURE)), (Verdict::ToStock, Verdict::Kept));
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+    camera.task.shutter = ShutterWord::Clear;
+    assert_eq!(camera.press(NEXT), Verdict::ToStock);
 }
 
 #[test]

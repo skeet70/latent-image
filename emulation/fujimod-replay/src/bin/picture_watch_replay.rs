@@ -535,6 +535,13 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     gone(&mut other);
     all.push(("another picture's events".into(), other));
 
+    let still_moving = [(0x206, 0x87), (0x207, 0x87), (0x206, 0x9a)].map(|(code, key)| (Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2383]), vec![notice(REFUSED, 0x2383)]));
+    let mut word = vec![sound(Step::Shutter(1))];
+    word.extend(still_moving);
+    word.push(sound(Step::Shutter(0)));
+    word.extend(open());
+    all.push(("a press with the shutter's word set".into(), word));
+
     let mut shutter = open();
     shutter.extend([Step::Shutter(1), Step::Wait(2_000), Step::Shutter(0)].map(sound));
     gone(&mut shutter);
