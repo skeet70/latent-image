@@ -82,6 +82,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-lz-masked-completion.patch",
     "//build-support:fujimod-lz-diagnostics.patch",
     "//build-support:fujimod-observation-context.patch",
+    "//build-support:fujimod-packed12-scale.patch",
     "//build-support:fujimod-passive-af-retention.patch",
     "//build-support:fujimod-preservation-evidence.patch",
     "//build-support:fujimod-observation-backing-tests.patch",

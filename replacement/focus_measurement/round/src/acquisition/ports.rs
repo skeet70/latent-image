@@ -228,6 +228,12 @@ pub struct AcquisitionBlock {
     pub weights: [u16; 4],
     pub release_offset: u16,
     pub copy: StatisticsBuffer,
+    /// The level the release classed the primary statistics about.
+    pub release_level: u16,
+    /// The released statistics' exposure, then their level, gain offset, offset, aspect and halfword.
+    /// The next exposure's preparation decides from them whether it measures again (0xf6ac90).
+    pub release_exposure: PipelineWord,
+    pub release_levels: [u16; 5],
     pub selected: u32,
     pub selection_reference: u16,
     pub selection_byte: u8,

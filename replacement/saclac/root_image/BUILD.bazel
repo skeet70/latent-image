@@ -18,9 +18,9 @@ xm1_rust_staticlib(
     crate_name = "xm1_saclac",
     rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "-Z", "merge-functions=disabled", "--cfg", C1_CFG],
     env = {"RUSTC_BOOTSTRAP": "1"},
-    data = ["//replacement/saclac:src/%s.rs" % module for module in ["c1", "driver", "engine", "stock", "task_stack"]],
-    rlib_deps = dict([(crate, c1_label(BANK_ARM_DEPS[crate])) for crate in _ROOT_CRATES] + [("xm1_trace", C1_TRACE), ("xm1_witness_panic", "//replacement/witness:panic")]),
-    rlib_search_deps = [c1_label(label) for label in BANK_ARM_SEARCH_DEPS],
+    data = ["switch_off.rs"] + ["//replacement/saclac:src/%s.rs" % module for module in ["c1", "driver", "engine", "stock", "task_stack"]],
+    rlib_deps = dict([(crate, c1_label(BANK_ARM_DEPS[crate])) for crate in _ROOT_CRATES] + [("xm1_trace", C1_TRACE), ("xm1_trace_wire", "//replacement/trace/wire:arm"), ("xm1_witness_panic", "//replacement/witness:panic")]),
+    rlib_search_deps = [c1_label(label) for label in BANK_ARM_SEARCH_DEPS if label != "//replacement/trace/wire:arm"],
     dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
     tags = ["manual"],
 )

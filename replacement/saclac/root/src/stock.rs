@@ -7,8 +7,62 @@ pub mod acquisition;
 pub mod shot;
 pub mod callbacks;
 pub(crate) mod drops;
+
+/// `replacement/saclac/root_image/switch_off.rs`, in the separate image only.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+pub(crate) fn before_post(operation: u16) {
+    unsafe extern "C" { safe fn xm1_root_before_post(operation: u16); }
+    xm1_root_before_post(operation);
+}
+#[cfg(not(all(target_arch = "arm", xm1_root_placed)))]
+pub(crate) fn before_post(_: u16) {}
+
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+pub(crate) struct Shutter;
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+impl xm1_saclac_peers::shot::ShotState for Shutter {
+    fn armed(&self) -> bool {
+        unsafe extern "C" { safe fn xm1_root_shutter_armed() -> bool; }
+        xm1_root_shutter_armed()
+    }
+    fn arm(&self, ticks: u32) {
+        unsafe extern "C" { safe fn xm1_root_arm_shutter(ticks: u32); }
+        xm1_root_arm_shutter(ticks);
+    }
+    fn disarm(&self) {
+        unsafe extern "C" { safe fn xm1_root_disarm_shutter(); }
+        xm1_root_disarm_shutter();
+    }
+    fn commands(&self) -> xm1_saclac_peers::shot::DriveCommands {
+        const MOTOR_A: *const u32 = 0x016f_864c as *const u32;
+        const DRIVE_B: *const u32 = 0x016f_8648 as *const u32;
+        unsafe { xm1_saclac_peers::shot::DriveCommands { motor_a: MOTOR_A.read_volatile(), drive_b: DRIVE_B.read_volatile() } }
+    }
+    fn run_ticks_left(&self) -> u32 {
+        unsafe extern "C" { safe fn xm1_root_run_ticks_left() -> u32; }
+        xm1_root_run_ticks_left()
+    }
+    fn wait_tick(&self) {
+        unsafe extern "C" { safe fn xm1_root_task_delay(ticks: u32) -> i32; }
+        xm1_root_task_delay(1);
+    }
+    fn count_hold(&self) {
+        unsafe extern "C" { safe fn xm1_root_count_hold(); }
+        xm1_root_count_hold();
+    }
+    fn keep_refusal(&self, word: u32) {
+        unsafe extern "C" { safe fn xm1_root_keep_shot_refusal(word: u32); }
+        xm1_root_keep_shot_refusal(word);
+    }
+    fn sent(&self) -> Option<usize> { usize::from(SENT.load(Relaxed)).checked_sub(1) }
+    fn set_sent(&self, sent: usize) { SENT.store(sent as u8 + 1, Relaxed); }
+}
+/// One more than the messages sent after the last shot's 0x3f49; 0 before the first shot.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+static SENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+use core::sync::atomic::Ordering::Relaxed;
 pub(crate) mod capture_moves;
-pub(crate) mod capture_statistics;
 pub mod statistics;
 mod commands;
 mod shot_native;
@@ -35,9 +89,6 @@ pub const LIVE_DRIVE_ORIGIN: u32 = 0x16b_5b14;
 pub const S1_PROGRESS: u32 = 0x169_d508;
 /// The word the S1 drive's callback 0xf28e94 stores (0xf28eb8), read by the reply at 0xf28f94.
 pub const S1_DRIVE_REPORT: u32 = 0x16b_750c;
-/// The profile-record handle the focus controller holds (0x16be004 + 0x18), under which
-/// 0xf32a48 clears the focus history.
-pub const FOCUS_CONTROLLER_RECORD: u32 = 0x16b_e01c;
 /// The word 0x742a6c stores a lens request's callback in before it requests.
 pub const LENS_REQUEST_CALLBACK: u32 = 0x96_bd04;
 /// Current receipt's status word at 169d370+10 (f2e65c), not a stored command parameter.

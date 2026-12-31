@@ -117,6 +117,15 @@ pub trait Isp {
         Self: Sized;
 }
 
+/// Reads, changes and writes a register with nothing between: a register's writers run in several tasks and in interrupts.
+/// Never inside `Isp::exclusive`.
+pub fn change<I: Isp>(isp: &mut I, register: Register, change: impl FnOnce(u32) -> u32) {
+    isp.exclusive(|isp| {
+        let value = change(isp.read(register));
+        isp.write(register, value);
+    });
+}
+
 /// The cross-core critical section `Isp::exclusive` runs in, bound at saclac's composition root.
 pub trait Exclusion {
     fn run<R>(&self, body: impl FnOnce() -> R) -> R;

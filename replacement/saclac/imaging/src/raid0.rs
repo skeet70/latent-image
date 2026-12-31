@@ -2,7 +2,7 @@
 
 //! RAID0, the ISP unit whose registers the image pipeline programs for capture and live view.
 
-use crate::driver::{admit, Client, Isp, Operation, Refusal, Register, Unit};
+use crate::driver::{admit, change, Client, Isp, Operation, Refusal, Register, Unit};
 
 const UNIT: Unit = Unit::Raid0;
 
@@ -44,6 +44,8 @@ fn pair(high: u16, low: u16, bits: u32) -> u32 {
     (u32::from(high) & mask) << 16 | u32::from(low) & mask
 }
 
+fn change_control<I: Isp>(isp: &mut I, clear: u32, set: u32) { change(isp, Register::Raid0(CONTROL), |control| control & !clear | set); }
+
 fn table<I: Isp>(isp: &mut I, start: u16, words: impl IntoIterator<Item = u32>) {
     for (index, word) in (0u16..).zip(words) {
         write(isp, start + 4 * index, word);
@@ -84,8 +86,7 @@ pub fn set_stage<I: Isp>(isp: &mut I, stage: Stage, mode: StageMode) {
         StageMode::On => 1,
         StageMode::Alternate => 2,
     };
-    let control = read(isp, CONTROL) & !(3 << stage.shift()) | field << stage.shift();
-    write(isp, CONTROL, control);
+    change_control(isp, 3 << stage.shift(), field << stage.shift());
 }
 
 /// The control register's bits 12 and 13.
@@ -96,8 +97,7 @@ pub(crate) const GATES: Operation = Operation(8);
 
 pub fn set_gates<I: Isp>(isp: &mut I, gates: Gates) {
     isp.note(UNIT, GATES);
-    let control = read(isp, CONTROL) & !(3 << 12) | u32::from(gates.first) << 12 | u32::from(gates.second) << 13;
-    write(isp, CONTROL, control);
+    change_control(isp, 3 << 12, u32::from(gates.first) << 12 | u32::from(gates.second) << 13);
 }
 
 pub fn gates<I: Isp>(isp: &mut I) -> Gates {
@@ -123,8 +123,7 @@ pub fn set_path<I: Isp>(isp: &mut I, path: Path) {
         PathSource::Third => 2,
         PathSource::Fourth => 3,
     };
-    let control = read(isp, CONTROL) & !(7 << 16) | source << 16 | u32::from(path.enabled) << 18;
-    write(isp, CONTROL, control);
+    change_control(isp, 7 << 16, source << 16 | u32::from(path.enabled) << 18);
 }
 
 pub fn path<I: Isp>(isp: &mut I) -> Path {
@@ -138,6 +137,15 @@ pub fn path<I: Isp>(isp: &mut I) -> Path {
     };
     Path { source, enabled: control >> 18 & 1 == 1 }
 }
+
+const RESET_DONE: u32 = 1 << 28;
+/// Every field that has a setting, and the reset's mark.
+const RESET_FIELDS: u32 = 0x1f07_333f;
+
+/// Clears the control register. `is_reset` holds once the unit has taken it.
+pub fn begin_reset<I: Isp>(isp: &mut I) { change_control(isp, RESET_FIELDS, 0); }
+
+pub fn is_reset<I: Isp>(isp: &mut I) -> bool { read(isp, CONTROL) & RESET_DONE != 0 }
 
 /// Three coordinates below 0x2000: the first two share one register, the third the next one's
 /// high half.
@@ -413,8 +421,7 @@ pub fn set_second_extent<I: Isp>(isp: &mut I, client: Client, extent: SecondExte
     admit(isp, UNIT, client, Operation(0x5a), &checks)?;
     write(isp, SECOND_EXTENT, pair(extent.extent[0], extent.extent[1], 13));
     write(isp, SECOND_SPAN, pair(extent.span[0], extent.span[1], 11));
-    let steps = read(isp, SECOND_STEPS) & 0xc0c0_ffff | u32::from(extent.steps[0]) << 24 | u32::from(extent.steps[1]) << 16;
-    write(isp, SECOND_STEPS, steps);
+    change(isp, Register::Raid0(SECOND_STEPS), |steps| steps & 0xc0c0_ffff | u32::from(extent.steps[0]) << 24 | u32::from(extent.steps[1]) << 16);
     Ok(())
 }
 

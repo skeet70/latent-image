@@ -13,6 +13,9 @@ module Replacement.RootTask.InPlace
   , playbackPlaced
   , cardReadExtents
   , cardReadPlaced
+  , cardWriteExtent
+  , cardHostPlaced
+  , cardWithWritePlaced
   , applyChanges
   , spins
   , serviceStops
@@ -186,13 +189,32 @@ cardReadExtents = [(0x6f4910, 0x6f4b2c), (0x718de8, 0x719098), (0x71909c, 0x7196
 -- | The sector read (`//replacement/card_host`) over image 4, with `udf #0xde0` in every extent word its ELF leaves
 -- undefined, and the spans its sections occupy.
 cardReadPlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
-cardReadPlaced image4 elf = do
+cardReadPlaced = placedIn cardReadExtents
+
+-- | Stock's sector write.
+cardWriteExtent :: (Word32, Word32)
+cardWriteExtent = (0x6f45d4, 0x6f4910)
+
+-- | The link of the sector read and write over the link of the read alone, which the parent holds, and over stock's write.
+cardHostPlaced :: B.ByteString -> E.Elf -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardHostPlaced image4 readElf elf = do
+  (held, _) <- cardReadPlaced image4 readElf
+  (placed, sections) <- cardWithWritePlaced image4 elf
+  let before p = fromMaybe (placedStock p) (lookup (placedStart p) [(placedStart h, placedOwned h) | h <- held])
+  pure ([p {placedStock = before p} | p <- placed], sections)
+
+-- | The same link over stock alone.
+cardWithWritePlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardWithWritePlaced = placedIn (cardWriteExtent : cardReadExtents)
+
+placedIn :: [(Word32, Word32)] -> B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+placedIn extents image4 elf = do
   let sections = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
-  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) cardReadExtents)
+  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) extents)
     (Left ("the section at " ++ hex low ++ " leaves the sector read's extents"))
   pure ( [ Placed start (B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - image4Base)) image4))
              (B.pack [fromMaybe (unusedByte at) (E.byteAt elf at) | at <- [start .. end - 1]])
-         | (start, end) <- cardReadExtents ]
+         | (start, end) <- extents ]
        , sections )
   where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 

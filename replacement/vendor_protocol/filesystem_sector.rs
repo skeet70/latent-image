@@ -4,6 +4,34 @@ use crate::filesystem_format::{FormatError, Sector};
 
 const LARGEST_SECTOR: usize = 2048;
 
+/// What a sector reads as after its write failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+    Before,
+    Intended,
+    /// Something else, or nothing: the card must not be written again before the next start.
+    Neither,
+}
+
+/// A write that did not both end well and read back as intended. The read-back can come from the card's own buffer, so a
+/// `reported` error counts even where the sector reads as intended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WriteFault {
+    pub reported: bool,
+    pub holds: Holds,
+}
+
+/// Writes one sector that read as `before` and reads it back into `read`.
+pub(crate) fn write_checked(io: &mut impl SectorIo, sector: Sector, before: &[u8], intended: &[u8], read: &mut [u8]) -> Result<(), WriteFault> {
+    let reported = io.write(sector, intended).and_then(|()| io.flush()).is_err();
+    let holds = match io.read(sector, read) {
+        Ok(()) if read == intended => Holds::Intended,
+        Ok(()) if read == before => Holds::Before,
+        _ => Holds::Neither,
+    };
+    if !reported && holds == Holds::Intended { Ok(()) } else { Err(WriteFault { reported, holds }) }
+}
+
 pub trait SectorIo {
     fn sector_bytes(&self) -> u16;
     fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError>;

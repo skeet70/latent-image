@@ -5,6 +5,7 @@
 
 use crate::capture_job::{AreaDelivery, CaptureEnd, CaptureOutput, CaptureRequest, CaptureStart, CaptureStatistics, CaptureWindow, DisplayRequest};
 use crate::statistics::StatisticsSetting;
+use crate::stock::StockCallbackWord;
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> { Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?)) }
 
@@ -165,4 +166,14 @@ pub fn statistics_setting(statistics: &CaptureStatistics) -> StatisticsSetting {
     bytes[0x8d] = profile.at_003e;
     bytes[0x8e] = profile.record_byte;
     StatisticsSetting::from_bytes(bytes)
+}
+
+pub const STATISTICS_MESSAGE_BYTES: usize = StatisticsSetting::BYTES + 4;
+
+/// Statistics 0x4005 as 0x1039b48 posts it: the setting's four parts in their order, then the completion word.
+pub fn statistics_message(setting: &StatisticsSetting, callback: StockCallbackWord) -> [u8; STATISTICS_MESSAGE_BYTES] {
+    let mut bytes = [0; STATISTICS_MESSAGE_BYTES];
+    bytes[..StatisticsSetting::BYTES].copy_from_slice(setting.bytes());
+    bytes[StatisticsSetting::BYTES..].copy_from_slice(&callback.0.to_le_bytes());
+    bytes
 }

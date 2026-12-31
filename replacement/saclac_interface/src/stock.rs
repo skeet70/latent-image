@@ -560,7 +560,7 @@ pub fn lens_dc_operation(operation: LensDcOperation) -> u16 {
     }
 }
 
-pub fn img_dc_operation(operation: ImgDcOperation) -> u16 {
+pub const fn img_dc_operation(operation: ImgDcOperation) -> u16 {
     match operation {
         ImgDcOperation::Request00 => 0x3f00,
         ImgDcOperation::Request01 => 0x3f01,

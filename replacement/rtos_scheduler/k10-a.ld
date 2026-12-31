@@ -4,7 +4,7 @@ ENTRY(xm1_rtos_scheduler_save)
 INCLUDE scheduler-s2-a-placement.ld
 
 MEMORY {
-  bank (rx) : ORIGIN = 0xb27000, LENGTH = 0x1000
+  bank (rx) : ORIGIN = 0xb27000, LENGTH = 0x800
 }
 
 SECTIONS {
@@ -41,5 +41,5 @@ ASSERT(xm1_rtos_scheduler_first_entry == 0x43728, "S2 first_entry moved")
 ASSERT(xm1_rtos_scheduler_irq_return == 0x4375c, "S2 irq_return moved")
 ASSERT(xm1_rtos_scheduler_irq_resume == 0x437a4, "S2 irq_resume moved")
 ASSERT(xm1_rtos_scheduler_irq_tail == 0x437a8, "S2 irq_tail moved")
-ASSERT(__k10_bank_end <= 0xb28000, "the K10 bank body leaves its run")
+ASSERT(__k10_bank_end <= 0xb27800, "the K10 bank body leaves its run")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data present")

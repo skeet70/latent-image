@@ -514,6 +514,9 @@ impl LiveWork {
         let level = set.level.wrapping_sub(set.offset).wrapping_sub(shift).wrapping_add(value);
         let primary = ports.statistics_buffer(set.buffers[0]);
         let classification = classify(&primary, level, &settings.release);
+        block.release_level = level;
+        block.release_exposure = set.exposure;
+        block.release_levels = [set.level, set.gain_offset, set.offset, set.aspect, set.halfword];
         block.classes = crate::stock::RELEASE_CLASSES;
         block.weights = classification.weights;
         let configured = release_offset(&settings.release, view.adjustment, view.class_profile());

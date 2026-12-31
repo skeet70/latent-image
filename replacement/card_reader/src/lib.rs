@@ -16,11 +16,18 @@ pub mod filesystem_format;
 pub mod filesystem_mount;
 #[path = "../../vendor_protocol/filesystem_sector.rs"]
 pub mod filesystem_sector;
+#[path = "../../vendor_protocol/filesystem_tables.rs"]
+pub mod filesystem_tables;
+#[cfg(card_reader_survey)]
+#[path = "../../vendor_protocol/filesystem_survey.rs"]
+pub mod filesystem_survey;
 
 pub mod camera;
 #[cfg(card_reader_probe)]
 mod probe;
 pub mod session;
+#[cfg(card_reader_survey)]
+mod survey_unit;
 #[cfg(card_reader_trial)]
 mod trial;
 
