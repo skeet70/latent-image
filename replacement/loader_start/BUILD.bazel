@@ -1,0 +1,82 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = [
+    "src/entry.S",
+    "src/meeting.rs",
+    "src/page.rs",
+    "src/start_tests.rs",
+    "src/target.rs",
+    "//replacement/primary_initializer:src.rs",
+    "//replacement/rtos_irq_control:src/cache.rs",
+    "//replacement/rtos_irq_control:src/controller.rs",
+    "//replacement/rtos_irq_control:src/lib.rs",
+    "//replacement/rtos_irq_control:src/mask.rs",
+    "//replacement/rtos_irq_control:src/tests.rs",
+    "//replacement/rtos_kernel_init:src/interfaces_b.rs",
+    "//replacement/rtos_kernel_init:src/lib.rs",
+    "//replacement/rtos_kernel_init:src/tests.rs",
+    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_reservation:src/lib.rs",
+    "//replacement/rtos_wait:src/lib.rs",
+]
+
+_LOADERS = ["a", "b"]
+
+[
+    xm1_rust_staticlib(
+        name = "loader-%s-rust" % loader,
+        src = "src/lib.rs",
+        crate_name = "xm1_loader_start",
+        data = _MODULES,
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = ["--cfg", "'feature=\"bank\"'", "--cfg", "'feature=\"domain-%s\"'" % loader, "-C", "jump-tables=no", "-C", "lto=fat"],
+    )
+    for loader in _LOADERS
+]
+
+# KD4c's entries, by name, for the vector slots.
+[
+    genrule(
+        name = "vector-entries-%s" % loader,
+        srcs = ["//replacement/rtos_exception:vectors-%s.elf" % vectors],
+        outs = ["vector-entries-%s.ld" % loader],
+        cmd = "$(location @lab_llvm//:bin/llvm-nm) $< | awk '$$3 ~ /^xm1_vector_(undefined|svc|reserved|irq|fiq)$$/ { print $$3 \" = 0x\" $$1 \";\" }' > $@",
+        tools = ["@lab_llvm//:bin/llvm-nm"],
+    )
+    for loader, vectors in [("a", "a-started"), ("b", "b-started")]
+]
+
+[
+    xm1_rust_elf(
+        name = "loader-%s" % loader,
+        rust_staticlib = ":loader-%s-rust" % loader,
+        entry = "xm1_loader_entry",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_includes = [":vector-entries-%s.ld" % loader],
+        link_map = True,
+        link_script = "loader-%s.ld" % loader,
+    )
+    for loader in _LOADERS
+]
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    srcs = glob(["src/**/*.rs"]),
+    declaration = "unsafe-boundary.json",
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_loader_start",
+    data = _MODULES,
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

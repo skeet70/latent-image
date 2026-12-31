@@ -1,5 +1,3 @@
-core::arch::global_asm!(include_str!("DebugStorage_stock.S"));
-
 use super::shared::{Address32, ByteOffset};
 use core::mem::MaybeUninit;
 

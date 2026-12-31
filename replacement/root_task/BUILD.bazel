@@ -23,7 +23,7 @@ xm1_rust_staticlib(
     testonly = True,
     src = "src.rs",
     data = ["telemetry.rs", "telemetry-entry.S"],
-    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
     rustc_flags = ["--cfg", "xm1_root_telemetry"],
 )
 
@@ -115,6 +115,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
@@ -135,6 +136,10 @@ haskell_binary(
         ":app1-controls",
         ":held-loops",
         ":in-place",
+        ":domain-b",
+        ":primary-interrupts",
+        ":vectors",
+        ":journal-place",
         ":helper-check",
         ":idle-park",
         ":lamp-frames",
@@ -144,6 +149,9 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":switch-off",
+        ":kernel-numbers",
+        ":place-words",
+        ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -294,6 +302,68 @@ haskell_library(
 )
 
 haskell_library(
+    name = "domain-b",
+    srcs = ["Replacement/RootTask/DomainB.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_library(
+    name = "primary-interrupts",
+    srcs = ["Replacement/RootTask/PrimaryInterrupts.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "primary-interrupts-tests",
+    srcs = ["PrimaryInterruptsTests.hs"],
+    main_file = "PrimaryInterruptsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":primary-interrupts",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "domain-b-tests",
+    srcs = ["DomainBTests.hs"],
+    main_file = "DomainBTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
     name = "shared-state",
     srcs = ["Replacement/RootTask/SharedState.hs"],
     src_strip_prefix = ".",
@@ -342,6 +412,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        "//host/firmware:bank-allowlist",
         ":in-place",
         ":nand-guards",
         "//emulation:case-sha256",
@@ -352,6 +423,64 @@ haskell_library(
         "//replacement/media_permit:service-inventory",
         "//replacement/property_service:property-service-artifact",
         "//replacement/record_store_carrier:record-store-artifact",
+    ],
+)
+
+haskell_library(
+    name = "kernel-numbers",
+    srcs = ["Replacement/RootTask/KernelNumbers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_binary(
+    name = "check-kernel-numbers",
+    srcs = ["KernelNumbersMain.hs"],
+    main_file = "KernelNumbersMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "place-words",
+    srcs = ["Replacement/RootTask/PlaceWords.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":in-place", ":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_test(
+    name = "place-words-tests",
+    srcs = ["PlaceWordsTests.hs"],
+    args = ["$(location place-words.tsv)"],
+    data = ["place-words.tsv"],
+    main_file = "PlaceWordsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":place-words", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "kernel-numbers-tests",
+    srcs = ["KernelNumbersTests.hs"],
+    args = ["$(location //replacement:kernel-numbers.tsv)"],
+    data = ["//replacement:kernel-numbers.tsv"],
+    main_file = "KernelNumbersTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", ":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "ui-units",
+    srcs = ["Replacement/RootTask/UiUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
     ],
 )
 
@@ -432,7 +561,53 @@ haskell_library(
         "//host:update-container",
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
+        "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+haskell_library(
+    name = "vectors",
+    srcs = ["Replacement/RootTask/Vectors.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "journal-place",
+    srcs = ["Replacement/RootTask/JournalPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_test(
+    name = "journal-place-tests",
+    size = "small",
+    srcs = ["JournalPlaceTests.hs"],
+    main_file = "JournalPlaceTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":journal-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
     ],
 )
 
@@ -442,6 +617,7 @@ _IN_PLACE_UNITS = [
     "//replacement/playback_actor:playback-actor-image.elf",
     "//replacement/property_service:property-service-public-image.elf",
     "//replacement/record_store_carrier:record-store-image.elf",
+    "//replacement/card_host:card-read-image.elf",
 ]
 
 haskell_test(
@@ -684,6 +860,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

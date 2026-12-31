@@ -1,3 +1,4 @@
+use super::device_reset::{Awaited, ResetLine};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 use crate::develop::calibration_core as calibration;
@@ -433,7 +434,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_interrupt_release(handle: InterruptHandle) -> i32;
     fn xm1_pipeline_image_current_task() -> TaskId;
     fn xm1_pipeline_image_send_notification(task: TaskId, flags: TaskFlags) -> i32;
-    fn xm1_pipeline_image_wait_all(mask: TaskFlags, events: *mut u32, timeout: u32) -> i32;
     fn xm1_pipeline_image_trace_begin(operation: u32);
     fn xm1_pipeline_image_trace_end(operation: u32);
 }
@@ -493,8 +493,8 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_pfp_release_control() {
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_pfp_wait_ready() {
-    unsafe { require_pfp_idle(); PfpRegister::Control.write(0); }
-    while unsafe { PfpRegister::Control.read() } & 0x10000 == 0 {}
+    unsafe { require_pfp_idle() };
+    let _ = unsafe { ResetLine::Calibration.reset() };
 }
 
 #[unsafe(no_mangle)]
@@ -749,8 +749,8 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_calibration_overlay(_
         xm1_pipeline_image_trace_begin(0x6023300);
         xm1_develop_trace_event(Address32(0xe665e8));
         write_volatile(PFP_TASK, xm1_pipeline_image_current_task());
-        xm1_pipeline_image_calibration_stream_finish_request(PFP_FINISH);
-        xm1_pipeline_image_wait_all(TaskFlags(0x30), &mut events, u32::MAX);
+        if !Awaited::Calibration.silent() { xm1_pipeline_image_calibration_stream_finish_request(PFP_FINISH); }
+        events = Awaited::Calibration.completion(0x30);
         write_volatile(PFP_TASK, TaskId(0));
         let result = i32::from(events & 0x20 == 0);
         xm1_pipeline_image_calibration_stream_stop();

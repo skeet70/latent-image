@@ -1,0 +1,4 @@
+from	to	kind	ruling	reason
+0x9c2644	0x9c2693	A A+B	maintained	port states, descriptor numbers, port handles and DMA channel handles, which stock's DMA transfer and its end handlers use
+0x9c2694	0x9c2743	A	maintained	transmit programs; only port 2's is used, and port 0's holds the longest waits
+0x9c2744	0x9c27f3	A	maintained	receive programs; only port 2's is used

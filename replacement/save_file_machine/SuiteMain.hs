@@ -277,14 +277,14 @@ overlayBytes loaded exif role = case role of
       let at = fromIntegral (from - low)
        in B.take at bytes <> ownedBytes elf extent <> B.drop (at + fromIntegral (to - from)) bytes
 
-ownedFunctions :: E.Elf -> [(Word32, Word32)]
-ownedFunctions elf =
+ownedFunctions :: [Extent] -> E.Elf -> [(Word32, Word32)]
+ownedFunctions extents elf =
   nub
     [ (E.symbolValue symbol, E.symbolSize symbol)
     | symbol <- E.elfSymbols elf
     , E.symbolKind symbol == E.FunctionSymbol
     , E.symbolSize symbol > 0
-    , extentContains ownedExtent (E.symbolValue symbol)
+    , any (`extentContains` E.symbolValue symbol) extents
     ]
 
 -- Case documents ----------------------------------------------------------------------------
@@ -299,7 +299,7 @@ stockCode :: [Code]
 stockCode =
   [ Code "modulo" "loader-a" 0x4d978 0x4da8c [] [(0x4d978, 0xf4), (0x4da6c, 0x20)]
   , Code "registry" "image4" 0x6e2390 0x6e2bf0 [] [(0x6e2390, 0x860)]
-  , Code "strings" "image4" 0x721b04 0x721bdc [(0x721b04, 2), (0x721bac, 2)] [(0x721b04, 0x3c), (0x721bac, 0x30)]
+  , Code "strings" "image4" 0x721b04 0x721cd0 [(0x721b04, 2), (0x721bac, 2)] [(0x721b04, 0x3c), (0x721bac, 0x30), (0x721c64, 0x54), (0x721cb8, 0x18)]
   , Code "memory" "image4" 0x722054 0x722218 [(0x722054, 3), (0x7221c8, 3)] [(0x722054, 0x14c), (0x7221a0, 0x28), (0x7221c8, 0x50)]
   , Code "queue-ids" "image4" 0x7d088c 0x7d0890 [] []
   , Code "completion" "image5" 0xe4e5dc 0xe4e644 [] [(0xe4e5dc, 0x68)]
@@ -386,7 +386,7 @@ caseDocument loaded exif role scenario expectation = (ident, document, blob)
     offsets = scanl (+) 0 [B.length bytes | Region _ _ _ bytes <- regions]
     machineFunctions = case role of
       Stock -> stockFunctions
-      Owned _ elf -> ownedFunctions elf
+      Owned _ elf -> ownedFunctions [ownedExtent] elf ++ ownedFunctions (map snd Exif.ownedExtents) exif
     initial = [("r" ++ show index, 0x0e0e0e00 + fromIntegral index) | index <- [0 :: Int .. 3]] ++ preserved ++ [("r12", 0x0c0c0c0c), ("sp", stackTop), ("lr", exitAddress), ("cpsr", 0x10)]
     expectedMemory =
       [ object ["region" .= name, "offset" .= (0 :: Int), "hex" .= Native.hexBytes bytes]
@@ -513,6 +513,83 @@ expectationOf scenario observation =
     bytesAt address = fromMaybe B.empty (lookup address (observationMemory observation))
     returning = length (filter stepReturns (scenarioSteps scenario))
 
+-- Intended differences ----------------------------------------------------------------------
+
+-- | One logged call: the service and what its recorder or stub appended.
+splitLog :: [Word32] -> [[Word32]]
+splitLog [] = []
+splitLog (service : rest) = case lookup service widths of
+  Just width -> (service : take width rest) : splitLog (drop width rest)
+  Nothing -> error ("no log width for " ++ hexWord service)
+  where
+    widths = [(stubAddress s, fromIntegral (stubArguments s) + (if stubStackArgument s then 1 else 0) + extraWords (stubExtra s)) | s <- stubs] ++ [(entry, fromIntegral arguments) | (entry, arguments) <- recorded]
+    extraWords NoExtra = 0
+    extraWords Payload = 4
+    extraWords PrefixBytes = 2
+
+calls :: Word32 -> [Word32] -> Bool
+calls address = (== [address]) . take 1
+
+copyString, openFile, writeFileData, deleteFile, reportEvent, prepareName :: Word32
+copyString = 0x721b04
+openFile = 0x71c648
+writeFileData = 0x71c75c
+deleteFile = 0x70f430
+reportEvent = 0x726c74
+prepareName = 0x70fbfc
+
+-- | What the owned machine does where it departs from stock on purpose: the path of a created
+-- file is kept from its open instead of its close and forgotten at the next start, a cancel
+-- deletes that path or reports, and a taken name moves to the next number.
+ownedExpectation :: Expectation -> Scenario -> Expectation -> Expectation
+ownedExpectation opening scenario stock
+  | scenarioName scenario == scenarioName takenScenario = stock {expectedRegions = map takenRegion (expectedRegions stock)}
+  | otherwise = stock {expectedRegions = map region (expectedRegions stock)}
+  where
+    loggedCalls = splitLog (used (regionOf stock "log"))
+    regionOf expectation name = fromMaybe B.empty (lookup name (expectedRegions expectation))
+    used bytes = let cursor = wordOf bytes in take (fromIntegral ((cursor - callLog - 4) `div` 4)) (drop 1 (wordsOf bytes))
+    logRegion records =
+      let ws = concat records
+          bytes = words32le (callLog + 4 + 4 * fromIntegral (length ws) : ws)
+       in bytes <> B.replicate (callLogBytes - B.length bytes) 0
+    region (name, bytes) = case name of
+      "log" -> (name, logRegion (rewrite False loggedCalls))
+      "machine" -> (name, path <> B.drop 48 bytes)
+      _ -> (name, bytes)
+    rewrite _ [] = [[reportEvent, 1, 0x172] | scenarioName scenario == "cancel-idle-no-pending"]
+    rewrite created (current : rest)
+      | calls copyString current && take 1 (drop 1 current) == [savedPath] = rewrite created rest
+      | calls openFile current = current : rewrite (drop 3 current == [1]) rest
+      | calls writeFileData current && created = [copyString, savedPath, createdName] : current : rewrite False rest
+      | calls deleteFile current = [deleteFile, current !! 1, savedPath] : rewrite created rest
+      | calls pendingCall current && idleCancel = [reportEvent, 1, 0x172] : current : rewrite created rest
+      | otherwise = current : rewrite created rest
+    idleCancel = scenarioName scenario == "cancel-idle"
+    createdName = case [name | [_, _, name, 1] <- filter (calls openFile) loggedCalls] of
+      (name : _) -> name
+      [] -> error (scenarioName scenario ++ " creates no file")
+    begun = any ((`elem` [0x011d5600, 0x011d5688]) . stepEntry) (scenarioSteps scenario)
+    wrote = or [True | [_, _, _, 1] <- filter (calls openFile) loggedCalls] && any (calls writeFileData) loggedCalls
+    deletes = any (calls deleteFile) loggedCalls
+    initialPath = B.take 48 (B.concat [bytes | Block "machine" _ bytes <- initialBlocks scenario])
+    text48 = B.takeWhile (/= 0) (B.take 48 (B.drop (fromIntegral (createdName - frameBase)) (regionOf stock "frame")))
+    path
+      | wrote = clearedWhen deletes (text48 <> B.replicate (48 - B.length text48) 0)
+      | otherwise = clearedWhen begun initialPath
+    clearedWhen condition bytes = if condition then B.cons 0 (B.drop 1 bytes) else bytes
+    takenRegion (name, bytes) = case name of
+      "log" -> (name, logRegion (throughSecondSend loggedCalls ++ filter (calls prepareName) loggedCalls ++ filter (calls openFile) loggedCalls))
+      "queue" -> (name, bytes)
+      "machine" -> let from = regionOf opening name in (name, B.take 0x6c from <> B.take 4 (B.drop 0x6c bytes) <> B.drop 0x70 from)
+      "media-context" -> (name, B.take 0x21d4 bytes <> words32le [100 .|. (1 `shiftL` 16)] <> B.drop 0x21d8 bytes)
+      _ -> (name, regionOf opening name)
+    throughSecondSend records = case break (calls 0x72503c) records of
+      (before, first : rest) -> case break (calls 0x72503c) rest of
+        (between, second : _) -> before ++ [first] ++ between ++ [second]
+        _ -> error "the open result was not posted"
+      _ -> error "the start was not posted"
+
 initialExpectation :: Scenario -> Expectation
 initialExpectation scenario =
   Expectation
@@ -603,10 +680,14 @@ main = do
       let judged = zip scenarios (zipWith expectationOf scenarios observed)
       stocks <- runRole runner output loaded exif Stock "judge" judged
       covered <- stockCoverage loaded (output </> "judge-stock") scenarios
-      owneds <- runRole runner output loaded exif (Owned "owned" owned) "judge" judged
+      opening <- case [expectation | (scenario, expectation) <- judged, scenarioName scenario == scenarioName openedScenario] of
+        [expectation] -> pure expectation
+        _ -> fail "the opening scenario is missing"
+      let intended = [(scenario, ownedExpectation opening scenario expectation) | (scenario, expectation) <- judged]
+      owneds <- runRole runner output loaded exif (Owned "owned" owned) "judge" intended
       controls <- forM (map splitControl controlArguments) $ \(name, path) -> do
         (elf, digest) <- loadMachine path
-        results <- runRole runner output loaded exif (Owned name elf) "judge" judged
+        results <- runRole runner output loaded exif (Owned name elf) "judge" intended
         let detected = [observationCase o | o <- results, atExit o, not (observationPassed o)]
             other = [(observationCase o, observationStatus o) | o <- results, not (atExit o)]
         pure (name, digest, detected, other)

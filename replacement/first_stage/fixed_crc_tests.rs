@@ -25,9 +25,16 @@ fn empty_input() {
 }
 
 #[test]
-fn range_matches_bytewise_on_the_linked_fixed_body() {
-    let body = std::fs::read(std::env::var("XM1_FIXED_BODY").expect("XM1_FIXED_BODY names the fixed body")).unwrap();
-    assert!(body.len() > 1_000_000);
+fn range_matches_bytewise_on_a_megabyte() {
+    let mut state = 0x9e37_79b9u32;
+    let body: Vec<u8> = (0..1 << 20)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
     for tail in 0..4 {
         let bytes = &body[..body.len() - tail];
         assert_eq!(ranged(bytes), bytewise(bytes), "body less {tail} bytes");

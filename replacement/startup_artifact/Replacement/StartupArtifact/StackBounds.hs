@@ -192,17 +192,17 @@ switchModel = SwitchModel
   (M.fromList [(0x4364c, 0x43668), (0xd364c, 0xd3668)])
   (S.fromList [0x44288, 0xd4248])
 
--- | `switchModel`, with loader A's K10 dispatcher where the code holds it (rtos_scheduler/src/s2.rs in place): SP
--- loads at 0x436d8 and 0x436ec, and 0x43658 saves the outgoing SP for the resume at 0x43668.
+-- | `switchModel`, with K10's dispatcher in each loader that holds it (rtos_scheduler/src/s2.rs in place): SP loads at
+-- 0x436d8 and 0x436ec, and 0x43658 saves the outgoing SP for the resume at 0x43668; loader B's at the same offsets.
 switchModelOf :: StockCode -> SwitchModel
-switchModelOf code
-  | codeWord code 0x436d8 == Just 0xe591d018 && codeWord code 0x436ec == Just 0xe3a0d80a
-      && codeWord code 0x43658 == Just 0xe581d018 =
-      SwitchModel
-        (S.fromList [0x436d8, 0x436ec, 0xd36e4, 0xd36f4])
-        (M.fromList [(0x43658, 0x43668), (0xd364c, 0xd3668)])
-        (S.fromList [0x44288, 0xd4248])
-  | otherwise = switchModel
+switchModelOf code = SwitchModel
+  (S.fromList (concat [if owned kernel then [base + 0x36d8, base + 0x36ec] else [base + 0x36e4, base + 0x36f4] | kernel@(base, _) <- kernels]))
+  (M.fromList [(base + if owned kernel then 0x3658 else 0x364c, base + 0x3668) | kernel@(base, _) <- kernels])
+  (S.fromList [0x44288, 0xd4248])
+  where
+    -- Each loader's base and its idle stack load.
+    kernels = [(0x40000, 0xe3a0d80a), (0xd0000, 0xe3a0d813)]
+    owned (base, idle) = map (codeWord code . (base +)) [0x36d8, 0x36ec, 0x3658] == map Just [0xe591d018, idle, 0xe581d018]
 
 -- | The peak an IRQ that preempts a task leaves on that task's stack (irq-entry-frame derives it).
 irqPreemptionBytes :: Word32

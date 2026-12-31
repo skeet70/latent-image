@@ -1,3 +1,4 @@
+use super::device_reset::{Reset, ResetLine};
 use super::shared::{Address32, ByteOffset};
 
 #[derive(Clone, Copy)]
@@ -378,11 +379,10 @@ unsafe extern "C" {
     fn xm1_pipeline_image_interrupt_acquire(source: u32, handler: u32, handle: Address32) -> i32;
     fn xm1_pipeline_image_interrupt_release(handle: u32) -> i32;
     fn strip_cache_sync(address: u32, length: u32);
-    fn strip_device_reset();
 }
 
 unsafe fn clear_words(address: Address32, count: u32) { for index in 0..count { unsafe { put(address, index, 0) }; } }
-unsafe fn reset_device() { unsafe { strip_device_reset() }; }
+unsafe fn reset_device() { let _ = unsafe { ResetLine::Strips.reset() }; }
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_geometry_initialize() -> i32 {
@@ -445,9 +445,9 @@ pub unsafe extern "C" fn xm1_pipeline_image_geometry_irq() {
         let pending = Address32(0xfff480c0).word();
         Address32(0xfff480c4).write_word(pending);
         xm1_develop_leave_critical(token);
-        reset_device();
     }
-    if tail {
+    let ready = unsafe { ResetLine::Strips.reset_in_interrupt() } == Reset::Ready;
+    if tail && ready {
         unsafe { xm1_pipeline_image_geometry_dispatch(GeometryRequest(Address32(0x14ce578)), StripSelectionCode(1)); xm1_pipeline_image_geometry_begin(); }
     } else {
         let token = unsafe { xm1_develop_enter_critical() };

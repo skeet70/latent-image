@@ -1,0 +1,81 @@
+{
+  "unit": "hdmi",
+  "summary": "The television's driver over stock's bodies, and the hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "hdmi-01",
+      "shim": "The forwarders in `image/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, display output and sound code",
+      "owned": "partly",
+      "removal": "every caller uses the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/hdmi:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_television_create",
+            "xm1_television_forward_create",
+            "xm1_television_forward_hide",
+            "xm1_television_forward_mute",
+            "xm1_television_forward_show",
+            "xm1_television_forward_source",
+            "xm1_television_forward_unmute",
+            "xm1_television_hide_picture",
+            "xm1_television_show_picture",
+            "xm1_television_sound",
+            "xm1_television_source",
+            "xm1_television_task"
+          ],
+          "contract": "replacement/hdmi/in-place.ld",
+          "requirement": "The six forwarders stock callers branch to, with stock's arguments and results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "hdmi-02",
+      "shim": "The kernel, timer, interrupt, clock gate, configuration, wait and UI calls in `image/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "queue 0x724cdc, task 0x725dd8, message 0x72503c, 0x725318, UI 0x72b680, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4, clock gate 0x649c4c, configuration 0x69f8fc, waits 0x723ffc, 0x69b9c4, 0x723ce8",
+      "owned": "partly",
+      "removal": "the driver links the kernel's, the time and the clock crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/hdmi:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_television_attach",
+            "xm1_television_configuration",
+            "xm1_television_detach",
+            "xm1_television_hold",
+            "xm1_television_notify",
+            "xm1_television_open_gate",
+            "xm1_television_post",
+            "xm1_television_queue_create",
+            "xm1_television_receive",
+            "xm1_television_sleep",
+            "xm1_television_sleep_ticks",
+            "xm1_television_task_create",
+            "xm1_television_timer_cancel",
+            "xm1_television_timer_start"
+          ],
+          "contract": "replacement/hdmi/in-place.ld",
+          "requirement": "Each entry at its stock address, whichever bodies the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

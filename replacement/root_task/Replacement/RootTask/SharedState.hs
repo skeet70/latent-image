@@ -5,14 +5,14 @@
 -- at its address, to a fixed point. Copies and fills with a constant length count as ranges.
 module Replacement.RootTask.SharedState
   ( Code, code
-  , Boundary (..), Range
+  , Boundary (..), Range, Replaced (..), cachedNames
   , Sharing (..), Shared (..), Side (..), Form (..), Unfollowed (..), sharedWords
   , Ruling (..), RulingRow (..), parseRulings
   , Named, named, unplacedIn, violations
   ) where
 
 import qualified A32
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Unsafe as BU
 import Data.Char (isSpace)
@@ -55,8 +55,20 @@ within :: Word32 -> [Range] -> Bool
 within a = any (\(from, to) -> a >= from && a < to)
 
 -- | The unit's address ranges, whose functions are retired when neither code outside them nor the replacement reaches
--- them, its entries that the replacement takes over, and the ranges of the unit's own tables.
-data Boundary = Boundary { unitRanges :: [Range], replacedEntries :: [Word32], ownTables :: [Range] }
+-- them, what the replacement takes over, and the ranges of the unit's own tables.
+data Boundary = Boundary { unitRanges :: [Range], replaced :: Replaced, ownTables :: [Range] }
+
+-- | Entries of a unit whose other functions may stay, or the whole unit, over which the replacement is linked. Of a whole
+-- unit every function is retired, its RAM is followed through the uncached alias too, and `Claimed` words are reported.
+data Replaced = Entries [Word32] | Whole deriving (Eq, Show)
+
+-- | A RAM address through the uncached alias as the cached one.
+cached :: Word32 -> Word32
+cached a = if isRam (a - 0x40000000) then a - 0x40000000 else a
+
+-- | The link's addresses through the cached alias.
+cachedNames :: Named -> Named
+cachedNames (Named names missed) = Named (IS.map (fromIntegral . cached . fromIntegral) names) missed
 
 data Access = Read | Write deriving (Eq, Ord, Show)
 
@@ -300,8 +312,8 @@ walk stock from end = Function (reverse (seen final)) (reverse (made final)) (le
         loaded = if kind == Read then lose (A32.Cond 14) LoadedPointer rs noted else noted
 
 -- | How retired and live code share a word: retired code writes what live code reads, live code writes what retired code
--- reads, or both.
-data Sharing = RetiredToLive | LiveToRetired | BothWays deriving (Eq, Ord, Show)
+-- reads, or both. Live code uses a claimed word, the replacement names it, and retired code did not use it.
+data Sharing = RetiredToLive | LiveToRetired | BothWays | Claimed deriving (Eq, Ord, Show)
 
 -- | `startsBlock`: an access to the word goes on from it by steps the walk does not count.
 data Shared = Shared { sharedAt :: Word32, sharing :: Sharing, startsBlock :: Bool, retiredUsers, liveUsers :: [Word32] } deriving (Eq, Show)
@@ -316,10 +328,12 @@ type Constants = IM.IntMap IS.IntSet
 
 -- | Every shared RAM word of the unit, in address order, and the stock accesses the walk could not place.
 sharedWords :: Code -> Boundary -> Named -> ([Shared], [Unfollowed])
-sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe classify (IM.toAscList uses), missed)
+sharedWords stock (Boundary unit taken ownRanges) (Named names _) = (mapMaybe classify (IM.toAscList uses), missed)
   where
     (begins, roots) = starts stock (entries ++ retained)
-    retained = [fromIntegral v | v <- IS.toList names, inUnit v, v .&. 3 == 0]
+    retained = [fromIntegral v | taken /= Whole, v <- IS.toList names, inUnit v, v .&. 3 == 0]
+    entries = case taken of Entries given -> given; Whole -> []
+    plain = if taken == Whole then fromIntegral . cached . fromIntegral else id :: Int -> Int
     functions = IM.fromDistinctAscList (zipWith function order (map Just (drop 1 order) ++ [Nothing]))
     order = IS.toAscList begins
     function f next = (f, walk stock (fromIntegral f) (endOf stock (fromIntegral f) (limit f next)))
@@ -329,7 +343,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
     live = reach IS.empty (filter (not . inUnit) (IS.toAscList roots) ++ filter (`IS.member` begins) (map fromIntegral retained))
     reach done [] = done
     reach done (f : rest)
-      | IS.member f done || fromIntegral f `elem` entries = reach done rest
+      | IS.member f done || fromIntegral f `elem` entries || taken == Whole && inUnit f = reach done rest
       | otherwise = reach (IS.insert f done) (concatMap leads (maybe [] targets (IM.lookup f functions)) ++ rest)
     leads (BranchTo t) = maybeToList (owner t)
     leads (Formed v) | IS.member (fromIntegral v) begins = [fromIntegral v]
@@ -355,7 +369,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
           Stack -> IS.empty
           Parameter i -> shifted by (M.findWithDefault IS.empty (f, i) passed)
           Loaded pc | depth < 3, Just (g, source) <- IM.lookup (fromIntegral pc) loads ->
-            IS.unions [ IS.union (shifted by (IM.findWithDefault IS.empty c held)) (shifted by (literal c)) | c <- IS.toList (solve passed held (depth + 1) g source) ]
+            IS.unions [ IS.union (shifted by (IM.findWithDefault IS.empty c held)) (shifted by (literal c)) | c <- map plain $ IS.toList (solve passed held (depth + 1) g source) ]
           _ -> IS.empty
         literal c = let a = fromIntegral c in if isRam a then IS.empty else maybe IS.empty (IS.singleton . fromIntegral) (nonzero =<< wordAt stock (a .&. 0xfffffffc))
         nonzero v = if v == 0 then Nothing else Just v
@@ -367,7 +381,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
     turn state f body = foldl' (passing f) (foldl' (storing f) state (references body)) (calls body)
     pointersOf passed held f = IS.filter (>= 0x100000) . solve passed held 0 f
     storing f state@(passed, held) r
-      | access r == Write, width r == 4, not (IS.null values) = (passed, foldl' keep held (filter (isRam . fromIntegral) (IS.toList (solve passed held 0 f (place r)))))
+      | access r == Write, width r == 4, not (IS.null values) = (passed, foldl' keep held (filter (isRam . fromIntegral) (map plain $ IS.toList (solve passed held 0 f (place r)))))
       | otherwise = state
       where
         values = pointersOf passed held f (stored r)
@@ -417,6 +431,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
     sideOf f | not (inUnit f) = LiveElsewhere
              | IS.member f live = LiveInUnit
              | otherwise = Retired
+    claims = IS.map (.&. complement 3) (let Named cachedOnes _ = cachedNames (Named names []) in cachedOnes)
     blocks = IS.fromList (concat (IM.elems (IM.mapWithKey (\f body -> [fromIntegral (a .&. 0xfffffffc) | (_, a, _, True) <- reaching f body]) functions)))
     uses = IM.filterWithKey (\c _ -> isRam (fromIntegral c)) (IM.fromListWith merge (concat (IM.elems (IM.mapWithKey touched functions))))
     merge (a, b, c, d) (e, g, h, i) = (IS.union a e, IS.union b g, IS.union c h, IS.union d i)
@@ -427,7 +442,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
         rows side = [ (fromIntegral w, side kind) | (kind, from, bytes, _) <- reaching f body, isRam from, w <- [from .&. 0xfffffffc, (from .&. 0xfffffffc) + 4 .. from + bytes - 1] ]
     reaching f body = own ++ passedOn
       where
-        fixed value = map fromIntegral (IS.toList (solve parameters memory 0 f (S.filter (global . fst) value)))
+        fixed value = map (fromIntegral . plain) (IS.toList (solve parameters memory 0 f (S.filter (global . fst) value)))
         global base = case base of Constant -> True; Loaded _ -> True; _ -> False
         own = [(access r, a, width r, steps r) | r <- references body, a <- fixed (place r)]
         passedOn = [ (kind, a + by, bytes, moving) | Call target given <- calls body, t <- callees (parameters, memory) f target
@@ -436,6 +451,7 @@ sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe 
       (True, True) -> Just (row BothWays)
       (True, False) -> Just (row RetiredToLive)
       (False, True) -> Just (row LiveToRetired)
+      _ | taken == Whole, IS.member c claims, not (IS.null (IS.union lw lr)), IS.null (IS.union rw rr) -> Just (row Claimed)
       _ -> Nothing
       where
         shares a b = not (IS.null a) && not (IS.null b)
@@ -456,7 +472,7 @@ parseRulings = traverse row . drop 1 . lines
     columns line = case break (== '\t') line of
       (column, _ : rest) -> column : columns rest
       (column, []) -> [column]
-    kind k = maybe (Left ("unknown kind " ++ k)) Right (lookup k [("A", RetiredToLive), ("B", LiveToRetired), ("A+B", BothWays)])
+    kind k = maybe (Left ("unknown kind " ++ k)) Right (lookup k [("A", RetiredToLive), ("B", LiveToRetired), ("A+B", BothWays), ("C", Claimed)])
     decide d = maybe (Left ("unknown ruling " ++ d)) Right (lookup d [("maintained", Maintained), ("read in place", ReadInPlace), ("not needed", NotNeeded)])
     hex text = case readHex (drop 2 text) of
       [(v, "")] | "0x" `isPrefixOf` text -> Right v

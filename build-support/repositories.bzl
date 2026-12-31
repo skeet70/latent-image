@@ -60,6 +60,15 @@ filegroup(
     srcs = glob(["src/**"]) + ["LICENSE.txt"],
 )
 """
+
+_TTF_PARSER_SOURCE_BUILD = """
+package(default_visibility = ["//visibility:public"])
+exports_files(["src/lib.rs", "LICENSE-MIT"])
+filegroup(
+    name = "source",
+    srcs = glob(["src/**"]) + ["LICENSE-MIT"],
+)
+"""
 _FUJIMOD_NIX_DEPS = [
     "//:devenv.lock",
     "//build-support:fujimod-classified-watch.patch",
@@ -68,6 +77,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-composite-watch.patch",
     "//build-support:fujimod-fetch-attribution.patch",
     "//build-support:fujimod-frame-edge-completion.patch",
+    "//build-support:fujimod-irq-first-line.patch",
     "//build-support:fujimod-lz-masked-completion.patch",
     "//build-support:fujimod-lz-diagnostics.patch",
     "//build-support:fujimod-observation-context.patch",
@@ -79,7 +89,12 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-rprofile-byte-exclusives.patch",
     "//build-support:fujimod-rprofile-exception-entry.patch",
     "//build-support:fujimod-arm-exit-after-it.patch",
+    "//build-support:fujimod-hdmi-television.patch",
+    "//build-support:fujimod-sound-duplex.patch",
+    "//build-support:fujimod-video-starts.patch",
     "//build-support:fujimod-rprofile-substitution.patch",
+    "//build-support:fujimod-run-faults.patch",
+    "//build-support:fujimod-output-feedback.patch",
     "//build-support:fujimod-timer-upcount.patch",
     "//build-support:fujimod-translation-admission.patch",
     "//build-support:fujimod-unicorn-context-align.patch",
@@ -88,11 +103,36 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:nixpkgs.nix",
 ]
 
+# Bazel invalidation dependencies for the crate copied by fujimod-replay.nix. A new program is a line here and an
+# sh_binary in //emulation.
+_FUJIMOD_REPLAY_CRATE = [
+    "//build-support:crane.nix",
+    "//emulation:fujimod-replay/Cargo.lock",
+    "//emulation:fujimod-replay/Cargo.toml",
+    "//emulation:fujimod-replay/src/bin/adc_replay.rs",
+    "//emulation:fujimod-replay/src/bin/calculation_oracle.rs",
+    "//emulation:fujimod-replay/src/bin/clock_replay.rs",
+    "//emulation:fujimod-replay/src/bin/input_replay.rs",
+    "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",
+    "//emulation:fujimod-replay/src/bin/loader_start_oracle.rs",
+    "//emulation:fujimod-replay/src/bin/message_replay.rs",
+    "//emulation:fujimod-replay/src/bin/serial_replay.rs",
+    "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
+    "//emulation:fujimod-replay/src/bin/time_oracle.rs",
+    "//emulation:fujimod-replay/src/files.rs",
+    "//emulation:fujimod-replay/src/lib.rs",
+    "//emulation:fujimod-replay/src/linked_unit.rs",
+    "//emulation:fujimod-replay/src/replay.rs",
+]
+
 # Bazel invalidation dependencies for the crate copied by fujimod-xm1.nix.
 _FUJIMOD_XM1_CRATE = [
+    "//build-support:crane.nix",
     "//replacement/fixed_image:layout.json",
+    "//emulation:fujimod-xm1-host-only.txt",
     "//emulation:fujimod-xm1/Cargo.lock",
     "//emulation:fujimod-xm1/Cargo.toml",
+    "//emulation:fujimod-xm1/data/televisions.json",
     "//emulation:fujimod-xm1/data/xm1-150.json",
     "//emulation:fujimod-xm1/src/adapters.rs",
     "//emulation:fujimod-xm1/src/adjustment.rs",
@@ -100,6 +140,8 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/af_ownership.rs",
     "//emulation:fujimod-xm1/src/af_ownership_receipt.rs",
     "//emulation:fujimod-xm1/src/exact_cpu_archive.rs",
+    "//emulation:fujimod-xm1/src/face_search.rs",
+    "//emulation:fujimod-xm1/src/image_turn.rs",
     "//emulation:fujimod-xm1/src/machine_fingerprint.rs",
     "//emulation:fujimod-xm1/src/observation_contract.rs",
     "//emulation:fujimod-xm1/src/application_observation.rs",
@@ -113,6 +155,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/attach_relations.rs",
     "//emulation:fujimod-xm1/src/attach_state.rs",
     "//emulation:fujimod-xm1/src/bridge.rs",
+    "//emulation:fujimod-xm1/src/card_changes.rs",
     "//emulation:fujimod-xm1/src/checkpoint.rs",
     "//emulation:fujimod-xm1/src/composed_catalog.rs",
     "//emulation:fujimod-xm1/src/composed_mutations.rs",
@@ -353,6 +396,20 @@ def _lab_dependencies_impl(_ctx):
         repository = "@lab_nixpkgs",
         build_file_content = _LIBM_SOURCE_BUILD,
     )
+    nixpkgs_package(
+        name = "lab_ttf_parser_source",
+        nix_file = "//build-support:ttf-parser-source.nix",
+        nix_file_deps = ["//build-support:nixpkgs.nix", "//:devenv.lock"],
+        nixopts = _NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = _TTF_PARSER_SOURCE_BUILD,
+    )
+    nixpkgs_package(
+        name = "lab_inter",
+        attribute_path = "inter",
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["share/fonts/truetype/Inter.ttc"], visibility = ["//visibility:public"])',
+    )
     for name, attribute, binary in [
         ("lab_jsonschema", "check-jsonschema", "check-jsonschema"),
         ("lab_jq", "jq", "jq"),
@@ -420,6 +477,14 @@ def _lab_dependencies_impl(_ctx):
         nixopts = _RUST_NIX_BUILD_CAP,
         repository = "@lab_nixpkgs",
         build_file_content = 'filegroup(name = "test-harnesses", srcs = glob(["libexec/fujimod-xm1-tests/*"]), visibility = ["//visibility:public"])\nfilegroup(name = "test-manifest", srcs = ["libexec/fujimod-xm1-tests/manifest"], visibility = ["//visibility:public"])',
+    )
+    nixpkgs_package(
+        name = "lab_fujimod_replay",
+        nix_file = "//build-support:fujimod-replay.nix",
+        nix_file_deps = _FUJIMOD_NIX_DEPS + _FUJIMOD_REPLAY_CRATE,
+        nixopts = _RUST_NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(glob(["bin/*"]), visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
         name = "lab_fujimod_native",

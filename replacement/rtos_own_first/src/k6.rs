@@ -312,29 +312,29 @@ global_asm!(
     ".popsection",
 );
 
-// The `k6-no-core1` control: the three entries core 1 reaches keep loader A's stock words (`[0x41140,0x4118c)` and
-// `[0x412bc,0x412cc)`, whose BL reaches the stock leaf 0x427b8 from 0x412c4).
+// The `k6-no-core1` control: the three entries core 1 reaches do what loader A's do at `[0x41140,0x4118c)` and
+// `[0x412bc,0x412cc)`, uncounted: mask and return the I bit, put it back, and call the stock leaf 0x427b8.
 #[cfg(feature = "no-core1")]
 global_asm!(
     ".pushsection .text.slot_164, \"ax\", %progbits",
     ".global xm1_rtos_own_first_slot_164",
     ".type xm1_rtos_own_first_slot_164, %function",
     "xm1_rtos_own_first_slot_164:",
-    ".word 0xe52db004, 0xe28db000, 0xe10f0000, 0xe3801080, 0xe121f001, 0xe2000080, 0xe28bd000, 0xe8bd0800, 0xe12fff1e",
+    "mrs r0, cpsr\norr r1, r0, #0x80\nmsr cpsr_c, r1\nand r0, r0, #0x80\nbx lr",
     ".size xm1_rtos_own_first_slot_164, . - xm1_rtos_own_first_slot_164",
     ".popsection",
     ".pushsection .text.slot_168, \"ax\", %progbits",
     ".global xm1_rtos_own_first_slot_168",
     ".type xm1_rtos_own_first_slot_168, %function",
     "xm1_rtos_own_first_slot_168:",
-    ".word 0xe52db004, 0xe28db000, 0xe2000080, 0xe10f1000, 0xe3c11080, 0xe1800001, 0xe121f000, 0xe28bd000, 0xe8bd0800, 0xe12fff1e",
+    "mrs r1, cpsr\nbic r1, r1, #0x80\nand r0, r0, #0x80\norr r0, r0, r1\nmsr cpsr_c, r0\nbx lr",
     ".size xm1_rtos_own_first_slot_168, . - xm1_rtos_own_first_slot_168",
     ".popsection",
     ".pushsection .text.slot_1618, \"ax\", %progbits",
     ".global xm1_rtos_own_first_slot_1618",
     ".type xm1_rtos_own_first_slot_1618, %function",
     "xm1_rtos_own_first_slot_1618:",
-    ".word 0xe92d4800, 0xe28db004, 0xeb00053b, 0xe8bd8800",
+    "ldr pc, [pc, #-4]\n.word 0x427b8",
     ".size xm1_rtos_own_first_slot_1618, . - xm1_rtos_own_first_slot_1618",
     ".popsection",
 );

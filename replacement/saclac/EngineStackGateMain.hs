@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The menu engine stack of the composed bank (#176): the linked stack is the largest per-call sum on the engine's
+-- | The menu engine stack of the render unit (#176): the linked stack is the largest per-call sum on the engine's
 -- closure from `rb_menu_engine_apply` (owned depth at each retained call plus that callee's declared bound) plus the
 -- owned kernel's interrupt overhead, rounded up to 64 bytes; the guard band below it is at least the largest owned
 -- frame the closure reaches and at least 296 bytes.
@@ -31,12 +31,7 @@ parseDeclared value = do
     pure (Declared table (S.fromList bounds))) value
 
 interruptBytes :: Value -> Parser Word32
-interruptBytes = withObject "platform stack" $ \o -> do
-  let domain name = o .: name >>= withObject "domain" (\d -> d .: "interrupt_overhead" >>= withObject "interrupt" (.: "bytes"))
-  a <- domain "a"
-  b <- domain "b"
-  unless (a == (b :: Word32)) (fail "the two kernels' interrupt overheads differ")
-  pure a
+interruptBytes = withObject "kernel stack" $ \o -> o .: "interrupt_overhead" >>= withObject "interrupt" (.: "bytes")
 
 roundUp :: Word32 -> Word32 -> Word32
 roundUp unit bytes = (bytes + unit - 1) `div` unit * unit
@@ -46,7 +41,7 @@ main = do
   arguments <- getArgs
   (elfPath, declaredPath, platformPath) <- case arguments of
     [elfPath, declaredPath, platformPath] -> pure (elfPath, declaredPath, platformPath)
-    _ -> failWith "usage: engine-stack-gate ELF ENGINE_STACK_JSON PLATFORM_STACK_JSON"
+    _ -> failWith "usage: engine-stack-gate ELF ENGINE_STACK_JSON KERNEL_STACK_JSON"
   elf <- B.readFile elfPath >>= either failWith pure . ELF.parseElf
   declared <- B.readFile declaredPath >>= either failWith pure . (\bytes -> eitherDecodeStrict' bytes >>= parseEither parseDeclared)
   interrupt <- B.readFile platformPath >>= either failWith pure . (\bytes -> eitherDecodeStrict' bytes >>= parseEither interruptBytes)

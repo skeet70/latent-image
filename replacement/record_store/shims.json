@@ -227,26 +227,9 @@
           "requirement": "staging buffers at the stock addresses, handles at `0x89f8b4 + 12i` and the client words. stock clients that read buffers, handles and client words. no stock client reads them"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "layout",
-          "symbols": [
-            "SLOT_BYTES",
-            "TAIL_BYTES"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "layout",
-          "symbols": [
-            "SLOT_BYTES",
-            "TAIL_BYTES"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
           "image": "//replacement/develop:develop-candidate",
@@ -315,24 +298,18 @@
           "retained_targets": []
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
-          "kind": "layout",
-          "symbols": [
-            "SLOT_BYTES",
-            "TAIL_BYTES"
-          ],
+          "kind": "reference-only",
           "contract": "replacement/settings_storage/settings-storage.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "layout",
           "symbols": [
             "SLOT_BYTES",
             "TAIL_BYTES"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "staging buffers at the stock addresses, handles at `0x89f8b4 + 12i` and the client words. stock clients that read buffers, handles and client words. no stock client reads them"
         }
       ],

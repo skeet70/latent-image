@@ -2,7 +2,7 @@ load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["abi.rs", "carrier.S"])
+exports_files(["abi.rs", "carrier.S", "vectors.S", "vectors.rs"])
 
 haskell_library(
     name = "exception-stage",

@@ -44,8 +44,9 @@ main = do
   let aggregateFlags = [aggregateABin, aggregateASymbols, aggregateAPlacements, aggregateBBin, aggregateBSymbols, aggregateBPlacements, aggregateCarriers]
   unless (all (== Nothing) aggregateFlags || all (/= Nothing) aggregateFlags)
     (failH "aggregate mode requires both binary/symbol/placement triples and --aggregate-carriers")
-  -- K2: the owned role boots the staged FFBOOT's loader A and its bank body, named by the K2 link symbols.
-  -- Loader B is stock in K2 and is not run.
+  -- K2: the owned role boots the staged FFBOOT's loader and its bank body, named by the K2 link symbols in
+  -- `--owned-a-symbols`. A staged run covers one loader: A, or B with `--staged-domain b`.
+  side <- either failH pure . Agg.stagedSide =<< getArgs
   stagedFfboot <- optional "--staged-ffboot"
   ownedA <- maybe (maybe (required "--owned-a-bin") pure aggregateABin) pure stagedFfboot
   ownedB <- maybe (maybe (required "--owned-b-bin") pure aggregateBBin) pure stagedFfboot
@@ -92,10 +93,7 @@ main = do
   createDirectoryIfMissing True (takeDirectory reviewPath)
   stagedBankA <- case stagedFfboot of
     Nothing -> pure Nothing
-    Just _ -> do
-      low <- symbolAt symbolsAPath "__k2_bank_start"
-      high <- symbolAt symbolsAPath "__k2_bank_end"
-      pure (Just (Image low (slice ownedABytes low (high - low))))
+    Just _ -> Just . bankImage <$> (either failH pure . Agg.stagedBank ownedABytes =<< B.readFile symbolsAPath)
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
       staged = isJust stagedFfboot
@@ -107,10 +105,7 @@ main = do
   aggregateB <- aggregateOf DomainB carriers aggregateBBin aggregateBSymbols aggregateBPlacements
   helperSymbols <- optional "--staged-helper-symbols"
   helperBankA <- case (stagedFfboot, helperSymbols) of
-    (Just _, Just path) -> do
-      low <- symbolAt path "__k5_bank_start"
-      high <- symbolAt path "__k5_bank_end"
-      pure (Just (Image low (slice ownedABytes low (high - low))))
+    (Just _, Just path) -> Just . bankImage . snd <$> (either failH pure . Agg.stagedHelpers side ownedABytes =<< B.readFile path)
     _ -> pure Nothing
   -- K9: `--staged-scheduler-symbols` (repeated) adds each slice's bank body.
   sliceBanks <- case stagedFfboot of
@@ -118,10 +113,14 @@ main = do
     Just _ -> do
       arguments <- getArgs
       tables <- mapM B.readFile [value | (key, value) <- zip arguments (drop 1 arguments), key == "--staged-scheduler-symbols"]
-      either failH pure (mapM (fmap (\(Agg.BankImage at bytes) -> Image at bytes) . Agg.stagedBank ownedABytes) tables)
-  let stagedOf bankImage = if staged then Just (Staged bankImage helperBankA sliceBanks) else Nothing
-  (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA (stagedOf stagedBankA) stockA ownedAImage timerAImage symbolsA
-  (runB, controlsB) <- if staged then pure ([], [])
+      either failH pure (mapM (fmap bankImage . Agg.stagedBank ownedABytes) tables)
+  let stagedOf bank = if staged then Just (Staged bank helperBankA sliceBanks) else Nothing
+      runStagedB = side == Agg.stagedSideB
+  (runA, controlsA) <- if runStagedB then pure ([], [])
+    else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA (stagedOf stagedBankA) stockA ownedAImage timerAImage symbolsA
+  (runB, controlsB) <- if runStagedB
+    then runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB Nothing (stagedOf stagedBankA) stockB ownedBImage timerBImage symbolsA
+    else if staged then pure ([], [])
     else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB aggregateB Nothing stockB ownedBImage timerBImage symbolsB
   let runs = runA ++ runB
       controls = controlsA ++ controlsB
@@ -274,12 +273,8 @@ parseOwnedSymbols path = do
 slice :: B.ByteString -> Word32 -> Word32 -> B.ByteString
 slice bytes address size = B.take (fromIntegral size) (B.drop (fromIntegral address) bytes)
 
-symbolAt :: FilePath -> String -> IO Word32
-symbolAt path name = do
-  rows <- lines <$> readFile path
-  case [address | row <- rows, [a, _, _, symbol] <- [words row], symbol == name, Just address <- [parseWord32 a]] of
-    [address] -> pure address
-    _ -> failH (path ++ " does not name " ++ name ++ " once")
+bankImage :: Agg.BankImage -> Image
+bankImage (Agg.BankImage address bytes) = Image address bytes
 
 ownedBase :: FilePath -> IO Word32
 ownedBase path = do

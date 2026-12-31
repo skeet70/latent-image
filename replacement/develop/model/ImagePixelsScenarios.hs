@@ -122,14 +122,14 @@ imagePixelsScenarios image resolve = blendCases ++ blendPriorityErrors ++ affine
       let destination = [0,scaleDestination,6400,80,64,64,0x5678],
       let frontendDestination = [0,scaleDestination+720,5120,80,64,64,0x5678],
       let coefficients = Crop.scaleCoefficientsFromWords [65536,0,0,0,0,0,65536,0,0,0,0,0,0,0],
-      let (initial,final,calls,pointers) = Crop.scaleProcessLaw image resolve state 16 coefficients (Crop.cropPlaneFromWords source) (Crop.cropPlaneFromWords frontendDestination) completion]
+      let (initial,final,calls,pointers) = Crop.scaleProcessLaw image resolve state 64 coefficients (Crop.cropPlaneFromWords source) (Crop.cropPlaneFromWords frontendDestination) completion]
   operationComplete = publication 0xe63e68 "operation_complete"
   geometryInterrupt = StagePublication (Address 0xda9230) (StageSymbol "xm1_pipeline_image_geometry_irq")
   copyCases =
     [StageScenario (StageCaseName ("image-copy-plane-geometry-event-"++show events)) (publication 0xe5bdcc "copy_plane")
       [state,params,params+0x40]
       (configuration ++ traceDisabledInitial ++ Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 44 ++ priorityInitial 0x45 ++
-       [configByte 0xa8 0,wordsAt params source,wordsAt (params+0x40) destination,
+       [Strip.resetEnded,configByte 0xa8 0,wordsAt params source,wordsAt (params+0x40) destination,
         Patch (Address scaleSource) (B.pack [fromIntegral (n*23+5) | n <- [0..5119 :: Int]]),
         Patch (Address scaleDestination) (B.replicate 6400 0xa5)])
       (requestEffects ++ [wordsAt 0x14ce600 (replicate 6 0),wordsAt 0x14ce680 dimensions,wordsAt 0x14ce618 plan,
@@ -139,9 +139,9 @@ imagePixelsScenarios image resolve = blendCases ++ blendPriorityErrors ++ affine
       (Just 1)
       [(Address (0x1575844+27*4),operationComplete),(Address (0x14ce578+27*4),operationComplete)]
       ([call 0x42188 [0xe66708] 0] ++ reservedWaitCalls 44 0xffffffff 0 ++ Warp.routeRequestCalls True ++ Warp.routeAcquireCalls ++
-       [Strip.resetCall] ++ Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
+       Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
        [call 0x42188 [0xe66710] 0] ++ currentTaskCalls 0x45 ++ [call 0x42634 [0,0] 0] ++ waitCalls 0x45 0x10 events 0 ++
-       [Strip.resetCall] ++ Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0,Strip.resetCall] ++
+       Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0] ++
        Warp.routeReleaseCalls False ++ Warp.routeRequestCalls True ++ reservedSignalCalls 44 0 0 ++ [call 0x42188 [0xe66720] 0])
     | events <- [0x10,0x20],
       let source = [0,scaleSource,5120,80,64,64,0x1234],
@@ -267,15 +267,17 @@ imagePixelsScenarios image resolve = blendCases ++ blendPriorityErrors ++ affine
       (Just (if accepted then 1 else 0)) []
     | (index,input) <- zip [0 :: Int ..] affineInputs, nullable <- [False,True], let (accepted,result) = decompose input]
   blockCases =
-    [make ("image-affine-block-"++show scale) 0xe5b2b4 "select_affine_block" [state,0,params]
-      [wordsAt (state+0x2fcc) [65536,0,0,scale,0,0],word params 0xcccccccc]
-      [word params result] (Just (if result == 0 then 0 else 1)) []
-    | (scale,result) <- [(65536,16),(131071,0)]]
+    [make ("image-affine-block-"++name) 0xe5b2b4 "select_affine_block" [state,0,params]
+      [wordsAt (state+0x2fcc) matrix,word params 0xcccccccc]
+      [word params result] (Just 1) []
+    | (name,matrix,result) <- [("65536",[65536,0,0,65536,0,0],64),("131071",[65536,0,0,131071,0,0],64),("first-row-extent-ignored",[65536,0,16384,65536,0,0],64),("rows-along-width",[65536,0,32768,65536,0,0],32)]]
   safetyCases =
     [make ("image-affine-buffer-separation-"++show separation++"-height-"++show height) 0xe5b620 "affine_copy_safe" [state,0,params,params+0x40]
       [wordsAt (state+0x2fcc) [65536,0,0,65536,0,0],wordsAt params [0,a+separation,1024,32,16,height,0],wordsAt (params+0x40) [0,a,1024,32,16,height,0]]
       [] (Just (if height == 0 || separation == 4096 then 1 else 0)) []
-    | separation <- [0,4096], height <- [0,16]]
+    | separation <- [0,4096], height <- [0,16]] ++
+    [make "image-affine-buffer-separation-tall" 0xe5b620 "affine_copy_safe" [state,0,params,params+0x40]
+      [wordsAt (state+0x2fcc) [16384,0,0,131071,0,0],wordsAt params [0,a+400,1024,32,16,16,0],wordsAt (params+0x40) [0,a,1024,32,16,16,0]] [] (Just 1) []]
 
 decompose :: [Int32] -> (Bool,[Int32])
 decompose [a,b,c,d,tx,ty] =

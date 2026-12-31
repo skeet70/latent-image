@@ -1,0 +1,6 @@
+{
+  "unit": "next_name",
+  "summary": "Passes over taken picture names after the card scan, in place of stock's call at `0x71a818`, and after each saved file, and tells the shot whether a name is free.",
+  "classification": "module",
+  "rows": []
+}

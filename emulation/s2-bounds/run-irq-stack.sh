@@ -10,7 +10,7 @@ sha256sum "$i/ffboot.bin" "$i/stock-role-ffboot.bin" "$i/display-s2t-owned.elf" 
 jq -sce 'map(if type=="array" then . else .carriers end)|add|map({start,bytes})' \
   "$p/application-carriers.json" "$i/cold-playback-sd.json" "$i/cold-file-service-sd.json" > "$w/carriers.json"
 cp emulation/s2-bounds/ScanoutIrqStack.hs emulation/s2-bounds/run-irq-stack.sh "$r/"
-ghc -j2 -O1 -XGHC2021 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact -ireplacement/runtime_helpers -outputdir "$w" -o "$w/irq-stack" \
+ghc -j2 -O1 -XGHC2021 -ibazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact -ireplacement/runtime_helpers -outputdir "$w" -o "$w/irq-stack" \
   emulation/s2-bounds/ScanoutIrqStack.hs > "$r/build.log" 2>&1 || { tail -n 40 "$r/build.log"; exit 1; }
 "$w/irq-stack" "$src" "$i/stock-role-ffboot.bin" "$i/ffboot.bin" "$w/carriers.json" \
   "$i/display-s2t-owned.elf" "$i/cold-display-sd.json" > "$r/depths.json"

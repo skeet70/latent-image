@@ -1,0 +1,6 @@
+{
+  "unit": "card_create",
+  "summary": "A create that refuses a name of either file kind already in the folder, entered by a branch at `0x701634` and two changed calls at `0x7018ec` and `0x7018fc` in stock's open, and the question whether a name is free.",
+  "classification": "module",
+  "rows": []
+}

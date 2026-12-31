@@ -1,3 +1,4 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
@@ -35,6 +36,113 @@ exports_files(["exception-a.ld", "exception-b.ld"])
     )
     for domain in ["a", "b"]
 ]
+
+# KD4c: the vector entries in each loader's retired fill.
+_VECTOR_RUNS = {
+    "entries": ".entries",
+    "bodies": ".bodies",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "vectors-%s-rust" % domain,
+        src = "//replacement/rtos_exception/stage:abi.rs",
+        crate_name = "xm1_rtos_vectors_%s" % domain,
+        data = [
+            "src/lib.rs",
+            "//replacement/rtos_exception/stage:vectors.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"vectors\"'"],
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    xm1_rust_elf(
+        name = "vectors-%s" % domain,
+        rust_staticlib = ":vectors-%s-rust" % domain,
+        asm_srcs = ["//replacement/rtos_exception/stage:vectors.S"],
+        asm_defines = ["DOMAIN_%s" % domain.upper()],
+        entry = "xm1_vector_switch",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "vectors-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    genrule(
+        name = "vectors-%s-runs" % domain,
+        srcs = [":vectors-%s.elf" % domain],
+        outs = ["vectors-%s-%s.bin" % (domain, run) for run in _VECTOR_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :vectors-%s.elf) $(location vectors-%s-%s.bin)" % (section, domain, domain, run)
+            for run, section in _VECTOR_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for domain in ["a", "b"]
+]
+
+# KD5a and KD5b: the entries for an image whose reset entries write the slots, of core 0 and then of both cores.
+_STARTED = {
+    "a-started": ("a", ["started"]),
+    "a-both-started": ("a", ["started", "peer-started"]),
+    "b-started": ("b", ["started"]),
+}
+
+[
+    xm1_rust_staticlib(
+        name = "vectors-%s-rust" % name,
+        src = "//replacement/rtos_exception/stage:abi.rs",
+        crate_name = "xm1_rtos_vectors_%s" % name.replace("-", "_"),
+        data = [
+            "src/lib.rs",
+            "//replacement/rtos_exception/stage:vectors.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [flag for feature in ["domain-%s" % domain, "vectors"] + features for flag in ["--cfg", "'feature=\"%s\"'" % feature]],
+    )
+    for name, (domain, features) in _STARTED.items()
+]
+
+[
+    xm1_rust_elf(
+        name = "vectors-%s" % name,
+        rust_staticlib = ":vectors-%s-rust" % name,
+        asm_srcs = ["//replacement/rtos_exception/stage:vectors.S"],
+        asm_defines = ["DOMAIN_%s" % domain.upper()],
+        entry = "xm1_vector_irq",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "vectors-%s.ld" % domain,
+    )
+    for name, (domain, _) in _STARTED.items()
+]
+
+haskell_binary(
+    name = "vector-oracle",
+    srcs = ["native/VectorMain.hs"],
+    ghcopts = ["-XGHC2021", "-XTupleSections", "-Wall", "-Werror", "-O2"],
+    main_file = "native/VectorMain.hs",
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
 
 genrule(
     name = "exception-host-tests-build",

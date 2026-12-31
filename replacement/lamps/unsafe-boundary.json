@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The pins' registers, the retained timer, configuration and log entries, the lamps' state, and the C entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

@@ -32,7 +32,8 @@ main = do
         , "{\"route\":\"viewer\",\"segment\":null,\"key\":\"main-dial-down\",\"row\":null,\"cap\":1,\"cap_unit\":\"instructions\",\"instructions_used\":1,\"ticks_used\":1,\"instructions\":1}"
         ]
       tickEvent = "{\"route\":\"ram-push\",\"segment\":null,\"key\":\"up\",\"row\":14,\"cap\":6480000,\"cap_unit\":\"board-ticks\",\"instructions_used\":20000000,\"ticks_used\":6480000,\"instructions\":535905236}"
-      events = tableEvent : dialEvent : tickEvent : viewerEvents
+      retainedEvent = "{\"route\":\"flash-candidate-icon-b\",\"segment\":\"cc-film-list-open\",\"key\":\"ok\",\"row\":18,\"cap\":6000000,\"instructions_used\":6000225,\"instructions\":516649405}"
+      events = tableEvent : dialEvent : tickEvent : retainedEvent : viewerEvents
   createDirectoryIfMissing True root
   C.writeFile logPath (C.unlines events)
   observations <- readReleaseObservationLog logPath
@@ -51,12 +52,15 @@ main = do
   missingRow <- try (readReleaseObservationLog logPath) :: IO (Either IOException [KeyReleaseObservation])
   C.writeFile logPath "{\"route\":null,\"segment\":null,\"key\":\"ok\",\"row\":18,\"cap\":1,\"cap_unit\":\"instructions\",\"instructions_used\":-1,\"ticks_used\":1,\"instructions\":1}\n"
   negativeInstructions <- try (readReleaseObservationLog logPath) :: IO (Either IOException [KeyReleaseObservation])
+  C.writeFile logPath "{\"route\":null,\"segment\":null,\"key\":\"ok\",\"row\":18,\"cap\":1,\"cap_unit\":\"board-ticks\",\"instructions_used\":1,\"instructions\":1}\n"
+  unitWithoutTicks <- try (readReleaseObservationLog logPath) :: IO (Either IOException [KeyReleaseObservation])
   outcomes <- sequence
     [ check "receipt preserves all incomplete-release fields and nullable segment/row" (receipt == expected)
-    , check "each logged event survives receipt serialization" (length retained == 8)
+    , check "each logged event survives receipt serialization" (length retained == 9)
     , check "a session with no events has no incomplete releases" (null absent)
     , check "a table key cannot be recorded without its row" (case missingRow of Left _ -> True; Right _ -> False)
     , check "instruction counts cannot be negative" (case negativeInstructions of Left _ -> True; Right _ -> False)
+    , check "a cap unit cannot be recorded without its tick count" (case unitWithoutTicks of Left _ -> True; Right _ -> False)
     ]
   unless (and outcomes) exitFailure
   putStrLn ("passed " ++ show (length outcomes) ++ " checks")

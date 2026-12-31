@@ -86,7 +86,7 @@ motionSearchScenarios _ resolve = costCases ++ localCases ++ findCases ++ refine
         completion = publication 0xda9e44
         callbackAddress = addressWord (resolve completion)
         invoke = [call 0x723cb8 [] 9,call 0x64e918 [0x66,callbackAddress] 0,call 0x42634 [0,0] 0
-          ,Call (Address 0x7243a8) [(N.R0,0x30),(N.R2,0xffffffff)] [(N.R0,0)] []
+          ,Call (Address 0x7243a8) [(N.R0,0x30)] [(N.R0,0)] []
           ,call 0x7235d8 [] 0,call 0x7236b0 [0] 0,call 0x64eb20 [0] 0]
      in (scenario ("motion-hardware-" ++ name) 0xdac07c [threshold,4,0,stateAddress]
           (motionState stateAddress 4 2 1 1 100 ++ [word (stateAddress+72) 1,word threshold limit,word 0xfff200a0 status,word 0xfff20004 0,wordsAt 0x014ce72c (replicate 561 0)])

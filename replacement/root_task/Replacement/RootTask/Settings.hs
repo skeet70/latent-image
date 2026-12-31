@@ -6,15 +6,22 @@ module Replacement.RootTask.Settings
   , recordExtent
   , propertyPlaced
   , recordsPlaced
+  , CodeMap (..)
+  , codeMap
+  , heldCodeMap
   , newReferences
+  , newReferencesInto
   , propertyReferences
   , recordReferences
+  , cardReadReferences
   ) where
 
+import qualified ArmElf as E
 import Control.Monad (forM_, unless)
 import Data.Bits (complement, shiftL, shiftR, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import Data.List (isPrefixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -23,7 +30,7 @@ import qualified Emulation.Sha256 as SHA
 import Numeric (readHex, showHex)
 import Replacement.PropertyService.Placement (Carrier (..), GuestAddress (..), Reference (..), ScanHit (..), ScanImage (..), hitListing, hitTarget, scanReferences)
 import qualified Replacement.RecordStore.Carrier as Records
-import Replacement.RootTask.InPlace (Placed (..), settingsExtents)
+import Replacement.RootTask.InPlace (Placed (..), cardReadExtents, settingsExtents)
 import Replacement.RootTask.NandGuards (jump, wordAt)
 import ServiceInventory (Image (..))
 
@@ -77,17 +84,60 @@ placeExtents extents image4 staged = do
     slice bytes low high = B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low - image4Base)) bytes)
     outside bytes = [slice bytes low high | (low, high) <- zip (image4Base : map snd extents) (map fst extents ++ [image4Base + fromIntegral (B.length image4)])]
 
+-- | Where a parent's links hold Thumb code, ARM code and data.
+data CodeMap = CodeMap {thumbCode, armCode, linkedData :: [(Word32, Word32)]}
+
+instance Semigroup CodeMap where
+  CodeMap thumb arm content <> CodeMap thumb' arm' content' = CodeMap (thumb ++ thumb') (arm ++ arm') (content ++ content')
+
+instance Monoid CodeMap where
+  mempty = CodeMap [] [] []
+
+-- | The map of a link whose allocated sections @boot@ holds, from its mapping symbols.
+codeMap :: E.Elf -> B.ByteString -> Either String CodeMap
+codeMap elf boot = case [s | s <- loaded elf, not (holds elf boot s)] of
+  s : _ -> Left ("the parent does not hold the link's section " ++ E.sectionName s)
+  [] -> Right (heldCodeMap elf boot)
+
+-- | 'codeMap' without the words that a later image has changed.
+heldCodeMap :: E.Elf -> B.ByteString -> CodeMap
+heldCodeMap elf boot = CodeMap (marked "$t") (marked "$a") (marked "$d")
+  where
+    marked wanted = [extent | (kind, extent) <- mapped, kind == wanted]
+    mapped = [(kind, part) | s <- loaded elf, (kind, extent) <- extents s, part <- if holds elf boot s then [extent] else heldParts s extent]
+    heldParts s (low, high) =
+      let cuts = [at | at <- [low .&. complement 3, (low .&. complement 3) + 4 .. high - 1], at + 4 <= E.sectionAddress s + E.sectionSize s, wordAt boot at /= wordAt (E.elfBytes elf) (at - E.sectionAddress s + E.sectionOffset s)]
+      in [(from, to) | (from, to) <- zip (low : map (+ 4) cuts) (cuts ++ [high]), from < to]
+    marks = sortOn snd [(take 2 (E.symbolName s), E.symbolValue s) | s <- E.elfSymbols elf, any (`isPrefixOf` E.symbolName s) ["$t", "$a", "$d"]]
+    extents s
+      | not (E.sectionExecutable s) = [("$d", (E.sectionAddress s, end))]
+      | otherwise = [(kind, (at, next)) | ((kind, at), next) <- zip inside (drop 1 (map snd inside) ++ [end])]
+      where
+        end = E.sectionAddress s + E.sectionSize s
+        inside = [mark | mark@(_, at) <- marks, at >= E.sectionAddress s, at < end]
+
+loaded :: E.Elf -> [E.Section]
+loaded elf = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1, E.sectionSize s > 0]
+
+holds :: E.Elf -> B.ByteString -> E.Section -> Bool
+holds elf boot s = cut boot (E.sectionAddress s) == cut (E.elfBytes elf) (E.sectionOffset s)
+  where cut bytes low = B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral low) bytes)
+
 -- | References from @boot@ into a unit's regions that stock's images do not make at the same place, other than to the
--- unit's entries. A word that is not 4-aligned is not counted as an address, and an address the code computes from a base
--- outside the regions is missed.
-newReferences :: [Carrier] -> [GuestAddress] -> Stock -> B.ByteString -> [String]
-newReferences regions entries stock boot =
-  [ hitListing hit | region <- regions, hit <- scanReferences region images S.empty, let GuestAddress target = hitTarget hit
-  , hitReference hit /= WordInto || target .&. 3 == 0
-  , GuestAddress target `notElem` entries, not (inRegions (hitSite hit)), let GuestAddress site = hitSite hit, (site, target) `notElem` reviewedSites, not (asStock (hitReference hit) site) ]
+-- unit's entries. Each site is read as what @known@ says it is, elsewhere as both ARM and Thumb. A word that is not
+-- 4-aligned is not counted as an address, and an address the code computes from a base outside the regions is missed.
+newReferences :: [Carrier] -> [GuestAddress] -> CodeMap -> Stock -> B.ByteString -> [String]
+newReferences regions = newReferencesInto regions (\at -> or [low <= at && at < high | Carrier (GuestAddress low) (GuestAddress high) <- regions])
+
+-- | 'newReferences' into the addresses @member@ holds, all of which lie in @spans@.
+newReferencesInto :: [Carrier] -> (Word32 -> Bool) -> [GuestAddress] -> CodeMap -> Stock -> B.ByteString -> [String]
+newReferencesInto spans member entries known stock boot =
+  [ hitListing hit | span' <- spans, hit <- scanReferences span' images S.empty, let GuestAddress target = hitTarget hit
+  , member target, hitReference hit /= WordInto || target .&. 3 == 0
+  , GuestAddress target `notElem` entries, not (inRegions (hitSite hit)), let GuestAddress site = hitSite hit, not (site `within` thumb), hitReference hit == WordInto || not (site `within` content), (site, target) `notElem` reviewedSites, not (asStock (hitReference hit) site) ]
   ++ [ "the font at " ++ hex fontStart ++ " is not stock's" | SHA.sha256Hex (SHA.sha256 (cut fontStart fontEnd)) /= "28cc50c8d3acb34b7c5c6b023414b24e124cc103062dadae3cd10b30a3d620d8" ]
   ++ [ "Thumb " ++ hex site ++ " refers to " ++ hex target | (site, target, keepsThumb) <- thumbReferences 0xaca400 (cut 0xaca400 0xbf1a00)
-     , inRegions (GuestAddress target), not (inRegions (GuestAddress site)), keepsThumb || GuestAddress target `notElem` entries, (site, target) `notElem` reviewedSites ]
+     , inRegions (GuestAddress target), not (inRegions (GuestAddress site)), not (site `within` arm || site `within` content), site `S.member` starts || not (site `within` thumb), keepsThumb || GuestAddress target `notElem` entries, (site, target) `notElem` reviewedSites ]
   where
     images = [(ScanPlain, Image (hex low) "" low (cut low high)) | (low, high) <- [(0, 0x40000), (0x37bac8, fontStart), (fontEnd, 0x61c400), (0xaca400, 0xbf1a00)]] ++ [(label, Image (show label) "" base (cut base (base + fromIntegral (B.length bytes)))) | (label, base, bytes) <- stockImages stock]
     (fontStart, fontEnd) = (0x3bc000, 0x438fd4)  -- FDL glyph data
@@ -101,12 +151,19 @@ newReferences regions entries stock boot =
     stockWord at = case M.lookupLE at held of
       Just (base, bytes) | at - base + 4 <= fromIntegral (B.length bytes) -> Just (wordAt bytes (at - base))
       _ -> Nothing
-    inRegions (GuestAddress at) = or [low <= at && at < high | Carrier (GuestAddress low) (GuestAddress high) <- regions]
+    thumb = M.fromList (thumbCode known)
+    arm = M.fromList (armCode known)
+    content = M.fromList (linkedData known)
+    -- A Thumb instruction is 4 bytes long when its first halfword is 0xe800 or above.
+    starts = S.fromDistinctAscList (concatMap (\(low, high) -> takeWhile (< high) (iterate (\at -> if fromIntegral (B.index boot (fromIntegral at + 1)) >= (0xe8 :: Word32) then at + 4 else at + 2) low)) (M.toAscList thumb))
+    site `within` extents = maybe False ((site <) . snd) (M.lookupLE site extents)
+    inRegions (GuestAddress at) = member at
 
 -- | Sites and the values read there that are not references: a property's table row, a literal of the file service,
--- two rows of a halfword table, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
+-- rows of the file service's halfword table, two rows of the renderer's screen table, the NAND guard's ARM `dcimvac`, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
 reviewedSites :: [(Word32, Word32)]
-reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
+reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xaec9e0, 0xf00110), (0xaec9e8, 0xf40114), (0xaeca24, 0x12c014c), (0xaeca28, 0x1300150), (0xaeca2c, 0x1340154), (0xaeca30, 0x1380158), (0xaeca34, 0x13c015c), (0xaeca38, 0x1400160), (0xaeca3c, 0x1440164)
+  , (0xb024dc, 0x1390000), (0xb026e0, 0x13c0000), (0xaefc00, 0xf3f702), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
 
 -- | Every halfword read as a Thumb-2 @BL@, @BLX@, @B.W@ or the @MOVW@ of a pair whose @MOVT@ follows within 16 halfwords:
 -- site, target, and whether it enters the target in Thumb state.
@@ -138,9 +195,10 @@ thumbReferences base bytes = concatMap at [0 .. B.length bytes `div` 2 - 2]
         value high low = (high .&. 15) `shiftL` 12 .|. bit high 10 `shiftL` 11 .|. ((low `shiftR` 12) .&. 7) `shiftL` 8 .|. (low .&. 0xff)
         immediate later place = value later (half place) `shiftL` 16 .|. value first second
 
-propertyReferences, recordReferences :: Stock -> B.ByteString -> [String]
+propertyReferences, recordReferences, cardReadReferences :: CodeMap -> Stock -> B.ByteString -> [String]
 propertyReferences = newReferences [Carrier (GuestAddress low) (GuestAddress high) | (low, high) <- propertyExtents] [GuestAddress 0x61e110, GuestAddress 0x624694]
 recordReferences = newReferences Records.retiredRegions Records.entryAddresses
+cardReadReferences = newReferences [Carrier (GuestAddress low) (GuestAddress high) | (low, high) <- cardReadExtents] [GuestAddress 0x6f4910]
 
 image4Base :: Word32
 image4Base = 0x61c400

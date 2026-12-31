@@ -95,7 +95,6 @@
     {"addresses":["0x00da27a0","0x00da2910","0x00da285c","0x00da27e8","0x00da46ac","0x00da493c"],"symbols":["xm1_pipeline_image_sensor_initialize","xm1_pipeline_image_sensor_start","xm1_pipeline_image_sensor_wait","xm1_pipeline_image_sensor_release","xm1_pipeline_image_sensor_configure","xm1_pipeline_image_sensor_read_registers"],"owner":"DevelopTransactionOwnership.PipelineStripPlanner","family":"SensorRequests","classification":"Awaiting delegated recursive CPU sensor backend and source-executing model law; not a retained seam"}
   ],
   "retainedSeams":[
-    {"address":"0x0068d954","symbol":"xm1_pipeline_image_copy_reset","abi":"void()","size":108,"sha256":"48de81f7e98c1d25af0c966d8d00e2941fca21c3caf0ffa95a953e89247b627c","law":"Genuine MMIO reset/ready handshake: write zero to fff6f000, poll until bit16 is set. Native endpoint completion writes fff6f000=0x10000. Source C unconditional loop is incorrect; actual A32 verified."},
     {"address":"0x00042634","symbol":"xm1_pipeline_image_copy_cache_flush","abi":"u32(value:u32,option:u32)","law":"Kernel cache-maintenance ABI, invoked with both arguments zero before hardware enable."}
   ],
   "consumerLawGaps":[

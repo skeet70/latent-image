@@ -105,10 +105,10 @@ packedSoftwareScenarios _ _ = scaleCases ++ rotateCases ++ trigCases
           (Just 0xa1b2c3d4) []
           [call 0x42634 [callBase,actual!!3*(actual!!6)*2] 0x11111111,call 0x4263c [target,actual!!5*(actual!!7)*2] 0xa1b2c3d4]
   scaleCases =
-    [make ("scale-"++show (sw,sh,dw,dh,opacity,overlap)) 0 [source,destination,sw,sh,dw,dh,11,13,1,0xfeed,2,0xbeef,opacity,0] scaleMemory overlap
+    [make ("scale-"++show (sw,sh,dw,dh,opacity,overlap)) 0 [source,destination,sw,sh,dw,dh,12,14,1,0xfeed,2,0xbeef,opacity,0] scaleMemory overlap
     | (sw,sh,dw,dh) <- [(8,5,8,5),(8,5,4,3),(4,3,8,5),(7,5,5,4),(8,3,0,3),(8,3,1,3),(8,3,4,0),(0,0,4,3)],opacity <- [0,1,64,127,128,255,0xffffffff],overlap <- [False,True]]
   rotateCases =
-    [make ("rotate-"++show (sw,sh,angle,opacity,overlap)) 1 [source,destination,sw,sh,1,1,11,13,1,0,2,0,opacity,angle] rotateMemory overlap
+    [make ("rotate-"++show (sw,sh,angle,opacity,overlap)) 1 [source,destination,sw,sh,1,1,12,14,2,0,2,0,opacity,angle] rotateMemory overlap
     | (sw,sh) <- [(8,5),(1,1),(0,0)],angle <- [0,30,45,90,180,270,315,360,450],opacity <- [0,64,128,255],overlap <- [False,True]]
   trigCases =
     [StageScenario (StageCaseName ("packed-trig-"++show (index,angle))) (packedSoftwarePublications!!index) [angle] [] [] (Just (fromIntegral value)) [] []

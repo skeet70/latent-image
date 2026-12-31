@@ -32,6 +32,7 @@ use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope
 use serde::{Deserialize, Serialize};
 use fujimod_emulator_devices::Device;
 use fujimod_emulator_devices::exr2::clock::Clocks;
+use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
@@ -46,7 +47,46 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--ui-conversion-profile strict|declared-ui-cpu-fallback] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+
+/// The UI conversion contract a session boots with.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum UiConversionProfile {
+    /// The run document's declared conversion at 0xfff47000, which the mode guide of a dial move needs.
+    #[default]
+    DeclaredCpuFallback,
+    /// No device at 0xfff47000, so the guest's first access there stops the machine.
+    Strict,
+}
+
+impl UiConversionProfile {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "declared-ui-cpu-fallback" => Ok(Self::DeclaredCpuFallback),
+            "strict" => Ok(Self::Strict),
+            _ => Err("--ui-conversion-profile takes strict or declared-ui-cpu-fallback".into()),
+        }
+    }
+
+    /// The run document the session boots: under `Strict`, without its one declared-conversion node and that node's
+    /// provenance windows.
+    fn document(self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        if self == Self::DeclaredCpuFallback {
+            return Ok(bytes);
+        }
+        let mut document: Value = serde_json::from_slice(&bytes).map_err(|error| format!("run document: {error}"))?;
+        let nodes = document["devices"]["nodes"].as_array_mut().ok_or("run document has no devices.nodes")?;
+        let declared = |node: &Value| node["model"]["adapter"]["implementation"] == fujimod_xm1::ui_conversion::IMPLEMENTATION;
+        let names: Vec<Value> = nodes.iter().filter(|node| declared(node)).map(|node| node["name"].clone()).collect();
+        let [name] = names.as_slice() else {
+            return Err("a strict UI conversion profile needs a run document with one declared conversion node".into());
+        };
+        nodes.retain(|node| !declared(node));
+        let windows = document["provenance"]["windows"].as_array_mut().ok_or("run document has no provenance.windows")?;
+        windows.retain(|window| window["node"] != *name);
+        serde_json::to_vec(&document).map_err(|error| error.to_string())
+    }
+}
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -175,6 +215,7 @@ struct Arguments {
     native_sd_gate: Option<NativeGatePath>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
+    ui_conversion: UiConversionProfile,
     /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
     programmed_settings: bool,
     /// Keys answering the first-start screen in place of the default answer: a JSON array of key names.
@@ -193,6 +234,7 @@ fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
 fn arguments() -> Result<Arguments, String> {
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut fresh_boot = false;
+    let mut ui_conversion = None;
     let mut programmed_settings = false;
     let mut first_start_keys = None;
     let mut attach_hold = None;
@@ -223,6 +265,14 @@ fn arguments() -> Result<Arguments, String> {
         }
         if flag == "--fresh-boot" {
             fresh_boot = true;
+            continue;
+        }
+        if flag == "--ui-conversion-profile" {
+            let text = args.next().ok_or(USAGE)?;
+            let profile = UiConversionProfile::parse(text.to_str().ok_or(USAGE)?)?;
+            if ui_conversion.replace(profile).is_some() {
+                return Err("--ui-conversion-profile may appear only once".into());
+            }
             continue;
         }
         if flag == "--capture-ram" {
@@ -334,6 +384,7 @@ fn arguments() -> Result<Arguments, String> {
         native_sd_gate,
         attach_hold,
         fresh_boot,
+        ui_conversion: ui_conversion.unwrap_or_default(),
         programmed_settings,
         first_start_keys,
         af_reset,
@@ -499,6 +550,9 @@ enum Request {
     BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
+    /// Plugs in a declared television. `blocks` is its capability blocks in hexadecimal.
+    TelevisionIn { blocks: String, #[serde(default)] answer: Answer },
+    TelevisionOut,
     /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
     Enumerate,
     TraceSites { sites: BTreeMap<String, String>, #[serde(default)] reads: BTreeMap<String, Vec<SiteRead>>,
@@ -571,6 +625,10 @@ enum Request {
     /// Switches POWER OFF and runs to the stock terminal; afterwards only reads, `watch-end`,
     /// `nand-export` and `finish` are admitted.
     PowerOff { budget_instructions: u64 },
+    /// Switches POWER OFF before the guest's next instruction. From then on a transfer that fails answers `failed`.
+    SwitchOff,
+    /// The board tick and what stopped the machine, also after its supply ended.
+    BoardClock,
     Finish,
 }
 
@@ -582,6 +640,8 @@ enum RequestKind {
     BackupExport,
     Transfer,
     Cable,
+    TelevisionIn,
+    TelevisionOut,
     Enumerate,
     TraceSites,
     TraceHits,
@@ -635,6 +695,8 @@ enum RequestKind {
     UiState,
     SnapshotDrop,
     PowerOff,
+    SwitchOff,
+    BoardClock,
     Finish,
 }
 
@@ -646,6 +708,8 @@ impl Request {
             Request::BackupExport { .. } => RequestKind::BackupExport,
             Request::Transfer(_) => RequestKind::Transfer,
             Request::Cable { .. } => RequestKind::Cable,
+            Request::TelevisionIn { .. } => RequestKind::TelevisionIn,
+            Request::TelevisionOut => RequestKind::TelevisionOut,
             Request::Enumerate { .. } => RequestKind::Enumerate,
             Request::TraceSites { .. } => RequestKind::TraceSites,
             Request::TraceHits { .. } => RequestKind::TraceHits,
@@ -699,6 +763,8 @@ impl Request {
             Request::UiState => RequestKind::UiState,
             Request::SnapshotDrop { .. } => RequestKind::SnapshotDrop,
             Request::PowerOff { .. } => RequestKind::PowerOff,
+            Request::SwitchOff => RequestKind::SwitchOff,
+            Request::BoardClock => RequestKind::BoardClock,
             Request::Finish => RequestKind::Finish,
         }
     }
@@ -763,6 +829,8 @@ struct Server {
     presentation_sites: Option<OwnedSites>,
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
+    /// The board tick of `switch-off`.
+    switched_off: Option<u64>,
     released_hits: Option<ReleasedHits>,
     /// The NAND command watch of an SD RAM image boot, drained after every request; its receipt is
     /// `sd-ram-image.json` beside the session receipt.
@@ -1598,10 +1666,12 @@ impl Server {
         let tail_request = matches!(&request, Request::CaptureObservationHits { .. } | Request::CaptureObservationAck { .. }
             | Request::CaptureObservationState | Request::WatchState | Request::Finish
             | Request::ModalObservationReport | Request::ModalObservationEnd | Request::AfOwnershipEnd | Request::MachineFingerprint
-            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. });
+            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. }
+            | Request::BoardClock);
         let tail_request = tail_request || matches!(request, Request::JpegObservationEnd(_));
         let recovers = matches!(&request, Request::TraceHits { .. } | Request::SnapshotRestore { .. }
-            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. });
+            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. })
+            || matches!(&request, Request::Transfer(_)) && self.supply_ended()?;
         if self.bridge.machine.failure.is_some() && !tail_request && !recovers {
             return Err(self.bridge.machine.failure.as_ref().ok_or("terminal failure disappeared")?.clone());
         }
@@ -1663,6 +1733,13 @@ impl Server {
         Ok(())
     }
 
+    /// Whether the machine stopped because the guest let go of the power hold after `switch-off`.
+    fn supply_ended(&self) -> Result<bool, String> {
+        if self.switched_off.is_none() || self.bridge.machine.failure.is_none() { return Ok(false); }
+        let due = fujimod_xm1::power_hold::HoldState::read(&self.bridge.machine)?.power_off_due;
+        Ok(due.is_some_and(|due| due.0 <= self.bridge.machine.session.board.now()))
+    }
+
     fn handle(&mut self, request: Request) -> Result<Option<Value>, String> {
         self.admit_request(&request)?;
         Ok(Some(match request {
@@ -1699,10 +1776,20 @@ impl Server {
                     "subclass": byte(15)?, "protocol": byte(16)?, "input": 0x81, "output": 2,
                     "input_packet": 64, "output_packet": 64}})
             }
-            Request::Transfer(transfer) => {
-                let (count, payload) = self.bridge.transfer(&transfer)?;
-                json!({"count": count, "bytes": encode_hex(&payload)})
+            Request::SwitchOff => {
+                self.bridge.machine.switch_power_off()?;
+                let tick = self.bridge.machine.session.board.now();
+                self.switched_off = Some(tick);
+                json!({"tick": tick})
             }
+            Request::BoardClock => json!({"tick": self.bridge.machine.session.board.now(), "stopped": self.bridge.machine.failure,
+                "supply_ended": self.supply_ended()?}),
+            Request::Transfer(transfer) => match self.bridge.transfer(&transfer) {
+                Ok((count, payload)) => json!({"count": count, "bytes": encode_hex(&payload)}),
+                Err(error) if self.switched_off.is_some() && (self.bridge.machine.failure.is_none() || self.supply_ended()?) =>
+                    json!({"failed": error}),
+                Err(error) => return Err(error),
+            },
             Request::Cable { connected } => {
                 let cable = self.bridge.machine.document.usb_cable.0.clone();
                 self.bridge.machine.session.logic_input(&cable, connected)?;
@@ -1710,6 +1797,20 @@ impl Server {
                 let actual = self.bridge.machine.session.usb_status(usb)?["connected"]
                     .as_bool().ok_or("USB status lacks a boolean connected field")?;
                 json!({"usb_connected": actual, "instructions": self.bridge.machine.instructions()})
+            }
+            Request::TelevisionIn { blocks, answer } => {
+                let television = Television { edid: hex_field(&blocks)?, answer };
+                self.bridge.machine.attach_television(&television)?;
+                let entry = json!({"television": {"connected": true, "blocks_sha256": sha256(&television.edid), "answer": answer,
+                    "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
+            }
+            Request::TelevisionOut => {
+                self.bridge.machine.detach_television()?;
+                let entry = json!({"television": {"connected": false, "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
             }
             Request::Enumerate => {
                 let enumeration = self.bridge.enumerate_attached()?;
@@ -2463,6 +2564,10 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-native-run") {
         return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "apply-card-changes") {
+        let [image, directory] = &command_args[1..] else { return Err(fujimod_xm1::card_changes::APPLY_USAGE.into()); };
+        return fujimod_xm1::card_changes::apply(Path::new(image), Path::new(directory));
+    }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
     }
@@ -2472,7 +2577,7 @@ fn drive() -> Result<(), String> {
     let adjustment_bytes = arguments.adjustment_nand.as_deref().map(read).transpose()?.unwrap_or_default();
     let committed_bytes = arguments.committed_nand.as_deref().map(read).transpose()?;
     let record_bytes = arguments.record_nand.as_deref().map(read).transpose()?;
-    let document_bytes = read(&arguments.run)?;
+    let document_bytes = arguments.ui_conversion.document(read(&arguments.run)?)?;
     let card = arguments
         .sd_card_image
         .as_deref()
@@ -2601,6 +2706,10 @@ fn drive() -> Result<(), String> {
                 ).with_record_nand(record_bytes.as_deref()).with_committed_nand(committed_bytes.as_deref()))
             } else { None };
             let (mut machine, template) = inputs.into_machine()?;
+            // `XM1_BRIDGE_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of a fresh boot, counted from reset.
+            if let Ok(spec) = std::env::var("XM1_BRIDGE_SD_FAULTS") {
+                machine.inject_read_faults(spec.split(',').map(str::parse).collect::<Result<_, String>>()?)?;
+            }
             initialized_template = Some(template);
             if let Some(identity) = identity {
                 let af_proof = arguments.af_reset == AfResetMode::RequireRestored;
@@ -2724,6 +2833,7 @@ fn drive() -> Result<(), String> {
         ram_capture: arguments.ram_capture,
         presentation_sites: arguments.presentation_sites,
         powered_off: false,
+        switched_off: None,
         released_hits: None,
         sd_boot: substitution,
     };
@@ -3216,6 +3326,7 @@ mod tests {
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
             powered_off: false,
+            switched_off: None,
             released_hits: None,
             sd_boot: None,
         }
@@ -3365,6 +3476,29 @@ mod tests {
     }
 
     #[test]
+    fn after_the_switch_the_end_of_the_supply_is_a_failed_transfer() {
+        // Sets the power hold, releases it and waits.
+        let mut server = server(&[
+            0xe59f_0010, 0xe3a0_1001, 0xe580_1000, 0xe3a0_1000, 0xe580_1000, 0xeaff_fffe, 0xfff8_8084,
+        ]);
+        let switched = server.handle(request(json!({"command":"switch-off"}))).unwrap().unwrap();
+        assert!(server.handle(request(json!({"command":"idle-ticks","ticks":200_000}))).is_err());
+        let read = request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}));
+        assert!(server.handle(read).unwrap().unwrap()["failed"].is_string());
+        let clock = server.handle(request(json!({"command":"board-clock"}))).unwrap().unwrap();
+        assert_eq!(clock["supply_ended"], true);
+        assert!(clock["tick"].as_u64().unwrap() > switched["tick"].as_u64().unwrap());
+        assert!(server.handle(request(json!({"command":"finish"}))).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_supply_that_ends_without_the_switch_stays_an_error() {
+        let mut server = server(&[0xeaff_fffe]);
+        server.bridge.machine.failure = Some("supply off".into());
+        assert!(server.handle(request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}))).is_err());
+    }
+
+    #[test]
     fn nand_export_stays_refused_after_another_machine_failure() {
         let mut server = server(&[0xeaff_fffe]);
         server.bridge.machine.failure = Some("synthetic strict stop".into());
@@ -3421,6 +3555,60 @@ mod tests {
         assert_eq!(server.bridge.machine.session.usb_status(usb).unwrap()["connected"].as_bool(), Some(true));
         assert_eq!((server.bridge.machine.instructions(), server.bridge.machine.session.board.now()), before);
         assert!(receipt.bridge_error.is_none());
+    }
+
+    /// The test's televisions, by name; `televisions.json` states their provenance.
+    fn televisions() -> BTreeMap<String, String> {
+        let document: Value = serde_json::from_str(include_str!("../data/televisions.json")).unwrap();
+        serde_json::from_value(document["sets"].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_guest_reads_every_block_of_each_plugged_television() {
+        const OUTPUT: u64 = 0x0020_0000;
+        for (name, blocks) in televisions() {
+            let bytes = hex_field(&blocks).unwrap();
+            // For each block: segment, offset, wait for the end bits of 0xfff76250, then one byte from each word.
+            let mut server = server(&[
+                0xe59f_0060, 0xe59f_5060, 0xe59f_6060, 0xe59f_8060, 0xe3a0_7000, 0xe3a0_10c6, 0xe580_1248, 0xe1a0_10a7,
+                0xe580_1310, 0xe207_1001, 0xe1a0_1381, 0xe580_1314, 0xe590_1250, 0xe311_0006, 0x0aff_fffc, 0xe580_1250,
+                0xe3a0_2000, 0xe795_1102, 0xe4c6_1001, 0xe282_2001, 0xe352_0080, 0x1aff_fffa, 0xe287_7001, 0xe157_0008,
+                0x1aff_ffeb, 0xeaff_fffe, 0xfff7_6000, 0xfff7_7200, OUTPUT as u32, bytes.len() as u32 / 128,
+            ]);
+            server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+            server.bridge.advance(100_000).unwrap();
+            assert_eq!(server.bridge.machine.read(OUTPUT, bytes.len()).unwrap(), bytes, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_detection_pin_and_the_receiver_change_together() {
+        // r2 and r3 hold 0xfff89014 and 0xfff7637c as last read.
+        let mut server = server(&[
+            0xe59f_000c, 0xe59f_100c, 0xe590_2000, 0xe591_3000, 0xeaff_fffc, 0xfff8_9014, 0xfff7_637c,
+        ]);
+        let mut seen = |command: Value| {
+            server.handle(request(command)).unwrap();
+            server.bridge.advance(1_000).unwrap();
+            let register = |index| server.bridge.machine.session.board
+                .read_register(0, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(index))).unwrap();
+            (register(2) >> 1 & 1, register(3) >> 6 & 1)
+        };
+        let blocks = &televisions()["interlaced-60"];
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": "silent"})), (0, 1));
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": {"failing": 2}})), (0, 1));
+        assert_eq!(server.key_log.len(), 4);
+    }
+
+    #[test]
+    fn a_second_television_or_a_broken_block_is_refused() {
+        let mut server = server(&[0xeaff_fffe]);
+        let blocks = &televisions()["one-block"];
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": &blocks[2..]}))).is_err());
+        server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": blocks}))).is_err());
     }
 
     #[test]
@@ -4462,6 +4650,40 @@ mod tests {
     }
 
     #[test]
+    fn a_thinned_site_reads_its_first_hits_and_then_every_nth() {
+        let mut server = server(&[0xe2800001, 0xeafffffd, 0x0000000c, 0x55aa55aa]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"pointer": 8, "bytes": 4}]}}))).unwrap();
+        server.bridge.machine.traces.thinned = [("loop".to_owned(),
+            (serde_json::from_value(json!({"first": 2, "every": 3})).unwrap(), 0))].into();
+        assert_eq!(server.bridge.machine.run(100), RunOutcome::Completed);
+        let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+        let hits = hits["hits"].as_array().unwrap();
+        assert!(hits.len() > 8);
+        for (index, hit) in hits.iter().enumerate() {
+            let read = index < 2 || (index - 2) % 3 == 0;
+            assert_eq!(hit.get("memory").is_some(), read, "hit {index}");
+            if read { assert_eq!(hit["memory"], json!(["aa55aa55"])); }
+        }
+    }
+
+    #[test]
+    fn a_traced_message_is_as_long_as_its_header_says() {
+        let read = |size: u32, most: u32| {
+            let mut server = server(&[0xe3a0100c, 0xeafffffe, 0, 0, 0x2c2b3c0c, size, 0x11111111, 0x22222222]);
+            server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+                "reads": {"0x00000004": [{"message": 1, "offset": 4, "most": most}]}}))).unwrap();
+            assert_eq!(server.bridge.machine.run(20), RunOutcome::Completed);
+            let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+            hits["hits"][0]["stack_memory"][0]["bytes"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(read(4, 248), "0c3c2b2c0400000011111111");
+        assert_eq!(read(8, 248), "0c3c2b2c080000001111111122222222");
+        assert_eq!(read(0, 248), "0c3c2b2c00000000");
+        assert_eq!(read(u32::MAX, 12), "0c3c2b2cffffffff11111111");
+    }
+
+    #[test]
     fn reset_trace_reads_capture_before_and_after_a_guest_store() {
         let mut server = server(&[0xe59f0008, 0xe3a0102a, 0xe5801000, 0xeafffffe, 0x00900000]);
         server.bridge.machine.session.board.write_physical(0x00900000, &[0; 4]).unwrap();
@@ -4698,6 +4920,25 @@ mod tests {
     }
 
     #[test]
+    fn a_strict_ui_conversion_boots_without_the_declared_conversion() {
+        let conversion = json!({"name": "ui_conversion", "model": {"kind": "adapter",
+            "adapter": {"implementation": fujimod_xm1::ui_conversion::IMPLEMENTATION}}});
+        let other = json!({"name": "serial_spi1", "model": {"kind": "spi-controller"}});
+        let window = |node: &str| json!({"node": node, "base": 0, "size": 4});
+        let document = serde_json::to_vec(&json!({"devices": {"nodes": [conversion, other]},
+            "provenance": {"windows": [window("ui_conversion"), window("serial_spi1")]}})).unwrap();
+        let declared = UiConversionProfile::parse("declared-ui-cpu-fallback").unwrap();
+        let strict = UiConversionProfile::parse("strict").unwrap();
+        assert_eq!(declared.document(document.clone()).unwrap(), document);
+        let stripped: Value = serde_json::from_slice(&strict.document(document).unwrap()).unwrap();
+        assert_eq!(stripped["devices"]["nodes"], json!([other]));
+        assert_eq!(stripped["provenance"]["windows"], json!([window("serial_spi1")]));
+        let without = serde_json::to_vec(&json!({"devices": {"nodes": [other]}, "provenance": {"windows": []}})).unwrap();
+        assert!(strict.document(without).is_err());
+        assert!(UiConversionProfile::parse("fallback").is_err());
+    }
+
+    #[test]
     fn a_record_nand_keys_the_attach_checkpoint_only_when_given() {
         use fujimod_xm1::nand_image::{CommittedImage, PAGES_PER_BLOCK, PAGE_BYTES, SPARE_BYTES};
         let pages = fujimod_xm1::adjustment::BLOCKS
@@ -4727,6 +4968,7 @@ mod tests {
             native_sd_gate: None,
             attach_hold: None,
             fresh_boot: false,
+            ui_conversion: UiConversionProfile::DeclaredCpuFallback,
             programmed_settings: false,
             first_start_keys: None,
             af_reset: AfResetMode::Disabled,

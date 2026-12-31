@@ -152,6 +152,9 @@ pub struct PostBootRecord {
     pub identity: serde_json::Value,
     pub snapshot_sha256: String,
     pub instructions: u64,
+    /// What the producer returned.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub produced: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -162,11 +165,11 @@ pub struct PostBootReceipt {
 }
 
 /// The producer runs without scenario observers. The receipt binds the bytes restored.
-pub fn post_boot(
-    machine: &mut crate::machine::Machine,
+pub fn post_boot<Host: AsMut<crate::machine::Machine>>(
+    host: &mut Host,
     identity: &BootIdentity,
     root: &std::path::Path,
-    produce: impl FnOnce(&mut crate::machine::Machine) -> Result<(), String>,
+    produce: impl FnOnce(&mut Host) -> Result<serde_json::Value, String>,
 ) -> Result<PostBootReceipt, String> {
     use std::os::fd::AsRawFd;
     const RECORD: &str = "post-boot.json";
@@ -194,6 +197,7 @@ pub fn post_boot(
         if sha256(&bytes) != record.snapshot_sha256 {
             return Err("post-boot checkpoint snapshot digest differs".into());
         }
+        let machine = host.as_mut();
         let snapshot = machine.session.import_snapshot(&bytes)?;
         machine.disarm()?;
         machine.session.restore(&snapshot)?;
@@ -203,7 +207,8 @@ pub fn post_boot(
         }
         (record, CacheLookup::Hit)
     } else {
-        produce(machine)?;
+        let produced = produce(host)?;
+        let machine = host.as_mut();
         machine.require_running()?;
         if machine.instructions() == 0 {
             return Err("post-boot producer did not execute the guest".into());
@@ -216,6 +221,7 @@ pub fn post_boot(
             identity: identity.document(),
             snapshot_sha256: sha256(&snapshot),
             instructions: machine.instructions(),
+            produced,
         };
         let partial = root.join(format!(".partial-{name}-{}", std::process::id()));
         std::fs::create_dir(&partial).map_err(|error| error.to_string())?;
@@ -295,7 +301,8 @@ mod tests {
         let first_identity = identity(RUN, &update, b"emulator-one");
         let produce = |machine: &mut Machine| {
             machine.run(4);
-            machine.require_running()
+            machine.require_running()?;
+            Ok(serde_json::json!({"tick": machine.session.board.now()}))
         };
         let mut produced = make_machine();
         let first = post_boot(&mut produced, &first_identity, &root, produce).unwrap();

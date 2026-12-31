@@ -35,7 +35,7 @@ impl RouteKey {
 }
 
 /// One sub-command dial step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DialTurn {
     Left,
@@ -120,6 +120,16 @@ pub struct AdcKey {
     pub low_tag: u16,
     pub high_tag: u16,
 }
+
+impl AdcKey {
+    fn input(&self) -> AdcInput {
+        AdcInput { code: self.code, row: self.row, channel: self.channel, low_tag: self.low_tag, high_tag: self.high_tag }
+    }
+}
+
+/// What a key table row on the converter has to hold.
+struct AdcInput { code: u32, row: u64, channel: usize, low_tag: u16, high_tag: u16 }
+const MOVIE_INPUT: AdcInput = AdcInput { code: 0x34, row: 21, channel: 9, low_tag: 0x37a2, high_tag: 0x37a0 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -258,6 +268,16 @@ pub struct PowerSwitch {
 
 pub const POWER_SWITCH: PowerSwitch = PowerSwitch { node: "serial_spi1", route: 1, register: 0x60, off: 1 };
 
+/// The HDMI connector: cable detection is GPIO port 0's pin 1, low with a cable (`0x006d5be0` reads bit 1 of
+/// `0xfff89014`).
+pub struct HdmiConnector {
+    pub sink: &'static str,
+    pub transmitter: &'static str,
+    pub detect: Pin,
+}
+
+pub const HDMI_CONNECTOR: HdmiConnector = HdmiConnector { sink: "hdmisink", transmitter: "hdmi", detect: Pin { port: 0, pin: 1 } };
+
 /// Core 0's stock power-off self-branch, `b .` at `0x00ec5818` (image 5).
 pub const POWER_OFF_TERMINAL: u32 = 0x00ec_5818;
 
@@ -352,10 +372,14 @@ pub struct ModeDialRow {
 #[serde(deny_unknown_fields)]
 pub struct ModeDial {
     pub channel: usize,
-    /// Positions the session runs past; the others reach unmodelled devices.
+    /// Positions the session runs past, with `RUNNING_PAST_DOCUMENT`; the others reach unmodelled devices.
     pub running: Vec<ModeDialPosition>,
     pub rows: Vec<ModeDialRow>,
 }
+
+/// Positions that also run on this crate's devices, SR+ through the FFF47000 scene scaler; the
+/// digest-pinned run document's `running` list omits them.
+const RUNNING_PAST_DOCUMENT: [ModeDialPosition; 3] = [ModeDialPosition::SrAuto, ModeDialPosition::Scene, ModeDialPosition::Advanced];
 
 /// A position's loaded calibrated interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,7 +471,7 @@ impl FirmwareFacts {
     }
 
     pub fn mode_dial_window(&self, session: &Session, position: ModeDialPosition) -> Result<ModeDialWindow, String> {
-        if !self.mode_dial.running.contains(&position) {
+        if !self.mode_dial.running.contains(&position) && !RUNNING_PAST_DOCUMENT.contains(&position) {
             return Err(format!("{position:?} stops the emulator at an unmodelled device"));
         }
         let windows = self.mode_dial_windows(session)?;
@@ -463,7 +487,7 @@ impl FirmwareFacts {
     }
 
     /// The loaded pressed interval of one key, checked against its table row.
-    fn interval(&self, session: &Session, binding: &AdcKey) -> Result<(u16, u16), String> {
+    fn interval(&self, session: &Session, binding: &AdcInput) -> Result<(u16, u16), String> {
         let record = bytes::<28>(session, self.key_table.base.0 + binding.row * self.key_table.row_bytes)?;
         let code = u32::from_le_bytes(record[0..4].try_into().map_err(|_| "key row")?);
         let channel = u32::from_le_bytes(record[12..16].try_into().map_err(|_| "key row")?);
@@ -501,7 +525,7 @@ impl FirmwareFacts {
         }
         let mut asserted = Vec::new();
         for binding in &self.keys {
-            let (low, high) = self.interval(session, binding)?;
+            let (low, high) = self.interval(session, &binding.input())?;
             let sample = *samples.get(binding.channel).ok_or("ADC channel is absent")?;
             if (low..=high).contains(&sample) {
                 asserted.push(binding.key);
@@ -517,15 +541,24 @@ impl FirmwareFacts {
             return Err("X-M1 input scanner is not registered".into());
         }
         let binding = self.binding(key)?;
-        let (low, high) = self.interval(session, binding)?;
+        let (low, high) = self.interval(session, &binding.input())?;
         let midpoint = (low + high) / 2;
         for other in self.keys.iter().filter(|other| other.channel == binding.channel && other.key != key) {
-            let (other_low, other_high) = self.interval(session, other)?;
+            let (other_low, other_high) = self.interval(session, &other.input())?;
             if (other_low..=other_high).contains(&midpoint) {
                 return Err(format!("{key:?} midpoint also asserts {:?}", other.key));
             }
         }
         Ok((binding.channel, midpoint))
+    }
+
+    /// The converter channel of the movie button and its calibrated midpoint.
+    pub fn movie_sample(&self, session: &Session) -> Result<(usize, u16), String> {
+        if !self.scanner_registered(session)? {
+            return Err("X-M1 input scanner is not registered".into());
+        }
+        let (low, high) = self.interval(session, &MOVIE_INPUT)?;
+        Ok((MOVIE_INPUT.channel, (low + high) / 2))
     }
 
     /// The dial-push row, checked against its declared pad and level.

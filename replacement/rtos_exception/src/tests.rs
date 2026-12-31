@@ -16,6 +16,7 @@ struct TestMachine {
     calls: RefCell<Vec<(u32, u32, u32)>>,
     events: RefCell<Vec<Event>>,
     primary: bool,
+    holds: Cell<u32>,
     lost_tries: Cell<u32>,
 }
 
@@ -28,6 +29,7 @@ impl TestMachine {
             calls: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             primary,
+            holds: Cell::new(0),
             lost_tries: Cell::new(0),
         }
     }
@@ -72,6 +74,15 @@ impl Machine for TestMachine {
         self.events.borrow_mut().push(Event::Release(word.0));
         if self.get(word.0) != 0 {
             self.put(word.0, 0);
+        }
+    }
+
+    fn contended(&self, word: GuestAddress) {
+        if self.get(word.0) != 0 {
+            self.holds.set(self.holds.get() - 1);
+            if self.holds.get() == 0 {
+                self.put(word.0, 0);
+            }
         }
     }
 
@@ -272,6 +283,19 @@ fn lost_try_retries_before_the_lock_is_held() {
     lock_acquire(&machine, &d);
     assert_eq!(machine.get(d.lock_word.0), IrqTag::Primary.word());
     assert_eq!(machine.events().iter().filter(|event| matches!(event, Event::Try(..))).count(), 3);
+}
+
+#[test]
+fn a_foreign_tag_is_waited_out_before_the_lock_is_held() {
+    for foreign in [0x12, 0x21, 0x22] {
+        let machine = TestMachine::new(true);
+        let d = domain();
+        machine.put(d.lock_word.0, foreign);
+        machine.holds.set(3);
+        lock_acquire(&machine, &d);
+        assert_eq!(machine.holds.get(), 0);
+        assert_eq!(machine.get(d.lock_word.0), IrqTag::Primary.word());
+    }
 }
 
 #[test]

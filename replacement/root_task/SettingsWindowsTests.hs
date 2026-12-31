@@ -26,7 +26,7 @@ main = do
   check "a changed setting is reported at its address with both values"
     (compareSettings stock [pass [clock 1, setting], pass [clock 1]] == Right (1, [Difference 0x0096ccc8 0x31 0]))
   check "a changed header byte is reported" (compareSettings stock [pass [clock 1, setting, (2, 11, 4)]] == Right (1, [Difference 0x409c2827 0 4]))
-  check "the next bank's two bytes are not compared" (compareSettings stock [pass [clock 1, setting, (1, 202, 9), (1, 203, 9)]] == Right (1, []))
+  check "the bank's last byte is compared" (compareSettings stock [pass [clock 1, setting, (1, 201, 9)]] == Right (1, [Difference 0x0096ce25 0 9]))
   check "one stock boot gives no mask" (isLeft (compareSettings (take 1 stock) [pass []]))
   check "a pass without a window is refused" (isLeft (compareSettings stock [B.empty : drop 1 (pass [])]))
   check "an owned boot without a pass is refused" (isLeft (compareSettings stock []))
