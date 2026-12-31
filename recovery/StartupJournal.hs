@@ -403,7 +403,7 @@ stateJson block = object (
   ++ ["semaphore" .= semaphoreJson | holds semaphoreStateBytes]
   ++ ["flag" .= flagJson | holds flagStateBytes]
   ++ ["helper" .= helperJson | holds helperStateBytes]
-  ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
+  ++ ["own_first" .= (if table && null (inTable "own_first") then absent else ownFirstJson) | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
   ++ ["exception_words" .= exceptionJson (rowsWords p) | p <- inTable "exception_words"]
@@ -418,6 +418,8 @@ stateJson block = object (
   ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
   ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"]
   ++ ["journal_copies" .= copiesJson (pageWord p 0) (pageWord p 4) | p <- inTable "journal_copies"]
+  ++ ["vectors" .= vectorsJson (pageWord p) | p <- inTable "vectors"]
+  ++ ["helper_check" .= absent | table, null (inTable "helper_check")]
   ++ [field | p <- inTable "helper_check", let word = C.checkWord (pageWord p 0), field <-
        [ "helper_check" .= object ["core0" .= checkHalf (C.checkCore0 word), "core1" .= checkHalf (C.checkCore1 word)]
        , "thumb_probe" .= maybe ("not run" :: String) (\passed -> if passed then "passed" else "failed") (C.checkThumb word) ]])
@@ -425,6 +427,8 @@ stateJson block = object (
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
     table = at 0 == stateTableMagic
+    -- The row's words may still be in the camera's memory.
+    absent = toJSON ("not in the journal" :: String)
     holds bytes = table || length block >= bytes `div` 4
     (gateChannelsAt, lastErrorAt, namedAt, gateWaitsAt, criticalAt) =
       if table then (0x370, 0x378, 0x37c, 0x39c, 0x3ec) else (0x3b0, 0x3b8, 0x400, 0x420, 0x550)
@@ -891,6 +895,18 @@ loadJournalSites path = do
   pure (M.fromList [(site, name) | SiteRow site name <- rows])
 
 -- | `xm1_trace_wire::journal_area_progress`: the generations before this one, as the card area took them.
+-- | `xm1_trace_wire::vector_progress`, by the byte offset of its words.
+vectorsJson :: (Word32 -> Word32) -> Value
+vectorsJson word = object
+  [ "step" .= fromMaybe ("unknown " ++ show (word 0)) (lookup (word 0) steps)
+  , "core0" .= reached (word 4), "core1" .= reached (word 8), "it_returns" .= word 12 ]
+  where
+    steps = [(0, "not armed"), (1, "core 1 armed"), (2, "core 1 asked"), (3, "core 0 switched"), (4, "no worker of core 1 took the switch")]
+    stages = [(0, "none"), (1, "entered"), (2, "lock claimed"), (3, "handler returned"), (4, "exit reached")] :: [(Word32, String)]
+    reached 0 = object ["switched" .= False]
+    reached value = object ["switched" .= True, "stage" .= fromMaybe "unknown" (lookup (value .&. 0xf) stages)
+      , "depth" .= (value `shiftR` 4 .&. 0xf), "first_ended" .= (value .&. 0x100 == 0)]
+
 copiesJson :: Word32 -> Word32 -> Value
 copiesJson copies' failure = object
   [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n]

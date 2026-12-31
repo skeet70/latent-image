@@ -6,6 +6,9 @@ MEMORY {
   INCLUDE retired-memory.ld
 }
 
+/* vectors-a.ld asserts it. Only the link with KD4c's step calls it. */
+xm1_vector_after_write = 0x459c8;
+
 SECTIONS {
   /* The journal's copy in the card area, in the bank's free bytes: its checks between the display unit's body and that
      unit's counters at 0xaece00, the copy between the journal writer's storage and the persistence guard's unit at

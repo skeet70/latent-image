@@ -138,6 +138,7 @@ haskell_binary(
         ":in-place",
         ":domain-b",
         ":primary-interrupts",
+        ":vectors",
         ":journal-place",
         ":helper-check",
         ":idle-park",
@@ -541,6 +542,20 @@ haskell_library(
         "//replacement/dcf_numbering:carrier",
         "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+haskell_library(
+    name = "vectors",
+    srcs = ["Replacement/RootTask/Vectors.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 
