@@ -1488,7 +1488,6 @@ Classification: `module`. [Declarations](ui_drawing/shims.json).
 
 ## ui_interface
 
-The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
 
 Classification: `module`. [Declarations](ui_interface/shims.json).
 
