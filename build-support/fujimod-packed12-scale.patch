@@ -1,0 +1,56 @@
+A packed 12-bit sample takes the 14-bit scale of the black level and the gains, as in FujiMod ba7e34a81. X-M1 1.50 programs
+the black level 0x402 into 0xfff38004 to 0xfff38010 for a packed frame.
+
+--- a/crates/emulator-imaging/src/raw.rs
++++ b/crates/emulator-imaging/src/raw.rs
+@@ -413,10 +413,10 @@
+                         let sx = usize::from(sample.x);
+                         let sy = row_sample.y;
+                         let value = (u64::from(
+-                            raw.sample_from_offset::<PACKED12>(
++                            u14::<PACKED12>(raw.sample_from_offset::<PACKED12>(
+                                 row_sample.byte_offset + usize::from(sample.byte_offset),
+                                 sx,
+-                            )
++                            ))
+                             .saturating_sub(black),
+                         ) * exposure_gains[c])
+                             >> 16;
+@@ -456,7 +456,7 @@
+                     let w = std::array::from_fn(|c| {
+                         let (sx, sy) = positions[c];
+                         let value =
+-                            (u64::from(raw.sample_as::<PACKED12>(sx, sy).saturating_sub(black))
++                            (u64::from(u14::<PACKED12>(raw.sample_as::<PACKED12>(sx, sy)).saturating_sub(black))
+                                 * exposure_gains[c])
+                                 >> 16;
+                         ((value * u64::from(spatial_gain(sx, sy))) >> 11).min(16383) as u16
+@@ -468,6 +468,10 @@
+             }
+         }
+     }
++}
++/// A sample at the 14-bit scale of the black level and the gains.
++fn u14<const PACKED12: bool>(sample: u16) -> u16 {
++    if PACKED12 { sample << 2 } else { sample }
+ }
+ #[cfg(test)]
+ mod tests {
+@@ -526,7 +530,7 @@
+                         crop[0] + x * crop[2] / width,
+                         crop[1] + y * crop[3] / height,
+                     );
+-                    let rgb = positions.map(|(x, y)| raw.sample(x, y));
++                    let rgb = positions.map(|(x, y)| raw.sample(x, y) << if packing == Packing::Packed12 { 2 } else { 0 });
+                     film.develop(std::array::from_fn(|c| {
+                         expected_gain_calls
+                             .borrow_mut()
+@@ -644,7 +648,7 @@
+                     crop[0] + x * crop[2] / out_width,
+                     crop[1] + y * crop[3] / out_height,
+                 );
+-                let rgb = positions.map(|(x, y)| raw.sample(x, y));
++                let rgb = positions.map(|(x, y)| raw.sample(x, y) << if packing == Packing::Packed12 { 2 } else { 0 });
+                 film.develop(std::array::from_fn(|c| {
+                     let (sx, sy) = positions[c];
+                     expected_gain_calls.borrow_mut().push((sx, sy));
