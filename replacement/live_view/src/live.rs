@@ -1,4 +1,4 @@
-use crate::{pool, services::{Placement, Plane, Reducing, Services, Size}, state::*};
+use crate::{pool, services::{Placement, Plane, Readout, Reducing, Services, Size}, state::*};
 use xm1_image_messages::LiveViewOperation;
 
 /// Parts of the live view that stock's code still runs.
@@ -88,7 +88,10 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         match self.state.phase.get() {
             Phase::STARTING | Phase::RUNNING => {
                 self.turn_display();
-                self.place_picture();
+                if self.state.process.get() != Process::C || self.state.process_ready.get() != 0 {
+                    self.place_picture();
+                    self.send_changes();
+                }
             }
             Phase::PAIRED => {}
             _ => return,
@@ -184,40 +187,36 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         if state.skip_field.get() == 1 { state.skip_field.set(0); }
         let (Some((_, frame)), Some((display_index, display))) = (frame, display) else { return };
         if state.size_change.get() == Progress::WANTED {
-            let mut readout = services.readout();
-            (readout.frame, readout.display) = match state.frame_size.get() {
-                FrameSize::WIDE_A | FrameSize::WIDE_B => (Size { height: 480, width: 720 }, Size { height: 480, width: 720 }),
-                _ => (Size { height: 426, width: 640 }, Size { height: 480, width: 720 }),
-            };
-            readout.source = readout.frame;
-            services.set_readout(&readout);
+            self.change_readout(|readout| {
+                (readout.frame, readout.display) = match state.frame_size.get() {
+                    FrameSize::WIDE_A | FrameSize::WIDE_B => (Size { height: 480, width: 720 }, Size { height: 480, width: 720 }),
+                    _ => (Size { height: 426, width: 640 }, Size { height: 480, width: 720 }),
+                };
+                readout.source = readout.frame;
+            });
             state.size_change.set(Progress::SENT);
         }
-        let mut readout = services.readout();
-        readout.mode = state.read_mode.get();
-        readout.window = [state.read_window[0].get(), state.read_window[1].get()];
-        services.set_readout(&readout);
-
-        let mut exposure = services.exposure();
-        exposure.aperture_index = services.aperture_index();
-        exposure.aperture_position = services.aperture_position();
-        services.set_exposure(&exposure);
-
-        let mut readout = services.readout();
-        services.stamp(&mut readout);
-        readout.output_flags = state.output_flags.get();
-        services.set_readout(&readout);
+        self.change_readout(|readout| {
+            readout.mode = state.read_mode.get();
+            readout.window = [state.read_window[0].get(), state.read_window[1].get()];
+        });
+        self.follow_aperture();
+        let (read, shown) = self.change_readout(|readout| {
+            services.stamp(readout);
+            readout.output_flags = state.output_flags.get();
+            (readout.frame, readout.display)
+        });
 
         let mut frame_address = frame.address.get();
-        if frame_address != 0 && readout.frame.width == FRAME.width {
+        if frame_address != 0 && read.width == FRAME.width {
             // A frame of fewer lines lies in the middle of its buffer.
-            frame_address = frame_address.wrapping_add((FRAME.height.wrapping_sub(readout.frame.height) >> 1).wrapping_mul(2 * FRAME.width));
+            frame_address = frame_address.wrapping_add((FRAME.height.wrapping_sub(read.height) >> 1).wrapping_mul(2 * FRAME.width));
         }
         services.set_targets(frame_address, display.address.get());
         frame.width.set(FRAME.width);
         frame.height.set(FRAME.height);
-        display.width.set(readout.display.width);
-        display.height.set(readout.display.height);
+        display.width.set(shown.width);
+        display.height.set(shown.height);
         let mode = services.sensor_mode();
         state.sensor_mode.set(mode);
         if let (Some(time), Some(slot)) = (services.frame_time(mode), state.frame_times.get(display_index)) { slot.set(time); }
@@ -228,6 +227,27 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
     }
 
+    /// Not inlined: on the interrupt stack the callers' changes must not each hold their 200 bytes at once.
+    #[inline(never)]
+    fn change_readout<R>(&self, change: impl FnOnce(&mut Readout) -> R) -> R {
+        let mut readout = self.services.readout();
+        let result = change(&mut readout);
+        self.services.set_readout(&readout);
+        result
+    }
+
+    /// Not inlined, as `change_readout`.
+    #[inline(never)]
+    fn follow_aperture(&self) {
+        let services = &self.services;
+        let mut exposure = services.exposure();
+        exposure.aperture_index = services.aperture_index();
+        exposure.aperture_position = services.aperture_position();
+        services.set_exposure(&exposure);
+    }
+
+    /// Not inlined, as `change_readout`.
+    #[inline(never)]
     fn turn_display(&self) {
         let state = self.state;
         self.services.critical(|| {
@@ -237,9 +257,10 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         });
     }
 
+    /// Not inlined, as `change_readout`.
+    #[inline(never)]
     fn place_picture(&self) {
         let (state, services) = (self.state, &self.services);
-        if state.process.get() == Process::C && state.process_ready.get() == 0 { return; }
         if let Some(shown) = services.critical(|| state.display_buffers.iter().position(|buffer| buffer.state.get() == BufferState::SHOWN)) {
             state.shown.set(shown as u16);
             let placed = services.place(&self.placement(shown));
@@ -250,10 +271,12 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
             services.set_picture_shown(placed && !blank);
             services.flush_display();
         }
+    }
+
+    fn send_changes(&self) {
+        let (state, services) = (self.state, &self.services);
         if state.second_change.progress.get() == Progress::WANTED {
-            let mut readout = services.readout();
-            readout.output_flags = state.output_flags.get();
-            services.set_readout(&readout);
+            self.change_readout(|readout| readout.output_flags = state.output_flags.get());
             services.set_picture_shown(state.blank.get() == 1);
             services.flush_display();
             state.second_change.progress.set(Progress::SENT);

@@ -1,4 +1,4 @@
-/* A free window for the comparison with stock. No image links it. */
+/* The steady live view in the range that closed stock code left, behind a branch at each of stock's entries. */
 ENTRY(xm1_live_first_field)
 
 xm1_stock_enter_critical = 0x7235d8;
@@ -40,10 +40,18 @@ xm1_stock_face_search = 0x170332c;
 
 SECTIONS
 {
-  . = 0x07000000;
-  .text : { KEEP(*(.text.xm1_live_*)) *(.text .text.*) *(.rodata .rodata.*) }
-  .forbidden : { *(.data .data.* .bss .bss.* COMMON) }
+  .entry.102dec8 0x102dec8 : { LONG(0xea000000 | (((xm1_live_shown - 0x102dec8 - 8) >> 2) & 0xffffff)) }
+  .entry.1031928 0x1031928 : { LONG(0xea000000 | (((xm1_live_on_shown - 0x1031928 - 8) >> 2) & 0xffffff)) }
+  .entry.1031ad4 0x1031ad4 : { LONG(0xea000000 | (((xm1_live_first_field - 0x1031ad4 - 8) >> 2) & 0xffffff)) }
+  .entry.1031b78 0x1031b78 : { LONG(0xea000000 | (((xm1_live_second_field - 0x1031b78 - 8) >> 2) & 0xffffff)) }
+  .entry.1031c54 0x1031c54 : { LONG(0xea000000 | (((xm1_live_display - 0x1031c54 - 8) >> 2) & 0xffffff)) }
+  .entry.1031ca8 0x1031ca8 : { LONG(0xea000000 | (((xm1_live_on_second_field - 0x1031ca8 - 8) >> 2) & 0xffffff)) }
+  .entry.1031dc0 0x1031dc0 : { LONG(0xea000000 | (((xm1_live_on_display - 0x1031dc0 - 8) >> 2) & 0xffffff)) }
+  .entry.103243c 0x103243c : { LONG(0xea000000 | (((xm1_live_on_first_field - 0x103243c - 8) >> 2) & 0xffffff)) }
+  .text 0x13e1770 : { KEEP(*(.text.xm1_live_*)) *(.text .text.*) *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*) }
+  .forbidden : { *(.data .data.* .bss .bss.* .got .got.* COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
 ASSERT(SIZEOF(.forbidden) == 0, "writable data")
+ASSERT(ADDR(.text) + SIZEOF(.text) <= 0x13e2f70, "the live view leaves its range")

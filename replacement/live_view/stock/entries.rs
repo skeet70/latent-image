@@ -129,35 +129,34 @@ impl Unwritten for Stock {
     fn search_faces(&self) { unsafe { xm1_stock_search_faces(&xm1_stock_face_search) } }
 }
 
-fn live_view() -> LiveView<'static, Stock> {
-    // SAFETY: the link places these at stock's addresses, and every field is one of `Shared`.
-    unsafe { LiveView { state: &xm1_stock_live_state, callbacks: &xm1_stock_live_callbacks, overlay_held: &xm1_stock_overlay_held, face_search: &xm1_stock_face_search, services: Stock } }
-}
+// SAFETY: the link places these at stock's addresses, and every field is one of `Shared`.
+static LIVE_VIEW: LiveView<'static, Stock> =
+    unsafe { LiveView { state: &xm1_stock_live_state, callbacks: &xm1_stock_live_callbacks, overlay_held: &xm1_stock_overlay_held, face_search: &xm1_stock_face_search, services: Stock } };
 
 /// Stock `0x1031ad4`.
 #[no_mangle]
-pub extern "C" fn xm1_live_first_field() { live_view().first_field(); }
+pub extern "C" fn xm1_live_first_field() { LIVE_VIEW.first_field(); }
 /// Stock `0x1031b78`.
 #[no_mangle]
-pub extern "C" fn xm1_live_second_field() { live_view().second_field(); }
+pub extern "C" fn xm1_live_second_field() { LIVE_VIEW.second_field(); }
 /// Stock `0x1031c54`.
 #[no_mangle]
-pub extern "C" fn xm1_live_display() { live_view().display_signal(); }
+pub extern "C" fn xm1_live_display() { LIVE_VIEW.display_signal(); }
 /// Stock `0x102dec8`.
 #[no_mangle]
-pub extern "C" fn xm1_live_shown() { live_view().reduced(); }
+pub extern "C" fn xm1_live_shown() { LIVE_VIEW.reduced(); }
 /// Stock `0x103243c`.
 #[no_mangle]
-pub extern "C" fn xm1_live_on_first_field() { live_view().on_first_field(); }
+pub extern "C" fn xm1_live_on_first_field() { LIVE_VIEW.on_first_field(); }
 /// Stock `0x1031ca8`.
 #[no_mangle]
-pub extern "C" fn xm1_live_on_second_field() { live_view().on_second_field(); }
+pub extern "C" fn xm1_live_on_second_field() { LIVE_VIEW.on_second_field(); }
 /// Stock `0x1031dc0`.
 #[no_mangle]
-pub extern "C" fn xm1_live_on_display() { live_view().on_display_signal(); }
+pub extern "C" fn xm1_live_on_display() { LIVE_VIEW.on_display_signal(); }
 /// Stock `0x1031928`.
 #[no_mangle]
-pub extern "C" fn xm1_live_on_shown() { live_view().on_reduced(); }
+pub extern "C" fn xm1_live_on_shown() { LIVE_VIEW.on_reduced(); }
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { unsafe { xm1_no_panic_is_reachable() } }

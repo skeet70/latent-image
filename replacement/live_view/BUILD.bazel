@@ -29,11 +29,11 @@ xm1_rust_staticlib(
 )
 
 xm1_rust_elf(
-    name = "compare",
+    name = "image",
     rust_staticlib = ":stock-rust",
     entry = "xm1_live_first_field",
-    link_script = "compare.ld",
-    extra_ldflags = ["-Wl,--gc-sections"],
+    link_script = "image.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 
 rust_source_boundary_test(
