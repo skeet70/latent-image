@@ -1177,7 +1177,7 @@
         "xm1_stock_write_header",
         "xm1_stock_writer_clock"
       ],
-      "expected_sha256": "fcb4f96ab01423851223dfbd127c88985c706f0e6ef17453f59cc553397a5f85"
+      "expected_sha256": "dd2ce6c028dc8f1973be22db8c757edfcd59ce39ba0dec8dd65c651a3185f5eb"
     },
     {
       "id": "//replacement/movie_machine:in-place-image",
@@ -1201,6 +1201,7 @@
         "xm1_stock_clear_picture_settings",
         "xm1_stock_clear_tags",
         "xm1_stock_copy_message",
+        "xm1_stock_divide_with_rest",
         "xm1_stock_e6dff8",
         "xm1_stock_e6e014",
         "xm1_stock_e87404",
@@ -1242,7 +1243,7 @@
         "xm1_stock_writer_stop",
         "xm1_stock_writer_thumbnail"
       ],
-      "expected_sha256": "18789d13a10e75a3af4ad5dd9e0431c0ce7f5a89fd26e429b12d1c61b17c806f"
+      "expected_sha256": "68492d872fad6b7d442f4e94cc2620c77c0961927a2f97d71fa0be3c5dd8f79e"
     },
     {
       "id": "//replacement/lamps:in-place-image",

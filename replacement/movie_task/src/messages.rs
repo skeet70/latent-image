@@ -2,7 +2,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
-use xm1_movie::clip::{BusAddress, Part, Ring};
+use xm1_movie::clip::{BusAddress, End, Part, Ring};
 use xm1_movie::engine::{Banks, Source};
 use xm1_movie::file::{FileTime, Indexes, HEADER_BYTES, SECTOR};
 use xm1_movie::format::{Format, Rate, Size};
@@ -61,6 +61,39 @@ struct States([*const Reaction; 1]);
 unsafe impl Sync for States {}
 static STATES: States = States([REACTIONS.as_ptr()]);
 
+/// Why a clip ended, for the screen's message.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum Told { AsAsked = 0, CardFull = 1, LongestClip = 2, CardTooSlow = 3, Fault = 4 }
+
+impl Told {
+    const fn of(end: End) -> Self {
+        match end {
+            End::Button | End::Play | End::LowBattery | End::SwitchOff => Self::AsAsked,
+            End::CardFull => Self::CardFull,
+            End::TimeLimit => Self::LongestClip,
+            End::CardTooSlow => Self::CardTooSlow,
+            End::SecondTooLarge | End::WriteFailed | End::CardOut | End::EngineSilent => Self::Fault,
+        }
+    }
+}
+
+/// The last clip's [`Told`] and the number of clips since the start. The number changes last.
+#[repr(C)]
+struct Ended { why: Told, clips: u32 }
+#[no_mangle]
+#[link_section = ".data.ended"]
+static mut xm1_movie_task_ended: Ended = Ended { why: Told::AsAsked, clips: 0 };
+
+fn tell(end: End) {
+    unsafe {
+        let ended = addr_of_mut!(xm1_movie_task_ended);
+        addr_of_mut!((*ended).why).write_volatile(Told::of(end));
+        let clips = addr_of_mut!((*ended).clips);
+        clips.write_volatile(clips.read_volatile().wrapping_add(1));
+    }
+}
+
 struct Running { task: Task<'static, Camera, SLOTS>, engine_silent: u32, sound_silent: u32, timer: u32 }
 #[link_section = ".data.state"]
 static mut RUNNING: MaybeUninit<Running> = MaybeUninit::uninit();
@@ -114,6 +147,7 @@ unsafe extern "C" fn receive(machine: *const Machine) {
         xm1_stock_timer_cancel(running.timer);
         devices::power_off();
         xm1_stock_machine_leave(MACHINE);
+        tell(running.task.end());
         // The recording task may open the next clip as soon as it has this answer.
         answer(Question::Close, devices::close_status());
     }

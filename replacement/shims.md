@@ -942,7 +942,7 @@ Classification: `linked`. [Declarations](movie_machine/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The handlers in `src/entries.rs`, by their words in stock's table at `0xe6bc28` | stock-ABI export | stock's machine of the recording task, at 0xe83104 | partly | the owned recording task runs the machine | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 21 symbols, 0 definite references) |
 | The requests in `src/requests.rs` and the writer's answers in `src/answers.rs`, at their stock addresses | stock-ABI export | stock's shot control at 0xdddecc, 0xdddf48 and 0xdddf6c, and the clip writer | partly | the owned shot control and clip writer call them as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 8 symbols, 0 definite references) |
-| The calls in `src/stock.rs` | trampoline into retained stock | kernel 0x723a14, 0x723cb8, 0x72503c, the recording task's functions in 0xe4e744 to 0xef97f4, the clip writer's entries in 0x11d886c to 0x11d8b78, and 0x72d334, 0x11d5850, 0x11db3bc, 0x11dbe40 | partly | the owned recording task, image path and clip writer give these as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Import, 50 symbols, 0 definite references) |
+| The calls in `src/stock.rs` | trampoline into retained stock | kernel 0x723a14, 0x723cb8, 0x72503c, the recording task's functions in 0xe4e744 to 0xef97f4, the clip writer's entries in 0x11d886c to 0x11d8b78, and 0x72d334, 0x11d5850, 0x11db3bc, 0x11dbe40 | partly | the owned recording task, image path and clip writer give these as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Import, 51 symbols, 0 definite references) |
 
 ## movie_task
 
@@ -953,7 +953,7 @@ Classification: `linked`. [Declarations](movie_task/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The six entries in `src/messages.rs`, at the stock addresses of the clip writer | stock-ABI export | the handlers of `movie_machine`, and stock's callers at 0xe71e74, 0xe7220c and 0xe7237c | partly | `movie_machine` calls them as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Export, 6 symbols, 0 definite references) |
-| The calls in `src/stock.rs` | trampoline into retained stock | stock's machine, timer, interrupt, serial, cache and file services, the stream copy, the thumbnail and the header code that makes the Exif block | partly | the owned kernel, file backend and Exif block give these as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Import, 42 symbols, 0 definite references) |
+| The calls in `src/stock.rs` | trampoline into retained stock | stock's machine, timer, interrupt, serial, cache and file services, the stream copy, the thumbnail and the header code that makes the Exif block | partly | the owned kernel, file backend and Exif block give these as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Import, 45 symbols, 0 definite references) |
 
 ## next_name
 

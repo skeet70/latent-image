@@ -35,6 +35,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | WIRELESS TRANSFER, all three rows | connects to a phone | shows stock's "CONNECTION LOST" and returns to the photo (`closed_requests`) | image |
 | HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
 | A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
+| A clip's end | the last 51 ms have no sound in the emulator's clip | sound up to the last picture (`movie`) | written |
 | The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
 | The camera starts with another card, without one, or with one another camera wrote | keeps his settings | starts with the settings the stock firmware saved last; the screen says that settings are not kept | written |
 | Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |

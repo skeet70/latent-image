@@ -82,6 +82,7 @@ SECTIONS
   .front : { *(.text.*7devices6follow* .text.*4tags* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
   .middle : { *(.text.*5sound* .text.*4clip* .text.*4card*) } > MIDDLE
   .sound_front : { *(.text.*13engine_notice* .text.*7picture* .text.*6engine*) } > SOUND_FRONT
+  .ended : { KEEP(*(.data.ended)) } > SOUND_END
   .sound_end : { *(.text.*8messages7receive*) } > SOUND_END
   .sound_body : { *(.text.*4file*) } > SOUND_BODY
   .sound_body_data : { *(.rodata..L*) } > SOUND_BODY
@@ -100,3 +101,4 @@ ASSERT(xm1_movie_task_picture == 0x11d8a38, "picture moved")
 ASSERT(xm1_movie_task_stop == 0x11d8b28, "stop moved")
 ASSERT(xm1_movie_task_close == 0x11d8b78, "close moved")
 ASSERT(SIZEOF(.forbidden) == 0, "state that is not in the image")
+ASSERT(xm1_movie_task_ended == 0x6eb120, "the words for the screen moved")

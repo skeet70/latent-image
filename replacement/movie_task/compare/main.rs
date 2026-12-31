@@ -444,10 +444,15 @@ fn record<'a>(film: &'a Film, stock: &'a Stock, owned: &'a Stock) -> [Side<'a>; 
         let mut side = Side::new(machine, is_stock, film);
         machine.set_register(BANK_CONTROL, 0);
         side.show_position();
+        let clips = machine.words(ENDED + 4, 1)[0];
         side.record();
+        assert!(is_stock || machine.words(ENDED, 2) == [0, clips + 1], "the screen is told {:?}", machine.words(ENDED, 2));
         side
     })
 }
+
+/// Our words for the screen: ended as asked, and once more.
+const ENDED: u32 = 0x006e_b120;
 
 fn requests(side: Side) -> Requests {
     let answers = side.answers.iter().map(|(name, status)| vec![name.len() as u32, *status]);
