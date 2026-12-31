@@ -3,6 +3,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/shared.rs"])
+
 _MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
     "//replacement/lens_transport:src/frame.rs",
     "//replacement/lens_transport:src/state.rs",

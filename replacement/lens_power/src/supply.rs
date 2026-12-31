@@ -37,6 +37,9 @@ pub(crate) struct Start { pub(crate) first: bool, pub(crate) second: bool }
 #[repr(u32)]
 pub(crate) enum Contacts { Fitting = 0, Refused = 1, Alternate = 2 }
 
+const DETECTION: u32 = 1 << 4;
+const ATTENTION: u32 = 1 << 7;
+const PORT0_WITH_LENS: u32 = 0xc000_4000;
 const SUPPLY: u32 = 1 << 14;
 const LOGIC: u32 = 1 << 15;
 const SIGNAL: u32 = 1 << 12;
@@ -61,7 +64,7 @@ pub(crate) fn switch_on(pins: &mut impl Pins, start: Start) -> Contacts {
     match contacts {
         Contacts::Fitting => {
             pins.store(Port2Level, high(LOGIC));
-            pins.store(Port0Function, 0xc000_4000);
+            select_port0(pins);
             if !start.second { hold_signal(pins, high(SIGNAL)); }
             for (register, value) in [(Port13Pull, 0x3_0001), (Port13Direction, 0x100_0100), (Port13Function, 0x30_0010), (Port13Direction, 0x4_0004), (Port13Function, 0xc00_0400), (Port13Direction, 0x20_0000)] {
                 pins.store(register, value);
@@ -82,8 +85,8 @@ const ALTERNATE_LEVELS: Levels = Levels { attention: None, line8: false, line2: 
 
 /// `signal` is the level at which the signal pin does not fit.
 fn fits(pins: &mut impl Pins, signal: Option<bool>, levels: Levels) -> bool {
-    let detected = pins.load(Port0Input) & 1 << 4 == 0;
-    let attention = levels.attention.is_none_or(|level| (pins.load(Port0Input) & 1 << 7 != 0) == level);
+    let detected = detected(pins);
+    let attention = levels.attention.is_none_or(|level| attention_low(pins) != level);
     let signal = signal.is_none_or(|unfit| (pins.load(Port2Input) & SIGNAL != 0) != unfit);
     let line8 = (pins.load(Port13Input) & 1 << 8 != 0) == levels.line8;
     let line2 = (pins.load(Port13Input) & 1 << 2 != 0) == levels.line2;
@@ -107,12 +110,17 @@ pub(crate) fn release_drive(pins: &mut impl Pins, start: Start) {
 /// Before the first command.
 pub(crate) fn confirm(pins: &mut impl Pins, start: Start) { if start.second { hold_signal(pins, high(SIGNAL)); } }
 
-/// Takes the link's pins and the supply away. Nothing asks whether the lens still moves.
-pub(crate) fn switch_off(pins: &mut impl Pins) {
+/// Takes the supply away. Nothing asks whether the lens still moves. `rest` follows.
+pub(crate) fn cut(pins: &mut impl Pins) {
     pins.store(Port2Level, low(LOGIC));
     pins.store(Port2Level, low(SUPPLY));
-    rest(pins);
 }
+
+/// The lens pulls this line while it is on the camera.
+pub(crate) fn detected(pins: &mut impl Pins) -> bool { pins.load(Port0Input) & DETECTION == 0 }
+/// The alternate contacts, with the attention line low.
+pub(crate) fn attention_low(pins: &mut impl Pins) -> bool { pins.load(Port0Input) & ATTENTION == 0 }
+pub(crate) fn select_port0(pins: &mut impl Pins) { pins.store(Port0Function, PORT0_WITH_LENS); }
 
 /// The pins without a lens.
 pub(crate) fn rest(pins: &mut impl Pins) {

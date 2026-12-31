@@ -32,7 +32,10 @@ extern "C" fn xm1_lens_power_release(first: u32, second: u32) { supply::release_
 #[no_mangle]
 extern "C" fn xm1_lens_power_confirm(first: u32, second: u32) { supply::confirm(&mut Controller, start(first, second)); }
 #[no_mangle]
-extern "C" fn xm1_lens_power_off() { supply::switch_off(&mut Controller); }
+extern "C" fn xm1_lens_power_off() {
+    supply::cut(&mut Controller);
+    supply::rest(&mut Controller);
+}
 fn start(first: u32, second: u32) -> Start { Start { first: first != 0, second: second != 0 } }
 
 extern "C" { fn xm1_no_panic_is_reachable() -> !; }

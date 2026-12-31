@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Stock's memory of the watch, the pin controller, the link's requests and the kernel, and the entries stock calls."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
