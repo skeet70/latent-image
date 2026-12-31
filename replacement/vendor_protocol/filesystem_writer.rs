@@ -114,10 +114,14 @@ struct Open {
     clip: Option<clip::Clip>,
 }
 
-struct Found {
+struct Found { place: Place, free: Free }
+/// Between the steps of an open. On the stack it would lie below every search.
+struct Looked {
     name: [u8; 11],
-    place: Place,
-    free: Free,
+    /// The FAT folder's last cluster, if it can take another one.
+    last: Option<Cluster>,
+    exfat: Option<(ExfatAllocation, Folder)>,
+    found: Option<Found>,
 }
 enum Place {
     /// The entry, or the folder's last cluster if it can take another one.
@@ -133,6 +137,7 @@ pub struct PictureWriter {
     open: Option<Open>,
     /// The card whose exFAT bitmap was checked against its files.
     checked: Option<Insertions>,
+    looked: Looked,
     taken: u32,
     folder: MediaPath,
     dcim: MediaPath,
@@ -150,7 +155,7 @@ impl Default for PictureWriter { fn default() -> Self { Self::new() } }
 impl PictureWriter {
     pub const fn new() -> Self {
         Self {
-            open: None, checked: None, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
+            open: None, checked: None, looked: Looked { name: [0; 11], last: None, exfat: None, found: None }, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
             tail: [0; SECTOR], compared: Compared::new(), batch: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; BATCH],
         }
     }
@@ -166,8 +171,14 @@ impl PictureWriter {
     /// `insertions` was read before the mount that gave `layout`. `folder` is one of `DCIM` and has to exist. `partner` may exist:
     /// the file of the same picture that was saved before.
     pub fn open(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
-        let found = self.look(card, insertions, &layout, folder, name, partner)?;
-        let Found { name, place, mut free } = found;
+        self.look(card, insertions, &layout, folder, name, partner)?;
+        self.begin(card, insertions, layout)
+    }
+
+    #[inline(never)]
+    fn begin(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout) -> Result<(), SaveError> {
+        let Found { place, mut free } = self.looked.found.take().ok_or(SaveError::NotOpen)?;
+        let name = self.looked.name;
         let (place, pass) = match place {
             Place::Fat(Ok(place)) => (place, None),
             Place::Fat(Err(last)) => (self.grow(card, &layout, insertions, last.ok_or(SaveError::FolderFull)?, &mut free)?, None),
@@ -179,17 +190,23 @@ impl PictureWriter {
 
     /// Whether [`Self::open`] would find the name free and room for it in the folder. Writes nothing.
     pub fn check(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str) -> Result<(), SaveError> {
-        let mut found = self.look(card, insertions, &layout, folder, name, None)?;
+        self.look(card, insertions, &layout, folder, name, None)?;
+        self.has_room(card, insertions, &layout)
+    }
+
+    #[inline(never)]
+    fn has_room(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout) -> Result<(), SaveError> {
+        let mut found = self.looked.found.take().ok_or(SaveError::NotOpen)?;
         match found.place {
             Place::Fat(Ok(_)) | Place::ExFat { room: Room { at: Some(_), .. }, .. } => return Ok(()),
-            Place::Fat(Err(last)) => match entry_in_both(card, &layout, last.ok_or(SaveError::FolderFull)?, &mut self.pages) {
+            Place::Fat(Err(last)) => match entry_in_both(card, layout, last.ok_or(SaveError::FolderFull)?, &mut self.pages) {
                 Err(TableError::CopiesDiffer) => return Err(SaveError::FolderFull),
                 end => { end.map_err(|error| table_error(card, insertions, error))?; }
             },
             Place::ExFat { .. } if !EXFAT => return Err(SaveError::Unsupported),
             Place::ExFat { folder, .. } => if !folder.can_grow(card, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))? { return Err(SaveError::FolderFull); },
         }
-        next_free(card, &layout, insertions, &mut found.free, &mut self.pages).map(|_| ())
+        next_free(card, layout, insertions, &mut found.free, &mut self.pages).map(|_| ())
     }
 
     fn admit(&self, card: &mut impl Card, insertions: Insertions, layout: &Layout) -> Result<(), SaveError> {
@@ -200,27 +217,36 @@ impl PictureWriter {
         Ok(())
     }
 
-    fn look(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<Found, SaveError> {
+    #[inline(never)]
+    fn look(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
         self.admit(card, insertions, layout)?;
-        let Self { folder: path, dcim, wanted, search, .. } = self;
+        let Self { folder: path, dcim, wanted, search, looked, .. } = self;
         path.set(folder).map_err(|error| catalog_error(card, insertions, error))?;
         dcim.set(DCIM).map_err(|error| catalog_error(card, insertions, error))?;
         wanted.set(name).map_err(|error| catalog_error(card, insertions, error))?;
-        let name = wanted.plain_short().ok_or(SaveError::Unsupported)?;
-        let exfat = if EXFAT && layout.kind == FatKind::ExFat { Some(exfat_folder(card, layout, insertions, path, dcim, wanted, search)?) } else { None };
-        let last = if exfat.is_none() { own_folder(card, layout, insertions, path, dcim, search)? } else { None };
+        looked.name = wanted.plain_short().ok_or(SaveError::Unsupported)?;
+        if EXFAT && layout.kind == FatKind::ExFat { exfat_folder(card, layout, insertions, path, dcim, wanted, search, &mut looked.exfat)?; } else { looked.last = own_folder(card, layout, insertions, path, dcim, search)?; }
         if taken(card, layout, insertions, path, wanted, search)? { return Err(SaveError::NameTaken); }
-        if let Some(other) = other_file(&name).filter(|other| partner != Some(other.as_str())) {
+        if let Some(other) = other_file(&looked.name).filter(|other| partner != Some(other.as_str())) {
             wanted.set(other.as_str()).map_err(|error| catalog_error(card, insertions, error))?;
             if taken(card, layout, insertions, path, wanted, search)? { return Err(SaveError::NameTaken); }
         }
-        if let Some((bitmap, folder)) = exfat {
+        if let Some((bitmap, _)) = self.looked.exfat.filter(|_| EXFAT) { self.check_bitmap(card, layout, insertions, bitmap)?; }
+        self.find_place(card, insertions, layout)
+    }
+
+    #[inline(never)]
+    fn find_place(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout) -> Result<(), SaveError> {
+        if let Some((bitmap, folder)) = self.looked.exfat.take().filter(|_| EXFAT) {
             let room = room(card, layout, &folder, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))?;
-            return Ok(Found { name, place: Place::ExFat { folder, room }, free: self.free_bits(card, layout, insertions, bitmap)? });
+            self.looked.found = Some(Found { place: Place::ExFat { folder, room }, free: self.free_bits(card, layout, insertions, bitmap)? });
+            return Ok(());
         }
+        let Self { folder: path, search, .. } = self;
         let place = Catalog::new(card, *layout, path.drive()).and_then(|mut catalog| catalog.free_entry(path, search.entry()));
         let place = place.map_err(|error| catalog_error(card, insertions, error))?;
-        Ok(Found { name, place: Place::Fat(place.ok_or(last)), free: Free::Tables(FreeClusters::new()) })
+        self.looked.found = Some(Found { place: Place::Fat(place.ok_or(self.looked.last)), free: Free::Tables(FreeClusters::new()) });
+        Ok(())
     }
 
     /// Makes the picture folder, and `DCIM` before it on a card that has none.
@@ -426,16 +452,18 @@ impl PictureWriter {
         change(card, layout, insertions, sector, permit, cause, &mut self.tail, &mut self.compared)
     }
 
-    /// The bitmap is checked once for each card that is put in.
+    /// Once for each card that is put in.
+    fn check_bitmap(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<(), SaveError> {
+        if self.checked == Some(insertions) { return Ok(()); }
+        if !check(card, layout, bitmap, &mut self.pages).map_err(|error| catalog_error(card, insertions, error))? { return Err(SaveError::NeedsCheck); }
+        self.checked = Some(insertions);
+        Ok(())
+    }
+
     #[inline(never)]
     fn free_bits(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<Free, SaveError> {
-        let failed = |card: &mut _, error| catalog_error(card, insertions, error);
-        if self.checked != Some(insertions) {
-            if !check(card, layout, bitmap, &mut self.pages).map_err(|error| failed(card, error))? { return Err(SaveError::NeedsCheck); }
-            self.checked = Some(insertions);
-        }
         let wanted = ROOM_BYTES.div_ceil(u32::from(layout.cluster_sectors) * SECTOR as u32);
-        FreeBits::new(card, layout, bitmap, wanted, &mut self.pages).map(Free::Bits).map_err(|error| failed(card, error))
+        FreeBits::new(card, layout, bitmap, wanted, &mut self.pages).map(Free::Bits).map_err(|error| catalog_error(card, insertions, error))
     }
 
     /// `room` says where, or the folder grows.
@@ -488,6 +516,7 @@ impl PictureWriter {
         let failed = |card: &mut _, error| catalog_error(card, insertions, error);
         let bitmap = bitmap_of(card, layout).map_err(|error| failed(card, error))?;
         let root = Folder::root(card, layout, &bitmap).map_err(|error| failed(card, error))?;
+        self.check_bitmap(card, layout, insertions, bitmap)?;
         let mut free = self.free_bits(card, layout, insertions, bitmap)?;
         let dcim = match resolve(card, layout, insertions, &self.dcim, &mut self.search) {
             Err(SaveError::NoFolder) => {
@@ -648,7 +677,7 @@ fn missing<T>(card: &mut impl Card, layout: &Layout, insertions: Insertions, err
 
 /// The volume's bitmap and the picture folder, with every cluster on the way to it in use.
 #[inline(never)]
-fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, dcim: &mut MediaPath, name: &EntryName, search: &mut NameSearch) -> Result<(ExfatAllocation, Folder), SaveError> {
+fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, dcim: &mut MediaPath, name: &EntryName, search: &mut NameSearch, found: &mut Option<(ExfatAllocation, Folder)>) -> Result<(), SaveError> {
     let checked = |card: &mut _, error| catalog_error(card, insertions, error);
     let bitmap = bitmap_of(card, layout).map_err(|error| checked(card, error))?;
     Folder::root(card, layout, &bitmap).map_err(|error| checked(card, error))?;
@@ -658,8 +687,8 @@ fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, f
     }
     Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;
     if let Err(error) = resolve(card, layout, insertions, folder, search) { return missing(card, layout, insertions, error, dcim, name, search); }
-    let folder = Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;
-    Ok((bitmap, folder))
+    *found = Some((bitmap, Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?));
+    Ok(())
 }
 
 fn shorten(file: &mut Open, runs: &mut [Run; MAX_RUNS], bytes: u64) {

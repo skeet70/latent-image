@@ -162,6 +162,9 @@ impl Cursor {
     pub(crate) fn chain(first:Cluster)->Self { Self {cluster:Some(first),ended:false,..Self::NONE} }
     fn directory(entry:&Entry)->Self { Self {cluster:Some(entry.first_cluster),fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:if entry.contiguous {Some(entry.size.0/32)}else{None},contiguous:entry.contiguous,ended:false} }
     pub(crate) fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
+        let mut raw=[0;32];Ok(self.raw_into(io,layout,&mut raw)?.map(|location|(raw,location)))
+    }
+    fn raw_into(&mut self,io:&mut impl SectorIo,layout:&Layout,raw:&mut [u8;32])->Result<Option<EntryLocation>,CatalogError> {
         if self.ended || self.remaining==Some(0) {return Ok(None);}
         let entries=u32::from(layout.sector_bytes)/32;
         if self.cluster.is_some() && self.index>=entries*u32::from(layout.cluster_sectors) {
@@ -173,9 +176,9 @@ impl Cursor {
         if self.cluster.is_none() && self.index>=self.fixed_entries {self.ended=true;return Ok(None);}
         let first=match self.cluster {Some(cluster)=>cluster_sector(layout,cluster)?,None=>self.fixed_sector};
         let sector=Sector(first.0.checked_add(self.index/entries).ok_or(CatalogError::CorruptChain)?);let offset=(self.index%entries)*32;
-        let mut raw=[0;32];io.read_bytes(sector,offset as usize,&mut raw)?;self.index+=1;
+        io.read_bytes(sector,offset as usize,raw)?;self.index+=1;
         if let Some(left)=&mut self.remaining {*left-=1;}
-        Ok(Some((raw,EntryLocation {sector,offset:offset as u16})))
+        Ok(Some(EntryLocation {sector,offset:offset as u16}))
     }
 }
 fn le16(raw:&[u8],offset:usize)->u16 {u16::from_le_bytes([raw[offset],raw[offset+1]])}
@@ -189,34 +192,60 @@ fn short_name(raw:&[u8;32],name:&mut EntryName) {
         for index in start..end {let mut byte=raw[index];if index==0 && byte==5 {byte=0xe5;}if lower {byte=byte.to_ascii_lowercase();}name.units[usize::from(name.length)]=u16::from(byte);name.length+=1;}
     }
 }
+/// As [`next_entry`] for exFAT. One entry is held at a time, because a camera task's stack is small.
+#[inline(never)]
+fn next_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
+    let mut raw=[0;32];
+    loop {
+        let before=*cursor;
+        match (read_set(io,layout,cursor,&mut raw,entry),&mut *damaged) {
+            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) => {
+                **count+=1;
+                // A damaged count may reach into the next set.
+                *cursor=before;
+                while cursor.raw_into(io,layout,&mut raw)?.is_some() {if raw[0]==0x85 {break;}}
+            }
+            (result,_)=>return result,
+        }
+    }
+}
+fn read_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,raw:&mut [u8;32],entry:&mut Entry)->Result<bool,CatalogError> {
+    let add=|sum:u16,byte:&u8|sum.rotate_right(1).wrapping_add(u16::from(*byte));
+    loop {
+        entry.position=*cursor;
+        let Some(location)=cursor.raw_into(io,layout,raw)? else {return Ok(false)};
+        if raw[0]==0 {cursor.ended=true;return Ok(false);}
+        entry.location=location;
+        if raw[0]==0x85 {break;}
+    }
+    entry.delete_position=entry.position;entry.long_count=0;
+    entry.attributes=Attributes(le16(raw,4));entry.created=FatTimestamp(le32(raw,8));entry.modified=FatTimestamp(le32(raw,12));
+    let (count,wanted)=(raw[1],le16(raw,2));if count<2 {return Err(CatalogError::CorruptEntry);}
+    let mut sum=raw[4..].iter().fold(raw[..2].iter().fold(0,add),add);
+    cursor.raw_into(io,layout,raw)?.ok_or(CatalogError::CorruptEntry)?;
+    if raw[0]!=0xc0 {return Err(CatalogError::CorruptEntry);}
+    let length=usize::from(raw[3]);if length==0 || usize::from(count)-1<length.div_ceil(15) {return Err(CatalogError::CorruptEntry);}
+    sum=raw.iter().fold(sum,add);
+    entry.first_cluster=Cluster(le32(raw,20));entry.size=FileSize(le64(raw,24));entry.valid_size=FileSize(le64(raw,8));entry.contiguous=raw[1]&2!=0;
+    let name=&mut entry.name;name.units.fill(0);name.length=raw[3];let mut written=0;
+    for _ in 1..count {
+        cursor.raw_into(io,layout,raw)?.ok_or(CatalogError::CorruptEntry)?;
+        sum=raw.iter().fold(sum,add);
+        if raw[0]==0xc1 {for index in 0..15 {if written<length {name.units[written]=le16(raw,2+2*index);written+=1;}}}
+        else if raw[0]&0xe0!=0xe0 {return Err(CatalogError::CorruptEntry);}
+    }
+    if written!=length || sum!=wanted || entry.valid_size.0>entry.size.0 {return Err(CatalogError::CorruptEntry);}
+    Ok(true)
+}
+
 /// False at the directory's end. `entry` holds an entry only after true.
+#[inline(never)]
 fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut Entry)->Result<bool,CatalogError> {
     let Entry {name,..}=entry;name.units.fill(0xffff);name.length=0;let mut expected=0;let mut checksum=0;let mut delete_position=*cursor;let mut long_count=0;
     loop {
         let position=*cursor;
         let Some((raw,location))=cursor.raw(io,layout)? else {return Ok(false)};
         if raw[0]==0 {cursor.ended=true;return Ok(false);}
-        if EXFAT && layout.kind==FatKind::ExFat {
-            if raw[0]!=0x85 {continue;}
-            let count=raw[1]; if count<2 {return Err(CatalogError::CorruptEntry);}
-            let (stream,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
-            if stream[0]!=0xc0 {return Err(CatalogError::CorruptEntry);}
-            let length=usize::from(stream[3]);if length==0 || usize::from(count)-1<length.div_ceil(15) {return Err(CatalogError::CorruptEntry);}
-            name.units.fill(0);name.length=stream[3];let mut written=0;
-            let mut sum=0u16;for (index,byte) in raw.iter().enumerate() {if index!=2 && index!=3 {sum=sum.rotate_right(1).wrapping_add(u16::from(*byte));}}
-            for byte in stream {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}
-            for _ in 1..count {
-                let (secondary,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
-                for byte in secondary {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}
-                if secondary[0]==0xc1 {for index in 0..15 {if written<length {name.units[written]=le16(&secondary,2+2*index);written+=1;}}}
-                else if secondary[0]&0xe0!=0xe0 {return Err(CatalogError::CorruptEntry);}
-            }
-            if written!=length || sum!=le16(&raw,2) {return Err(CatalogError::CorruptEntry);}
-            if le64(&stream,8)>le64(&stream,24) {return Err(CatalogError::CorruptEntry);}
-            entry.attributes=Attributes(le16(&raw,4));entry.first_cluster=Cluster(le32(&stream,20));entry.size=FileSize(le64(&stream,24));entry.valid_size=FileSize(le64(&stream,8));entry.contiguous=stream[1]&2!=0;
-            entry.location=location;entry.created=FatTimestamp(le32(&raw,8));entry.modified=FatTimestamp(le32(&raw,12));entry.position=position;entry.delete_position=position;entry.long_count=0;
-            return Ok(true);
-        }
         if raw[0]==0xe5 {expected=0;continue;}
         if raw[11]==15 {
             let ordinal=raw[0]&31;if ordinal==0 || ordinal>20 {expected=0;continue;}
@@ -247,18 +276,7 @@ enum Damaged<'a> {
     Count(&'a mut u32),
 }
 fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
-    loop {
-        let before=*cursor;
-        match (read_entry(io,layout,cursor,entry),&mut *damaged) {
-            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) if EXFAT && layout.kind==FatKind::ExFat => {
-                **count+=1;
-                // A damaged count may reach into the next set.
-                *cursor=before;
-                while let Some((raw,_))=cursor.raw(io,layout)? {if raw[0]==0x85 {break;}}
-            }
-            (result,_)=>return result,
-        }
-    }
+    if EXFAT && layout.kind==FatKind::ExFat {next_set(io,layout,cursor,damaged,entry)} else {read_entry(io,layout,cursor,entry)}
 }
 
 /// What a search for a name needs. A small task's stack cannot hold it.
