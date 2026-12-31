@@ -71,6 +71,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The aperture without a lens | F0 or F--- | a dash | image |
 | White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
 | A fault or a warning in live view | small signs and texts | one banner that says what is wrong and what to do (`ui_interface`) | image |
+| A picture, or one of its files, is not on the card | shows no sign | JPEG NOT SAVED, RAW NOT SAVED or PICTURE LOST, until a key or a half press (`ui_screens`) | written, seen in the emulator |
+| The picture before is still being saved | the lamp shows it | SAVING stands in place of the count, and there is no full press until it is gone (`ui_screens`) | written, seen in the emulator |
+| DISP/BACK in live view | asks for one of stock's displays | goes on at once: values, values with guidelines, focus frame alone (`ui_screens`) | written, seen in the emulator |
+| One of our own tasks reports a fault | no such report | a red banner, and the shutter is held (`ui_screens`) | written, seen in the emulator |
+| The date screen | the same screen | the same; the year stays when the month goes from December to January. Setting the clock needs CLOCK1 (`ui_screens`) | written, seen in the emulator |
 | The camera needs a restart | has no such screen | every control but the power switch is locked, and the screen asks for it (`ui_interface`) | written |
 | The self-timer runs | shows a large number | its own countdown, and BACK stops it (`ui_interface`) | image |
 | AUTO and SR+ | a sign for the recognized scene | no such sign (`ui_interface`) | image |
@@ -90,6 +95,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| The panel goes to a state for which stock has no list of steps (21 of 196 pairs, from or to its alternate states 6 and 7) | copies steps past its block without an end (`0x6d3d24`) | reports an error and stays in its state (`panel_task`) | written |
+| Image format 13 while the light is set | stops for good in the task (`0x6d3c20`) | leaves the light as it is (`panel_task`) | written |
+| The three colour bytes the panel's steps copy to the stack (`0x6d0ea0`) | are read and left | are not read (`panel_task`) | written |
+| `0x96bd94` in the panel's block | 0 | the state the running list leads to (`panel_task`) | written |
 | Colour correction (`0xf55aec`, also called by `0x3d01`) for cells more than 2.5 stops above the scene's level | reads on behind its table of tones (`0xf5b220`, 4,096 entries) up to 4.1 stops: two other tables, then other data and code | keeps the last tone. The count of coloured cells it keeps can differ. The corrected level is the same as stock's on Body B's settings in all 6,309 pairs of a sweep over 0 to 7 stops | written |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
@@ -117,6 +126,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | An interrupt line with a negative number | addresses outside table and controller | returns -1 (`rtos_irq_control`) | image |
 | The interrupt mask is restored with I and F moving in opposite directions | one write | up to two; the end state is equal (`rtos_irq_control`) | image |
 | A fast interrupt arrives | pushes on its own stack | takes the lamp code's stack first (KD4c) | written |
+| Where core 0's exceptions put their stacks | interrupts 4 KB from `0x70001000`; abort and undefined 512 B each below `0x70000c00` | interrupts 6 KB from `0x70000800`; abort and undefined 1 KB each below it, in the boot record's old stack (`loader_start`) | written |
 | Core 1's vectors cannot be switched | the call for it stops forever | the journal says "core 1 not switched" and the camera goes on (KD4c) | written |
 | A clock number above 9, or an AV user above 1 | writes past its tables | the clock number returns -30, the AV user stops with panic unit `0x32` (`clocks`) | written |
 | The tick's timer stands still while a clock or the ADC is waited for | waits forever | the wait ends after 1,000 equal readings (`bounded_wait`) | written |
