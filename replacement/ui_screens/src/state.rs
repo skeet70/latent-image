@@ -1,6 +1,7 @@
 use crate::menu::Menu;
 use crate::playback::PlaybackScreen;
 use crate::values::*;
+use settings_table::StoredCode;
 use ui_drawing::Short;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,8 +187,44 @@ pub enum NotKept {
     CardRefused,
     LastChangePending,
     CardTooSlow,
+    /// This card can keep them, and the owner has not agreed yet.
+    NotAgreed,
     /// A reason this version has no words for.
     Other,
+}
+
+/// Whether the card in the camera keeps the settings, for the menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Store {
+    Kept,
+    Saving,
+    /// The owner can have them kept.
+    NotAgreed,
+    NotPossible,
+    NotKept,
+}
+
+impl Store {
+    /// `saves` while the store works on the owner's wish.
+    pub const fn read(reason: Option<NotKept>, saves: bool) -> Self {
+        match reason {
+            None => Self::Kept,
+            Some(NotKept::LastChangePending) => Self::Saving,
+            Some(NotKept::NotAgreed) if saves => Self::Saving,
+            Some(NotKept::NotAgreed) => Self::NotAgreed,
+            Some(NotKept::NoPlace) => Self::NotPossible,
+            Some(_) => Self::NotKept,
+        }
+    }
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Kept => "ON THE CARD",
+            Self::Saving => "SAVING",
+            Self::NotAgreed => "NOT ON THIS CARD",
+            Self::NotPossible => "NOT POSSIBLE",
+            Self::NotKept => "NOT SAVED",
+        }
+    }
 }
 
 impl NotKept {
@@ -209,8 +246,47 @@ impl NotKept {
             12 => Self::CardRefused,
             13 => Self::LastChangePending,
             14 => Self::CardTooSlow,
+            15 => Self::NotAgreed,
             _ => Self::Other,
         })
+    }
+}
+
+/// What DISP/BACK leaves on live view.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LiveMarks {
+    #[default]
+    Values,
+    ValuesAndLines,
+    /// The focus frame, and what the owner has to know.
+    FrameOnly,
+}
+
+impl LiveMarks {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Values => Self::ValuesAndLines,
+            Self::ValuesAndLines => Self::FrameOnly,
+            Self::FrameOnly => Self::Values,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Guidelines {
+    #[default]
+    ThreeByThree,
+    SixByFour,
+    HdFrame,
+}
+
+impl Guidelines {
+    pub fn from_code(code: StoredCode) -> Self {
+        match code {
+            settings_table::framing_guideline::GRID_24 => Self::SixByFour,
+            settings_table::framing_guideline::HD_FRAMING => Self::HdFrame,
+            _ => Self::ThreeByThree,
+        }
     }
 }
 
@@ -222,6 +298,10 @@ pub struct LiveView {
     pub battery: Battery,
     pub readiness: Readiness,
     pub not_kept: Option<NotKept>,
+    /// The last picture is on its way to the card, and a full press is refused.
+    pub saving: bool,
+    pub marks: LiveMarks,
+    pub guidelines: Guidelines,
 }
 
 /// A fault takes the place of the status line and the focus frame.
@@ -323,6 +403,7 @@ pub enum RestartReason {
     ShutterFailed,
     PictureLost,
     LiveViewLost,
+    LiveViewSilent,
 }
 
 /// What stops the shutter, in the words of the owner's manual where it has them.
@@ -404,6 +485,8 @@ impl Release {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CardStatus {
+    /// The last picture is on its way to the card, and a full press is refused.
+    Saving,
     Frames(FramesLeft),
     Fault(Fault),
 }

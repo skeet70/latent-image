@@ -1,5 +1,5 @@
 use input::{FlashLever, InputEvent, InputKind, KeyChange, KeySet, ModePosition, Shutter, ShutterStage, Snapshot, Tick};
-use settings_table::{focus_scale_units, sunlight_mode, PropertyId, StoredCode};
+use settings_table::{focus_scale_units, framing_guideline, sunlight_mode, PropertyId, StoredCode};
 use ui_commit::{Committer, Display};
 use ui_control::{Camera, Command, Controller, PlaybackControls, View};
 use ui_drawing::DisplayList;
@@ -62,7 +62,11 @@ pub trait Body {
     /// Why nothing goes on without a restart.
     fn restart_needed(&self) -> Option<RestartReason>;
     fn fault(&self) -> Option<Fault>;
+    /// Whether the last picture is on its way to the card and a full press is refused.
+    fn is_saving(&self) -> bool;
     fn losses(&self) -> Option<Losses>;
+    /// Whether the settings store turned the last wish down.
+    fn refused_to_keep(&self) -> bool;
     fn request(&mut self, request: Request);
     fn set_screens(&mut self, screens: Screens);
     /// The focus frame that the display hardware lays over both stock's and the owned screens.
@@ -86,6 +90,8 @@ pub struct Session {
     held: bool,
     /// Lost files whose message the owner has closed.
     losses_seen: u32,
+    /// When the settings store was told to use this card.
+    keep_asked: Option<Tick>,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
 }
@@ -167,6 +173,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurem
             RowChange::Shape(size, aspect) => Request::SetPictureShape(size, aspect),
         }),
         Command::ChangeBank(slot, action) => Some(Request::ChangeBank(slot, action)),
+        Command::KeepSettings => Some(Request::KeepSettings),
         Command::Magnify => Some(Request::PushSubDial),
         Command::SetClock(time) => Some(Request::SetClock(time)),
         Command::OpenPlayback => Some(Request::OpenPlayback),
@@ -203,12 +210,16 @@ fn metered(settings: Settings, stock: StockScreen) -> Settings {
     }
 }
 
+fn shown_fault(body: &impl Body) -> Option<Fault> {
+    body.battery().level().is_none().then_some(Fault::BatteryExhausted).or_else(|| body.fault())
+}
+
 /// The screen for `view`. `None` for one this version cannot fill.
-fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen) -> Option<Screen> {
+fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen, store: Store, marks: LiveMarks) -> Option<Screen> {
     let settings = &metered(*settings, stock);
     let level = body.battery().level();
     let battery = level.unwrap_or(Battery::Low);
-    let fault = level.is_none().then_some(Fault::BatteryExhausted).or_else(|| body.fault());
+    let fault = shown_fault(body);
     let frames = FramesLeft::from_count(body.frames_left(frames_word(settings.format)));
     Some(match view {
         View::LiveView => Screen::LiveView(LiveView {
@@ -216,6 +227,9 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
             gain: settings.gain,
             battery,
             not_kept: body.not_kept(),
+            saving: body.is_saving(),
+            marks,
+            guidelines: Guidelines::from_code(body.property(framing_guideline::ID)),
             readiness: match fault {
                 Some(fault) => Readiness::Blocked(fault),
                 None => Readiness::Ready {
@@ -238,10 +252,14 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
             },
         }),
         View::Control(focus) => {
-            let card = fault.map_or(CardStatus::Frames(frames), CardStatus::Fault);
+            let card = match fault {
+                Some(fault) => CardStatus::Fault(fault),
+                None if body.is_saving() => CardStatus::Saving,
+                None => CardStatus::Frames(frames),
+            };
             Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
         }
-        View::Menu(focus) => Screen::Menu(Menu::read(focus, settings, body.clock(), body.bank(), |property| body.property(property))),
+        View::Menu(focus) => Screen::Menu(Menu::read(focus, settings, body.clock(), body.bank(), store, |property| body.property(property))),
         View::FocusArea(area) => Screen::FocusArea(area),
         View::NotInThisVersion(position) => Screen::NotInThisVersion(position),
         View::DialUnknown => Screen::DialUnknown,
@@ -251,7 +269,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -293,10 +311,14 @@ impl Session {
             }
         }
         let Some(settings) = self.settings(body) else { return };
+        let store = self.store(body, event.at);
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), magnified: body.stock_screen() == StockScreen::Magnified, clock: body.clock(), bank: body.bank(), stored: &|property| body.property(property) };
+        let camera = Camera { settings: &settings, focus_area: focus_area(body), magnified: body.stock_screen() == StockScreen::Magnified, clock: body.clock(), bank: body.bank(), store, stored: &|property| body.property(property) };
         let command = controller.handle(event, &camera, || snapshot(body.mode()));
         if let Some(command) = command {
+            if command == Command::KeepSettings {
+                self.keep_asked = Some(event.at);
+            }
             perform(body, &settings, command, &mut self.measurement);
         }
     }
@@ -344,6 +366,13 @@ impl Session {
         Some(())
     }
 
+    fn store(&self, body: &impl Body, now: Tick) -> Store {
+        /// A write that began has ended by then, and one that did not begin says nothing.
+        const LONGEST: u32 = 1000;
+        let saves = self.keep_asked.is_some_and(|at| now.0.wrapping_sub(at.0) < LONGEST) && !body.refused_to_keep();
+        Store::read(body.not_kept(), saves)
+    }
+
     /// `None` where stock's screen belongs on the display.
     #[inline(never)]
     fn show(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
@@ -370,14 +399,14 @@ impl Session {
         let mut settings = self.settings(body)?;
         let controller = self.controller.get_or_insert_with(|| Controller::new(now, snapshot(body.mode())));
         let command = controller.poll(now);
-        let (view, shoots) = (controller.view(now), controller.shoots());
+        let (view, shoots, marks) = (controller.view(now), controller.shoots(), controller.marks());
         if let Some(command) = command {
             perform(body, &settings, command, &mut self.measurement);
             settings = self.settings(body)?;
         }
         let screen = match body.failed_white_balance() {
             Some(step) if view == View::LiveView => Screen::WhiteBalance(step),
-            _ => screen(body, view, &settings, stock)?,
+            _ => screen(body, view, &settings, stock, self.store(body, now), marks)?,
         };
         screen.lay_out(&mut self.list);
         if let Some(losses) = body.losses().and_then(|losses| losses.after(self.losses_seen)) {
@@ -391,7 +420,8 @@ impl Session {
         }
         self.stock = stock;
         self.put_up(body, now);
-        body.set_screens(Screens::Ours { shoots: shoots && body.battery().level().is_some() });
+        // Stock refuses a press only for the faults it knows itself.
+        body.set_screens(Screens::Ours { shoots: shoots && shown_fault(body).is_none() });
         Some(())
     }
 

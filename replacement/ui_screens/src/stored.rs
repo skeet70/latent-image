@@ -116,20 +116,6 @@ impl Sensitivity {
     }
 }
 
-impl AutoIso {
-    /// The code of `0x141` for AUTO with this maximum.
-    fn limit_code(self) -> StoredCode {
-        use table::iso::*;
-        match self.maximum().number() {
-            ..=400 => AUTO_400,
-            ..=800 => AUTO_800,
-            ..=1600 => AUTO_1600,
-            ..=3200 => AUTO_3200,
-            _ => AUTO_6400,
-        }
-    }
-}
-
 impl ImageFormat {
     pub fn from_codes(files: StoredCode, size: StoredCode, aspect: StoredCode) -> Option<Self> {
         use table::image_quality::*;
@@ -194,6 +180,9 @@ impl Changes {
     }
 }
 
+/// AUTO in stock's list of ISO values. Stock then keeps the code of the limit in use.
+const ISO_AUTO: StoredCode = StoredCode(0x1b);
+
 impl Settings {
     /// What applying `value` commits. Nothing for an entry of the bank, which is a record and not a property.
     pub fn changes(&self, value: Editor, effect: Effect) -> Changes {
@@ -215,7 +204,7 @@ impl Settings {
             Editor::Aperture(value) => at(if manual { table::aperture_manual::ID } else { table::aperture_priority::ID }, value),
             Editor::Shutter(value) => at(if manual { table::shutter_manual::ID } else { table::shutter_priority::ID }, value),
             Editor::Sensitivity(IsoChoice::Fixed(iso)) => of(iso),
-            Editor::Sensitivity(IsoChoice::Auto) => self.auto_iso.map(|auto| Change { property: table::iso::ID, code: auto.limit_code() }),
+            Editor::Sensitivity(IsoChoice::Auto) => Some(Change { property: table::iso::ID, code: ISO_AUTO }),
             Editor::Exposure(value) => of(value),
             Editor::Metering(value) => of(value),
             Editor::Drive(value) => of(value),

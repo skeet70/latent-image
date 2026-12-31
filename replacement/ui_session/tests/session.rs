@@ -37,6 +37,10 @@ struct Camera {
     restart_needed: Option<RestartReason>,
     playing: Option<Playing>,
     losses: Option<Losses>,
+    saving: bool,
+    not_kept: Option<NotKept>,
+    refuses_to_keep: bool,
+    asked_to_keep: u32,
     told: Vec<PlayerCommand>,
     failed_white_balance: Option<WhiteBalanceStep>,
     stock_draws: u32,
@@ -80,6 +84,10 @@ impl Camera {
             restart_needed: None,
             playing: None,
             losses: None,
+            saving: false,
+            not_kept: None,
+            refuses_to_keep: false,
+            asked_to_keep: 0,
             told: Vec::new(),
             failed_white_balance: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
@@ -104,6 +112,7 @@ impl Camera {
             gain: settings.gain,
             battery: Battery::Full,
             not_kept: None,
+            saving: false, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
             readiness: Readiness::Ready {
                 frames: FramesLeft(512),
                 film: settings.film,
@@ -174,6 +183,9 @@ impl Body for Camera {
     fn playing(&self) -> Option<Playing> {
         self.playing
     }
+    fn is_saving(&self) -> bool {
+        self.saving
+    }
     fn losses(&self) -> Option<Losses> {
         self.losses
     }
@@ -196,7 +208,10 @@ impl Body for Camera {
         self.failed_white_balance
     }
     fn not_kept(&self) -> Option<NotKept> {
-        None
+        self.not_kept
+    }
+    fn refused_to_keep(&self) -> bool {
+        self.refuses_to_keep
     }
     fn request(&mut self, request: Request) {
         match Request::from_words(request.words()).expect("a request survives its words") {
@@ -226,6 +241,7 @@ impl Body for Camera {
                 self.properties.insert(CUSTOM_PROGRAM, StoredCode(if slot.index() == 0 { 1 } else { 3 }));
             }
             Request::ChangeBank(..) => {}
+            Request::KeepSettings => self.asked_to_keep += 1,
             Request::OpenPlayback => self.stock = StockScreen::Other,
             Request::OpenMenu => self.stock = StockScreen::Other,
             Request::Player(command) => self.told.push(command),
@@ -441,6 +457,62 @@ fn nothing_is_erased_before_the_player_asks_and_leaving_waits_for_the_end() {
 }
 
 #[test]
+fn a_card_gets_settings_only_after_a_yes_and_can_be_asked_again_after_a_refusal() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.camera.not_kept = Some(NotKept::NotAgreed);
+    bench.press(Key::MenuOk);
+    for key in [Key::Down, Key::Right, Key::Right, Key::Right, Key::MenuOk, Key::Down, Key::Down] {
+        bench.press(key);
+    }
+    let not_yet = bench.camera.panel().clone();
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.camera.asked_to_keep, 0, "NO has the focus");
+    assert!(bench.camera.panel() == &not_yet);
+    let agree = |bench: &mut Bench| {
+        for key in [Key::MenuOk, Key::Right, Key::MenuOk] {
+            bench.press(key);
+        }
+    };
+    agree(&mut bench);
+    assert_eq!(bench.camera.asked_to_keep, 1);
+    let saving = bench.camera.panel().clone();
+    assert!(saving != not_yet);
+    agree(&mut bench);
+    assert_eq!(bench.camera.asked_to_keep, 1, "one wish at a time");
+    bench.camera.refuses_to_keep = true;
+    bench.settle();
+    assert!(bench.camera.panel() == &not_yet);
+    bench.camera.refuses_to_keep = false;
+    bench.now.0 += 2000;
+    bench.settle();
+    assert!(bench.camera.panel() == &not_yet, "SAVING ends by itself");
+    agree(&mut bench);
+    assert_eq!(bench.camera.asked_to_keep, 2);
+    bench.camera.not_kept = None;
+    bench.settle();
+    assert!(bench.camera.panel() != &saving && bench.camera.panel() != &not_yet);
+}
+
+#[test]
+fn saving_is_shown_while_a_press_is_refused_and_goes_by_itself() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let live = bench.camera.panel().clone();
+    for _ in 0..3 {
+        let ready = bench.camera.panel().clone();
+        bench.camera.saving = true;
+        bench.settle();
+        assert!(bench.camera.panel() != &ready);
+        bench.camera.saving = false;
+        bench.settle();
+        assert!(bench.camera.panel() == &ready);
+        bench.press(Key::DispBack);
+        assert!(bench.camera.panel() != &ready, "DISP changes what is shown");
+    }
+    assert!(bench.camera.panel() == &live);
+}
+
+#[test]
 fn a_lost_picture_is_shown_until_a_key_and_the_next_loss_again() {
     let mut bench = Bench::new(ModePosition::Program);
     let live = bench.camera.panel().clone();
@@ -542,16 +614,17 @@ fn manual_focus_shows_the_distance_as_the_ring_turns() {
 }
 
 #[test]
-fn a_fault_is_shown_until_it_ends_and_stock_still_gets_the_shutter() {
+fn a_fault_is_shown_and_keeps_the_shutter_until_it_ends() {
     let mut bench = Bench::new(ModePosition::Program);
     let idle = bench.camera.live_view();
     bench.camera.fault = Some(Fault::CardFull);
     bench.settle();
     assert!(bench.camera.panel() != &idle);
-    assert_eq!(bench.camera.screens, OURS);
+    assert_eq!(bench.camera.screens, Screens::Ours { shoots: false });
     bench.camera.fault = None;
     bench.settle();
     assert!(bench.camera.panel() == &idle);
+    assert_eq!(bench.camera.screens, OURS);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The menu: groups of settings, and a list of rows in each.
 
-use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting};
+use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting, Store};
 use crate::values::{Aspect, Choice, ImageFormat, ImageSize, Stops};
 use crate::stored::{Change, Stored};
 use settings_table::{self as table, PropertyId, StoredCode};
@@ -26,6 +26,8 @@ pub enum Line {
     Clock,
     /// The bank at C.
     Bank,
+    /// Whether the card keeps the settings.
+    Store,
 }
 
 /// A setting with a list of values.
@@ -150,7 +152,7 @@ impl Group {
             Self::Flash => &[Setting(Row::FlashStrength), Setting(Row::RedEye), Setting(Row::SaveOriginal)],
             Self::Lens => &[Setting(Row::ShootWithoutLens), Setting(Row::AdapterLens)],
             Self::Display => &[Setting(Row::Guidelines), Setting(Row::Sunlight)],
-            Self::Camera => &[Line::Clock, Line::Bank, Setting(Row::AutoPowerOff)],
+            Self::Camera => &[Line::Clock, Line::Bank, Line::Store, Setting(Row::AutoPowerOff)],
         }
     }
     fn index(self) -> usize {
@@ -184,6 +186,7 @@ impl Line {
             Self::Setting(row) => row.specification().name,
             Self::Clock => "DATE AND TIME",
             Self::Bank => "SETTINGS AT C",
+            Self::Store => "SAVE SETTINGS",
         }
     }
 }
@@ -367,6 +370,8 @@ pub enum MenuFocus {
     Bank(BankSlot),
     /// What it would do with an entry.
     BankAction(BankSlot, BankAction),
+    /// The question whether this card is to keep the settings, and the answer in focus.
+    KeepSettings(bool),
 }
 
 /// The menu with the values of the open group.
@@ -387,14 +392,16 @@ pub(crate) struct LineState {
 impl Menu {
     const MOST_LINES: usize = 8;
 
-    pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, get: impl Fn(PropertyId) -> StoredCode) -> Self {
+    pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, store: Store, get: impl Fn(PropertyId) -> StoredCode) -> Self {
         let lines = match focus {
             MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) => &[],
             MenuFocus::Line(line) => line.group().lines(),
+            MenuFocus::KeepSettings(_) => Line::Store.group().lines(),
             MenuFocus::Editing(row, _) => Line::Setting(row).group().lines(),
         };
         let state = |line: Line| match line {
             Line::Setting(row) => LineState { line, value: row.word(get(row.property())), locked: row.locked(settings) },
+            Line::Store => LineState { line, value: Some(store.words().into()), locked: None },
             Line::Clock => LineState { line, value: clock.map(date), locked: None },
             Line::Bank => LineState {
                 line,

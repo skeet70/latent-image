@@ -76,7 +76,8 @@ impl Body for Xm1 {
             4 => StockScreen::Focusing,
             39 => StockScreen::HalfPressed,
             // Stock counts one more than it draws.
-            100 => StockScreen::Playback,
+            // A photo, one that is loading, the information, pages of small pictures and a magnified one.
+            100..=139 => StockScreen::Playback,
             54 => StockScreen::WhiteBalances,
             55 => StockScreen::WhiteBalance(WhiteBalanceStep::Aiming),
             56 => StockScreen::WhiteBalance(WhiteBalanceStep::Measured),
@@ -165,6 +166,14 @@ impl Body for Xm1 {
             .or_else(|| CardStop(unsafe { stock(CARD_STOP) }).fault())
             .or_else(|| warnings().fault())
             .or_else(no_lens)
+    }
+    fn refused_to_keep(&self) -> bool {
+        bank::refused()
+    }
+    fn is_saving(&self) -> bool {
+        /// The picture sequence's word. Other images have code there.
+        const SAVING: u32 = 0x40f9_c728;
+        unsafe { stock::<u32>(SAVING) == 1 }
     }
     fn losses(&self) -> Option<Losses> {
         /// Development's words about the last incomplete picture. The last is written last.

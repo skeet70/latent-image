@@ -14,7 +14,7 @@ pub use shutter::{ShutterCommands, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -35,6 +35,8 @@ pub enum Command {
     Set(Row, StoredCode),
     SetClock(DateTime),
     ChangeBank(BankSlot, BankAction),
+    /// Lets the settings store use this card.
+    KeepSettings,
     OpenPlayback,
     /// Stock's menu, for what the owned screens do not have yet.
     OpenMenu,
@@ -50,6 +52,7 @@ pub struct Camera<'a> {
     pub clock: Option<DateTime>,
     /// `None` where nothing keeps it.
     pub bank: Option<Bank>,
+    pub store: Store,
     pub stored: &'a dyn Fn(PropertyId) -> StoredCode,
 }
 
@@ -80,6 +83,7 @@ pub struct Controller {
     place: Place,
     left_on: OpenTile,
     group_left_on: Group,
+    marks: LiveMarks,
     holding: Holding,
     /// Down since before the interface could see them; they do nothing until released.
     stale: KeySet,
@@ -126,6 +130,7 @@ impl Controller {
             place: Place::LiveView,
             left_on: OpenTile::FIRST,
             group_left_on: Group::Exposure,
+            marks: LiveMarks::default(),
             holding: Holding::Nothing,
             stale: snapshot.keys,
         }
@@ -136,6 +141,9 @@ impl Controller {
         self.mode.is_some_and(|mode| excluded(mode).is_none())
     }
 
+    pub fn marks(&self) -> LiveMarks {
+        self.marks
+    }
     pub fn view(&self, now: Tick) -> View {
         match self.mode {
             None if now.since(self.started) < DIAL_TICKS => View::Waiting,
@@ -305,6 +313,10 @@ impl Controller {
                 });
                 None
             }
+            (Place::Menu(MenuFocus::KeepSettings(_)), _) => {
+                self.place = Place::Menu(MenuFocus::KeepSettings(steps > 0));
+                None
+            }
             (Place::FocusArea(area), Dial::Sub) => {
                 self.place = Place::FocusArea(moves::resized(area, steps));
                 None
@@ -345,6 +357,7 @@ impl Controller {
                 Key::SubDial if settings.focus == FocusMode::Manual => return Some(Command::Magnify),
                 // Stock's own choice for the key, and 0.1 has no setting for it.
                 Key::Fn => self.open(settings, Tile::Sensitivity),
+                Key::DispBack => self.marks = self.marks.next(),
                 _ => {}
             },
             Place::Control(ControlFocus::Tile(tile)) if !repeated => match key {
@@ -412,6 +425,14 @@ impl Controller {
                 Some(bank) => MenuFocus::Bank(bank.current()),
                 None => focus,
             },
+            (MenuFocus::Line(Line::Store), Key::MenuOk | Key::SubDial) if camera.store == Store::NotAgreed => MenuFocus::KeepSettings(false),
+            (MenuFocus::KeepSettings(_), Key::Left | Key::Down) => MenuFocus::KeepSettings(false),
+            (MenuFocus::KeepSettings(_), Key::Right | Key::Up) => MenuFocus::KeepSettings(true),
+            (MenuFocus::KeepSettings(keep), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::Store));
+                return keep.then_some(Command::KeepSettings);
+            }
+            (MenuFocus::KeepSettings(_), Key::DispBack) => MenuFocus::Line(Line::Store),
             (MenuFocus::Bank(slot), Key::Up) => MenuFocus::Bank(slot.along(-1)),
             (MenuFocus::Bank(slot), Key::Down) => MenuFocus::Bank(slot.along(1)),
             (MenuFocus::Bank(slot), Key::MenuOk | Key::SubDial) => MenuFocus::BankAction(slot, BankAction::Save),

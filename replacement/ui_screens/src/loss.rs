@@ -116,16 +116,18 @@ impl Losses {
     /// Adds the message to a screen.
     pub fn lay_over(&self, list: &mut DisplayList) {
         list.fill(Rect::new(0, 0, Rect::PANEL.right, 84), Radius::SQUARE, FAULT);
+        let count = Short::default().number(self.count);
+        let after_count = 32 + ITEM.width(count.as_str());
         let (left, title) = match (self.count, self.last) {
             (1, Missing::Picture) => (20, "PICTURE LOST"),
             (1, Missing::Jpeg { .. }) => (20, "JPEG NOT SAVED"),
             (1, Missing::Raw { .. }) => (20, "RAW NOT SAVED"),
             (1, Missing::File) => (20, "FILE NOT SAVED"),
-            (_, Missing::File) => (80, "FILES NOT SAVED"),
-            _ => (80, "PICTURES NOT COMPLETE"),
+            (_, Missing::File) => (after_count, "FILES NOT SAVED"),
+            _ => (after_count, "PICTURES NOT COMPLETE"),
         };
         if self.count != 1 {
-            list.text(at(20, 36), Align::Start, ITEM, TEXT, Short::default().number(self.count));
+            list.text(at(20, 36), Align::Start, ITEM, TEXT, count);
         }
         list.text(at(left, 36), Align::Start, ITEM, TEXT, title);
         list.text(at(20, 68), Align::Start, ROW, TEXT, self.reason.words());

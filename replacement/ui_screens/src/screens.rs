@@ -182,7 +182,18 @@ fn focus_frame(area: FocusArea) -> Rect {
 
 fn live_view(list: &mut DisplayList, view: &LiveView) {
     match view.readiness {
+        Readiness::Ready { focus, .. } if view.marks == LiveMarks::FrameOnly => {
+            focus_marks(list, focus);
+            if view.saving {
+                band(list, 0, 44);
+                list.text(at(700, 30), Align::End, ROW, ACCENT, "SAVING");
+            }
+            return;
+        }
         Readiness::Ready { frames, film, focus } => {
+            if view.marks == LiveMarks::ValuesAndLines {
+                guidelines(list, view.guidelines);
+            }
             band(list, 0, 44);
             let mut end = list.text(at(20, 31), Align::Start, ITEM, TEXT, mode_letter(&view.shooting));
             // A state shows only when it is not the default.
@@ -205,33 +216,64 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                 Some(_) => { list.text(at(end.x + 18, 30), Align::Start, ROW, ACCENT, "NOT SAVED"); }
                 None => list.nothing(),
             }
-            list.text(at(650, 30), Align::End, ROW, if frames.0 == 0 { FAULT } else { TEXT }, Short::default().number(frames.0.into()));
+            let (card, colour) = match frames.0 {
+                _ if view.saving => (Short::default().text("SAVING"), ACCENT),
+                0 => (Short::default().number(0), FAULT),
+                left => (Short::default().number(left.into()), TEXT),
+            };
+            list.text(at(650, 30), Align::End, ROW, colour, card);
             battery(list, at(664, 14), view.battery);
-            match focus {
-                Focus::Auto { area, state } => {
-                    let colour = match state { FocusState::Idle => TEXT, FocusState::Locked => CONFIRMED, FocusState::Failed => FAULT };
-                    list.outline(focus_frame(area), Radius::new(2), Stroke(2), colour);
-                }
-                Focus::Chosen => {
-                    list.fill(Rect::new(342, 239, 36, 2), Radius::SQUARE, TEXT);
-                    list.fill(Rect::new(359, 222, 2, 36), Radius::SQUARE, TEXT);
-                }
-                Focus::Overlaid => list.nothing(),
-                Focus::Manual { area, magnified, units, marks } => {
-                    if magnified {
-                        list.text(at(360, 346), Align::Middle, CAPTION, ACCENT, "MAGNIFIED");
-                    } else {
-                        list.outline(magnifier_frame(area), Radius::new(2), Stroke(2), TEXT);
-                    }
-                    distance_bar(list, units, marks);
-                }
-            }
+            focus_marks(list, focus);
         }
         Readiness::Blocked(fault) => fault_banner(list, fault),
     }
     exposure_line(list, &view.shooting, view.gain.sensitivity());
     if !matches!(view.shooting, Shooting::Automatic { .. }) {
         exposure_scale(list, at(560, 440), 19, pointer(&view.shooting), TEXT);
+    }
+}
+
+fn focus_marks(list: &mut DisplayList, focus: Focus) {
+    match focus {
+        Focus::Auto { area, state } => {
+            let colour = match state { FocusState::Idle => TEXT, FocusState::Locked => CONFIRMED, FocusState::Failed => FAULT };
+            list.outline(focus_frame(area), Radius::new(2), Stroke(2), colour);
+        }
+        Focus::Chosen => {
+            list.fill(Rect::new(342, 239, 36, 2), Radius::SQUARE, TEXT);
+            list.fill(Rect::new(359, 222, 2, 36), Radius::SQUARE, TEXT);
+        }
+        Focus::Overlaid => list.nothing(),
+        Focus::Manual { area, magnified, units, marks } => {
+            if magnified {
+                list.text(at(360, 346), Align::Middle, CAPTION, ACCENT, "MAGNIFIED");
+            } else {
+                list.outline(magnifier_frame(area), Radius::new(2), Stroke(2), TEXT);
+            }
+            distance_bar(list, units, marks);
+        }
+    }
+}
+
+fn guidelines(list: &mut DisplayList, lines: Guidelines) {
+    /// The end of the bar above and the start of the one below.
+    const BARS: (i16, i16) = (44, 412);
+    let (columns, rows): (i16, i16) = match lines {
+        Guidelines::ThreeByThree => (3, 3),
+        Guidelines::SixByFour => (6, 4),
+        Guidelines::HdFrame => {
+            const TOP: i16 = 37;
+            for y in [TOP, Rect::PANEL.bottom - TOP - 1] {
+                list.fill(Rect::new(0, y, Rect::PANEL.right, 1), Radius::SQUARE, GRID_LINE);
+            }
+            return;
+        }
+    };
+    for column in 1..columns {
+        list.fill(Rect::new(Rect::PANEL.right / columns * column, BARS.0, 1, BARS.1 - BARS.0), Radius::SQUARE, GRID_LINE);
+    }
+    for row in 1..rows {
+        list.fill(Rect::new(0, Rect::PANEL.bottom / rows * row, Rect::PANEL.right, 1), Radius::SQUARE, GRID_LINE);
     }
 }
 
@@ -295,6 +337,7 @@ fn restart_words(reason: RestartReason) -> &'static str {
         RestartReason::ShutterFailed => "The shutter failed, and the picture is lost.",
         RestartReason::PictureLost => "The last picture is lost.",
         RestartReason::LiveViewLost => "The last picture is saved.",
+        RestartReason::LiveViewSilent => "Live view does not answer.",
     }
 }
 
@@ -423,6 +466,7 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
     }
     match screen.card {
         CardStatus::Frames(frames) => list.text(at(650, 38), Align::End, ROW, TEXT, Short::default().text("SD ").number(frames.0.into())),
+        CardStatus::Saving => list.text(at(650, 38), Align::End, ROW, ACCENT, "SAVING"),
         CardStatus::Fault(fault) => list.text(at(650, 38), Align::End, ROW, FAULT, fault_words(fault).0),
     };
     battery(list, at(664, 22), screen.battery);
@@ -462,7 +506,7 @@ fn not_kept_words(reason: NotKept) -> &'static str {
         NotKept::CardRefused => "The card did not take the settings",
         NotKept::LastChangePending => "The last change is not saved yet",
         NotKept::CardTooSlow => "The card was too slow. Settings load at the next start",
-        NotKept::Other => "Settings are not saved",
+        NotKept::NotAgreed | NotKept::Other => "Settings are not saved",
     }
 }
 
@@ -580,6 +624,11 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
         MenuFocus::Editing(row, code) => {
             menu_lines(list, menu, Line::Setting(row), row.word(code));
             choices_of(list, 380, row.choices().map(|(choice, word)| (word, choice == code)));
+            "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::KeepSettings(keep) => {
+            menu_lines(list, menu, Line::Store, None);
+            choices_of(list, 380, [("NO".into(), !keep), ("KEEP ON THIS CARD".into(), keep)].into_iter());
             "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
         }
         MenuFocus::Clock(field, time) => {

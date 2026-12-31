@@ -224,6 +224,7 @@ impl Application {
                 Request::Player(command) => self.player.tell(command),
                 Request::UseEntry(slot) => bank::ask(bank::Verb::Use, slot),
                 Request::ChangeBank(slot, action) => bank::ask(action.into(), slot),
+                Request::KeepSettings => bank::keep_settings(),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
                 Request::OpenWhiteBalances => self.due = [Some(StockCode::RIGHT_PRESSED), Some(StockCode::RIGHT_RELEASED)],
                 Request::PushSubDial => self.due = [Some(StockCode::SUB_DIAL_PUSHED), Some(StockCode::SUB_DIAL_RELEASED)],

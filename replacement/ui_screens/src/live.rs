@@ -153,6 +153,7 @@ impl SequenceStop {
             1 => Some(RestartReason::ShutterFailed),
             2 => Some(RestartReason::PictureLost),
             3 => Some(RestartReason::LiveViewLost),
+            5 => Some(RestartReason::LiveViewSilent),
             _ => None,
         }
     }

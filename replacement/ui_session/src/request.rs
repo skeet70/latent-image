@@ -19,6 +19,8 @@ pub enum Request {
     /// Loads an entry of the bank at C.
     UseEntry(BankSlot),
     ChangeBank(BankSlot, BankAction),
+    /// Lets the settings store use this card.
+    KeepSettings,
     OpenPlayback,
     OpenMenu,
     /// Stock's list, as its RIGHT key opens it.
@@ -46,6 +48,7 @@ const WHITE_BALANCES: u32 = 13;
 const OK: u32 = 14;
 const SUB_DIAL: u32 = 15;
 const PLAYER: u32 = 16;
+const KEEP: u32 = 17;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -69,6 +72,7 @@ impl Request {
             Self::OpenWhiteBalances => [WHITE_BALANCES, 0],
             Self::PressOk => [OK, 0],
             Self::PushSubDial => [SUB_DIAL, 0],
+            Self::KeepSettings => [KEEP, 0],
             Self::Player(command) => {
                 let [number, argument] = player_words(command);
                 [PLAYER, number << 16 | u32::from(argument as i16 as u16)]
@@ -102,6 +106,7 @@ impl Request {
             WHITE_BALANCES => Self::OpenWhiteBalances,
             OK => Self::PressOk,
             SUB_DIAL => Self::PushSubDial,
+            KEEP => Self::KeepSettings,
             PLAYER => Self::Player(player_command(word >> 16, word as i16)?),
             _ => return None,
         })

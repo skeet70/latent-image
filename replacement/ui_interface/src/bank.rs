@@ -8,8 +8,9 @@ use crate::application::count_refusal;
 use crate::message::post_to_application;
 use crate::shared::Shared;
 
-/// `verb << 8 | entry`. 0 is free, and the unit frees it.
+/// `verb << 8 | entry`. 0 is free. The unit answers first and frees it then.
 const REQUEST: *mut u32 = 0x012f_8004 as *mut u32;
+const ANSWER: *mut u32 = 0x012f_8008 as *mut u32;
 /// Odd while the unit writes what follows.
 const SEQUENCE: *const u32 = 0x012f_800c as *const u32;
 const STATE: *const State = 0x012f_8010 as *const State;
@@ -70,13 +71,34 @@ impl From<BankAction> for Verb {
 
 /// In the application task, as the unit itself.
 pub fn ask(verb: Verb, slot: BankSlot) {
-    // SAFETY: both words belong to the unit's callers while the request is free, and this task alone asks.
+    if matches!(read(), Shared::Absent) {
+        return count_refusal();
+    }
+    request((verb as u32) << 8 | u32::from(slot.index()));
+}
+
+/// Lets the unit use the card in the camera.
+pub fn keep_settings() {
+    const KEEP: u32 = 5 << 8;
+    request(KEEP);
+}
+
+/// The unit does not begin the last request.
+pub fn refused() -> bool {
+    const NOT_NOW: u32 = 3;
+    // SAFETY: plain memory in every image.
+    unsafe { read_volatile(REQUEST) == 0 && read_volatile(ANSWER) == NOT_NOW }
+}
+
+fn request(word: u32) {
+    // SAFETY: these words belong to the unit's callers while the request is free, and this task alone asks.
     unsafe {
-        if matches!(read(), Shared::Absent) || read_volatile(REQUEST) != 0 {
+        if read_volatile(REQUEST) != 0 {
             return count_refusal();
         }
         write_volatile(NEW_NAME, [0; NAME_BYTES]);
-        write_volatile(REQUEST, (verb as u32) << 8 | u32::from(slot.index()));
+        write_volatile(ANSWER, 0);
+        write_volatile(REQUEST, word);
     }
     post_to_application(ASKED);
 }

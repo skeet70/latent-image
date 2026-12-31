@@ -60,7 +60,7 @@ impl Bench {
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, magnified: self.magnified, clock: self.clock, bank: Some(bank()), stored: &|_| self.stored };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, magnified: self.magnified, clock: self.clock, bank: Some(bank()), store: Store::Kept, stored: &|_| self.stored };
         let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
         Outcome { shutter, command }
     }

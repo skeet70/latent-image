@@ -161,7 +161,7 @@ fn the_exposure_is_read_from_the_file_and_damage_only_leaves_fields_out() {
 #[test]
 fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
     let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
-    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock | Line::Bank => None });
+    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock | Line::Bank | Line::Store => None });
     for row in rows {
         let setting = SETTINGS.get(row.property()).expect("a setting of the table");
         let mut code = row.moved(StoredCode(u16::MAX), 0);
@@ -259,7 +259,7 @@ fn applying_a_value_commits_the_property_of_its_mode() {
     assert_eq!(commits(low, Effect::LowersRange(DynamicRange::Dr100)), [(0x104, 1), (0x141, 8)]);
 }
 
-/// The property service with the table's defaults. Its commit sets AUTO ISO's flag with the ISO code, as stock's does.
+/// The property service with the table's defaults. Its commit treats ISO as stock's at `0xd51e70`: only row 27 is AUTO.
 struct Properties(std::collections::HashMap<u16, StoredCode>);
 
 impl Properties {
@@ -270,7 +270,14 @@ impl Properties {
     fn commit(&mut self, change: Change) {
         self.0.insert(change.property.0, change.code);
         if change.property.0 == 0x141 {
-            self.0.insert(0x146, StoredCode(u16::from(change.code.0 >= 7)));
+            const AUTO_ROW: u16 = 0x1b;
+            let is_fixed = change.code.0 != AUTO_ROW;
+            self.0.insert(0x146, StoredCode(is_fixed.into()));
+            if !is_fixed {
+                // Stock keeps the code of the limit, 6400 down to 400, for the maximum in `0x152`.
+                let limit = [4, 3, 2, 1, 5][usize::from(self.0[&0x152].0)];
+                self.0.insert(0x141, StoredCode(limit));
+            }
         }
     }
     fn read(&self, mode: ExposureMode) -> Result<Settings, Change> {

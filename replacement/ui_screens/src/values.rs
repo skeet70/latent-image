@@ -230,9 +230,6 @@ impl AutoIso {
     pub fn new(default: Iso, maximum: Iso, slowest: ShutterSpeed) -> Self {
         Self { default: default.min(maximum), maximum, slowest }
     }
-    pub(crate) const fn maximum(self) -> Iso {
-        self.maximum
-    }
     pub(crate) fn label(self) -> Label {
         let short = |text: Short, label: Label| text.text(label.as_str());
         let range = short(short(Short::default(), self.default.label()).text("-"), self.maximum.label());
