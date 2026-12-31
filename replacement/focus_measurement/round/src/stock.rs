@@ -283,8 +283,10 @@ pub fn source_strength(parameters: xm1_saclac_interface::Parameters<'_>) -> crat
 /// (0xf32680..0xf32874), auxiliary request (0xf37b34..0xf37bf8) and acquisition request
 /// (0xf35888..0xf35938) builders.
 pub const SNAPSHOT_BYTES: usize = 0x5c4;
+/// The bytes before its grid.
+pub const SNAPSHOT_FIELD_BYTES: usize = 0x118;
 
-pub fn pipeline_snapshot(bytes: &[u8; SNAPSHOT_BYTES]) -> crate::pipeline::PipelineSnapshot {
+pub fn pipeline_snapshot(bytes: &[u8; SNAPSHOT_FIELD_BYTES]) -> crate::pipeline::PipelineSnapshot {
     use crate::pipeline::{GainStep, PipelineSnapshot, PipelineWord, SnapshotStatus, TimingWord};
     let word = |offset: usize| u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
     let half = |offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);

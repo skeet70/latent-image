@@ -63,36 +63,40 @@ impl<M: Memory> ProfileRecords<M> {
     }
 
     pub fn may_read(&self, handle: RecordHandle, group: AccessGroup) -> bool {
-        stock::handle(handle).is_some_and(|handle| {
-            self.is_open(handle) && handle.scope.admits(group) && self.grant(handle, group) & layout::GRANT_READ != 0
-        })
+        stock::handle(handle).is_some_and(|handle| self.reads(handle, group))
+    }
+
+    #[inline]
+    fn reads(&self, handle: Handle, group: AccessGroup) -> bool {
+        self.is_open(handle) && handle.scope.admits(group) && self.grant(handle, group) & layout::GRANT_READ != 0
     }
 
     pub fn may_write(&self, handle: RecordHandle, group: AccessGroup) -> bool {
-        stock::handle(handle).is_some_and(|handle| {
-            self.is_open(handle)
-                && handle.scope.admits(group)
-                && handle.writable
-                && self.grant(handle, group) & layout::GRANT_WRITE != 0
-        })
+        stock::handle(handle).is_some_and(|handle| self.writes(handle, group))
+    }
+
+    #[inline]
+    fn writes(&self, handle: Handle, group: AccessGroup) -> bool {
+        self.is_open(handle) && handle.scope.admits(group) && handle.writable && self.grant(handle, group) & layout::GRANT_WRITE != 0
     }
 
     /// The record a read under `group` lands in.
     pub fn read_record(&self, handle: RecordHandle, group: AccessGroup) -> Result<RecordIndex, Refusal> {
         match stock::handle(handle) {
-            Some(decoded) if self.may_read(handle, group) => self.slot_record(decoded),
+            Some(handle) if self.reads(handle, group) => self.slot_record(handle),
             _ => self.selected(),
         }
     }
 
     fn write_record(&self, handle: RecordHandle, gate: RecordWrite) -> Result<RecordIndex, Refusal> {
+        let decoded = stock::handle(handle);
         let granted = match gate {
             RecordWrite::Selected(group) => return self.read_record(handle, group),
-            RecordWrite::Granted(group) => self.may_write(handle, group),
-            RecordWrite::GrantedAll(groups) => groups.iter().all(|&group| self.may_write(handle, group)),
+            RecordWrite::Granted(group) => decoded.is_some_and(|handle| self.writes(handle, group)),
+            RecordWrite::GrantedAll(groups) => decoded.is_some_and(|handle| groups.iter().all(|&group| self.writes(handle, group))),
         };
-        match stock::handle(handle) {
-            Some(decoded) if granted => self.slot_record(decoded),
+        match decoded {
+            Some(handle) if granted => self.slot_record(handle),
             _ => Err(Refusal::NotGranted),
         }
     }

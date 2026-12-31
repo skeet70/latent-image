@@ -103,8 +103,8 @@ fn the_window_request_places_each_field_and_zeroes_the_unwritten_bytes() {
 #[test]
 fn a_snapshot_reads_each_field_at_its_offset() {
     use crate::pipeline::{GainStep, PipelineWord, SnapshotStatus, TimingWord};
-    use crate::stock::{pipeline_snapshot, SNAPSHOT_BYTES};
-    let mut bytes = [0u8; SNAPSHOT_BYTES];
+    use crate::stock::{pipeline_snapshot, SNAPSHOT_FIELD_BYTES};
+    let mut bytes = [0u8; SNAPSHOT_FIELD_BYTES];
     let mut put = |offset: usize, value: &[u8]| bytes[offset..offset + value.len()].copy_from_slice(value);
     for (offset, word) in [(0, 5u32), (4, 0x40), (8, 0x80), (0xc, 0xc0), (0x10, 0x100), (0x14, 0x140), (0x18, 0x180), (0x34, 0x340), (0x38, 0x380), (0xdc, 0xdc0), (0xe0, 0xe00), (0xe4, 0xe40), (0xe8, 0xe80), (0xec, 0xec0), (0xf4, 0xf40), (0xf8, 0xf80), (0x104, 0x1040), (0x110, 0x1100)] {
         put(offset, &word.to_le_bytes());

@@ -135,10 +135,7 @@ impl<M: Machine> StateMemory for ShotMemory<'_, M> {
             let (source, destination) = (from + offset as u32, to + offset as u32);
             let run = if words_move { plain_words(source).min(plain_words(destination)).min((bytes - offset) / 4) } else { 0 };
             if run != 0 {
-                for word in 0..run as u32 {
-                    let value = self.0.read_u32(source + 4 * word);
-                    self.0.write_u32(destination + 4 * word, value);
-                }
+                self.0.copy_words(destination, source, run);
                 offset += 4 * run;
                 continue;
             }

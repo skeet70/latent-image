@@ -73,25 +73,6 @@ pub fn grid_from_snapshot(grid: &mut AcquisitionGrid, snapshot: &[u8; 0x5c4]) {
     put_word(bytes, 0x4ac, 0x5ffe_d1c4);
 }
 
-/// The grid's three regions the record publishes, each a lead of three words and its body
-/// (0xf33754..0xf337d0).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GridPublication<'a> {
-    pub cells: ([u32; 3], &'a [u8]),
-    pub window: ([u32; 3], &'a [u8]),
-    pub entries: ([u32; 3], &'a [u8]),
-}
-
-pub fn grid_publication(grid: &AcquisitionGrid) -> GridPublication<'_> {
-    let bytes = &grid.0;
-    let lead = |offset: usize| [word(bytes, offset), word(bytes, offset + 4), word(bytes, offset + 8)];
-    GridPublication {
-        cells: (lead(4), &bytes[0x10..0x418]),
-        window: (lead(0x430), &bytes[0x43c..0x458]),
-        entries: (lead(0x45c), &bytes[0x468..0x4ac]),
-    }
-}
-
 pub const ACQUISITION_REQUEST_BYTES: usize = 168;
 
 /// The record at 0x16bfb88 (S1: on the stack). Bytes 0x26..0x28, 0x36..0x38, 0x6d and 0x72..0x74

@@ -57,6 +57,13 @@ pub trait Machine {
     fn write_block(&mut self, address: u32, bytes: &[u8]) {
         for (offset, &byte) in bytes.iter().enumerate() { self.write_u8(address.wrapping_add(offset as u32), byte); }
     }
+    /// Copies `words` words of RAM in ascending order. Both addresses are word aligned, and `to` lies not within the source.
+    fn copy_words(&mut self, to: u32, from: u32, words: usize) {
+        for at in (0..4 * words as u32).step_by(4) {
+            let value = self.read_u32(from + at);
+            self.write_u32(to + at, value);
+        }
+    }
     /// Enters the retained entry at `address` with `arguments` in r0.. and returns r0.
     fn enter(&self, address: u32, arguments: &[usize]) -> u32;
     /// Enters the retained entry at `address` with `arguments`, which may read and write `buffer`.
@@ -153,6 +160,10 @@ impl Machine for Guest {
 
     fn write_block(&mut self, address: u32, bytes: &[u8]) {
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), address as usize as *mut u8, bytes.len()) }
+    }
+
+    fn copy_words(&mut self, to: u32, from: u32, words: usize) {
+        unsafe { core::ptr::copy(from as usize as *const u32, to as usize as *mut u32, words) }
     }
 
     fn enter_client(&self, target: u32, arguments: &[usize], record: Option<ClientRecord>) -> u32 {

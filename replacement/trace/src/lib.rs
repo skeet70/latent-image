@@ -1226,6 +1226,7 @@ impl Budgeted {
 }
 
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
+    if cfg!(xm1_trace_null) { return; }
     let context = resolve(context);
     on_core(|core| {
         trace().record(core, Record { clock: clock(), site, kind, context, words: [a, b] });

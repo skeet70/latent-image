@@ -256,8 +256,10 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
     }
 
     fn publish_grid(&mut self, record: RecordHandle, branch: Branch) {
-        let (cells, window, entries) = boundary::grid_records(&self.services.acquisition.grids[branch_index(branch)]);
-        store!(self, record, shared::group_27::AT_026C, cells); store!(self, record, shared::group_27::AT_0680, window);
+        let cells = boundary::grid_cells(&self.services.acquisition.grids[branch_index(branch)]);
+        store!(self, record, shared::group_27::AT_026C, cells);
+        let (window, entries) = boundary::grid_bounds(&self.services.acquisition.grids[branch_index(branch)]);
+        store!(self, record, shared::group_27::AT_0680, window);
         store!(self, record, shared::group_27::AT_06A8, entries);
     }
 

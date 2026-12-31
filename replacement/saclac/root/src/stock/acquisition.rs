@@ -13,7 +13,7 @@ use xm1_focus_measurement_round::auxiliary::ResourceIndex;
 use xm1_focus_measurement_round::pipeline::{HistoryStatistics, PipelineWord, Statistics, TimingWord};
 use xm1_focus_measurement_round::profile::GridCell;
 use xm1_focus_measurement_round::record::TraceMark;
-use xm1_focus_measurement_round::stock::{SNAPSHOT_BYTES, S1_SAMPLE_BYTES};
+use xm1_focus_measurement_round::stock::{SNAPSHOT_BYTES, SNAPSHOT_FIELD_BYTES, S1_SAMPLE_BYTES};
 use xm1_saclac_interface::bytes::put;
 use xm1_saclac_interface::calc::{AcquisitionGrid, SharedAddress};
 use xm1_saclac_interface::stock::round_acquisition::{SelectionRegion, LIVE_REGION, S1_REGION};
@@ -424,9 +424,11 @@ const fn slot(statistics: Statistics) -> u32 {
 
 pub fn capture(machine: &impl Machine, statistics: Statistics) { enter(machine, 0xfe_a79c, &[word(slot(statistics))]); }
 
-pub fn snapshot(machine: &impl Machine, statistics: Statistics) -> [u8; SNAPSHOT_BYTES] {
-    read_bytes(machine, 0x016f_496c + slot(statistics) * SNAPSHOT_BYTES as u32)
-}
+const fn snapshot_address(statistics: Statistics) -> u32 { 0x016f_496c + slot(statistics) * SNAPSHOT_BYTES as u32 }
+
+pub fn snapshot(machine: &impl Machine, statistics: Statistics) -> [u8; SNAPSHOT_BYTES] { read_bytes(machine, snapshot_address(statistics)) }
+
+pub fn snapshot_fields(machine: &impl Machine, statistics: Statistics) -> [u8; SNAPSHOT_FIELD_BYTES] { read_bytes(machine, snapshot_address(statistics)) }
 
 /// 0xfeaacc(0) prepares slot 0's S1 sample.
 pub fn prepare_s1_sample(machine: &impl Machine) { enter(machine, 0xfe_aacc, &[word(0)]); }
@@ -597,19 +599,21 @@ pub fn enter_rate_hook(machine: &impl Machine, hook: StockCallbackWord, notice: 
     enter(machine, hook.0, &arguments);
 }
 
-/// The three grid setters copy the window's first seven words over the cells' first seven.
-pub fn grid_records(grid: &AcquisitionGrid) -> ([u8; 1044], [u8; 40], [u8; 80]) {
-    let publication = xm1_saclac_interface::stock::round_acquisition::grid_publication(grid);
-    fn packed<const N: usize>((lead, body): ([u32; 3], &[u8])) -> [u8; N] {
-        let mut bytes = [0; N];
-        [0, 4, 8].put(&mut bytes, &lead);
-        bytes[12..].copy_from_slice(body);
-        bytes
-    }
-    let mut cells = packed::<1044>(publication.cells);
-    let window = packed::<40>(publication.window);
-    cells[12..40].copy_from_slice(&window[12..40]);
-    (cells, window, packed(publication.entries))
+/// The record's copy of the grid's cells. The three grid setters copy the window's first seven words over the cells' first
+/// seven after the lead.
+pub fn grid_cells(grid: &AcquisitionGrid) -> [u8; 1044] {
+    let mut cells = [0; 1044];
+    cells.copy_from_slice(&grid.0[4..0x418]);
+    cells[12..40].copy_from_slice(&grid.0[0x43c..0x458]);
+    cells
+}
+
+/// The window and the entries as the record holds them.
+pub fn grid_bounds(grid: &AcquisitionGrid) -> ([u8; 40], [u8; 80]) {
+    let (mut window, mut entries) = ([0; 40], [0; 80]);
+    window.copy_from_slice(&grid.0[0x430..0x458]);
+    entries.copy_from_slice(&grid.0[0x45c..0x4ac]);
+    (window, entries)
 }
 
 pub fn statistics_in_use_word(value: xm1_saclac_profile_records::StatisticsInUse) -> u32 {

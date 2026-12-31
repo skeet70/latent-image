@@ -63,7 +63,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P: StatisticsPeer> Pipeline for Services<M, R, E, P> {
     fn capture(&mut self, statistics: Statistics) { boundary::capture(&self.machine, statistics) }
     fn snapshot(&mut self, statistics: Statistics) -> PipelineSnapshot {
-        xm1_focus_measurement_round::stock::pipeline_snapshot(&boundary::snapshot(&self.machine, statistics))
+        xm1_focus_measurement_round::stock::pipeline_snapshot(&boundary::snapshot_fields(&self.machine, statistics))
     }
     fn timing(&mut self) -> TimingWord { boundary::timing(&self.machine) }
     fn frame_interval(&mut self, timing: TimingWord) -> Option<FrameInterval> { boundary::frame_interval(&self.machine, timing).map(FrameInterval) }
