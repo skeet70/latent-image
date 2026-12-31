@@ -45,6 +45,7 @@ pub struct DateTime {
     second: u8,
 }
 
+#[inline(never)]
 const fn days_in_month(year: u8, month: u8) -> u8 {
     match month {
         2 if year % 4 == 0 => 29,

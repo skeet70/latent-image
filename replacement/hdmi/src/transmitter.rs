@@ -62,8 +62,10 @@ pub struct StageOption(pub bool);
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
-enum State {
+pub enum State {
     Idle = 1,
+    /// The capability channel works.
+    Asking = 2,
     Starting = 4,
     Running = 8,
 }
@@ -75,12 +77,12 @@ const FINAL_MUTE: u32 = 0b100;
 
 const FRAME_WORDS: u32 = 31;
 
-fn change(port: &mut impl Port, register: Register, clear: u32, set: u32) {
+pub(crate) fn change(port: &mut impl Port, register: Register, clear: u32, set: u32) {
     let value = port.read(register);
     port.write(register, value & !clear | set);
 }
 
-fn enter(port: &mut impl Port, state: State) {
+pub fn enter(port: &mut impl Port, state: State) {
     change(port, STATE, 0xf0, (state as u32) << 4);
 }
 
@@ -145,11 +147,21 @@ pub fn show_picture(port: &mut impl Port) {
     change(port, MUTE, PICTURE_MUTE, 0);
 }
 
+/// Stock `0x6d6e2c` for features 1 and 1.
+pub fn hide_picture(port: &mut impl Port) {
+    change(port, MUTE, 0, PICTURE_MUTE);
+}
+
 /// Stock `0x6d5df4`, up to the capability channel's restart.
 pub fn stop(port: &mut impl Port) {
     change(port, MUTE, 0, FINAL_MUTE);
     port.sleep_tick();
     enter(port, State::Idle);
+    rest(port);
+}
+
+/// Stock `0x6d5384`.
+pub fn rest(port: &mut impl Port) {
     for register in [STAGE_POWER, STAGE_44, STAGE_LANES_34, STAGE_LANES_38] {
         port.write(register, 0);
     }

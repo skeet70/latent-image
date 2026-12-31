@@ -55,6 +55,8 @@ pub fn further_blocks(first: &[u8; BLOCK_BYTES]) -> Result<u8, BlockFault> {
 }
 
 impl Capabilities {
+    pub const NONE: Self = Self { interlaced_1080_at_60: false, interlaced_1080_at_50: false, hdmi: false };
+
     /// Takes nothing from a block with a fault.
     pub fn add(self, further: &[u8; BLOCK_BYTES]) -> Result<Self, BlockFault> {
         checked(further)?;

@@ -1,0 +1,146 @@
+{
+  "unit": "input_driver",
+  "summary": "The scan of the keys, dials and shutter button over stock's bodies. It posts stock's codes and shares stock's key table.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "input_driver-01",
+      "shim": "The `xm1_input_entry_*` branches in `entries.S`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's interface, system, standby, strobe and start-up callers, its timer service and its interrupt attach",
+      "owned": "partly",
+      "removal": "the interface takes `Controls` events and the start is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/input_driver:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_input_deliver",
+            "xm1_input_early_start",
+            "xm1_input_entry_6a0bb0",
+            "xm1_input_entry_6a0cc4",
+            "xm1_input_entry_6a0d00",
+            "xm1_input_entry_6a0d40",
+            "xm1_input_entry_6a1ad0",
+            "xm1_input_entry_6a1c50",
+            "xm1_input_entry_6a1e5c",
+            "xm1_input_entry_6a27a8",
+            "xm1_input_entry_6a282c",
+            "xm1_input_entry_6a2d00",
+            "xm1_input_entry_6a2f44",
+            "xm1_input_entry_6a2f58",
+            "xm1_input_entry_6a2f6c",
+            "xm1_input_entry_6a2f80",
+            "xm1_input_entry_6a2f94",
+            "xm1_input_entry_6a33f0",
+            "xm1_input_entry_6a3b4c",
+            "xm1_input_entry_6a406c",
+            "xm1_input_is_settled",
+            "xm1_input_release_all",
+            "xm1_input_scan",
+            "xm1_input_scan_dials",
+            "xm1_input_set_combination",
+            "xm1_input_set_repeat",
+            "xm1_input_set_settled",
+            "xm1_input_set_voltage_profile",
+            "xm1_input_shutter",
+            "xm1_input_start",
+            "xm1_input_start_dials",
+            "xm1_input_supply_state"
+          ],
+          "contract": "replacement/input_driver/in-place.ld",
+          "requirement": "The entries, timer callbacks and interrupt handlers stock branches to, with stock's arguments and results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "input_driver-02",
+      "shim": "Services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "post 0x6a1b40, card 0x71f68c and 0x6fae5c, performance request 0x64982c, interrupt attach 0x64e918 and detach 0x64eb20, ADC 0x6a03a8 and 0x6495b8, power word 0x6a5920 and 0x6a0108, configuration 0x69f8fc, early codes 0x73acb4, starts 0x6a01d4, 0x6a02ac and 0x6b795c, dispatcher 0x723efc and 0x723f7c, lens callbacks 0x6c5b54, 0x6a3f1c and 0x6a3ab0, memcpy 0x89d908",
+      "owned": "partly",
+      "removal": "the driver links the time, serial port, ADC, settings and kernel crates, and the lens unit registers its own callbacks",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/input_driver:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_input_attach",
+            "xm1_input_card_abort",
+            "xm1_input_card_clear",
+            "xm1_input_configuration",
+            "xm1_input_detach",
+            "xm1_input_dispatch_off",
+            "xm1_input_dispatch_on",
+            "xm1_input_early_posts",
+            "xm1_input_lens_callback",
+            "xm1_input_lens_position_moved",
+            "xm1_input_lens_ring_moved",
+            "xm1_input_post",
+            "xm1_input_read_power",
+            "xm1_input_read_voltage",
+            "xm1_input_refresh_voltages",
+            "xm1_input_request_level",
+            "xm1_input_start_devices",
+            "xm1_input_start_power",
+            "xm1_input_start_scan_timer",
+            "xm1_input_start_timer"
+          ],
+          "retained_targets": [
+            9033992
+          ],
+          "contract": "replacement/input_driver/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "input_driver-03",
+      "shim": "`Shared` in `src/driver.rs` over the key table and the words beside it",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's held-key query, power interrupt and query, timer stop, post and ADC refresh",
+      "owned": "partly",
+      "removal": "their stock readers and writers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/input_driver:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_input_handlers",
+            "xm1_input_pads",
+            "xm1_input_power_countdown",
+            "xm1_input_power_word",
+            "xm1_input_remote",
+            "xm1_input_rows",
+            "xm1_input_scan_timer",
+            "xm1_input_slots",
+            "xm1_input_start_callback",
+            "xm1_input_supply_sample",
+            "xm1_input_ticks",
+            "xm1_input_voltages"
+          ],
+          "contract": "replacement/input_driver/in-place.ld",
+          "requirement": "The key table, slots, power word and countdown, voltages, callback, timer flag and supply sample where stock has them, and stock's tables of handlers and pads."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

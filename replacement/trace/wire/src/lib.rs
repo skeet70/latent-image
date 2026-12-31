@@ -989,6 +989,9 @@ pub mod witness_progress {
     /// Core 1's fault count, in the low half.
     pub const FAULTS_B: u32 = BASE + 0x4c;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
+    /// Core 0's phase, and its values while core 0's leaf sends nothing.
+    pub const LAMP_PHASE: u32 = BASE + 0x20;
+    pub const LAMP_IDLE_PHASES: [u32; 3] = [1, 3, 5];
     /// The owner word while code of core 0 other than its tick leaf stores to the lamp.
     pub const LAMP_OWNER_CORE0: u32 = 2;
     pub const WINDOW_BYTES: u32 = 0x100;
