@@ -13,6 +13,20 @@ xm1_rust_rlib(
     out = "panic/libxm1_witness_panic.rlib",
 )
 
+# The switch-off limits, for units whose own waits must stay below them.
+xm1_rust_rlib(
+    name = "limits",
+    src = "limits/lib.rs",
+    crate_name = "xm1_witness_limits",
+    out = "limits/libxm1_witness_limits.rlib",
+)
+
+xm1_rust_host_rlib(
+    name = "limits-host",
+    src = "limits/lib.rs",
+    crate_name = "xm1_witness_limits",
+)
+
 # (name, link script). No image drives the lamp from core 1 (`--cfg xm1_witness_core1_lamp`).
 _IMAGES = [
     ("witness-k", "witness-k.ld"),
@@ -31,6 +45,7 @@ _IMAGES = [
         data = _SOURCES,
         rlib_deps = {
             "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_limits": ":limits",
             "xm1_witness_panic": ":panic",
         },
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
@@ -158,7 +173,10 @@ xm1_rust_host_test(
     src = "src/lib.rs",
     crate_name = "xm1_witness",
     data = _SOURCES,
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rlib_deps = {
+        "xm1_trace_wire": "//replacement/trace/wire:host",
+        "xm1_witness_limits": ":limits-host",
+    },
     rustc_flags = ["-O"],
 )
 
@@ -167,16 +185,20 @@ xm1_rust_host_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_witness",
     data = _SOURCES,
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rlib_deps = {
+        "xm1_trace_wire": "//replacement/trace/wire:host",
+        "xm1_witness_limits": ":limits-host",
+    },
     rustc_flags = ["--cfg", "xm1_witness_host", "-O"],
 )
 
 genrule(
     name = "witness-scenarios",
-    srcs = ["scenarios_main.rs", ":host", "//replacement/trace/wire:host"],
+    srcs = ["scenarios_main.rs", ":host", ":limits-host", "//replacement/trace/wire:host"],
     outs = ["witness-scenarios.bin"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=witness_scenarios " +
           "--extern=xm1_witness=$(location :host) -Ldependency=$$(dirname $(location :host)) " +
+          "-Ldependency=$$(dirname $(location :limits-host)) " +
           "-Ldependency=$$(dirname $(location //replacement/trace/wire:host)) $(location scenarios_main.rs) -o $@",
     executable = True,
     tools = ["@lab_xm1_rust//:bin/rustc"],

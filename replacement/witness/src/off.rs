@@ -5,8 +5,10 @@ use crate::bus::{drive_lamp, Bus, TICK_CELL, TIMER_RELOAD};
 use crate::channel;
 use crate::fault;
 use crate::form::Form;
+use crate::forms;
 use crate::page::{self, code, core0, DEFAULT_HALF_BIT};
 use xm1_trace_wire::{guard_progress, switch_off_progress as state};
+use xm1_witness_limits::{FILE_TICKS, HANG_TICKS, RELEASE_TICKS, UNASKED_TICKS};
 
 const STATE: u32 = state::ALIAS | state::BASE;
 
@@ -112,14 +114,6 @@ const fn pins(register: u32, mask: u32) -> u32 {
     register - PADS << 16 | mask
 }
 
-/// Ticks before a camera that is still running blinks.
-const RELEASE_TICKS: u32 = 200;
-/// Ticks a switch-off may take from its last answer before it counts as hung, from its begin until stock asks its parts to stop,
-/// which it does after the end of a picture, and for the file task's answer. The frame parks core 0, so one that is only slow
-/// must end first.
-const HANG_TICKS: u32 = 1500;
-const UNASKED_TICKS: u32 = 6000;
-const FILE_TICKS: u32 = 6000;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
@@ -226,6 +220,10 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         }
         bus.store32(STATE + state::CAUSE, cause);
         bus.store32(STATE + state::DETAIL, detail);
+        if core != 0 {
+            // Task 9's lamp code leaves the lamp alone while it has an owner.
+            bus.claim(forms::k::FORM.core0 + core0::OWNER, page::owner::CORE1);
+        }
         step::IDLE
     } else {
         if held & !state::STEP_MASK != owner {
@@ -266,8 +264,6 @@ pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
     let mut first = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | UNIT << code::UNIT_SHIFT | armed(bus);
     if core != 0 {
         first |= code::CORE1;
-        // Task 9's lamp code leaves the lamp alone while it has an owner.
-        bus.claim(form.core0 + core0::OWNER, page::owner::CORE1);
     }
     let half = match bus.load32(form.core0 + core0::HALF_BIT) {
         0 => DEFAULT_HALF_BIT,
