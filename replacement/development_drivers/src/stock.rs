@@ -1,5 +1,5 @@
 use crate::device::{Device, Refused, Register};
-use crate::filters::{self, First, Second, Third};
+use crate::filters::{self, FifthFilter, First, FourthFilter, LargeFilter, LookupFilter, Primary, Second, SecondFilter, Third, ThirdFilter};
 use crate::reader::{self, Bounds, Colour, Features, Input, Mode, Offsets, Output, Plane};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -76,3 +76,23 @@ extern "C" fn xm1_development_drivers_set_second(second: &Second) -> u32 { answe
 extern "C" fn xm1_development_drivers_set_third(third: &Third) -> u32 { answer(filters::set_third(&mut Camera, third)) }
 #[no_mangle]
 extern "C" fn xm1_development_drivers_commit(first: u32, second: u32) { filters::commit(&mut Camera, [first, second]) }
+
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_primary(settings: &Primary) -> u32 { answer(filters::set_primary(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_second_filter(settings: &SecondFilter) -> u32 { answer(filters::set_second_filter(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_third_filter(settings: &ThirdFilter) -> u32 { answer(filters::set_third_filter(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_fourth_filter(settings: &FourthFilter) -> u32 { answer(filters::set_fourth_filter(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_fifth_filter(settings: &FifthFilter) -> u32 { answer(filters::set_fifth_filter(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_lookup(settings: &LookupFilter) -> u32 { answer(filters::set_lookup(&mut Camera, settings)) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_set_large(settings: &LargeFilter) -> u32 { answer(filters::set_large(&mut Camera, settings)) }
+/// Of a centre's words stock takes the lower halves.
+#[no_mangle]
+extern "C" fn xm1_development_drivers_centre(vertical: u32, horizontal: u32) { filters::set_centre(&mut Camera, filters::CENTRE, vertical as u16, horizontal as u16) }
+#[no_mangle]
+extern "C" fn xm1_development_drivers_second_centre(vertical: u32, horizontal: u32) { filters::set_centre(&mut Camera, filters::SECOND_CENTRE, vertical as u16, horizontal as u16) }

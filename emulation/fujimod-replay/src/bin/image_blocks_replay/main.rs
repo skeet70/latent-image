@@ -359,7 +359,7 @@ impl Guest {
         set(cpu, arm::CPSR, 0x13)?;
         for register in 4..12 { set(cpu, arm::CORE[register], 0x4b00 + register as u32)?; }
         for (register, value) in registers.into_iter().enumerate().chain([(13, STACK), (14, END)]) { set(cpu, arm::CORE[register], value)?; }
-        let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(200_000) });
+        let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(2_000_000) });
         let state = self.state.get_mut();
         let (loads, effects) = (std::mem::take(&mut state.loads), std::mem::take(&mut state.effects));
         if let Some(failure) = state.failure.take() { return Err(failure); }

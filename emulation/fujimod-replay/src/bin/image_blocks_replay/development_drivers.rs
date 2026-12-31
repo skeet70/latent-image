@@ -18,12 +18,20 @@ const COMMIT: u32 = 0x68_be84;
 /// The switches with one value, then those with two.
 const SINGLE: [u32; 8] = [0x68_8ff0, 0x68_9048, 0x68_90a0, 0x68_90f8, 0x68_9240, 0x68_b750, 0x68_b7a8, 0x68_b800];
 const DOUBLE: [u32; 2] = [0x68_9150, 0x68_91c8];
-const REFUSALS: u32 = 0x67_4d88;
+const PRIMARY_FILTER: u32 = 0x68_9298;
+const SECOND_FILTER: u32 = 0x68_93f4;
+const THIRD_FILTER: u32 = 0x68_949c;
+const FOURTH_FILTER: u32 = 0x68_9604;
+const FIFTH_FILTER: u32 = 0x68_99fc;
+const LOOKUP: u32 = 0x68_9fe8;
+const LARGE: u32 = 0x68_ae24;
+const CENTRES: [u32; 2] = [0x68_f5b0, 0x68_ecf8];
+const REFUSALS: u32 = 0x68_ae20;
 
 pub(super) const UNIT: Block = Block {
-    unit: &[(0x67_48a8, 0x67_566c), (0x67_57c8, 0x67_5ff8), (0x68_8f58, 0x68_9298), (0x68_b750, 0x68_bf44)],
+    unit: &[(0x67_48a8, 0x67_566c), (0x67_57c8, 0x67_5ff8), (0x68_8f58, 0x68_b674), (0x68_b750, 0x68_bf44), (0x68_ecf8, 0x68_edb0), (0x68_f5b0, 0x68_f668)],
     registers: 0xfff3_0000,
-    size: 0x1_1000,
+    size: 0x1_5000,
     state: &[(REFUSALS, 4)],
     record: None,
     calls: &[],
@@ -35,8 +43,8 @@ pub(super) const UNIT: Block = Block {
     open: 0,
     start: 0,
     // Stock answers nothing.
-    without_result: &[MODE, OFFSETS, EXTRA, PRIMARY, COMMIT, SINGLE[0], SINGLE[1], SINGLE[2], SINGLE[3], SINGLE[4], SINGLE[5], SINGLE[6], SINGLE[7], DOUBLE[0], DOUBLE[1]],
-    answers_alone: &[BOUNDS, PLANES, COLOURS, TABLES, PADDING, FIRST, SECOND, THIRD],
+    without_result: &[MODE, OFFSETS, EXTRA, PRIMARY, COMMIT, SINGLE[0], SINGLE[1], SINGLE[2], SINGLE[3], SINGLE[4], SINGLE[5], SINGLE[6], SINGLE[7], DOUBLE[0], DOUBLE[1], CENTRES[0], CENTRES[1]],
+    answers_alone: &[BOUNDS, PLANES, COLOURS, TABLES, PADDING, FIRST, SECOND, THIRD, PRIMARY_FILTER, SECOND_FILTER, THIRD_FILTER, FOURTH_FILTER, FIFTH_FILTER, LOOKUP, LARGE],
     reports_and_goes_on: &[],
     routes: &[],
     // Stock reads the registers of tables that are not given too.
@@ -44,7 +52,8 @@ pub(super) const UNIT: Block = Block {
     stops_halfway: &[],
     // Development alone uses the registers.
     one_writer: |_| true,
-    shown: |_| u32::MAX,
+    // Stock leaves its stack between the two halves of a centre.
+    shown: |offset| if [0x1_1004, 0x1_4730].contains(&offset) { 0x1fff_1fff } else { u32::MAX },
     stored: |_, _, _| {},
     settle: |_, _| {},
     resting: &[],
@@ -53,7 +62,7 @@ pub(super) const UNIT: Block = Block {
     tables: true,
     scenarios,
     different,
-    leftovers: (|_| Ok(Vec::new()), &[]),
+    leftovers: (leftovers, &[0x4d2_1fff, 0x4d2_1fff]),
 };
 
 /// The largest value of each word of a record that stock takes, or that it takes any.
@@ -66,21 +75,61 @@ const INPUT: Record = &[ANY, ANY, ANY, up_to(1)];
 const OUTPUT: Record = &[ANY, up_to(0xff), ANY, ANY, up_to(1), ANY];
 const VALUES: Record = &[up_to(0x7f); 3];
 /// Given by themselves: an entry, the words before the record, and the record.
-const ALONE: [(u32, usize, Record); 7] = [
+const ALONE: [(u32, usize, Record); 11] = [
     (MODE, 1, &[ANY; 3]), (OFFSETS, 0, &[ANY; 5]), (BOUNDS, 1, &[up_to(512), up_to(512), ANY, ANY, up_to(0x1fff), up_to(0x1fff)]), (FIRST, 0, &[up_to(0x1fff); 8]),
     (SECOND, 0, &{ let mut words = [up_to(0x3fff); 33]; words[0] = up_to(0x1fff); words[1] = up_to(0x1fff); words[2] = up_to(63); words[3] = up_to(63); words[4] = up_to(0x1fff); words }),
     (THIRD, 0, &[up_to(0x7fff), up_to(0x7fff), up_to(0x7fff), up_to(0xfff)]),
-    (0, 0, &[]),
+    (PRIMARY_FILTER, 0, &[ANY, ANY, up_to(0x3fff), up_to(0x3fff), up_to(0x3fff), up_to(0xff), up_to(0xff)]),
+    (SECOND_FILTER, 0, &[ANY, ANY, up_to(0x1fff), up_to(0x3ff)]), (THIRD_FILTER, 0, &[up_to(0xff); 8]),
+    // Stock checks only the first 33 words of the curve.
+    (FOURTH_FILTER, 0, &{
+        let mut words = [ANY; 75];
+        let first = [ANY, up_to(0xff), up_to(0xff), up_to(3), up_to(0x7fff), up_to(0x7fff), up_to(0x7fff), up_to(0x1fff), up_to(0x1fff), up_to(0x1fff), up_to(0x1fff)];
+        let mut at = 0;
+        while at < 44 { words[at] = if at < first.len() { first[at] } else { up_to(0x1fff) }; at += 1; }
+        words
+    }),
+    (LOOKUP, 0, &{
+        let mut words = [ANY; 25 + 3 * 256];
+        let first = [ANY, ANY, up_to(0x1fff), up_to(0x1fff), up_to(63), up_to(63), up_to(0x7ff), up_to(0x7ff), up_to(0x3fff)];
+        let mut at = 0;
+        while at < 25 { words[at] = if at < first.len() { first[at] } else if at < 17 { up_to(3) } else { up_to(63) }; at += 1; }
+        words
+    }),
 ];
+/// The fifth filter's record: the size of each value and its largest.
+const FIFTH: [(usize, u32); 35] = [
+    (4, u32::MAX), (2, 0xfff), (1, 7), (1, 7), (1, 7), (1, 0x7f), (2, 0x3ff), (2, 0x3ff), (1, 0xff), (1, 15), (1, 15), (1, 15), (2, 0xfff), (1, 7), (1, 7), (1, 7), (1, 0x7f), (2, 0x3ff), (2, 0x3ff),
+    (1, 0xff), (1, 15), (1, 15), (1, 15), (1, 15), (1, 0xff), (1, 0xff), (1, 15), (1, 0xff), (1, 0xff), (1, 15), (1, 0xff), (1, 0xff), (1, 0xff), (1, 0xff), (1, 0xff),
+];
+/// A byte with a sign, of which stock takes 7 at most.
+const SIGNED: [usize; 2] = [5, 16];
+fn fifth(dice: &mut Dice) -> Vec<(usize, u32)> {
+    FIFTH.iter().enumerate().map(|(at, (bytes, last))| (*bytes, if SIGNED.contains(&at) { dice.of(&[0, 1, 5, 7, 0x80, 0xff, 0xf3]) } else { value(up_to(*last), dice) })).collect()
+}
+/// The large filter's first words and its 42 tables of 256 halves.
+const LARGE_FIRST: Record = &[ANY, ANY, up_to(0x1fff), up_to(0x1fff), up_to(0x7ff), up_to(0x7ff), up_to(63), up_to(63)];
+const LARGE_ENTRIES: usize = 42 * 256;
+fn large(dice: &mut Dice) -> Vec<u32> {
+    let mut words = made_up(LARGE_FIRST, dice);
+    words.extend((0..LARGE_ENTRIES / 2).map(|_| dice.word() & 0x3ff_03ff));
+    words
+}
 /// Several records, each of which may be missing.
 const SEVERAL: [(u32, &[Record]); 4] = [(PLANES, &[PLANE; 6]), (COLOURS, &[COLOUR; 3]), (TABLES, &[INPUT, INPUT, OUTPUT, OUTPUT, OUTPUT]), (PADDING, &[VALUES; 3])];
 const FEATURES: [u32; 9] = [0x80, 0x40, 0xc0, 0, 1, 0x20, 0x81, 0xffff_ffff, 0x4000_0000];
 
 fn value(last: Option<u32>, dice: &mut Dice) -> u32 {
     match last {
-        Some(last) => match dice.below(5) { 0 => 0, 1 => last, 2 => 1, _ => dice.word() % (last + 1) },
+        Some(last) => match dice.below(5) { 0 => 0, 1 => last, 2 => 1, _ => dice.word() & u32::MAX.checked_shr(last.leading_zeros()).unwrap_or(0) & last },
         None => match dice.below(5) { 0 => 0, 1 => u32::MAX, 2 => 1, _ => dice.word() },
     }
+}
+fn leftovers(guest: &mut Guest) -> Result<Vec<u32>> {
+    guest.reset()?;
+    guest.state.get_mut().leftovers.clear();
+    for entry in CENTRES { guest.run(&call(entry, &[0xffff, 0x4d2]))?; }
+    Ok(std::mem::take(&mut guest.state.get_mut().leftovers))
 }
 fn made_up(record: Record, dice: &mut Dice) -> Vec<u32> { record.iter().map(|last| value(*last, dice)).collect() }
 /// A call with its records one after another in the block, and their places as its arguments or, for `PLANES`, as a list.
@@ -114,18 +163,21 @@ fn scenarios() -> Vec<Vec<Step>> {
         let mut steps = Vec::new();
         for _ in 0..40 {
             steps.push(Step::Registers(match round { 0 => 0, 1 => u32::MAX, _ => dice.word() | 2 }));
-            for (entry, before, record) in ALONE { if entry != 0 { let features = dice.of(&FEATURES); steps.push(alone(entry, before, features, made_up(record, dice))); } }
+            for (entry, before, record) in ALONE { if entry != LOOKUP || dice.once_in(8) { let features = dice.of(&FEATURES); steps.push(alone(entry, before, features, made_up(record, dice))); } }
             for (entry, records) in SEVERAL {
                 let given: Vec<_> = records.iter().map(|record| (!dice.once_in(3)).then(|| made_up(record, dice))).collect();
                 let last = value(ANY, dice);
                 steps.push(with_records(entry, &given, last));
             }
+            steps.push(alone(FIFTH_FILTER, 0, 0, packed(&fifth(dice))));
+            if dice.once_in(20) { steps.push(alone(LARGE, 0, 0, large(dice))); }
             steps.push(call(EXTRA, &[dice.word()]));
             let mut words = |count| (0..count).map(|_| value(ANY, dice)).collect::<Vec<_>>();
             steps.push(call(PRIMARY, &words(3)));
             steps.push(call(COMMIT, &words(2)));
             for entry in SINGLE { steps.push(call(entry, &words(1))); }
             for entry in DOUBLE { steps.push(call(entry, &words(2))); }
+            for entry in CENTRES { steps.push(call(entry, &words(2))); }
         }
         steps
     }).collect()
@@ -143,6 +195,19 @@ fn different(guest: &mut Guest) -> Result<()> {
             for wrong in [last + 1, u32::MAX, 0x1_0000 << (last > 0xffff) as u32] {
                 for features in FEATURES { let mut words = made_up(record, dice); words[at] = wrong; refused.push(alone(entry, before, features, words)); }
             }
+        }
+    }
+    for (at, (bytes, last)) in FIFTH.iter().enumerate().skip(1) {
+        let last = if SIGNED.contains(&at) { 7 } else { *last };
+        if last == 0xff { continue; }
+        for wrong in [last + 1, if SIGNED.contains(&at) { 0x7f } else { (1 << (8 * bytes)) - 1 }] { let mut values = fifth(dice); values[at].1 = wrong; refused.push(alone(FIFTH_FILTER, 0, 0, packed(&values))); }
+    }
+    for (at, last) in checked(LARGE_FIRST) { for wrong in [last + 1, u32::MAX] { let mut words = large(dice); words[at] = wrong; refused.push(alone(LARGE, 0, 0, words)); } }
+    for table in 0..42 {
+        for entry in [0, 255, dice.below(256)] {
+            let (at, mut words) = (table * 256 + entry, large(dice));
+            words[LARGE_FIRST.len() + at / 2] |= 0x400 << (16 * (at % 2));
+            refused.push(alone(LARGE, 0, 0, words));
         }
     }
     for (entry, records) in SEVERAL {

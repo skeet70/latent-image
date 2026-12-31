@@ -2772,7 +2772,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "b849b6f04d15dc38c0bcea13cca6aaa0973ddb566a16439f3d7200c11a06f9b1"
+      "expected_sha256": "a0d281e179d9096d275cdff939e0da173e922745b86916e053b179500ea6d64a"
     },
     {
       "id": "//replacement/window_converter:in-place-image",

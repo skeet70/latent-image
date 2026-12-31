@@ -524,7 +524,7 @@ Classification: `linked`. [Declarations](development_drivers/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The `xm1_development_drivers_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's development at 0xda2630, 0xda3b64, 0xda3ff4, 0xda426c and 0xda4430 in image 5, and `replacement/develop`'s `SensorRequests_stock.S` | partly | development links the drivers | required | unestablished | `//replacement/development_drivers:in-place-image` (Export, 23 symbols, 0 definite references) |
+| The `xm1_development_drivers_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's development at 0xda2630, 0xda3b64, 0xda3ff4, 0xda426c, 0xda4430, 0xda24b4 and 0xda24c4 in image 5, and `replacement/develop`'s `SensorRequests_stock.S` | partly | development links the drivers | required | unestablished | `//replacement/development_drivers:in-place-image` (Export, 32 symbols, 0 definite references) |
 
 ## display_scanout
 
