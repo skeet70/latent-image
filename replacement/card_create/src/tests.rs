@@ -147,7 +147,7 @@ fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
 #[test]
 fn a_taken_name_or_an_unusable_folder_loses_no_picture() {
     use picture::{Loss, Raw};
-    for (raw, loss) in [(Raw::NameTaken, None), (Raw::FolderUnusable, None), (Raw::CardFull, Some(Loss::CardFull)), (Raw::WriteProtected, Some(Loss::CardLocked)), (Raw::NoCard, Some(Loss::CardRemoved)), (Raw::WriteFailed, Some(Loss::WriteFailed)), (Raw::CardNeedsCheck, Some(Loss::CardNeedsCheck)), (Raw::TooManyOpen, Some(Loss::Other))] {
+    for (raw, loss) in [(Raw::NameTaken, None), (Raw::FolderUnusable, None), (Raw::CardFull, Some(Loss::CardFull)), (Raw::WriteProtected, Some(Loss::CardLocked)), (Raw::NoCard, Some(Loss::CardRemoved)), (Raw::WriteFailed, Some(Loss::WriteFailed)), (Raw::CachesNotWritten, Some(Loss::WriteFailed)), (Raw::CardNeedsCheck, Some(Loss::CardNeedsCheck)), (Raw::TooManyOpen, Some(Loss::Other))] {
         assert_eq!(Loss::of(raw as u32), loss, "{raw:?}");
     }
 }

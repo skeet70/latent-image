@@ -86,6 +86,7 @@ impl Loss {
         const NO_CARD: u32 = Raw::NoCard as u32;
         const READ_FAILED: u32 = Raw::ReadFailed as u32;
         const WRITE_FAILED: u32 = Raw::WriteFailed as u32;
+        const NOT_WRITTEN: u32 = Raw::CachesNotWritten as u32;
         const PROTECTED: u32 = Raw::WriteProtected as u32;
         const TAKEN: u32 = Raw::NameTaken as u32;
         const FULL: u32 = Raw::CardFull as u32;
@@ -96,7 +97,7 @@ impl Loss {
             FULL => Self::CardFull,
             PROTECTED => Self::CardLocked,
             NO_CARD => Self::CardRemoved,
-            READ_FAILED | WRITE_FAILED => Self::WriteFailed,
+            READ_FAILED | WRITE_FAILED | NOT_WRITTEN => Self::WriteFailed,
             CHECK => Self::CardNeedsCheck,
             _ => Self::Other,
         })

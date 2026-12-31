@@ -68,7 +68,6 @@ static mut PAGE: Page = Page::new();
 #[link_section = ".state.stop"]
 #[export_name = "picture_card_stop"]
 static mut STOP: CardStop = CardStop::new();
-/// Starts of a card. One that was put in anew takes no command before its start.
 /// The last picture that got no name, for the screen. `count` changes last.
 #[repr(C)]
 struct LostPictures {
@@ -85,14 +84,15 @@ static mut LOST: LostPictures = LostPictures { count: 0, folder: 0, file: 0, rea
 #[link_section = ".state.current"]
 static mut CURRENT: Option<PictureNumber> = None;
 
+/// Starts of a card. One that was put in anew takes no command before its start.
 #[link_section = ".state.cards"]
 static mut CARDS: u32 = 0;
-/// Stock's index of the file that is ours, or 0.
 /// Nonzero while stock may open a folder and not make it, for the entry at 0x702e30.
 #[link_section = ".state.folder_held"]
 #[export_name = "picture_folder_held"]
 static mut FOLDER_HELD: u32 = 0;
 
+/// Stock's index of the file that is ours, or 0.
 #[link_section = ".state.index"]
 static mut INDEX: u32 = 0;
 
@@ -239,6 +239,9 @@ unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u
     // SAFETY: the service's copy of the path, which outlives the call.
     let bytes = unsafe { &*path };
     if picture_open() && (creates(mode as u8) || (mode as u8).eq_ignore_ascii_case(&b'a')) {
+        if let Some(picture) = Picture::of(bytes) {
+            lost(picture.number(), Raw::TooManyOpen as u32);
+        }
         return Raw::TooManyOpen as u32;
     }
     let stock = || unsafe { stock::xm1_create_open(path.cast(), mode, index, word) };
