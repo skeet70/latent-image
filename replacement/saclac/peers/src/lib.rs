@@ -197,7 +197,7 @@ port!(ImageProcessor, ImageProcessorRequest);
 /// base bank stays byte-identical.
 #[cfg(any(test, xm1_c1))]
 mod lensless {
-    use xm1_saclac_interface::{in_af_s_half_press, LensEffect, PeerOperation};
+    use xm1_saclac_interface::{af_s_without_photo, LensEffect, PeerOperation};
     use xm1_saclac_shared::lens_entries::{self, AttachedLens, LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG};
     use xm1_saclac_shared::stock::Machine;
 
@@ -249,23 +249,23 @@ mod lensless {
     #[cfg(xm1_c1_lens_detect)]
     pub type C1LensSource<M> = StockLensDetect<M>;
 
-    /// Posts requests that cannot reach a lens drive, the others while the source reports Absent, and with `HALF_PRESS` what
-    /// a half press sends an attached lens (`AttachedLens::HalfPress`).
+    /// Posts requests that cannot reach a lens drive, the others while the source reports Absent, and with `WITHOUT_PHOTO` what
+    /// `AttachedLens::WithoutPhoto` names.
     #[derive(Clone, Copy, Debug)]
-    pub struct LenslessAccess<S, const HALF_PRESS: bool> { source: S }
-    impl<S: LensPresenceSource, const HALF_PRESS: bool> LenslessAccess<S, HALF_PRESS> {
-        const ATTACHED: AttachedLens = if HALF_PRESS { AttachedLens::HalfPress } else { AttachedLens::Refused };
+    pub struct LenslessAccess<S, const WITHOUT_PHOTO: bool> { source: S }
+    impl<S: LensPresenceSource, const WITHOUT_PHOTO: bool> LenslessAccess<S, WITHOUT_PHOTO> {
+        const ATTACHED: AttachedLens = if WITHOUT_PHOTO { AttachedLens::WithoutPhoto } else { AttachedLens::Refused };
 
         /// `marker` is the image's word for the policy, `XM1_LENS_ABSENT_ONLY` or `XM1_LENS_BY_LAYER`, by which the stage
         /// tells them apart.
         pub fn new(marker: &'static u32, source: S) -> Option<Self> { (*marker == 1).then_some(Self { source }) }
     }
 
-    impl<S: LensPresenceSource, const HALF_PRESS: bool> sealed::Sealed for LenslessAccess<S, HALF_PRESS> {}
+    impl<S: LensPresenceSource, const WITHOUT_PHOTO: bool> sealed::Sealed for LenslessAccess<S, WITHOUT_PHOTO> {}
 
-    impl<S: LensPresenceSource, const HALF_PRESS: bool> LensAccess for LenslessAccess<S, HALF_PRESS> {
+    impl<S: LensPresenceSource, const WITHOUT_PHOTO: bool> LensAccess for LenslessAccess<S, WITHOUT_PHOTO> {
         fn admits(&self, operation: PeerOperation, effect: LensEffect) -> bool {
-            !effect.requires_lens_safety_contract() || Self::ATTACHED.admits(self.source.presence(), in_af_s_half_press(operation))
+            !effect.requires_lens_safety_contract() || Self::ATTACHED.admits(self.source.presence(), af_s_without_photo(operation))
         }
     }
 }

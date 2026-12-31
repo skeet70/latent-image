@@ -546,15 +546,16 @@ pub const fn lens_effect(operation: PeerOperation) -> LensEffect {
     }
 }
 
-/// The lens-reaching requests stock's Root sends in live view and a half press in AF-S with a lens. Emulated with a lens
-/// that answers; the first contrast drive among them.
-pub const fn in_af_s_half_press(operation: PeerOperation) -> bool {
+/// The lens-reaching requests stock's Root sends in AF-S with a lens from the start to the switch-off while no photo is
+/// taken: live view, a half press held and one let go at once. Recorded in the emulator with a lens that answers.
+pub const fn af_s_without_photo(operation: PeerOperation) -> bool {
     use ImgDcOperation as Op;
     matches!(operation, PeerOperation::ImgDc(
-        Op::Request13 | Op::Request1a | Op::Request1b | Op::Request1e | Op::Request1f | Op::Request22 | Op::Request23
-            | Op::Request26 | Op::Request27 | Op::Request2c | Op::Request42)
-        | PeerOperation::LensDc(LensDcOperation::Request0b | LensDcOperation::Request13)
-        | PeerOperation::Flash(FlashOperation::Request0d))
+        Op::Request13 | Op::Request16 | Op::Request1a | Op::Request1b | Op::Request1e | Op::Request1f | Op::Request22 | Op::Request23
+            | Op::Request26 | Op::Request27 | Op::Request2c | Op::Request42 | Op::Request43 | Op::Request45)
+        | PeerOperation::LensDc(
+            LensDcOperation::Request02 | LensDcOperation::Request03 | LensDcOperation::Request0b | LensDcOperation::Request13)
+        | PeerOperation::Flash(FlashOperation::Request0d | FlashOperation::Request0e))
 }
 
 /// The imgdc requests of a still, stock's two record exports (0xefbe74) and the sensor cleaning (0x3f18). No recorded half

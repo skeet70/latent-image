@@ -14,7 +14,7 @@ use xm1_shot_sequence::shot_ports::ShotPorts;
 use crate::{command_source::CommandSource, exposure_memory::ExposurePlacement, exposure_services::ExposureState, geometry::GeometryBindings, peer_context::Poster, peer_services::Peers, runtime::Runtime, services::Services, shot_services::{self, Libraries}, stages::KernelExclusion};
 use super::{callbacks as cb, geometry::Memory as GeometryMemory, stages::StageMemory, statistics::NativeDelivery};
 
-#[cfg(not(xm1_c1))] type Peer = Peers<'static, Guest, SlotTable, EmulatorOnly>; #[cfg(xm1_c1)] type Peer = Peers<'static, Guest, SlotTable, LenslessAccess<C1LensSource<Guest>, { matches!(ATTACHED_LENS, AttachedLens::HalfPress) }>>;
+#[cfg(not(xm1_c1))] type Peer = Peers<'static, Guest, SlotTable, EmulatorOnly>; #[cfg(xm1_c1)] type Peer = Peers<'static, Guest, SlotTable, LenslessAccess<C1LensSource<Guest>, { matches!(ATTACHED_LENS, AttachedLens::WithoutPhoto) }>>;
 type Isp = StockIsp<KernelExclusion<'static, SlotTable>>;
 type Geometry = ProfileGeometry<GeometryMemory<Guest>, GeometryBindings<Guest, Peer, Isp>, StockTables>;
 type Placement = ExposurePlacement<'static>;

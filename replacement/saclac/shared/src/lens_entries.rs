@@ -25,19 +25,19 @@ pub fn s1_gate(machine: &impl Machine) -> LensPresence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttachedLens {
     Refused,
-    /// What stock's Root sends in live view and a half press in AF-S.
-    HalfPress,
+    /// What stock's Root sends from the start to the switch-off in AF-S while no photo is taken.
+    WithoutPhoto,
 }
 
-/// `HalfPress` needs an image whose lens tasks clamp and time every drive; the stage refuses any other
+/// `WithoutPhoto` needs an image whose lens tasks clamp and time every drive; the stage refuses any other
 /// (`XM1_LENS_BY_LAYER`).
 pub const ATTACHED_LENS: AttachedLens = AttachedLens::Refused;
 
 impl AttachedLens {
-    pub const fn admits(self, presence: LensPresence, in_half_press: bool) -> bool {
+    pub const fn admits(self, presence: LensPresence, without_photo: bool) -> bool {
         match presence {
             LensPresence::Absent => true,
-            LensPresence::Present => matches!(self, Self::HalfPress) && in_half_press,
+            LensPresence::Present => matches!(self, Self::WithoutPhoto) && without_photo,
             LensPresence::Unknown => false,
         }
     }
@@ -80,12 +80,12 @@ pub const LENS_ENTRIES: [u32; 8] =
     [0x76_d8f8, 0x76_d950, 0x76_f5dc, 0x76_f394, 0x74_4c48, 0x74_2a6c, 0x6b_7830, 0x6b_7840];
 
 impl LensEntry {
-    /// Whether stock's Root enters it in live view or a half press in AF-S with a lens.
-    pub const fn in_half_press(self) -> bool { matches!(self, Self::SelectDrive | Self::SynchronizeAdjustment | Self::Request) }
+    /// Whether stock's Root enters it in AF-S with a lens while no photo is taken.
+    pub const fn without_photo(self) -> bool { matches!(self, Self::Start | Self::Stop | Self::ReportStatus | Self::SelectDrive | Self::SynchronizeAdjustment | Self::Request) }
 
     /// Whether a Root with `policy` enters it now.
     #[inline(always)]
-    pub fn admitted(self, policy: AttachedLens, machine: &impl Machine) -> bool { policy.admits(s1_gate(machine), self.in_half_press()) }
+    pub fn admitted(self, policy: AttachedLens, machine: &impl Machine) -> bool { policy.admits(s1_gate(machine), self.without_photo()) }
 
     pub const fn address(self) -> u32 { LENS_ENTRIES[self as usize] }
 }

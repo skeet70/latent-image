@@ -52,10 +52,10 @@ fn an_attached_or_unreadable_lens_withholds_the_entry() {
 }
 
 #[test]
-fn over_the_lens_layer_an_attached_lens_gets_the_entries_of_a_half_press() {
-    let admitted = |words, entry: LensEntry| entry.admitted(AttachedLens::HalfPress, &LensMachine { words, entered: RefCell::default() });
+fn over_the_lens_layer_an_attached_lens_gets_the_entries_stock_makes_without_a_photo() {
+    let admitted = |words, entry: LensEntry| entry.admitted(AttachedLens::WithoutPhoto, &LensMachine { words, entered: RefCell::default() });
     assert!(admitted([1, 0], LensEntry::SelectDrive));
-    assert!(!admitted([1, 0], LensEntry::Start));
+    assert!(!admitted([1, 0], LensEntry::RequestAngularRate));
     assert!(!admitted([2, 0], LensEntry::SelectDrive));
-    assert!(admitted([0, 0], LensEntry::Start));
+    assert!(admitted([0, 0], LensEntry::RequestAngularRate));
 }

@@ -50,7 +50,7 @@ pub static XM1_LENS_ABSENT_ONLY: u32 = matches!(ATTACHED_LENS, AttachedLens::Ref
 #[used]
 #[no_mangle]
 #[link_section = ".rodata.XM1_LENS_BY_LAYER"]
-pub static XM1_LENS_BY_LAYER: u32 = matches!(ATTACHED_LENS, AttachedLens::HalfPress) as u32;
+pub static XM1_LENS_BY_LAYER: u32 = matches!(ATTACHED_LENS, AttachedLens::WithoutPhoto) as u32;
 
 #[cfg(target_arch = "arm")]
 #[used]
@@ -374,7 +374,7 @@ pub extern "C" fn xm1_saclac_router(event: u32, _record: u32) -> i32 {
         #[cfg(not(xm1_c1))]
         let marker = &XM1_REQUIRES_LENS_SAFETY_CONTRACT;
         #[cfg(xm1_c1)]
-        let marker = match ATTACHED_LENS { AttachedLens::Refused => &XM1_LENS_ABSENT_ONLY, AttachedLens::HalfPress => &XM1_LENS_BY_LAYER };
+        let marker = match ATTACHED_LENS { AttachedLens::Refused => &XM1_LENS_ABSENT_ONLY, AttachedLens::WithoutPhoto => &XM1_LENS_BY_LAYER };
         xm1_saclac_root::stock::composition::dispatch(event, parameters, marker)
     }
     #[cfg(not(target_arch = "arm"))]

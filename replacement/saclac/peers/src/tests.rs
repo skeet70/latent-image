@@ -331,7 +331,7 @@ fn classification_keeps_the_calling_task_sender_including_refusal() {
 }
 
 #[test]
-fn a_root_over_the_lens_layer_sends_an_attached_lens_the_half_press_and_nothing_else() {
+fn a_root_over_the_lens_layer_sends_an_attached_lens_what_stock_sends_without_a_photo() {
     struct Seen(LensPresence);
     impl LensPresenceSource for Seen {
         fn presence(&self) -> LensPresence { self.0 }
