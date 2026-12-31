@@ -27,7 +27,9 @@ unsafe extern "C" {
     fn xm1_stock_set(property: u32, code: u32, copy: u32, record: u32) -> u32;
     fn xm1_stock_load_record(body: u32) -> i32;
     fn xm1_stock_save_record(body: u32) -> i32;
-    fn xm1_stock_build_live(mode: u32, group: u32);
+    fn xm1_stock_building_live(on: u32);
+    fn xm1_stock_build_live(mode: u32, reason: u32);
+    fn xm1_stock_copy_live(to: u32, from: u32);
     fn xm1_stock_send_live(parts: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
     fn xm1_stock_input_event(code: u32, argument: u32) -> i32;
@@ -76,17 +78,6 @@ fn usb_session() -> bool {
 /// The media task looks again before it writes. The shutter button is the desk's to know.
 pub fn holds() -> Busy {
     Busy { pictures_open: pictures_open(), armed: armed(), half_pressed: false, usb_session: usb_session() }
-}
-
-/// Stock has built what the camera works with from the record as it was before.
-fn build_live() {
-    const MODE: u32 = 0x0095_6838;
-    const GROUP: u32 = 0x0095_1564;
-    const ALL: u32 = 0x7e;
-    unsafe {
-        xm1_stock_build_live(stock(MODE), stock(GROUP));
-        xm1_stock_send_live(ALL);
-    }
 }
 
 fn copy_record(to: u32) {
@@ -160,7 +151,27 @@ impl Body for Camera {
         unsafe { xm1_stock_save_record(RECORD_BODY) };
         copy_record(NAMED_COPY);
         copy_record(PREVIOUS);
-        build_live();
+    }
+
+    /// As stock does when the dial turns (`0xd1a7d8`). Its build at the start, `0x6439ac`, would also reset the count of
+    /// pictures left.
+    fn take_up(&mut self) {
+        const START: u32 = 0x0095_00ec;
+        const SHOOTING: u32 = 3;
+        const LIVE: u32 = 0x0095_6838;
+        const LIVE_COPY: u32 = 0x0095_a6b4;
+        const DIAL_TURNED: u32 = 0x1b;
+        const ALL: u32 = 0x7e;
+        unsafe {
+            if stock::<u32>(START) != SHOOTING {
+                return;
+            }
+            xm1_stock_building_live(1);
+            xm1_stock_build_live(stock(LIVE), DIAL_TURNED);
+            xm1_stock_building_live(0);
+            xm1_stock_copy_live(LIVE_COPY, LIVE);
+            xm1_stock_send_live(ALL);
+        }
     }
 
     fn counter(&self) -> Counter {
@@ -171,10 +182,16 @@ impl Body for Camera {
         unsafe { stock(GAINS) }
     }
 
-    /// Stock reads them here each time it needs them.
+    /// Stock has filled the live copy and the pictures' copy before the card was read, and a photo has what these hold.
+    /// Both start with green, the stored gains with red (`0xd1d368`).
     fn put_gains(&mut self, gains: Gains) {
-        for (at, gain) in (GAINS..).step_by(2).zip(gains.0) {
-            unsafe { write_volatile(at as *mut u16, gain) };
+        const LIVE: u32 = 0x0094_33f8;
+        const PICTURES: u32 = 0x0152_9fd8;
+        let Gains([r, g, b, r2, g2, b2]) = gains;
+        for (to, gains) in [(GAINS, gains.0), (LIVE, [g, r, b, g2, r2, b2]), (PICTURES, [g, r, b, g2, r2, b2])] {
+            for (at, gain) in (to..).step_by(2).zip(gains) {
+                unsafe { write_volatile(at as *mut u16, gain) };
+            }
         }
     }
 

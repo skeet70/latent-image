@@ -16,6 +16,8 @@ pub trait Body: Custom {
     fn ordinary(&self, id: PropertyId) -> StoredCode;
     /// Puts the values into the ordinary record and into the copies stock restores it from. The setter's hook does not see it.
     fn put(&mut self, settings: impl Iterator<Item = Note>);
+    /// Has the camera work with the records as they are now. Stock did it for the last time before the card was read.
+    fn take_up(&mut self);
     /// The pair stock numbers from: the last picture's, and the lowest the next one may follow.
     fn counter(&self) -> Counter;
     fn put_counter(&mut self, counter: Counter);
@@ -162,6 +164,7 @@ impl<const N: usize> Keeper<N> {
                             }
                             body.put(slot.settings(self.table));
                             self.dial.start(&self.notes, &slot.bank(), body);
+                            body.take_up();
                         }
                     }
                 }

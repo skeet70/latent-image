@@ -104,6 +104,8 @@ struct Hands {
     bank: Option<Shown>,
     counter: Option<Counter>,
     gains: [u16; 6],
+    /// What the camera works with: the ordinary values and C's.
+    taken_up: Option<(Vec<Note>, Values)>,
 }
 
 /// The first of a payload's 40 bytes; the others are 0.
@@ -128,6 +130,7 @@ impl Body for Hands {
     fn holds(&self) -> Busy { self.holds }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.ordinary.get(&id).copied().unwrap_or(StoredCode(0)) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.applied.extend(settings) }
+    fn take_up(&mut self) { self.taken_up = Some((self.applied.clone(), self.custom)) }
     fn counter(&self) -> Counter { self.counter.unwrap_or(FROM_STOCK) }
     fn put_counter(&mut self, counter: Counter) { self.counter = Some(counter) }
     fn gains(&self) -> Gains { Gains(self.gains) }
@@ -533,6 +536,7 @@ impl Body for Closing<'_, '_> {
     fn holds(&self) -> Busy { self.hands.holds() }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.hands.ordinary(id) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
+    fn take_up(&mut self) { self.hands.take_up() }
     fn counter(&self) -> Counter { self.hands.counter() }
     fn put_counter(&mut self, counter: Counter) { self.hands.put_counter(counter) }
     fn gains(&self) -> Gains { self.hands.gains() }
@@ -675,6 +679,7 @@ fn a_camera_switched_on_at_c_uses_the_entry_it_was_switched_off_with() {
     session.mount();
     session.start();
     assert_eq!(session.hands.custom, Values(2));
+    assert_eq!(session.hands.taken_up.as_ref().unwrap().1, Values(2));
     assert_eq!(session.choices(), (Some(entry(2)), Some(entry(1))));
     assert_eq!(session.hands.bank.unwrap().names[..3], [Some(name("Street")), Some(name("Street")), None]);
 }
