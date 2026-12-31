@@ -1,0 +1,29 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "record-failure-rust",
+    src = "lib.rs",
+    crate_name = "xm1_record_failure",
+    data = ["//replacement/trace/wire:src/lib.rs"],
+)
+
+xm1_rust_elf(
+    name = "record-failure",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_record_failure_entry",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    link_script = "record-failure.ld",
+    rust_staticlib = ":record-failure-rust",
+)
+
+xm1_rust_host_test(
+    name = "record-failure-tests",
+    src = "lib.rs",
+    crate_name = "xm1_record_failure",
+    data = [
+        "tests.rs",
+        "//replacement/trace/wire:src/lib.rs",
+    ],
+)

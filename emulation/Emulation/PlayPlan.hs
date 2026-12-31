@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Kd4b deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -27,6 +27,7 @@ parsePlan name = case name of
   "kd3a" -> Just Kd3a
   "kd3b" -> Just Kd3b
   "kd4a" -> Just Kd4a
+  "log" -> Just Log
   "kd4b" -> Just Kd4b
   _ -> Nothing
 
@@ -66,7 +67,8 @@ playWindows plan receipt =
     Kd3a -> startUpWindows ++ domainBWindows
     Kd3b -> schedulerWindows
     Kd4a -> interruptWindows
-    Kd4b -> interruptWindows ++
+    Log -> logWindows
+    Kd4b -> logWindows ++
       [ Window 0x40b20f00 0xc0 "domain A's interrupt-control counters", Window 0x400544fc 4 "core 0's enters without a handler" ]
     Root1 -> routedWindows ++ rootWindows ++
       -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
@@ -129,6 +131,15 @@ interruptWindows = schedulerWindows ++
   [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler"
   -- `closed-requests.ld`'s counts, below KD4a.
   , Window 0x013eb3f8 24 "CL1 refusal counts: search, network, service, key checks, last request, its caller" ]
+
+-- | The log and mailbox services: both loaders' `xm1_log_start`, then `log.rs`'s `ENABLED` and ring headers, and the shared ring's
+-- first records.
+logWindows :: [Window]
+logWindows = interruptWindows ++
+  [ Window 0x40041354 88 "loader A's log start, code", Window 0x400d1354 88 "loader B's log start, code"
+  , Window 0x4004f25c 4 "loader A's log is on", Window 0x400df21c 4 "loader B's log is on"
+  , Window 0x40063460 52 "core 0's log header", Window 0x400f3420 52 "core 1's log header"
+  , Window 0x400a0800 52 "shared log header", Window 0x400a0834 248 "shared log, first records" ]
 
 -- | KD3b's windows.
 schedulerWindows :: [Window]

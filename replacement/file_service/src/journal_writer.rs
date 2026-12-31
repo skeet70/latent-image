@@ -1092,7 +1092,7 @@ fn stack_readings() -> [u32; 4] {
         } else {
             (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high)
         };
-        words = [core, mark, ticks.load(Relaxed), lowest_nonzero(state::FIQ_SYS_SCANNED.0, state::FIQ_SYS_SCANNED.1)];
+        words = [core, mark, ticks.load(Relaxed), lowest_nonzero(state::SYS_SCANNED.0, state::SYS_SCANNED.1)];
     });
     words
 }

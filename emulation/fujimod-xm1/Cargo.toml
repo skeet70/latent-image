@@ -126,6 +126,14 @@ name = "fujimod-xm1-startup-oracle"
 path = "src/startup_oracle.rs"
 
 [[bin]]
+name = "fujimod-xm1-calculation-oracle"
+path = "src/calculation_oracle.rs"
+
+[[bin]]
+name = "fujimod-xm1-message-replay"
+path = "src/message_replay.rs"
+
+[[bin]]
 name = "fujimod-xm1-time-oracle"
 path = "src/time_oracle.rs"
 
@@ -151,6 +159,14 @@ path = "src/device_stores_main.rs"
 scoped-watch = []
 
 # build-support/fujimod-xm1.nix places FujiMod's source at ../fujimod.
+[[bin]]
+name = "fujimod-xm1-loader-services-oracle"
+path = "src/loader_services_oracle.rs"
+
+[[bin]]
+name = "fujimod-xm1-loader-start-oracle"
+path = "src/loader_start_oracle.rs"
+
 [dependencies]
 fujimod-catalog = { path = "../fujimod/crates/catalog" }
 fujimod-emulator = { path = "../fujimod/crates/emulator" }

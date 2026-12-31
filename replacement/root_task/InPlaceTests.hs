@@ -82,7 +82,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408]}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408]}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -93,14 +93,17 @@ main = do
   check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
   check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
   check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  let image5 = code [9, 9, 1, 2, 3, 4, 9]
+      placed5 = unitPlaced unit {unitImage = Image5, unitCode = [(0xbf1a08, 0xbf1a18)], unitEntries = [0xbf1a08]} image5 (linked [text 0xbf1a08 8])
+  check "a unit of image 5 takes that image's stock" ([(at, held) | Placed at held _ <- either (const []) id placed5] == [(0xbf1a08, code [1, 2, 3, 4])])
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
   let startImage4 = B.replicate 0x109800 0
       clearEnd end = E.Elf 0 [section 1 2 0x69cf80 0 4] [] [] (code [end])
       held = startStock (clearEnd 0xaca400) startImage4
       wordOf base bytes = B.take 4 (B.drop (fromIntegral (base - 0x61c400 :: Word32)) bytes)
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
-  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentImage4, twinImage4]] == replicate 2 (Right (code [0xe30b2800])))
-  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentImage4, twinImage4]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
+  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

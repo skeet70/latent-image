@@ -13,11 +13,21 @@ module Replacement.RootTask.InPlace
   , settingsExtents
   , keepsStock
   , stockSpans
+  , StockImage (..)
   , Unit (..)
   , timeServices
   , taskCreation
   , kernelWrappers
   , startUp
+  , flickerDetector
+  , captureFloor
+  , frameMeasurement
+  , frameEvaluation
+  , frameBalance
+  , loaderHooks
+  , loaderServicesA
+  , loaderServicesB
+  , loaderStart
   , Stock (..)
   , startStock
   , unitPlaced
@@ -110,36 +120,90 @@ cardReadPlaced image4 elf = do
        , sections )
   where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 
--- | A linked unit's stock code extents in image 4, the stock RAM its state takes, and its entries that other code calls.
-data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32]}
+-- | The stock image a unit replaces code in.
+data StockImage = LoaderA | LoaderB | Image4 | Image5 deriving (Eq, Show)
+
+stockBase :: StockImage -> Word32
+stockBase LoaderA = 0x40000
+stockBase LoaderB = 0xd0000
+stockBase Image4 = image4Base
+stockBase Image5 = 0xbf1a00
+
+-- | A linked unit's stock code extents, the stock RAM its state takes, and its entries that other code calls.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32]}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
 timeServices = Unit
-  { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
+  { unitImage = Image4, unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
   , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
-taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098]}
+taskCreation = Unit {unitImage = Image4, unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098]}
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
 kernelWrappers = Unit
-  { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
+  { unitImage = Image4, unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
   , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318] }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
 -- wrappers leave free.
 startUp :: Unit
-startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8]}
+startUp = Unit {unitImage = Image4, unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8]}
+
+-- | Message 0x3c0c (`//replacement/calculation_messages:flicker-image`).
+flickerDetector :: Unit
+flickerDetector = Unit {unitImage = Image5, unitCode = [(0xf7e624, 0xf7fb04)], unitState = [], unitEntries = [0xf7f104, 0xf7f114]}
+
+-- | Message 0x3d00 (`//replacement/frame_measurement:measurement-image`).
+frameMeasurement :: Unit
+frameMeasurement = Unit {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitState = [], unitEntries = [0xf7448c]}
+
+-- | Message 0x3d01 (`//replacement/frame_measurement:evaluation-image`).
+frameEvaluation :: Unit
+frameEvaluation = Unit {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], unitState = [], unitEntries = [0xf7aa88]}
+
+-- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
+frameBalance :: Unit
+frameBalance = Unit {unitImage = Image5, unitCode = [(0xfe6cdc, 0xfe7300)], unitState = [], unitEntries = [0xfe6cdc]}
+
+-- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
+captureFloor :: Unit
+captureFloor = Unit {unitImage = Image5, unitCode = [(0xf4977c, 0xf497d0), (0xfb1ee4, 0xfb236c)], unitState = [], unitEntries = [0xf4977c]}
+
+-- | Each loader's kernel log and mailbox services (`//replacement/loader_services`).
+loaderServicesA, loaderServicesB :: Unit
+loaderServicesA = Unit
+  { unitImage = LoaderA, unitCode = [(0x41320, 0x42420), (0x4aa44, 0x4b38c), (0x4d5bc, 0x4d6c4)], unitState = []
+  , unitEntries = [ 0x41354, 0x41548, 0x415a0, 0x41668, 0x41a34, 0x41c8c, 0x41f70, 0x4208c, 0x42188, 0x422d8, 0x423d4, 0x423f4
+                  , 0x4aa44, 0x4ad48, 0x4af9c, 0x4b0e4, 0x4d5bc, 0x4d654 ] }
+loaderServicesB = Unit
+  { unitImage = LoaderB, unitCode = [(0xd1320, 0xd2420), (0xdaa04, 0xdb34c), (0xdd580, 0xdd688)], unitState = []
+  , unitEntries = [0xd1354, 0xd15a0, 0xd1668] }
+
+-- | Loader A's start, tick and fault entries (`//replacement/loader_start:loader-a`).
+loaderStart :: Unit
+loaderStart = Unit
+  { unitImage = LoaderA, unitState = []
+  , unitCode =
+      [ (0x40000, 0x40100), (0x40128, 0x40168), (0x40368, 0x40b00), (0x40b24, 0x40c8c), (0x40cac, 0x40de4), (0x424f8, 0x4252c)
+      , (0x42574, 0x42588), (0x4259c, 0x425c8), (0x427b8, 0x427d4), (0x42830, 0x42a98), (0x42b00, 0x42eb0), (0x434f0, 0x43550)
+      , (0x43810, 0x439d8), (0x43a3c, 0x43c48), (0x43e18, 0x43f70), (0x43f9c, 0x44018), (0x47580, 0x47604), (0x48044, 0x480cc)
+      , (0x48e38, 0x48edc), (0x4a9bc, 0x4aa44), (0x4b38c, 0x4b41c), (0x4ccbc, 0x4cd24), (0x4ce38, 0x4d094), (0x4daa0, 0x4dae0) ]
+  , unitEntries = [0x40020, 0x40b24, 0x40cac, 0x42574, 0x4257c, 0x427b8, 0x42840] }
+
+-- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
+loaderHooks :: [(Word32, Word32)]
+loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
 
--- | Image 4 as a unit's parent and its twin hold it.
-data Stock = Stock {parentImage4, twinImage4 :: B.ByteString}
+-- | The unit's stock image as its parent and its twin hold it.
+data Stock = Stock {parentStock, twinStock :: B.ByteString}
 
 -- | Image 4 under `startUp`: both images' clear ends at the bank, and `kernelWrappers` left traps in the parent.
 -- Refused: a link whose clear ends elsewhere.
@@ -154,21 +218,21 @@ startStock elf image4 = do
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
 unitPlaced :: Unit -> B.ByteString -> E.Elf -> Either String [Placed]
-unitPlaced unit image4 elf = do
+unitPlaced unit stockImage elf = do
   forM_ [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0] $ \s -> do
     let inside = any (\(from, to) -> E.sectionAddress s >= from && E.sectionAddress s + E.sectionSize s <= to)
         room = if E.sectionType s == 8 then unitState unit else unitCode unit
     unless (inside room) (Left ("section " ++ E.sectionName s ++ " leaves the unit's extents"))
   forM_ (unitEntries unit) $ \at -> unless (all (\i -> E.byteAt elf (at + i) /= Nothing) [0 .. 3]) (Left ("the link has no entry at " ++ hex at))
   pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
-       | ((from, to), (_, stock)) <- zip (unitCode unit) (unitStock unit image4), to > from ]
+       | ((from, to), (_, stock)) <- zip (unitCode unit) (unitStock unit stockImage), to > from ]
 
 unitStock :: Unit -> B.ByteString -> [(Word32, B.ByteString)]
-unitStock unit image4 = [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitCode unit]
+unitStock unit stockImage = [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - stockBase (unitImage unit))) stockImage)) | (from, to) <- unitCode unit]
 
 -- | Refused: an image that is not stock in the unit's code.
 unitHeldStock :: Unit -> B.ByteString -> B.ByteString -> Either String ()
-unitHeldStock unit image4 = keepsStock (unitStock unit image4)
+unitHeldStock unit stockImage = keepsStock (unitStock unit stockImage)
 
 -- | The A32 branches in `censusImages`, outside the unit, to a word of its code that is not an entry: site and target.
 strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]

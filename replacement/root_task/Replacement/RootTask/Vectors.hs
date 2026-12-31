@@ -1,6 +1,6 @@
 -- | KD4c: the owned interrupt vectors of both loaders (`vectors-a.ld`, `vectors-b.ld`), which each core's slots reach once
 -- the journal's writer has taken `xm1_trace_wire::vector_progress`'s steps, and the wait they call (`vector-wait.ld`).
-module Replacement.RootTask.Vectors (Links (..), vectorChanges, Control (..), controls, controlChange) where
+module Replacement.RootTask.Vectors (Links (..), vectorChanges, startedChanges, Control (..), controls, controlChange) where
 
 import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
@@ -84,3 +84,16 @@ controlChange control boot = do
       here = 0xeafffffe
   unless (wordAt boot at == before) (Left ("0x" ++ showHex at " does not hold KD4c's word"))
   pure [Change at before after]
+
+-- | KD5a: loader A's entries without the switch, for an image whose reset entry writes the slots. Refused: an image that
+-- does not hold the link @old@.
+startedChanges :: Linked -> Linked -> B.ByteString -> Either String [Change]
+startedChanges old new boot = do
+  forM_ [(at, word) | run <- linkedRuns old, (at, word) <- wordsOf run] $ \(at, word) ->
+    unless (wordAt boot at == word) (Left ("0x" ++ showHex at " is not the vector link's word"))
+  forM_ (linkedRuns new) $ \(at, bytes) ->
+    unless (any (\(low, high) -> low <= at && at + fromIntegral (B.length bytes) <= high) fillRunsA) (Left ("the run at 0x" ++ showHex at " leaves its place"))
+  let owned = concatMap wordsOf (linkedRuns new)
+      freed = [(at, trapFill) | run <- linkedRuns old, (at, _) <- wordsOf run, at `notElem` map fst owned]
+  pure [Change at (wordAt boot at) word | (at, word) <- sortOn fst (owned ++ freed), wordAt boot at /= word]
+  where wordsOf (at, bytes) = [(at + offset, wordAt bytes offset) | offset <- [0, 4 .. fromIntegral (B.length bytes) - 4]]

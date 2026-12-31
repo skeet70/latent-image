@@ -176,11 +176,12 @@ pub mod journal {
         /// Stack readings, taken with interrupts masked: the encoding core; the lowest word of
         /// `IRQ_PAINTED` not holding `PAINT` since that core's first generation painted it
         /// (`IRQ_PAINTED.1` when none); the tick of that paint (0 before it); the lowest nonzero word
-        /// of `FIQ_SYS_SCANNED` (0 for none).
+        /// of `SYS_SCANNED` (0 for none).
         pub const STACKS: u32 = 0x2f0;
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
-        pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
-        pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        /// With the FIQ stack below it: FIQ stays masked, and its entry takes the lamp code's stack.
+        pub const IRQ_PAINTED: (u32, u32) = (0x7000_0e00, 0x7000_1ffc);
+        pub const SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_0e00);
         /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
         /// and acknowledged sequences, owned frames, wait failures, drain.
         pub const FRAME_RECORD: u32 = 0x300;
@@ -979,6 +980,11 @@ pub mod witness_progress {
     pub const MAGIC_WORD: u32 = BASE;
     /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
     pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_STORES: u32 = BASE + 0x1c;
+    pub const HALF_BIT: u32 = BASE + 0x08;
+    pub const CORE1_FAULT_STEP: u32 = CORE1 + 0x30;
+    /// Core 1's fault count, in the low half.
+    pub const FAULTS_B: u32 = BASE + 0x4c;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;

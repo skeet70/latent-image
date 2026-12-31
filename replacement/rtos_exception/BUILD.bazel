@@ -88,6 +88,32 @@ _VECTOR_RUNS = {
     for domain in ["a", "b"]
 ]
 
+# KD5a: loader A's entries for an image whose reset entry writes the slots.
+xm1_rust_staticlib(
+    name = "vectors-a-started-rust",
+    src = "//replacement/rtos_exception/stage:abi.rs",
+    crate_name = "xm1_rtos_vectors_a_started",
+    data = [
+        "src/lib.rs",
+        "//replacement/rtos_exception/stage:vectors.rs",
+        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_wait:src/lib.rs",
+        "//replacement/rtos_reservation:src/lib.rs",
+    ],
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rustc_flags = ["--cfg", "'feature=\"domain-a\"'", "--cfg", "'feature=\"vectors\"'", "--cfg", "'feature=\"started\"'"],
+)
+
+xm1_rust_elf(
+    name = "vectors-a-started",
+    rust_staticlib = ":vectors-a-started-rust",
+    asm_srcs = ["//replacement/rtos_exception/stage:vectors.S"],
+    asm_defines = ["DOMAIN_A"],
+    entry = "xm1_vector_irq",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+    link_script = "vectors-a.ld",
+)
+
 haskell_binary(
     name = "vector-oracle",
     srcs = ["native/VectorMain.hs"],
