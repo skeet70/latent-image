@@ -96,6 +96,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| Message `0x3c10` with configuration byte `0xa8` bit 7 set and an address in request word `0xd8` | writes a diagnostic record there (`0xfe1fac` to `0xfe3cac`, 7,408 B). Body B has 0 in the byte | has no code for it; the closing trace call stays | decided |
 | Sensor's clocks: the AV clock is not ready | selects the divider and opens the sensor's gate all the same (`0xef3130`) | does neither; the start answers `0x86` | compared on the host |
 | Sensor's supply: a request in the middle of a switch | runs a second list beside the first, so the pins of both mix | waits until the switch has ended, then runs whole; the last request counts | host only, no image yet |
 | Sensor's supply: on or off for what is so already | decides by the read-back of pin 5.7; the cleaning's switch does not ask and drives all steps again | decides by its own state, drives nothing, and counts a pin that does not agree | host only, no image yet |
