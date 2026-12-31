@@ -31,7 +31,7 @@ pub enum AttachedLens {
 
 /// `WithoutPhoto` needs an image whose lens tasks clamp and time every drive; the stage refuses any other
 /// (`XM1_LENS_BY_LAYER`).
-pub const ATTACHED_LENS: AttachedLens = AttachedLens::WithoutPhoto;
+pub const ATTACHED_LENS: AttachedLens = AttachedLens::Refused;
 
 impl AttachedLens {
     pub const fn admits(self, presence: LensPresence, without_photo: bool) -> bool {
