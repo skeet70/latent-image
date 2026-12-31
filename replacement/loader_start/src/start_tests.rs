@@ -1,4 +1,4 @@
-use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing, KEY, OPEN, PEER_HERE, PEER_LIMIT, RELEASED};
+use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing, OPEN, PEER_HERE, PEER_LIMIT, RELEASED};
 use crate::page::WAIT_BEGAN;
 use crate::startup::layout::GuestAddress;
 use crate::startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine};
@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 const START: u32 = 0xffff_ff00;
 const SECOND: u32 = 187_500;
+/// What stock writes at `0x43898` and `0x439c0` and waits for at `0xd38a8` and `0xd3974`.
+const KEY: u32 = 0x8765_4321;
 
 /// Timer 0 moves by `pace` counts with each read.
 struct Board {
