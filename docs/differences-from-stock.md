@@ -143,6 +143,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The clock stands past 2050 | reads as its year | reads as year 51, for which stock's calendar takes the same default (`clock_chip`) | written |
 | The camera switches off and item `0x3ba` is not 0 | makes four more writes to the companion chip | leaves them out (`clock_chip`). The item is 0 on Body B | written |
 | The light on pin 15.1 is told to blink | its timer changes another light, because `0x828538` names one handler twice | changes pin 15.1 (`lamps`). No caller asks for it | written |
+| The crop of a picture is aligned (`0xee71fc`) while the byte at `0x1698b28` is 0 | divides by it, throws the quotient away, and the task stops | does not divide and goes on (`saclac/profile_geometry`). The byte was never 0 in the recorded calls | image |
 | The coefficient record of a still picture, words `+0x178` to `+0x188` | keep the values of an earlier picture made from several frames | are 0 (`develop_settings`). Stock reads them only for record kind `0x35`, so not for a still in P, S, A or M | written |
 | The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
