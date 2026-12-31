@@ -5,7 +5,7 @@ module Main (main) where
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), force)
-import Control.Exception (IOException, SomeException, displayException, evaluate, try)
+import Control.Exception (IOException, SomeException, displayException, evaluate, finally, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
@@ -2950,30 +2950,32 @@ main = do
       Right () -> do
         snapshot TraceDone
         records <- newIORef []
-        let recorder = if optTickRecords options then EachTick records else Unrecorded
-        when (optToTerminal options) $ quietTrace bridge
-        browseSteps <- browse recorder bridge (optBrowse options)
-        when (optPlug options && fmap gateCable gateSpec == Just CableOut) $ do
-          plugged <- plugIn bridge
-          writeJson (directory </> "plug-in.json") plugged
-          note journal "plug-in" plugged
-        unless (null (optServiceCommands options)) $ do
-          answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
-          writeJson (directory </> "service-commands.json") (toJSON answers)
-          note journal "service-commands" (toJSON answers)
-        when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
-          (label, result) <- case playReceipt of
-            Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
-            Nothing -> (,) "play-files-usb" <$> readPlayFiles (idleTick recorder bridge) (optPlayPlan options)
-              (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
-          writeJson (directory </> label ++ ".json") result
-          note journal (T.pack label) result
-        noPhotoStep "after-read" 60
-        terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
-        when (optTickRecords options) $ readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
-        unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
-        finished <- call bridge (command "finish" [])
-        note journal "finish" (Object finished)
+        let writeRecords = when (optTickRecords options) $
+              readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
+        flip finally writeRecords $ do
+          let recorder = if optTickRecords options then EachTick records else Unrecorded
+          when (optToTerminal options) $ quietTrace bridge
+          browseSteps <- browse recorder bridge (optBrowse options)
+          when (optPlug options && fmap gateCable gateSpec == Just CableOut) $ do
+            plugged <- plugIn bridge
+            writeJson (directory </> "plug-in.json") plugged
+            note journal "plug-in" plugged
+          unless (null (optServiceCommands options)) $ do
+            answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
+            writeJson (directory </> "service-commands.json") (toJSON answers)
+            note journal "service-commands" (toJSON answers)
+          when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+            (label, result) <- case playReceipt of
+              Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
+              Nothing -> (,) "play-files-usb" <$> readPlayFiles (idleTick recorder bridge) (optPlayPlan options)
+                (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
+            writeJson (directory </> label ++ ".json") result
+            note journal (T.pack label) result
+          noPhotoStep "after-read" 60
+          terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
+          unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
+          finished <- call bridge (command "finish" [])
+          note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)
   when jpegActive $ do
     tailResult <- try (jpegBatch directory bridge journal observed owned False)

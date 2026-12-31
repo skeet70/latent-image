@@ -2,13 +2,9 @@
 //! bytes. The kernel slots are stubs whose results this program supplies.
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::bridge::{read, sha256, write};
-use linked_unit::{fault, Elf, Fault};
+use fujimod_replay::{files::{read, sha256, write}, linked_unit::{fault, Elf, Fault}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
-
-#[path = "linked_unit.rs"]
-mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "startup-oracle PARENT_FFBOOT IMAGE4 WRAPPERS_ELF START_ELF OUTPUT_JSON";
