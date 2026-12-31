@@ -184,7 +184,7 @@ fn translation_follows_the_raw_status_table() {
     assert_eq!(translate(RawStatus(14)).status, ClientStatus(3));
     assert_eq!(translate(RawStatus(33)), Translation { status: ClientStatus(13), report: Some(MediaReport(0x54)) });
     assert_eq!(translate(RawStatus(38)).report, Some(MediaReport(0x5b)));
-    for (raw, status) in [(39, 5), (40, 15), (41, 16), (42, 5)] {
+    for (raw, status) in [(39, 5), (40, 15), (41, 16), (42, 17), (43, 5)] {
         assert_eq!(translate(RawStatus(raw)), Translation { status: ClientStatus(status), report: None });
     }
     assert_eq!(translate(RawStatus(u32::MAX)).status, ClientStatus(5));

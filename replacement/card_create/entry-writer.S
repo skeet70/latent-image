@@ -56,7 +56,7 @@ picture_card_starts:
     b picture_card_start_rest
 .size picture_card_starts, .-picture_card_starts
 
-@ Stock's erase and format do not look at open files. They answer 3 while a picture is being written.
+@ Stock's erase and format do not look at open files. They answer 42 while a picture is being written.
 .macro held name, first:vararg
 .section .text.\name,"ax",%progbits
 .type \name,%function
@@ -65,7 +65,7 @@ picture_card_starts:
     bl xm1_picture_is_open
     cmp r0, #0
     pop {r0, r1, r2, r3, r4, lr}
-    movne r0, #3
+    movne r0, #42
     bxne lr
     \first
     b \name\()_rest
