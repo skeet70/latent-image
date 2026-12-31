@@ -62,6 +62,8 @@ xm1_stock_store_press_with_one = 0xdd6a40;
 xm1_stock_dcbafc = 0xdcbafc;
 xm1_stock_dd93a4 = 0xdd93a4;
 xm1_stock_dd8728 = 0xdd8728;
+xm1_stock_dd86a4 = 0xdd86a4;
+xm1_stock_dd74e0 = 0xdd74e0;
 xm1_stock_choose_permit_mode = 0xdd7c64;
 xm1_stock_dea0f0 = 0xdea0f0;
 xm1_stock_display_answer = 0xdeaafc;
@@ -77,30 +79,6 @@ xm1_stock_dcfcc4 = 0xdcfcc4;
 xm1_stock_dea4e8 = 0xdea4e8;
 xm1_stock_dd94dc = 0xdd94dc;
 
-/* Stock's handler, in an image without ours. */
-PROVIDE(xm1_picture_machine_nothing = 0xe13524);
-PROVIDE(xm1_picture_machine_accepted = 0xe15314);
-PROVIDE(xm1_picture_machine_exposure_began = 0xe152e8);
-PROVIDE(xm1_picture_machine_can_be_shown = 0xe177e8);
-PROVIDE(xm1_picture_machine_developed = 0xe17b88);
-PROVIDE(xm1_picture_machine_step_19 = 0xe17af0);
-PROVIDE(xm1_picture_machine_saved = 0xe18358);
-PROVIDE(xm1_picture_machine_free_space = 0xe18538);
-PROVIDE(xm1_picture_machine_while_exposing = 0xe1a6ec);
-PROVIDE(xm1_picture_machine_raw_ended = 0xe17350);
-PROVIDE(xm1_picture_machine_next_development = 0xe16d34);
-PROVIDE(xm1_picture_machine_end = 0xe195a0);
-PROVIDE(xm1_picture_machine_requested = 0xe1357c);
-PROVIDE(xm1_picture_machine_raw_frame = 0xe1557c);
-PROVIDE(xm1_picture_machine_live_view = 0xe1b410);
-PROVIDE(xm1_picture_machine_waiting = 0xe1356c);
-PROVIDE(xm1_picture_machine_next_development_with_live_view = 0xe16fb4);
-PROVIDE(xm1_picture_machine_can_be_shown_with_live_view = 0xe17aa4);
-PROVIDE(xm1_picture_machine_developed_with_live_view = 0xe17c24);
-PROVIDE(xm1_picture_machine_saved_with_live_view = 0xe18444);
-PROVIDE(xm1_picture_machine_end_after_free_space = 0xe18564);
-PROVIDE(xm1_picture_machine_machine_3_with_live_view = 0xe1bac4);
-PROVIDE(xm1_picture_machine_end_after_machine_3 = 0xe1bb40);
 
 MEMORY
 {
@@ -129,7 +107,16 @@ MEMORY
   END_AFTER_FREE_SPACE (r) : ORIGIN = 0xe3c030, LENGTH = 4
   MACHINE_3_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c0a8, LENGTH = 4
   END_AFTER_MACHINE_3 (r) : ORIGIN = 0xe3c0ac, LENGTH = 4
-  /* Stock's handlers for the request, the raw frame, the next development and live view, which nothing enters any more in an image with ours. */
+  REQUESTED_WHILE_SAVING (r) : ORIGIN = 0xe3bf4c, LENGTH = 4
+  REQUESTED_BEFORE_THE_END (r) : ORIGIN = 0xe3bf50, LENGTH = 4
+  SAVED_WHILE_EXPOSING (r) : ORIGIN = 0xe3c014, LENGTH = 4
+  SAVED_AFTER_THE_RAW_FRAME (r) : ORIGIN = 0xe3c018, LENGTH = 4
+  EARLIER_ENDED (r) : ORIGIN = 0xe3c060, LENGTH = 4
+  EARLIER_ENDED_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c06c, LENGTH = 4
+  /* Stock's longest handlers, which nothing enters any more. */
+  OLD_REQUESTED_WHILE_SAVING (rx) : ORIGIN = 0xe139b0, LENGTH = 0xe14268 - 0xe139b0
+  OLD_SAVED_EARLIER (rx) : ORIGIN = 0xe17c58, LENGTH = 0xe17f70 - 0xe17c58
+  OLD_END (rx) : ORIGIN = 0xe195a0, LENGTH = 0xe198b4 - 0xe195a0
   OLD_REQUESTED (rx) : ORIGIN = 0xe1357c, LENGTH = 0xe1399c - 0xe1357c
   OLD_NEXT_DEVELOPMENT (rx) : ORIGIN = 0xe16d34, LENGTH = 0xe171ec - 0xe16d34
   OLD_RAW_FRAME (rx) : ORIGIN = 0xe1557c, LENGTH = 0xe15a3c - 0xe1557c
@@ -165,11 +152,20 @@ SECTIONS
   .end_after_free_space : { LONG(xm1_picture_machine_end_after_free_space) } > END_AFTER_FREE_SPACE
   .machine_3_with_live_view : { LONG(xm1_picture_machine_machine_3_with_live_view) } > MACHINE_3_WITH_LIVE_VIEW
   .end_after_machine_3 : { LONG(xm1_picture_machine_end_after_machine_3) } > END_AFTER_MACHINE_3
+  .requested_while_saving : { LONG(xm1_picture_machine_requested_while_saving) } > REQUESTED_WHILE_SAVING
+  .requested_before_the_end : { LONG(xm1_picture_machine_requested_before_the_end) } > REQUESTED_BEFORE_THE_END
+  .saved_while_exposing : { LONG(xm1_picture_machine_saved_while_exposing) } > SAVED_WHILE_EXPOSING
+  .saved_after_the_raw_frame : { LONG(xm1_picture_machine_saved_after_the_raw_frame) } > SAVED_AFTER_THE_RAW_FRAME
+  .earlier_ended : { LONG(xm1_picture_machine_earlier_ended) } > EARLIER_ENDED
+  .earlier_ended_with_live_view : { LONG(xm1_picture_machine_earlier_ended_with_live_view) } > EARLIER_ENDED_WITH_LIVE_VIEW
   .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) } > OLD_REQUESTED
   .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) } > OLD_RAW_FRAME
-  .text.old_next_development : { KEEP(*(.text.xm1_picture_machine_next_development .text.xm1_picture_machine_next_development_with_live_view .text.xm1_picture_machine_end_after_machine_3)) } > OLD_NEXT_DEVELOPMENT
-  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) } > OLD_LIVE_VIEW
-  .text : { KEEP(*(.text.xm1_picture_watch_receive)) KEEP(*(.text.xm1_picture_watch_notice)) KEEP(*(.text.xm1_picture_machine_*)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
+  .text.old_next_development : { KEEP(*(.text.xm1_picture_machine_next_development .text.xm1_picture_machine_next_development_with_live_view .text.xm1_picture_machine_end_after_machine_3)) *(.text.*6taking5begin*) } > OLD_NEXT_DEVELOPMENT
+  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) *(.text.*7closing6permit*) } > OLD_LIVE_VIEW
+  .text.old_requested_while_saving : { KEEP(*(.text.xm1_picture_machine_*)) *(.text.*xm1_picture_machine*) } > OLD_REQUESTED_WHILE_SAVING
+  .text.old_end : { KEEP(*(.text.xm1_picture_watch_notice)) } > OLD_END
+  .text.old_saved_earlier : { *(.text.*xm1_picture_watch7closing*) } > OLD_SAVED_EARLIER
+  .text : { KEEP(*(.text.xm1_picture_watch_receive)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
   .data : { *(.data .data.*) } > PIECE
   .restart : { FILL(0) . += 32; } > RESTART
   .forbidden : { *(.bss .bss.* COMMON .got .got.*) } > PIECE
@@ -177,4 +173,4 @@ SECTIONS
 }
 
 ASSERT(SIZEOF(.forbidden) == 0, "state without its first values")
-ASSERT(SIZEOF(.data) <= 256, "more state than the piece was given for")
+ASSERT(SIZEOF(.data) <= 768, "more state than the piece was given for")

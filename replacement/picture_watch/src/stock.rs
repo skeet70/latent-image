@@ -142,6 +142,8 @@ impl Task for RecordingTask {
     #[cfg(xm1_beside_stock_root)]
     fn shutter(&mut self) -> ShutterWord { ShutterWord::Clear }
 
+    fn takes_series(&mut self) -> bool { cfg!(xm1_beside_stock_root) }
+
     fn state(&mut self, machine: Machine) -> u16 { unsafe { read_volatile(MACHINE_STATES.add(machine as usize)) } }
     fn notify(&mut self, notice: Notice, number: RequestId) { send_notice(notice as u16, number); }
 
@@ -167,6 +169,14 @@ impl Task for RecordingTask {
 
     fn ask_for_restart(&mut self, restart: Restart) { unsafe { write_volatile(&raw mut xm1_picture_watch_restart_uncached, restart as u32) } }
     fn show_busy(&mut self, busy: bool) { unsafe { write_volatile(&raw mut xm1_picture_watch_busy_uncached, busy as u32) } }
+    #[cfg(not(xm1_beside_stock_root))]
+    fn tell_fault_path_of_an_end(&mut self) {
+        const PICTURE_ENDED: *mut u32 = 0x40b2_0cb0 as *mut u32;
+        unsafe { write_volatile(PICTURE_ENDED, 1) }
+    }
+    #[cfg(xm1_beside_stock_root)]
+    fn tell_fault_path_of_an_end(&mut self) {}
+
     fn count_saved(&mut self) {
         let word = &raw mut xm1_picture_watch_saved_uncached;
         unsafe { write_volatile(word, read_volatile(word).wrapping_add(1)) }

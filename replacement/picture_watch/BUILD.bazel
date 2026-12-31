@@ -9,11 +9,9 @@ _MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
 # The desk images run beside stock's Root, which has no word for the shutter, and without the numbering's answer.
 _IMAGES = {
     "in-place": [],
-    "in-place-handlers": ["xm1_own_handlers"],
-    "control-lose-raw": ["xm1_own_handlers", "xm1_lose_raw"],
-    "control-lose-file": ["xm1_own_handlers", "xm1_lose_file"],
+    "control-lose-raw": ["xm1_lose_raw"],
+    "control-lose-file": ["xm1_lose_file"],
     "desk": ["xm1_beside_stock_root"],
-    "desk-handlers": ["xm1_beside_stock_root", "xm1_own_handlers"],
 } | {
     "desk-control-lose-" + lost.replace("_", "-"): ["xm1_beside_stock_root", "xm1_lose_" + lost]
     for lost in ["raw", "sensor", "live_view", "file", "free_space", "end", "half_press_end", "stop_answer", "lens_answers"]

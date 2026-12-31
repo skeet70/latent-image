@@ -29,6 +29,17 @@ pub enum Restart {
     DeviceLost = 4,
 }
 
+impl Restart {
+    fn after(fault: Fault, file: File) -> Self {
+        match (fault, file) {
+            (Fault::NoRawFrame, _) => Self::ShutterFailed,
+            (_, File::NotSaved) => Self::PictureLost,
+            (_, File::Closed) => Self::PictureSaved,
+        }
+    }
+    fn worse(self, other: Self) -> Self { if (other as u32) < self as u32 { other } else { self } }
+}
+
 /// The devices a picture needs besides sensor and shutter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Devices {
@@ -47,7 +58,8 @@ pub enum Machine {
     Focus = 78,
 }
 
-const IDLE: u16 = 0;
+/// Machine 20's states in which stock has begun a picture and not yet its raw frame: waiting for the half press, exposing.
+const BEGUN: [u16; 2] = [1, 2];
 
 pub trait Task {
     fn now(&mut self) -> Tick;
@@ -55,15 +67,19 @@ pub trait Task {
     fn mode(&mut self) -> Mode;
     fn next_name(&mut self) -> NextName;
     fn shutter(&mut self) -> ShutterWord;
+    /// Whether a burst or a bracket may be taken.
+    fn takes_series(&mut self) -> bool;
     fn state(&mut self, machine: Machine) -> u16;
     fn notify(&mut self, notice: Notice, number: RequestId);
     fn lens_moves(&mut self) -> bool;
     fn order(&mut self, order: Order);
     fn answer_power_part(&mut self);
     fn ask_for_restart(&mut self, restart: Restart);
-    /// Whether a full press is refused for the picture under way.
+    /// Whether a full press is refused for the pictures under way.
     fn show_busy(&mut self, busy: bool);
     fn count_saved(&mut self);
+    /// Its limit for a switch-off that has asked no part yet starts again.
+    fn tell_fault_path_of_an_end(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +149,9 @@ pub struct Watch {
 }
 
 /// Machine 20's states before a picture's end in which stock begins the next one.
-const TAKES_A_PRESS_BEFORE_THE_END: [u16; 4] = [11, 12, 15, 17];
+const TAKES_A_PRESS_BEFORE_THE_END: [u16; 4] = [11, 12, 15, NEXT_PRESS_BEGUN];
+/// No recorded picture enters it.
+const NEXT_PRESS_BEGUN: u16 = 17;
 
 impl Watch {
     pub const fn new(limits: WatchLimits) -> Self {
@@ -152,10 +170,13 @@ impl Watch {
         let now = task.now();
         if core::mem::take(&mut self.unfollowed_mode) {
             self.counts.unfollowed_modes = self.counts.unfollowed_modes.saturating_add(1);
-            if let Some(id) = self.pressed.take() { self.give_up(id, Shutter::AtRest, Restart::PictureLost, task); }
+            if let Some(id) = self.pressed.take() {
+                self.sequence.take(Input::Request(Request { id, exposure, next_name: NextName::Free }), now);
+                self.sequence.take(Input::NotBegun, now);
+            }
         }
         if let Some(id) = self.pressed {
-            if task.state(Machine::SinglePicture) != IDLE {
+            if BEGUN.contains(&task.state(Machine::SinglePicture)) {
                 self.pressed = None;
                 self.sequence.take(Input::Request(Request { id, exposure, next_name: NextName::Free }), now);
             }
@@ -164,6 +185,7 @@ impl Watch {
             let shutter = task.shutter();
             if let Some(actions) = self.sequence.expire(now, shutter) { self.act(actions, task); }
         }
+        self.give_up(now, task);
         if let Some(closing) = &mut self.closing { closing.advance(now, task); }
         task.show_busy(self.sequence.admits() == Err(Refusal::Busy));
         match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()) {
@@ -202,12 +224,12 @@ impl Watch {
 
     fn while_sound(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
         let device_lost = self.sequence.admits().is_ok() && task.devices() == Devices::Lost;
-        if device_lost && !self.device_loss_told {
+        if device_lost && self.sequence.is_at_rest() && !self.device_loss_told {
             self.device_loss_told = true;
             task.ask_for_restart(Restart::DeviceLost);
         }
         match meaning {
-            Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) if device_lost || task.mode() == Mode::LeftOut || task.shutter() == ShutterWord::Set || self.comes_too_early(press, task) =>
+            Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) if device_lost || task.mode() == Mode::LeftOut || task.shutter() == ShutterWord::Set || self.has_no_place(press, task) =>
                 return self.refuse(id, task),
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
@@ -219,15 +241,22 @@ impl Watch {
             Meaning::Picture(input) => {
                 let now = task.now();
                 if let Some(actions) = self.sequence.take(input, now) { self.act(actions, task); }
+                self.give_up(now, task);
             }
             _ => {}
         }
         if self.closing.is_some() { Verdict::Kept } else { Verdict::ToStock }
     }
 
-    /// Whether stock would begin another picture before the one under way has ended.
-    fn comes_too_early(&self, press: Press, task: &mut impl Task) -> bool {
-        TAKES_A_PRESS_BEFORE_THE_END.contains(&task.state(Machine::SinglePicture)) || press != Press::Single && self.sequence.admits() == Err(Refusal::Busy)
+    /// Whether stock would begin a picture that this unit cannot take in.
+    fn has_no_place(&self, press: Press, task: &mut impl Task) -> bool {
+        let state = task.state(Machine::SinglePicture);
+        match (press, self.sequence.admits()) {
+            (Press::Single, Ok(())) => state == NEXT_PRESS_BEGUN,
+            (Press::Single, Err(Refusal::Busy)) => TAKES_A_PRESS_BEFORE_THE_END.contains(&state),
+            (Press::Single, Err(Refusal::Fault(_))) => true,
+            _ => !self.sequence.is_at_rest() || TAKES_A_PRESS_BEFORE_THE_END.contains(&state) || press == Press::Series && !task.takes_series(),
+        }
     }
 
     /// Stock's picture stays open after a fault, and until it ends stock refuses the stop. The interface repeats a refused
@@ -260,28 +289,25 @@ impl Watch {
         Verdict::Kept
     }
 
-    fn give_up(&mut self, id: RequestId, shutter: Shutter, restart: Restart, task: &mut impl Task) {
-        self.closing = Some(Closing::new(self.limits, shutter));
+    /// Once no picture is left that can still be saved.
+    fn give_up(&mut self, now: Tick, task: &mut impl Task) {
+        if !self.sequence.is_lost() { return; }
+        let restart = self.sequence.lost().map(|lost| Restart::after(lost.fault, lost.file)).fold(Restart::PictureSaved, Restart::worse);
+        self.closing = Some(Closing::new(self.limits, if restart == Restart::ShutterFailed { Shutter::Unknown } else { Shutter::AtRest }));
         task.ask_for_restart(restart);
-        task.notify(Notice::Failed, id);
-        self.open.close(id);
+        while let Some(lost) = self.sequence.give_up(now) {
+            task.notify(Notice::Failed, lost.id);
+            self.open.close(lost.id);
+        }
         for place in &mut self.open.0 { if let Some(number) = place.take() { task.notify(Notice::Done, RequestId(number.get().into())); } }
     }
 
     /// Stock carries out everything else.
     fn act(&mut self, actions: Actions, task: &mut impl Task) {
         for action in actions.iter() {
-            if let Action::Notify(SequenceNotice::Ended(Ending::Saved)) = action {
-                task.count_saved();
-            }
-            if let Action::Notify(SequenceNotice::Ended(Ending::GivenUp(fault, file))) = action {
-                let shutter = if fault == Fault::NoRawFrame { Shutter::Unknown } else { Shutter::AtRest };
-                self.give_up(actions.id, shutter, match (fault, file) {
-                    (Fault::NoRawFrame, _) => Restart::ShutterFailed,
-                    (_, File::NotSaved) => Restart::PictureLost,
-                    (_, File::Closed) => Restart::PictureSaved,
-                }, task);
-            }
+            let Action::Notify(SequenceNotice::Ended(ending)) = action else { continue };
+            task.tell_fault_path_of_an_end();
+            if ending == Ending::Saved { task.count_saved(); }
         }
     }
 }

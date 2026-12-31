@@ -6,6 +6,8 @@ macro_rules! entries {
 
 entries! {
     xm1_picture_machine_requested => taking::requested,
+    xm1_picture_machine_requested_while_saving => taking::requested_while_saving,
+    xm1_picture_machine_requested_before_the_end => taking::requested_before_the_end,
     xm1_picture_machine_accepted => taking::accepted,
     xm1_picture_machine_exposure_began => taking::exposure_began,
     xm1_picture_machine_while_exposing => taking::while_exposing,
@@ -17,6 +19,10 @@ entries! {
     xm1_picture_machine_developed => closing::developed,
     xm1_picture_machine_step_19 => closing::step_19,
     xm1_picture_machine_saved => closing::saved,
+    xm1_picture_machine_saved_while_exposing => closing::saved_while_exposing,
+    xm1_picture_machine_saved_after_the_raw_frame => closing::saved_after_the_raw_frame,
+    xm1_picture_machine_earlier_ended => closing::earlier_ended,
+    xm1_picture_machine_earlier_ended_with_live_view => closing::earlier_ended_with_live_view,
     xm1_picture_machine_free_space => closing::free_space,
     xm1_picture_machine_live_view => closing::live_view,
     xm1_picture_machine_end => closing::end,

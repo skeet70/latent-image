@@ -41,7 +41,9 @@ enum Argument {
 }
 use Argument::{Reads, Value, Writes};
 struct Callee { at: u32, arguments: &'static [Argument] }
-const CALLEES: [Callee; 67] = [
+const CALLEES: [Callee; 69] = [
+    Callee { at: 0xdd86a4, arguments: &[Value] },
+    Callee { at: 0xdd74e0, arguments: &[] },
     Callee { at: 0xdce40c, arguments: &[Value; 3] },
     Callee { at: 0xdd6a74, arguments: &[Value; 2] },
     Callee { at: 0xde9ed0, arguments: &[Value; 2] },
@@ -146,9 +148,12 @@ const WORD_4E60: Cell = Cell { offset: 0x4e60, values: &[0, 1, 1, 2] };
 const OUTCOME: Cell = Cell { offset: 0x453c, values: &[0, 1, 2, 8] };
 
 const REQUESTED: u32 = 0xe3bf44;
+/// The full press while the picture before it is being saved, and while that waits for its end.
+const FOLLOWING: [u32; 2] = [0xe3bf4c, 0xe3bf50];
+const SHOWN: u32 = 0x3ec0;
 const WITH_LEFT_OUT: [u32; 14] = [SETTINGS[0], SETTINGS[1], SETTINGS[2], SETTINGS[3], SETTINGS[0], SETTINGS[1], SETTINGS[2], SETTINGS[3], LEFT_OUT[0], LEFT_OUT[1], LEFT_OUT[2], LEFT_OUT[3], LEFT_OUT[4], LEFT_OUT[5]];
 
-const HANDLERS: [Handler; 23] = [
+const HANDLERS: [Handler; 29] = [
     Handler { name: "waiting", table: 0xe3bf40, stock: (0xe1356c, 0xe1357c), cells: &[], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
     Handler { name: "next development with live view", table: 0xe3bfd4, stock: (0xe16fb4, 0xe171ec), cells: &[NUMBER, PERMIT_MODE, PERMITTED, PERMIT_OPEN, MACHINE_3_ANSWER, MACHINE_3_STEP], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
     Handler { name: "can be shown with live view", table: 0xe3bff8, stock: (0xe17aa4, 0xe17af0), cells: &[WORD_3ED4], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
@@ -164,6 +169,27 @@ const HANDLERS: [Handler; 23] = [
     ], results: &[0, 1, 1, 2, 0x2381],
         // Mode 31, and modes 30 and 31 on both ways to the exposure.
         left_out: &[(0xe135c4, 0xe135dc), (0xe137d4, 0xe137dc), (0xe13904, 0xe1390c)] },
+    Handler { name: "requested while saving", table: FOLLOWING[0], stock: (0xe139b0, 0xe13e3c), cells: &[
+        Cell { offset: 0, values: &[0x206, 0x0377_0206, 0x207] }, MODE, Cell { offset: 0x1a0, values: &[0, 0x40, 0xffff_ffbf, 0xffff_ffff] }, Cell { offset: 0x3d60, values: &[0, 1, 2] },
+        VIEW_AFTER, Cell { offset: 0x35ec, values: &[0, 4, 0xffff_fffb] }, Cell { offset: SETTINGS_ADDRESS.offset, values: &WITH_LEFT_OUT },
+        Cell { offset: RECOGNITION, values: &[0, 1, 1, 2] }, Cell { offset: FLAGS, values: &[0, 0, 0x2000, 0x400] }, Cell { offset: SHOWN, values: &[0, 1, 1, 1, 1, 1, 2] },
+        Cell { offset: 0x4530, values: &[0, 1, 1, 2] }, EVENT_NUMBER, Cell { offset: 0x4ea0, values: &[0, 1, 2] },
+    ], results: &[0, 1, 1, 2, 0x2381],
+        // Mode 31, and modes 30 and 31 on both ways to the exposure.
+        left_out: &[(0xe13a40, 0xe13a58), (0xe13c48, 0xe13c50), (0xe13d88, 0xe13d90)] },
+    Handler { name: "requested before the end", table: FOLLOWING[1], stock: (0xe13e3c, 0xe14268), cells: &[
+        Cell { offset: 0, values: &[0x206, 0x0377_0206, 0x207] }, MODE, Cell { offset: 0x1a0, values: &[0, 0x40, 0xffff_ffbf, 0xffff_ffff] }, Cell { offset: 0x3d60, values: &[0, 1, 2] },
+        VIEW_AFTER, Cell { offset: 0x35ec, values: &[0, 4, 0xffff_fffb] }, Cell { offset: SETTINGS_ADDRESS.offset, values: &WITH_LEFT_OUT },
+        Cell { offset: RECOGNITION, values: &[0, 1, 1, 2] }, Cell { offset: FLAGS, values: &[0, 0, 0x2000, 0x400] }, Cell { offset: SHOWN, values: &[0, 1, 1, 1, 1, 1, 2] },
+    ], results: &[0, 1, 1, 2, 0x2381], left_out: &[(0xe13ec4, 0xe13edc), (0xe140cc, 0xe140d4), (0xe141e0, 0xe141e8)] },
+    Handler { name: "saved while exposing", table: 0xe3c014, stock: (0xe17c58, 0xe17d78), cells: &[NUMBER, MODE], results: &[0, 1, 2, 0x2381, 0x2382],
+        // Modes 29 and 31.
+        left_out: &[(0xe17cb4, 0xe17cdc), (0xe17d48, 0xe17d6c)] },
+    Handler { name: "saved after the raw frame", table: 0xe3c018, stock: (0xe17d78, 0xe17f70), cells: &[
+        NUMBER, MODE, VIEW_AFTER, PRESS_WITH_ONE, WORD_4CA0, SETTINGS_ADDRESS, REVIEW,
+    ], results: &[0, 1, 2, 0x2381, 0x2382], left_out: &[(0xe17dd8, 0xe17e00), (0xe17e6c, 0xe17e90)] },
+    Handler { name: "earlier ended", table: 0xe3c060, stock: (0xe19908, 0xe1995c), cells: &[NUMBER], results: &[0, 1, 2], left_out: &[] },
+    Handler { name: "earlier ended with live view", table: 0xe3c06c, stock: (0xe19a04, 0xe19a58), cells: &[NUMBER], results: &[0, 1, 2], left_out: &[] },
     Handler { name: "raw frame", table: 0xe3bfa8, stock: (0xe1557c, 0xe15a3c), cells: &[
         MODE, Cell { offset: 0x20, values: &[0x2381, 0x2382] }, Cell { offset: 0x4e8c, values: &[0, 1, 2] }, WORD_3ED4, PERMIT_MODE, Cell { offset: 0x4530, values: &[0, 1, 1, 1, 2] },
         EVENT_NUMBER, MACHINE_3_ANSWER, MACHINE_3_STEP, PERMIT_OPEN, PRESS_WITH_ONE,
@@ -280,7 +306,7 @@ unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State) {
 #[derive(Clone, Copy)]
 enum Code<'a> { Stock(&'a [u8]), Ours(&'a Elf) }
 /// Where our handlers lie: the piece, and the places of stock's longest.
-const OURS: [(u32, u32); 5] = [PIECE, (0xe1357c, 0xe1399c), (0xe1557c, 0xe15a3c), (0xe16d34, 0xe171ec), (0xe1b410, 0xe1bac4)];
+const OURS: [(u32, u32); 8] = [PIECE, (0xe1357c, 0xe1399c), (0xe139b0, 0xe14268), (0xe17c58, 0xe17f70), (0xe195a0, 0xe198b4), (0xe1557c, 0xe15a3c), (0xe16d34, 0xe171ec), (0xe1b410, 0xe1bac4)];
 
 impl Guest {
     fn open(code: Code, mutation: Option<(u32, u32)>) -> Result<Self> {
@@ -362,10 +388,12 @@ impl Guest {
     }
 }
 
-/// Our request handler refuses these before it does anything else. Stock takes them on ways that ours does not have.
-fn refused(handler: &Handler, case: &Case) -> bool {
+/// What our request handlers return for a mode they refuse before they do anything else. Stock takes them on ways that
+/// ours do not have.
+fn refused(handler: &Handler, case: &Case) -> Option<u32> {
     let value = |offset| case.cells.iter().find(|(cell, _)| *cell == offset).map(|(_, value)| *value);
-    handler.table == REQUESTED && (value(SETTINGS_ADDRESS.offset).is_some_and(|address| LEFT_OUT.contains(&address)) || value(RECOGNITION) == Some(1) && value(FLAGS).is_some_and(|flags| flags & 0x400 != 0))
+    let result = if handler.table == REQUESTED { 0 } else if FOLLOWING.contains(&handler.table) && value(SHOWN) == Some(1) { 0x83 } else { return None };
+    (value(SETTINGS_ADDRESS.offset).is_some_and(|address| LEFT_OUT.contains(&address)) || value(RECOGNITION) == Some(1) && value(FLAGS).is_some_and(|flags| flags & 0x400 != 0)).then_some(result)
 }
 
 /// What stock did up to `COPY_SETTINGS`, where our request handler stops when that leaves a mode it does not follow.
@@ -405,7 +433,7 @@ fn cases(handler: &Handler) -> Vec<Case> {
             let cell = &handler.cells[random.next() as usize % handler.cells.len()];
             (random.next() as usize % 5, cell.offset, random.of(cell.values))
         });
-        Case { seed, cells: handler.cells.iter().map(|cell| (cell.offset, random.of(cell.values))).collect(), answers: (0..7).map(|_| random.of(handler.results)).collect(), output: random.next() % 2, change, forced_mode: (handler.table == REQUESTED && random.next() % 6 == 0).then(|| random.of(&LEFT_OUT_MODES)) }
+        Case { seed, cells: handler.cells.iter().map(|cell| (cell.offset, random.of(cell.values))).collect(), answers: (0..7).map(|_| random.of(handler.results)).collect(), output: random.next() % 2, change, forced_mode: ((handler.table == REQUESTED || FOLLOWING.contains(&handler.table)) && random.next() % 6 == 0).then(|| random.of(&LEFT_OUT_MODES)) }
     }).collect()
 }
 
@@ -424,12 +452,12 @@ fn compare(image: &[u8], link: &Elf, handler: &Handler, entry: u32) -> Result<Ro
     let mut reference = Vec::new();
     for case in &cases {
         let mut seen = stock.run(handler.stock.0, &Case { forced_mode: None, ..case.clone() }).map_err(|error| format!("stock's {}: {error}", handler.name))?;
-        if refused(handler, case) {
+        if let Some(result) = refused(handler, case) {
             let (mut record, states) = untouched(case);
             // The refusal is call 0, and a case may let it change a word.
             if let Some((0, offset, value)) = case.change { if let Some(word) = record.get_mut(offset as usize / 4) { *word = value; } }
-            seen = Seen { result: 0, steps: vec![Step::Call { at: REFUSE, arguments: Vec::new() }], record, states, reports: false };
-        } else if let Some(mode) = case.forced_mode {
+            seen = Seen { result, steps: vec![Step::Call { at: REFUSE, arguments: Vec::new() }], record, states, reports: false };
+        } else if let Some(mode) = case.forced_mode.filter(|_| seen.steps.iter().any(|step| matches!(step, Step::Call { at: COPY_SETTINGS, .. }))) {
             seen = until_settings(case, seen, mode)?;
         }
         reference.push(seen);

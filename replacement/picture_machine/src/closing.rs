@@ -1,7 +1,7 @@
 //! From live view's return to the picture's end: machine 20's states 10, 11, 12 and 15. The development's events come in
 //! state 10 or, when live view is back before the file is closed, in state 11.
 use crate::record::{Ask, Mark, Notice, RequestId, Return, Setting, State, Word, LIVE_VIEW};
-use crate::{permission, stock, Outcome};
+use crate::{permission, stock, taking, Outcome};
 
 fn picture() -> RequestId { RequestId(Word::Picture.get()) }
 
@@ -77,6 +77,42 @@ pub fn saved() -> Outcome {
     if stock::single_press() == picture() { stock::ask_free_space(Word::FreeSpaceKnown); }
     if developed { stock::notify(Notice::Saved, saved); }
     0
+}
+
+/// Event `0x1b`, state 2: a file of the picture before, during the next exposure.
+pub fn saved_while_exposing() -> Outcome {
+    let saved = picture();
+    stock::remember_saved(saved);
+    stock::correct_count();
+    if stock::take_mark(saved, Mark::Developed) { stock::notify(Notice::Saved, saved); }
+    if stock::single_press() == picture() {
+        Word::Word3eb8.set(1);
+        stock::ask_free_space(Word::FreeSpaceKnown);
+    }
+    0
+}
+
+/// Event `0x1b`, state 3.
+pub fn saved_after_the_raw_frame() -> Outcome {
+    saved_while_exposing();
+    if stock::live_view_follows() && stock::live_view_is_due() { taking::begin_live_view(); }
+    0
+}
+
+/// Event `0x1f`: the end of a picture that is not the newest.
+pub fn earlier_ended() -> Outcome {
+    let ended = picture();
+    stock::notify_end(ended);
+    stock::forget_request(picture());
+    stock::dd86a4(picture());
+    if stock::dd74e0() != 0 { stock::ask(Ask::Step20(ended)); }
+    0
+}
+
+/// Event `0x1f`, state 11.
+pub fn earlier_ended_with_live_view() -> Outcome {
+    earlier_ended();
+    waiting()
 }
 
 pub fn saved_with_live_view() -> Outcome {

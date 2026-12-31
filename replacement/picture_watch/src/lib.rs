@@ -1,7 +1,7 @@
-//! Watches over a single picture beside stock's recording task (3): limits, refusals, and an end when stock gives none.
+//! Watches over single pictures beside stock's recording task (3): limits, refusals, and an end when stock gives none.
 #![cfg_attr(target_arch = "arm", no_std)]
 
-#[cfg(xm1_own_handlers)]
+#[cfg(target_arch = "arm")]
 extern crate xm1_picture_machine;
 
 mod closing;

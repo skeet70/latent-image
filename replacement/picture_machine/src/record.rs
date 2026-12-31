@@ -27,6 +27,7 @@ pub enum Word {
     /// The raw frame's end mark has come.
     RawEnded = 0x3eb0,
     Word3eb4 = 0x3eb4,
+    Word3eb8 = 0x3eb8,
     /// The interface knows that the picture can be shown.
     Shown = 0x3ec0,
     /// The picture can be shown, and the interface is told when live view runs.
@@ -73,8 +74,9 @@ pub enum Word {
     CountedAtRequest = 0x4e8c,
     Word4e94 = 0x4e94,
     Word4e9c = 0x4e9c,
-    Word4ea0 = 0x4ea0,
-    Word4ea4 = 0x4ea4,
+    /// The event of the picture before for its development came before this press.
+    EventCarried = 0x4ea0,
+    CarriedNumber = 0x4ea4,
     /// What machine 3 answered to the last step.
     Machine3Answer = 0x95cc,
     Machine3Step = 0x95d0,

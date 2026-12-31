@@ -73,6 +73,8 @@ extern "C" {
     fn xm1_stock_dcbafc(value: u32);
     fn xm1_stock_dd93a4() -> u32;
     fn xm1_stock_dd8728();
+    fn xm1_stock_dd86a4(number: u32);
+    fn xm1_stock_dd74e0() -> u32;
     fn xm1_stock_choose_permit_mode();
     fn xm1_stock_dea0f0();
     fn xm1_stock_display_answer() -> u32;
@@ -207,6 +209,8 @@ pub fn dcd314() { unsafe { xm1_stock_dcd314() } }
 pub fn dcfcc4() { unsafe { xm1_stock_dcfcc4() } }
 pub fn dd721c() { unsafe { xm1_stock_dd721c() } }
 pub fn dd78b8(flags: u32) { unsafe { xm1_stock_dd78b8(flags) } }
+pub fn dd86a4(picture: RequestId) { unsafe { xm1_stock_dd86a4(picture.0) } }
+pub fn dd74e0() -> u32 { unsafe { xm1_stock_dd74e0() } }
 pub fn dd8728() { unsafe { xm1_stock_dd8728() } }
 pub fn dd93a4() -> u32 { unsafe { xm1_stock_dd93a4() } }
 pub fn dd94dc() { unsafe { xm1_stock_dd94dc() } }

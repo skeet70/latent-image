@@ -7,16 +7,54 @@ use crate::{permission, stock, Outcome};
 const FULL_PRESS: u16 = 0x206;
 const WAITS_FOR_HALF_PRESS: u32 = 0x40;
 
+/// What the dispatcher gets for a press that is not taken before the picture under way has ended.
+const NOT_YET: Outcome = 0x83;
+
 /// Event 1, state 0.
 pub fn requested() -> Outcome {
     if stock::mode_of_next_picture() == Mode::LeftOut {
         stock::refuse_press();
         return 0;
     }
+    begin(Before::Nothing)
+}
+
+/// Event 1, state 11: the files of the picture before are still open.
+pub fn requested_while_saving() -> Outcome {
+    let event = (Word::OwnEventCame.get() == 1).then(|| RequestId(Word::EventNumber.get()));
+    if !may_follow() { return NOT_YET; }
+    begin(Before::Open { event })
+}
+
+/// Event 1, states 12 and 15: the picture before waits only for machine 3 or the free space, and ends with the press.
+pub fn requested_before_the_end() -> Outcome {
+    if !may_follow() { return NOT_YET; }
+    stock::notify_end(stock::oldest_press());
+    stock::forget_request(stock::oldest_press());
+    begin(Before::Ended)
+}
+
+fn may_follow() -> bool {
+    let may = Word::Shown.get() == 1 && stock::mode_of_next_picture() == Mode::Followed;
+    if !may { stock::refuse_press(); }
+    may
+}
+
+#[derive(Clone, Copy)]
+enum Before {
+    Nothing,
+    /// With the number of the frame module's event for its development, if that has come.
+    Open { event: Option<RequestId> },
+    Ended,
+}
+
+fn begin(before: Before) -> Outcome {
     if stock::message_code() == FULL_PRESS { stock::store_request(); }
     stock::reset_permission();
-    stock::clear_development();
-    stock::clear_pictures();
+    if matches!(before, Before::Nothing) {
+        stock::clear_development();
+        stock::clear_pictures();
+    }
     stock::clear_events();
     Word::Word4cbc.set(0);
     stock::set_byte_4e64();
@@ -33,8 +71,9 @@ pub fn requested() -> Outcome {
         return 0;
     }
     stock::dcd314();
-    Word::Word4ea0.set(0);
-    Word::Word4ea4.set(0);
+    let event = if let Before::Open { event } = before { event } else { None };
+    Word::EventCarried.set(event.is_some() as u32);
+    Word::CarriedNumber.set(event.map_or(0, |event| event.0));
     stock::tell_machine_53([
         1,
         Word::ViewAfter.get(),
@@ -61,7 +100,11 @@ pub fn requested() -> Outcome {
     stock::start_picture();
     stock::ask_return(Return::BeginPicture);
     stock::ask(Ask::Step20(stock::single_press()));
-    stock::ask(Ask::Step5(stock::single_press()));
+    match before {
+        Before::Nothing => { stock::ask(Ask::Step5(stock::single_press())); }
+        Before::Open { .. } => if Word::EventCarried.get() == 1 { stock::permit_development(RequestId(Word::CarriedNumber.get())); },
+        Before::Ended => {}
+    }
     Word::Accepted.set(0);
     0
 }
@@ -123,9 +166,7 @@ pub fn raw_ended() -> Outcome {
     if !free { return 0; }
     if stock::live_view_follows() {
         if !stock::live_view_is_due() { return 0; }
-        stock::enter(State::LiveViewAndFiles);
-        stock::ask_machine_48();
-        return_to_live_view(Return::Step43);
+        begin_live_view();
         return 0;
     }
     stock::enter(State::ShownWithoutLiveView);
@@ -133,6 +174,12 @@ pub fn raw_ended() -> Outcome {
     if Word::Word3ed4.get() == 1 { stock::notify(Notice::Notice843, stock::single_press()); }
     Word::Word4cd4.set(1);
     0x80
+}
+
+pub fn begin_live_view() {
+    stock::enter(State::LiveViewAndFiles);
+    stock::ask_machine_48();
+    return_to_live_view(Return::Step43);
 }
 
 fn return_to_live_view(step: Return) {
