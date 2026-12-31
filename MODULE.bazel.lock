@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "C5e4NJxYbjlq4oWSfhoulFiRB3tTDu8JO5qe3oQJb5I=",
+        "bzlTransitiveDigest": "6SdT78VmCCTnF5vmsBog23KehEUw9NDKVNoSIj9RBcc=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1193,6 +1193,7 @@
                 "@@//emulation:fujimod-replay/src/bin/clock_replay.rs": "//emulation:fujimod-replay/src/bin/clock_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/lens_link_replay.rs": "//emulation:fujimod-replay/src/bin/lens_link_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/lens_power_replay.rs": "//emulation:fujimod-replay/src/bin/lens_power_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/serial_replay.rs": "//emulation:fujimod-replay/src/bin/serial_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/startup_oracle.rs": "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/time_oracle.rs": "//emulation:fujimod-replay/src/bin/time_oracle.rs",
