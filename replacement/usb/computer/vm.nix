@@ -1,6 +1,7 @@
-# A QEMU VM in which gphoto2 copies from the owned picture transfer session, behind a software USB device
+# A QEMU VM in which gphoto2, or with `--arg desktop true` KDE's file manager, copies from the owned picture transfer session, behind a software USB device
 # (dummy_hcd and raw_gadget). It prints one line per check and powers off. It needs /dev/kvm and no host privilege.
 # `nix-build replacement/usb/computer/vm.nix`, then `result/bin/run-xm1-usb-computer-vm -nographic`.
+{ desktop ? false }:
 let
   pkgs = import ../../../build-support/nixpkgs.nix { config = { }; overlays = [ ]; };
   camera = pkgs.rustPlatform.buildRustPackage {
@@ -19,6 +20,25 @@ let
     cargoLock.lockFile = ./Cargo.lock;
     doCheck = false;
   };
+  desktopCheck = pkgs.writeShellScript "desktop-check" ''
+    export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run DISPLAY=:7; mkdir -p "$HOME" run shown; chmod 700 run
+    Xvfb :7 -screen 0 1280x800x24 > xvfb.log 2>&1 &
+    udevadm settle
+    k() { timeout 60 kioclient --noninteractive "$@"; }
+    dbus-run-session -- bash -c '
+      '"$(declare -f say k)"'
+      k ls camera:/ > cameras.log 2>&1; say cameras "$(tr "\n" "|" < cameras.log)"
+      camera="camera:/$(grep -m1 -i fuji cameras.log)"
+      k ls "$camera/store_00010001/DCIM/100_FUJI" > files.log 2>&1; say files "$(tr "\n" "|" < files.log)"
+      mkdir -p copied; for folder in 100_FUJI 101_FUJI; do k copy "$camera/store_00010001/DCIM/$folder" "file:///tmp/copied/" >> kopy.log 2>&1; done
+      say copied "$(cd card && find . -name "DSCF*" | while read -r f; do cmp -s "$f" "../copied/$f" && echo equal; done | wc -l) of $(find card -name "DSCF*" | wc -l) files equal, $(tail -n 1 kopy.log)"
+      k remove "$camera/store_00010001/DCIM/100_FUJI/DSCF0001.MOV" > remove.log 2>&1; say remove "exit $?, $(tail -n 2 remove.log | tr "\n" " "), $(find card -name "DSCF*" | wc -l) files left"
+      dolphin "$camera/store_00010001/DCIM/101_FUJI" > dolphin.log 2>&1 &
+      sleep 25; import -window root shown/dolphin.png; say dolphin "$(tail -n 2 dolphin.log | tr "\n" " ")"
+      kill %1'
+    echo PICTURE; base64 -w 76 shown/dolphin.png; echo PICTURE-END
+    echo CAMERA-LOG; tail -n 25 camera.log
+  '';
   check = pkgs.writeShellScript "check" ''
     set -u
     cd /tmp; mkdir -p card/100_FUJI card/101_FUJI
@@ -36,6 +56,7 @@ let
     software-camera card > camera.log 2>&1 &
     for _ in $(seq 100); do grep -qlx 04cb /sys/bus/usb/devices/*/idVendor 2>/dev/null && break; sleep 0.1; done
     say() { echo "CHECK $1: $2"; }
+    if [ -n "${pkgs.lib.optionalString desktop "desktop"}" ]; then . ${desktopCheck}; echo CHECK-END; exit; fi
     same() { local ok=0; while read -r f; do cmp -s "$f" "$1/$(basename "$f")" && ok=$((ok + 1)); done < <(find card -name 'DSCF*'); echo "$ok of $total files equal"; }
     g() { timeout 120 gphoto2 "$@"; }
     fetch() {
@@ -59,7 +80,7 @@ let
     say list "$(g --list-files 2>&1 | grep -cE '^#[0-9]+ +DSCF') of $total files"
     fetch copy
     mkdir thumb; (cd thumb && g --folder /store_00010001/DCIM/101_FUJI --get-thumbnail 1 > ../thumb.log 2>&1); say thumbnail "$(cmp -s small thumb/* && echo equal || { echo differs; tail -n 3 thumb.log; })"
-    g --folder /store_00010001/DCIM/100_FUJI --delete-file 1 > delete.log 2>&1; say delete "exit $?, $(find card -name 'DSCF*' | wc -l) of $total files left"
+    g --debug --debug-logfile=delete.debug --folder /store_00010001/DCIM/100_FUJI --delete-file 1 > delete.log 2>&1; say delete "exit $?, $(grep -v '^$' delete.log | head -n 3 | tr '\n' ' '), $(find card -name 'DSCF*' | wc -l) of $total files left"
     g --folder /store_00010001/DCIM/100_FUJI --upload-file small > upload.log 2>&1; say upload "exit $?, $(tail -n 1 upload.log)"
     g --capture-image > capture.log 2>&1; say capture "exit $?, $(grep -m1 -i error capture.log)"
     say broken-off "$(interrupt INT cut)"
@@ -69,6 +90,7 @@ let
     start=$(date +%s%N); mkdir failing; (cd failing && g --folder /store_00010001/DCIM/101_FUJI --get-file 2 > ../failing.log 2>&1); say card-fails "exit $?, $(find failing -type f | wc -l) files, $((($(date +%s%N) - start) / 1000000)) ms"
     fetch after-the-card
     say card "$(find card -name 'DSCF*' | wc -l) of $total files left"
+    echo DELETE-LOG; cat delete.log; grep -iE 'delet|support|0x100b|200e|error' delete.debug | head -n 20
     echo CAMERA-LOG; grep -vE '10(07|08|04|1b)$' camera.log
     dmesg | grep -iE 'usb|gadget' | tail -n 15
     echo CHECK-END
@@ -91,7 +113,15 @@ let
           useNixStoreImage = true;
           sharedDirectories = pkgs.lib.mkForce { };
         };
+        environment.systemPackages = pkgs.lib.optionals desktop (with pkgs.kdePackages; [ kamera kde-cli-tools kio kio-extras dolphin qtimageformats breeze-icons ]);
+        qt.enable = desktop;
+        fonts.packages = pkgs.lib.optionals desktop [ pkgs.dejavu_fonts ];
         systemd.services.xm1-usb-computer = {
+          environment = pkgs.lib.optionalAttrs desktop {
+            QT_PLUGIN_PATH = "/run/current-system/sw/lib/qt-6/plugins";
+            XDG_DATA_DIRS = "/run/current-system/sw/share";
+            XDG_CONFIG_DIRS = "/run/current-system/sw/etc/xdg";
+          };
           wantedBy = [ "multi-user.target" ];
           after = [ "multi-user.target" ];
           serviceConfig = {
@@ -99,7 +129,7 @@ let
             StandardOutput = "journal+console";
             StandardError = "journal+console";
           };
-          path = [ camera pkgs.gphoto2 pkgs.coreutils pkgs.gnugrep pkgs.findutils pkgs.diffutils pkgs.util-linux pkgs.systemd ];
+          path = pkgs.lib.optionals desktop [ "/run/current-system/sw" pkgs.xorg.xorgserver pkgs.imagemagick pkgs.dbus ] ++ [ camera pkgs.gphoto2 pkgs.coreutils pkgs.gnugrep pkgs.findutils pkgs.diffutils pkgs.util-linux pkgs.systemd ];
           script = ''
             trap 'systemctl poweroff' EXIT
             ${check}

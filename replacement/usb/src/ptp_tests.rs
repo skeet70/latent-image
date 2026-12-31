@@ -131,9 +131,9 @@ impl Bench {
     }
 }
 
-/// Deleting, uploading and formatting are operations 0x100b to 0x100f.
+/// Uploading and formatting are among them.
 #[test]
-fn nothing_but_the_thirteen_readers_is_done_for_any_code_in_any_state() {
+fn every_unlisted_code_is_refused_in_any_state() {
     let states: [fn() -> Bench; 6] = [
         Bench::new,
         Bench::open,
@@ -238,10 +238,19 @@ fn a_session_opens_once_and_only_when_the_camera_is_free() {
 }
 
 #[test]
-fn the_device_offers_reading_alone() {
+fn a_delete_is_refused_as_on_a_write_protected_card() {
+    let mut bench = Bench::open();
+    for handle in [1, 3, 4, 0x4000_0000, 0x4000_0001, 0xffff_ffff] {
+        assert_eq!(bench.ask(0x100b, &[handle]), Answer { code: 0x200e, values: vec![], data: vec![] });
+    }
+    assert_eq!(bench.ask(0x1006, &[0xffff_ffff]).values, [6]);
+}
+
+#[test]
+fn the_device_lists_its_operations_and_a_store_that_is_read_only() {
     let data = Bench::new().ask(0x1001, &[]).data;
     let operations = usize::from(data[11]);
-    assert_eq!(words(&data[11..15]), [13]);
+    assert_eq!(words(&data[11..15]), [14]);
     assert_eq!(halves(&data[15..15 + 2 * operations]), Operation::ALL.map(|operation| operation as u16));
     let mut bench = Bench::open();
     assert_eq!(halves(&bench.ask(0x1005, &[0x0001_0001]).data[..6]), [4, 3, 1]);

@@ -1089,7 +1089,8 @@ bazel-bin/replacement/hdmi/hdmi-image-compare-bin private-data/sessions/20261025
 - `descriptors.rs` has the two devices a computer may see: `04cb:ff80` release `5a01` with the memory readback alone, and the camera `04cb:02b6` release `5a02` with the readback beside it.
 - `control.rs` reads a request on the control endpoint, `readback.rs` the areas and the identity.
 - `device.rs` drives cable, bus, control endpoint and transfers. Every wait has a limit; stock waits for a channel to stop without one, `0xd7c13c`.
-- `ptp.rs` has the 13 picture transfer operations that read. Every other operation is refused, among them `0x100f`, which formats the card in stock.
+- `ptp.rs` has the 13 picture transfer operations that read, and the delete, which it always refuses as stock does on a write-protected card (`0x200e`). Every other operation is refused as not supported, among them `0x100f`, which formats the card in stock.
+- `copy.rs` serves a session from the card: it lists `DCIM`, sends files from two buffers and gives the camera back at the end. `list.rs` and `thumbnail.rs` belong to it. It is in no image yet.
 
 The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
 
@@ -1106,6 +1107,16 @@ The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
 ```sh
 devenv shell -- host-build build //replacement/usb:all
 bazel-bin/replacement/usb/usb-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
+### Copying to a computer
+
+`replacement/usb/computer` runs the descriptors and the copy task as a USB device in software, in a virtual machine whose disk stays in the current folder until it is deleted. gphoto2 or KDE's file manager copies from it, and the machine prints one line per check. Copying is tested on Linux; macOS and Windows are not tested.
+
+```sh
+nix-build replacement/usb/computer/vm.nix
+nix-build replacement/usb/computer/vm.nix --arg desktop true
+TMPDIR=$PWD result/bin/run-xm1-usb-computer-vm -nographic
 ```
 
 ### Readback alone

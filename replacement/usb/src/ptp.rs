@@ -8,7 +8,7 @@ const STORE: u32 = 0x0001_0001;
 const EVERYTHING: u32 = 0xffff_ffff;
 const FOLDERS: u32 = 0x4000_0000;
 
-/// All a computer can ask for. No other operation has a place in this crate.
+/// All a computer can ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Operation {
@@ -22,13 +22,15 @@ pub enum Operation {
     Information = 0x1008,
     File = 0x1009,
     Thumbnail = 0x100a,
+    /// Always refused. libgphoto2 2.5.34 tells its user of no refusal when the operation is not listed.
+    Delete = 0x100b,
     PropertyDescription = 0x1014,
     PropertyValue = 0x1015,
     PartOfFile = 0x101b,
 }
 
 impl Operation {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::DeviceInformation,
         Self::OpenSession,
         Self::CloseSession,
@@ -39,6 +41,7 @@ impl Operation {
         Self::Information,
         Self::File,
         Self::Thumbnail,
+        Self::Delete,
         Self::PropertyDescription,
         Self::PropertyValue,
         Self::PartOfFile,
@@ -52,6 +55,7 @@ impl Operation {
         match self {
             Self::DeviceInformation | Self::CloseSession | Self::Stores => 0,
             Self::Count | Self::Handles | Self::PartOfFile => 3,
+            Self::Delete => 2,
             _ => 1,
         }
     }
@@ -68,6 +72,8 @@ pub enum Outcome {
     NoSuchStore = 0x2008,
     NoSuchObject = 0x2009,
     NoSuchProperty = 0x200a,
+    /// Stock's answer to a delete on a write-protected card (`0xd8c000`).
+    StoreReadOnly = 0x200e,
     AccessDenied = 0x200f,
     NoThumbnail = 0x2010,
     StoreNotThere = 0x2013,
@@ -373,6 +379,7 @@ impl Session {
                 };
                 self.answer(refusal, None, to)
             }
+            Operation::Delete => self.answer(Outcome::StoreReadOnly, None, to),
             Operation::CloseSession => {
                 self.open = None;
                 match self.answer(Outcome::Done, None, to) {

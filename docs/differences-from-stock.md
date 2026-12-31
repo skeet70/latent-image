@@ -92,6 +92,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | An unsigned number is written as decimal digits | pads the whole width, then writes the digits over it | stores each digit and pad once, from the end (`runtime_helpers`) | image |
 | A picture is erased | the search part is also asked to update its list | that request is refused and counted; the erase itself is unchanged (`closed_requests`) | image |
 | A service command arrives over USB (configuration `+0x80`, 66 to 73) | runs the service function | the settings byte is stored, the function is refused with -255 and counted (`closed_requests`) | image |
+| A computer deletes a file or formats the card over USB | deletes, unless the file or the card is write-protected (`0xd8bf1c`); formats (`0xd86b10`) | every delete gets stock's answer for a write-protected card, formatting is not supported (`usb`) | written |
 | The kernel refuses a message or a flag signal of the image task's callbacks | loses it without a sign | loses it too, and counts it with the first one's header at `0xbf19f8` (Root) | image |
 | Live view starts or stops (`0x3f26`, `0x3f27`) | sends the message | first marks the shutter's motors as watched for 3 s and keeps the position inputs at `0xbf19b4` (Root) | image |
 | The settings task starts | takes its first message at once | first waits for the settings on the card, 1 s at most (`settings_unit`) | written |
