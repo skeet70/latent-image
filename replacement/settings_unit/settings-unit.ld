@@ -38,7 +38,7 @@ MEMORY {
 SECTIONS
 {
   .switches : { KEEP(*(.switches)) } > SWITCHES
-  .text.store : { *(.text.*xm1_settings_file5store* .text.*xm1_settings_file3raw* .text.*xm1_settings_file4area*) . = ALIGN(4); } > STORE_CODE
+  .text.store : { *(.text.*xm1_settings_file5store* .text.*xm1_settings_file3raw*) . = ALIGN(4); } > STORE_CODE
   .text : { *(.text*) . = ALIGN(4); } > CODE
   .rodata : { *(.rodata*) . = ALIGN(4); } > CONSTANTS
   .sign (NOLOAD) : { KEEP(*(.bss.XM1_SETTINGS_NOT_KEPT)) KEEP(*(.bss.XM1_SETTINGS_BANK)) } > STATE

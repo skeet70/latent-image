@@ -164,17 +164,17 @@ impl Body for Camera {
         }
     }
 
-    /// From the ticks since the start, the timer below them and the body.
+    /// From the ticks since the start, the timer's count below them and the body.
     fn new_card_number(&self) -> CardNumber {
         let ticks = self.now().0.to_le_bytes();
-        let timer = unsafe { stock::<u32>(0xfff9_1004) }.to_le_bytes();
+        let timer = unsafe { stock::<u32>(0xfff9_1000) }.to_le_bytes();
         let body = body().0;
         let half = |salt: u8| crc32(&[&[salt], &ticks, &timer, &body]).to_le_bytes();
         let ([a, b, c, d], [e, f, g, h]) = (half(1), half(2));
         CardNumber([a, b, c, d, e, f, g, h])
     }
 
-    /// Without stock's setters, which also write the clock chip.
+    /// Stock writes the header to the clock chip with its next save, which the guards refuse.
     fn put_counter(&mut self, counter: Counter) {
         unsafe {
             write_volatile((HEADER + 2) as *mut u16, counter.folder);

@@ -130,6 +130,7 @@ impl Desk {
         if !reads && !(self.is(Turn::Asked) && event == Event::Asked) {
             return false;
         }
+        let free = || free() && !self.closing.load(Relaxed) && !self.has_card_moved() && !self.is_half_pressed();
         // SAFETY: it is the media task's turn.
         let shared = unsafe { &mut *self.shared.get() };
         let mut next = Turn::Answered;
@@ -137,13 +138,12 @@ impl Desk {
             let (body, build) = identity();
             shared.store.identify(body, build);
             let candidates = shared.store.candidates();
-            let answer = if self.has_card_moved() { Err(MediumError::NotOurs) } else { raw.read_candidates(&body, candidates) };
+            let answer = if self.has_card_moved() { Err(MediumError::NotOurs) } else { raw.read_candidates(&body, candidates, free) };
             if answer == Err(MediumError::Absent) {
                 next = Turn::NoCard;
             }
             Answer::Read(answer)
         } else {
-            let free = || free() && !self.closing.load(Relaxed) && !self.has_card_moved() && !self.is_half_pressed();
             if let Some((card, body)) = shared.store.claiming() {
                 Answer::Claimed(raw.lay_out(card, body, free))
             } else if let Some(replace) = shared.store.replacing() {

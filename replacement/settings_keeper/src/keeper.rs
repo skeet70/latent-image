@@ -140,9 +140,14 @@ impl<const N: usize> Keeper<N> {
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
                 Answer::Claimed(answer) => {
                     store.claimed(answer);
-                    if answer.is_ok() {
-                        self.notes.pictures_taken(body.counter(), 1, now);
-                    }
+                    body.reply(match answer {
+                        Ok(()) => {
+                            self.notes.pictures_taken(body.counter(), 1, now);
+                            Reply::Done
+                        }
+                        Err(MediumError::Busy) => Reply::NotNow,
+                        Err(_) => Reply::NotKept,
+                    });
                 }
                 Answer::Read(answer) => {
                     if let Ok(slot) = store.read(answer) {
@@ -173,10 +178,15 @@ impl<const N: usize> Keeper<N> {
             }
             let claims = body.request() == Some(Request::KeepOnCard) && {
                 let claims = !busy.any() && store.claim(body.new_card_number());
-                body.reply(if claims { Reply::Done } else { Reply::NotNow });
+                if !claims {
+                    body.reply(Reply::NotNow);
+                }
                 claims
             };
-            self.dial.follow(&mut self.notes, store, body, busy.any(), now);
+            // A claim is answered when the area is there.
+            if !claims {
+                self.dial.follow(&mut self.notes, store, body, busy.any(), now);
+            }
             let asks = claims || store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
@@ -185,7 +195,10 @@ impl<const N: usize> Keeper<N> {
                 if !body.tell_media() {
                     // The media task has not run since.
                     if let Some(shared) = unsafe { desk.withdraw() } {
-                        shared.store.claimed(Err(MediumError::Busy));
+                        if claims {
+                            shared.store.claimed(Err(MediumError::Busy));
+                            body.reply(Reply::NotNow);
+                        }
                         shared.store.finished(&mut self.notes, Err(MediumError::Busy), now);
                     }
                 }

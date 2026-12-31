@@ -193,12 +193,18 @@ impl<C: Card> Session<'_, C> {
         self.mark(card, None)
     }
 
+    fn can_have_an_area(&mut self) -> Result<(), MediumError> {
+        if leaves_the_area_free(self.sector(Sector(0))?) && !self.sector(Sector(1))?.starts_with(b"EFI PART") {
+            Ok(())
+        } else {
+            Err(MediumError::NotOurs)
+        }
+    }
+
     /// What a card without a whole marker is: one whose layout this body began, which is then finished, or one that can get
     /// an area.
-    fn without_area(&mut self, body: &BodyIdentity) -> Result<CardNumber, MediumError> {
-        if !leaves_the_area_free(self.sector(Sector(0))?) {
-            return Err(MediumError::NotOurs);
-        }
+    fn without_area(&mut self, body: &BodyIdentity, free: impl Fn() -> bool) -> Result<CardNumber, MediumError> {
+        self.can_have_an_area()?;
         let Some(card) = read_unfinished(self.sector(Unit::Marker.first())?, body) else {
             self.survey(None)?;
             return Err(MediumError::Unclaimed);
@@ -207,6 +213,9 @@ impl<C: Card> Session<'_, C> {
             return Err(MediumError::Locked);
         }
         let whole = self.survey(Some(card))?;
+        if !free() {
+            return Err(MediumError::Busy);
+        }
         self.fill(card, whole)?;
         Ok(card)
     }
@@ -220,15 +229,15 @@ impl<C: Card> Raw<C> {
     }
 
     /// Reads sector 0, the marker, slot A, then B, each once more if it fails. A layout by `body` that was cut off is finished
-    /// first.
-    pub fn read_candidates(&mut self, body: &BodyIdentity, [a, b]: [&mut Record; 2]) -> Result<[Reading; 2], MediumError> {
+    /// first, if `free` says so.
+    pub fn read_candidates(&mut self, body: &BodyIdentity, [a, b]: [&mut Record; 2], free: impl Fn() -> bool) -> Result<[Reading; 2], MediumError> {
         self.session(|session| {
             let card = match session.card_number() {
                 Err(MediumError::Failed) => session.card_number(),
                 answer => answer,
             };
             let card = match card {
-                Err(MediumError::NotOurs) => session.without_area(body)?,
+                Err(MediumError::NotOurs) => session.without_area(body, &free)?,
                 answer => answer?,
             };
             Ok([session.candidate(card, Side::A, a)?, session.candidate(card, Side::B, b)?])
@@ -241,9 +250,7 @@ impl<C: Card> Raw<C> {
             return Err(MediumError::Locked);
         }
         self.session(|session| {
-            if !leaves_the_area_free(session.sector(Sector(0))?) || session.sector(Sector(1))?.starts_with(b"EFI PART") {
-                return Err(MediumError::NotOurs);
-            }
+            session.can_have_an_area()?;
             session.survey(None)?;
             if !free() {
                 return Err(MediumError::Busy);

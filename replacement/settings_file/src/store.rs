@@ -201,6 +201,7 @@ impl Store {
 
     pub fn not_kept<const N: usize>(&self, notes: &Notes<N>, now: Tick) -> Option<NotKept> {
         match self.state {
+            State::Closed(NotKept::Unclaimed) if self.obstacle == Some(Obstacle::Passing(NotKept::Locked)) => Some(NotKept::Locked),
             State::Closed(reason) | State::ReadOnly(reason) => Some(reason),
             State::Claiming(_) => Some(NotKept::Unclaimed),
             State::Open { .. } | State::Writing { .. } => match self.obstacle {
@@ -286,9 +287,13 @@ impl Store {
         self.state = match answer {
             Ok(()) => {
                 empty_record(card, &mut self.held);
+                self.obstacle = None;
                 State::Open { winner: Side::A, generation: Generation(0) }
             }
-            Err(MediumError::Busy | MediumError::Locked) => State::Closed(NotKept::Unclaimed),
+            Err(error @ (MediumError::Busy | MediumError::Locked)) => {
+                self.obstacle = (error == MediumError::Locked).then_some(Obstacle::Passing(NotKept::Locked));
+                State::Closed(NotKept::Unclaimed)
+            }
             Err(MediumError::NotOurs) => State::Closed(NotKept::NoArea),
             Err(_) => State::Closed(NotKept::Failing),
         };

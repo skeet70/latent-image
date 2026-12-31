@@ -626,7 +626,7 @@ impl<'a> Session<'a> {
     fn on(card: &'a RefCell<FakeCard>) -> Self {
         let mut raw = Raw::new(Reader { card, page: [0; 4096] });
         let mut store = Store::new(BODY, BuildId(1));
-        let answer = raw.read_candidates(&BODY, store.candidates());
+        let answer = raw.read_candidates(&BODY, store.candidates(), || true);
         let _ = store.read(answer);
         Self { raw, store, notes: Notes::new() }
     }
@@ -1482,6 +1482,34 @@ fn another_body_does_not_finish_a_layout() {
     card.borrow_mut().writes.clear();
     let mut raw = Raw::new(Reader { card: &card, page: [0; 4096] });
     let mut other = Store::new(BodyIdentity([9; 16]), BuildId(1));
-    let answer = raw.read_candidates(&BodyIdentity([9; 16]), other.candidates());
+    let answer = raw.read_candidates(&BodyIdentity([9; 16]), other.candidates(), || true);
     assert_eq!((answer, card.borrow().writes.len()), (Err(MediumError::NotOurs), 0));
+}
+
+#[test]
+fn a_cut_layout_is_left_alone_while_the_camera_is_in_use_or_the_card_is_locked() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().sectors_left = Some(20);
+    let _ = session.claim();
+    card.borrow_mut().sectors_left = None;
+    card.borrow_mut().writes.clear();
+    let mut raw = Raw::new(Reader { card: &card, page: [0; 4096] });
+    let mut store = Store::new(BODY, BuildId(1));
+    assert_eq!(raw.read_candidates(&BODY, store.candidates(), || false), Err(MediumError::Busy));
+    card.borrow_mut().locked = true;
+    assert_eq!(raw.read_candidates(&BODY, store.candidates(), || true), Err(MediumError::Locked));
+    assert!(card.borrow().writes.is_empty());
+    card.borrow_mut().locked = false;
+    assert_eq!(Session::on(&card).not_kept(), None);
+}
+
+#[test]
+fn a_locked_ordinary_card_says_so_and_can_be_asked_for_again() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().locked = true;
+    assert_eq!((session.claim(), session.not_kept()), (Err(MediumError::Locked), Some(NotKept::Locked)));
+    card.borrow_mut().locked = false;
+    assert_eq!((session.claim(), session.not_kept()), (Ok(()), None));
 }
