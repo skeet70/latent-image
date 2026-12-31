@@ -1,7 +1,7 @@
 -- Offline rehearsals construct no native provider. Bound operations run
 -- against scripted replies; unbound RAM-push operations prove their
 -- pre-provider refusal.
-module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseReadBulk, rehearseReadOwned, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, rehearseKeyPress, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
+module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseWatchRam, watchRamScript, rehearseReadBulk, rehearseReadOwned, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, rehearseKeyPress, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
@@ -29,6 +29,7 @@ import FujiAF.Ownership
 import FujiAF.Routes
 import FujiAF.StoredGate
 import FujiAF.ReadRam
+import FujiAF.WatchRam
 import FujiAF.ReadBulk
 import FujiAF.ReadOwned
 import FujiAF.RamPush
@@ -907,22 +908,43 @@ rehearseCommitF7 direction reference = do
 -- The read-ram rehearsal: window 0 carries 0xf7 = 0x01 and every RAM reply
 -- echoes its request with payload that follows the address.
 readRamSteps :: RamWatch -> [P.Step]
-readRamSteps watch = openSteps ++ identityExchange ++ gateRead ++ concat (replicate passes ramReads) ++ closeSteps
+readRamSteps watch = openSteps ++ identityExchange ++ gateReadSteps (gateRehearsalPayload 1) ++ concat (replicate passes ramReads) ++ closeSteps
   where
     passes = pacingPasses (watchPacing watch)
-    gateRead =
-      [ P.Step (P.controlTransfer (P.control 0xd0 readRequestBytes rehearsalSid)) (P.Transferred 12)
-      , P.Step (P.BulkOut 2 (readRequestFrame gateWindow)) (P.Transferred readRequestBytes)
-      , P.Step (P.controlTransfer (P.control 0xd1 readReplyBytes rehearsalSid)) (P.Transferred 12)
-      , P.Step (P.BulkIn 0x81 readReplyBytes) (P.Reply (probeGateWindowReply (gateRehearsalPayload 1))) ]
-    ramReads = concat
-      [ [ P.Step (P.controlTransfer (P.control 0xd0 debugRequestBytes rehearsalSid)) (P.Transferred 12)
-        , P.Step (P.BulkOut 2 (routeRequestFrame address size)) (P.Transferred debugRequestBytes)
-        , P.Step (P.controlTransfer (P.control 0xd1 (routeReplyBytes size) rehearsalSid)) (P.Transferred 12)
-        , P.Step (P.BulkIn 0x81 (routeReplyBytes size)) (P.Reply (routeChunkReply address size (routeRehearsalPayload address size))) ]
-      | window <- watchWindows watch
-      , let address = routeWindowAddress window
-            size = routeWindowBytes window ]
+    ramReads = concatMap rehearsedReadSteps (watchWindows watch)
+
+gateReadSteps :: [Word8] -> [P.Step]
+gateReadSteps config =
+  [ P.Step (P.controlTransfer (P.control 0xd0 readRequestBytes rehearsalSid)) (P.Transferred 12)
+  , P.Step (P.BulkOut 2 (readRequestFrame gateWindow)) (P.Transferred readRequestBytes)
+  , P.Step (P.controlTransfer (P.control 0xd1 readReplyBytes rehearsalSid)) (P.Transferred 12)
+  , P.Step (P.BulkIn 0x81 readReplyBytes) (P.Reply (probeGateWindowReply config)) ]
+
+ramReadSteps :: RouteWindow -> [Word8] -> [P.Step]
+ramReadSteps window sample =
+  [ P.Step (P.controlTransfer (P.control 0xd0 debugRequestBytes rehearsalSid)) (P.Transferred 12)
+  , P.Step (P.BulkOut 2 (routeRequestFrame address size)) (P.Transferred debugRequestBytes)
+  , P.Step (P.controlTransfer (P.control 0xd1 (routeReplyBytes size) rehearsalSid)) (P.Transferred 12)
+  , P.Step (P.BulkIn 0x81 (routeReplyBytes size)) (P.Reply (routeChunkReply address size sample)) ]
+  where
+    address = routeWindowAddress window
+    size = routeWindowBytes window
+
+rehearsedReadSteps :: RouteWindow -> [P.Step]
+rehearsedReadSteps window = ramReadSteps window (routeRehearsalPayload (routeWindowAddress window) (routeWindowBytes window))
+
+-- Three rounds, then a lost reply to the first window.
+watchRamScript :: WordWatch -> ScriptedOperation
+watchRamScript watch = ScriptedOperation "watch-ram" steps $ \clock api dir ->
+  watchRamResultLine <$> runWatchRam watch (pure ()) clock api dir
+  where
+    steps = openSteps ++ identityExchange ++ gateReadSteps (gateRehearsalPayload 1) ++ concat (replicate 3 oneRound)
+      ++ lost (take transfersPerRequest oneRound) ++ closeSteps
+    oneRound = concatMap rehearsedReadSteps (wordWindows watch)
+    lost first = init first ++ [(last first){P.fakeOutcome = P.LostReply}]
+
+rehearseWatchRam :: WordWatch -> IO ()
+rehearseWatchRam = runRehearsal realClock . watchRamScript
 
 readRamScript :: RamWatch -> ScriptedOperation
 readRamScript watch = ScriptedOperation (watchOperationName (watchOperation watch)) (readRamSteps watch) $ \clock api dir -> do

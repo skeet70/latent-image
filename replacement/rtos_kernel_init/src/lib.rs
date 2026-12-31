@@ -314,6 +314,11 @@ impl Startup {
     }
 
     #[inline(always)]
+    pub const fn cyclic_count(&self) -> CountWord {
+        self.count(0x1c)
+    }
+
+    #[inline(always)]
     const fn count(&self, offset: u32) -> CountWord {
         CountWord(self.task_count.0.offset(offset.wrapping_sub(0x0c)))
     }

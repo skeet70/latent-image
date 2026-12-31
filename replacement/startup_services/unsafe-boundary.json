@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Kernel slots, stock's tables and services, and the messages and handle tables callers pass by address."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

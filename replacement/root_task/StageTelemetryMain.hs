@@ -2,15 +2,17 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_)
+import Control.Monad (foldM, forM, forM_, unless)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
+import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -37,17 +39,23 @@ import qualified Replacement.PropertyService.Placement as Property
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.DomainB as DomainB
+import qualified Replacement.RootTask.PrimaryInterrupts as PrimaryInterrupts
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.IdlePark as IdlePark
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
+import qualified Replacement.RootTask.JournalPlace as JournalPlace
+import qualified Replacement.RootTask.Vectors as Vectors
 import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
-import qualified Replacement.RootTask.UiTestScreen as UiTestScreen
+import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.PlaceWords as PlaceWords
+import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -2311,6 +2319,20 @@ witnessControlParents =
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
   | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | Core1LockAbort | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   | Core1HoldsLock | Core1KeepsLock | StepNoFetch
+  -- On an image with KD3a: a core stops and comes back.
+  | Core0Pause | SchedulerLockPause | Core1Pause
+  -- On an image with KD3a: core 1's standby, and a tag and a slot that are not its tick's.
+  | Core1Standby | Core1WrongTag
+  -- One of core 1's MPU registers differs from what its leaf expects.
+  | Core1Region
+  -- On an image with KD3a: core 1 never enables its tick; with KD3b: a doorbell over each of its ticks.
+  | Core1NoTick | NestedDoorbell
+  -- On an image with KD4a, core 1's owned interrupt control. From one call on: `LeaveOpen` leaves without the store to
+  -- `+0x200`, `LeaveHang` stops there and `LeaveFault` is undefined there, `EnterRefused` finds no handler and `DoorbellKept`
+  -- clears no pending doorbell.
+  | LeaveOpen | LeaveHang | LeaveFault | EnterRefused | DoorbellKept
+  -- On an image with KD4b, the first two in core 0's.
+  | PrimaryLeaveOpen | PrimaryLeaveHang
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2332,6 +2354,21 @@ witnessControlName TerminalOff = "terminal-off"
 witnessControlName Core1HoldsLock = "core1-holds-lock"
 witnessControlName Core1KeepsLock = "core1-keeps-lock"
 witnessControlName StepNoFetch = "step-no-fetch"
+witnessControlName Core0Pause = "core0-pause"
+witnessControlName SchedulerLockPause = "b-lock-pause"
+witnessControlName Core1Pause = "core1-pause"
+witnessControlName Core1Standby = "core1-standby"
+witnessControlName Core1WrongTag = "core1-wrong-tag"
+witnessControlName Core1Region = "core1-region"
+witnessControlName Core1NoTick = "core1-no-tick"
+witnessControlName NestedDoorbell = "nested-doorbell"
+witnessControlName LeaveOpen = "irq-leave-open"
+witnessControlName LeaveHang = "irq-leave-hang"
+witnessControlName LeaveFault = "irq-leave-fault"
+witnessControlName EnterRefused = "irq-enter-refused"
+witnessControlName DoorbellKept = "irq-doorbell-kept"
+witnessControlName PrimaryLeaveOpen = "irq-a-leave-open"
+witnessControlName PrimaryLeaveHang = "irq-a-leave-hang"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2353,6 +2390,21 @@ controlLine TerminalOff = 0
 controlLine Core1HoldsLock = 0
 controlLine Core1KeepsLock = 0
 controlLine StepNoFetch = 0
+controlLine Core0Pause = 8
+controlLine SchedulerLockPause = 9
+controlLine Core1Pause = 0
+controlLine Core1Standby = 0
+controlLine Core1WrongTag = 0
+controlLine Core1Region = 10
+controlLine Core1NoTick = 0
+controlLine NestedDoorbell = 0
+controlLine LeaveOpen = 0
+controlLine LeaveHang = 0
+controlLine LeaveFault = 0
+controlLine EnterRefused = 0
+controlLine DoorbellKept = 0
+controlLine PrimaryLeaveOpen = 0
+controlLine PrimaryLeaveHang = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2370,6 +2422,7 @@ controlBlockWords :: WitnessControl -> B.ByteString -> [(Word32, Word32)]
 controlBlockWords TerminalOff parent = [(0x0c, U.word32At parent (fromIntegral witnessBlock + 0x0c) .&. complement 4)]
 controlBlockWords control _ = [(0x08, half) | Just half <- [controlHalfBit control]]
   ++ [(faultPark - witnessBlock, 0xef001010) | control == NestedFault]
+  ++ [(settledRegion3 - witnessBlock, 0x030c0015) | control == Core1Region]
 
 -- | `blx r3`, then the stock words after it up to `0x6d3134`.
 panelCall :: Word32
@@ -2381,6 +2434,11 @@ panelWords = [0xe12fff33, 0xe30b3d58, 0xe3403096, 0xe5933008, 0xe3a02000, 0xe583
 faultPark, faultParkWord :: Word32
 faultPark = 0xb2502c
 faultParkWord = 0xf10c00c0
+
+-- | `regions::SETTLED`'s second word for region 3, DRSR with DRACR from bit 16.
+settledRegion3, settledRegion3Word :: Word32
+settledRegion3 = 0xb2b8a0
+settledRegion3Word = 0x030c0017
 
 -- | A word of K2's retired ring run `[0x48edc,0x4a9bc)` in loader A (`cold-queues-sd.json`).
 retiredFill :: Word32
@@ -2458,7 +2516,83 @@ controlPatches control = case control of
           , 0xe3a00017, 0xee060f51, 0xe3a00a01, 0xee060f91, 0xf57ff04f, 0xf57ff06f]  -- DRSR 4 KiB, DRACR XN, dsb, isb
     back <- branch Jump (lockSite + 4 * fromIntegral (length code)) stepBank
     Right [(stepBranch, [into], [away]), placed lockSite (code ++ [back])]
+  -- Core 0 masks for 3 s, which core 1's leaf reports after 2 s; ticks for 1 s; then panics.
+  Core0Pause -> do
+    enter <- branch Call panelCall lockSite
+    Right [panel [enter], placed lockSite (mask ++ hold 3 ++ unmask ++ hold 1 ++ panic)]
+  -- The same with domain B's scheduler lock held for 7 s, a whole frame of core 1's acquire.
+  SchedulerLockPause -> do
+    enter <- branch Call panelCall lockSite
+    Right [panel [enter], placed lockSite (mask ++ [movw 0 schedulerLock, movt 0 schedulerLock, 0xe5800000, 0xf57ff05f] ++ hold 7
+      ++ [0xf57ff05f, 0xe3a01000, 0xe5801000] ++ unmask ++ hold 1 ++ panic)]
+  -- Core 1 masks for 7 s: the watch's 2.5 s and a whole frame.
+  Core1Pause -> (placed lockSite (mask ++ hold 7 ++ unmask ++ [0xe12fff1e]) :) <$> submitted lockSite
+  -- Task 93's notification puts core 1 in its standby `wfi`, which any doorbell ends. Core 0 gives it 20 ms, masks for 3 s,
+  -- which core 1's leaf would report, and ticks for 4 s.
+  Core1Standby -> do
+    enter <- branch Call panelCall lockSite
+    let sleep = [0xe92d4010, 0xe12fff33, 0xe1a04000, 0xe3a0005d, 0xe3a01001]  -- push {r4, lr}; blx r3; mov r4, r0
+    notify <- branch Call (lockSite + 4 * fromIntegral (length sleep)) 0x724558
+    Right [panel [enter], placed lockSite (sleep ++ [notify] ++ loops 2880000 ++ mask ++ hold 3 ++ unmask ++ hold 4
+      ++ [0xe1a00004, 0xe8bd8010])]
+  -- Core 1's leaf expects another size of region 3 (`regions::SETTLED`): FujiMod stops at a guest's write of a region register
+  -- on core 1. `controlBlockWords` has the word. Then as `Core0Pause`, so that core 1 sends its status word.
+  Core1Region -> controlPatches Core0Pause
+  -- Around core 1's leaf, masked: the global lock reads 0x13 and the tick's active slot names line 99.
+  Core1WrongTag -> do
+    old <- branch Jump 0xd0b58 RootImage.core1Stub
+    away <- branch Jump 0xd0b58 lockSite
+    let words' tag line = [movw 1 0x400c0804, movt 1 0x400c0804, 0xe3a02000 .|. tag, 0xe5812000
+          , movw 1 0x400e44cc, movt 1 0x400e44cc, 0xe3a02000 .|. line, 0xe5812000]
+        -- mrs r12, cpsr; cpsid i; push {r12}, then add lr, pc, #4; push {r11, lr}; b ROOT1's stub.
+        before = [0xe10fc000, 0xf10c0080, 0xe52dc004] ++ words' 0x13 99 ++ [0xe28fe004, 0xe92d4800]
+    gate <- branch Jump (lockSite + 4 * fromIntegral (length before)) RootImage.core1Stub
+    -- pop {r12}; msr cpsr_c, r12; pop {r11, pc}
+    Right [(0xd0b58, [old], [away]), placed lockSite (before ++ [gate] ++ words' 0x12 32 ++ [0xe49dc004, 0xe121f00c, 0xe8bd8800])]
+  -- The slot enable of line 32 at core 1's tick start.
+  Core1NoTick -> do
+    enable <- branch Call 0xd0c4c 0xd1108
+    Right [(0xd0c4c, [enable], [0xe320f000])]
+  -- Core 1's tick callback raises line 120 on its own bank before it asks for the core: r0 = 0xfffb40cc; str 1 << 24; dsb.
+  NestedDoorbell -> do
+    identity <- branch Call 0xd0b3c 0xd27b8
+    raise <- branch Call 0xd0b3c interruptSite
+    let code = [movw 0 0xfffb40cc, movt 0 0xfffb40cc, 0xe3a01401, 0xe5801000, 0xf57ff04f]
+    back <- branch Jump (interruptSite + 4 * fromIntegral (length code)) 0xd27b8
+    Right [(0xd0b3c, [identity], [raise]), placed interruptSite (code ++ [back])]
+  -- r2 is 0 and r0 the bank; r3 and the flags are free. strne; beq .; or bne over udf.
+  LeaveOpen -> atLeave leftOpen
+  LeaveHang -> atLeave hung
+  LeaveFault -> atLeave [0x1a000000, 0xe7f0def0, 0xe5802200]
+  -- ldr r0, [r12, #0x200] first; r1 is free. moveq r0, #0.
+  PrimaryLeaveOpen -> atPrimaryLeave leftOpen
+  PrimaryLeaveHang -> atPrimaryLeave hung
+  EnterRefused -> patched interruptSite 0xd30cc 0xe59c0200 ([0xe59c0200] ++ counted 1 0x40b24f80 ++ [0xe3510ffa, 0x03a00000])
+  -- r2 is the bit and r0, r1 its address; lr is saved. strlo.
+  DoorbellKept -> patched interruptSite 0xd9884 0xe7802101 (counted 14 0x40b24f94 ++ [0xe35e0064, 0x37802101])
   where
+    -- Trap fill of loader B behind KD4a's bodies.
+    interruptSite = 0xd99b0
+    atLeave code = patched interruptSite 0xd32a4 0xe5802200 (counted 3 0x40b24f84 ++ [0xe3530ffa] ++ code)
+    -- Loader A's leave, and trap fill behind KD4b's bodies.
+    atPrimaryLeave code = patched 0x499f0 0x432ac 0xe5802200 (counted 3 0x40b20f44 ++ [0xe3530ffa] ++ code)
+    leftOpen = [0x15802200]
+    hung = [0x0afffffe, 0xe5802200]
+    -- One of `interrupt_progress`' counts of core 1 in the register: movw, movt, ldr.
+    counted rd at = [movw rd at, movt rd at, 0xe5900000 .|. rd `shiftL` 16 .|. rd `shiftL` 12]
+    -- The word at the site becomes a branch to the code at @fill@, which goes on behind the site.
+    patched fill site old code = do
+      away <- branch Jump site fill
+      back <- branch Jump (fill + 4 * fromIntegral (length code)) (site + 4)
+      Right [(site, [old], [away]), placed fill (code ++ [back])]
+    schedulerLock = 0x400e4580
+    -- mrs r3, cpsr; cpsid i
+    mask = [0xe10f3000, 0xf10c0080]
+    -- msr cpsr_c, r3
+    unmask = [0xe121f003]
+    -- movw/movt r1; 1: subs r1, r1, #1; bne 1b, at the emulator's 288,000,000 instructions a second.
+    hold seconds = loops (seconds * 144000000)
+    loops count = [movw 1 count, movt 1 count, 0xe2511001, 0x1afffffd]
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     -- mrs r3, cpsr; cpsid i; r0 = 0x400c0804; 1: ldrex r1, [r0]; cmp r1, #0; bne 1b; mov r1, #0x12; strex r2, r1, [r0];
@@ -2515,6 +2649,8 @@ stageWitnessControl name bootPath sysPath = do
     "the parent's guard descriptor is not the plain-image window"
   H.ensure (control /= NestedFault || U.word32At parent (fromIntegral faultPark) == faultParkWord)
     "the parent's W2 entry does not park at its linked address"
+  H.ensure (control /= Core1Region || U.word32At parent (fromIntegral settledRegion3) == settledRegion3Word)
+    "the parent's region table is not at its linked address"
   patches <- checked (controlPatches control)
   let words32 = B.concat . map U.putWord32
   occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches, at `notElem` [coreGate + Placement.coreGateArm, stepBranch]])
@@ -2901,7 +3037,12 @@ data TwinChanges = TwinTakesChanges | TwinKeepsParent deriving (Eq)
 -- | Publishes the word changes, and the spans they claim in retired fill, that @changesOf@ reads from an owned FFBOOT.
 stageColdChanges :: FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
   -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath = do
+stageColdChanges = stageColdChangesListed id
+
+-- | 'stageColdChanges' whose receipt lists only the changes @listed@ keeps. Its changed spans still hold them all.
+stageColdChangesListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
+  -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdChangesListed listed reportName twinTakes fields changesOf bootPath sysPath twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   twinParent <- H.readRegular 0x2000000 twinPath
@@ -2923,7 +3064,7 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
     , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
     , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
-    , "patches" .= guardChangeRows changes
+    , "patches" .= guardChangeRows (listed changes)
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes)
         : mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
@@ -2964,23 +3105,86 @@ serviceChanges :: B.ByteString -> B.ByteString -> B.ByteString -> Either String 
 serviceChanges oldElf newElf parent = do
   old <- FS.bindColdFileService oldElf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal
   new <- FS.bindColdFileService newElf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal
-  let FS.Span start oldBody = FS.coldBody old
-      FS.Span newStart newBody = FS.coldBody new
-      plan service = FS.journalPlanAddress =<< FS.coldJournalProbe service
-      size = max (B.length oldBody) (B.length newBody)
-      held = atOffset parent start size
-      bound = case plan new of
-        Just at -> let offset = fromIntegral (at + 4 - start) in
-          B.take offset newBody <> B.take 12 (B.drop offset held) <> B.drop (offset + 12) newBody
-        Nothing -> newBody
-      wanted = bound <> B.replicate (size - B.length bound) 0
-      entries service = [(pc, bytes) | FS.Span pc bytes <- FS.coldRetired service]
-  if not (holdsFileService parent old) || B.any (/= 0) (B.drop (B.length oldBody) held)
-    then Left "the parent bank does not hold the old file service link below zero bytes"
-    else if start /= newStart || plan old /= plan new || entries old /= entries new || size `mod` 4 /= 0
-      then Left "the two file service links differ outside their bodies"
-      else pure [Guards.Change (start + fromIntegral at) (U.word32At held at) (U.word32At wanted at)
-        | at <- [0, 4 .. size - 4], U.word32At held at /= U.word32At wanted at]
+  let entries service = [(pc, bytes) | FS.Span pc bytes <- FS.coldRetired service]
+      layout = maybe [] (\at -> [at + 4, at + 8, at + 12]) (FS.journalPlanAddress =<< FS.coldJournalProbe new)
+      (was, is) = (JournalPlace.serviceWords old, JournalPlace.serviceWords new)
+      held at = U.word32At parent (fromIntegral at)
+  unless (FS.journalPlace old == FS.journalPlace new) (Left "the two file service links keep their journals in different places")
+  unless (JournalPlace.holdsService parent old && all ((== 0) . held) (M.keys (is `M.difference` was)))
+    (Left "the parent bank does not hold the old file service link below zero bytes")
+  unless (FS.spanAddress (FS.coldBody old) == FS.spanAddress (FS.coldBody new) && entries old == entries new)
+    (Left "the two file service links differ outside their bodies")
+  pure [Guards.Change at (held at) word | (at, word) <- M.toAscList (is <> (0 <$ was)), at `notElem` layout, held at /= word]
+
+-- | Adds the startup journal's copy in the card area ('JournalPlace.copyJournal'). The changed ELF goes beside the image.
+-- Each of @groups@ leaves the journal's row table with a "-" before its name, or joins it with a "+".
+stageColdJournalArea :: [String] -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdJournalArea groups oldPath newPath bootPath sysPath twinPath = do
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  declared <- checked (FS.bindJournalRows newElf)
+  let changesOf parent = (<>) <$> serviceOf parent <*> tableOf parent
+      tableOf = if null groups then const (Right []) else regrouped declared [name | '-' : name <- groups] [name | '+' : name <- groups]
+      serviceOf parent = JournalPlace.copyJournal (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+  patched <- checked (boundElf newElf new bound)
+  H.ensure (all ((`elem` ["-", "+"]) . take 1) groups) "a group is not named with - or +"
+  stageInPlace "cold-journal-area-sd.json" ["row_groups" .= groups, "elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf] changesOf bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | The changes to the journal's row table when @dropped@ leave it and @added@ join it.
+regrouped :: FS.JournalRows -> [String] -> [String] -> B.ByteString -> Either String [Guards.Change]
+regrouped declared dropped added parent = do
+  let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)
+        (FS.rowsSlotStart declared) (FS.rowsSlotEnd declared) (FS.rowsWindows declared)
+      word at = U.word32At parent (fromIntegral at)
+  wanted <- Table.regroup layout dropped added word
+  pure [Guards.Change at (word at) new | (at, new) <- wanted, word at /= new]
+
+-- | Whether the media task's entry goes through the start-up check.
+mediaHooked :: B.ByteString -> Word32 -> Bool
+mediaHooked parent pc = pc == Check.runAddress Check.MediaHook
+  && Guards.jump pc (Check.runAddress Check.Check) == Right (U.word32At parent (fromIntegral pc))
+
+-- | KD4c: 'Vectors.vectorChanges', the file service whose journal writer takes the switch's steps, and the steps' row in the
+-- place of K6's and the start-up check's. The changed ELF goes beside the image.
+stageColdVectors :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdVectors pathA pathB waitPath oldPath newPath bootPath sysPath = do
+  files <- mapM (H.readRegular 0x4000000) [pathA, pathB, waitPath]
+  linked <- mapM (checked . DomainB.linked) files
+  links <- case linked of
+    [a, b, wait] -> pure (Vectors.Links a b wait)
+    _ -> fail "three links"
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  declared <- checked (FS.bindJournalRows newElf)
+  let changesOf parent = concat <$> sequence
+        [ Vectors.vectorChanges links parent
+        , JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
+        , regrouped declared ["own_first", "helper_check"] ["vectors"] parent ]
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+  patched <- checked (boundElf newElf new bound)
+  stageInPlace "cold-vectors-sd.json"
+    [ "links" .= [object ["unit" .= name, "elf_sha256" .= sha bytes] | (name, bytes) <- zip ["vectors-a", "vectors-b", "vector-wait" :: String] files]
+    , "elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf ] changesOf bootPath sysPath bootPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | The linked ELF with the words the image holds.
+boundElf :: B.ByteString -> FS.ColdFileService -> B.ByteString -> Either String B.ByteString
+boundElf input service image = do
+  elf <- E.parseElf input
+  let place at = [fromIntegral (E.sectionOffset s + at - E.sectionAddress s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1
+        , at >= E.sectionAddress s, at < E.sectionAddress s + E.sectionSize s]
+      changed = [(offset, word) | (at, linked) <- M.toList (JournalPlace.serviceWords service), let word = U.word32At image (fromIntegral at)
+        , word /= linked, at `notElem` layout, offset <- place at]
+      layout = maybe [] (\at -> [at + 4, at + 8, at + 12]) (FS.journalPlanAddress =<< FS.coldJournalProbe service)
+  pure (foldl (\bytes (offset, word) -> B.take offset bytes <> U.putWord32 word <> B.drop (offset + 4) bytes) input changed)
 
 -- | An APP1a stage: `stageInPlace` with the settings extents still stock.
 stageApp1 :: FilePath -> [Pair] -> B.ByteString -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
@@ -2991,36 +3195,163 @@ stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ 
 
 -- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. The twin stays the parent's.
 stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
-stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
+stageInPlace = stageInPlaceListed id
+
+stageInPlaceListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
+stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath = do
   refuseControlParent bootPath
-  stageColdChanges reportName TwinKeepsParent fields (\parent -> do
+  stageColdChangesListed listed reportName TwinKeepsParent fields (\parent -> do
     changes <- changesOf parent
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
--- | Places a linked unit over its stock code. The parent or an image it was staged from must hold the Root image
--- of @rootPrefix@, whose link must be `lens_absent_only`; the result is.
-stageColdUnit :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twinPath = do
-  image4 <- canonicalImage4 image4Path
+-- | A stage's report, its unit, the unit's stock image as the parent and the twin hold it, and the reports of the stages
+-- the parent must come from, or `DomainBOwned`: KD3b in the parent itself.
+data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [Need]
+
+data Need = Report FilePath | DomainBOwned
+
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
+coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
+coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
+coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
+coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock [Report "cold-kernel-wrappers-sd.json"]
+coldSerialPort = ColdUnit "cold-serial-port-sd.json" InPlace.serialPort (const sameStock) []
+coldInput = ColdUnit "cold-input-sd.json" InPlace.input (const sameStock) []
+coldClocks = ColdUnit "cold-clocks-sd.json" InPlace.clocks (const sameStock) []
+coldAdc = ColdUnit "cold-adc-sd.json" InPlace.adc (const sameStock) []
+coldClockChip = ColdUnit "cold-clock-chip-sd.json" InPlace.clockChip (const sameStock) []
+coldLamps = ColdUnit "cold-lamps-sd.json" InPlace.lamps (const sameStock) []
+coldTelevision = ColdUnit "cold-television-sd.json" InPlace.television (const sameStock) []
+coldCalendar = ColdUnit "cold-calendar-sd.json" InPlace.calendar (const sameStock) []
+coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const sameStock) []
+coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
+coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
+-- Core 1 runs all three.
+coldFrameMeasurement = ColdUnit "cold-frame-measurement-sd.json" InPlace.frameMeasurement (const sameStock) [DomainBOwned]
+coldFrameEvaluation = ColdUnit "cold-frame-evaluation-sd.json" InPlace.frameEvaluation (const sameStock) [DomainBOwned]
+coldFrameBalance = ColdUnit "cold-frame-balance-sd.json" InPlace.frameBalance (const sameStock) [DomainBOwned]
+coldLoaderServicesA = ColdUnit "cold-loader-services-a-sd.json" InPlace.loaderServicesA (const sameStock) []
+coldLoaderServicesB = ColdUnit "cold-loader-services-b-sd.json" InPlace.loaderServicesB (const sameStock) []
+coldLoaderStart = ColdUnit "cold-loader-start-sd.json" InPlace.loaderStart (const (hookedLoader 0x40000)) [Report "cold-vectors-sd.json"]
+coldPeerStart = ColdUnit "cold-peer-start-sd.json" InPlace.peerStart (const (hookedLoader 0xd0000)) [Report "cold-loader-start-sd.json"]
+
+-- | A loader with the witness's hooks.
+hookedLoader :: Word32 -> B.ByteString -> Either String InPlace.Stock
+hookedLoader base loader = sameStock (B.concat (go base loader [hook | hook@(at, _) <- InPlace.loaderHooks, at >= base, at < base + 0x10000]))
+  where
+    go _ rest [] = [rest]
+    go at rest ((hook, word) : more) = let (before, after) = B.splitAt (fromIntegral (hook - at)) rest in before : U.putWord32 word : go (hook + 4) (B.drop 4 after) more
+
+sameStock :: B.ByteString -> Either String InPlace.Stock
+sameStock stock = Right (InPlace.Stock stock stock)
+
+-- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
+-- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
+stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnit unit = stageColdUnitWith unit [] (const (Right []))
+
+-- | `stageColdUnit` with further report fields and changes. The changes to the words of `InPlace.loaderHooks` do not apply.
+stageColdUnitWith :: ColdUnit -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockPath elfPath rootPrefix bootPath sysPath twinPath = do
+  stockImage <- case InPlace.unitImage unit of
+    InPlace.LoaderA -> canonicalLoader "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882" stockPath
+    InPlace.LoaderB -> canonicalLoader "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec" stockPath
+    InPlace.Image4 -> canonicalImage4 stockPath
+    InPlace.Image5 -> canonicalImage5 stockPath
   input <- H.readRegular 0x1000000 elfPath
-  placed <- checked (E.parseElf input >>= InPlace.unitPlaced unit image4)
+  elf <- checked (E.parseElf input)
+  stock <- checked (stockOf elf stockImage)
+  placed <- checked (InPlace.unitPlaced unit (InPlace.parentStock stock) elf)
   parent <- H.readRegular 0x2000000 bootPath
   twin <- H.readRegular 0x2000000 twinPath
   receipts <- parentLineage (takeDirectory bootPath)
+  forM_ (InPlace.excluded unit parent) $ \(at, does) -> H.failH ("the parent's branch at 0x" ++ showHex at (" " ++ does))
+  forM_ needs $ \need -> case need of
+    Report report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
+    DomainBOwned -> checked (DomainB.domainBOwned parent)
   root <- rootBody rootPrefix
   H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
     "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
-  either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit image4 twin)
-  either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit image4 parent)
-  -- Stock data that reads as such a branch is in the twin too.
-  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
+  either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
+  either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentStock stock) parent)
+  let inLoader = InPlace.unitImage unit `elem` [InPlace.LoaderA, InPlace.LoaderB]
+      strays = InPlace.strayBranches unit parent
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
-      pointers = InPlace.strayPointers unit parent
+      -- A loader's addresses are small numbers, which data holds too.
+      pointers = if inLoader then [] else InPlace.strayPointers unit parent
+      names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
-  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
-    (InPlace.placeOver placed) bootPath sysPath twinPath
+  H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
+  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
+    (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
+
+-- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the lock wait that counts before the tick start too,
+-- the vector entries without core 0's switch, and the file service whose journal reads the interrupt stack to its new end.
+-- The changed service ELF goes beside the image.
+stageColdLoaderStart :: FilePath -> FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, newService) elfPath rootPrefix bootPath sysPath twinPath = do
+  routine <- H.readRegular 0x1000 failurePath
+  vectorFiles <- mapM (H.readRegular 0x4000000) [oldVectors, newVectors]
+  vectors <- mapM (checked . DomainB.linked) vectorFiles
+  serviceFiles <- mapM (H.readRegular 0x800000) [oldService, newService]
+  services <- mapM (checked . FS.bindColdFileService) serviceFiles
+  let further parent = case (vectors, services) of
+        ([was, is], [old, new]) -> concat <$> sequence
+          [ failureChanges routine parent, lockWaitChanges parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
+        _ -> Left "two links of each"
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> further parent)
+  patched <- checked (boundElf (last serviceFiles) (last services) bound)
+  stageColdUnitWith coldLoaderStart
+    [ "failure_routine_sha256" .= sha routine, "vector_links_sha256" .= map sha vectorFiles, "service_sha256" .= sha patched, "linked_services_sha256" .= map sha serviceFiles ]
+    further loader elfPath rootPrefix bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | KD5b: loader B's start, and both loaders' vector entries without the switch.
+stageColdPeerStart :: FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPeerStart loader (oldA, oldB) (newA, newB) elfPath rootPrefix bootPath sysPath twinPath = do
+  files <- mapM (H.readRegular 0x4000000) [oldA, oldB, newA, newB]
+  links <- mapM (checked . DomainB.linked) files
+  let further parent = case links of
+        [wasA, wasB, isA, isB] -> Vectors.peerStartedChanges (wasA, wasB) (isA, isB) parent
+        _ -> Left "four links"
+  stageColdUnitWith coldPeerStart ["vector_links_sha256" .= map sha files] further loader elfPath rootPrefix bootPath sysPath twinPath
+
+-- | The six words of `spin_stubs.rs` that read the timer count, by the ones that keep its low 15 bits.
+lockWaitChanges :: B.ByteString -> Either String [Guards.Change]
+lockWaitChanges parent = do
+  let changes = [ Guards.Change (at + 4 * index) old new
+                | (at, words') <- [(0xb2802c, [(0xe3012000, 0xe3e02a6f), (0xe34f2ff9, 0xe5922001), (0xe5922000, 0xe7ee2052)])
+                                  , (0xb28048, [(0xe301c000, 0xe3e0ca6f), (0xe34fcff9, 0xe59cc001), (0xe59cc000, 0xe7eec05c)])]
+                , (index, (old, new)) <- zip [0 ..] words' ]
+  unless (all (\(Guards.Change at old _) -> U.word32At parent (fromIntegral at) == old) changes) (Left "the image does not hold the lock wait's timer reads")
+  pure changes
+
+-- | The records' failure routine at `0x6000` for the reviewed one of PL1. Refused: another routine in the image.
+failureChanges :: B.ByteString -> B.ByteString -> Either String [Guards.Change]
+failureChanges routine parent = do
+  let (start, room) = (0x6000, 0x1000)
+      held = B.take room (B.drop start parent)
+      padded = routine <> B.replicate (room - B.length routine) 0xff
+      reviewed = B.dropWhileEnd (== 0xff) held
+  unless (sha (reviewed <> B.replicate (negate (B.length reviewed) `mod` 4) 0xff) == "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb")
+    (Left "the image does not hold the reviewed failure routine")
+  pure [Guards.Change (fromIntegral (start + at)) old new | at <- [0, 4 .. room - 4], let old = U.word32At held at; new = U.word32At padded at, old /= new]
+
+-- | Replaces a unit's link with another one of the same extents and entries.
+stageColdUnitUpdate :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitUpdate reportName unit image4Path oldPath newPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  old <- H.readRegular 0x1000000 oldPath
+  new <- H.readRegular 0x1000000 newPath
+  placed <- checked (do { before <- E.parseElf old; after <- E.parseElf new; InPlace.unitRelinked unit image4 before after })
+  stageInPlace reportName (["elf_sha256" .= sha new, "parent_elf_sha256" .= sha old] ++ placedFields placed)
+    (\parent -> do
+      either (const (Left "the parent does not hold the unit's old link")) Right
+        (InPlace.keepsStock [(InPlace.placedStart p, InPlace.placedStock p) | p <- placed] parent)
+      InPlace.placeOver placed parent) bootPath sysPath twinPath
 
 -- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
 rootBody :: FilePath -> IO B.ByteString
@@ -3050,13 +3381,97 @@ refuseControlParent bootPath = do
 controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
--- | An emulator image: @elfPath@ is `//replacement/ui_test_screen`'s link.
-stageColdUiTestScreen :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUiTestScreen elfPath bootPath sysPath twinPath = do
+-- | An emulator image: @elfPath@ is `//replacement/ui_interface`'s link.
+stageColdUiInterface :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterface elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
-  stageColdChanges "cold-ui-test-screen-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
-    (fmap ((,) [] . (controlMarker :)) . UiTestScreen.testScreenChanges elf) bootPath sysPath twinPath
+  stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
+    (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
+
+-- | Places the settings on the card above the interface, @uiPath@, which they also run without: then @uiPath@ is absent.
+stageColdSettings :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  ui <- mapM (H.readRegular 0x100000) uiPath
+  interface <- mapM (checked . E.parseElf) ui
+  let changesOf parent = do
+        below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
+        above <- UiUnits.settingsChanges elf (InPlace.applyChanges parent below)
+        let words' = M.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
+        -- The unit fills the copy of C's record that stock appends to the NAND from.
+        Guards.guardsHeld (InPlace.applyChanges (InPlace.applyChanges parent below) above)
+        Right [Guards.Change at old new | (at, new) <- M.toAscList words', let old = Guards.wordAt parent at, old /= new]
+  stageColdChanges "cold-settings-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked, "interface_elf_sha256" .= fmap sha ui]
+    (fmap ((,) [] . (controlMarker :)) . changesOf) bootPath sysPath twinPath
+
+-- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
+stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha parent == uiMeasureParent) "the parent is not the measurement's pinned image"
+  let changes = UiUnits.measureChanges use elf
+      fields = ["elf_sha256" .= sha linked]
+  case use of
+    UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
+    UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
+
+-- | Traps over Root's retired stock functions (`retired-root-code.tsv`). @links@ are the parent's own links; a reference
+-- that stock makes at the same place passes. Refused: a parent whose core 1 has no owned fault report.
+stageColdRootTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links =
+  stageTraps "cold-root-traps-sd.json" "root-retired" [] Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Closes Wi-Fi and the search database: traps over their stock code (`closed-stock-code.tsv`) with the refusals of
+-- `//replacement/closed_requests` in it, their tasks' constructors left out, and the loader's end before their range.
+-- Refused: a parent without the traps over Root's old code.
+stageColdClosedRequests :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  receipts <- map fst <$> parentLineage (takeDirectory bootPath)
+  H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
+  stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
+stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
+  -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageTraps reportName runName fields fill besides datPath analysis piecesPath bootPath sysPath twinPath links = do
+  (_, stock) <- settingsStock datPath analysis
+  pieces <- H.readRegular 0x10000 piecesPath
+  let images = [(label, base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5, Property.ScanPlain]]
+  placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
+  others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
+  receipts <- parentLineage (takeDirectory bootPath)
+  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
+  parent <- H.readRegular 0x2000000 bootPath
+  elves <- mapM (H.readRegular 0x4000000) links
+  known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
+  let runs = InPlace.trapRuns placed
+      starts = M.fromList runs
+      member at = maybe False ((at <) . snd) (M.lookupLE at starts)
+      spans = [Property.Carrier (Property.GuestAddress (minimum (map fst held))) (Property.GuestAddress (maximum (map snd held))) | held <- [filter ((< 0xaca400) . fst) runs, filter ((>= 0xaca400) . fst) runs], not (null held)]
+      changesOf boot = case [at | Guards.Change at old _ <- others, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent is not stock at 0x" ++ showHex at "")
+        [] -> (++ others) <$> placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed boot
+  -- One row per trap word would take the receipt past what the next stage reads.
+  stageInPlaceListed (filter (not . member . Guards.changeAddress)) reportName
+    (fields ++ [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
+    , "runs" .= [object ["name" .= runName, "start" .= start, "end" .= end] | (start, end) <- runs] ])
+    changesOf bootPath sysPath twinPath
+  where head' = foldr const B.empty
+
+-- | The units a domain B receipt links.
+newtype LinkedUnits = LinkedUnits [String]
+instance FromJSON LinkedUnits where
+  parseJSON = withObject "receipt" $ \o -> LinkedUnits <$> (o .: "links" >>= mapM (withObject "link" (.: "unit")))
+
+-- | The second composition's KD3b image.
+uiMeasureParent :: String
+uiMeasureParent = "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
@@ -3098,6 +3513,23 @@ codeMapOf links bootPath = do
   elves <- mapM (H.readRegular 0x4000000) links
   known <- forM elves (\elf -> checked (E.parseElf elf >>= (`Settings.codeMap` parent)))
   pure (mconcat known, "thumb_link_sha256" .= map sha elves)
+
+-- | Places the owned SD sector read. The report declares its extents retired and the code in them occupied.
+stageColdCardRead :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  input <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardReadPlaced (Settings.stockImage4 stock) elf)
+  stageColdChanges "cold-card-read-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input
+    , "runs" .= [object ["name" .= ("card-read" :: String), "start" .= low, "end" .= high] | (low, high) <- InPlace.cardReadExtents] ]
+    (\parent -> do
+      changes <- placeUnreferenced (Settings.cardReadReferences mempty stock) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
 
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3145,6 +3577,16 @@ canonicalImage4 :: FilePath -> IO B.ByteString
 canonicalImage4 path = do
   image4 <- H.readRegular 0x300000 path
   image4 <$ H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the stage requires canonical stock image 4"
+
+canonicalLoader :: String -> FilePath -> IO B.ByteString
+canonicalLoader expected path = do
+  loader <- H.readRegular 0x10000 path
+  loader <$ H.ensure (sha loader == expected) "the stage requires the canonical stock loader"
+
+canonicalImage5 :: FilePath -> IO B.ByteString
+canonicalImage5 path = do
+  image5 <- H.readRegular 0x600000 path
+  image5 <$ H.ensure (sha image5 == "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a") "the stage requires canonical stock image 5"
 
 canonicalPlain :: FilePath -> IO B.ByteString
 canonicalPlain path = do
@@ -3411,6 +3853,76 @@ stageColdRootImage step form control bootPath sysPath prefix = do
         , "crc32" .= R.crc32 (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
+-- | KD4b: loader A's owned interrupt control over an image that holds KD4a.
+stageColdPrimaryInterrupts :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPrimaryInterrupts loaderPath bootPath sysPath linkPath = do
+  stock <- H.readRegular 0x10000 loaderPath
+  H.ensure (sha stock == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") "loader A is not the pinned 1.50 loader"
+  bytes <- H.readRegular 0x4000000 linkPath
+  link <- checked (DomainB.linked bytes)
+  parent <- H.readRegular 0x2000000 bootPath
+  made <- checked (PrimaryInterrupts.primaryInterruptChanges stock parent link)
+  composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
+  let stray = DomainB.strayReferences composed [(DomainB.InterruptControl, link)] (DomainB.replacedRuns made)
+  H.ensure (null stray) ("words name the inside of a replaced run: " ++ unwords [showHex at ("->" ++ showHex to "") | (at, to) <- take 24 stray])
+  stageColdChanges "cold-primary-interrupts-sd.json" TwinKeepsParent
+    [ "link_sha256" .= sha bytes
+    , "replaced" .= [object ["start" .= low, "end" .= high] | (_, (low, high)) <- DomainB.replacedRuns made] ]
+    (\boot -> (,) [] . DomainB.changesMade <$> PrimaryInterrupts.primaryInterruptChanges stock boot link) bootPath sysPath bootPath
+
+-- | `DomainB.domainBChanges`; the twin is the parent, whose domain A is owned. @links@ are `UNIT=ELF`, each unit once.
+stageColdDomainB :: DomainB.Step -> FilePath -> FilePath -> FilePath -> [String] -> IO ()
+stageColdDomainB step loaderPath bootPath sysPath links = do
+  stock <- H.readRegular 0x10000 loaderPath
+  H.ensure (sha stock == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") "loader B is not the pinned 1.50 loader"
+  let units = concatMap DomainB.unitsOf [minBound .. step]
+      named = [(name, drop 1 path) | (name, path) <- map (break (== '=')) links]
+  H.ensure (sort (map fst named) == sort (map DomainB.unitName units)) ("the stage takes the links of " ++ unwords (map DomainB.unitName units))
+  files <- forM units $ \unit -> do
+    bytes <- H.readRegular 0x4000000 (fromMaybe "" (lookup (DomainB.unitName unit) named))
+    link <- checked (either (Left . ((DomainB.unitName unit ++ ": ") ++)) Right (DomainB.linked bytes))
+    pure (unit, sha bytes, link)
+  let linked = [(unit, link) | (unit, _, link) <- files]
+  parent <- H.readRegular 0x2000000 bootPath
+  safety <- safetyReport (takeDirectory bootPath)
+  made <- checked (DomainB.domainBChanges step safety stock parent linked)
+  composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
+  let stray = DomainB.strayReferences composed linked (DomainB.replacedRuns made)
+      span' (unit, (low, high)) = object ["unit" .= DomainB.unitName unit, "start" .= low, "end" .= high]
+  H.ensure (null stray) ("words name the inside of a replaced run: " ++ unwords [showHex at ("->" ++ showHex to "") | (at, to) <- take 24 stray])
+  stageColdChanges "cold-domain-b-sd.json" TwinKeepsParent
+    [ "step" .= show step
+    -- Nothing in the image tests this: core 1 fetches from its bank before it could.
+    , "preconditions" .= ["KD2's core-1 step succeeded on the body, and KD1's region reading there matches what the emulator shows before core 1's first bank fetch" :: String]
+    , "links" .= [object ["unit" .= DomainB.unitName unit, "elf_sha256" .= digest] | (unit, digest, _) <- files]
+    , "bodies" .= map span' (DomainB.bodies made), "replaced" .= map span' (DomainB.replacedRuns made) ]
+    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step safety stock boot linked) bootPath sysPath bootPath
+
+-- | The runs of the safety stage under the image in @directory@, from its lineage; none without the stage.
+safetyReport :: FilePath -> IO [DomainB.SafetyRun]
+safetyReport directory = do
+  receipts <- parentLineage directory
+  spans <- forM (nub [bytes | (name, bytes) <- receipts, "cold-idle-park-sd.json" `isSuffixOf` name]) $ \bytes ->
+    checked (eitherDecodeStrict' bytes) :: IO ChangedSpans
+  H.ensure (length spans <= 1) "the lineage has two reports of the safety stage"
+  pure (concatMap (\(ChangedSpans rows) -> DomainB.safetyRuns rows) spans)
+
+newtype ChangedSpans = ChangedSpans [((Word32, Word32), String)]
+
+instance FromJSON ChangedSpans where
+  parseJSON = withObject "stage report" $ \o -> do
+    rows <- o .: "changed_spans"
+    ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
+
+-- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is the pinned Root link's.
+stageRootSoak :: RootImage.SoakPace -> FilePath -> FilePath -> FilePath -> IO ()
+stageRootSoak pace bootPath sysPath prefix = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  let symbol name = (\s -> (F.symbolAddress s, F.symbolSize s)) <$> F.lookupSymbol symbols name
+  stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart pace symbol flat) bootPath sysPath
+
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
 
@@ -3530,6 +4042,14 @@ withFields value _ = value
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
+  parent <- H.readRegular 0x2000000 parentBoot
+  numbers <- checked . KernelNumbers.parseRows =<< readFile "replacement/kernel-numbers.tsv"
+  let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
+      refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
+  H.ensure (null refused) (unlines refused)
+  accepted <- checked . PlaceWords.parseRows =<< readFile "replacement/root_task/place-words.tsv"
+  let stray = PlaceWords.refusals accepted parent boot
+  H.ensure (null stray) (unlines stray)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
         (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
@@ -3684,12 +4204,7 @@ composeColdTail parent image4 elf = do
 
 -- | Whether @parent@'s bank holds @whole@'s linked body, the card layout words the journal stage binds aside.
 holdsFileService :: B.ByteString -> FS.ColdFileService -> Bool
-holdsFileService parent whole =
-  let FS.Span bodyStart linked = FS.coldBody whole
-      bound = [(at + 4 - bodyStart, 12) | Just at <- [FS.journalPlanAddress =<< FS.coldJournalProbe whole]]
-      unbound bytes = foldl (\acc (offset, count) -> B.take (fromIntegral offset) acc <> B.replicate count 0
-        <> B.drop (fromIntegral offset + count) acc) bytes bound
-  in unbound (atOffset parent bodyStart (B.length linked)) == unbound linked
+holdsFileService = JournalPlace.holdsService
 
 stageColdTail :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdTail bootPath sysPath image4Path elfPath = do
@@ -3780,6 +4295,10 @@ main = getArgs >>= \args -> case args of
         , (Helpers.LoaderB, HelperFiles loaderB contractB prefixB) ] (listToMaybe twin)
   ["cold-clear-delay-control", loops, parentBoot, parentSys] | [(turns, "")] <- reads loops -> stageColdClearDelayControl turns parentBoot parentSys
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  ["cold-vectors", vectorsA, vectorsB, wait, oldElf, newElf, parentBoot, parentSys] -> stageColdVectors vectorsA vectorsB wait oldElf newElf parentBoot parentSys
+  ["cold-vectors-control", name, parentBoot, parentSys] | Just control <- lookup name Vectors.controls ->
+    stageChangesControl "cold-vectors-control-sd.json" (Vectors.controlChange control) parentBoot parentSys
+  "cold-journal-area" : oldElf : newElf : parentBoot : parentSys : twin : groups -> stageColdJournalArea groups oldElf newElf parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
   ["cold-core1-step", prefix, parentBoot, parentSys, twin] -> stageColdCore1Step prefix parentBoot parentSys twin
@@ -3787,21 +4306,84 @@ main = getArgs >>= \args -> case args of
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-time-services", image4, elf, root, parentBoot, parentSys, twin] ->
-    stageColdUnit "cold-time-services-sd.json" InPlace.timeServices image4 elf root parentBoot parentSys twin
+    stageColdUnit coldTimeServices image4 elf root parentBoot parentSys twin
+  ["cold-time-services-update", image4, old, new, parentBoot, parentSys, twin] ->
+    stageColdUnitUpdate "cold-time-services-update-sd.json" InPlace.timeServices image4 old new parentBoot parentSys twin
   ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
-    stageColdUnit "cold-task-creation-sd.json" InPlace.taskCreation image4 elf root parentBoot parentSys twin
+    stageColdUnit coldTaskCreation image4 elf root parentBoot parentSys twin
+  ["cold-kernel-wrappers", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldKernelWrappers image4 elf root parentBoot parentSys twin
+  ["cold-start-up", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldStartUp image4 elf root parentBoot parentSys twin
+  ["cold-flicker-detector", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFlickerDetector image5 elf root parentBoot parentSys twin
+  ["cold-capture-floor", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldCaptureFloor image5 elf root parentBoot parentSys twin
+  ["cold-frame-measurement", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFrameMeasurement image5 elf root parentBoot parentSys twin
+  ["cold-frame-evaluation", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFrameEvaluation image5 elf root parentBoot parentSys twin
+  ["cold-frame-balance", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFrameBalance image5 elf root parentBoot parentSys twin
+  ["cold-loader-services-a", loader, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLoaderServicesA loader elf root parentBoot parentSys twin
+  ["cold-loader-services-b", loader, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLoaderServicesB loader elf root parentBoot parentSys twin
+  ["cold-loader-start", loader, failure, oldVectors, newVectors, oldService, newService, elf, root, parentBoot, parentSys, twin] ->
+    stageColdLoaderStart loader failure (oldVectors, newVectors) (oldService, newService) elf root parentBoot parentSys twin
+  ["cold-peer-start", loader, oldA, oldB, newA, newB, elf, root, parentBoot, parentSys, twin] ->
+    stageColdPeerStart loader (oldA, oldB) (newA, newB) elf root parentBoot parentSys twin
   ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
-    stageColdUnit "cold-serial-port-sd.json" InPlace.serialPort image4 elf root parentBoot parentSys twin
+    stageColdUnit coldSerialPort image4 elf root parentBoot parentSys twin
+  ["cold-input", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldInput image4 elf root parentBoot parentSys twin
+  ["cold-clocks", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldClocks image4 elf root parentBoot parentSys twin
+  ["cold-adc", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldAdc image4 elf root parentBoot parentSys twin
+  ["cold-clock-chip", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldClockChip image4 elf root parentBoot parentSys twin
+  ["cold-clock-chip-sets-date", image4, old, new, parentBoot, parentSys, twin] ->
+    stageColdUnitUpdate "cold-clock-chip-sets-date-sd.json" InPlace.clockChip image4 old new parentBoot parentSys twin
+  ["cold-lamps", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLamps image4 elf root parentBoot parentSys twin
+  ["cold-television", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldTelevision image4 elf root parentBoot parentSys twin
+  ["cold-calendar", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldCalendar image4 elf root parentBoot parentSys twin
+  ["cold-key-sounds", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldKeySounds image4 elf root parentBoot parentSys twin
+  ["cold-lamps-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.lampControls ->
+    stageChangesControl "cold-lamps-control-sd.json" (InPlace.lampControl control) parentBoot parentSys
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
+  ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
+  "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
+  "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
+  ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin
+  ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
+  ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
+  ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
+  ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
+    (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
+    parentBoot parentSys
+  ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
+    elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
+    let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
+                 , at <- [E.sectionAddress s .&. complement 3, (E.sectionAddress s .&. complement 3) + 4 .. E.sectionAddress s + E.sectionSize s - 1] ]
+    stageChangesControl "card-reader-trial-control-sd.json"
+      (\boot -> Right [change | at <- words', Just new <- [E.wordAt elf at], let change = Guards.Change at (Guards.wordAt boot at) new, Guards.changeOld change /= new])
+      parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
+  ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.AsLinked parentBoot parentSys prefix
+  ["cold-root-soak-control", "past-a-tick", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.PastATick parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.TaskPanic parentBoot parentSys prefix
@@ -3814,6 +4396,10 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "soak-thumb-svc", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.ThumbService parentBoot parentSys prefix
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
+  "cold-domain-b" : "kd3a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Families loader parentBoot parentSys links
+  "cold-domain-b" : "kd3b" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Scheduler loader parentBoot parentSys links
+  ["cold-primary-interrupts", loader, parentBoot, parentSys, linkPath] -> stageColdPrimaryInterrupts loader parentBoot parentSys linkPath
+  "cold-domain-b" : "kd4a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Interrupts loader parentBoot parentSys links
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
   ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores
@@ -3891,10 +4477,20 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
       ,"       stage-root-telemetry cold-scheduler PARENT_FFBOOT PARENT_FFSYS K9_A_PREFIX"
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-clock-chip-sets-date CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-time-services-update CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-lamps-control (status-frames | fault | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-vectors-control (exit-stale-it | core0-exit-hang | core1-exit-hang) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-loader-start LOADER_A FAILURE_BIN OLD_VECTORS_A_ELF NEW_VECTORS_A_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF LOADER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-peer-start LOADER_B OLD_VECTORS_A_ELF OLD_VECTORS_B_ELF NEW_VECTORS_A_ELF NEW_VECTORS_B_ELF PEER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"

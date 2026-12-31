@@ -1,0 +1,6 @@
+{
+  "unit": "ui_session",
+  "summary": "The owned interface between its input, its screens and the display: when it takes the display from stock, what it shows and what it asks of stock's application task. It presents no stock shape and names no stock address.",
+  "classification": "module",
+  "rows": []
+}

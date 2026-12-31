@@ -6,6 +6,7 @@ import qualified BuffersScenarios as Buffers
 import qualified ImagePlanesScenarios as ImagePlanes
 import qualified ImageOperationsScenarios as ImageOperations
 import qualified CropProcessScenarios as Crop
+import EndpointLowering
 import Data.Word (Word32)
 import qualified Emulation.NativeObservation as N
 import PipelineModel
@@ -27,7 +28,7 @@ saved = 0x009c9000
 marker = 0x009cfe00
 
 transformsScenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
-transformsScenarios bytes resolve = concatMap (\pub -> zipWith number [0 :: Int ..] (cases pub ++ edgeCases pub)) transformsPublications
+transformsScenarios bytes resolve = concatMap (\pub -> map (lowerRtos . lowerDiagnostics bytes . lowerObjects) (zipWith number [0 :: Int ..] (cases pub ++ edgeCases pub))) transformsPublications
  where
   number index scenario = scenario { stageCaseName = StageCaseName (caseText (stageCaseName scenario) ++ "-" ++ show index) }
    where caseText (StageCaseName text) = text

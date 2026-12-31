@@ -27,7 +27,8 @@ SECTIONS {
   .gap_c35fc 0x11c35fc : { KEEP(*(.text.xm1_exif_saved_directory_slots)) KEEP(*(.text.xm1_exif_saved_directory_values)) KEEP(*(.text.xm1_exif_transfer_saved_parser)) }
   .entry_saved_directory_values 0x11c3678 : { KEEP(*(.text.exif_entry_saved_directory_values)) }
   .gap_c367c 0x11c367c : { *(.text.*writer22patch_thumbnail_length*) KEEP(*(.text.xm1_exif_cb_exif_pointer)) KEEP(*(.text.xm1_exif_cb_interoperability_pointer)) }
-  .gap_cda48 0x11cda48 : { *(.text.*writer24write_filtered_directory*) *(.text.*writer18maker_capture_tags*) *(.text.*writer8capacity*) *(.rodata*) }
+  .gap_cda48 0x11cda48 : { *(.text.*writer24write_filtered_directory*) *(.text.*writer18maker_capture_tags*) *(.text.*writer8capacity*) *(.rodata*) KEEP(*(.text.xm1_exif_number_taken)) }
+  .entry_number_taken 0x11cecb4 : { KEEP(*(.text.exif_entry_number_taken)) }
   .entry_cb_thumbnail_offset 0x11cecb8 : { KEEP(*(.text.exif_entry_cb_thumbnail_offset)) }
   .gap_cecbc 0x11cecbc : { KEEP(*(.text.xm1_exif_cb_thumbnail_offset)) }
   .entry_cb_thumbnail_length 0x11cece8 : { KEEP(*(.text.exif_entry_cb_thumbnail_length)) }
@@ -77,7 +78,7 @@ ASSERT(ADDR(.gap_c2c44) + SIZEOF(.gap_c2c44) <= 0x11c2c98, "gap 0x11c2c44 overfl
 ASSERT(ADDR(.gap_c2c9c) + SIZEOF(.gap_c2c9c) <= 0x11c2cb8, "gap 0x11c2c9c overflows")
 ASSERT(ADDR(.gap_c35fc) + SIZEOF(.gap_c35fc) <= 0x11c3678, "gap 0x11c35fc overflows")
 ASSERT(ADDR(.gap_c367c) + SIZEOF(.gap_c367c) <= 0x11c36f8, "gap 0x11c367c overflows")
-ASSERT(ADDR(.gap_cda48) + SIZEOF(.gap_cda48) <= 0x11cecb8, "gap 0x11cda48 overflows")
+ASSERT(ADDR(.gap_cda48) + SIZEOF(.gap_cda48) <= 0x11cecb4, "gap 0x11cda48 overflows")
 ASSERT(ADDR(.gap_cecbc) + SIZEOF(.gap_cecbc) <= 0x11cece8, "gap 0x11cecbc overflows")
 ASSERT(ADDR(.gap_cecec) + SIZEOF(.gap_cecec) <= 0x11ced18, "gap 0x11cecec overflows")
 ASSERT(ADDR(.gap_ced4c) + SIZEOF(.gap_ced4c) <= 0x11ced80, "gap 0x11ced4c overflows")

@@ -830,6 +830,7 @@ dependencies = [
  "fujimod-emulator-exr2-plan",
  "fujimod-emulator-exr2-serial",
  "fujimod-emulator-exr2-system",
+ "fujimod-emulator-imaging",
  "fujimod-emulator-ip",
  "fujimod-emulator-models",
  "fujimod-recording",

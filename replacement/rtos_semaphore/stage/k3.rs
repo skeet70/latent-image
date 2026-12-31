@@ -1,4 +1,4 @@
-//! K3: loader A's semaphore entries, each one flat body over the stock helpers, with the K3 counters.
+//! K3: the entry domain's semaphore entries, each one flat body over the stock helpers, with the K3 counters.
 
 use super::semaphore::layout::*;
 use super::semaphore::*;
@@ -17,6 +17,14 @@ fn running_slot() -> u32 {
     let scheduler = ENTRY.words().context(ENTRY);
     let task = Task(GuestAddress(load(GuestAddress(load(scheduler.running())))));
     load(TaskDefinition(GuestAddress(load(task.definition()))).slot())
+}
+
+/// Records `id` as the semaphore the running task last waited on or polled. The table is domain A's.
+#[inline(always)]
+fn note_waited(id: SemaphoreId) {
+    if matches!(ENTRY, Domain::A) {
+        progress::waited(running_slot(), id.slot.get());
+    }
 }
 
 #[inline(always)]
@@ -123,7 +131,7 @@ fn admit_created(id: i32, service: Service) -> Result<SemaphoreId, SemaphoreStat
 
 #[inline(always)]
 fn blocking(semaphore: SemaphoreId, timeout: i32) -> i32 {
-    progress::waited(running_slot(), semaphore.slot.get());
+    note_waited(semaphore);
     let plain = timeout == PLAIN;
     let code = match block(&Cpu, EntryDomain::new(ENTRY), semaphore, timeout, !plain) {
         Ok(SemaphoreBlocking::Ready(outcome)) => outcome.code(),
@@ -190,7 +198,7 @@ pub extern "C" fn xm1_rtos_semaphore_timed_wait_body(id: i32, timeout: i32) -> i
 pub extern "C" fn xm1_rtos_semaphore_poll_body(id: i32) -> i32 {
     match admit_created(id, Service::Poll) {
         Ok(semaphore) => {
-            progress::waited(running_slot(), semaphore.slot.get());
+            note_waited(semaphore);
             match poll(&Cpu, semaphore) {
                 Ok(outcome) => outcome.code(),
                 Err(status) => status.code(),

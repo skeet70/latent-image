@@ -177,6 +177,13 @@ printf '{"windows":[{"index":0,"address":"0x400a0800","length":64,"purpose":"log
 chmod 600 "$ramplan"
 printf '{"windows":[{"index":0,"address":"0x0096bd20","length":256,"purpose":"two-request window"}]}\n' > "$tmpdir/read-ram-long.json"
 chmod 600 "$tmpdir/read-ram-long.json"
+printf '{"windows":[{"index":0,"address":"0x009500ec","length":4,"purpose":"screen state"},{"index":1,"address":"0x008280b8","length":4,"purpose":"power chip register 0x60"}]}\n' > "$tmpdir/watch-ram-plan.json"
+chmod 600 "$tmpdir/watch-ram-plan.json"
+for bad in "$ramplan --seconds 5" "$tmpdir/watch-ram-plan.json" "$tmpdir/watch-ram-plan.json --seconds 0" "$tmpdir/watch-ram-plan.json --seconds 121" "$tmpdir/watch-ram-plan.json --seconds"; do
+  if "$binary" watch-ram $bad "$tmpdir/ram-refused-out"; then exit 1; fi
+  test ! -e "$tmpdir/ram-refused-out"
+  if "$binary" rehearse watch-ram $bad; then exit 1; fi
+done
 if "$binary" read-ram; then exit 1; fi
 if (cd "$tmpdir" && "$binary" read-ram "$ramplan" relative-session); then exit 1; fi
 test ! -e "$tmpdir/relative-session"
@@ -311,6 +318,7 @@ export TMPDIR="$rehearsals"
 "$binary" rehearse arm-auto-act
 "$binary" rehearse commit-f7-enable "$reference"
 "$binary" rehearse commit-f7-restore "$reference"
+"$binary" rehearse watch-ram "$tmpdir/watch-ram-plan.json" --seconds 20
 "$binary" rehearse read-ram "$ramplan"
 "$binary" rehearse read-ram "$ramplan" --repeat 3 --interval-ms 250
 "$binary" rehearse probe-sd-host

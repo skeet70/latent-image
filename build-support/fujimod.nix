@@ -47,6 +47,14 @@ let
     # instruction hooks that replace their instruction take effect.
     # The HDMI patch lets the host attach a declared television during a run,
     # with its capability blocks and how it answers.
+    # The video patch reads encoder starts as the camera makes them and gives
+    # the parameter sets the lengths the clip header expects. The sound patch
+    # adds a serial audio node with both directions. Both port upstream
+    # (76832f248, e3da89e09).
+    # The output-feedback patch lets a board name pins whose input follows their
+    # output.
+    # The first-line patch lets a run document name the interrupt line served
+    # first at equal priority.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -71,6 +79,11 @@ let
       ./fujimod-rprofile-exception-entry.patch
       ./fujimod-arm-exit-after-it.patch
       ./fujimod-hdmi-television.patch
+      ./fujimod-video-starts.patch
+      ./fujimod-sound-duplex.patch
+      ./fujimod-irq-first-line.patch
+      ./fujimod-run-faults.patch
+      ./fujimod-output-feedback.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
@@ -100,6 +113,8 @@ rustPlatform.buildRustPackage {
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator-devices -p fujimod-emulator-exr2-io hdmi --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
+    cargo test -p fujimod-emulator-devices --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib exr2::irq
     cargo test -p fujimod-emulator-exr2-codecs --all-features --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator --locked -j "$CARGO_BUILD_JOBS" --profile release \
@@ -109,7 +124,8 @@ rustPlatform.buildRustPackage {
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
     cargo test -p fujimod-emulator-exr2-storage --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
-    cargo test -p fujimod-emulator-exr2-isp-output --locked -j "$CARGO_BUILD_JOBS" --profile release \
+    cargo test -p fujimod-emulator-exr2-isp-output -p fujimod-emulator-exr2-audio -p fujimod-emulator-image-codecs \
+      --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
     cargo test -p fujimod-emulator-exr2-isp-statistics --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib

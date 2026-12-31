@@ -3,7 +3,7 @@
 
 use crate::filesystem_catalog::{self, Entry};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 use core::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,9 +252,75 @@ struct OpenFile {
     pending: bool,
     dirty: bool,
     cluster: Option<(u64, Cluster)>,
-    cache_sector: Option<Sector>,
-    cache: [u8; 2048],
 }
+
+/// Reads one file at a time without a handle table.
+pub struct FileReader { layout: Option<Layout>, file: OpenFile }
+impl Default for FileReader { fn default() -> Self { Self::new() } }
+impl FileReader {
+    pub const fn new() -> Self {
+        Self { layout: None, file: OpenFile { handle: FileHandle(NonZeroU32::MIN), entry: Entry::EMPTY, mode: OpenMode::Read,
+            position: 0, allocated_bytes: 0, pending: false, dirty: false, cluster: None } }
+    }
+    pub fn open(&mut self, layout: &Layout, entry: &Entry) -> Result<(), FileError> {
+        self.layout = None;
+        check_entry(layout, entry)?;
+        self.file.entry = *entry;
+        self.file.position = 0;
+        self.file.cluster = None;
+        self.layout = Some(*layout);
+        Ok(())
+    }
+    pub fn seek(&mut self, io: &mut impl SectorIo, from: SeekFrom) -> Result<u64, FileError> {
+        let layout = self.layout.as_ref().ok_or(FileError::InvalidHandle)?;
+        validate(layout, io)?;
+        seek_file(io, layout, &mut self.file, from)
+    }
+    pub fn read(&mut self, io: &mut impl SectorIo, output: &mut [u8], cancellation: &FileCancellation) -> Result<usize, FileError> {
+        let layout = self.layout.as_ref().ok_or(FileError::InvalidHandle)?;
+        validate(layout, io)?;
+        if output.is_empty() { return Err(FileError::EmptyTransfer); }
+        read_file(io, layout, &mut self.file, output, cancellation)
+    }
+}
+
+fn check_entry(layout: &Layout, entry: &Entry) -> Result<(), FileError> {
+    if entry.attributes.directory() { return Err(FileError::WrongMode); }
+    if entry.size.0 > u64::from(u32::MAX) { return Err(FileError::NoSpace); }
+    if entry.valid_size.0 > entry.size.0 { return Err(FileError::Chain); }
+    if entry.size.0 != 0 && !valid_cluster(layout, entry.first_cluster) { return Err(FileError::Chain); }
+    Ok(())
+}
+fn seek_file(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, from: SeekFrom) -> Result<u64, FileError> {
+    let end = file.entry.size.0;
+    let target = match from {
+        SeekFrom::Start(position) => Some(position),
+        SeekFrom::Current(delta) => file.position.checked_add_signed(delta),
+        SeekFrom::End(delta) if delta <= 0 => end.checked_add_signed(delta),
+        SeekFrom::End(_) => None,
+    }.filter(|position| *position <= end).ok_or(FileError::InvalidSeek)?;
+    if target < end {
+        file_cluster(io, layout, file, target)?;
+    }
+    file.position = target;
+    Ok(target)
+}
+fn read_file(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, output: &mut [u8], cancellation: &FileCancellation) -> Result<usize, FileError> {
+    if file.mode == OpenMode::Write { return Err(FileError::WrongMode); }
+    if file.pending { return Err(FileError::Cancelled); }
+    if file.position >= file.entry.size.0 { return Err(FileError::EndOfFile); }
+    let requested = output.len().min((file.entry.size.0 - file.position) as usize);
+    let original = file.position;
+    if let Err(error) = read_data(io, layout, file, &mut output[..requested], cancellation) {
+        file.position = original;
+        file.cluster = None;
+        return Err(error);
+    }
+    Ok(requested)
+}
+
+/// Bounds the time to a cancellation.
+const RUN_SECTORS: u64 = 128;
 
 pub struct FileCpu {
     layout: Layout,
@@ -279,13 +345,10 @@ impl FileCpu {
     pub fn open(&mut self, io: &mut impl SectorIo, mut entry: Entry, mode: OpenMode) -> Result<FileHandle, FileError> {
         validate(&self.layout, io)?;
         if self.write_state.0 & 1 != 0 { return Err(FileError::Device(FormatError::Device(1))); }
-        if entry.attributes.directory() { return Err(FileError::WrongMode); }
-        if mode != OpenMode::Read && (entry.attributes.readonly() || self.write_state.0 & 0x10 != 0) {
+        if mode != OpenMode::Read && !entry.attributes.directory() && (entry.attributes.readonly() || self.write_state.0 & 0x10 != 0) {
             return Err(FileError::ReadOnly);
         }
-        if entry.size.0 > u64::from(u32::MAX) { return Err(FileError::NoSpace); }
-        if entry.valid_size.0 > entry.size.0 { return Err(FileError::Chain); }
-        if entry.size.0 != 0 && !valid_cluster(&self.layout, entry.first_cluster) { return Err(FileError::Chain); }
+        check_entry(&self.layout, &entry)?;
         let slot = self.files.iter().position(Option::is_none).ok_or(FileError::TooManyOpenFiles)?;
         if self.files.iter().flatten().any(|file| file.entry.location == entry.location
             && (file.mode != OpenMode::Read || mode != OpenMode::Read)) {
@@ -311,7 +374,7 @@ impl FileCpu {
         self.files[slot] = Some(OpenFile { handle, entry, mode,
             position: if mode == OpenMode::Append { entry.size.0 } else { 0 },
             allocated_bytes, pending: false, dirty: mode == OpenMode::Write,
-            cluster: None, cache_sector: None, cache: [0; 2048] });
+            cluster: None });
         Ok(handle)
     }
     pub fn stat(&self, handle: FileHandle) -> Result<FileStat, FileError> {
@@ -331,19 +394,7 @@ impl FileCpu {
         validate(&self.layout, io)?;
         let slot = self.slot(handle)?;
         let file = self.files[slot].as_mut().ok_or(FileError::InvalidHandle)?;
-        let end = file.entry.size.0;
-        let target = match from {
-            SeekFrom::Start(position) => Some(position),
-            SeekFrom::Current(delta) => file.position.checked_add_signed(delta),
-            SeekFrom::End(delta) if delta <= 0 => end.checked_add_signed(delta),
-            SeekFrom::End(_) => None,
-        }.filter(|position| *position <= end).ok_or(FileError::InvalidSeek)?;
-        if target < end {
-            file_cluster(io, &self.layout, file, target)?;
-        }
-        file.position = target;
-        file.cache_sector = None;
-        Ok(target)
+        seek_file(io, &self.layout, file, from)
     }
     pub fn read(&mut self, io: &mut impl SectorIo, handle: FileHandle, output: &mut [u8]) -> Result<usize, FileError> {
         self.read_controlled(io, handle, output, &FileCancellation::new())
@@ -353,19 +404,7 @@ impl FileCpu {
         if output.is_empty() { return Err(FileError::EmptyTransfer); }
         let slot = self.slot(handle)?;
         let file = self.files[slot].as_mut().ok_or(FileError::InvalidHandle)?;
-        if file.mode == OpenMode::Write { return Err(FileError::WrongMode); }
-        if file.pending { return Err(FileError::Cancelled); }
-        if file.position >= file.entry.size.0 { return Err(FileError::EndOfFile); }
-        let requested = output.len().min((file.entry.size.0 - file.position) as usize);
-        let original = file.position;
-        let result = read_data(io, &self.layout, file, &mut output[..requested], cancellation);
-        if let Err(error) = result {
-            file.position = original;
-            file.cluster = None;
-            file.cache_sector = None;
-            return Err(error);
-        }
-        Ok(requested)
+        read_file(io, &self.layout, file, output, cancellation)
     }
     pub fn write(&mut self, io: &mut impl SectorIo, handle: FileHandle, input: &[u8]) -> WriteOutcome {
         self.write_controlled(io, handle, input, &FileCancellation::new())
@@ -466,16 +505,12 @@ fn read_data(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, outpu
         }
         let sector = data_sector(io, layout, file).map_err(|_| FileError::Read)?;
         let offset = (file.position % bytes as u64) as usize;
-        let count = (bytes - offset).min(output.len() - done).min((file.entry.valid_size.0 - file.position) as usize);
-        if offset == 0 && count == bytes {
-            io.read(sector, &mut output[done..done + count]).map_err(|_| FileError::Read)?;
-        } else {
-            if file.cache_sector != Some(sector) {
-                io.read(sector, &mut file.cache[..bytes]).map_err(|_| FileError::Read)?;
-                file.cache_sector = Some(sector);
-            }
-            output[done..done + count].copy_from_slice(&file.cache[offset..offset + count]);
-        }
+        let wanted = ((output.len() - done) as u64).min(file.entry.valid_size.0 - file.position);
+        let page = file.position / bytes as u64 % u64::from(layout.cluster_sectors);
+        let run = (wanted / bytes as u64).min(u64::from(layout.cluster_sectors) - page).min(RUN_SECTORS) as usize;
+        let count = if offset == 0 && run != 0 { run * bytes } else { (bytes - offset).min(wanted as usize) };
+        let part = &mut output[done..done + count];
+        if offset == 0 && run != 0 { io.read_run(sector, part) } else { io.read_bytes(sector, offset, part) }.map_err(|_| FileError::Read)?;
         file.position += count as u64;
         done += count;
     }
@@ -516,17 +551,11 @@ fn write_data(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAlloc
         let count = (bytes - offset).min(input.len() - *done);
         if offset == 0 && count == bytes {
             io.write(sector, &input[*done..*done + count]).map_err(|_| FileError::Write)?;
-            file.cache_sector = None;
         } else {
-            if file.cache_sector != Some(sector) {
-                io.read(sector, &mut file.cache[..bytes]).map_err(|_| FileError::Write)?;
-                file.cache_sector = Some(sector);
-            }
-            file.cache[offset..offset + count].copy_from_slice(&input[*done..*done + count]);
-            if io.write(sector, &file.cache[..bytes]).is_err() {
-                file.cache_sector = None;
-                return Err(FileError::Write);
-            }
+            let mut buffer = [0; 2048];
+            io.read(sector, &mut buffer[..bytes]).map_err(|_| FileError::Write)?;
+            buffer[offset..offset + count].copy_from_slice(&input[*done..*done + count]);
+            io.write(sector, &buffer[..bytes]).map_err(|_| FileError::Write)?;
         }
         file.position += count as u64;
         file.entry.size.0 = file.entry.size.0.max(file.position);
@@ -570,17 +599,16 @@ fn initialize_gap(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, 
             let sector = data_sector(io, layout, file)?;
             let offset = (file.position % bytes as u64) as usize;
             let count = (bytes - offset).min((target - file.position) as usize);
-            if offset == 0 { file.cache[..bytes].fill(0); }
-            else { io.read(sector, &mut file.cache[..bytes]).map_err(|_| FileError::Write)?; }
-            file.cache[offset..offset + count].fill(0);
-            io.write(sector, &file.cache[..bytes]).map_err(|_| FileError::Write)?;
+            let mut buffer = [0; 2048];
+            if offset != 0 { io.read(sector, &mut buffer[..bytes]).map_err(|_| FileError::Write)?; }
+            buffer[offset..offset + count].fill(0);
+            io.write(sector, &buffer[..bytes]).map_err(|_| FileError::Write)?;
             file.entry.valid_size.0 += count as u64;
             file.dirty = true;
         }
         Ok(())
     })();
     file.position = target;
-    file.cache_sector = None;
     result
 }
 

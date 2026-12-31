@@ -31,20 +31,7 @@
           "requirement": "`rb_modal_entry` in `src/entry.S`, published at `0xbfb028`, with the stock+4 fallback for every controller other than 75. the stock dispatcher and 173 stock controllers. the owned dispatcher owns all 174 controllers"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "publication",
-          "symbols": [
-            "rb_modal_entry"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "`rb_modal_entry` in `src/entry.S`, published at `0xbfb028`, with the stock+4 fallback for every controller other than 75. the stock dispatcher and 173 stock controllers. the owned dispatcher owns all 174 controllers"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "publication",
-          "symbols": [
-            "rb_modal_entry"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram.ld",
           "requirement": "`rb_modal_entry` in `src/entry.S`, published at `0xbfb028`, with the stock+4 fallback for every controller other than 75. the stock dispatcher and 173 stock controllers. the owned dispatcher owns all 174 controllers"
         },
@@ -92,20 +79,7 @@
           "requirement": "`rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "export",
-          "symbols": [
-            "rb_modal_dispatch"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "rb_modal_dispatch"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image"
         },
@@ -155,22 +129,7 @@
           "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_modal_call",
-            "rb_modal_call_prehook"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_modal_call",
-            "rb_modal_call_prehook"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned"
         },
@@ -249,26 +208,7 @@
           "requirement": "`rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_call_modal_query",
-            "rb_call_redraw",
-            "rb_call_stage_open",
-            "rb_call_transition"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_call_modal_query",
-            "rb_call_redraw",
-            "rb_call_stage_open",
-            "rb_call_transition"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned"
         },

@@ -1,0 +1,23 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {
+      "path": "src/application.rs",
+      "reason": "Stock's application receive and the calls that change its settings."
+    },
+    {
+      "path": "src/body.rs",
+      "reason": "Stock's live values, properties and frame request."
+    },
+    {
+      "path": "src/lib.rs",
+      "reason": "The interface task's state and stock's receive."
+    },
+    {
+      "path": "src/message.rs",
+      "reason": "Stock's message queues."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

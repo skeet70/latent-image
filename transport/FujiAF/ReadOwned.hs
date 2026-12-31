@@ -224,6 +224,6 @@ readOwned :: Session -> P.Transfer -> IO [Word8]
 readOwned s packet = do
   providerAvailable s
   note s "outgoing-before-dispatch" (show packet)
-  (count,bytes) <- stageWithin transferTimeoutMs s ("dispatch "++show packet) (dispatchTransfer s packet)
+  (count,bytes) <- stageWithin transferTimeoutMs s ("dispatch "++show packet) (dispatchTimed s packet)
   unless (length bytes == count) (P.reject "read count/bytes mismatch")
   pure bytes

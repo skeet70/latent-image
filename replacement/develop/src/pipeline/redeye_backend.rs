@@ -152,7 +152,6 @@ pub unsafe extern "C" fn xm1_pipeline_image_redeye_scale_edits(records: *const u
 }
 
 unsafe extern "C" { fn redeye_divide_fault(value: i32) -> !; }
-core::arch::global_asm!(include_str!("../../RedEyeBackend_stock.S"));
 
 unsafe fn descriptor(workspace: Workspace, offset: u32, arena: u32, width: i32, height: i32) {
     unsafe { workspace.store(offset, arena as i32); workspace.store(offset + 4, width); workspace.store(offset + 8, height); }

@@ -6,12 +6,15 @@
 pub mod bus;
 pub mod channel;
 pub mod check;
+pub mod core1;
 pub mod fault;
 pub mod form;
 pub mod forms;
 pub mod leaf;
 pub mod page;
 pub mod spin;
+pub mod regions;
+pub mod watch;
 
 #[cfg(any(test, xm1_witness_host))]
 pub mod model;

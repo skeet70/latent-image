@@ -1,0 +1,9 @@
+from	to	kind	ruling	reason
+0x89f7c8	0x89f7cb	A	maintained	whether the scan's timer runs, which stock's start and stop of it use
+0x89f7d4	0x89f7d7	B	maintained	scans that still read the power word, which stock's interrupt handler sets
+0x89f7d8	0x89f7db	B	not needed	read only for a key code the table does not have
+0x93c4f0	0x93c517	A+B	maintained	the interrupt slots, which stock's stop detaches
+0x95b074	0x95b077	A	maintained	the callback stock's post calls
+0x96b570	0x96b587	B	maintained	the voltages stock's refresh writes
+0x96cfec	0x96cfef	A	maintained	the supply sample of the start, which stock returns to its callers
+0x970000	0x970003	A	not needed	the high half of the main dial's address, which no code accesses as a word

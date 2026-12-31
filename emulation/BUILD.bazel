@@ -1056,6 +1056,18 @@ sh_binary(
 )
 
 sh_binary(
+    name = "loader-services-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-services-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "loader-start-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-start-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "fujimod-xm1-record-medium",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-record-medium"],
     visibility = ["//visibility:public"],
@@ -2009,14 +2021,50 @@ sh_binary(
 )
 
 sh_binary(
+    name = "adc-replay",
+    srcs = ["@lab_fujimod_replay//:bin/adc-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "clock-replay",
+    srcs = ["@lab_fujimod_replay//:bin/clock-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "input-replay",
+    srcs = ["@lab_fujimod_replay//:bin/input-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "serial-replay",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-serial-replay"],
+    srcs = ["@lab_fujimod_replay//:bin/serial-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "startup-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/startup-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "calculation-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/calculation-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "message-replay",
+    srcs = ["@lab_fujimod_replay//:bin/message-replay"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "time-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-time-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/time-oracle"],
     visibility = ["//visibility:public"],
 )
 
@@ -2286,6 +2334,7 @@ cc_binary(
 haskell_test(
     name = "recovery-bootstrap-audit-tests",
     size = "small",
+    timeout = "eternal",  # waits for a slot of the host
     srcs = ["RecoveryBootstrapAuditTests.hs"],
     args = ["$(rootpath :recovery-bootstrap-engine)"],
     data = [":recovery-bootstrap-engine"],
@@ -4154,6 +4203,36 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "service-command-lib",
+    srcs = ["Emulation/ServiceCommand.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//broker:core",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_library(
+    name = "switch-watch-lib",
+    srcs = ["Emulation/SwitchWatch.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4170,10 +4249,13 @@ haskell_binary(
         ":playback-device-lib",
         ":playback-owned-lib",
         ":presentation-sites",
+        ":service-command-lib",
+        ":switch-watch-lib",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
         "//replacement/modal_runtime:task-records-lib",
+        "//replacement/root_task:read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

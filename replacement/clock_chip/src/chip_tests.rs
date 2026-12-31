@@ -1,18 +1,11 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
-
 use crate::calendar::Counter;
-use crate::chip::{register, Chip, ClockFault, Port, Register, Silent, Status};
+use crate::chip::{Chip, ClockFault, Field, Link, PowerWrite, Silent, Status};
 
-#[derive(Default)]
 struct Bench {
-    unit: BTreeMap<u32, u32>,
-    chip: BTreeMap<u8, u8>,
-    now: Duration,
-    selected: bool,
-    received: u8,
+    registers: [u8; 128],
+    open: bool,
+    /// Transfers left before the chip falls silent.
     answers: Option<usize>,
-    busy: bool,
     /// The clock ticks before each of these transfers.
     ticks_before: Vec<usize>,
     transfers: usize,
@@ -20,66 +13,48 @@ struct Bench {
 
 impl Bench {
     fn with(counter: u32) -> Self {
-        let mut bench = Self::default();
+        let mut bench = Self { registers: [0; 128], open: false, answers: None, ticks_before: Vec::new(), transfers: 0 };
         bench.set_counter(counter);
-        bench.chip.insert(0x45, 1);
-        bench.chip.insert(0x60, 0x16);
+        bench.registers[0x45] = 1;
+        bench.registers[0x60] = 0x16;
         bench
     }
 
     fn set_counter(&mut self, counter: u32) {
-        self.chip.extend((0x41..).zip(counter.to_le_bytes()));
+        self.registers[0x41..0x45].copy_from_slice(&counter.to_le_bytes());
     }
 
     fn counter(&self) -> u32 {
-        u32::from_le_bytes([0x41, 0x42, 0x43, 0x44].map(|address| self.chip[&address]))
+        u32::from_le_bytes(self.registers[0x41..0x45].try_into().unwrap())
     }
 }
 
-impl Port for Bench {
-    fn read(&mut self, register: Register) -> u32 {
-        let kept = self.unit.get(&register.0).copied().unwrap_or(0);
-        match register {
-            register::RECEIVE => self.received.into(),
-            register::STATUS if self.answers == Some(0) => kept & !(1 << 9),
-            register::CONTROL => kept | u32::from(self.busy),
-            _ => kept,
+impl Link for Bench {
+    fn open(&mut self) -> Result<(), Silent> {
+        assert!(!self.open, "opened twice");
+        self.open = true;
+        Ok(())
+    }
+
+    fn transfer(&mut self, command: u16) -> Result<u8, Silent> {
+        assert!(self.open, "a transfer on a closed link");
+        if self.answers == Some(0) {
+            return Err(Silent);
         }
-    }
-
-    fn write(&mut self, register: Register, value: u32) {
-        let kept = if register == register::CONTROL { value & !1 } else { value };
-        self.unit.insert(register.0, kept);
-        match register {
-            register::SELECT => self.selected = value & 8 == 0,
-            register::TRANSMIT => {
-                assert!(self.selected, "a command without the chip selected");
-                if self.answers == Some(0) {
-                    return;
-                }
-                self.answers = self.answers.map(|left| left - 1);
-                if self.ticks_before.contains(&self.transfers) {
-                    self.set_counter(self.counter() + 1);
-                }
-                self.transfers += 1;
-                let address = (value >> 8) as u8 & 0x7f;
-                if value & 0x8000 != 0 {
-                    self.chip.insert(address, value as u8);
-                } else {
-                    self.received = self.chip.get(&address).copied().unwrap_or(0);
-                }
-            }
-            _ => (),
+        self.answers = self.answers.map(|left| left - 1);
+        if self.ticks_before.contains(&self.transfers) {
+            self.set_counter(self.counter() + 1);
         }
+        self.transfers += 1;
+        let register = &mut self.registers[usize::from(command >> 8 & 0x7f)];
+        if command & 0x8000 != 0 {
+            *register = command as u8;
+        }
+        Ok(*register)
     }
 
-    fn hold(&mut self, time: Duration) {
-        self.now += time;
-    }
-
-    fn now(&mut self) -> Duration {
-        self.now += Duration::from_micros(1);
-        self.now
+    fn close(&mut self) {
+        self.open = false;
     }
 }
 
@@ -126,15 +101,43 @@ fn a_counter_after_2050_is_out_of_range() {
 
 #[test]
 fn a_silent_chip_is_released_and_works_again_later() {
-    for busy in [false, true] {
-        let mut chip = Chip(Bench { answers: Some(0), busy, ..Bench::with(7) });
-        let start = chip.0.now;
-        assert_eq!(chip.status(), Err(Silent));
-        assert!(chip.0.now - start < Duration::from_millis(20));
-        assert!(!chip.0.selected);
-        (chip.0.answers, chip.0.busy) = (None, false);
-        assert_eq!(chip.status(), Ok(Status(0x16)));
+    let mut chip = Chip(Bench { answers: Some(0), ..Bench::with(7) });
+    assert_eq!(chip.status(), Err(Silent));
+    assert!(!chip.0.open);
+    chip.0.answers = None;
+    assert_eq!(chip.status(), Ok(Status(0x16)));
+}
+
+#[test]
+fn a_start_whose_status_cannot_be_read_is_not_acknowledged() {
+    let mut chip = Chip(Bench { answers: Some(0), ..Bench::with(7) });
+    assert_eq!(chip.acknowledge_start(), Err(Silent));
+    assert_eq!(chip.0.registers[0x60], 0x16);
+}
+
+#[test]
+fn no_power_write_reaches_the_clock_or_the_settings_header() {
+    let kept = |bench: &Bench| [&bench.registers[..0x49], &bench.registers[0x50..0x60], &bench.registers[0x69..]].concat();
+    for field in 0..=u8::MAX {
+        for value in 0..=u8::MAX {
+            for keep in 0..3 {
+                let mut chip = Chip(Bench::with(7));
+                let before = kept(&chip.0);
+                if let Some(write) = PowerWrite::new(field.into(), value.into(), keep) {
+                    chip.power_write(write).unwrap();
+                }
+                assert_eq!(kept(&chip.0), before, "field {field} value {value:#x} keep {keep}");
+            }
+        }
     }
+}
+
+#[test]
+fn a_field_is_its_part_of_the_register() {
+    let mut chip = Chip(Bench::with(7));
+    let mut read = |number| chip.field(Field::new(number).unwrap());
+    assert_eq!((read(5), read(6), read(7), read(8)), (Ok(0x16), Ok(1), Ok(1), Ok(2)));
+    assert_eq!((Field::new(4), Field::new(35)), (None, None));
 }
 
 #[test]

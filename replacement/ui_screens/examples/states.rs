@@ -1,4 +1,4 @@
-//! Fixed screens for the pictures, the tests and the emulator's test screen.
+//! Fixed screens for the pictures and the tests.
 
 use ui_screens::*;
 
@@ -20,6 +20,7 @@ pub fn live_view(compensation: i8) -> LiveView {
         gain: Gain::new(Sensitivity::Fixed(known(Iso::named("400"))), DynamicRange::Dr200)
             .unwrap_or_else(|_| panic!("ISO 400 allows DR200")),
         battery: Battery::Full,
+        not_kept: None,
         readiness: Readiness::Ready {
             frames: FramesLeft(412),
             film: FilmSimulation::Velvia,

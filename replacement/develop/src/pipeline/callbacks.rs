@@ -68,7 +68,7 @@ pub fn call_signed_argument(registry: &CallbackRegistry, word: CallbackWord, arg
 }
 
 pub fn call_reclaim(registry: &CallbackRegistry, word: CallbackWord, heap: u32, amount: u32, attempt: u32) -> Result<i32, CallbackError> {
-    let callback: unsafe extern "C" fn(u32, u32, u32) -> i32 = registry.resolve(word)?;
+    let callback: unsafe extern "C" fn(u32, u32, u32) -> i32 = interface_call(registry, word)?;
     Ok(unsafe { callback(heap, amount, attempt) })
 }
 
@@ -81,6 +81,12 @@ pub fn interface_call<F: CallbackFn>(registry: &CallbackRegistry, word: Callback
         Err(CallbackError::Unadmitted) => Ok(unsafe { F::from_address(word.0) }),
         Err(error) => Err(error),
     }
+}
+
+pub fn call_interface_no_arguments(registry: &CallbackRegistry, word: CallbackWord) -> Result<(), CallbackError> {
+    let callback: unsafe extern "C" fn() = interface_call(registry, word)?;
+    unsafe { callback() };
+    Ok(())
 }
 
 pub fn call_interface_signed_argument(registry: &CallbackRegistry, word: CallbackWord, argument: i32) -> Result<(), CallbackError> {

@@ -96,11 +96,13 @@ impl Timers {
         Ok(())
     }
 
-    pub fn start<C: CallbackWord>(&self, period: Milliseconds, repeat: Repeat, callback: Option<C>, ports: &mut impl TimerPorts<C>) -> Result<TimerHandle, Error> {
+    /// `output` holds the handle before a tick can expire the timer.
+    pub fn start<C: CallbackWord>(&self, period: Milliseconds, repeat: Repeat, callback: Option<C>, output: &Word, ports: &mut impl TimerPorts<C>) -> Result<TimerHandle, Error> {
         if !self.initialized() { return Err(Error::Uninitialized); }
         let (index, slot) = self.slots.iter().enumerate().find(|(_, slot)| slot.state.get() == FREE).ok_or(Error::Exhausted)?;
         slot.state.set(CLAIMED);
         let handle = ports.allocate(SlotIndex(index as u8))?;
+        output.set(handle.word());
         let reload = period.ticks();
         slot.next.set(if period.0 == 0 { 1 } else { reload + 1 });
         slot.reload.set(reload);

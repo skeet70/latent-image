@@ -8,6 +8,10 @@ mod fixed_pool;
 #[path = "../../rtos_data_queue/stage/queue_progress.rs"]
 mod queue_progress;
 
+#[cfg(all(feature = "k2", feature = "domain-b"))]
+#[path = "../../rtos_layout/src/executing_core.rs"]
+mod executing_core;
+
 use core::arch::asm;
 use fixed_pool::layout::*;
 use fixed_pool::*;
@@ -125,6 +129,12 @@ impl Machine for Cpu {
             PoolEvent::DivergentCreate => (page::EXHAUSTION_SHIFT, 0, page::DIVERGENT_CREATES),
         };
         let slot = id.slot.get();
+        // Domain A's pool creates run on core 0 alone; domain B's run on both cores under no lock.
+        #[cfg(feature = "domain-b")]
+        if let PoolEvent::DivergentCreate = event {
+            queue_progress::tally_at(xm1_trace_wire::domain_b_progress::POOL_CREATE[executing_core::index()], slot);
+            return;
+        }
         let _ = queue_progress::count(block(id), page::POOLS + 4 * (slot - 1), shift, mask, total, slot);
     }
 
@@ -249,6 +259,7 @@ impl Wake for Cpu {
 
     #[inline(always)]
     fn release(&self, owner: KernelContext, task: Task) -> Selection {
+        if cfg!(feature = "mutant-skip-wake") { return Selection::Unchanged; }
         match unsafe { xm1_fixed_pool_stock_wait_release(owner, task) } {
             0 => Selection::Unchanged,
             _ => Selection::Changed,
