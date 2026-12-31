@@ -15,7 +15,6 @@
     enter 701e18, xm1_picture_folder
     enter 6ff2b4, picture_erase_folder
     enter 6ff5ec, picture_erase_next
-    enter 6ff84c, xm1_picture_erase
     enter 70e1c4, picture_format
     enter 70e328, picture_format_guarded
     enter 702e30, picture_make_folder
@@ -44,7 +43,6 @@
     stock picture_stock_close_named, picture_stock_close_named_rest, push {r4, r5, r6, r7, r8, r11, lr}
     stock picture_stock_close, picture_stock_close_rest, push {r4, r5, r6, r11, lr}
     stock picture_stock_folder, picture_stock_folder_rest, push {r4, r5, r6, r7, r8, r10, r11, lr}
-    stock picture_stock_erase, picture_stock_erase_rest, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
     stock picture_stock_release, picture_stock_release_rest, str r11, [sp, #-4]!
 
 .section .text.picture_card_starts,"ax",%progbits
@@ -60,6 +58,7 @@ picture_card_starts:
 @ Stock's erase and format do not look at open files. They answer 3 while a picture is being written.
 .macro held name, first:vararg
 .section .text.\name,"ax",%progbits
+.global \name
 .type \name,%function
 \name:
     push {r0, r1, r2, r3, r4, lr}
@@ -74,6 +73,7 @@ picture_card_starts:
 .endm
     held picture_erase_folder, push {r4, r5, r6, r7, r11, lr}
     held picture_erase_next, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    held picture_erase_file, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
     held picture_format, push {r4, r5, r11, lr}
     held picture_format_guarded, push {r4, r5, r11, lr}
 

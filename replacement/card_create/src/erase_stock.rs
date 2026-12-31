@@ -7,13 +7,23 @@ use crate::identity::{Conditions, PictureIdentity, PictureName, Supply};
 use crate::order::{Answer, Ask, EraseOrder};
 use core::mem::{align_of, size_of};
 
+core::arch::global_asm!(
+    r#".section .entry.6ff84c,"ax",%progbits
+    b xm1_picture_erase
+    .section .text.picture_stock_erase,"ax",%progbits
+    .type picture_stock_erase,%function
+picture_stock_erase:
+    push {{r4, r5, r6, r7, r8, r9, r10, r11, lr}}
+    b picture_stock_erase_rest"#
+);
+
 extern "C" {
     fn picture_stock_erase(path: *const OpenPath, first: u32) -> u32;
 }
 
 const SUPPLY_LEVEL: u32 = 0x95_039c;
 
-#[link_section = ".state.order"]
+#[link_section = ".erase_order"]
 #[export_name = "picture_erase_order"]
 static mut ORDER: EraseOrder = EraseOrder::new();
 
