@@ -20,6 +20,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The card reports an error only after the data of a write | not noticed: the answer to the command comes before the data | the card is asked once more after the data, and an error repeats the write | image |
 | A write to the card makes no progress | up to four tries of 20 s each | two tries, each ends after 2 s without progress and at the latest after 20 s | image |
 | An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
+| The red-eye search, its correction or its JPEG fails | keeps the corrected picture's route whatever its steps gave (conditions `0x0d`, `0x0e`, set at `0xe804c0`) | takes the plain picture's route: the picture is saved without the correction (`develop_settings`) | written |
+| The exposure or the dark frame of a series fails | waits for its end mark (conditions `0x1c`, `0x1d`, `0x32`, marks `0xd4` to `0xd6`) | a failed one counts as over, and what follows the series still runs (`develop_settings`) | written |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
 | The display's clock does not answer at the start | waits forever with a dark screen and no sign | after 100 ms the camera stops: the screen stays dark and the lamp blinks panic unit `0x32`, about two seconds after switching on (`clocks`) | written |
@@ -124,6 +126,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | OFF2 |
 | The shutter is pressed all the way | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | SHOT0 |
+| A shot in a mode other than P, S, A or M, a burst, a multiple exposure, a picture made from several frames, one that is not saved, or a service shot | is developed | its conditions are refused, and the picture ends without a file (`develop_settings`) | MODE1 for SR+ and Auto; the others stay closed in 0.1 |
 | The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | the image whose request no longer depends on the measured table |
 | White balance is set to custom | the choice and its gains are kept | both work while the camera is on; after the next start it has the white balance stored last | their entry in the settings area, before 0.1 |
 
