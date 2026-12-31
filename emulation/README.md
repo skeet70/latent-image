@@ -2878,7 +2878,7 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 ###### Declared turning of portrait photos
 
-`"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time, the completion bit and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
+`"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
 
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
