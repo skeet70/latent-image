@@ -183,6 +183,12 @@ impl Body for Xm1 {
         const NEXT_SHOT: u32 = 0x00bf_19a8;
         NextShot(unsafe { stock(NEXT_SHOT) })
     }
+    fn has_unsaved_pictures(&self) -> bool {
+        /// The picture sequence's count. Its units before v22 have none, and other images have code there.
+        const UNSAVED: u32 = 0x40f9_c730;
+        const MOST: u32 = 255;
+        self.is_saving() || (1..=MOST).contains(&unsafe { stock::<u32>(UNSAVED) })
+    }
     fn is_saving(&self) -> bool {
         /// The picture sequence's word. Other images have code there.
         const SAVING: u32 = 0x40f9_c728;

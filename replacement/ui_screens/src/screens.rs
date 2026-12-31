@@ -1,6 +1,7 @@
 //! Layouts, in panel pixels, after `reports/modern-ui-proposal.md` section 6.
 
 use crate::menu::{ClockField, Group, Line, Menu, MenuFocus, RowLocked};
+use crate::shift::WhiteBalanceShift;
 use crate::state::*;
 use crate::theme::*;
 use crate::stored::{offered, Stored};
@@ -637,6 +638,10 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
             choices_of(list, 380, [("NO".into(), !keep), ("KEEP ON THIS CARD".into(), keep)].into_iter());
             "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
         }
+        MenuFocus::Shift(shift) => {
+            balance_shift(list, shift);
+            "\u{25c0} \u{25b6} or sub-dial: red   \u{b7}   \u{25b2} \u{25bc} or main dial: blue   \u{b7}   OK: set   \u{b7}   BACK: cancel"
+        }
         MenuFocus::Clock(field, time) => {
             clock(list, field, time);
             "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: change   \u{b7}   OK: set the clock   \u{b7}   BACK: cancel"
@@ -656,6 +661,24 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
 fn menu_title(list: &mut DisplayList, name: &'static str) {
     list.text(at(24, 38), Align::Start, ROW, SECONDARY, "MENU");
     list.text(at(104, 38), Align::Start, ROW, TEXT, name);
+}
+
+fn balance_shift(list: &mut DisplayList, shift: WhiteBalanceShift) {
+    const STEP: i16 = 18;
+    const HALF: i16 = STEP * WhiteBalanceShift::MOST as i16;
+    const CENTRE: (i16, i16) = (360, 236);
+    const PAD: Rect = Rect::new(CENTRE.0 - HALF - STEP / 2, CENTRE.1 - HALF - STEP / 2, 2 * HALF + STEP, 2 * HALF + STEP);
+    menu_title(list, Line::Shift.name());
+    list.text(at(700, 38), Align::End, ROW, ACCENT, shift.words());
+    list.fill(PAD, TILE_RADIUS, SURFACE);
+    list.fill(Rect::new(CENTRE.0, PAD.top, 1, PAD.height()), Radius::SQUARE, GRID_LINE);
+    list.fill(Rect::new(PAD.left, CENTRE.1, PAD.width(), 1), Radius::SQUARE, GRID_LINE);
+    list.text(at(PAD.right + 14, CENTRE.1 + 7), Align::Start, ROW, SECONDARY, "RED");
+    list.text(at(PAD.left - 14, CENTRE.1 + 7), Align::End, ROW, SECONDARY, "CYAN");
+    list.text(at(CENTRE.0 + 14, PAD.top + 24), Align::Start, ROW, SECONDARY, "BLUE");
+    list.text(at(CENTRE.0 + 14, PAD.bottom - 10), Align::Start, ROW, SECONDARY, "YELLOW");
+    let (x, y) = (CENTRE.0 + i16::from(shift.red()) * STEP, CENTRE.1 - i16::from(shift.blue()) * STEP);
+    list.fill(Rect::new(x - STEP / 2, y - STEP / 2, STEP, STEP), Radius::new(4), ACCENT);
 }
 
 fn clock(list: &mut DisplayList, focused: ClockField, time: DateTime) {

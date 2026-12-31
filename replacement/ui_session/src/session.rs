@@ -68,8 +68,10 @@ pub trait Body {
     /// Why nothing goes on without a restart.
     fn restart_needed(&self) -> Option<RestartReason>;
     fn fault(&self) -> Option<Fault>;
-    /// Whether the last picture is on its way to the card and a full press is refused.
+    /// Whether a full press is refused for the pictures under way.
     fn is_saving(&self) -> bool;
+    /// Whether a picture is not on the card yet. The next press may be taken all the same.
+    fn has_unsaved_pictures(&self) -> bool;
     /// Whether the image can take a picture. A full press without that leaves the display dark until the next start.
     fn takes_pictures(&self) -> bool;
     fn next_shot(&self) -> NextShot;
@@ -109,6 +111,8 @@ pub struct Session {
     unready: Option<Tick>,
     /// Since when stock has shown nothing.
     changing: Option<Tick>,
+    /// Since when a full press would be refused for the pictures under way.
+    refusing: Option<Tick>,
 }
 
 /// The way through stock's screens to the measurement of a white balance.
@@ -191,6 +195,12 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurem
         Command::KeepSettings => Some(Request::KeepSettings),
         Command::Magnify => Some(Request::PushSubDial),
         Command::SetClock(time) => Some(Request::SetClock(time)),
+        Command::SetShift(shift) => {
+            for change in shift.changes(settings.white_balance) {
+                body.request(Request::Commit(change));
+            }
+            None
+        }
         Command::OpenPlayback => Some(Request::OpenPlayback),
         Command::OpenMenu => Some(Request::OpenMenu),
     };
@@ -235,7 +245,7 @@ fn shown_fault(body: &impl Body) -> Option<Fault> {
 }
 
 /// The screen for `view`. `None` for one this version cannot fill.
-fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen, store: Store, marks: LiveMarks) -> Option<Screen> {
+fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen, store: Store, marks: LiveMarks, saving: bool) -> Option<Screen> {
     let settings = &metered(*settings, stock);
     let level = body.battery().level();
     let battery = level.unwrap_or(Battery::Low);
@@ -247,7 +257,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
             gain: settings.gain,
             battery,
             not_kept: body.not_kept(),
-            shutter: shutter(body),
+            shutter: shutter(body, saving),
             marks,
             guidelines: Guidelines::from_code(body.property(framing_guideline::ID)),
             readiness: match fault {
@@ -274,7 +284,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
         View::Control(focus) => {
             let card = match fault {
                 Some(fault) => CardStatus::Fault(fault),
-                None if shutter(body) != ShutterRelease::Free => CardStatus::Held(shutter(body)),
+                None if shutter(body, saving) != ShutterRelease::Free => CardStatus::Held(shutter(body, saving)),
                 None => CardStatus::Frames(frames),
             };
             Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
@@ -287,8 +297,8 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
     })
 }
 
-fn shutter(body: &impl Body) -> ShutterRelease {
-    match (body.takes_pictures(), body.is_saving()) {
+fn shutter(body: &impl Body, saving: bool) -> ShutterRelease {
+    match (body.takes_pictures(), saving) {
         (false, _) => ShutterRelease::Off,
         (true, true) => ShutterRelease::Saving,
         // The word stays from one half press to the next.
@@ -299,7 +309,7 @@ fn shutter(body: &impl Body) -> ShutterRelease {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None, marks: LiveMarks::Values, unready: None, changing: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None, marks: LiveMarks::Values, unready: None, changing: None, refusing: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -322,7 +332,7 @@ impl Session {
             return;
         }
         if let Some(controls) = &mut self.playback {
-            let saving = body.is_saving();
+            let saving = body.has_unsaved_pictures();
             if let Some(command) = body.playing().and_then(|playing| controls.handle(event.kind, &playing, saving)) {
                 body.request(Request::Player(command));
             }
@@ -390,7 +400,7 @@ impl Session {
             body.request(Request::Player(PlaybackControls::default().details()));
         }
         let controls = *self.playback.get_or_insert_with(PlaybackControls::default);
-        Screen::Playback(PlaybackScreen { playing, overlay: controls.overlay, dialog: controls.dialog, saving: body.is_saving() }).lay_out(&mut self.list);
+        Screen::Playback(PlaybackScreen { playing, overlay: controls.overlay, dialog: controls.dialog, saving: body.has_unsaved_pictures() }).lay_out(&mut self.list);
         self.put_up(body, now);
         let erasing = playing.erase.is_some_and(|erase| erase.stage == EraseStage::Working);
         body.set_screens(if erasing { Screens::Locked } else { Screens::Playback });
@@ -446,6 +456,7 @@ impl Session {
             body.set_screens(Screens::Ours { shoots: false });
             return Some(());
         }
+        let saving = self.refuses_for_long(body, now);
         let mut settings = self.settings(body)?;
         let controller = self.controller.get_or_insert_with(|| Controller::with_marks(now, snapshot(body.mode()), self.marks));
         let command = controller.poll(now);
@@ -456,7 +467,7 @@ impl Session {
         }
         let screen = match body.failed_white_balance() {
             Some(step) if view == View::LiveView => Screen::WhiteBalance(step),
-            _ => screen(body, view, &settings, stock, self.store(body, now), marks)?,
+            _ => screen(body, view, &settings, stock, self.store(body, now), marks, saving)?,
         };
         screen.lay_out(&mut self.list);
         if let Some(losses) = body.losses().and_then(|losses| losses.after(self.losses_seen)) {
@@ -491,6 +502,16 @@ impl Session {
             return true;
         }
         self.held && now.since(*self.unready.get_or_insert(now)) < LONGEST_STOP
+    }
+
+    /// Each picture refuses the next press for the time of its exposure, which the black picture shows already.
+    fn refuses_for_long(&mut self, body: &impl Body, now: Tick) -> bool {
+        const EXPOSURE: u32 = 200;
+        if !body.is_saving() {
+            self.refusing = None;
+            return false;
+        }
+        now.since(*self.refusing.get_or_insert(now)) >= EXPOSURE
     }
 
     /// Stock keeps every control, and its screen's end is the end of `screen`.

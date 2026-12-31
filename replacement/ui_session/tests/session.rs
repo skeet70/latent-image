@@ -1,6 +1,6 @@
 use core::num::NonZeroU8;
 use input::*;
-use settings_table::{PropertyId, StoredCode, SETTINGS};
+use settings_table::{wb_shift_shade_blue, wb_shift_shade_red, PropertyId, StoredCode, SETTINGS};
 use std::collections::HashMap;
 use ui_commit::{Display, FrameCount};
 use ui_control::PlayerCommand;
@@ -38,6 +38,7 @@ struct Camera {
     playing: Option<Playing>,
     losses: Option<Losses>,
     saving: bool,
+    unsaved: bool,
     next_shot: NextShot,
     ready: bool,
     takes_pictures: bool,
@@ -88,6 +89,7 @@ impl Camera {
             playing: None,
             losses: None,
             saving: false,
+            unsaved: false,
             next_shot: NextShot(0),
             ready: true,
             takes_pictures: true,
@@ -197,6 +199,9 @@ impl Body for Camera {
     }
     fn next_shot(&self) -> NextShot {
         self.next_shot
+    }
+    fn has_unsaved_pictures(&self) -> bool {
+        self.saving || self.unsaved
     }
     fn is_saving(&self) -> bool {
         self.saving
@@ -583,6 +588,11 @@ fn saving_is_shown_while_a_press_is_refused_and_goes_by_itself() {
         let ready = bench.camera.panel().clone();
         bench.camera.saving = true;
         bench.settle();
+        bench.now.0 += 100;
+        bench.settle();
+        assert!(bench.camera.panel() == &ready, "an exposure alone gives no sign");
+        bench.now.0 += 200;
+        bench.settle();
         assert!(bench.camera.panel() != &ready);
         bench.camera.saving = false;
         bench.settle();
@@ -803,6 +813,27 @@ fn the_menu_sets_the_size_and_the_aspect_each_without_the_other() {
     }
     assert!(shape(&bench)[0] == smaller && shape(&bench)[1] != aspect);
     assert!(!bench.camera.focus_rectangle, "stock's frame lies over the menu");
+}
+
+#[test]
+fn each_white_balance_keeps_a_shift_of_its_own() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.camera.properties.insert(WHITE_BALANCE, WhiteBalance::Shade.code());
+    bench.settle();
+    let before = bench.camera.properties.clone();
+    for key in [Key::MenuOk, Key::Right, Key::Right, Key::MenuOk] {
+        bench.press(key);
+    }
+    bench.send(InputKind::Turn { dial: Dial::Sub, direction: Direction::Right, steps: NonZeroU8::new(20).expect("steps") });
+    for key in [Key::MenuOk, Key::Right, Key::Right, Key::Down, Key::DispBack] {
+        bench.press(key);
+    }
+    assert!(bench.camera.properties == before, "BACK keeps the old shift");
+    for key in [Key::MenuOk, Key::Right, Key::Right, Key::Down, Key::MenuOk] {
+        bench.press(key);
+    }
+    let changed: HashMap<_, _> = bench.camera.properties.into_iter().filter(|(property, code)| before[property] != *code).collect();
+    assert_eq!(changed, HashMap::from([(wb_shift_shade_red::ID.0, StoredCode(7)), (wb_shift_shade_blue::ID.0, StoredCode(10))]));
 }
 
 #[test]

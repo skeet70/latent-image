@@ -14,7 +14,7 @@ pub use shutter::{ShutterCommands, ShutterPath, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, WhiteBalanceShift};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -34,6 +34,8 @@ pub enum Command {
     /// A row of the menu and its new code.
     Set(Row, StoredCode),
     SetClock(DateTime),
+    /// For the white balance in use.
+    SetShift(WhiteBalanceShift),
     ChangeBank(BankSlot, BankAction),
     /// Lets the settings store use this card.
     KeepSettings,
@@ -316,6 +318,13 @@ impl Controller {
                 });
                 None
             }
+            (Place::Menu(MenuFocus::Shift(shift)), dial) => {
+                self.place = Place::Menu(MenuFocus::Shift(match dial {
+                    Dial::Sub => shift.moved(steps, 0),
+                    Dial::Main => shift.moved(0, steps),
+                }));
+                None
+            }
             (Place::Menu(MenuFocus::KeepSettings(_)), _) => {
                 self.place = Place::Menu(MenuFocus::KeepSettings(steps > 0));
                 None
@@ -424,6 +433,18 @@ impl Controller {
                 const NEVER_SET: DateTime = match DateTime::new(27, 1, 1, 12, 0, 0) { Some(time) => time, None => panic!("a date") };
                 MenuFocus::Clock(ClockField::Year, camera.clock.unwrap_or(NEVER_SET))
             }
+            (MenuFocus::Line(Line::Shift), Key::MenuOk | Key::SubDial) if Line::Shift.locked(camera.settings).is_none() => {
+                MenuFocus::Shift(WhiteBalanceShift::read(camera.settings.white_balance, camera.stored))
+            }
+            (MenuFocus::Shift(shift), Key::Left) => MenuFocus::Shift(shift.moved(-1, 0)),
+            (MenuFocus::Shift(shift), Key::Right) => MenuFocus::Shift(shift.moved(1, 0)),
+            (MenuFocus::Shift(shift), Key::Up) => MenuFocus::Shift(shift.moved(0, 1)),
+            (MenuFocus::Shift(shift), Key::Down) => MenuFocus::Shift(shift.moved(0, -1)),
+            (MenuFocus::Shift(shift), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::Shift));
+                return Some(Command::SetShift(shift));
+            }
+            (MenuFocus::Shift(_), Key::DispBack) => MenuFocus::Line(Line::Shift),
             (MenuFocus::Line(Line::Bank), Key::MenuOk | Key::SubDial) => match camera.bank {
                 Some(bank) => MenuFocus::Bank(bank.current()),
                 None => focus,

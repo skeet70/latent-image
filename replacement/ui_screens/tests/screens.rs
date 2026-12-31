@@ -161,7 +161,7 @@ fn the_exposure_is_read_from_the_file_and_damage_only_leaves_fields_out() {
 #[test]
 fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
     let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
-    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock | Line::Bank | Line::Store => None });
+    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock | Line::Bank | Line::Store | Line::Shift => None });
     for row in rows {
         let setting = SETTINGS.get(row.property()).expect("a setting of the table");
         let mut code = row.moved(StoredCode(u16::MAX), 0);
@@ -178,6 +178,20 @@ fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
             assert_eq!(overrun(&list), None, "{row:?}: a text leaves its line");
         }
     }
+}
+
+#[test]
+fn the_shift_s_mark_stands_apart_for_each_step_and_its_words_fit() {
+    let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
+    let shown = |shift| laid_out(&Screen::Menu(gallery::menu(base.settings(), MenuFocus::Shift(shift))));
+    let none = WhiteBalanceShift::default();
+    for (red, blue) in [(9, 9), (-9, -9), (1, 0), (0, 1), (-1, 0), (0, -1)] {
+        let list = shown(none.moved(red, blue));
+        assert!(!list.overflowed());
+        assert_eq!(overrun(&list), None);
+        assert!(texts(&Screen::Menu(gallery::menu(base.settings(), MenuFocus::Shift(none.moved(red, blue))))) != texts(&Screen::Menu(gallery::menu(base.settings(), MenuFocus::Shift(none)))));
+    }
+    assert_eq!(none.moved(20, -20), none.moved(9, -9), "the pad ends at its edge");
 }
 
 #[test]

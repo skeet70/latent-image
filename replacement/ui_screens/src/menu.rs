@@ -2,6 +2,7 @@
 
 use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting, Store};
 use crate::values::{Aspect, Choice, ImageFormat, ImageSize, Stops};
+use crate::shift::WhiteBalanceShift;
 use crate::stored::{Change, Stored};
 use settings_table::{self as table, PropertyId, StoredCode};
 use ui_drawing::{Label, Short};
@@ -28,6 +29,8 @@ pub enum Line {
     Bank,
     /// Whether the card keeps the settings.
     Store,
+    /// The shift of the white balance in use.
+    Shift,
 }
 
 /// A setting with a list of values.
@@ -143,7 +146,7 @@ impl Group {
             ],
             Self::Image => &[
                 Setting(Row::ImageSize), Setting(Row::AspectRatio), Setting(Row::Color), Setting(Row::Sharpness), Setting(Row::Highlights),
-                Setting(Row::Shadows), Setting(Row::NoiseReduction), Setting(Row::DateStamp),
+                Setting(Row::Shadows), Setting(Row::NoiseReduction), Line::Shift,
             ],
             Self::Drive => &[
                 Setting(Row::SelfTimer), Setting(Row::ExposureBracket), Setting(Row::IsoBracket), Setting(Row::FilmBracket1),
@@ -152,7 +155,7 @@ impl Group {
             Self::Flash => &[Setting(Row::FlashStrength), Setting(Row::RedEye), Setting(Row::SaveOriginal)],
             Self::Lens => &[Setting(Row::ShootWithoutLens), Setting(Row::AdapterLens)],
             Self::Display => &[Setting(Row::Guidelines), Setting(Row::Sunlight)],
-            Self::Camera => &[Line::Clock, Line::Bank, Line::Store, Setting(Row::AutoPowerOff)],
+            Self::Camera => &[Line::Clock, Line::Bank, Line::Store, Setting(Row::AutoPowerOff), Setting(Row::DateStamp)],
         }
     }
     fn index(self) -> usize {
@@ -170,6 +173,13 @@ impl Group {
 }
 
 impl Line {
+    pub fn locked(self, settings: &Settings) -> Option<RowLocked> {
+        match (self, settings.shooting) {
+            (Self::Setting(row), _) => row.locked(settings),
+            (Self::Shift, Shooting::Automatic { program, .. }) => Some(RowLocked::Automatic(program)),
+            _ => None,
+        }
+    }
     pub fn group(self) -> Group {
         Group::ALL.into_iter().find(|group| group.lines().contains(&self)).unwrap_or(Group::Exposure)
     }
@@ -187,6 +197,7 @@ impl Line {
             Self::Clock => "DATE AND TIME",
             Self::Bank => "SETTINGS AT C",
             Self::Store => "SAVE SETTINGS",
+            Self::Shift => "WHITE BALANCE SHIFT",
         }
     }
 }
@@ -372,6 +383,8 @@ pub enum MenuFocus {
     BankAction(BankSlot, BankAction),
     /// The question whether this card is to keep the settings, and the answer in focus.
     KeepSettings(bool),
+    /// The shift it would set.
+    Shift(WhiteBalanceShift),
 }
 
 /// The menu with the values of the open group.
@@ -394,7 +407,7 @@ impl Menu {
 
     pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, store: Store, get: impl Fn(PropertyId) -> StoredCode) -> Self {
         let lines = match focus {
-            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) => &[],
+            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) | MenuFocus::Shift(_) => &[],
             MenuFocus::Line(line) => line.group().lines(),
             MenuFocus::KeepSettings(_) => Line::Store.group().lines(),
             MenuFocus::Editing(row, _) => Line::Setting(row).group().lines(),
@@ -403,6 +416,7 @@ impl Menu {
             Line::Setting(row) => LineState { line, value: row.word(get(row.property())), locked: row.locked(settings) },
             Line::Store => LineState { line, value: Some(store.words().into()), locked: None },
             Line::Clock => LineState { line, value: clock.map(date), locked: None },
+            Line::Shift => LineState { line, value: Some(WhiteBalanceShift::read(settings.white_balance, &get).words()), locked: line.locked(settings) },
             Line::Bank => LineState {
                 line,
                 value: bank.and_then(|bank| bank.current_name()).map(Label::from),
