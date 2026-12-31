@@ -1,12 +1,14 @@
 //! One picture. Its name goes in one sector write; only a name the card has confirmed as gone lets go of its clusters.
 
 use crate::chain::{check, clusters_of, first_cluster, head_digest, meets, start, CardFault, Damage, Fault, Marks, ATTRIBUTES, FOLDER, LONG_NAME};
-use crate::filesystem_catalog::{Cursor, EntryLocation};
+use crate::exfat;
+use crate::filesystem_catalog::{Cursor, Entry, EntryLocation, FileSize, EXFAT};
+use crate::filesystem_exfat_save::{Extent, Run};
 use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::{self, edit_tables, entry_in_both, TableEdit, TableError, TablePages};
-use crate::filesystem_permit::{forget_free_count, Card, Cause, Compared, CountFault, Holds, Insertions, Page, Permit, Permitted, ENTRY, ERASED, SECTOR};
+use crate::filesystem_permit::{forget_free_count, unnamed, Card, Cause, Compared, CountFault, Holds, Insertions, Page, Permit, Permitted, ENTRY, ERASED, SECTOR};
 use crate::identity::{Conditions, Modified, PictureIdentity, PictureName, ShortName, Supply};
 use crate::order::Answer;
 
@@ -100,17 +102,20 @@ const STRETCH: usize = 256;
 /// Too large for Task 28's stack.
 pub struct Workspace {
     /// The picture's entry.
-    found: Found,
+    pub(crate) found: Found,
     other: Found,
-    tables: TablePages,
-    compared: Compared,
+    /// Where exFAT's entry sets are read.
+    entry: Entry,
+    pub(crate) tables: TablePages,
+    pub(crate) compared: Compared,
     old: Page,
-    page: Page,
+    pub(crate) page: Page,
     edits: [TableEdit; STRETCH],
+    pub(crate) runs: [Run; STRETCH],
 }
 impl Workspace {
     pub const fn new() -> Self {
-        Self { found: Found::new(), other: Found::new(), tables: TablePages::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH] }
+        Self { found: Found::new(), other: Found::new(), entry: Entry::EMPTY, tables: TablePages::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH], runs: [Run { first: Cluster(0), count: 0 }; STRETCH] }
     }
 }
 
@@ -156,13 +161,6 @@ impl From<Space> for Answer {
     }
 }
 
-impl Workspace {
-    /// A sector for a caller between two erases.
-    pub fn page(&mut self) -> &mut Page {
-        &mut self.page
-    }
-}
-
 const DCIM: ShortName = ShortName(*b"DCIM       ");
 const BOOT_FILE: ShortName = ShortName(*b"FFBOOT  BIN");
 const READ_ONLY: u8 = 0x01;
@@ -173,23 +171,36 @@ const LONG_ENTRIES: usize = 20;
 
 type Slot = [u8; ENTRY];
 
-struct Found {
-    entry: Slot,
-    at: EntryLocation,
-    /// The entries of the long name before it.
-    long: [EntryLocation; LONG_ENTRIES],
-    long_count: usize,
+pub(crate) struct Found {
+    /// The one with the name on FAT, a set's first on exFAT.
+    pub(crate) entry: Slot,
+    pub(crate) at: EntryLocation,
+    pub(crate) extent: Extent,
+    /// The entries of the long name before it, or of the set behind it.
+    pub(crate) others: [EntryLocation; LONG_ENTRIES],
+    pub(crate) others_count: usize,
     /// Those before the entry the search stands at.
     run: [EntryLocation; LONG_ENTRIES],
 }
 impl Found {
     const fn new() -> Self {
         const NOWHERE: EntryLocation = EntryLocation { sector: Sector(0), offset: 0 };
-        Self { entry: [0; ENTRY], at: NOWHERE, long: [NOWHERE; LONG_ENTRIES], long_count: 0, run: [NOWHERE; LONG_ENTRIES] }
+        let extent = Extent { first: Cluster(0), bytes: 0, chained: true };
+        Self { entry: [0; ENTRY], at: NOWHERE, extent, others: [NOWHERE; LONG_ENTRIES], others_count: 0, run: [NOWHERE; LONG_ENTRIES] }
     }
-    fn first(&self, layout: &Layout) -> Cluster {
-        first_cluster(layout, &self.entry)
+    fn attributes(&self, layout: &Layout) -> u8 {
+        self.entry[if is_exfat(layout) { 4 } else { ATTRIBUTES }]
     }
+    fn modified(&self, layout: &Layout) -> Modified {
+        Modified(u32_at(&self.entry, if is_exfat(layout) { 12 } else { 22 }))
+    }
+    fn others(&self) -> &[EntryLocation] {
+        &self.others[..self.others_count]
+    }
+}
+
+fn is_exfat(layout: &Layout) -> bool {
+    EXFAT && layout.kind == FatKind::ExFat
 }
 
 fn checksum(name: &[u8]) -> u8 {
@@ -197,7 +208,12 @@ fn checksum(name: &[u8]) -> u8 {
 }
 
 /// Returns whether `found` holds the entry. Two entries with one name are a damaged folder.
-fn find(io: &mut impl SectorIo, layout: &Layout, mut folder: Cursor, name: ShortName, found: &mut Found) -> Result<bool, Fault> {
+fn find(io: &mut impl SectorIo, layout: &Layout, folder: Cursor, name: ShortName, found: &mut Found, entry: &mut Entry) -> Result<bool, Fault> {
+    if is_exfat(layout) { exfat::find(io, layout, folder, name, found, entry) } else { find_short(io, layout, folder, name, found) }
+}
+
+#[inline(never)]
+fn find_short(io: &mut impl SectorIo, layout: &Layout, mut folder: Cursor, name: ShortName, found: &mut Found) -> Result<bool, Fault> {
     let mut seen = false;
     let (mut long_count, mut sum) = (0, 0);
     while let Some((entry, at)) = folder.raw(io, layout)? {
@@ -221,66 +237,87 @@ fn find(io: &mut impl SectorIo, layout: &Layout, mut folder: Cursor, name: Short
             }
             seen = true;
             (found.entry, found.at) = (entry, at);
-            found.long_count = if sum == checksum(&entry[..11]) { long_count } else { 0 };
-            found.long = found.run;
+            found.extent = Extent { first: first_cluster(layout, &entry), bytes: u32_at(&entry, 28).into(), chained: true };
+            found.others_count = if sum == checksum(&entry[..11]) { long_count } else { 0 };
+            found.others = found.run;
         }
         long_count = 0;
     }
     Ok(seen)
 }
 
-fn folder(io: &mut impl SectorIo, layout: &Layout, parent: Cursor, name: ShortName, found: &mut Found) -> Result<Option<Cluster>, Fault> {
-    if !find(io, layout, parent, name, found)? {
+fn entries_of(folder: Extent) -> Cursor {
+    Cursor::folder(folder.first, FileSize(folder.bytes), !folder.chained)
+}
+
+fn folder(io: &mut impl SectorIo, layout: &Layout, parent: Cursor, name: ShortName, found: &mut Found, entry: &mut Entry) -> Result<Option<Extent>, Fault> {
+    if !find(io, layout, parent, name, found, entry)? {
         return Ok(None);
     }
-    let first = found.first(layout);
-    if found.entry[ATTRIBUTES] & FOLDER == 0 || !crate::chain::valid(layout, first) {
+    if found.attributes(layout) & FOLDER == 0 || !crate::chain::valid(layout, found.extent.first) {
         return Err(Fault::Damaged(Damage::Folder));
     }
-    Ok(Some(first))
+    Ok(Some(found.extent))
 }
 
 #[derive(Clone, Copy)]
 struct Place {
-    dcim: Cluster,
-    folder: Cluster,
+    dcim: Extent,
+    folder: Extent,
 }
 
-/// `found` holds the picture's entry afterwards.
-fn locate(io: &mut impl SectorIo, layout: &Layout, name: &PictureName, found: &mut Found) -> Result<Option<Place>, Fault> {
-    let Some(dcim) = folder(io, layout, Cursor::root(layout), DCIM, found)? else { return Ok(None) };
-    let Some(own) = folder(io, layout, Cursor::chain(dcim), name.folder(), found)? else { return Ok(None) };
+/// A FAT folder's first two entries.
+#[inline(never)]
+fn check_links(io: &mut impl SectorIo, layout: &Layout, own: Cluster, parent: Cluster) -> Result<(), Fault> {
     let mut entries = Cursor::chain(own);
-    for (name, leads_to) in [(*b".          ", own), (*b"..         ", dcim)] {
+    for (name, leads_to) in [(*b".          ", own), (*b"..         ", parent)] {
         let is_link = |entry: &Slot| entry[..11] == name && entry[ATTRIBUTES] & FOLDER != 0 && first_cluster(layout, entry) == leads_to;
         if !entries.raw(io, layout)?.is_some_and(|(entry, _)| is_link(&entry)) {
             return Err(Fault::Damaged(Damage::Folder));
         }
     }
-    Ok(find(io, layout, Cursor::chain(own), name.file(), found)?.then_some(Place { dcim, folder: own }))
+    Ok(())
+}
+
+/// `workspace.found` holds the picture's entry afterwards.
+#[inline(never)]
+fn locate(io: &mut impl SectorIo, layout: &Layout, name: &PictureName, workspace: &mut Workspace) -> Result<Option<Place>, Fault> {
+    let Workspace { found, entry, .. } = workspace;
+    let Some(dcim) = folder(io, layout, Cursor::root(layout), DCIM, found, entry)? else { return Ok(None) };
+    let Some(own) = folder(io, layout, entries_of(dcim), name.folder(), found, entry)? else { return Ok(None) };
+    if !is_exfat(layout) {
+        check_links(io, layout, own.first, dcim.first)?;
+    }
+    Ok(find(io, layout, entries_of(own), name.file(), found, entry)?.then_some(Place { dcim, folder: own }))
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-fn describe(io: &mut impl SectorIo, volume: &Volume<'_>, name: PictureName, entry: &Slot, page: &mut Page) -> Result<PictureIdentity, Fault> {
+#[inline(never)]
+fn describe(io: &mut impl SectorIo, volume: &Volume<'_>, name: PictureName, found: &Found, page: &mut Page) -> Result<PictureIdentity, Fault> {
     let layout = volume.layout;
-    let (first, size) = (first_cluster(layout, entry), u32_at(entry, 28));
-    let head = head_digest(io, layout, first, size, page)?;
-    Ok(PictureIdentity { card: volume.card, name, size, first, modified: Modified(u32_at(entry, 22)), head })
+    let head = head_digest(io, layout, found.extent, page)?;
+    // `may_go` refuses a longer file.
+    let size = found.extent.bytes as u32;
+    Ok(PictureIdentity { card: volume.card, name, size, first: found.extent.first, modified: found.modified(layout), head })
 }
 
-/// `found` holds the picture's entry in `folder`.
-fn may_go(io: &mut impl SectorIo, layout: &Layout, folder: Cluster, name: &PictureName, partner: Partner, workspace: &mut Workspace) -> Result<(), Refusal> {
-    let attributes = workspace.found.entry[ATTRIBUTES];
+/// `workspace.found` holds the picture's entry in `folder`.
+#[inline(never)]
+fn may_go(io: &mut impl SectorIo, layout: &Layout, folder: Cursor, name: &PictureName, partner: Partner, workspace: &mut Workspace) -> Result<(), Refusal> {
+    let Workspace { found, other, entry, .. } = workspace;
+    let attributes = found.attributes(layout);
     if attributes & (FOLDER | HIDDEN | SYSTEM) != 0 {
         Err(Refusal::NotAPicture)
     } else if attributes & READ_ONLY != 0 {
         Err(Refusal::Protected)
+    } else if found.extent.bytes > u32::MAX.into() {
+        Err(Refusal::Unsupported)
     } else {
         match name.partner() {
-            Some(other) if partner == Partner::Refuse && find(io, layout, Cursor::chain(folder), other, &mut workspace.other)? => Err(Refusal::Pair),
+            Some(name) if partner == Partner::Refuse && find(io, layout, folder, name, other, entry)? => Err(Refusal::Pair),
             _ => Ok(()),
         }
     }
@@ -288,10 +325,10 @@ fn may_go(io: &mut impl SectorIo, layout: &Layout, folder: Cluster, name: &Pictu
 
 /// Of a picture that may go.
 pub fn identify(io: &mut impl Card, volume: &Volume<'_>, name: PictureName, partner: Partner, workspace: &mut Workspace) -> Result<PictureIdentity, Refusal> {
-    let place = locate(io, volume.layout, &name, &mut workspace.found)?.ok_or(Refusal::PictureChanged)?;
-    may_go(io, volume.layout, place.folder, &name, partner, workspace)?;
+    let place = locate(io, volume.layout, &name, workspace)?.ok_or(Refusal::PictureChanged)?;
+    may_go(io, volume.layout, entries_of(place.folder), &name, partner, workspace)?;
     let Workspace { found, page, .. } = workspace;
-    Ok(describe(io, volume, name, &found.entry, page)?)
+    Ok(describe(io, volume, name, found, page)?)
 }
 
 /// Whether the chain is whole, once everything allows the erase. Writes nothing.
@@ -307,12 +344,12 @@ fn examine(
 ) -> Result<bool, Refusal> {
     let layout = volume.layout;
     admit(card, volume, conditions, picture)?;
-    let place = locate(card, layout, &picture.name, &mut workspace.found)?.ok_or(Refusal::PictureChanged)?;
-    let shown = describe(card, volume, picture.name, &workspace.found.entry, &mut workspace.page)? == *picture;
+    let place = locate(card, layout, &picture.name, workspace)?.ok_or(Refusal::PictureChanged)?;
+    let shown = describe(card, volume, picture.name, &workspace.found, &mut workspace.page)? == *picture;
     if !shown && !cfg!(picture_erase_control_identity_ignored) {
         return Err(Refusal::PictureChanged);
     }
-    may_go(card, layout, place.folder, &picture.name, partner, workspace)?;
+    may_go(card, layout, entries_of(place.folder), &picture.name, partner, workspace)?;
     let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
     match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
         Ok(()) => Ok(true),
@@ -391,13 +428,13 @@ pub fn erase_picture<C: Card>(
         })?;
     }
     if cfg!(picture_erase_control_chain_first) {
-        free_chain(card, layout, picture, insertions, workspace);
+        free_space(card, layout, picture, insertions, workspace);
     }
     let name = erase_name(card, layout, insertions, workspace)?;
     if name == Name::Unconfirmed && !cfg!(picture_erase_control_unconfirmed_name_frees) {
         return Ok(Space::Kept);
     }
-    match erase_long_name(card, layout, insertions, workspace) {
+    match erase_other_entries(card, layout, insertions, workspace) {
         Holds::New => {}
         Holds::Other => return Ok(close(card, Cause::Folder)),
         Holds::Old | Holds::NewUnconfirmed | Holds::Gone => return Ok(Space::Kept),
@@ -405,7 +442,7 @@ pub fn erase_picture<C: Card>(
     if !whole {
         return Ok(Space::KeptDamaged);
     }
-    Ok(free_chain(card, layout, picture, insertions, workspace))
+    Ok(free_space(card, layout, picture, insertions, workspace))
 }
 
 fn close(card: &mut impl Card, cause: Cause) -> Space {
@@ -415,7 +452,7 @@ fn close(card: &mut impl Card, cause: Cause) -> Space {
 
 fn admit(card: &mut impl Card, volume: &Volume<'_>, conditions: Conditions, picture: &PictureIdentity) -> Result<(), Refusal> {
     let layout = volume.layout;
-    let refusal = if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR {
+    let refusal = if layout.kind == FatKind::ExFat && !EXFAT || usize::from(layout.sector_bytes) != SECTOR {
         Refusal::Unsupported
     } else if card.stop().stopped() {
         Refusal::CardClosed
@@ -433,6 +470,7 @@ fn admit(card: &mut impl Card, volume: &Volume<'_>, conditions: Conditions, pict
     Err(refusal)
 }
 
+#[inline(never)]
 fn chain_is_own(
     io: &mut impl SectorIo,
     layout: &Layout,
@@ -441,14 +479,17 @@ fn chain_is_own(
     marks: &mut Marks<'_>,
     workspace: &mut Workspace,
 ) -> Result<(), Fault> {
+    if is_exfat(layout) {
+        return exfat::is_own(io, layout, marks, workspace);
+    }
     check(io, layout, picture.first, picture.size, marks, &mut workspace.tables)?;
     if another_starts_inside(io, layout, place, workspace.found.at, marks)? && !cfg!(picture_erase_control_shared_ignored) {
         return Err(Fault::Damaged(Damage::Shared));
     }
-    let other = &mut workspace.other;
-    let boot_file = find(io, layout, Cursor::root(layout), BOOT_FILE, other)?.then(|| other.first(layout)).filter(|first| first.0 != 0);
+    let Workspace { other, entry, .. } = workspace;
+    let boot_file = find(io, layout, Cursor::root(layout), BOOT_FILE, other, entry)?.then_some(other.extent.first).filter(|first| first.0 != 0);
     let root = (layout.kind == FatKind::Fat32).then_some(layout.root);
-    for first in [Some(place.dcim), Some(place.folder), boot_file, root].into_iter().flatten() {
+    for first in [Some(place.dcim.first), Some(place.folder.first), boot_file, root].into_iter().flatten() {
         if meets(io, layout, first, marks)? && !cfg!(picture_erase_control_shared_ignored) {
             return Err(Fault::Damaged(Damage::Shared));
         }
@@ -457,8 +498,9 @@ fn chain_is_own(
 }
 
 /// Whether another entry of `DCIM` or of one of its folders starts at a mark.
+#[inline(never)]
 fn another_starts_inside(io: &mut impl SectorIo, layout: &Layout, place: Place, own: EntryLocation, marks: &Marks<'_>) -> Result<bool, Fault> {
-    let mut folders = Cursor::chain(place.dcim);
+    let mut folders = entries_of(place.dcim);
     while let Some((entry, _)) = folders.raw(io, layout)?.filter(|(entry, _)| entry[0] != 0) {
         let Some(first) = start(layout, &entry) else { continue };
         if marks.has(first) {
@@ -498,7 +540,7 @@ fn erase_name(card: &mut impl Card, layout: &Layout, insertions: Insertions, wor
     if old != page || page[at..at + ENTRY] != found.entry {
         return Err(Refusal::Read.into());
     }
-    let entries = found.long[..found.long_count].iter().filter(|long| long.sector == sector).fold(entry_bit(&found.at), |bits, long| bits | entry_bit(long));
+    let entries = found.others().iter().filter(|other| other.sector == sector).fold(entry_bit(&found.at), |bits, other| bits | entry_bit(other));
     match write_names(card, layout, sector, entries, insertions, compared, page) {
         Holds::New => Ok(Name::Gone),
         Holds::NewUnconfirmed => Ok(Name::Unconfirmed),
@@ -511,12 +553,12 @@ fn erase_name(card: &mut impl Card, layout: &Layout, insertions: Insertions, wor
     }
 }
 
-/// The long name's entries in sectors before the name's own.
-fn erase_long_name(card: &mut impl Card, layout: &Layout, insertions: Insertions, workspace: &mut Workspace) -> Holds {
+/// The other entries, where they lie in other sectors than the first one gone.
+fn erase_other_entries(card: &mut impl Card, layout: &Layout, insertions: Insertions, workspace: &mut Workspace) -> Holds {
     let Workspace { found, compared, page, .. } = workspace;
-    let mut left = &found.long[..found.long_count];
+    let mut left = found.others();
     while let Some(first) = left.first() {
-        let count = left.iter().take_while(|long| long.sector == first.sector).count();
+        let count = left.iter().take_while(|other| other.sector == first.sector).count();
         let (here, rest) = left.split_at(count);
         left = rest;
         if first.sector == found.at.sector {
@@ -525,7 +567,7 @@ fn erase_long_name(card: &mut impl Card, layout: &Layout, insertions: Insertions
         if card.read(first.sector, page).is_err() {
             return Holds::Old;
         }
-        let entries = here.iter().fold(0, |bits, long| bits | entry_bit(long));
+        let entries = here.iter().fold(0, |bits, other| bits | entry_bit(other));
         match write_names(card, layout, first.sector, entries, insertions, compared, page) {
             Holds::New => {}
             other => return other,
@@ -537,12 +579,16 @@ fn erase_long_name(card: &mut impl Card, layout: &Layout, insertions: Insertions
 /// `page` holds the sector.
 fn write_names(card: &mut impl Card, layout: &Layout, sector: Sector, entries: u16, insertions: Insertions, compared: &mut Compared, page: &mut Page) -> Holds {
     for entry in (0..SECTOR / ENTRY).filter(|entry| entries >> entry & 1 != 0) {
-        page[entry * ENTRY] = ERASED;
+        page[entry * ENTRY] = unnamed(layout, page[entry * ENTRY]);
     }
     let mut permitted = Permitted::new(card, layout, Permit::Names { sector, entries }, insertions, compared);
     // What the sector holds afterwards decides.
     let _ = permitted.write(sector, page);
     permitted.holds(page)
+}
+
+fn free_space(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, insertions: Insertions, workspace: &mut Workspace) -> Space {
+    if is_exfat(layout) { exfat::free(card, layout, insertions, workspace) } else { free_chain(card, layout, picture, insertions, workspace) }
 }
 
 /// Frees the chain from its start, one unbroken stretch within a table sector at a time, so that a cut leaves the rest of

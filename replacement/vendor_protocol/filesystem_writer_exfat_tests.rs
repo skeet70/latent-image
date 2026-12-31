@@ -1,6 +1,6 @@
 use super::tests::{content, found, picture};
 use super::*;
-use crate::filesystem_exfat_save::runs_of;
+use crate::filesystem_exfat_save::next_runs;
 use crate::filesystem_card_fixture::{Card, CardKind};
 use crate::filesystem_tables::tests::{card as fixture, with, Fault, Medium};
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,13 +344,22 @@ fn the_clusters_of_a_picture_can_be_given_back_exactly_once() {
         let mut io = Medium::new(&mut card, None);
         let bitmap = bitmap_of(&mut io, &layout).unwrap();
         let mut runs = [Run { first: Cluster(0), count: 0 }; 8];
-        let count = runs_of(&mut io, &layout, &bitmap, &entry, &mut runs).unwrap().unwrap();
-        assert_eq!(runs[..count].iter().map(|run| run.count as usize).sum::<usize>(), bytes.div_ceil(cluster_bytes(&layout)));
-        assert_eq!(runs_of(&mut io, &layout, &bitmap, &entry, &mut runs[..count - 1]).unwrap(), None);
+        let file = Extent { first: entry.first_cluster, bytes: entry.size.0, chained: !entry.contiguous };
+        let mut rest = file;
+        let count = next_runs(&mut io, &layout, &bitmap, &mut rest, &mut runs).unwrap();
+        assert_eq!((runs[..count].iter().map(|run| run.count as usize).sum::<usize>(), rest.bytes), (bytes.div_ceil(cluster_bytes(&layout)), 0));
+        // One piece at a time.
+        let mut rest = file;
+        let mut single = runs[..1].to_vec();
+        for run in &runs[..count] {
+            assert_eq!(next_runs(&mut io, &layout, &bitmap, &mut rest, &mut single), Ok(1));
+            assert_eq!(single, [*run]);
+        }
+        assert_eq!(rest.bytes, 0);
         let mut release = |io: &mut Medium<'_>| give_back(io, &layout, CARD, &bitmap, &runs[..count], &mut [0; SECTOR], &mut Compared::new());
         release(&mut io).unwrap();
         assert!(release(&mut io).is_err());
-        assert!(runs_of(&mut io, &layout, &bitmap, &entry, &mut [Run { first: Cluster(0), count: 0 }; 8]).is_err());
+        assert!(next_runs(&mut io, &layout, &bitmap, &mut { file }, &mut [Run { first: Cluster(0), count: 0 }; 8]).is_err());
         let map = at(&layout, BITMAP);
         assert_eq!(card[map..map + 625], start[map..map + 625]);
     }

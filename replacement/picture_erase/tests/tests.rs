@@ -927,7 +927,7 @@ fn an_information_sector_without_its_marks_stays() {
 
 fn is_uncrossed(disk: &mut Disk) -> Result<(), CardFault> {
     let layout = Session::new(disk).mounted.layout;
-    uncrossed(disk, &layout, &mut vec![0; 66_002 / 8 + 1], &mut [0; 512])
+    uncrossed(disk, &layout, &mut vec![0; 66_002 / 8 + 1], &mut Workspace::new())
 }
 #[test]
 fn a_list_starts_only_on_a_card_without_crossed_chains() {
@@ -945,6 +945,6 @@ fn a_list_starts_only_on_a_card_without_crossed_chains() {
             assert_eq!(is_uncrossed(&mut disk), Err(CardFault::Damaged), "{kind:?}");
         }
         let layout = Session::new(&mut clean).mounted.layout;
-        assert_eq!(uncrossed(&mut clean, &layout, &mut [0; 8], &mut [0; 512]), Err(CardFault::Memory));
+        assert_eq!(uncrossed(&mut clean, &layout, &mut [0; 8], &mut Workspace::new()), Err(CardFault::Memory));
     }
 }

@@ -11,6 +11,10 @@ pub(crate) const SECTOR: usize = 512;
 pub type Page = [u8; SECTOR];
 pub(crate) const ENTRY: usize = 32;
 pub(crate) const ERASED: u8 = 0xe5;
+/// An entry's first byte once its name is gone.
+pub(crate) fn unnamed(layout: &Layout, first: u8) -> u8 {
+    if EXFAT && layout.kind == FatKind::ExFat { first & 0x7f } else { ERASED }
+}
 /// The free count and the next free cluster in FAT32's information sector.
 pub(crate) const HINT: core::ops::Range<usize> = 488..496;
 
@@ -57,7 +61,7 @@ pub trait Card: SectorIo {
 
 #[derive(Clone, Copy)]
 pub enum Permit<'a> {
-    /// The first byte of these entries of the sector, bit 0 for the first entry, to [`ERASED`].
+    /// The first byte of these entries of the sector, bit 0 for the first entry, to [`unnamed`].
     Names { sector: Sector, entries: u16 },
     /// This entry, in a place that is free.
     Entry { at: EntryLocation, record: &'a [u8; ENTRY] },
@@ -90,7 +94,7 @@ impl Permit<'_> {
         match *self {
             Self::Names { sector: named, entries } if named == sector => {
                 for entry in (0..SECTOR / ENTRY).filter(|entry| entries >> entry & 1 != 0) {
-                    page[entry * ENTRY] = ERASED;
+                    page[entry * ENTRY] = unnamed(layout, page[entry * ENTRY]);
                 }
                 true
             }

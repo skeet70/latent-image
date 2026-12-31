@@ -54,6 +54,9 @@ pub mod chain;
 #[path = "../../picture_erase/src/erase.rs"]
 pub mod erase;
 #[cfg(card_erase)]
+#[path = "../../picture_erase/src/exfat.rs"]
+mod exfat;
+#[cfg(card_erase)]
 #[path = "../../picture_erase/src/identity.rs"]
 pub mod identity;
 #[cfg(card_erase)]
