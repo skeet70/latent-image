@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::control::Bus;
@@ -16,7 +18,10 @@ fn byte_at(address: u32) -> u8 {
     (address ^ address >> 7 ^ address >> 13) as u8
 }
 
-struct Pattern;
+/// The other tasks' last writes still lie in the cache.
+type Dirty = Rc<Cell<bool>>;
+
+struct Pattern(Dirty);
 
 impl Memory for Pattern {
     fn copy(&self, window: Window, to: &mut [u8]) -> Result<(), Abort> {
@@ -24,7 +29,8 @@ impl Memory for Pattern {
         if (start..start + window.bytes() as u32).contains(&BAD_MEMORY) {
             return Err(Abort);
         }
-        to.iter_mut().zip(start..).for_each(|(place, address)| *place = byte_at(address));
+        let old = self.0.replace(true);
+        to.iter_mut().zip(start..).for_each(|(place, address)| *place = if old { !byte_at(address) } else { byte_at(address) });
         Ok(())
     }
 }
@@ -46,6 +52,7 @@ struct Controller {
     stuck: bool,
     looks: u32,
     clock: bool,
+    dirty: Dirty,
     speed: Speed,
 }
 
@@ -67,6 +74,7 @@ impl Controller {
             stuck: false,
             looks: 0,
             clock: false,
+            dirty: Rc::new(Cell::new(true)),
             speed,
         }
     }
@@ -92,6 +100,7 @@ impl Controller {
         let word = |register: Word| self.words.get(&register.0).copied().unwrap_or(0);
         let (address, bytes) = (word(CHANNEL_ADDRESS), word(TO_HOST_BYTES));
         assert_eq!(word(CHANNEL_RUN[0]) & 1, 1, "the channel runs");
+        assert!(!self.dirty.replace(true), "the computer gets what memory held before");
         assert_eq!(word(CHANNEL_BYTES), bytes.next_multiple_of(64));
         assert_eq!(word(CHANNEL_KIND) & 0x9070_3000, 0x9040_1000);
         let data: Vec<u8> = (address..address + bytes).map(byte_at).collect();
@@ -173,6 +182,10 @@ impl Port for Controller {
     fn clock(&mut self, on: bool) {
         self.clock = on;
     }
+
+    fn clean_cache(&mut self) {
+        self.dirty.set(false);
+    }
 }
 
 struct Computer {
@@ -187,7 +200,9 @@ const fn milliseconds(count: u64) -> Duration {
 
 impl Computer {
     fn unplugged(personality: Personality, speed: Speed) -> Self {
-        let mut computer = Self { camera: Device::new(personality, Build(0x0123_abcd), AREAS, Pattern), controller: Controller::new(speed), now: Duration::ZERO };
+        let controller = Controller::new(speed);
+        let memory = Pattern(controller.dirty.clone());
+        let mut computer = Self { camera: Device::new(personality, Build(0x0123_abcd), AREAS, memory), controller, now: Duration::ZERO };
         computer.camera.start(&mut computer.controller);
         computer
     }
@@ -336,7 +351,7 @@ fn a_cable_counts_after_a_second_and_a_loose_plug_starts_again() {
 #[test]
 fn a_cable_in_at_the_start_needs_no_second_plugging() {
     let mut computer = Computer { controller: Controller { cable: true, ..Controller::new(Speed::High) }, ..Computer::unplugged(Personality::Camera, Speed::High) };
-    computer.camera = Device::new(Personality::Camera, Build(1), AREAS, Pattern);
+    computer.camera = Device::new(Personality::Camera, Build(1), AREAS, Pattern(computer.controller.dirty.clone()));
     computer.camera.start(&mut computer.controller);
     assert!(computer.controller.clock);
     computer.pass(milliseconds(1100));
@@ -497,7 +512,7 @@ fn eight_areas_end_with_an_empty_packet() {
         rows
     };
     let mut computer = Computer::plugged(Personality::Readback, Speed::High);
-    let mut camera = Device::new(Personality::Readback, Build(1), Areas::new(&ROWS), Pattern);
+    let mut camera = Device::new(Personality::Readback, Build(1), Areas::new(&ROWS), Pattern(computer.controller.dirty.clone()));
     camera.start(&mut computer.controller);
     computer.camera = camera;
     computer.pass(milliseconds(1100));

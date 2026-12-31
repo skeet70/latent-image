@@ -708,7 +708,7 @@ impl<M: Memory> Device<M> {
                 let [low, high] = self.transfer_state.code().to_le_bytes();
                 self.say(&[4, 0, low, high])
             }
-            Request::Memory { address } => self.read_memory(address, setup.length.into()),
+            Request::Memory { address } => self.read_memory(port, address, setup.length.into()),
             Request::Identity => {
                 self.record.reads.answered += 1;
                 let identity = identity(self.build, self.record.reads);
@@ -723,12 +723,16 @@ impl<M: Memory> Device<M> {
         Reply::Bytes(bytes.len())
     }
 
-    fn read_memory(&mut self, address: u32, bytes: usize) -> Reply {
+    /// What this core wrote through its cache shows past it only after the clean. Core 1's cache stays out of reach.
+    fn read_memory<P: Port>(&mut self, port: &mut P, address: u32, bytes: usize) -> Reply {
         let reads = &mut self.record.reads;
         let Some(window) = self.areas.admit(address, bytes) else {
             reads.refused += 1;
             return Reply::Refuse;
         };
+        if !cfg!(usb_control_no_clean) {
+            port.clean_cache();
+        }
         match self.memory.copy(window, &mut self.answer[..bytes]) {
             Ok(()) => {
                 reads.answered += 1;
@@ -906,6 +910,9 @@ fn run_transfer<P: Port>(port: &mut P, transfer: &Transfer) {
     port.set_word(CHANNEL_DONE, 1);
     port.set_word(CHANNEL_CLEAR, 1);
     port.set_word(CHANNEL_KIND, kind | LINE);
+    if !cfg!(usb_control_no_clean) {
+        port.clean_cache();
+    }
     let run = port.word(CHANNEL_RUN[0]);
     port.set_word(CHANNEL_RUN[0], run | 1);
 

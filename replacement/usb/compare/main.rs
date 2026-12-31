@@ -1,7 +1,7 @@
 //! `usb-compare MEMORY SEED [CHECK=COUNT ...]`: gives stock's functions and the device the same registers and requests.
 //!
-//! MEMORY is a copy of the camera's memory from address 0. Compared are the register writes in their order, without those
-//! that take causes back or hide them; the causes taken back and shown at the end are compared as sets.
+//! MEMORY is a copy of the camera's memory from address 0. Compared are the register writes, the waits, the clock requests
+//! and the cleans of the cache in their order, without the writes that take causes back or hide them; the causes taken back and shown at the end are compared as sets.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -17,6 +17,7 @@ use xm1_usb::readback::{Abort, Areas, Build, Memory, Window};
 const PAGES: [u32; 2] = [0xfff5_4000, 0xfff5_5000];
 const CLOCK: u32 = 0xfff5_4ff0;
 const WAITS: u32 = 0xfff5_4ff4;
+const CACHE: u32 = 0xfff5_4ff8;
 
 /// The driver's words, and those of the request being answered.
 const DRIVER: u32 = 0x0146_9750;
@@ -101,15 +102,20 @@ impl Port for Registers {
     fn clock(&mut self, on: bool) {
         self.write(CLOCK, if on { 11 } else { 0 });
     }
+
+    fn clean_cache(&mut self) {
+        self.write(CACHE, 0);
+    }
 }
 
 fn prepare(stock: &mut Stock) {
     PAGES.into_iter().for_each(|page| stock.add_devices(page));
     stock.log_calls(0x0072_3ffc, WAITS);
+    stock.log_calls(0x0004_2634, CACHE);
     // Stores its third argument.
     stock.write_words(0x0064_99d0, &[0xe59f_c004, 0xe58c_2000, 0xe12f_ff1e, CLOCK]);
-    // Messages, timers, interrupts, the cache, the channels' lock, and the wait for a loose plug.
-    for function in [0x00d8_1480, 0x00d8_14f4, 0x00d8_1598, 0x00d8_15c0, 0x0004_2634, 0x0072_4b68, 0x0072_3ce8, 0x0072_35d8, 0x0072_36b0, 0x0064_eb20, 0x0072_4c00] {
+    // Messages, timers, interrupts, the channels' lock, and the wait for a loose plug.
+    for function in [0x00d8_1480, 0x00d8_14f4, 0x00d8_1598, 0x00d8_15c0, 0x0072_4b68, 0x0072_3ce8, 0x0072_35d8, 0x0072_36b0, 0x0064_eb20, 0x0072_4c00] {
         stock.answer(function, 0);
     }
     stock.answer(0x0064_e918, 0);

@@ -17,6 +17,8 @@ pub trait Port {
     fn wait(&mut self, time: Duration);
     /// Request `0x70b` of user 30, level 11 or 0.
     fn clock(&mut self, on: bool);
+    /// Writes this core's whole data cache back to memory. The transfer unit reads memory alone.
+    fn clean_cache(&mut self);
 }
 
 /// The transfer unit takes physical addresses in words of 4.
