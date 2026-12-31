@@ -4,7 +4,7 @@
 use core::{mem::MaybeUninit, panic::PanicInfo};
 use xm1_image_messages::{LiveViewOperation, TaskId};
 use xm1_saclac_profile_geometry::profile::ProfileHandle;
-use xm1_live_view::{FaceSearch, LiveView, Shared, Unwritten, services::*, state::*};
+use xm1_live_view::{FaceSearch, LiveView, MeteredRequest, RateRequest, Shared, ShotRequest, StartRequest, StopRequest, Unwritten, services::*, state::*};
 
 type Entry = extern "C" fn();
 #[repr(C)]
@@ -32,6 +32,18 @@ extern "C" {
     fn xm1_stock_flush_display(output: u32) -> i32;
     fn xm1_stock_start_readout(second_field: Entry);
     fn xm1_stock_start_display_signals(signal: Entry) -> i32;
+    fn xm1_stock_stop_display_signals() -> i32;
+    fn xm1_stock_attach_field(line: u32, callback: Entry, order: u32, handle: *const Shared<u32>) -> i32;
+    fn xm1_stock_detach_field(line: u32, handle: u32) -> i32;
+    fn xm1_stock_configuration_byte(offset: u32) -> u8;
+    fn xm1_stock_start_wide_pair(frame: u32, display: u32, second_field: Entry) -> u32;
+    fn xm1_stock_start_pair(frame: u32, display: u32, second_field: Entry) -> u32;
+    fn xm1_stock_stop_pair() -> i32;
+    fn xm1_stock_start_shot_pair(readout: *const ShotReadout, second_field: extern "C" fn(u32)) -> u32;
+    fn xm1_stock_stop_shot_pair_after_frame() -> i32;
+    fn xm1_stock_set_selection(selection: u32) -> i32;
+    fn xm1_stock_balance(record_code: u32, triplet: *const [u16; 3], _: u32, balanced: *mut [u16; 3], _: u32, at_78: i32, _: u32);
+    fn xm1_stock_switch_extra_target(value: u32) -> i32;
     fn xm1_stock_reduce(done: Entry, reducing: *const Reducing) -> i32;
 
     fn xm1_stock_change_area();
@@ -42,14 +54,33 @@ extern "C" {
     fn xm1_stock_run_process();
     fn xm1_stock_feed_second_output();
     fn xm1_stock_start_focus_window();
-    fn xm1_stock_paired_second_field();
-    fn xm1_stock_finish_stop();
+    fn xm1_stock_finish_press_stop();
+    fn xm1_stock_finish_movie_stop();
+    fn xm1_stock_stop_contrast();
+    fn xm1_stock_clear_overlay();
+    fn xm1_stock_clear_overlay_counts();
+    fn xm1_stock_stop_scene_search();
+    fn xm1_stock_reset_scene_search_inputs();
+    fn xm1_stock_stop_scaler_job();
+    fn xm1_stock_abandon_scaler();
+    fn xm1_stock_reset_process();
+    fn xm1_stock_prepare_process();
+    fn xm1_stock_clear_frame_memory();
+    fn xm1_stock_restart_scaler();
+    fn xm1_stock_resume_scaler(scaler: ScalerState);
     fn xm1_stock_draw_overlay();
     fn xm1_stock_step_scaler();
     fn xm1_stock_place_movie_picture(_: u32) -> i32;
     fn xm1_stock_reduce_movie_frame();
+    fn xm1_stock_release_movie_aperture(aperture: u32);
     fn xm1_stock_search_faces(search: *const FaceSearch);
 
+    /// The payload of the message that task 48 handles.
+    static xm1_stock_request_start: StartRequest;
+    static xm1_stock_request_metered: MeteredRequest;
+    static xm1_stock_request_shot: ShotRequest;
+    static xm1_stock_request_stop: StopRequest;
+    static xm1_stock_request_word: Shared<u32>;
     static xm1_stock_request_rate: RateRequest;
     static xm1_stock_live_state: State;
     static xm1_stock_live_callbacks: Callbacks;
@@ -58,6 +89,8 @@ extern "C" {
 }
 
 struct Stock;
+
+fn second_field_of(watcher: Watcher) -> Entry { match watcher { Watcher::Live => xm1_live_second_field, Watcher::Metered => xm1_live_metered_second_field } }
 
 fn message(operation: LiveViewOperation, sender: u8) -> Message {
     Message { operation: operation.number().0, sender, receiver: TaskId::LIVE_VIEW.0, payload: [0; 2] }
@@ -83,7 +116,40 @@ impl Services for Stock {
         let callback = unsafe { core::mem::transmute::<usize, extern "C" fn(i32)>(callback.0 as usize) };
         callback(result);
     }
-    fn start_display_signals(&self) { unsafe { xm1_stock_start_display_signals(xm1_live_display) }; }
+    fn call_shot(&self, callback: Callback, picture: &ShotPicture) {
+        // SAFETY: the shot's sender left a function of these arguments here.
+        let callback = unsafe { core::mem::transmute::<usize, extern "C" fn(i32, *const ShotPicture)>(callback.0 as usize) };
+        callback(0, picture);
+    }
+    fn attach(&self, callback: FieldCallback, handle: &Shared<u32>) {
+        let (line, entry, order): (u32, Entry, u32) = match callback {
+            FieldCallback::First => (0, xm1_live_first_field, 0),
+            FieldCallback::Stage | FieldCallback::MeteredStage => (1, xm1_live_stage, 1),
+            FieldCallback::MeteredFirst => (0, xm1_live_metered_first_field, 1),
+            FieldCallback::ShotFirst => (0, xm1_live_shot_first_field, 1),
+        };
+        unsafe { xm1_stock_attach_field(line, entry, order, handle) };
+    }
+    fn detach_field(&self, handle: u32) { unsafe { xm1_stock_detach_field(0, handle) }; }
+    fn detach_stage(&self, handle: u32) { unsafe { xm1_stock_detach_field(1, handle) }; }
+    fn start_display_signals(&self, watcher: Watcher) {
+        let entry: Entry = match watcher { Watcher::Live => xm1_live_display, Watcher::Metered => xm1_live_metered_display };
+        unsafe { xm1_stock_start_display_signals(entry) };
+    }
+    fn stop_display_signals(&self) { unsafe { xm1_stock_stop_display_signals() }; }
+    fn configuration(&self, offset: u16) -> u8 { unsafe { xm1_stock_configuration_byte(u32::from(offset)) } }
+    fn start_wide_readout(&self, frame: u32, display: u32, watcher: Watcher) -> u32 { unsafe { xm1_stock_start_wide_pair(frame, display, second_field_of(watcher)) } }
+    fn start_readout(&self, frame: u32, display: u32, watcher: Watcher) -> u32 { unsafe { xm1_stock_start_pair(frame, display, second_field_of(watcher)) } }
+    fn stop_readout(&self) { unsafe { xm1_stock_stop_pair() }; }
+    fn start_shot_readout(&self, readout: &ShotReadout) -> u32 { unsafe { xm1_stock_start_shot_pair(readout, xm1_live_shot_second_field) } }
+    fn stop_shot_readout_after_frame(&self) { unsafe { xm1_stock_stop_shot_pair_after_frame() }; }
+    fn set_selection(&self, selection: u32) { unsafe { xm1_stock_set_selection(selection) }; }
+    fn balance(&self, record_code: u32, triplet: [u16; 3], at_78: i16) -> [u16; 3] {
+        let mut balanced = triplet;
+        unsafe { xm1_stock_balance(record_code, &triplet, 0, &mut balanced, 0, i32::from(at_78), 0) };
+        balanced
+    }
+    fn switch_extra_target(&self, on: bool) { unsafe { xm1_stock_switch_extra_target(if on { 7 } else { 0 }) }; }
 
     fn sensor_mode(&self) -> SensorMode { unsafe { xm1_stock_sensor_mode() } }
     fn mode_is_extended(&self, mode: SensorMode) -> bool { unsafe { xm1_stock_mode_is_extended(mode) != 0 } }
@@ -126,12 +192,25 @@ impl Unwritten for Stock {
     fn run_process(&self) { unsafe { xm1_stock_run_process() } }
     fn feed_second_output(&self) { unsafe { xm1_stock_feed_second_output() } }
     fn start_focus_window(&self) { unsafe { xm1_stock_start_focus_window() } }
-    fn paired_second_field(&self) { unsafe { xm1_stock_paired_second_field() } }
-    fn finish_stop(&self) { unsafe { xm1_stock_finish_stop() } }
+    fn finish_press_stop(&self) { unsafe { xm1_stock_finish_press_stop() } }
+    fn finish_movie_stop(&self) { unsafe { xm1_stock_finish_movie_stop() } }
+    fn stop_contrast(&self) { unsafe { xm1_stock_stop_contrast() } }
+    fn clear_overlay(&self) { unsafe { xm1_stock_clear_overlay() } }
+    fn clear_overlay_counts(&self) { unsafe { xm1_stock_clear_overlay_counts() } }
+    fn stop_scene_search(&self) { unsafe { xm1_stock_stop_scene_search() } }
+    fn reset_scene_search_inputs(&self) { unsafe { xm1_stock_reset_scene_search_inputs() } }
+    fn stop_scaler_job(&self) { unsafe { xm1_stock_stop_scaler_job() } }
+    fn abandon_scaler(&self) { unsafe { xm1_stock_abandon_scaler() } }
+    fn reset_process(&self) { unsafe { xm1_stock_reset_process() } }
+    fn prepare_process(&self) { unsafe { xm1_stock_prepare_process() } }
+    fn clear_frame_memory(&self) { unsafe { xm1_stock_clear_frame_memory() } }
+    fn restart_scaler(&self) { unsafe { xm1_stock_restart_scaler() } }
+    fn resume_scaler(&self) { unsafe { xm1_stock_resume_scaler(ScalerState::REFILLING) } }
     fn draw_overlay(&self) { unsafe { xm1_stock_draw_overlay() } }
     fn step_scaler(&self) { unsafe { xm1_stock_step_scaler() } }
     fn place_movie_picture(&self) -> bool { unsafe { xm1_stock_place_movie_picture(0) == 1 } }
     fn reduce_movie_frame(&self) { unsafe { xm1_stock_reduce_movie_frame() } }
+    fn release_movie_aperture(&self) { unsafe { xm1_stock_release_movie_aperture(xm1_stock_aperture_index()) } }
     fn search_faces(&self) { unsafe { xm1_stock_search_faces(&xm1_stock_face_search) } }
 }
 
@@ -168,8 +247,57 @@ pub extern "C" fn xm1_live_on_display() { LIVE_VIEW.on_display_signal(); }
 #[no_mangle]
 pub extern "C" fn xm1_live_on_shown() { LIVE_VIEW.on_reduced(); }
 
+/// Stock `0x1033844`.
+#[no_mangle]
+pub extern "C" fn xm1_live_metered_first_field() { LIVE_VIEW.metered_first_field(); }
+/// Stock `0x103357c`.
+#[no_mangle]
+pub extern "C" fn xm1_live_metered_second_field() { LIVE_VIEW.metered_second_field(); }
+/// Stock `0x1033344`.
+#[no_mangle]
+pub extern "C" fn xm1_live_metered_display() { LIVE_VIEW.metered_display_signal(); }
+/// Stock `0x1028a80`.
+#[no_mangle]
+pub extern "C" fn xm1_live_shot_first_field() { LIVE_VIEW.shot_first_field(); }
+/// Stock `0x10324e8`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_start() { LIVE_VIEW.start(unsafe { &xm1_stock_request_start }); }
+/// Stock `0x1033b90`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_start_metered() { LIVE_VIEW.start_metered(unsafe { &xm1_stock_request_metered }); }
+/// Stock `0x1029d00`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_shot() { LIVE_VIEW.start_shot(unsafe { &xm1_stock_request_shot }); }
+/// Stock `0x1028c4c`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_stop() { LIVE_VIEW.stop(unsafe { &xm1_stock_request_stop }); }
+/// Stock `0x102d4e8`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_double_balance() { LIVE_VIEW.double_balance(unsafe { xm1_stock_request_word.get() }); }
 /// Stock `0x102d1d8`.
 #[no_mangle]
 pub extern "C" fn xm1_live_on_rate() { LIVE_VIEW.change_rate(unsafe { &xm1_stock_request_rate }); }
+/// Stock `0x1029584`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_shot_first_field() { LIVE_VIEW.on_shot_first_field(); }
+/// Stock `0x102a058`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_shot_second_field() { LIVE_VIEW.on_shot_second_field(); }
+/// Stock `0x1033e00`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_metered_first_field() { LIVE_VIEW.on_metered_first_field(); }
+/// Stock `0x1033e40`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_metered_second_field() { LIVE_VIEW.on_metered_second_field(); }
+/// Stock `0x1033ee8`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_metered_display() { LIVE_VIEW.on_metered_display_signal(); }
+/// Stock `0x10289ec`.
+#[no_mangle]
+pub extern "C" fn xm1_live_shot_second_field(failed: u32) { LIVE_VIEW.shot_second_field(failed); }
+/// Stock `0x1031a88` and `0x10332f8`, which have no effect either.
+#[no_mangle]
+pub extern "C" fn xm1_live_stage() {}
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { unsafe { xm1_no_panic_is_reachable() } }

@@ -4,10 +4,10 @@ use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Mmio, Model, Run, arm, 
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_replay::{files::{read, sha256, write}, linked_unit::{Elf, Fault, fault}, replay::{get, on_threads, put, set, words}};
 use serde::Serialize;
-use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, btree_map}, ffi::c_void, path::Path, process::ExitCode, ptr::NonNull};
+use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, btree_map}, ffi::c_void, ops::Range, path::Path, process::ExitCode, ptr::NonNull};
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "live-view-replay KERNEL0 IMAGE4 IMAGE5 PLAIN PLAN_JSON RUN_JSON LINK_ELF|- OUTPUT_JSON [INTERRUPT_ROUNDS]";
+const USAGE: &str = "live-view-replay KERNEL0 IMAGE4 IMAGE5 PLAIN PLAN_JSON RUN_JSON LINK_ELF|- OUTPUT_JSON EXPECTED_MESSAGE[,..] [INTERRUPT_ROUNDS]";
 
 const IMAGES: [(u32, &str); 4] = [
     (0x40000, "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882"),
@@ -30,10 +30,16 @@ const STATE: u32 = 0x16fec34;
 const MAILBOX: Range<u32> = 0x16fea2c..0x16fea34;
 /// Where stock marks a leaving display buffer when none was shown: index `0xffff` of a pool of seven.
 const OUTSIDE_POOL: u32 = 0x187ed14;
+/// Stock's second copy of the message that the task handles. Ours reads the first.
+const SNAPSHOT: Range<u32> = 0x16feb2c..0x16fec30;
+/// The payload of the first copy.
+const PAYLOAD: u32 = 0x16fea38;
 /// The controller's own state, which its services write.
 const CONTROLLER_STATE: Range<u32> = 0x1698a34..0x169cefc;
 /// Where stock notes the time.
 const CLOCKS: [u32; 1] = [0x170390c];
+/// The handles of the two field callbacks, which the stub of `Service::Attach` gives.
+const HANDLES: [u32; 2] = [STATE, STATE + 4];
 const VARIATIONS: u64 = 200;
 /// The longest calls of each handler, each of another length.
 const INTERRUPTED_CASES: usize = 16;
@@ -44,7 +50,7 @@ const RETURN: u32 = 0xe12fff1e;
 const ENABLE_VFP: [u32; 5] = [0xe3a0060f, 0xee010f50, 0xe3a00101, 0xeee80a10, RETURN];
 /// Stock's fatal stop and a wait for a device end here. The processor's timer stopped 1 run in 200,000 at random.
 const INSTRUCTIONS: usize = 400_000;
-const START: u32 = 0x60000200;
+const PROLOGUE: u32 = 0x60000200;
 const TOKEN: u32 = 0x53;
 /// What the clock says. Its driver is not in the recording.
 const TICKS: u32 = 0xad8;
@@ -52,12 +58,13 @@ const TICKS: u32 = 0xad8;
 const SENDER: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Callback }
 enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, Ticks, Callback }
 impl Service {
-    const ALL: [(u32, Self); 8] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
-        (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (CALLBACK, Self::Callback)];
-    /// The words behind the pointer in the second argument, with the bits the caller sets.
+    const ALL: [(u32, Self); 21] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
+        (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (0x7411c4, Self::Attach), (0x74140c, Self::Detach),
+        (0xed9040, Self::StartReadout), (0xed95cc, Self::StartWideReadout), (0xed9af0, Self::StartShotReadout), (0xeed7e4, Self::StartScaler), (0x1042c38, Self::ClearFrameMemory),
+        (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
+    /// The words behind the pointer in one of the arguments, with the bits the caller sets.
     fn described(self) -> &'static [u32] {
         const ALL: u32 = u32::MAX;
         const HALF: u32 = 0xffff;
@@ -84,7 +91,6 @@ impl Service {
         }
     }
     fn arguments(self) -> usize {
-        match self { Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::Callback => 1, _ => 0 }
         match self { Self::Attach | Self::StartReadout | Self::StartWideReadout | Self::StartScaler => 3, Self::StartShotReadout => 2, Self::Detach => 2, Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::SetSelection | Self::Callback => 1, _ => 0 }
     }
 }
@@ -92,10 +98,11 @@ impl Service {
 enum Effect { Service { service: Service, arguments: Vec<u32>, described: Vec<u32> }, Register { address: u32, write: bool, value: u32 } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Entry { FirstField, FieldStage, SecondField, Display, Shown, Message(u32) }
+enum Entry { FirstField, FieldStage, SecondField, Display, Shown, MeteredFirst, MeteredSecond, MeteredDisplay, ShotFirst, ShotSecond, Message(u32) }
 impl Entry {
     fn address(self) -> u32 {
-        match self { Self::FirstField => 0x1031ad4, Self::FieldStage => 0x1031a88, Self::SecondField => 0x1031b78, Self::Display => 0x1031c54, Self::Shown => 0x102dec8, Self::Message(handler) => handler }
+        match self { Self::FirstField => 0x1031ad4, Self::FieldStage => 0x1031a88, Self::SecondField => 0x1031b78, Self::Display => 0x1031c54, Self::Shown => 0x102dec8,
+            Self::MeteredFirst => 0x1033844, Self::MeteredSecond => 0x103357c, Self::MeteredDisplay => 0x1033344, Self::ShotFirst => 0x1028a80, Self::ShotSecond => 0x10289ec, Self::Message(handler) => handler }
     }
 }
 #[derive(Clone)]
@@ -141,7 +148,8 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
     for (index, row) in rows.iter().enumerate() {
         let name = label(row);
         let entry = match name.as_str() {
-            "first" => Entry::FirstField, "stage" => Entry::FieldStage, "second" => Entry::SecondField, "display" => Entry::Display, "shown" => Entry::Shown,
+            "first" => Entry::FirstField, "stage" => Entry::FieldStage, "second" => Entry::SecondField, "display" => Entry::Display, "shown" | "reduced" => Entry::Shown,
+            "m1" => Entry::MeteredFirst, "m2" => Entry::MeteredSecond, "m3" => Entry::MeteredDisplay, "s2" => Entry::ShotFirst, "s1" => Entry::ShotSecond,
             "message" => Entry::Message(0),
             _ => continue,
         };
@@ -153,10 +161,6 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
     }
     Ok(Recording { digest: sha256(&bytes), memory, pieces, events })
 }
-
-/// What stock must do in a recording of running live view, two seconds at 10 frames.
-const EXPECTED_MESSAGES: [u32; 4] = [0x4019, 0x401a, 0x401b, 0x4053];
-const EXPECTED_POSTS: usize = 100;
 
 /// A deterministic source of choices.
 struct Dice(u64);
@@ -172,22 +176,49 @@ impl Dice {
 }
 
 /// Words of the state block with the values that decide a branch.
-const WORDS: [(u32, &[u32]); 44] = [
-    (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[2, 3, 3, 4, 7, 14]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
-    (0x449c, &[0, 1, 2]), (0x44a8, &[0x40003, 0x100009, 0x30002, 0x10001, 0]), (0x44b0, &[0, 1, 2, 3, 10]), (0x44b8, &[0, 1, 2]), (0x44d0, &[0, 1, 2]), (0x44dc, &[0, 1, 3]),
-    (0x44e0, &[0, 1]), (0x4524, &[0, 1]), (0x4568, &[0, 1]), (0x4570, &[0, 1, 2, 3, 4]), (0x4590, &[0, 1, 2]), (0x4630, &[0, 1]), (0x4640, &[0, 1]), (0x4644, &[0, 1]), (0x4648, &[0, 1]),
-    (0x4668, &[0, 1]), (0x466c, &[0, 1, 2]), (0x46fc, &[0, 1]), (0x4b9c, &[0, 1]), (0x4bb4, &[0, 1, 2]), (0x4bb8, &[0, 1]), (0x4bd0, &[0, 3, 9, 12, 15, 16, 20, 29, 30]), (0x4cc8, &[0, 1]),
+const WORDS: [(u32, &[u32]); 71] = [
+    (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[1, 2, 3, 3, 4, 7, 8, 9, 14]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
+    (0x449c, &[0, 1, 2]), (0x44a8, &[0x40003, 0x100009, 0x30002, 0x10001, 0]), (0x44b0, &[0, 1, 2, 3, 4, 10]), (0x44b8, &[0, 1, 2]), (0x44d0, &[0, 1, 2]), (0x44dc, &[0, 1, 3]),
+    (0x44e0, &[0, 1]), (0x4524, &[0, 1]), (0x4568, &[0, 1]), (0x4570, &[0, 1, 2, 3, 4]), (0x4590, &[0, 1, 2, 3]), (0x4630, &[0, 1]), (0x4640, &[0, 1]), (0x4644, &[0, 1]), (0x4648, &[0, 1]),
+    (0x4668, &[0, 1]), (0x466c, &[0, 1, 2, 3, 4, 6, 9]), (0x46fc, &[0, 1]), (0x4b9c, &[0, 1]), (0x4bb4, &[0, 1, 2]), (0x4bb8, &[0, 1]), (0x4bd0, &[0, 12, 15, 18, 20, 31, 34]), (0x4cc8, &[0, 1]),
     (0x4d94, &[0, 1]), (0x4da0, &[0, 1]), (0x4ef0, &[0, 1]), (0x4670, &[0, 1]),
-    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]), (0x46e8, &[0, 1]), (0x452c, &[0, 0, 1]), (0x4458, &[640, 1280]), (0x44b4, &[3, 6, 8, 10]),
+    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]), (0x46e8, &[0, 1]), (0x452c, &[0, 0, 1]), (0x4458, &[640, 1280]), (0x4468, &[0, 2, 5]), (0x4538, &[0, 77]), (0x4608, &[0, 21]), (0x4614, &[0, 24]), (0x462c, &[0, 31]), (0x4634, &[0, 32]), (0x4b7c, &[0, 1]), (0x4ef4, &[0, 1]), (0x44b4, &[3, 4, 6, 8, 10]),
+    (0x445c, &[0, 1]), (0x4560, &[0, 1]), (0x4564, &[0, 1]), (0x456c, &[0, 1]), (0x45f8, &[0, 0, 1]), (0x4624, &[0, 0x4310_0000]), (0x4654, &[0, 1]), (0x465c, &[0, 1]), (0x4694, &[0, 0, 1]),
+    (0x46f8, &[0, 1]), (0x4b80, &[0, 1]), (0x4b84, &[0, 1]), (0x4b88, &[0, 1]), (0x4b98, &[0, 1, 2]), (0x4ba0, &[0, 1]), (0x4ba4, &[0, 1]), (0x4ba8, &[0, 1]), (0x4ef8, &[0, 1]), (0x4568, &[0, 1]),
 ];
-const BYTES: [(u32, &[u8]); 6] = [(0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1])];
-/// The controller's sensor mode. It varies over modes that have a frame time: for the others stock keeps a stack word
+const BYTES: [(u32, &[u8]); 7] = [(0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1]), (0x46f4, &[0, 1])];
+/// Words that a start, a shot or a stop resets, with their count. They are mostly 0 already in the recordings.
+const RESET: [(u32, u32); 23] = [(0x14, 1), (0x443c, 1), (0x4484, 1), (0x4498, 1), (0x45f4, 1), (0x4638, 1), (0x464c, 1), (0x4658, 1), (0x4660, 1), (0x4664, 1), (0x4684, 1), (0x468c, 2), (0x46a0, 2), (0x4700, 1), (0x4704, 146),
+    (0x4bac, 1), (0x4c64, 1), (0x4ccc, 2), (0x4ce0, 1), (0x4e9c, 1), (0x4434, 1), (0x4f0c, 261), (0x4478, 2)];
+/// Where the settings lie in the payload of a start.
+const SETTINGS: u32 = 0x48;
+/// The settings' last fields, by offset in them, with values that differ from one another.
+const LAST_SETTINGS: [(u32, &[u8]); 4] = [(0x2a, &[0, 16, 200]), (0x2e, &[0, 50, 100]), (0x34, &[0, 1]), (0x36, &[0, 1])];
+/// Bytes of a shot's message, by offset in the payload.
+const SHOT_PAYLOAD: [(u32, &[u8]); 24] = [(0x0, &[0, 1]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0xc, &[0, 4]), (0x10, &[0, 5]), (0x14, &[2, 9]), (0x18, &[0, 6]), (0x24, &[0, 0, 1]), (0x28, &[0, 8]), (0x2c, &[0, 9]), (0x30, &[0, 11]), (0x3c, &[1, 2]),
+    (0x48, &[0, 1, 3]), (0x4c, &[0, 1, 2, 3]), (0x50, &[0, 1]), (0x58, &[0, 1]), (0x5c, &[0, 2]), (0x60, &[0, 3]), (0x64, &[0, 1]), (0x68, &[0, 1]), (0x6c, &[0, 2]), (0x78, &[0, 1]), (0x7c, &[10, 40]), (0x8d, &[0, 0, 4])];
+/// Bytes of the messages that start a view, by offset in the payload: the picture's size, the overlay and the words behind the configuration.
+const START_PAYLOAD: [(u32, &[u8]); 33] = [(0x0, &[0, 2, 5]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0x6c, &[10, 40]), (0x6e, &[20, 50]), (0x70, &[30, 60]), (0x88, &[0, 1]), (0xa1, &[0, 1]), (0xb4, &[0, 9]),
+    (SETTINGS, &[0, 1]), (SETTINGS + 0x4, &[0, 2]), (SETTINGS + 0x8, &[0, 3]), (SETTINGS + 0xc, &[0, 1]), (SETTINGS + 0x10, &[0, 1]), (SETTINGS + 0x14, &[0, 2]), (SETTINGS + 0x18, &[2, 3]), (SETTINGS + 0x1c, &[2, 1]), (SETTINGS + 0x20, &[0, 1]),
+    (0x84, &[0, 0, 1]), (0x24, &[3, 4, 6, 8, 9]), (0x20, &[0, 2, 3, 4]), (0x3c, &[0, 1, 2, 3]), (0x9f, &[0, 1]), (0x80, &[0, 45, 0x33, 0x34]), (0xb8, &[0, 1]), (0xbc, &[0, 1]), (0xc0, &[0, 1]), (0xc4, &[1]), (0xc8, &[0, 1]), (0xcc, &[0, 1]),
+    (0x9d, &[0, 1]), (0x7d, &[0, 0, 0, 6]), (0x90, &[0, 9])];
+/// The controller's sensor mode. It and the live view's own note of it vary over modes that have a frame time: for the others stock keeps a stack word
 /// as the time and ours the last one.
 const MODE: u32 = 0x169953c;
 /// Its display size, its aperture and the stamp on its readout settings.
 const CONTROLLER: [u32; 8] = [0x16995b8, 0x16995bc, 0x1699548, 0x1699558, 0x1699610, 0x1699614, 0x1699618, 0x169961c];
 /// The callbacks of the start and of the three delayed changes, the overlay's hold and the face search's head.
-const CALLBACKS: [u32; 4] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04];
+const CALLBACKS: [u32; 6] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04, 0x16fe9cc, 0x16fe9d4];
+const METERED: u32 = 0x16fe9c8;
+const START: u32 = 0x10324e8;
+const START_METERED: u32 = 0x1033b90;
+const STOP: u32 = 0x1028c4c;
+const SHOT: u32 = 0x1029d00;
+const DOUBLE_BALANCE: u32 = 0x102d4e8;
+const RATE: u32 = 0x102d1d8;
+/// Where stock keeps the place of the configuration, and the focus limits in it.
+const CONFIGURATION: u32 = 0x96ca50;
+const FOCUS_LIMITS: [Range<u32>; 2] = [0x51d7..0x51da, 0x51e6..0x51ef];
 /// The aperture position that the lens last reported. Without a lens it is 0.
 const APERTURE: u32 = 0x942b84;
 const HELD: u32 = 0x17037cc;
@@ -208,7 +239,7 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     for (offset, choices) in WORDS { if dice.below(4) == 0 { poke(STATE + offset, &dice.of(choices).to_le_bytes()); } }
     for (offset, choices) in BYTES { if dice.below(4) == 0 { poke(STATE + offset, &[choices[dice.below(choices.len())]]); } }
     for word in CONTROLLER { if dice.below(3) == 0 { poke(word, &dice.of(&[0, 2, 5]).to_le_bytes()); } }
-    if dice.below(4) == 0 { poke(MODE, &dice.of(&[0, 12, 15, 18, 21, 31, 34]).to_le_bytes()); }
+    if dice.below(4) == 0 { poke(MODE, &dice.of(&[0, 12, 15, 18, 20, 31, 34]).to_le_bytes()); }
     if dice.below(2) == 0 {
         for (index, buffer) in (0..4).map(|index| (index, STATE + 0x94 + 0x18 * index)) {
             for (offset, value) in [(0, 0x4300_0000 + 0x2_0000 * index), (8, 640), (12, 426)] { poke(buffer + offset, &value.to_le_bytes()); }
@@ -242,7 +273,45 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     }
     if dice.below(3) == 0 { poke(STATE + 0x4bb0, &(dice.of(&[0, 1, 0x800, 0x801]) as u16).to_le_bytes()); }
     for callback in CALLBACKS { poke(callback, &dice.of(&[0, CALLBACK, CALLBACK]).to_le_bytes()); }
-    poke(CALLBACKS[0], &CALLBACK.to_le_bytes());
+    // Stock calls these without a look.
+    for callback in [CALLBACKS[0], METERED] { poke(callback, &CALLBACK.to_le_bytes()); }
+    if let Entry::Message(START | START_METERED | SHOT | STOP) = event.entry {
+        for (first, count) in RESET {
+            if dice.below(2) == 0 { for index in 0..count { poke(STATE + first + 4 * index, &dice.of(&[0, 1, 0x0503_0102]).to_le_bytes()); } }
+        }
+        for first in [0x4350, 0x43b0] { for index in 0..8 { poke(STATE + first + 12 * index + 4, &dice.of(&[0, 1, 5]).to_le_bytes()); } }
+    }
+    match event.entry {
+        Entry::Message(handler @ (START | START_METERED)) => {
+            for (offset, choices) in START_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
+            for (offset, choices) in LAST_SETTINGS { poke(PAYLOAD + SETTINGS + offset, &[choices[dice.below(choices.len())]]); }
+            poke(PAYLOAD + if handler == START { 0xc4 } else { 0xcc }, &CALLBACK.to_le_bytes());
+        }
+        Entry::Message(SHOT) => {
+            for (offset, choices) in SHOT_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
+            for (offset, choices) in LAST_SETTINGS { poke(PAYLOAD + 0x58 + offset, &[choices[dice.below(choices.len())]]); }
+            // The two records that the message points to, behind it.
+            for (pointer, record, words) in [(0x20, 0xa0, 5), (0x34, 0xb8, 4)] {
+                for index in 0..words { poke(PAYLOAD + record + 4 * index, &(0x4330_0000 + 0x100 * index + record).to_le_bytes()); }
+                let present = pointer == 0x34 || dice.below(2) == 0;
+                poke(PAYLOAD + pointer, &(if present { PAYLOAD + record } else { 0 }).to_le_bytes());
+            }
+            poke(PAYLOAD + 0x90, &dice.of(&[0, CALLBACK]).to_le_bytes());
+        }
+        Entry::Message(STOP) => for (offset, choices) in [(0, [0, 1]), (4, [0, 1]), (8, [0, CALLBACK])] { poke(PAYLOAD + offset, &dice.of(&choices).to_le_bytes()); },
+        Entry::Message(RATE) => {
+            poke(PAYLOAD, &dice.of(&[0x10_0000, 0x64_0010, 0x32_ffc8]).to_le_bytes());
+            for (offset, choices) in [(0x4ece, [0, 2, 4]), (0x4ecf, [0, 3, 5])] { poke(STATE + offset, &[dice.of(&choices) as u8]); }
+        }
+        Entry::Message(DOUBLE_BALANCE) => poke(PAYLOAD, &dice.of(&[0, 1]).to_le_bytes()),
+        Entry::ShotSecond => event.arguments[0] = dice.of(&[0, 0, 0, 1]),
+        _ => {}
+    }
+    if dice.below(2) == 0 {
+        for first in [0x34, 0x94] { for buffer in (0..4).map(|index| STATE + first + 0x18 * index) { poke(buffer + 4, &dice.of(&[0, 0, 1, 2, 3, 5, 6]).to_le_bytes()); } }
+        poke(STATE + 0x45f4, &(dice.of(&[0, 1, 3, 0xffff]) as u16).to_le_bytes());
+        poke(STATE + 0x4410, &(dice.of(&[0, 3, 6, 0xffff]) as u16).to_le_bytes());
+    }
     if dice.below(2) == 0 { poke(HELD, &dice.of(&[0, 0, 1]).to_le_bytes()); }
     poke(FACE_SEARCH.0, &dice.of(&[0, 1, 2]).to_le_bytes());
     poke(FACE_SEARCH.1, &[dice.below(2) as u8]);
@@ -312,6 +381,7 @@ unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
             Service::EnterCritical => { state.critical += 1; TOKEN }
             Service::LeaveCritical => { state.critical -= 1; 0 }
             Service::CurrentTask => SENDER,
+            Service::Attach => { cpu.write_memory(u64::from(get(cpu, arm::CORE[3])?), &(0x100 + registers[0]).to_le_bytes())?; 0 }
             Service::Ticks => { cpu.write_memory(u64::from(registers[0]), &TICKS.to_le_bytes())?; 0 }
             _ => 0,
         };
@@ -365,10 +435,10 @@ impl<'a> Guest<'a> {
             cpu.install_hook(Hook::Instruction { callback: instruction, data, range: HookRange::All })?;
             cpu.install_hook(Hook::Memory { callback: written, data, read: false, write: true, range: HookRange::All })?;
         }
-        put(&*cpu, START, &ENABLE_VFP)?;
+        put(&*cpu, PROLOGUE, &ENABLE_VFP)?;
         set(&*cpu, arm::CPSR, 0x13)?;
         set(&*cpu, arm::CORE[14], END)?;
-        cpu.run(Run { begin: u64::from(START), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(1_000) }).map_err(|error| format!("VFP: {error:?}"))?;
+        cpu.run(Run { begin: u64::from(PROLOGUE), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(1_000) }).map_err(|error| format!("VFP: {error:?}"))?;
         Ok(Self { cpu, context, _ram: ram, inputs, clean: BTreeMap::new(), steps: 0, unmasked: false, depths: BTreeMap::new() })
     }
 
@@ -386,7 +456,7 @@ impl<'a> Guest<'a> {
             cpu.write_memory(u64::from(address), &[self.inputs.recording.byte(address)?.wrapping_add(event.limits.wrapping_mul(count))])?;
         }
         let state = self.context.state.get_mut();
-        *state = State { executed: std::mem::take(&mut state.executed), interrupt_at: interrupt.map(|(_, step)| step), unmasked: self.unmasked, lowest: matches!(event.entry, Entry::FirstField | Entry::SecondField | Entry::Display).then_some(STACK), ..State::default() };
+        *state = State { executed: std::mem::take(&mut state.executed), interrupt_at: interrupt.map(|(_, step)| step), unmasked: self.unmasked, lowest: (!matches!(event.entry, Entry::Message(_))).then_some(STACK), ..State::default() };
         for index in 0..13 { set(cpu, arm::CORE[index], event.arguments.get(index).copied().unwrap_or(0))?; }
         set(cpu, arm::CPSR, 0x13)?;
         set(cpu, arm::CORE[13], STACK)?;
@@ -457,7 +527,9 @@ struct Report {
     unfinished: BTreeMap<String, usize>,
     /// Calls in which stock marks a buffer outside its pool.
     outside_pool: usize,
-    services: BTreeMap<String, usize>, registers: BTreeMap<String, usize>, messages: Vec<(usize, u32)>,
+    services: BTreeMap<String, usize>, registers: BTreeMap<String, usize>,
+    /// What the first recorded call of each entry writes to registers, in order: address and value.
+    first_writes: BTreeMap<String, Vec<[String; 2]>>, messages: Vec<(usize, u32)>,
     owned_differences: Vec<Difference>,
     interrupted: Interrupted,
     /// Pairs in which an interrupt inside our critical sections gives a result that stock never does.
@@ -485,19 +557,27 @@ fn stock_name(entries: &BTreeMap<u32, u32>, own_stage: Option<u32>, address: u32
 /// Each message handler, and the display's callback, with each interrupt that can come in between run before every one of its instructions. A result of ours that no
 /// place in stock's code gives is reported. `unmasked` lets the interrupt into our critical sections, which must show.
 fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], unmasked: bool) -> Result<Interrupted> {
-    const FIELDS: [u32; 2] = [0x1031ad4, 0x1031b78];
-    const DISPLAY: u32 = 0x1031c54;
+    let callbacks = |entry: Entry| -> &[u32] {
+        const LIVE: [u32; 3] = [0x1031ad4, 0x1031b78, 0x1031c54];
+        const METERED: [u32; 3] = [0x1033844, 0x103357c, 0x1033344];
+        // The fields' lines have priority 10, the display's 11.
+        match entry {
+            Entry::Display => &LIVE[..2],
+            Entry::MeteredDisplay => &METERED[..2],
+            Entry::Message(START) => &LIVE[1..2],
+            Entry::Message(0x1033e00 | 0x1033e40 | 0x1033ee8) => &METERED,
+            Entry::Message(0x1029d00 | 0x1029584 | 0x102a058) => &[0x1028a80, 0x10289ec],
+            _ => &LIVE,
+        }
+    };
     let mut longest: BTreeMap<Entry, Vec<&Case>> = BTreeMap::new();
-    for case in cases.iter().filter(|case| matches!(case.event.entry, Entry::Message(_) | Entry::Display) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
+    for case in cases.iter().filter(|case| matches!(case.event.entry, Entry::Message(_) | Entry::Display | Entry::MeteredDisplay) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
     for cases in longest.values_mut() {
         cases.sort_by_key(|case| std::cmp::Reverse(case.steps));
         cases.dedup_by_key(|case| case.steps);
         cases.truncate(INTERRUPTED_CASES);
     }
-    let chosen: Vec<_> = longest.values().flatten().flat_map(|case| {
-        // The fields' lines have priority 10, the display's 11.
-        FIELDS.into_iter().chain((case.event.entry != Entry::Display).then_some(DISPLAY)).map(|callback| (*case, callback))
-    }).collect();
+    let chosen: Vec<_> = longest.values().flatten().flat_map(|case| callbacks(case.event.entry).iter().map(|callback| (*case, *callback))).collect();
     let own_stage = own_stage(inputs);
     let runs = on_threads(chosen.len(), |index| -> Result<(usize, usize, Option<Difference>, Vec<String>)> {
         let (Case { seed, index: event_index, event, stock: plain, .. }, callback) = &chosen[index];
@@ -554,18 +634,25 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
     Ok(report)
 }
 
-/// Stock's stage callback `0x1031a88` has no effect and no owned form.
-const ENTRY_SYMBOLS: [(&str, u32); 8] = [("xm1_live_first_field", 0x1031ad4), ("xm1_live_second_field", 0x1031b78), ("xm1_live_display", 0x1031c54),
-    ("xm1_live_shown", 0x102dec8), ("xm1_live_on_first_field", 0x103243c), ("xm1_live_on_second_field", 0x1031ca8), ("xm1_live_on_display", 0x1031dc0), ("xm1_live_on_shown", 0x1031928)];
+/// As `Entry::FieldStage`, without an effect.
+const METERED_STAGE: u32 = 0x10332f8;
+
+const ENTRY_SYMBOLS: [(&str, u32); 24] = [("xm1_live_first_field", 0x1031ad4), ("xm1_live_second_field", 0x1031b78), ("xm1_live_display", 0x1031c54),
+    ("xm1_live_shown", 0x102dec8), ("xm1_live_on_first_field", 0x103243c), ("xm1_live_on_second_field", 0x1031ca8), ("xm1_live_on_display", 0x1031dc0), ("xm1_live_on_shown", 0x1031928),
+    ("xm1_live_metered_first_field", 0x1033844), ("xm1_live_metered_second_field", 0x103357c), ("xm1_live_metered_display", 0x1033344), ("xm1_live_shot_first_field", 0x1028a80), ("xm1_live_on_start", 0x10324e8),
+    ("xm1_live_on_start_metered", 0x1033b90), ("xm1_live_on_shot", 0x1029d00), ("xm1_live_on_stop", 0x1028c4c), ("xm1_live_on_double_balance", 0x102d4e8), ("xm1_live_on_rate", 0x102d1d8), ("xm1_live_on_shot_first_field", 0x1029584),
+    ("xm1_live_on_shot_second_field", 0x102a058), ("xm1_live_on_metered_first_field", 0x1033e00), ("xm1_live_on_metered_second_field", 0x1033e40), ("xm1_live_on_metered_display", 0x1033ee8), ("xm1_live_shot_second_field", 0x10289ec),
+
+];
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (arguments, rounds) = match arguments.split_at_checked(8) {
+    let (arguments, rounds) = match arguments.split_at_checked(9) {
         Some((arguments, [])) => (arguments, None),
         Some((arguments, [rounds])) => (arguments, Some(rounds.parse::<usize>().map_err(|error| error.to_string())?)),
         _ => return Err(USAGE.into()),
     };
-    let [kernel0, image4, image5, plain, plan, run, link, output] = arguments else { return Err(USAGE.into()) };
+    let [kernel0, image4, image5, plain, plan, run, link, output, expected] = arguments else { return Err(USAGE.into()) };
     let mut stock = Vec::new();
     for ((base, digest), path) in IMAGES.into_iter().zip([kernel0, image4, image5, plain]) {
         let bytes = read(Path::new(path))?;
@@ -580,8 +667,16 @@ fn report() -> Result<bool> {
     };
     // A message's row in the state's table gives its handler.
     let word = |address: u32| stock.iter().find_map(|(base, bytes)| bytes.get(address.wrapping_sub(*base) as usize..)?.first_chunk::<4>()).map(|word| u32::from_le_bytes(*word));
+    let mut handled = BTreeSet::new();
     for event in &mut recording.events {
-        if event.entry == Entry::Message(0) { event.entry = Entry::Message(word(event.arguments[0] + 4).ok_or("a message row outside the images")?); }
+        if event.entry != Entry::Message(0) { continue; }
+        let [operation, handler] = [0, 4].map(|offset| word(event.arguments[0] + offset));
+        handled.insert(operation.ok_or("a message row outside the images")? & 0xffff);
+        event.entry = Entry::Message(handler.ok_or("a message row outside the images")?);
+    }
+    for expected in expected.split(',') {
+        let operation = u32::from_str_radix(expected, 16).map_err(|error| format!("{expected}: {error}"))?;
+        if !handled.contains(&operation) { return Err(format!("the recording has no message {expected}; it has {handled:x?}")); }
     }
     let inputs = Inputs { stock, recording, link };
     let mut report = Report { recording: inputs.recording.digest.clone(), ..Report::default() };
@@ -595,9 +690,13 @@ fn report() -> Result<bool> {
             Ok(left) => {
                 let started = left.effects.iter().any(|effect| matches!(effect, Effect::Service { service, .. } if service.is_controllers()));
                 for [address, ..] in guest.against_recording(event)? {
-                    if event.entry != Entry::Shown || address != MAILBOX { *report.stock_differs.entry(format!("{:x?} {address:#x}", event.entry)).or_default() += 1; }
+                    if started && CONTROLLER_STATE.contains(&address) || CLOCKS.contains(&address) { continue; }
+                    if (event.entry != Entry::Shown || !MAILBOX.contains(&address)) && !HANDLES.contains(&address) { *report.stock_differs.entry(format!("{:x?} {address:#x}", event.entry)).or_default() += 1; }
                 }
                 report.changed_words += left.memory.len();
+                report.first_writes.entry(format!("{:x?}", event.entry)).or_insert_with(|| {
+                    left.effects.iter().filter_map(|effect| if let Effect::Register { address, write: true, value } = effect { Some([address, value].map(|word| format!("{word:#x}"))) } else { None }).collect()
+                });
                 for effect in &left.effects {
                     match effect {
                         Effect::Service { service, described, .. } => {
@@ -610,10 +709,6 @@ fn report() -> Result<bool> {
                 cases.push(Case { seed: None, index, event: event.clone(), stock: left, steps: guest.steps });
             }
         }
-    }
-    let sent: BTreeSet<u32> = report.messages.iter().map(|(_, operation)| *operation).collect();
-    if sent != BTreeSet::from(EXPECTED_MESSAGES) || report.messages.len() < EXPECTED_POSTS || report.changed_words == 0 {
-        return Err(format!("stock sent {} messages {sent:x?} in the recording; that is no running live view", report.messages.len()));
     }
     let originals = cases.len();
     for seed in 0..VARIATIONS * events.len() as u64 {
@@ -635,7 +730,8 @@ fn report() -> Result<bool> {
         }
     }
     if inputs.link.is_some() {
-        let stock_name = |address: u32| entries.iter().find(|(_, owned)| **owned == address).map_or(address, |(stock, _)| *stock);
+        let own_stage = own_stage(&inputs);
+        let stock_name = |address: u32| stock_name(&entries, own_stage, address);
         let compare = |guest: &mut Guest<'_>, event: &Event, expected: &Left| -> Option<String> {
             let Some(owned) = entries.get(&event.entry.address()) else {
                 return (!expected.effects.is_empty() || !expected.memory.is_empty()).then(|| "stock's call has an effect".into());
@@ -644,15 +740,16 @@ fn report() -> Result<bool> {
             match guest.call(event, if event.entry == Entry::Shown { *owned } else { event.entry.address() }) {
                 Err(what) => Some(what),
                 Ok(mut left) => {
-                    for effect in &mut left.effects {
-                        if let Effect::Service { service: Service::ReduceFrame | Service::StartDisplaySignals, arguments, .. } = effect { arguments[0] = stock_name(arguments[0]); }
+                    let mut expected_effects = expected.effects.clone();
+                    for effect in left.effects.iter_mut().chain(&mut expected_effects) {
+                        if let Effect::Service { service, arguments, .. } = effect && let Some(index) = service.callback() { arguments[index] = stock_name(arguments[index]); }
                     }
-                    if left.effects != expected.effects {
-                        let at = left.effects.iter().zip(&expected.effects).take_while(|(ours, theirs)| ours == theirs).count();
-                        return Some(format!("effect {at}: ours {:x?}, stock's {:x?}", left.effects.get(at), expected.effects.get(at)));
+                    if left.effects != expected_effects {
+                        let at = left.effects.iter().zip(&expected_effects).take_while(|(ours, theirs)| ours == theirs).count();
+                        return Some(format!("effect {at}: ours {:x?}, stock's {:x?}", left.effects.get(at), expected_effects.get(at)));
                     }
-                    let theirs: BTreeMap<_, _> = expected.memory.iter().copied().filter(|(address, _)| *address != OUTSIDE_POOL).collect();
-                    let read = |address: u32| words(&*guest.cpu, address, 4).map_or(0, |words| words[0]);
+                    let theirs: BTreeMap<_, _> = expected.memory.iter().copied().filter(|(address, _)| *address != OUTSIDE_POOL && !SNAPSHOT.contains(address)).collect();
+                    let read = |address: u32| stock_name(words(&*guest.cpu, address, 4).map_or(0, |words| words[0]));
                     theirs.iter().find(|(address, value)| read(**address) != **value).map(|(address, value)| format!("{address:#x}: ours {:#x}, stock's {value:#x}", read(*address)))
                         .or_else(|| left.memory.iter().find(|(address, value)| !theirs.contains_key(address) && guest.before(*address, event) != Some(*value)).map(|(address, value)| format!("{address:#x}: only ours writes it, {value:#x}")))
                 }

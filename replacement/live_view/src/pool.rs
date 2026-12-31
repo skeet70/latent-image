@@ -1,5 +1,5 @@
 //! Frame buffers that change hands between the sensor, the display and the readers.
-use crate::state::{Buffer, BufferState, Reduction, Users};
+use crate::state::{Buffer, BufferState, Reduction, SideBuffer, Users};
 
 pub fn first(buffers: &[Buffer], state: BufferState) -> Option<&Buffer> { buffers.iter().find(|buffer| buffer.state.get() == state) }
 
@@ -88,4 +88,68 @@ pub fn end_reduction(reductions: &[Reduction]) {
     let old = reductions.iter().find(|reduction| reduction.state.get() == BufferState::REDUCED);
     for reduction in reductions.iter().filter(|reduction| reduction.state.get() == BufferState::REDUCING) { reduction.state.set(BufferState::REDUCED); }
     if let Some(old) = old { retire(old); }
+}
+
+fn clear_buffer(buffer: &Buffer) {
+    buffer.state.set(BufferState::FREE);
+    buffer.width.set(0);
+    buffer.height.set(0);
+    buffer.users.set(Users::NONE);
+}
+pub fn clear(buffers: &[Buffer]) { buffers.iter().for_each(clear_buffer); }
+
+/// Clears all but the shown buffer `kept`.
+pub fn keep_shown(buffers: &[Buffer], kept: usize) {
+    for (index, buffer) in buffers.iter().enumerate() {
+        if index == kept { buffer.state.set(BufferState::SHOWN); } else { clear_buffer(buffer); }
+    }
+}
+pub fn clear_reductions(reductions: &[Reduction]) {
+    for reduction in reductions {
+        reduction.state.set(BufferState::FREE);
+        reduction.users.set(Users::NONE);
+    }
+}
+pub fn clear_side(buffers: &[SideBuffer]) { buffers.iter().for_each(|buffer| buffer.state.set(BufferState::FREE)); }
+
+/// Clears the reductions and gives them their places from `memory` on.
+pub fn place_reductions(reductions: &[Reduction], memory: u32) {
+    const SIZE: u32 = 0x3_2a00;
+    const COPIES: [u32; 5] = [0, 0x2_5800, 0x2_ee00, 0x3_1380, 0x3_2280];
+    let mut start = memory;
+    for reduction in reductions {
+        for (address, offset) in reduction.addresses.iter().zip(COPIES) { address.set(start.wrapping_add(offset)); }
+        start = start.wrapping_add(SIZE);
+    }
+    clear_reductions(reductions);
+}
+
+/// The buffer for a shot: the one after `previous`, if it is free, else the first that already fills or is free.
+pub fn next_for_shot(buffers: &[Buffer], previous: Option<usize>, given: BufferState) -> Option<usize> {
+    let index = match previous {
+        Some(previous) => {
+            let next = if previous + 1 < buffers.len() { previous + 1 } else { 0 };
+            if buffers.get(next)?.state.get() != BufferState::FREE { return None; }
+            next
+        }
+        None => match buffers.iter().position(|buffer| buffer.state.get() == BufferState::FILLING) {
+            Some(filling) => return Some(filling),
+            None => buffers.iter().position(|buffer| buffer.state.get() == BufferState::FREE)?,
+        },
+    };
+    buffers.get(index)?.state.set(given);
+    Some(index)
+}
+
+/// Shows a shot's buffer. `turning` says that a second field's callback turns the pools at this moment.
+pub fn show_shot(buffers: &[Buffer], turning: bool, keep: bool) {
+    if let Some(leaving) = first(buffers, BufferState::LEAVING) { leaving.state.set(BufferState::FREE); }
+    let next = if turning { BufferState::FILLED } else { BufferState::NEWEST };
+    if turning && !keep { return; }
+    if let Some(next) = first(buffers, next) { next.state.set(BufferState::SHOWN); }
+}
+
+/// The shot's picture leaves the display with the next one that comes.
+pub fn leave_shown(buffers: &[Buffer], index: usize) {
+    if let Some(buffer) = buffers.get(index).filter(|buffer| buffer.state.get() == BufferState::SHOWN) { buffer.state.set(BufferState::LEAVING); }
 }
