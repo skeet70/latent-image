@@ -3422,8 +3422,9 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
 -- | Traps over Root's retired stock functions (`retired-root-code.tsv`). @links@ are the parent's own links; a reference
 -- that stock makes at the same place passes. Refused: a parent whose core 1 has no owned fault report.
 stageColdRootTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
-stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links =
-  stageTraps "cold-root-traps-sd.json" "root-retired" [] Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
+stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links = do
+  requireCore1Witness bootPath
+  stageTraps "cold-root-traps-sd.json" "root-retired" [] [] (const (Right [])) Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
 
 -- | Closes Wi-Fi and the search database: traps over their stock code (`closed-stock-code.tsv`) with the refusals of
 -- `//replacement/closed_requests` in it, their tasks' constructors left out, and the loader's end before their range.
@@ -3434,35 +3435,70 @@ stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twi
   elf <- checked (E.parseElf linked)
   receipts <- map fst <$> parentLineage (takeDirectory bootPath)
   H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
-  stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
+  requireCore1Witness bootPath
+  stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] [] (const (Right [])) (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
 
--- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
-stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
+-- | The interface for the camera, on the parent with this digest. Refused besides: a control image, one whose core 1 has no
+-- owned fault report, and one that takes no pictures.
+stageColdUiInterfaceCamera :: String -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterfaceCamera parentDigest elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha parent == parentDigest) "the parent is not the one with the given digest"
+  requireCore1Witness bootPath
+  H.ensure (UiUnits.takesPictures parent) "the parent takes no pictures"
+  stageInPlace "cold-ui-interface-sd.json" ["elf_sha256" .= sha linked] (UiUnits.interfaceChanges elf) bootPath sysPath twinPath
+
+-- | The interface (`stageColdUiInterface`) and traps over the code of stock's screens that nothing enters while it is up
+-- (`closed-stock-interface.tsv`). Refused: a new reference into them from the parent or the interface.
+stageColdUiInterfaceTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdUiInterfaceTraps datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  let glyphs = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionName s == ".faces"]
+  stageTraps "cold-ui-interface-traps-control-sd.json" "closed-interface" ["elf_sha256" .= sha linked] glyphs (fmap (controlMarker :) . UiUnits.interfaceChanges elf)
+    Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath (elfPath : links)
+
+-- | Refused: a parent on which a trap that core 1 fetches would report nothing. The emulator needs no report.
+requireCore1Witness :: FilePath -> IO ()
+requireCore1Witness bootPath = do
+  receipts <- parentLineage (takeDirectory bootPath)
+  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
+
+-- | Traps over a list of stock code. @glyphs@ are places that hold no address. @first@ is what changes in the parent
+-- before it, @fill@ what is linked into it, and @besides@ what changes from stock's plain image.
+stageTraps :: FilePath -> String -> [Pair] -> [(Word32, Word32)] -> (B.ByteString -> Either String [Guards.Change]) -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
   -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
-stageTraps reportName runName fields fill besides datPath analysis piecesPath bootPath sysPath twinPath links = do
+stageTraps reportName runName fields glyphs first fill besides datPath analysis piecesPath bootPath sysPath twinPath links = do
   (_, stock) <- settingsStock datPath analysis
   pieces <- H.readRegular 0x10000 piecesPath
   let images = [(label, base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5, Property.ScanPlain]]
   placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
   others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
-  receipts <- parentLineage (takeDirectory bootPath)
-  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
-  parent <- H.readRegular 0x2000000 bootPath
   elves <- mapM (H.readRegular 0x4000000) links
-  known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
+  parsed <- mapM (checked . E.parseElf) elves
   let runs = InPlace.trapRuns placed
       starts = M.fromList runs
       member at = maybe False ((at <) . snd) (M.lookupLE at starts)
       spans = [Property.Carrier (Property.GuestAddress (minimum (map fst held))) (Property.GuestAddress (maximum (map snd held))) | held <- [filter ((< 0xaca400) . fst) runs, filter ((>= 0xaca400) . fst) runs], not (null held)]
       changesOf boot = case [at | Guards.Change at old _ <- others, Guards.wordAt boot at /= old] of
         at : _ -> Left ("the parent is not stock at 0x" ++ showHex at "")
-        [] -> (++ others) <$> placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed boot
+        [] -> do
+          before <- first boot
+          let image = InPlace.applyChanges boot before
+              known = foldMap (`Settings.heldCodeMap` image) parsed
+          traps <- placeUnreferenced (Settings.newReferencesInto spans member [] known stock . withoutGlyphs) placed image
+          pure (before ++ traps ++ others)
   -- One row per trap word would take the receipt past what the next stage reads.
   stageInPlaceListed (filter (not . member . Guards.changeAddress)) reportName
     (fields ++ [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
     , "runs" .= [object ["name" .= runName, "start" .= start, "end" .= end] | (start, end) <- runs] ])
     changesOf bootPath sysPath twinPath
-  where head' = foldr const B.empty
+  where
+    head' = foldr const B.empty
+    withoutGlyphs boot = foldr blank boot glyphs
+    blank (start, end) boot = B.concat [B.take (fromIntegral start) boot, B.replicate (fromIntegral (end - start)) 0, B.drop (fromIntegral end) boot]
 
 -- | The units a domain B receipt links.
 newtype LinkedUnits = LinkedUnits [String]
@@ -4360,6 +4396,8 @@ main = getArgs >>= \args -> case args of
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
+  ["cold-ui-interface-camera", parentDigest, elf, parentBoot, parentSys, twin] -> stageColdUiInterfaceCamera parentDigest elf parentBoot parentSys twin
+  "cold-ui-interface-traps" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdUiInterfaceTraps dat analysis pieces elf parentBoot parentSys twin links
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
   ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin

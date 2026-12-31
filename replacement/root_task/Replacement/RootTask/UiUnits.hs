@@ -3,7 +3,7 @@
 -- | The owned UI's units that are placed in free space of an image: the interface
 -- (`//replacement/ui_interface`), the settings on the card (`//replacement/settings_unit`) and the drawing measurement
 -- (`//replacement/ui_measure`).
-module Replacement.RootTask.UiUnits (interfaceChanges, settingsChanges, StripUse (..), measureChanges) where
+module Replacement.RootTask.UiUnits (interfaceChanges, takesPictures, settingsChanges, StripUse (..), measureChanges) where
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
@@ -32,10 +32,10 @@ interfaceChanges elf parent = do
   heldReceive <- maybe (Left "the parent's application task has no receive for held keys") Right (branchTarget applicationHeldReceive (wordAt parent applicationHeldReceive))
   unless (heldReceive == stockApplicationReceive) (Left "the parent's application task does not call stock's receive for held keys")
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
-  takesPictures <- symbolAddress elf "xm1_ui_takes_pictures"
+  picturesWord <- symbolAddress elf "xm1_ui_takes_pictures"
   placed <- overWifi elf parent (0x12a0000, 0x12e0000)
     [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)
-    , (takesPictures, if wordAt parent saclacDispatch == 0xe92d4ff0 || takesShots then 1 else 0)]
+    , (picturesWord, if takesPictures parent then 1 else 0)]
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application
@@ -50,9 +50,11 @@ interfaceChanges elf parent = do
     -- The loop's other receive, while stock holds keys back for the tasks that take the pictures.
     applicationHeldReceive = 0xc22fe0
     stockApplicationReceive = 0xdb5124
-    saclacDispatch = 0xefca6c
-    -- Root's image names its capture in 16 characters.
-    takesShots = any (\text -> not (B.null (snd (B.breakSubstring text parent)))) ["XM1:shot=camera ", "XM1:shot=emulate"]
+
+-- | A full press is carried out: by stock's dispatcher, or by a Root whose image names its capture, in 16 characters.
+takesPictures :: B.ByteString -> Bool
+takesPictures parent = wordAt parent saclacDispatch == 0xe92d4ff0 || any (\text -> not (B.null (snd (B.breakSubstring text parent)))) ["XM1:shot=camera ", "XM1:shot=emulate"]
+  where saclacDispatch = 0xefca6c
 
 -- | The receive in the owned application task's loop.
 applicationReceive :: Word32
