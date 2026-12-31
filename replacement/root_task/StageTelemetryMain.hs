@@ -3091,9 +3091,9 @@ stageColdHeldLoops = stageColdChanges "cold-held-loops-sd.json" TwinKeepsParent 
     then Loops.heldLoopChanges parent
     else Left "the parent does not carry the witness's fault path"
 
--- | Replaces the linked file service with another link of the same entries, in the owned image and its twin. The card
--- layout words the journal stage bound stay. A service with the journal's copy in the card area has its spins as owned
--- panics: the new link gets them too, the changed ELF goes beside the image, and the twin stays the parent's.
+-- | Replaces the linked file service with another link of the same entries. The card layout words the journal stage bound
+-- stay. A service with the journal's copy in the card area has its spins as owned panics: the new link gets them too, the
+-- changed ELF goes beside the image, and the twin stays the parent's. Otherwise the twin takes the same changes.
 stageColdServiceUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdServiceUpdate oldPath newPath bootPath sysPath twinPath = do
   oldElf <- H.readRegular 0x800000 oldPath
@@ -3121,6 +3121,7 @@ serviceChanges oldElf newElf parent = do
       (was, is) = (JournalPlace.serviceWords old, JournalPlace.serviceWords new)
       held at = U.word32At parent (fromIntegral at)
   unless (FS.journalPlace old == FS.journalPlace new) (Left "the two file service links keep their journals in different places")
+  unless (not (JournalPlace.losesStops old new)) (Left "the parent's file service has its spins as panics")
   unless (JournalPlace.holdsService parent old && all ((== 0) . held) (M.keys (is `M.difference` was)))
     (Left "the parent bank does not hold the old file service link below zero bytes")
   unless (FS.spanAddress (FS.coldBody old) == FS.spanAddress (FS.coldBody new) && entries old == entries new)

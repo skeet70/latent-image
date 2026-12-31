@@ -1,11 +1,12 @@
 -- | The file service's startup journal in the card area too: another link of the service in the same extent, its entries,
 -- and the code of the copy in its own.
-module Replacement.RootTask.JournalPlace (copyJournal, updateService, serviceWords, holdsService) where
+module Replacement.RootTask.JournalPlace (copyJournal, updateService, losesStops, serviceWords, holdsService) where
 
 import Control.Monad (forM, unless)
 import Data.Bits (shiftL, shiftR, (.&.))
 import qualified Data.ByteString as B
 import Data.Int (Int32)
+import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Numeric (showHex)
@@ -44,13 +45,26 @@ copyJournal thunk viaCheck old new parent = do
     _ -> Left "the stage takes a journal in the file alone and adds the card area"
   replaceService thunk viaCheck old new parent
 
--- | 'copyJournal' between two links that both keep the journal's copy in the card area.
+-- | 'copyJournal' between two links that both keep the journal's copy in the card area. The parent holds the second
+-- spin's panic at @thunk@ already.
 updateService :: Word32 -> (Word32 -> Bool) -> ColdFileService -> ColdFileService -> B.ByteString -> Either String [Change]
 updateService thunk viaCheck old new parent = do
   case (journalPlace old, journalPlace new) of
     (Just (InFileAndArea _), Just (InFileAndArea _)) -> Right ()
     _ -> Left "the two file service links do not both copy the journal to the card area"
-  replaceService thunk viaCheck old new parent
+  let Span start body = coldBody new
+  case spins start body of
+    [first, second] | sort (map (wordAt body . subtract start) [first, second]) == [0xeafffffd, 0xeafffffe] -> Right ()
+    found -> Left ("the new link has " ++ show (length found) ++ " spins, not the panic handler and the full handle table")
+  unless (null [at | Span base code <- coldAreaCode new, at <- spins base code]) (Left "the journal's copy spins")
+  changes <- replaceService thunk viaCheck old new parent
+  unless (null [c | c <- changes, changeAddress c `elem` [thunk, thunk + 4, thunk + 8]]) (Left "the parent does not hold the panic of the full handle table")
+  Right changes
+
+-- | Whether the raw link @new@ would put spins back where the bound link @old@ has panics.
+losesStops :: ColdFileService -> ColdFileService -> Bool
+losesStops old new = count new > count old
+  where count service = let Span start body = coldBody service in length (spins start body)
 
 replaceService :: Word32 -> (Word32 -> Bool) -> ColdFileService -> ColdFileService -> B.ByteString -> Either String [Change]
 replaceService thunk viaCheck old new parent = do
