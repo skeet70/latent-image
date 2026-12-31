@@ -3405,6 +3405,21 @@ compareShotTwin bodyPrefix twinPrefix bodyPath twinPath = do
     , "differences" .= [object ["part" .= name, "start" .= start, "end" .= end] | (name, start, end) <- parts]
     , "refused_request_bytes" .= RootImage.refusedBytes held sent, "body_limits" .= shotLimits held, "twin_limits" .= shotLimits sent ]) <> "\n")
 
+-- | Prints the words in which start B, the image with the armed test terminal, differs from its image, and refuses a start B
+-- that is not that image with `SwitchOff.armedTerminalChanges`.
+compareTerminalStart :: FilePath -> FilePath -> IO ()
+compareTerminalStart imagePath terminalPath = do
+  image <- H.readRegular 0x2000000 imagePath
+  terminal <- H.readRegular 0x2000000 terminalPath
+  expected <- terminalChanges image >>= applyGuardChanges image
+  let words' = [at | at <- [0, 4 .. fromIntegral (B.length image) - 4], atOffset image at 4 /= atOffset terminal at 4]
+      others = length [() | (a, b) <- B.zip expected terminal, a /= b]
+  H.ensure (B.length image == B.length terminal && others == 0) (show others ++ " bytes of start B are not the image's with the armed terminal")
+  L.putStr (encode (object
+    [ "ffboot_sha256" .= sha image, "terminal_ffboot_sha256" .= sha terminal
+    , "differences" .= [object ["address" .= at, "image" .= U.word32At image (fromIntegral at), "terminal" .= U.word32At terminal (fromIntegral at)] | at <- words'] ]) <> "\n")
+  where terminalChanges image = withControlMarker image <$> checked (SwitchOff.armedTerminalChanges image)
+
 rootLink :: FilePath -> IO (B.ByteString, String -> Either String Word32)
 rootLink prefix = do
   bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
@@ -3517,12 +3532,15 @@ stageColdNandGuardsControl control = stageChangesControl "cold-nand-guards-contr
 stageColdHelperCheckControl :: Check.Control -> FilePath -> FilePath -> IO ()
 stageColdHelperCheckControl control = stageChangesControl "cold-helper-check-control-sd.json" (Check.controlChanges control)
 
+withControlMarker :: B.ByteString -> [Guards.Change] -> [Guards.Change]
+withControlMarker parent = (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0])
+
 stageChangesControl :: FilePath -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> IO ()
 stageChangesControl reportName changesOf bootPath sysPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  changes <- (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0]) <$> checked (changesOf parent)
+  changes <- withControlMarker parent <$> checked (changesOf parent)
   boot <- applyGuardChanges parent changes
   writeColdStage bootPath sys boot [(reportName, object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
@@ -3856,6 +3874,7 @@ main = getArgs >>= \args -> case args of
   ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
   ["compare-shot-twin", bodyPrefix, twinPrefix, bodyBoot, twinBoot] -> compareShotTwin bodyPrefix twinPrefix bodyBoot twinBoot
   ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
+  ["compare-terminal-start", boot, terminalBoot] -> compareTerminalStart boot terminalBoot
   ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
   ["cold-root-test-start", prefix, parentBoot, parentSys] -> stageColdRootTestStart prefix parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
@@ -3936,6 +3955,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
       ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry compare-shot-twin BODY_LINK_PREFIX TWIN_LINK_PREFIX BODY_FFBOOT TWIN_FFBOOT"
+      ,"       stage-root-telemetry compare-terminal-start FFBOOT TERMINAL_FFBOOT"
       ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
        ,"       stage-root-telemetry cold-switch-off-control FFBOOT FFSYS"
