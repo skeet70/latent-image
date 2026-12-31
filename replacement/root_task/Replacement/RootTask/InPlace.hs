@@ -31,6 +31,7 @@ module Replacement.RootTask.InPlace
   , television
   , calendar
   , keySounds
+  , silentSound
   , LampControl (..)
   , lampControls
   , lampControl
@@ -204,12 +205,12 @@ stockBase Image5 = 0xbf1a00
 
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
--- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
--- hold none of @unitExcludes@.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch]}
+-- are the words that name its code past its entries, or read as a branch there, and stay: site and address.
+-- @unitTables@ are extents whose words may all do so. The parent may hold none of @unitExcludes@.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers, unitTables :: [(Word32, Word32)], unitExcludes :: [Branch]}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -316,6 +317,24 @@ calendar = bare
 -- message, which nothing else calls.
 keySounds :: Unit
 keySounds = bare {unitCode = [(0x6e62a0, 0x6e62dc), (0x6eaf90, 0x6eaff0)], unitEntries = [0x6e62a0]}
+
+-- | Answers over stock's sound code (`//replacement/silent_sound:in-place-image`), without the spans of `keySounds`. The
+-- tables name the retired code, and only it reads them. The pointers are three words of noise, a callback in a request the
+-- retired code copies, and data that reads as branches.
+silentSound :: Unit
+silentSound = bare
+  { unitCode = [(0x6e4a7c, 0x6e62a0), (0x6e62dc, 0x6ea4cc), (0x6ea514, 0x6eaf90), (0x6eaff0, 0x6ed350)]
+  , unitState = [(0x9566b0, 0x956750)]
+  , unitEntries = [ 0x6e4ab4, 0x6e4bb8, 0x6e4be4, 0x6e4c10, 0x6e4c64, 0x6e4c84, 0x6e4c94, 0x6e4cc8, 0x6e5094, 0x6e6210, 0x6e7858, 0x6eb0f4, 0x6ec520, 0x6ec538
+                  , 0x6ec554, 0x6ec570, 0x6ec630, 0x6ec694, 0x6ec6c8, 0x6ecedc, 0x6ed00c, 0x6ed0d8, 0x6ed150, 0x6ed208 ]
+  , unitTables = [(0x7d13f0, 0x7d2170), (0x8291c0, 0x8297e4)]
+  , unitPointers =
+      [ (0x8973f4, 0x6e4e44), (0x1448504, 0x6e6564), (0x7d08ac, 0x6e50ac), (0x10996dc, 0x6e4f1c), (0x1098340, 0x6e5384), (0x7a79b0, 0x6e7994)
+      , (0x10210e4, 0x6e7c54), (0x1021324, 0x6e8294), (0x109b038, 0x6e8f70), (0x1094c64, 0x6ea8f4), (0x10bf418, 0x6eb4a8), (0xe48838, 0x6ebe00)
+      -- The wireless chip's image, `[0x12b2cb0, 0x12d4274)`.
+      , (0x12b9bb0, 0x6eb128), (0x12c5890, 0x6e7244), (0x12c7f68, 0x6e7148)
+      -- The texts "pin" and "ton".
+      , (0x131e898, 0x6e6970), (0x131ea48, 0x6e6f74), (0x13656e8, 0x6e6f74), (0x1365728, 0x6e6f74) ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
@@ -483,8 +502,11 @@ strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
   , named <- word : take 1 (addressPairs boot base at word)
-  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit ]
-  where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit
+  , not (within (unitTables unit) at) ]
+  where
+    inCode = within (unitCode unit)
+    within extents a = any (\(from, to) -> a >= from && a < to) extents
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
 -- parent's and its mark.

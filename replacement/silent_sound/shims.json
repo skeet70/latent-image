@@ -1,0 +1,55 @@
+{
+  "unit": "silent_sound",
+  "summary": "Immediate answers over stock's sound code.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "silent_sound-01",
+      "shim": "The entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, switch-off, sleep, display output, UI, playback and service code",
+      "owned": "partly",
+      "removal": "no caller asks for a sound",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/silent_sound:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_silent_change_output",
+            "xm1_silent_change_power",
+            "xm1_silent_complete",
+            "xm1_silent_end_track",
+            "xm1_silent_ignore_end",
+            "xm1_silent_nothing_display",
+            "xm1_silent_nothing_link",
+            "xm1_silent_nothing_mode",
+            "xm1_silent_nothing_panel",
+            "xm1_silent_nothing_release",
+            "xm1_silent_play_clip",
+            "xm1_silent_play_track",
+            "xm1_silent_queue_start",
+            "xm1_silent_release",
+            "xm1_silent_set_zoom",
+            "xm1_silent_start",
+            "xm1_silent_stream_begin",
+            "xm1_silent_stream_channels",
+            "xm1_silent_stream_format",
+            "xm1_silent_stream_levels",
+            "xm1_silent_stream_mark",
+            "xm1_silent_stream_output",
+            "xm1_silent_stream_stop",
+            "xm1_silent_write_converter"
+          ],
+          "contract": "replacement/silent_sound/in-place.ld",
+          "requirement": "Each request's own function is called before the request returns, and a stream says that it is ready and that it has stopped."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

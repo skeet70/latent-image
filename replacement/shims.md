@@ -75,6 +75,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
+| `//replacement/silent_sound:in-place-image` | Production | silent_sound | 1 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
@@ -1523,6 +1524,16 @@ Classification: `module`. [Declarations](shot_sequence/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `half_press_mode`, `half_press_notifications` and `abort_status` in `src/stock.rs` | guest-memory layout view | words +4 and +0x10 of the command-6 parameter block written by the retained command function `0xef8fa0`, and the capture status word at `0x169d380` | no | the half-press command producer and the capture status writer are owned | required | unestablished | reference-only: The task 43 half-press and live preparation and capture pipeline behind the saclac child contract. Its steps reach peers, records and replies through one `Ports` trait and narrow layer traits that its composition root binds; the crate itself links no stock symbol. Source/model boundary; not linked-image execution or removal acceptance. guest-memory layout view. |
 | `MeasurementProfiles::profile_extent`, bound to `0xef5d44` as `src/capture_stock.rs` names it in `MEASUREMENT_PROFILES` | trampoline into retained stock | the profile geometry's retained `0xef5d44`, which tasks 3 and 7 also reach | no | the profile geometry owns `0xef5d44` and `profile_extent` binds to its Rust function | required | unestablished | reference-only: Source/model boundary; not linked-image execution or removal acceptance. trampoline into retained stock. |
+
+## silent_sound
+
+Immediate answers over stock's sound code.
+
+Classification: `linked`. [Declarations](silent_sound/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, display output, UI, playback and service code | partly | no caller asks for a sound | required | unestablished | `//replacement/silent_sound:in-place-image` (Export, 24 symbols, 0 definite references) |
 
 ## startup_dispatch
 
