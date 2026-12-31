@@ -1,4 +1,5 @@
 //! Stock `0x425c8..0x427b4`: SCTLR cache enables and the four range maintenance entries.
+//! Code that switches a cache or invalidates the data cache keeps nothing on the stack and calls nothing.
 
 use super::shift_left_register;
 

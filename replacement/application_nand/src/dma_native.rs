@@ -3,7 +3,10 @@ use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::task::Poll;
 
 use super::boot_skip::BootSkipTable;
-use super::dma_read::{BlockDisposition, ByteCount, Instant, LowerStatus, ReadPorts};
+use super::dma_read::{
+    AdmissionError, BlockClassifier, BlockCount, BlockDisposition, ByteCount, Deadline, IndexedBlock,
+    Instant, LowerStatus, PrimaryError, ReadPorts, SkipBudget, TransferCompletion,
+};
 use super::{Controller, DriverState, NandSemaphore, PhysicalBlock, PinClaim, BLOCK_BYTES, PAGES_PER_BLOCK};
 
 #[path = "../../embassy_platform/src/clock.rs"]
@@ -70,20 +73,12 @@ pub enum DrainContract {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelLeafContract { UncontendedRunnableTask }
 
-#[derive(Clone, Copy)]
-pub struct PrefixContext(NonNull<()>);
-
-impl PrefixContext {
-    pub const fn new(context: NonNull<()>) -> Self { Self(context) }
-    pub const fn as_ptr(self) -> *mut () { self.0.as_ptr() }
-}
-
-pub type PrefixConsumer = unsafe fn(PrefixContext, ByteCount) -> Result<(), LowerStatus>;
+pub type PrefixConsumer = unsafe fn(ByteCount, Deadline, &ClockBinding) -> Result<(), PrimaryError>;
 
 #[derive(Clone, Copy)]
 pub enum ProgressSink {
     None,
-    Consumer { context: PrefixContext, consume: PrefixConsumer },
+    Consumer(PrefixConsumer),
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +201,7 @@ struct DmaAddress(u32);
 enum SoftwareState { Acquired = 1, Active = 2 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ChannelPhase { Idle, Active, StopRequested, IdleStopRequested, Drained, Released }
+enum ChannelPhase { Idle, ProbingSpare(PhysicalBlock), Active, StopRequested, IdleStopRequested, Drained, Released }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PinLease { Unclaimed, Attempted, Held, Released }
@@ -239,16 +234,17 @@ impl NandReadPorts {
     /// The boot skip table remains immutable and mapped. Destinations have valid uncached aliases.
     /// FujiMod qualification requires device revision 3d90035d.
     /// All calls run on core 0. Kernel semaphore locks are uncontended; the caller remains runnable in task context.
-    /// Consumer context stays valid while the owner retains the operation; its callback is nonblocking.
-    pub const unsafe fn new(clock: &'static ClockBinding, drain_contract: DrainContract, _kernel_contract: KernelLeafContract, progress: ProgressSink) -> Self {
+    pub const unsafe fn new(clock: &'static ClockBinding, drain_contract: DrainContract, _kernel_contract: KernelLeafContract) -> Self {
         Self {
             clock,
             drain_contract,
             driver_held: false,
             table: None,
-            progress,
+            progress: ProgressSink::None,
         }
     }
+
+    pub(super) fn select_progress(&mut self, progress: ProgressSink) { self.progress = progress; }
 
     fn check_channel(&self, channel: &ChannelLease, state: SoftwareState) -> Result<(), LowerStatus> {
         if !self.driver_held || channel.phase == ChannelPhase::Released {
@@ -258,6 +254,17 @@ impl NandReadPorts {
             if load(HANDLE) != channel.handle.0 || load(INDEX) != 1 { return Err(lower(-20)); }
             if load(STATE) != state as u32 { return Err(lower(-12)); }
         }
+        Ok(())
+    }
+
+    fn finish_registers(&self, channel: &mut ChannelLease) -> Result<(), LowerStatus> {
+        self.check_channel(channel, SoftwareState::Acquired)?;
+        if channel.phase != ChannelPhase::Drained { return Err(lower(-11)); }
+        unsafe {
+            store(NAND + 0x10, 0);
+            store(NAND + 0x18, 0x80a3);
+        }
+        channel.phase = ChannelPhase::Idle;
         Ok(())
     }
 
@@ -359,14 +366,66 @@ unsafe impl ReadPorts for NandReadPorts {
         Poll::Ready(Ok(ChannelLease { handle, phase: ChannelPhase::Idle, destination_end: None }))
     }
 
-    fn classify(&mut self, block: PhysicalBlock) -> Result<BlockDisposition, LowerStatus> {
-        if !self.driver_held { return Err(lower(-11)); }
-        let table = self.table.as_ref().ok_or_else(|| lower(-10))?;
-        Ok(if table.iter().any(|entry| entry.index() == block.index()) {
-            BlockDisposition::Bad
-        } else {
-            BlockDisposition::Usable
-        })
+    fn supports_indexed(&self) -> bool { matches!(self.drain_contract, DrainContract::FujiMod3d90035d) }
+
+    fn resolve_indexed(&mut self, channel: &mut Self::Channel, logical: IndexedBlock, _: BlockClassifier) -> Result<(PhysicalBlock, SkipBudget), PrimaryError> {
+        self.check_channel(channel, SoftwareState::Acquired).map_err(PrimaryError::Lower)?;
+        let table = self.table.as_ref().ok_or(PrimaryError::Admission(AdmissionError::Descriptor))?;
+        unsafe {
+            if load(0x0082_8574) != 1 { return Err(PrimaryError::Lower(lower(-255))); }
+            let bad_blocks = load(0x0082_8578);
+            if load(0x0095_52f0) != table.address().as_mut_ptr() as u32 || bad_blocks as usize != table.iter().len() {
+                return Err(PrimaryError::Admission(AdmissionError::Descriptor));
+            }
+            let mapped = read_volatile((0x0082_8580 as *const u16).wrapping_add(logical.index() as usize));
+            // The stock rescan can rebuild this map after releasing the driver's semaphores.
+            let mut expected = logical.index();
+            for bad in table.iter() {
+                if bad.index() > expected { break; }
+                expected += 1;
+            }
+            if u32::from(mapped) != expected { return Err(PrimaryError::Admission(AdmissionError::Descriptor)); }
+            let first = PhysicalBlock::new(expected).map_err(|_| PrimaryError::Admission(AdmissionError::BlockRange))?;
+            let budget = load(0x007c_8ca0).checked_sub(bad_blocks)
+                .and_then(BlockCount::new).ok_or(PrimaryError::Admission(AdmissionError::SkipBudget))?;
+            let budget = if budget.get() == 0 { SkipBudget::Unlimited } else { SkipBudget::Limited(budget) };
+            Ok((first, budget))
+        }
+    }
+
+    fn poll_classify(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, classifier: BlockClassifier) -> Poll<Result<BlockDisposition, LowerStatus>> {
+        if let Err(error) = self.check_channel(channel, SoftwareState::Acquired) { return Poll::Ready(Err(error)); }
+        match (classifier, channel.phase) {
+            (BlockClassifier::PublishedTable, ChannelPhase::Idle) => {
+                let Some(table) = &self.table else { return Poll::Ready(Err(lower(-10))); };
+                let bad = table.iter().any(|entry| entry.index() == block.index());
+                Poll::Ready(Ok(if bad { BlockDisposition::Bad } else { BlockDisposition::Usable }))
+            }
+            (BlockClassifier::PageZeroSpare, ChannelPhase::Idle) => {
+                channel.phase = ChannelPhase::ProbingSpare(block);
+                unsafe {
+                    Controller::configure_spare(block.page(0));
+                    Controller::issue_spare();
+                }
+                Poll::Pending
+            }
+            (BlockClassifier::PageZeroSpare, ChannelPhase::ProbingSpare(current)) if current == block => {
+                if !self.modeled_drain() { return Poll::Pending; }
+                let (bad, timing) = unsafe {
+                    let bad = load(NAND + 0x404) & 0xffff != 0xffff;
+                    store(NAND + 0x10, 0);
+                    store(NAND + 0x18, 0x80a3);
+                    let timing = load(NAND + 4);
+                    store(NAND + 8, 0);
+                    (bad, timing)
+                };
+                channel.phase = ChannelPhase::Idle;
+                Poll::Ready(if timing & 0x100 != 0 { Err(LowerStatus::TIMING_FAULT) }
+                    else if bad { Ok(BlockDisposition::Bad) }
+                    else { Ok(BlockDisposition::Usable) })
+            }
+            _ => Poll::Ready(Err(lower(-11))),
+        }
     }
 
     fn start(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, destination: &mut [u8]) -> Result<(), LowerStatus> {
@@ -424,7 +483,7 @@ unsafe impl ReadPorts for NandReadPorts {
                     return Poll::Pending;
                 }
             }
-            Poll::Ready(if timing & 0x100 != 0 { Err(lower(10)) } else { Ok(()) })
+            Poll::Ready(Ok(()))
         }
     }
 
@@ -472,20 +531,18 @@ unsafe impl ReadPorts for NandReadPorts {
         Poll::Ready(Ok(()))
     }
 
-    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus> {
-        self.check_channel(channel, SoftwareState::Acquired)?;
-        if channel.phase != ChannelPhase::Drained { return Err(lower(-11)); }
-        unsafe {
-            store(NAND + 0x10, 0);
-            store(NAND + 0x18, 0x80a3);
-            store(NAND + 8, 0);
-        }
-        channel.phase = ChannelPhase::Idle;
-        Ok(())
+    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<TransferCompletion, LowerStatus> {
+        self.finish_registers(channel)?;
+        let timing = unsafe { load(NAND + 4) };
+        unsafe { store(NAND + 8, 0); }
+        Ok(if timing & 0x100 == 0 { TransferCompletion::DataReady } else { TransferCompletion::TimingFault })
     }
 
     fn close_channel(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus> {
-        if channel.phase == ChannelPhase::Drained { self.finish_transfer(channel)?; }
+        if channel.phase == ChannelPhase::Drained {
+            self.finish_registers(channel)?;
+            unsafe { store(NAND + 8, 0); }
+        }
         self.check_channel(channel, SoftwareState::Acquired)?;
         if channel.phase != ChannelPhase::Idle {
             return Err(lower(-11));
@@ -527,10 +584,10 @@ unsafe impl ReadPorts for NandReadPorts {
         Ok(())
     }
 
-    fn progress(&mut self, completed: ByteCount) -> Result<(), LowerStatus> {
+    fn progress(&mut self, completed: ByteCount, deadline: Deadline) -> Result<(), PrimaryError> {
         match self.progress {
             ProgressSink::None => Ok(()),
-            ProgressSink::Consumer { context, consume } => unsafe { consume(context, completed) },
+            ProgressSink::Consumer(consume) => unsafe { consume(completed, deadline, self.clock) },
         }
     }
 }

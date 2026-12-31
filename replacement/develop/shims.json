@@ -2209,9 +2209,9 @@
             18700368,
             18700572,
             18700596,
-            117990480,
-            118134300,
-            118145656
+            118004596,
+            118153712,
+            118165400
           ],
           "contract": "replacement/develop/develop.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
@@ -2231,19 +2231,21 @@
       "owned": "yes",
       "removal": "The typed loading client imports the single configured task-60 owner.",
       "state": "required",
-      "evidence": [{
-        "image": "//replacement/develop:develop-candidate",
-        "kind": "export",
-        "symbols": ["xm1_loading_deadline_after_ms", "xm1_loading_request_sync"],
-        "contract": "replacement/develop/develop.ld",
-        "requirement": "Develop states its own Initialize timeout in milliseconds (pipeline.rs LOADING_INITIALIZE_TIMEOUT: no recoverable Develop requirement, so the startup-class hang bound, named explicitly). The owner converts it once through the timer contract and consumes that exact absolute deadline. No loader default, loading publication or retained fallback is permitted."
-      }, {
-        "image": "//replacement/develop:develop-candidate",
-        "kind": "export",
-        "symbols": ["XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES"],
-        "contract": "replacement/develop/develop.ld",
-        "requirement": "The linked sender's per-kind envelope records and formed-deadline count are the loading owner's state in this composition."
-      }],
+      "evidence": [
+        {
+          "image": "//replacement/develop:develop-candidate",
+          "kind": "export",
+          "symbols": [
+            "XM1_LOADING_DEADLINE_CALLS",
+            "XM1_LOADING_ENVELOPES",
+            "XM1_LOADING_PLAIN_FINAL_CYCLE",
+            "XM1_LOADING_PLAIN_FINAL_OFFER",
+            "XM1_LOADING_PLAIN_NOTICE"
+          ],
+          "contract": "replacement/develop/develop.ld",
+          "requirement": "The linked sender's per-kind envelope records, formed-deadline count, and plain-image notice and final-prefix words are the loading owner's state in this composition."
+        }
+      ],
       "predicates": {
         "caller_closure": "unestablished",
         "same_image_comparison": "unestablished",
@@ -2258,13 +2260,26 @@
       "owned": "no",
       "removal": "the final composition supplies owned queue/task and qualified monotonic clock services",
       "state": "required",
-      "evidence": [{
-        "image": "//replacement/develop:develop-candidate",
-        "kind": "retained-import",
-        "symbols": ["xm1_loading_create_channel", "xm1_loading_create_task", "xm1_loading_current_task", "xm1_loading_receive_message", "xm1_loading_send_message", "xm1_loading_signal_reserved", "xm1_loading_wait_reserved", "xm1_lower_read_clock_mask", "xm1_lower_read_clock_restore"],
-        "contract": "replacement/develop/BUILD.bazel",
-        "requirement": "Loading_stock.S binds the source-inspected X-M1 1.50 leaves. This declares the retained ABI boundary; it does not establish a configured deadline or physical NAND quiescence."
-      }],
+      "evidence": [
+        {
+          "image": "//replacement/develop:develop-candidate",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_loading_create_channel",
+            "xm1_loading_create_task",
+            "xm1_loading_current_task",
+            "xm1_loading_delay",
+            "xm1_loading_receive_message",
+            "xm1_loading_send_message",
+            "xm1_loading_signal_reserved",
+            "xm1_loading_wait_reserved",
+            "xm1_lower_read_clock_mask",
+            "xm1_lower_read_clock_restore"
+          ],
+          "contract": "replacement/develop/BUILD.bazel",
+          "requirement": "Loading_stock.S binds the source-inspected X-M1 1.50 leaves. This declares the retained ABI boundary; it does not establish a configured deadline or physical NAND quiescence."
+        }
+      ],
       "predicates": {
         "caller_closure": "unestablished",
         "same_image_comparison": "unestablished",

@@ -556,7 +556,7 @@ pub extern "C" fn xm1_rtos_objects_family_flag_set_handler(id: i32, bits: u32) -
     flag_router(FlagInvocation::SetHandler { id, bits })
 }
 
-/// The `-park-control-handler-panic` bank's domain A (menu_engine/park_controls.bzl): once the engine's MoveDown has
+/// The `-park-control-handler-panic` bank's domain A: once the engine's MoveDown has
 /// armed `rb_park_control_handler_trigger`, the next call on the handler stack `[0x70000000, 0x70002000)` disarms it
 /// and panics. A control; never ships.
 #[cfg(rtos_objects_control_handler_panic)]

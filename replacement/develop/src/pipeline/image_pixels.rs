@@ -17,10 +17,10 @@ pub struct AffineCoefficients {
     pub yy: Fixed16,
     pub reserved1: [i32; 2],
     pub y_bias: Fixed16,
-    pub origin_x: i32,
-    pub origin_y: i32,
     pub offset_x: i32,
     pub offset_y: i32,
+    pub origin_x: i32,
+    pub origin_y: i32,
 }
 
 #[repr(C)]
@@ -146,11 +146,11 @@ unsafe fn coefficients(job: u32) -> AffineCoefficients {
 pub unsafe extern "C" fn xm1_pipeline_image_select_affine_block(job: u32, _input: *const i32, output: *mut u32) -> u8 {
     let affine = unsafe { coefficients(job) };
     for block in [64u32, 32, 16] {
-        let a = affine.map(7, block.wrapping_sub(1) as i32);
-        let b = affine.map(7, 0);
-        let height = a.0.max(b.0).wrapping_sub(a.0.min(b.0)).wrapping_add(20);
-        let width = a.1.max(b.1).wrapping_sub(a.1.min(b.1)).wrapping_add(12);
-        if height <= 160 && width <= 32 {
+        let right = block.wrapping_sub(1) as i32;
+        // Stock maps four corners and keeps the extent of the last two only.
+        let (a, b) = (affine.map(right, 7), affine.map(0, 7));
+        let extent = |a: i32, b: i32| a.max(b).wrapping_sub(a.min(b));
+        if extent(a.0, b.0).wrapping_add(20) <= 160 && extent(a.1, b.1).wrapping_add(12) <= 32 {
             if !output.is_null() { unsafe { write_volatile(output, block) }; }
             return 1;
         }
@@ -170,10 +170,8 @@ pub unsafe extern "C" fn xm1_pipeline_image_affine_copy_safe(job: u32, _input: *
     for row in 0..source.height.wrapping_add(7).wrapping_shr(3) {
         let top = row.wrapping_mul(8) as i32;
         let right = source.width.wrapping_shr(1).wrapping_sub(1) as i32;
-        let p0 = affine.map(top, 0);
-        let p1 = affine.map(top, right);
-        let offset = |p: (i32, i32)| (p.0.wrapping_sub(4) as u32).wrapping_mul(pitch).wrapping_add((p.1.max(0) as u32).min(pitch)).wrapping_mul(2);
-        let earliest = offset(p0).min(offset(p1));
+        let offset = |(x, y): (i32, i32)| (y.wrapping_sub(4) as u32).wrapping_mul(pitch).wrapping_add((x.max(0) as u32).min(pitch)).wrapping_mul(2);
+        let earliest = offset(affine.map(0, top)).min(offset(affine.map(right, top)));
         if source.address.wrapping_sub(destination.address).wrapping_add(earliest) <= threshold { return 0; }
         threshold = threshold.wrapping_add(pitch.wrapping_mul(16));
     }
@@ -215,7 +213,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_shear_plane(job: u32, source: *mut I
     let product = (original.width >> 1).wrapping_mul(abs_bits(slope)) as i32;
     let rounded = product.wrapping_add(0x8000);
     let margin = (if rounded < 0 { rounded.wrapping_add(0xffff) } else { rounded } >> 16).wrapping_add(2) as u32;
-    let affine = AffineCoefficients { xx: Fixed16(65536), xy: Fixed16(0), reserved0: [0; 2], x_bias: Fixed16(0), yx: Fixed16(slope), yy: Fixed16(65536), reserved1: [0; 2], y_bias: Fixed16(0), origin_x: 0, origin_y: margin as i32, offset_x: 0, offset_y: 0 };
+    let affine = AffineCoefficients { xx: Fixed16(65536), xy: Fixed16(0), reserved0: [0; 2], x_bias: Fixed16(0), yx: Fixed16(slope), yy: Fixed16(65536), reserved1: [0; 2], y_bias: Fixed16(0), offset_x: 0, offset_y: margin as i32, origin_x: 0, origin_y: 0 };
     let configuration = ScaleConfiguration { block, coefficients: &affine };
     let mut output = unsafe { read_volatile(destination) };
     let height = original.height.wrapping_sub(margin.wrapping_mul(2));

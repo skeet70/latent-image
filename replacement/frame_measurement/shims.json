@@ -1,0 +1,70 @@
+{
+  "unit": "frame_measurement",
+  "summary": "The calculation messages `0x3d00` (measurement), `0x3d01` (evaluation) and `0x3d02` (white balance) at their stock entries.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "frame_measurement-01",
+      "shim": "The three message handlers at stock's addresses",
+      "kind": "stock-ABI export",
+      "other_side": "the message tables of stock's calculation tasks on both cores",
+      "owned": "no",
+      "removal": "the calculation tasks are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/frame_measurement/evaluation.ld",
+          "requirement": "Each link script places its handler in stock's extent."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "frame_measurement-02",
+      "shim": "The measuring, correcting and searching functions the handlers call",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's calculation functions",
+      "owned": "no",
+      "removal": "those functions are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/frame_measurement/evaluation.ld",
+          "requirement": "The link scripts give the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "frame_measurement-03",
+      "shim": "The messages' state, areas, planes and records",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's other calculation messages and the focus code",
+      "owned": "no",
+      "removal": "every reader and writer is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/frame_measurement/evaluation-shared-state.tsv",
+          "requirement": "The shared-state tables name each range and its other users."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

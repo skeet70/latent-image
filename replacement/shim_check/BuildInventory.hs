@@ -35,15 +35,15 @@ discover root = do
   constituents <- if not hasStage then pure [] else do
     tokens <- readMetadata stageBuild
     let bindings = assignments tokens
-        stages = [body | body <- calls "haskell_binary" tokens, M.lookup "name" (fields body) == Just [Literal "stage-platform"]]
+        stages = [body | body <- calls "genrule" tokens, M.lookup "name" (fields body) == Just [Literal "task43-kernel-stack"]]
     stage <- case stages of
       [body] -> pure body
-      _ -> H.failH "platform stage build declaration is missing or ambiguous"
-    let declaration = M.findWithDefault [] "data" (fields stage)
+      _ -> H.failH "the kernel stack rule is missing or ambiguous"
+    let declaration = M.findWithDefault [] "srcs" (fields stage)
     either H.failH pure (immutableInputs bindings declaration tokens)
     inputs <- either H.failH pure (resolve bindings declaration)
-    let images = [InventoryImage (take (length label - 4) label) | label <- inputs, "//" `isPrefixOf` label, ".bin" `isSuffixOf` label]
-    H.ensure (not (null images)) "platform stage declares no linked image inputs"
+    let images = [InventoryImage (take (length label - 4) label) | label <- inputs, "//" `isPrefixOf` label, ".elf" `isSuffixOf` label]
+    H.ensure (not (null images)) "the kernel stack rule names no linked image"
     pure images
   pure (BuildInventory units (sort (nub constituents)))
 

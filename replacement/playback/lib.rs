@@ -2,6 +2,9 @@
 
 mod jpeg_transaction;
 
+#[cfg(xm1_playback_telemetry)]
+mod cold_telemetry;
+
 #[path = "../vendor_protocol/playback_consumer.rs"]
 mod playback_consumer;
 #[path = "../vendor_protocol/playback_source_workspace.rs"]
@@ -36,6 +39,8 @@ fn payload_bytes(preparation: Preparation, code: PlaybackMessageCode) -> usize {
 }
 
 unsafe fn prepare(preparation: Preparation) -> i32 {
+    #[cfg(xm1_playback_telemetry)]
+    xm1_trace::initialize_recorder();
     let mut context = unsafe { NativePlaybackContext::new() };
     let code = context.message_code();
     let length = payload_bytes(preparation, code);

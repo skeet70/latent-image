@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
-use xm1_saclac_interface::calc::{AreaGeometry, Calc1Payload, CalcPayload, CaptureMeasurement, CaptureProcessing, SourceStatistics, AcquisitionGrid};
+use xm1_saclac_interface::calc::{AreaGeometry, Calc1Payload, CalcPayload, CaptureMeasurement, CaptureProcessing, SourceStatistics};
 use xm1_saclac_interface::stock::StockCallbackWord;
 use xm1_saclac_profile_records::stock::record::{group_00, group_01, group_04, group_05, group_07, group_08};
 use xm1_saclac_profile_records::stock::shared::group_27;
@@ -12,7 +12,7 @@ use crate::capture_requests::*;
 use crate::exposure::fakes::{handle, Headers, World};
 use crate::exposure::ports::{CaptureProfiles, Lens, ProfileAccess, Properties, Property};
 use crate::profile::Profile;
-use crate::requests::Peers;
+use crate::requests::{GridSource, Peers};
 use crate::stock::capture::FIRST_ELEMENT;
 
 const CALLBACK: StockCallbackWord = StockCallbackWord(0x00f2_e6b4);
@@ -74,7 +74,7 @@ impl Peers for Posts {
         Ok(())
     }
     fn calc1(&mut self, _payload: &Calc1Payload) -> Result<(), ()> { Err(()) }
-    fn store_acquisition_grid(&mut self, _grid: &AcquisitionGrid) {}
+    fn store_acquisition_grid(&mut self, _grid: GridSource<'_>) {}
 }
 
 fn processing() -> CaptureProcessing {

@@ -6,7 +6,7 @@ module Replacement.TaskStorage.Artifact
   , artifactAdmission, Admission (..), Scratch (..), ByteCount (..), FrameOffset (..)
   , InstructionAddress (..), DataOffset (..), DataRoot (..), Location (..)
   , Direction (..), Access (..), Premise (..), ReturnPaths (..)
-  , linkedBytes, rustExtent
+  , linkedBytes, rustExtent, windowBytes
   , executionPcs, guestStorePcs, sizeStorePcs, privateStorePcs
   ) where
 
@@ -63,8 +63,6 @@ canonicalSource dat image loaderA loaderB = do
   require (identityText secondary == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") "task storage loader B identity differs"
   forM_ imageWords $ \(address, expected) ->
     require (U.word32At image (fromIntegral (address - imageBase)) == expected) "task storage source instruction differs"
-  forM_ syncWords $ \(address, expected) ->
-    require (U.word32At loaderA (fromIntegral (address - 0x40000)) == expected) "task storage retained synchronization differs"
   pure (CanonicalSource dat image source imageDigest primary secondary)
 
 imageWords :: [(Word32, Word32)]
@@ -86,14 +84,6 @@ imageWords =
   , (0x725f78,0xebe471ad), (0x725f9c,0xe5913000), (0x72601c,0xe591300c)
   , (0x7260fc,0xe583487c), (0x72623c,0xebffff95)
   , (0x89ea98,0x40a10200)
-  ]
-
-syncWords :: [(Word32, Word32)]
-syncWords = zip [0x427d4,0x427d8 .. 0x42824]
-  [ 0xe1902f9f,0xe3520000,0x13e00000,0x112fff1e,0x01802f91,0xe3520000
-  , 0x0e072fba,0x03a00000,0x012fff1e,0xeafffff5,0xe3a01000,0xe1902f9f
-  , 0xe3520000,0x03e00000,0x012fff1e,0x11802f91,0xe3520000,0x0e072fba
-  , 0x03a00000,0x012fff1e,0xeafffff4
   ]
 
 branch :: Word32 -> Word32 -> Word32 -> Either String Word32
@@ -152,12 +142,18 @@ privateStorePcs :: LinkedArtifact -> [InstructionAddress]
 privateStorePcs artifact = nub [accessInstruction access | access <- admissionAccesses (artifactAdmission artifact)
   , accessDirection access == WriteWord, FrameWord _ <- [accessLocation access]]
 
-stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
-stageImage4 source@(CanonicalSource _ original _ _ _ _) artifact@(LinkedArtifact linked _ _ _ _ _) =
-  let offset = fromIntegral (transitionStart - imageBase)
-      extent = fromIntegral (transitionEnd - transitionStart)
+-- | The guest address of the retained helper window and its staged bytes: the linked image, then `nop` to the resume.
+windowBytes :: LinkedArtifact -> (Word32, B.ByteString)
+windowBytes (LinkedArtifact linked _ _ _ _ _) =
+  let extent = fromIntegral (transitionEnd - transitionStart)
       padding = B.concat (replicate ((extent - B.length linked) `div` 4) (U.putWord32 0xe320f000))
-      staged = B.take offset original <> linked <> padding <> B.drop (offset + extent) original
+  in (transitionStart, linked <> padding)
+
+stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
+stageImage4 source@(CanonicalSource _ original _ _ _ _) artifact =
+  let (start, window) = windowBytes artifact
+      offset = fromIntegral (start - imageBase)
+      staged = B.take offset original <> window <> B.drop (offset + B.length window) original
   in StagedImage4 source artifact staged
 
 stagedBytes :: StagedImage4 -> B.ByteString

@@ -128,6 +128,39 @@ core::arch::global_asm!(
 // half; `fifo_control_value`). A zero upper half replays the `orr` and continues at the store
 // 0x64c5e4 with no stack. A nonzero one is counted and recorded on the guard stack, which returns
 // the value to store; r1 and r12 are dead after the store, the flags unused.
+// S2 controls (never shipped) run first on every FIFO-control store, on Task 34: `guard_late_panel` sleeps 10
+// ticks at a time (`FUN_00723ce8`) until kernel tick 2100, holding Task 34's transfers and its panel reply past the
+// lamp's arming tick; `guard_spin_control` spins forever above Task 28's priority.
+#[cfg(guard_late_panel)]
+macro_rules! fifo_prelude { () => { concat!(
+    "push {{r0, r1, r2, r3, r12, lr}}\n",
+    "7: movw r12, #0x0800\n movt r12, #0x400c\n ldr r12, [r12]\n movw r0, #2100\n cmp r12, r0\n bhs 8f\n",
+    "mov r0, #10\n movw r12, #0x3ce8\n movt r12, #0x72\n blx r12\n b 7b\n",
+    "8: pop {{r0, r1, r2, r3, r12, lr}}\n") } }
+#[cfg(guard_spin_control)]
+macro_rules! fifo_prelude { () => { "9: b 9b\n" } }
+#[cfg(not(any(guard_late_panel, guard_spin_control)))]
+macro_rules! fifo_prelude { () => { "" } }
+// The clean path: the replayed `orr`, then the continuation. With `guard_s2_progress` it first counts itself in the
+// `FIFO_GUARD` progress row (entered and returned, the first and last kernel tick) using only the dead r1 and r12;
+// concurrent entries may lose a count.
+#[cfg(guard_s2_progress)]
+macro_rules! fifo_clean { () => { concat!(
+    "bne 5f\n orr r3, r3, r1\n",
+    "movw r12, #{fifo_low}\n movt r12, #{fifo_high}\n",
+    "ldr r1, [r12]\n add r1, r1, #1\n str r1, [r12]\n str r1, [r12, #4]\n cmp r1, #1\n",
+    "movw r1, #0x0800\n movt r1, #0x400c\n ldr r1, [r1]\n streq r1, [r12, #8]\n str r1, [r12, #12]\n",
+    "ldr pc, 3f\n5:\n") } }
+#[cfg(not(guard_s2_progress))]
+macro_rules! fifo_clean { () => { "orreq r3, r3, r1\n ldreq pc, 3f\n@ {fifo_low} {fifo_high}\n" } }
+#[cfg(guard_s2_progress)]
+const FIFO_ROW: u32 = {
+    use xm1_trace_wire::display_progress::*;
+    ALIAS | (BASE + ENTRY_ROW_BYTES * FIFO_GUARD)
+};
+#[cfg(not(guard_s2_progress))]
+const FIFO_ROW: u32 = 0;
+
 #[cfg(all(not(guard_issuers_only), not(guard_fifo_forced)))]
 const _: () = assert!(symbol_is(19, "xm1_c1_guard_fifo_control"));
 #[cfg(all(not(guard_issuers_only), not(guard_fifo_forced)))]
@@ -138,9 +171,9 @@ core::arch::global_asm!(
     ".type xm1_c1_guard_fifo_control,%function",
     ".p2align 2",
     "xm1_c1_guard_fifo_control:",
+    fifo_prelude!(),
     "lsrs r12, r1, #16",
-    "orreq r3, r3, r1",
-    "ldreq pc, 3f",
+    fifo_clean!(),
     "push {{r4, r5}}",
     "mrs r4, cpsr",
     "cpsid if",
@@ -170,6 +203,8 @@ core::arch::global_asm!(
     "3: .word 0x0064c5e4",
     ".size xm1_c1_guard_fifo_control, . - xm1_c1_guard_fifo_control",
     stack = const GUARD_STACK_BYTES,
+    fifo_low = const FIFO_ROW & 0xffff,
+    fifo_high = const FIFO_ROW >> 16,
 );
 
 trampolines!(
@@ -245,6 +280,11 @@ pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i
     // SAFETY: the trampoline's eight saved words.
     let word = |slot: usize| unsafe { core::ptr::read(frame.add(slot)) };
     let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(7), stack: word(5) + 8 };
+    #[cfg(guard_s2_progress)]
+    if crate::symbol_is(index as usize, "xm1_c1_guard_fifo_control") {
+        use xm1_trace_wire::display_progress::*;
+        unsafe { core::ptr::write_volatile((ALIAS | (BASE + GUARD_LAST_RESIDUE)) as *mut u32, word(1)); }
+    }
     refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }
 

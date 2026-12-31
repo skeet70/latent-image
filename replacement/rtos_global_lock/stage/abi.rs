@@ -15,11 +15,21 @@ pub extern "C" fn xm1_rtos_global_lock_try(word: u32, stamp: u32) -> i32 {
     unsafe { helper_try(LockWord::from_argument(word).address().0, stamp) }
 }
 
+#[cfg(not(feature = "lock-leak-control"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.global_lock_release"]
 pub extern "C" fn xm1_rtos_global_lock_release(word: u32) -> i32 {
     unsafe { helper_release(LockWord::from_argument(word).address().0) }
+}
+
+/// K6's lock-leak control: the root branches to `xm1_k6_release_control`, which skips one release.
+#[cfg(feature = "lock-leak-control")]
+#[unsafe(naked)]
+#[no_mangle]
+#[link_section = ".text.global_lock_release"]
+pub unsafe extern "C" fn xm1_rtos_global_lock_release(_word: u32) -> i32 {
+    naked_asm!("b xm1_k6_release_control")
 }
 
 #[no_mangle]
@@ -48,6 +58,7 @@ pub unsafe extern "C" fn helper_try(_word: u32, _stamp: u32) -> i32 {
     )
 }
 
+#[cfg(not(feature = "mutant-release-keeps-word"))]
 #[unsafe(naked)]
 #[no_mangle]
 #[link_section = ".text.global_lock_helper_release"]
@@ -64,6 +75,22 @@ pub unsafe extern "C" fn helper_release(_word: u32) -> i32 {
         "bne 1b",
         "dmb sy",
         "mov r0, #0",
+        "bx lr",
+    )
+}
+
+/// The native mutant: a held word reports a committed release without being cleared.
+#[cfg(feature = "mutant-release-keeps-word")]
+#[unsafe(naked)]
+#[no_mangle]
+#[link_section = ".text.global_lock_helper_release"]
+pub unsafe extern "C" fn helper_release(_word: u32) -> i32 {
+    naked_asm!(
+        "ldrex r2, [r0]",
+        "clrex",
+        "cmp r2, #0",
+        "mvneq r0, #0",
+        "movne r0, #0",
         "bx lr",
     )
 }

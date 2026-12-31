@@ -13,7 +13,7 @@ import qualified Data.Text.Encoding as TE
 import Foreign.C.Types (CInt (..), CLong (..), CSize (..))
 import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesPathExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
-import System.Environment (getArgs, getEnvironment, getExecutablePath)
+import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>), takeDirectory, takeFileName)
 import System.IO (IOMode (ReadMode, ReadWriteMode, WriteMode), SeekMode (AbsoluteSeek), hClose, hFlush, hSeek, hSetFileSize, openTempFile, stdout, withBinaryFile)
@@ -132,7 +132,8 @@ main = do
 runFixtures :: FilePath -> IO ()
 runFixtures argument = do
   executable <- canonicalizePath argument
-  base <- getTemporaryDirectory
+  -- The shell puts TMPDIR under private-data, which the tool protects.
+  base <- maybe getTemporaryDirectory canonicalizePath =<< lookupEnv "TEST_TMPDIR"
   bracket (do (name, handle) <- openTempFile base "storage-maintenance-tests"; hClose handle; removeFile name; createDirectory name; canonicalizePath name) removeDirectoryRecursive $ \workspace -> do
     let fresh name action = do
           let root = workspace </> name

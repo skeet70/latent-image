@@ -1,0 +1,95 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_TESTS = glob(["src/*_tests.rs"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    out = "arm/libxm1_hdmi.rlib",
+    data = _SOURCES,
+)
+
+genrule(
+    name = "host-tests",
+    srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
+    outs = ["host-tests.passed"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O -C debug-assertions=on --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
+    name = "host-calibration",
+    srcs = ["//replacement/calibration_liveview:src/lib.rs", "//replacement/calibration_liveview:src/publication.rs"],
+    outs = ["host/libcalibration_liveview.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=calibration_liveview $(location //replacement/calibration_liveview:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
+    name = "host-scanout",
+    srcs = ["//replacement/display_scanout:src/lib.rs", "//replacement/display_scanout:core-sources", ":host-calibration"],
+    outs = ["host/libdisplay_scanout.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=display_scanout --extern calibration_liveview=$(location :host-calibration) $(location //replacement/display_scanout:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+stock_compare(
+    name = "hdmi-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    crate_sources = _SOURCES + ["compare/shared.rs"],
+    extern_crates = {
+        "calibration_liveview": ":host-calibration",
+        "display_scanout": ":host-scanout",
+    },
+    main = "compare/main.rs",
+)
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_hdmi_image",
+    data = ["image/stock.rs"],
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_hdmi": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_television_task",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+stock_compare(
+    name = "hdmi-image-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    crate_sources = _SOURCES + ["compare/shared.rs"],
+    main = "compare/image.rs",
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["image/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "in-place.ld", "shims.json", "unsafe-boundary.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

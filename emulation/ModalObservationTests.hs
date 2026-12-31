@@ -24,6 +24,7 @@ import EmulatorUsb (BridgeExchange, EmulatorStart (..), TraceHit (..), TraceHitC
 import Emulation.Sha256 (sha256, sha256Hex)
 import Emulation.UiTrajectory (checkModalObserverConfiguration, decodeTrajectories)
 import Emulation.RenderStackDiagnostic
+import Replacement.RuntimeHelpers.CopyRoutine (CopyRoutine (..), ownedCopy, stockCopy)
 import Replacement.ModalRuntime.RenderStackEvidence (StackAddress (..))
 import qualified FujiAF.RamPush as Ram
 import qualified RamPushLayout as Layout
@@ -1301,11 +1302,14 @@ runtimeBindingTests ownedInputs = do
         , ("missing settings reloads",set "lifetime" (case lifetime of Object fields -> Object (KM.delete "settings_reloads" fields); other -> other) declaration)
         , ("unaligned reload call",changeReload "call" (Number 0x006309ee))
         , ("reload return equal to its call",changeReload "return" (Number 0x006309ec))
-        , ("unaligned reload copy store",changeReload "copy_store" (Number 0x00722136))
+        , ("unaligned copy store",changeStore "pc" (Number 0x00722136))
+        , ("copy store of three bytes",changeStore "width" (Number 3))
+        , ("repeated copy store",changeLifetime "settings_copy_stores" (array (replicate 2 stockStore)))
+        , ("reload naming its own copy store beside the declared ones",changeReload "copy_store" (Number 0x00722134))
         , ("reload target before the settings block",changeReload "target" (array [Number 0x0096cc60, Number 0x0096cd8c]))
         , ("reload target past the settings block",changeReload "target" (array [Number 0x0096cc74, Number 0x0096ce28]))
         , ("empty reload target",changeReload "target" (array [Number 0x0096cc74, Number 0x0096cc74]))
-        , ("reload copy store inside the setter",changeReload "copy_store" (Number 0x0062ff54))
+        , ("copy store inside the setter",changeStore "pc" (Number 0x0062ff54))
         , ("reload call inside the runtime",changeReload "call" (Number 0x10000))
         , ("repeated reload sites",changeLifetime "settings_reloads" (array (replicate 2 stockReload)))
         , ("unknown reload key",changeLifetime "settings_reloads" (array [set "writer" (String "reload") stockReload]))
@@ -1313,6 +1317,8 @@ runtimeBindingTests ownedInputs = do
         ]
       stockReload = case get "settings_reloads" lifetime of Array entries | entry : _ <- foldr (:) [] entries -> entry; _ -> Null
       changeReload key value = changeLifetime "settings_reloads" (array [set key value stockReload])
+      stockStore = object ["pc" .= (0x00722134 :: Word32), "width" .= (2 :: Int)]
+      changeStore key value = changeLifetime "settings_copy_stores" (array [set key value stockStore])
   request <- either (error . ("lifetime declaration fixture: " ++)) pure (parseModalBeginRequest declaration)
   check "typed lifetime request preserves source images and physical vector order" (modalBeginRequestJson request == declaration)
   mapM_ (\(label,value) -> check ("lifetime request refuses " ++ label) (isLeft (parseModalBeginRequest value))) malformedDeclarations
@@ -1756,6 +1762,36 @@ runtimeBindingTests ownedInputs = do
     (not (settingsCompletesWith 8 0 1 (reloadWatch (headerCopy 0x006309ec 0))))
   check "the header reload does not admit a body halfword after its return"
     (not (settingsCompletesWith 9 0 2 (reloadWatch (headerCopy 0x0062fef0 0 ++ [reloadStore 0 0x0096cc74]))))
+  -- The rows of an owned image: its byte copy stores words where both sides are aligned.
+  let requestWith routine =
+        let declared = modalBeginRequestJson scopedRequest
+        in parseModalBeginRequest (set "lifetime" (set "settings_copy_stores" (settingsCopyStoresJson (copyStores routine)) (get "lifetime" declared)) declared)
+      storeFrom pc width before value address = set "pc" (Number pc) (set "value" (Number value) (set "before" (array (map Number before))
+        (cpu 0 address address width 100)))
+      word pc = storeFrom pc 4 [0x20, 0x20, 0x20, 0x20]
+      half pc = storeFrom pc 2 [0x20, 0x20]
+      writesOf routine middle = do
+        declared <- requestWith routine
+        parseFinalModalWatch (reloadWatch ([fetchOn 0 0x006309ec] ++ middle ++ [fetchOn 0 0x006309f0])) >>= completedSettingsWrites declared
+      stockWrites = writesOf stockCopy [half 0x00722134 0x2020 0x0096cc74, half 0x00722134 0xa9c9 0x0096cc76]
+      ownedWrites = writesOf ownedCopy [word 0x007220cc 0xa9c92020 0x0096cc74]
+      ownedHalfwords = writesOf ownedCopy [half 0x00722150 0x2020 0x0096cc74, half 0x00722150 0xa9c9 0x0096cc76]
+      equalWrites left right = either (const False) (const True) (do { a <- left; b <- right; compareSettingsWrites a b })
+  check "stock's reload stores are admitted for the stock copy" (fmap length stockWrites == Right 1)
+  check "the owned copy's word store is admitted for the owned copy" (fmap length ownedWrites == Right 1)
+  check "a word reload equals stock's halfword reload of the same bytes" (equalWrites stockWrites ownedWrites)
+  check "the owned copy's halfword reload equals stock's" (equalWrites stockWrites ownedHalfwords)
+  check "a word reload with one differing byte fails comparison"
+    (not (equalWrites stockWrites (writesOf ownedCopy [word 0x007220cc 0xa8c92020 0x0096cc74])))
+  check "a word reload that changes one more byte fails comparison"
+    (not (equalWrites stockWrites (writesOf ownedCopy [word 0x007220cc 0xa9c92021 0x0096cc74])))
+  mapM_ (\(label, result) -> check ("a settings reload refuses " ++ label) (isLeft result))
+    [ ("stock's store PC in the owned copy", writesOf ownedCopy [half 0x00722134 0xa9c9 0x0096cc74])
+    , ("the owned copy's store PC in stock", writesOf stockCopy [half 0x00722150 0xa9c9 0x0096cc74])
+    , ("an owned load PC", writesOf ownedCopy [word 0x007220c8 0xa9c92020 0x0096cc74])
+    , ("a declared store of another width", writesOf ownedCopy [half 0x007220cc 0xa9c9 0x0096cc74])
+    , ("a word past the cursor", writesOf ownedCopy [word 0x007220cc 0xa9c92020 0x0096cc78])
+    , ("a skipped word", writesOf ownedCopy [word 0x007220cc 0x20202020 0x0096cc74, word 0x007220d4 0xa9c92020 0x0096cc7c]) ]
   check "a fetch row beside a reload site refuses" (not (settingsCompletesWith 0 0 0 (reloadWatch [fetchOn 0 0x006309f4])))
   check "a reload call and return fetch pair without stores completes" (settingsCompletesWith 0 0 0 (reloadWatch [fetchOn 1 0x006309ec, fetchOn 1 0x006309f0]))
   let settingsWrite writer address value = object ["writer" .= (writer :: String), "instructions" .= (1 :: Int), "pc" .= (0x0062ff54 :: Word32)
@@ -1767,7 +1803,7 @@ runtimeBindingTests ownedInputs = do
   check "a reordered owned settings sequence fails comparison"
     (isLeft (compareSettingsWrites stockSequence (sequenceOf [settingsWrite "reload" 0x0096ccd2 0xc9, settingsWrite "setter" 0x0096ccca 0x21])))
   check "an extra owned settings write fails comparison"
-    (isLeft (compareSettingsWrites stockSequence (sequenceOf [settingsWrite "setter" 0x0096ccca 0x21, settingsWrite "reload" 0x0096ccd2 0xc9, settingsWrite "setter" 0x0096ccca 0x20])))
+    (isLeft (compareSettingsWrites stockSequence (sequenceOf [settingsWrite "setter" 0x0096ccca 0x21, settingsWrite "reload" 0x0096ccd2 0xc9, settingsWrite "setter" 0x0096ccca 0x22])))
   check "a different owned settings value fails comparison"
     (isLeft (compareSettingsWrites stockSequence (sequenceOf [settingsWrite "setter" 0x0096ccca 0x21, settingsWrite "reload" 0x0096ccd2 0xc8])))
   check "a missing owned reload write fails comparison"

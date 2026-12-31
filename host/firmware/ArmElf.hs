@@ -16,6 +16,7 @@ module ArmElf
   , directBranchTarget
   , parseElf
   , globalSymbols
+  , thumbCode
   , sectionWritable
   , sectionExecutable
   , sectionAllocated
@@ -278,6 +279,14 @@ addressRelocations elf = concat <$> (mapM resolveTable =<< relocationTables elf)
             pure (reference ((immediate content `shiftL` 16) .|. immediate lower) DataReference)
           _ -> Left ("unsupported ARM address relocation: " ++ show kind)
   branchTarget site content = maybe (Left "ARM branch relocation does not contain a direct branch") Right (directBranchTarget site content)
+
+-- | The lowest address the symbols mark as Thumb code: a `$t` mapping symbol or a function with bit 0 set.
+thumbCode :: Elf -> Maybe Word32
+thumbCode elf = case [symbolValue s .&. 0xfffffffe | s <- elfSymbols elf, symbolSection s /= Undefined, marked s] of
+  [] -> Nothing
+  addresses -> Just (minimum addresses)
+ where
+  marked s = symbolName s == "$t" || take 3 (symbolName s) == "$t." || symbolKind s == FunctionSymbol && testBit (symbolValue s) 0
 
 directBranchTarget :: Word32 -> Word32 -> Maybe Word32
 directBranchTarget address word

@@ -30,6 +30,10 @@ module Replacement.PropertyService.Oracle
   , variantTag
   , variantNote
   , configVariantsOf
+  , Home (..)
+  , FocusChoice (..)
+  , focusChoices
+  , focusOperations
   , ConfigRead (..)
   , configReads
   , configVariants
@@ -370,8 +374,8 @@ withConfigVariants owned fx = fx {fixtureConfigVariants = configVariants (config
 
 -- | The shared fixture, or one with a changed window: `TailWindow` sets the defaults-table byte at
 -- 0x81b075, the high byte of 0x1e6's halfword default, to 0x5a; `ConfigV1`-`ConfigV3` replace the
--- configuration image.
-data FixtureVariant = CanonicalFixture | TailWindow | ConfigV1 | ConfigV2 | ConfigV3 deriving (Eq, Ord, Show, Enum, Bounded)
+-- configuration image; `BanksZero` and `BanksOnes` fill the banks, and the previous-value image with the complement.
+data FixtureVariant = CanonicalFixture | TailWindow | ConfigV1 | ConfigV2 | ConfigV3 | BanksZero | BanksOnes deriving (Eq, Ord, Show, Enum, Bounded)
 
 configVariantsOf :: [FixtureVariant]
 configVariantsOf = [ConfigV1, ConfigV2, ConfigV3]
@@ -380,10 +384,13 @@ variantFixture :: Fixture -> FixtureVariant -> Fixture
 variantFixture fx variant = case variant of
   CanonicalFixture -> fx
   TailWindow -> fx {fixtureTailDefaults = replaceByte 1 0x5a (fixtureTailDefaults fx)}
+  BanksZero -> filled 0
+  BanksOnes -> filled 0xff
   _ -> case drop (fromEnum variant - fromEnum ConfigV1) (fixtureConfigVariants fx) of
     config : _ -> fx {fixtureConfig = config}
     [] -> fx
   where
+    filled byte = fx {fixtureBanks = B.map (const byte) (fixtureBanks fx), fixturePrevious = B.map (const (complement byte)) (fixturePrevious fx)}
     replaceByte at value bytes = B.take at bytes <> B.singleton value <> B.drop (at + 1) bytes
 
 variantTag :: FixtureVariant -> String
@@ -393,12 +400,62 @@ variantTag variant = case variant of
   ConfigV1 -> "config-v1"
   ConfigV2 -> "config-v2"
   ConfigV3 -> "config-v3"
+  BanksZero -> "zeros"
+  BanksOnes -> "ones"
 
 variantNote :: FixtureVariant -> String
 variantNote variant = case variant of
   CanonicalFixture -> "the shared fixture with image4's defaults windows"
   TailWindow -> "defaults-table byte 0x81b075 set to 0x5a, so 0x1e6's halfword default differs from its low byte"
+  BanksZero -> "every bank byte 0 and every previous-value byte 0xff"
+  BanksOnes -> "every bank byte 0xff and every previous-value byte 0"
   _ -> "configuration image " ++ show (fromEnum variant - fromEnum ConfigV1 + 1) ++ " of 3, chosen so the stock leaves, gate bytes and configuration defaults take outcomes the stream and the earlier variants do not"
+
+-- | Where a field lies: the bank's 16 header bytes, the rest of the bank, or a slot record.
+data Home = HeaderHome | BankHome | RecordHome deriving (Eq, Ord, Show)
+
+data FocusChoice = FocusChoice { focusProperty :: PropertyId, focusReason :: String } deriving (Eq, Ord, Show)
+
+-- | One property for each home, width and bit range, preferring one whose container another property shares; then the
+-- halfwords and the ends of each home and of the tables.
+focusChoices :: [Property] -> [FocusChoice]
+focusChoices classified = shapes ++ halves ++ ends ++ outer
+  where
+    fields = [(home, at, width, bits, identifier) | Property identifier _ _ (Owned owned) <- classified, (home, at, width, bits) <- places owned]
+    places owned = case owned of
+      OwnedField arm -> [placeOf arm]
+      OwnedReadOnlyField arm -> [placeOf arm]
+      OwnedSlotField (SlotArm (BankBranch (BankOffset at) width bits _) (RecordBranch (RecordOffset inside) width' bits') _ _ _) ->
+        [(bankHome at, fromIntegral at, width, bits), (RecordHome, fromIntegral inside, width', bits')]
+      OwnedWriteOnlyPair arm -> [(bankHome at, fromIntegral at, Byte, BitRange 0 8) | BankOffset at <- [pairFirst arm, pairSecond arm]]
+      OwnedUnassigned -> []
+    placeOf (FieldArm (BankOffset at) width bits _ _ _) = (bankHome at, fromIntegral at :: Int, width, bits)
+    bankHome at = if at < 16 then HeaderHome else BankHome
+    shared (home, at, width, _, identifier) = or
+      [other /= identifier && home' == home && at' < at + widthBytes width && at < at' + widthBytes width' | (home', at', width', _, other) <- fields]
+    shapes =
+      [ FocusChoice identifier (unwords ["shape", show home, show width, "bit", show lsb, "count", show count, if shared chosen then "shared" else "alone"])
+      | ((home, width, BitRange lsb count), members) <- M.toList (M.fromListWith (flip (++)) [((home, width, bits), [f]) | f@(home, _, width, bits, _) <- fields])
+      , chosen@(_, _, _, _, identifier) : _ <- [filter shared members ++ members]
+      ]
+    halves = [FocusChoice identifier "halfword" | (_, _, Half, _, identifier) <- fields]
+    ends = concat
+      [ [FocusChoice first ("first field of " ++ show home), FocusChoice final ("last field of " ++ show home)]
+      | (home, members) <- M.toList (M.fromListWith (++) [(home, [(at, identifier)]) | (home, at, _, _, identifier) <- fields])
+      , let first = snd (minimum members); final = snd (maximum members)
+      ]
+    outer = [FocusChoice (PropertyId 0) "refused id", FocusChoice (PropertyId 646) "refused id", FocusChoice (PropertyId 1) "lowest id", FocusChoice (PropertyId 645) "highest id"]
+
+-- | Live and default reads and the four plain sets. Only a slot field takes other slots than 0 and 1.
+focusOperations :: Standing -> [Operation]
+focusOperations standing =
+  [Get bank mode slot | bank <- banks, mode <- [LiveRead, DefaultRead], slot <- slots]
+    ++ [Set bank slot choice | bank <- banks, slot <- slots, choice <- [SetZero, SetFieldMax, SetAllOnes, SetDefaultRequest]]
+  where
+    banks = [minBound .. maxBound]
+    slots = case standing of
+      Classified (Owned (OwnedSlotField _)) -> slotArguments
+      _ -> take 2 slotArguments
 
 stream :: Int -> Word32 -> B.ByteString
 stream count seed = B.pack (take count (map (\x -> fromIntegral (x `shiftR` 24) :: Word8) (drop 1 (iterate step seed))))

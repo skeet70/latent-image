@@ -28,6 +28,7 @@ arm-auto-act [--wait-for-device] [OUTDIR]
 commit-f7-enable REFERENCE_BIN [OUTDIR]
 commit-f7-restore REFERENCE_BIN [OUTDIR]
 read-ram PLAN_JSON [--repeat N --interval-ms M] [OUTDIR]
+watch-ram PLAN_JSON --seconds N [OUTDIR]
 probe-sd-host [--repeat N --interval-ms M] [OUTDIR]
 read-bulk ADDRESS LENGTH [OUTDIR]
 ram-push MANIFEST [OUTDIR]
@@ -195,6 +196,8 @@ devenv shell -- bazel run //transport:camera -- rehearse read-ram "$PWD/private-
 devenv shell -- bazel run //transport:camera -- read-ram "$PWD/private-data/read-plans/read-ram-first.json"
 devenv shell -- bazel run //transport:camera -- read-ram "$PWD/private-data/read-plans/read-ram-first.json" --repeat 60 --interval-ms 1000
 ```
+
+**`watch-ram PLAN_JSON --seconds N`** opens `read-ram`'s session over a plan of 1 to 4 windows of 1 to 16 bytes and reads them round after round, without a pause, until N seconds (1..120) are over or a read fails. A read that the USB provider reports as failed, after at least one complete round, ends the watch without an error, because the command is for words that change while the camera switches off; cleanup stages that fail after it are named in the result line, and a transfer that never came back is reported as `call outstanding, cut the supply`. A reply with a wrong status or echo, a failure in the first round and a fault of the host stop the session with an error. `WATCHING` appears on stdout after the first complete round. `OUTDIR/rounds.v1` has one line per round: schema version, round number, its start on the monotonic nanosecond clock, and for each window the address, the reply's arrival and the bytes in hex; a round that a failed read cut short keeps the windows it has. `outgoing.v1` holds one round's frames, durable before the first round, and every round sends them again. `rounds.v1` is synced when the loop ends, so a crash of the host can lose its lines; a crash of the tool cannot. `read-ram` syncs its journal around every transfer, which took most of the 133 to 163 ms per window on Body B on 2026-12-30.
 
 **`probe-sd-host`** is the `read-ram` session over a fixed list of four windows in the SD slot's host controller at `0xfff50000`, one request each per pass, one pass unless `--repeat` is given: `+0x00..+0x1f` (32 bytes: DMA address, block size and count, argument, transfer mode and command, response), `+0x24..+0x29` (present state, host and power control), `+0x2c..+0x3b` (clock, timeout and reset control, interrupt and error status and enables) and `+0x3e..+0x3f` (host control 2). The windows cover only offsets the boot ROM ([window map](../reports/bootrom-window.md) sections 1 and 3) or the application driver accesses, at the standard SD host register offsets. No window covers the `+0x20` buffer data port, where a read consumes FIFO data; `read-ram` refuses all four windows. The function 2 handler copies with byte loads (`0x647b1c`, `ldrb`), and the ROM byte-loads `+0x28`, `+0x29`, `+0x2e` and `+0x2f` of this block; a byte load of the other offsets is not yet observed on this body, and a hang would need a supply cut. Captures go to `ram/000-fff50000.bin`, `ram/000-fff50024.bin`, `ram/000-fff5002c.bin` and `ram/000-fff5003e.bin`.
 

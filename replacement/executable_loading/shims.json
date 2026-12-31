@@ -13,33 +13,17 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/executable_loading:resident-task60",
           "kind": "export",
           "symbols": [
-            "xm1_loading_cancel",
             "xm1_loading_configure",
             "xm1_loading_initialize",
             "xm1_loading_legacy_cancel",
             "xm1_loading_legacy_request",
-            "xm1_loading_request",
-            "xm1_loading_request_sync",
             "xm1_loading_startup"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The one bank links the loading owner with the fujimod loading configuration, which is emulation-only: production startup timeout and a qualification drain. stage-saclac publishes the 0x73ac74/0x73ac94/0x73aca4 veneers into these bodies. The composition supplies schema2 configuration whose stock-wrapper timeout is the Root startup caller policy in milliseconds; each posted request converts its caller's timeout once through the timer contract into one finite absolute deadline and carries it unchanged through read and cleanup. A published completion latch answers as stock flashloader_request/cancel do, without posting. No duration, default or cleanup budget is fitted by the library.",
-          "retained_targets": []
-        },
-        {
-          "kind": "reference-only",
-          "symbols": [
-            "xm1_loading_configuration",
-            "xm1_loading_deadline_after_ms",
-            "xm1_loading_observe_completion",
-            "xm1_loading_ready",
-            "xm1_loading_wait_channel"
-          ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "No linked caller reaches these Rust-API entries, so the bank link drops them."
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The resident loader links the loading owner with the resident loading configuration: production startup timeout and drain kind 0. The stage tool publishes the 0x73ac74/0x73ac94/0x73aca4 veneers into these bodies. The composition supplies schema2 configuration whose stock-wrapper timeout is the Root startup caller policy in milliseconds; each posted request converts its caller's timeout once through the timer contract into one finite absolute deadline and carries it unchanged through read and cleanup. A published completion latch answers as stock flashloader_request/cancel do, without posting. No duration, default or cleanup budget is fitted by the library."
         }
       ],
       "predicates": {
@@ -58,6 +42,7 @@
       "state": "required",
       "evidence": [
         {
+          "image": "//replacement/executable_loading:resident-task60",
           "kind": "retained-import",
           "symbols": [
             "xm1_loading_create_channel",
@@ -68,13 +53,11 @@
             "xm1_loading_wait_reserved",
             "xm1_loading_signal_reserved"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "Queue60 keeps the stock dispatch_create_channel geometry (0x30 messages of 16 bytes); each message carries (request id, kind) and the 24-byte envelope is the owned per-command record XM1_LOADING_ENVELOPES. Task startup preserves the nine reserved completion semaphores and task-id publication.",
-          "image": "//replacement/saclac:saclac-image",
-          "retained_targets": []
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "Queue60 keeps the stock dispatch_create_channel geometry (0x30 messages of 16 bytes); each message carries (request id, kind) and the 24-byte envelope is the owned per-command record XM1_LOADING_ENVELOPES. Task startup preserves the nine reserved completion semaphores and task-id publication."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/executable_loading:resident-task60",
           "kind": "export",
           "symbols": [
             "XM1_LOADING_DEADLINE_CALLS",
@@ -82,9 +65,8 @@
             "XM1_LOADING_LEGACY_TIMEOUT_MS",
             "xm1_loading_task"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The task-60 entry the bank stack check budgets, and the envelope, formed-deadline-count and stock-wrapper timeout words the runtime contract reads by symbol.",
-          "retained_targets": []
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The Task60 entry and plain reporter, final notice intent before queue submission, and the worker's final-prefix receipt on re-entry before its next receive. The receipt records the observed done mask, not release or companion status."
         }
       ],
       "predicates": {
@@ -103,44 +85,113 @@
       "state": "required",
       "evidence": [
         {
+          "image": "//replacement/executable_loading:resident-task60",
           "kind": "retained-import",
           "symbols": [
-            "xm1_loading_segment",
-            "xm1_loading_extents",
-            "xm1_loading_mode",
-            "xm1_loading_plain_progress",
-            "xm1_loading_take",
-            "xm1_loading_give",
             "xm1_loading_delay",
-            "xm1_loading_cache",
-            "xm1_loading_action1",
-            "xm1_loading_action2",
-            "xm1_loading_section3",
-            "xm1_loading_selected",
-            "xm1_loading_region",
-            "xm1_loading_initialize_storage",
-            "xm1_loading_register_completion",
+            "xm1_loading_mode",
             "xm1_loading_release_task",
             "xm1_loading_sleep",
-            "xm1_loading_auxiliary",
-            "xm1_loading_fill_request",
-            "xm1_loading_fill_done",
-            "xm1_loading_fill_flag"
-          ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The DMA unit is 0x20000 bytes; plain backing 0x360000 and image5 staging 0x2e0000 bytes; 0x100000 is a controller budget. Producers use stock segment ids 5 (image5) and 6 (plain); the plain progress reporter is the source-inspected void ABI at 0x73b924. NAND and decoder are owned and linked in the same bank.",
-          "image": "//replacement/saclac:saclac-image",
-          "retained_targets": []
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "export",
-          "symbols": [
             "xm1_power_resource_route_request"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The NAND pin claim links power services' owned resource-route body into the bank; the native harness binds the stock route at 0x6499d0 instead.",
-          "retained_targets": []
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The DMA unit is 0x20000 bytes; plain backing 0x360000 and image5 staging 0x2e0000 bytes; 0x100000 is a controller budget. Producers use stock segment ids 5 (image5) and 6 (plain). Rust owns plain high-water and extent selection; the stock trace and queue-95 sender remain, and the send status is not read completion. NAND and decoder are owned and linked in the same bank."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "executable_loading-ladder-imports",
+      "shim": "Stock functions and data the link scripts of the camera image's links name",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock code and data at their own addresses",
+      "owned": "partly",
+      "removal": "the named stock code is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/executable_loading:resident-task60",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_loading_lookup_resource",
+            "xm1_loading_read_adjustment",
+            "xm1_loading_read_indexed",
+            "xm1_loading_read_resource",
+            "xm1_loading_read_template",
+            "xm1_loading_resident_image5",
+            "xm1_loading_resident_plain",
+            "xm1_lower_read_clean_invalidate",
+            "xm1_lower_read_clock_mask",
+            "xm1_lower_read_clock_restore",
+            "xm1_power_semaphore_signal",
+            "xm1_power_semaphore_wait",
+            "xm1_resident_boundary_receipt_uncached"
+          ],
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The linked symbols and references of this image."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "executable_loading-ladder-publication",
+      "shim": "Entries and labels of the camera image's links of this unit",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers of the replaced addresses",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/executable_loading:resident-task60",
+          "kind": "publication",
+          "symbols": [
+            "__resident_body_end",
+            "__resident_body_start",
+            "__resident_boundary_receipt_end",
+            "__resident_boundary_receipt_start",
+            "__resident_bss_end",
+            "__resident_bss_start",
+            "xm1_loading_configuration",
+            "xm1_loading_observe_completion"
+          ],
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The linked symbols and references of this image."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "executable_loading-ladder-references",
+      "shim": "Stock code and data the camera image's links of this unit reference",
+      "kind": "retained stock seam in assembly",
+      "other_side": "stock code and data at their own addresses",
+      "owned": "partly",
+      "removal": "the referenced stock code is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/executable_loading:resident-task60",
+          "kind": "retained-entry",
+          "symbols": [],
+          "contract": "replacement/executable_loading/resident.ld",
+          "requirement": "The linked symbols and references of this image.",
+          "retained_targets": [
+            13997552,
+            22902268
+          ]
         }
       ],
       "predicates": {

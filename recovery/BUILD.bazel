@@ -195,6 +195,7 @@ haskell_test(
 haskell_library(
     name = "sd-boot-card",
     srcs = ["SdBootCard.hs"],
+    visibility = ["//emulation:__pkg__"],
     ghcopts = [
         "-Wall",
         "-Werror",
@@ -208,10 +209,67 @@ haskell_library(
     ],
 )
 
-# The only command that writes a device is `write`, which a person runs with the card in a host reader.
+haskell_library(
+    name = "sd-telemetry-journal",
+    srcs = ["JournalTable.hs", "PlaybackJournal.hs", "StartupJournal.hs"],
+    src_strip_prefix = ".",
+    visibility = ["//replacement/root_task:__pkg__", "//recovery:__pkg__"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":sd-boot-card",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/fixed_image:contract",
+        "//replacement/trace:trace-lib",
+        "//replacement/witness:helper-check",
+        "//replacement/witness:lock-holder",
+    ],
+)
+
+haskell_library(
+    name = "card-area",
+    srcs = ["CardArea.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+        "//replacement/settings_file:area-check",
+    ],
+)
+
+haskell_test(
+    name = "card-area-tests",
+    size = "small",
+    srcs = ["CardAreaTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-XGHC2021",
+    ],
+    deps = [
+        ":card-area",
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+# The commands that write a device are `write`, `journal-write` and `settings-repair`, which a person runs with the card in
+# a host reader.
 haskell_binary(
     name = "prepare-sd-boot-card",
     srcs = ["PrepareSdBootCard.hs"],
+    main_file = "PrepareSdBootCard.hs",
     ghcopts = [
         "-Wall",
         "-Werror",
@@ -220,13 +278,18 @@ haskell_binary(
         "-threaded",
     ],
     deps = [
+        ":card-area",
         ":sd-boot-card",
+        ":sd-telemetry-journal",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
         "//host:process",
+        "//replacement/fixed_image:contract",
     ],
 )
 
@@ -249,6 +312,22 @@ haskell_test(
         "//host:host-support",
         "//host:unix",
         "//host/firmware:boot-card",
+    ],
+)
+
+haskell_test(
+    name = "startup-journal-tests",
+    size = "small",
+    srcs = ["StartupJournalTests.hs"],
+    main_file = "StartupJournalTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":sd-telemetry-journal",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/fixed_image:contract",
     ],
 )
 

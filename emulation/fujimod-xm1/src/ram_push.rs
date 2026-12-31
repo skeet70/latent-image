@@ -32,10 +32,10 @@ use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope
 use serde::{Deserialize, Serialize};
 use fujimod_emulator_devices::Device;
 use fujimod_emulator_devices::exr2::clock::Clocks;
+use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
-use fujimod_emulator_exr2_serial::spi::SpiController;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -550,6 +550,9 @@ enum Request {
     BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
+    /// Plugs in a declared television. `blocks` is its capability blocks in hexadecimal.
+    TelevisionIn { blocks: String, #[serde(default)] answer: Answer },
+    TelevisionOut,
     /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
     Enumerate,
     TraceSites { sites: BTreeMap<String, String>, #[serde(default)] reads: BTreeMap<String, Vec<SiteRead>>,
@@ -622,6 +625,10 @@ enum Request {
     /// Switches POWER OFF and runs to the stock terminal; afterwards only reads, `watch-end`,
     /// `nand-export` and `finish` are admitted.
     PowerOff { budget_instructions: u64 },
+    /// Switches POWER OFF before the guest's next instruction. From then on a transfer that fails answers `failed`.
+    SwitchOff,
+    /// The board tick and what stopped the machine, also after its supply ended.
+    BoardClock,
     Finish,
 }
 
@@ -633,6 +640,8 @@ enum RequestKind {
     BackupExport,
     Transfer,
     Cable,
+    TelevisionIn,
+    TelevisionOut,
     Enumerate,
     TraceSites,
     TraceHits,
@@ -686,6 +695,8 @@ enum RequestKind {
     UiState,
     SnapshotDrop,
     PowerOff,
+    SwitchOff,
+    BoardClock,
     Finish,
 }
 
@@ -697,6 +708,8 @@ impl Request {
             Request::BackupExport { .. } => RequestKind::BackupExport,
             Request::Transfer(_) => RequestKind::Transfer,
             Request::Cable { .. } => RequestKind::Cable,
+            Request::TelevisionIn { .. } => RequestKind::TelevisionIn,
+            Request::TelevisionOut => RequestKind::TelevisionOut,
             Request::Enumerate { .. } => RequestKind::Enumerate,
             Request::TraceSites { .. } => RequestKind::TraceSites,
             Request::TraceHits { .. } => RequestKind::TraceHits,
@@ -750,6 +763,8 @@ impl Request {
             Request::UiState => RequestKind::UiState,
             Request::SnapshotDrop { .. } => RequestKind::SnapshotDrop,
             Request::PowerOff { .. } => RequestKind::PowerOff,
+            Request::SwitchOff => RequestKind::SwitchOff,
+            Request::BoardClock => RequestKind::BoardClock,
             Request::Finish => RequestKind::Finish,
         }
     }
@@ -814,6 +829,8 @@ struct Server {
     presentation_sites: Option<OwnedSites>,
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
+    /// The board tick of `switch-off`.
+    switched_off: Option<u64>,
     released_hits: Option<ReleasedHits>,
     /// The NAND command watch of an SD RAM image boot, drained after every request; its receipt is
     /// `sd-ram-image.json` beside the session receipt.
@@ -973,12 +990,6 @@ enum NandExport {
     Refused { reason: NandExportRefusal },
 }
 
-/// The backup companion: the register file behind `serial_spi1`'s clocked route.
-const BACKUP_NODE: &str = "serial_spi1";
-
-/// `ClockOptions` of FujiMod's serial register file, as its fingerprint carries it.
-#[derive(Deserialize)]
-struct BackupClock { registers: [u8; 4], initial_seconds: u32, ticks_per_second: u64, maximum_seconds: u32, started: u64 }
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct PressName {
@@ -1301,24 +1312,10 @@ impl Server {
             return Err("backup export requires a guest with no capture or rendezvous in flight".into());
         }
         let machine = &self.bridge.machine;
-        let node = machine.session.node(BACKUP_NODE)?;
-        let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
         let now = machine.session.board.now();
-        let clocked: Vec<&Value> = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
-            .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null()).collect();
-        let [part] = clocked.as_slice() else {
-            return Err(format!("{BACKUP_NODE} has no single clocked register file"));
-        };
-        let decode = |field: &str| part[field].clone();
-        let clock: BackupClock = serde_json::from_value(decode("clock")).map_err(|e| e.to_string())?;
-        let values: Vec<u8> = serde_json::from_value(decode("values")).map_err(|e| e.to_string())?;
-        let present: Vec<bool> = serde_json::from_value(decode("present")).map_err(|e| e.to_string())?;
-        let registers: Vec<(usize, u8)> = values.iter().zip(&present).enumerate()
-            .filter(|(_, (_, present))| **present).map(|(address, (value, _))| (address, *value)).collect();
-        let seconds = (u64::from(clock.initial_seconds) + now.saturating_sub(clock.started) / clock.ticks_per_second)
-            .min(u64::from(clock.maximum_seconds));
-        let export = json!({"node": BACKUP_NODE, "registers": registers,
-            "clock": {"registers": clock.registers, "seconds": seconds},
+        let backup = crate::bridge::companion_backup(machine)?;
+        let export = json!({"node": crate::bridge::BACKUP_NODE, "registers": backup.registers,
+            "clock": {"registers": backup.clock.registers, "seconds": backup.clock.seconds_at(now)},
             "board_ticks": now, "instructions": machine.instructions(), "inputs": self.key.inputs});
         let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.output).map_err(|e| e.to_string())?;
@@ -1669,10 +1666,12 @@ impl Server {
         let tail_request = matches!(&request, Request::CaptureObservationHits { .. } | Request::CaptureObservationAck { .. }
             | Request::CaptureObservationState | Request::WatchState | Request::Finish
             | Request::ModalObservationReport | Request::ModalObservationEnd | Request::AfOwnershipEnd | Request::MachineFingerprint
-            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. });
+            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. }
+            | Request::BoardClock);
         let tail_request = tail_request || matches!(request, Request::JpegObservationEnd(_));
         let recovers = matches!(&request, Request::TraceHits { .. } | Request::SnapshotRestore { .. }
-            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. });
+            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. })
+            || matches!(&request, Request::Transfer(_)) && self.supply_ended()?;
         if self.bridge.machine.failure.is_some() && !tail_request && !recovers {
             return Err(self.bridge.machine.failure.as_ref().ok_or("terminal failure disappeared")?.clone());
         }
@@ -1734,6 +1733,13 @@ impl Server {
         Ok(())
     }
 
+    /// Whether the machine stopped because the guest let go of the power hold after `switch-off`.
+    fn supply_ended(&self) -> Result<bool, String> {
+        if self.switched_off.is_none() || self.bridge.machine.failure.is_none() { return Ok(false); }
+        let due = fujimod_xm1::power_hold::HoldState::read(&self.bridge.machine)?.power_off_due;
+        Ok(due.is_some_and(|due| due.0 <= self.bridge.machine.session.board.now()))
+    }
+
     fn handle(&mut self, request: Request) -> Result<Option<Value>, String> {
         self.admit_request(&request)?;
         Ok(Some(match request {
@@ -1770,10 +1776,20 @@ impl Server {
                     "subclass": byte(15)?, "protocol": byte(16)?, "input": 0x81, "output": 2,
                     "input_packet": 64, "output_packet": 64}})
             }
-            Request::Transfer(transfer) => {
-                let (count, payload) = self.bridge.transfer(&transfer)?;
-                json!({"count": count, "bytes": encode_hex(&payload)})
+            Request::SwitchOff => {
+                self.bridge.machine.switch_power_off()?;
+                let tick = self.bridge.machine.session.board.now();
+                self.switched_off = Some(tick);
+                json!({"tick": tick})
             }
+            Request::BoardClock => json!({"tick": self.bridge.machine.session.board.now(), "stopped": self.bridge.machine.failure,
+                "supply_ended": self.supply_ended()?}),
+            Request::Transfer(transfer) => match self.bridge.transfer(&transfer) {
+                Ok((count, payload)) => json!({"count": count, "bytes": encode_hex(&payload)}),
+                Err(error) if self.switched_off.is_some() && (self.bridge.machine.failure.is_none() || self.supply_ended()?) =>
+                    json!({"failed": error}),
+                Err(error) => return Err(error),
+            },
             Request::Cable { connected } => {
                 let cable = self.bridge.machine.document.usb_cable.0.clone();
                 self.bridge.machine.session.logic_input(&cable, connected)?;
@@ -1782,10 +1798,29 @@ impl Server {
                     .as_bool().ok_or("USB status lacks a boolean connected field")?;
                 json!({"usb_connected": actual, "instructions": self.bridge.machine.instructions()})
             }
+            Request::TelevisionIn { blocks, answer } => {
+                let television = Television { edid: hex_field(&blocks)?, answer };
+                self.bridge.machine.attach_television(&television)?;
+                let entry = json!({"television": {"connected": true, "blocks_sha256": sha256(&television.edid), "answer": answer,
+                    "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
+            }
+            Request::TelevisionOut => {
+                self.bridge.machine.detach_television()?;
+                let entry = json!({"television": {"connected": false, "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
+            }
             Request::Enumerate => {
                 let enumeration = self.bridge.enumerate_attached()?;
-                json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
-                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
+                let reply = json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
+                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()});
+                if self.attachment.configuration.is_empty() {
+                    self.attachment.device = enumeration.device;
+                    self.attachment.configuration = enumeration.configuration;
+                }
+                reply
             }
             Request::TraceSites { sites, reads, task, pauses } => {
                 let mut normalized = BTreeMap::new();
@@ -2324,6 +2359,7 @@ impl Server {
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
             "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
+            "retired": self.bridge.machine.retired.receipt(),
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
             receipt["second_filter_scenario"] = scenario;
@@ -2522,6 +2558,16 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-sd-rom") {
         return fujimod_xm1::sd_rom_observe::run(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "observe-startup-journal") {
+        return fujimod_xm1::sd_rom_observe::run_startup_journal(&command_args[1..]);
+    }
+    if command_args.first().is_some_and(|command| command == "observe-native-run") {
+        return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
+    }
+    if command_args.first().is_some_and(|command| command == "apply-card-changes") {
+        let [image, directory] = &command_args[1..] else { return Err(fujimod_xm1::card_changes::APPLY_USAGE.into()); };
+        return fujimod_xm1::card_changes::apply(Path::new(image), Path::new(directory));
+    }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
     }
@@ -2660,6 +2706,10 @@ fn drive() -> Result<(), String> {
                 ).with_record_nand(record_bytes.as_deref()).with_committed_nand(committed_bytes.as_deref()))
             } else { None };
             let (mut machine, template) = inputs.into_machine()?;
+            // `XM1_BRIDGE_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of a fresh boot, counted from reset.
+            if let Ok(spec) = std::env::var("XM1_BRIDGE_SD_FAULTS") {
+                machine.inject_read_faults(spec.split(',').map(str::parse).collect::<Result<_, String>>()?)?;
+            }
             initialized_template = Some(template);
             if let Some(identity) = identity {
                 let af_proof = arguments.af_reset == AfResetMode::RequireRestored;
@@ -2783,11 +2833,20 @@ fn drive() -> Result<(), String> {
         ram_capture: arguments.ram_capture,
         presentation_sites: arguments.presentation_sites,
         powered_off: false,
+        switched_off: None,
         released_hits: None,
         sd_boot: substitution,
     };
     let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
     server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
+    if let Some(watch) = native_app.take_if(|watch| watch.ends_at_ready()) {
+        let path = server.output.join("native-application.json");
+        watch.finish(&server.bridge.machine, &server.output, None)?;
+        server.attachment.pre_attach["application_observation"] = json!({
+            "end": "ready", "tick": server.bridge.machine.session.board.now(),
+            "instructions": server.bridge.machine.instructions(), "sha256": sha256(&read(&path)?),
+        });
+    }
     let result = server.serve();
     if let Some(watch) = native_app {
         watch.finish(&server.bridge.machine, &server.output, result.as_ref().err().map(String::as_str))?;
@@ -3267,6 +3326,7 @@ mod tests {
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
             powered_off: false,
+            switched_off: None,
             released_hits: None,
             sd_boot: None,
         }
@@ -3416,6 +3476,29 @@ mod tests {
     }
 
     #[test]
+    fn after_the_switch_the_end_of_the_supply_is_a_failed_transfer() {
+        // Sets the power hold, releases it and waits.
+        let mut server = server(&[
+            0xe59f_0010, 0xe3a0_1001, 0xe580_1000, 0xe3a0_1000, 0xe580_1000, 0xeaff_fffe, 0xfff8_8084,
+        ]);
+        let switched = server.handle(request(json!({"command":"switch-off"}))).unwrap().unwrap();
+        assert!(server.handle(request(json!({"command":"idle-ticks","ticks":200_000}))).is_err());
+        let read = request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}));
+        assert!(server.handle(read).unwrap().unwrap()["failed"].is_string());
+        let clock = server.handle(request(json!({"command":"board-clock"}))).unwrap().unwrap();
+        assert_eq!(clock["supply_ended"], true);
+        assert!(clock["tick"].as_u64().unwrap() > switched["tick"].as_u64().unwrap());
+        assert!(server.handle(request(json!({"command":"finish"}))).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_supply_that_ends_without_the_switch_stays_an_error() {
+        let mut server = server(&[0xeaff_fffe]);
+        server.bridge.machine.failure = Some("supply off".into());
+        assert!(server.handle(request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}))).is_err());
+    }
+
+    #[test]
     fn nand_export_stays_refused_after_another_machine_failure() {
         let mut server = server(&[0xeaff_fffe]);
         server.bridge.machine.failure = Some("synthetic strict stop".into());
@@ -3472,6 +3555,60 @@ mod tests {
         assert_eq!(server.bridge.machine.session.usb_status(usb).unwrap()["connected"].as_bool(), Some(true));
         assert_eq!((server.bridge.machine.instructions(), server.bridge.machine.session.board.now()), before);
         assert!(receipt.bridge_error.is_none());
+    }
+
+    /// The test's televisions, by name; `televisions.json` states their provenance.
+    fn televisions() -> BTreeMap<String, String> {
+        let document: Value = serde_json::from_str(include_str!("../data/televisions.json")).unwrap();
+        serde_json::from_value(document["sets"].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_guest_reads_every_block_of_each_plugged_television() {
+        const OUTPUT: u64 = 0x0020_0000;
+        for (name, blocks) in televisions() {
+            let bytes = hex_field(&blocks).unwrap();
+            // For each block: segment, offset, wait for the end bits of 0xfff76250, then one byte from each word.
+            let mut server = server(&[
+                0xe59f_0060, 0xe59f_5060, 0xe59f_6060, 0xe59f_8060, 0xe3a0_7000, 0xe3a0_10c6, 0xe580_1248, 0xe1a0_10a7,
+                0xe580_1310, 0xe207_1001, 0xe1a0_1381, 0xe580_1314, 0xe590_1250, 0xe311_0006, 0x0aff_fffc, 0xe580_1250,
+                0xe3a0_2000, 0xe795_1102, 0xe4c6_1001, 0xe282_2001, 0xe352_0080, 0x1aff_fffa, 0xe287_7001, 0xe157_0008,
+                0x1aff_ffeb, 0xeaff_fffe, 0xfff7_6000, 0xfff7_7200, OUTPUT as u32, bytes.len() as u32 / 128,
+            ]);
+            server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+            server.bridge.advance(100_000).unwrap();
+            assert_eq!(server.bridge.machine.read(OUTPUT, bytes.len()).unwrap(), bytes, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_detection_pin_and_the_receiver_change_together() {
+        // r2 and r3 hold 0xfff89014 and 0xfff7637c as last read.
+        let mut server = server(&[
+            0xe59f_000c, 0xe59f_100c, 0xe590_2000, 0xe591_3000, 0xeaff_fffc, 0xfff8_9014, 0xfff7_637c,
+        ]);
+        let mut seen = |command: Value| {
+            server.handle(request(command)).unwrap();
+            server.bridge.advance(1_000).unwrap();
+            let register = |index| server.bridge.machine.session.board
+                .read_register(0, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(index))).unwrap();
+            (register(2) >> 1 & 1, register(3) >> 6 & 1)
+        };
+        let blocks = &televisions()["interlaced-60"];
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": "silent"})), (0, 1));
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": {"failing": 2}})), (0, 1));
+        assert_eq!(server.key_log.len(), 4);
+    }
+
+    #[test]
+    fn a_second_television_or_a_broken_block_is_refused() {
+        let mut server = server(&[0xeaff_fffe]);
+        let blocks = &televisions()["one-block"];
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": &blocks[2..]}))).is_err());
+        server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": blocks}))).is_err());
     }
 
     #[test]
@@ -4510,6 +4647,40 @@ mod tests {
             {"kind": "register", "register": 1, "offset": 0, "address": "0x0", "bytes": "0810a0e3"}])));
         assert!(server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
             "reads": {"0x00000004": [{"register": 14, "offset": 0, "bytes": 4}]}}))).is_err());
+    }
+
+    #[test]
+    fn a_thinned_site_reads_its_first_hits_and_then_every_nth() {
+        let mut server = server(&[0xe2800001, 0xeafffffd, 0x0000000c, 0x55aa55aa]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"pointer": 8, "bytes": 4}]}}))).unwrap();
+        server.bridge.machine.traces.thinned = [("loop".to_owned(),
+            (serde_json::from_value(json!({"first": 2, "every": 3})).unwrap(), 0))].into();
+        assert_eq!(server.bridge.machine.run(100), RunOutcome::Completed);
+        let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+        let hits = hits["hits"].as_array().unwrap();
+        assert!(hits.len() > 8);
+        for (index, hit) in hits.iter().enumerate() {
+            let read = index < 2 || (index - 2) % 3 == 0;
+            assert_eq!(hit.get("memory").is_some(), read, "hit {index}");
+            if read { assert_eq!(hit["memory"], json!(["aa55aa55"])); }
+        }
+    }
+
+    #[test]
+    fn a_traced_message_is_as_long_as_its_header_says() {
+        let read = |size: u32, most: u32| {
+            let mut server = server(&[0xe3a0100c, 0xeafffffe, 0, 0, 0x2c2b3c0c, size, 0x11111111, 0x22222222]);
+            server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+                "reads": {"0x00000004": [{"message": 1, "offset": 4, "most": most}]}}))).unwrap();
+            assert_eq!(server.bridge.machine.run(20), RunOutcome::Completed);
+            let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+            hits["hits"][0]["stack_memory"][0]["bytes"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(read(4, 248), "0c3c2b2c0400000011111111");
+        assert_eq!(read(8, 248), "0c3c2b2c080000001111111122222222");
+        assert_eq!(read(0, 248), "0c3c2b2c00000000");
+        assert_eq!(read(u32::MAX, 12), "0c3c2b2cffffffff11111111");
     }
 
     #[test]

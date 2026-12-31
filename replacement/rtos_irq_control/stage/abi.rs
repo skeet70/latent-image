@@ -141,10 +141,11 @@ impl Backend for Cpu {
 #[inline(never)]
 #[link_section = ".text.irq_body_enable"]
 pub extern "C" fn xm1_rtos_irq_enable_body(line: u32) -> i32 {
-    match enable_raw(&Cpu, TABLE, line as i32) {
-        Ok(()) => 0,
-        Err(_) => -5,
-    }
+    #[cfg(feature = "in-place")]
+    let refused = bank::irq_enable(line as i32) != 0;
+    #[cfg(not(feature = "in-place"))]
+    let refused = enable_raw(&Cpu, TABLE, line as i32).is_err();
+    if refused { -5 } else { 0 }
 }
 
 #[cfg_attr(not(feature = "bank"), no_mangle)]
@@ -152,10 +153,11 @@ pub extern "C" fn xm1_rtos_irq_enable_body(line: u32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.irq_body_disable"]
 pub extern "C" fn xm1_rtos_irq_disable_body(line: u32) -> i32 {
-    match disable_raw(&Cpu, TABLE, line as i32) {
-        Ok(()) => 0,
-        Err(_) => -5,
-    }
+    #[cfg(feature = "in-place")]
+    let refused = bank::irq_disable(line as i32) != 0;
+    #[cfg(not(feature = "in-place"))]
+    let refused = disable_raw(&Cpu, TABLE, line as i32).is_err();
+    if refused { -5 } else { 0 }
 }
 
 #[cfg_attr(not(feature = "bank"), no_mangle)]
@@ -163,14 +165,19 @@ pub extern "C" fn xm1_rtos_irq_disable_body(line: u32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.irq_body_define"]
 pub extern "C" fn xm1_rtos_irq_define_body(line: u32, packet: u32) -> i32 {
-    let packet = if packet == 0 {
-        None
-    } else {
-        Some(GuestAddress(packet))
-    };
-    match define(&Cpu, TABLE, line, packet) {
-        DefineOutcome::Ok => 0,
-        DefineOutcome::Refused => -17,
+    #[cfg(feature = "in-place")]
+    return note::define(line, packet);
+    #[cfg(not(feature = "in-place"))]
+    {
+        let packet = if packet == 0 {
+            None
+        } else {
+            Some(GuestAddress(packet))
+        };
+        match define(&Cpu, TABLE, line, packet) {
+            DefineOutcome::Ok => 0,
+            DefineOutcome::Refused => -17,
+        }
     }
 }
 
@@ -209,9 +216,14 @@ use bank::{mask, MaskBits};
 #[path = "../../rtos_exception/src/lib.rs"]
 mod exception;
 
+#[cfg(feature = "in-place")]
+mod note;
+
 #[cfg(feature = "bank")]
 mod bank {
     use super::{exception, identity, irq, Cpu, TABLE};
+    #[cfg(feature = "in-place")]
+    use super::{note::{page, Block, Operation, NO_LINE}, read};
     use core::arch::asm;
     use core::cell::Cell;
     use irq::cache::{self, Cache, Cp15, Maintenance, RangeOp};
@@ -419,6 +431,33 @@ mod bank {
             let hook = unsafe { core::mem::transmute::<usize, extern "C" fn(u32, u32)>(address as usize) };
             hook(first, second);
         }
+
+        #[cfg(feature = "in-place")]
+        #[inline(always)]
+        fn entered(&self, line: exception::IrqLine, priority: exception::Priority, active: u32) {
+            let block = Block::OWN;
+            block.count(page::ENTERS);
+            let nesting = read(GuestAddress(EXCEPTION.words.handler_context.0));
+            if nesting > 1 {
+                block.write(page::NESTED_ACTIVE, block.read(page::NESTED_ACTIVE) | active);
+            }
+            let detail = priority.get() << page::LAST_PRIORITY_SHIFT | nesting << page::LAST_NESTING_SHIFT;
+            block.last(Operation::Enter, line.get() | detail);
+        }
+
+        #[cfg(feature = "in-place")]
+        #[inline(always)]
+        fn unhandled(&self) {
+            Block::OWN.count(page::UNHANDLED);
+        }
+
+        #[cfg(feature = "in-place")]
+        #[inline(always)]
+        fn left(&self, line: Option<exception::IrqLine>) {
+            let block = Block::OWN;
+            block.count(page::LEAVES);
+            block.last(Operation::Leave, line.map_or(NO_LINE, exception::IrqLine::get));
+        }
     }
 
     #[export_name = bank_name!("mask_save_irq_fiq")]
@@ -463,6 +502,78 @@ mod bank {
         mask::restore(&Cpu, MaskBits::Fiq, irq::SavedInterrupts(saved))
     }
 
+    // Loader A's four switches and its data invalidate use no stack, as stock's: a word pushed with the data cache on is
+    // not in memory when a pop with the cache off reads it, and an invalidate of the whole cache drops it. Loader B's
+    // entries have no caller.
+    #[cfg(feature = "domain-a")]
+    core::arch::global_asm!(
+        r#"
+    .macro cache_leaf name
+    .pushsection .text.irq_body_\name, "ax", %progbits
+    .arm
+    .p2align 2
+    .global xm1_rtos_\name\()_a
+    .type xm1_rtos_\name\()_a, %function
+xm1_rtos_\name\()_a:
+    .endm
+    .macro cache_leaf_end name
+    bx lr
+    .size xm1_rtos_\name\()_a, . - xm1_rtos_\name\()_a
+    .popsection
+    .endm
+    .macro cache_switch name
+    cache_leaf \name
+    mrc p15, 0, r0, c1, c0, 0
+    .endm
+    .macro cache_switched name, bit
+    mcr p15, 0, r0, c1, c0, 0
+    mov r0, #\bit
+    isb sy
+    cache_leaf_end \name
+    .endm
+
+    cache_switch cache_enable_instruction
+    orr r0, r0, #0x1000
+    mov r1, #0
+    dsb sy
+    mcr p15, 0, r1, c15, c5, 0
+    cache_switched cache_enable_instruction, 0x1000
+
+    cache_switch cache_enable_data
+    orr r0, r0, #4
+    mov r1, #0
+    dsb sy
+    mcr p15, 0, r1, c7, c5, 0
+    cache_switched cache_enable_data, 4
+
+    cache_switch cache_disable_instruction
+    bic r0, r0, #0x1000
+    dsb sy
+    cache_switched cache_disable_instruction, 0x1000
+
+    cache_switch cache_disable_data
+    bic r0, r0, #4
+    dsb sy
+    cache_switched cache_disable_data, 4
+
+    cache_leaf cache_invalidate_data_range
+    cmp r0, #0
+    cmpne r1, #0
+    bne 1f
+    mov r0, #0
+    mcr p15, 0, r0, c15, c5, 0
+    bx lr
+1:  add r1, r1, r0
+    bic r0, r0, #31
+2:  mcr p15, 0, r0, c7, c6, 1
+    add r0, r0, #32
+    cmp r0, r1
+    blt 2b
+    cache_leaf_end cache_invalidate_data_range
+"#
+    );
+
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_instruction"]
@@ -470,6 +581,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_data"]
@@ -477,6 +589,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Data)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_instruction"]
@@ -484,6 +597,7 @@ mod bank {
         cache::disable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_data"]
@@ -512,6 +626,7 @@ mod bank {
         cache::range(&Cpu, RangeOp::CleanData, start, length)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_invalidate_data_range")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_invalidate_data_range"]
@@ -575,6 +690,8 @@ mod bank {
     #[inline(never)]
     #[link_section = ".text.irq_body_controller_disable"]
     pub extern "C" fn irq_disable(line: i32) -> i32 {
+        #[cfg(feature = "in-place")]
+        Block::OWN.call(page::DISABLES, Operation::Disable, line as u32);
         match disable_raw(&Cpu, TABLE, line) {
             Ok(()) => 0,
             Err(_) => -1,
@@ -617,6 +734,8 @@ mod bank {
     #[inline(never)]
     #[link_section = ".text.irq_body_raise"]
     pub extern "C" fn irq_raise(core: u32, line: i32) -> u32 {
+        #[cfg(feature = "in-place")]
+        Block::OWN.call(page::RAISES, Operation::Raise, line as u32);
         controller::raise(&Cpu, Core(core), line)
     }
 
@@ -624,6 +743,8 @@ mod bank {
     #[inline(never)]
     #[link_section = ".text.irq_body_clear_pending"]
     pub extern "C" fn irq_clear_pending(line: i32) -> u32 {
+        #[cfg(feature = "in-place")]
+        Block::OWN.call(page::CLEARS, Operation::ClearPending, line as u32);
         controller::clear_pending(&Cpu, line)
     }
 
@@ -635,7 +756,7 @@ mod bank {
     }
 }
 
-#[cfg(feature = "probe")]
+#[cfg(any(feature = "probe", feature = "in-place"))]
 macro_rules! probe_veneer {
     ($entry:literal, $domain:literal) => {
         concat!(
@@ -691,12 +812,42 @@ macro_rules! probe_veneers {
     };
 }
 
+/// The entries whose bodies do not fit their stock extents.
+#[cfg(feature = "in-place")]
+macro_rules! in_place_veneers {
+    ($domain:literal) => {
+        concat!(
+            probe_veneer!("mask_save_irq_fiq", $domain),
+            probe_veneer!("mask_restore_irq_fiq", $domain),
+            probe_veneer!("mask_save_fiq", $domain),
+            probe_veneer!("mask_restore_fiq", $domain),
+            probe_veneer!("cache_enable_instruction", $domain),
+            probe_veneer!("cache_enable_data", $domain),
+            probe_veneer!("cache_disable_instruction", $domain),
+            probe_veneer!("cache_disable_data", $domain),
+            probe_veneer!("cache_invalidate_instruction_range", $domain),
+            probe_veneer!("cache_clean_invalidate_data_range", $domain),
+            probe_veneer!("cache_clean_data_range", $domain),
+            probe_veneer!("cache_invalidate_data_range", $domain),
+            probe_veneer!("irq_reset", $domain),
+            probe_veneer!("irq_raise", $domain),
+            probe_veneer!("irq_clear_pending", $domain),
+            probe_veneer!("irq_define", $domain),
+        )
+    };
+}
+
+#[cfg(all(feature = "in-place", feature = "domain-a"))]
+core::arch::global_asm!(in_place_veneers!("a"));
+#[cfg(all(feature = "in-place", feature = "domain-b"))]
+core::arch::global_asm!(in_place_veneers!("b"));
+
 #[cfg(all(feature = "probe", feature = "domain-a"))]
 core::arch::global_asm!(probe_veneers!("a"));
 #[cfg(all(feature = "probe", feature = "domain-b"))]
 core::arch::global_asm!(probe_veneers!("b"));
 
-#[cfg(all(target_arch = "arm", not(test), any(not(feature = "bank"), feature = "probe")))]
+#[cfg(all(target_arch = "arm", not(test), any(not(feature = "bank"), feature = "probe", feature = "in-place")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}

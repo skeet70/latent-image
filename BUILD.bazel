@@ -5,6 +5,8 @@ exports_files([
     "devenv.nix",
 ])
 
+exports_files(["experiments/playback_jpeg/bindings.S"])
+
 filegroup(
     name = "embassy-trajectories",
     srcs = glob(["experiments/embassy_phase1*/trajectory.json"]),

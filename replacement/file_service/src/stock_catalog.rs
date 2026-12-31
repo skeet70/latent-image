@@ -1,6 +1,7 @@
 //! The stock boundary of the catalog workers: the media-state context, the request header the
 //! media task passes, and the retained catalog, directory and memory services.
 
+use crate::boundary::Lane;
 use crate::catalog::{self, CatalogMark, Directory, FindSelectors, GroupMask, Port, RebuildMode, ResolveFrame};
 use crate::completion::RawStatus;
 use crate::requests::Callback;
@@ -9,6 +10,7 @@ use crate::stock::{
     read_word, write_byte, write_word,
 };
 use crate::workers::Offset;
+use xm1_trace_wire::journal::site;
 
 const CONTEXT: u32 = 0x910204;
 const CONTEXT_SELECTION: u32 = 0x1f5;
@@ -36,11 +38,12 @@ extern "C" {
 struct StockCatalog {
     header: u32,
     payload: u32,
+    lane: Lane,
 }
 
 impl StockCatalog {
-    fn new(header: u32) -> StockCatalog {
-        StockCatalog { header, payload: read_word(header + 8) }
+    fn new(header: u32, lane: Lane) -> StockCatalog {
+        StockCatalog { header, payload: read_word(header + 8), lane }
     }
 
     fn context_word(&self) -> u32 {
@@ -104,8 +107,10 @@ impl Port for StockCatalog {
 
     fn complete_status(&mut self, callback: Callback, status: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::CATALOG, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status)
+            function(status);
+            self.lane.retained_return(site::CATALOG, callback.0, status);
         }
     }
 
@@ -114,7 +119,8 @@ impl Port for StockCatalog {
     }
 
     fn rebuild_catalog(&mut self, full: bool, mode: RebuildMode) -> RawStatus {
-        RawStatus(unsafe { file_service_catalog_rebuild(u32::from(full), mode.0) })
+        crate::retained!(self.lane, site::CATALOG, file_service_catalog_rebuild,
+            RawStatus(unsafe { file_service_catalog_rebuild(u32::from(full), mode.0) }), |value: &RawStatus| value.0)
     }
 
     fn fill(&mut self, address: u32, value: u8, length: u32) {
@@ -122,66 +128,92 @@ impl Port for StockCatalog {
     }
 
     fn find_entry(&mut self, selectors: FindSelectors, name: u32, record: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_catalog_find(selectors.mode, selectors.commit, selectors.step, selectors.word, name, record) })
+        crate::retained!(self.lane, site::CATALOG, file_service_catalog_find,
+            RawStatus(unsafe { file_service_catalog_find(selectors.mode, selectors.commit, selectors.step, selectors.word, name, record) }),
+            |value: &RawStatus| value.0)
     }
 
     fn complete_request(&mut self) -> RawStatus {
-        RawStatus(unsafe { file_service_rescan() })
+        crate::retained!(self.lane, site::CATALOG, file_service_rescan,
+            RawStatus(unsafe { file_service_rescan() }), |value: &RawStatus| value.0)
     }
 
     fn directory_marked(&mut self, directory: Directory, frame: &mut ResolveFrame) -> RawStatus {
-        RawStatus(unsafe { file_service_page_selected(u32::from(directory.0), &mut frame.query.marked) })
+        crate::retained!(self.lane, site::CATALOG, file_service_page_selected,
+            RawStatus(unsafe { file_service_page_selected(u32::from(directory.0), &mut frame.query.marked) }),
+            |value: &RawStatus| value.0)
     }
 
     fn reserved_cluster(&mut self, directory: Directory, frame: &mut ResolveFrame) -> RawStatus {
-        RawStatus(unsafe { file_service_page_cluster(u32::from(directory.0), &mut frame.query.cluster) })
+        crate::retained!(self.lane, site::CATALOG, file_service_page_cluster,
+            RawStatus(unsafe { file_service_page_cluster(u32::from(directory.0), &mut frame.query.cluster) }),
+            |value: &RawStatus| value.0)
     }
 
     fn directory_reserved(&mut self, directory: Directory, frame: &mut ResolveFrame) {
-        unsafe { file_service_directory_reserved(u32::from(directory.0), &mut frame.reserved) }
+        crate::retained!(self.lane, site::CATALOG, file_service_directory_reserved,
+            unsafe { file_service_directory_reserved(u32::from(directory.0), &mut frame.reserved) }, |_: &()| 0);
     }
 
     fn cluster_path(&mut self, frame: &mut ResolveFrame) -> RawStatus {
-        RawStatus(unsafe { file_service_cluster_path(frame.query.cluster, frame.name.as_mut_ptr(), frame.reserved, 0) })
+        crate::retained!(self.lane, site::CATALOG, file_service_cluster_path,
+            RawStatus(unsafe { file_service_cluster_path(frame.query.cluster, frame.name.as_mut_ptr(), frame.reserved, 0) }),
+            |value: &RawStatus| value.0)
     }
 
     fn scan_window(&mut self, frame: &mut ResolveFrame) -> RawStatus {
-        RawStatus(unsafe {
-            file_service_catalog_window(
-                address(&mut frame.query),
-                file_service_catalog_window_visit as unsafe extern "C" fn() as usize as u32,
-                address(&mut frame.window),
-            )
-        })
+        crate::retained!(self.lane, site::CATALOG, file_service_catalog_window,
+            RawStatus(unsafe {
+                file_service_catalog_window(
+                    address(&mut frame.query),
+                    file_service_catalog_window_visit as unsafe extern "C" fn() as usize as u32,
+                    address(&mut frame.window),
+                )
+            }), |value: &RawStatus| value.0)
     }
 }
 
 /// Entered at 0x71a834 by the media task for code 0x2c2b.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_select_groups_worker(header: u32) -> u32 {
-    catalog::select_groups(&mut StockCatalog::new(header))
+    let lane = Lane::enter(header);
+    let result = catalog::select_groups(&mut StockCatalog::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71a8a0 by the media task for code 0x2c02.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_rebuild_catalog_worker(header: u32) -> u32 {
-    catalog::rebuild_catalog(&mut StockCatalog::new(header))
+    let lane = Lane::enter(header);
+    let result = catalog::rebuild_catalog(&mut StockCatalog::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71b8c0 by the media task for code 0x2c0d.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_find_entry_worker(header: u32) -> u32 {
-    catalog::find_entry(&mut StockCatalog::new(header))
+    let lane = Lane::enter(header);
+    let result = catalog::find_entry(&mut StockCatalog::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71b9b0 by the media task for code 0x2c05.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_complete_request_worker(header: u32) -> u32 {
-    catalog::complete_request(&mut StockCatalog::new(header))
+    let lane = Lane::enter(header);
+    let result = catalog::complete_request(&mut StockCatalog::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x719614 by the media task for code 0x2c10.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_resolve_index_worker(header: u32) -> u32 {
-    catalog::resolve_index(&mut StockCatalog::new(header))
+    let lane = Lane::enter(header);
+    let result = catalog::resolve_index(&mut StockCatalog::new(header, lane));
+    lane.owned_return(result);
+    result
 }

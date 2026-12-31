@@ -16,6 +16,7 @@ use xm1_executable_loading::native::LoadingConfiguration;
 #[cfg(not(loading_qualification_retention))]
 use xm1_executable_loading::timeout::STARTUP_CLASS_HANG_BOUND;
 
+#[cfg(not(loading_qualification_resident))]
 static POLICY: u32 = 0;
 
 #[cfg(not(loading_qualification_retention))]
@@ -53,6 +54,9 @@ static mut CONFIGURATION: MaybeUninit<LoadingConfiguration> = MaybeUninit::unini
 /// The configuration startup obtains before constructing task60.
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_configuration() -> *const LoadingConfiguration {
+    #[cfg(loading_qualification_resident)]
+    let (drain_kind, context, quiescence) = (0, core::ptr::null_mut(), None);
+    #[cfg(not(loading_qualification_resident))]
     let context = core::ptr::addr_of!(POLICY).cast_mut().cast();
     #[cfg(loading_qualification_fujimod)]
     let (drain_kind, quiescence) = (1, None);

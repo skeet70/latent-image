@@ -9,6 +9,9 @@ use xm1_saclac_profile_records::{stock::shared, Memory, StockEntries};
 use xm1_saclac_shared::{lens::LensNotices, stock::{Argument::{Buffer, Word}, Machine}};
 use crate::{geometry::GeometryBindings, record_contexts::{apply_trigger, Contexts}, services::Services, stock::geometry::Memory as GeometryMemory};
 
+/// The power driver's word: 2 when live view resumes.
+const STARTUP: u32 = 0x95_4dcc;
+
 type Geometry<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>;
 
 /// The incoming command remains borrowed until all of its service publications finish.
@@ -23,8 +26,11 @@ pub struct Lifecycle<'a, M, R, E, P, I, T> {
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, T: Tables>
     Lifecycle<'_, M, R, E, P, I, T> {
     pub fn startup(&self) -> Startup {
-        if self.services.borrow().machine.read_u32(0x95_4dcc) == 2 { Startup::ResumeLive } else { Startup::Normal }
+        if self.services.borrow().machine.read_u32(STARTUP) == 2 { Startup::ResumeLive } else { Startup::Normal }
     }
+
+    /// 0xf01cbc.
+    pub fn startup_used(&mut self) { self.services.borrow_mut().machine.write_u32(STARTUP, 0); }
 
     /// f14668 resets the shared registry only outside ResumeLive, but always drops its cache.
     pub fn initialize_contexts(&mut self, contexts: &mut Contexts) {
@@ -63,8 +69,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
         match request {
             Request::ReserveAccessor => { machine.enter(0xef_9b18, &[]); }
             Request::ResetImageBuffer => { machine.enter(0x75_e6c4, &[]); }
-            Request::Start(Service::Lens) => { machine.enter(0x76_d8f8, &[]); }
-            Request::Stop(Service::Lens) => { machine.enter(0x76_d950, &[]); }
+            Request::Start(Service::Lens) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Start, &[]); }
+            Request::Stop(Service::Lens) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Stop, &[]); }
             Request::Start(Service::RecordingBuffers) => self.geometry.borrow_mut().initialize(),
             Request::Stop(Service::RecordingBuffers) => { let _ = self.geometry.borrow_mut().terminate(); }
             Request::Start(Service::Calculation) => xm1_saclac_calc::library_state::start(&mut *self.services.borrow_mut()),

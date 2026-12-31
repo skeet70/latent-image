@@ -1056,6 +1056,18 @@ sh_binary(
 )
 
 sh_binary(
+    name = "loader-services-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-services-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "loader-start-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-start-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "fujimod-xm1-record-medium",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-record-medium"],
     visibility = ["//visibility:public"],
@@ -1372,6 +1384,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     visibility = ["//visibility:public"],
     deps = [
+        "//replacement/runtime_helpers:copy-routine",
         ":case-sha256",
         ":composed-unit",
         ":no-push-session",
@@ -1480,6 +1493,7 @@ haskell_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -1538,6 +1552,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -2006,6 +2021,54 @@ sh_binary(
 )
 
 sh_binary(
+    name = "adc-replay",
+    srcs = ["@lab_fujimod_replay//:bin/adc-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "clock-replay",
+    srcs = ["@lab_fujimod_replay//:bin/clock-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "input-replay",
+    srcs = ["@lab_fujimod_replay//:bin/input-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "serial-replay",
+    srcs = ["@lab_fujimod_replay//:bin/serial-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "startup-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/startup-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "calculation-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/calculation-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "message-replay",
+    srcs = ["@lab_fujimod_replay//:bin/message-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "time-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/time-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "time-observer",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-time-observer"],
     visibility = ["//visibility:public"],
@@ -2271,6 +2334,7 @@ cc_binary(
 haskell_test(
     name = "recovery-bootstrap-audit-tests",
     size = "small",
+    timeout = "eternal",  # waits for a slot of the host
     srcs = ["RecoveryBootstrapAuditTests.hs"],
     args = ["$(rootpath :recovery-bootstrap-engine)"],
     data = [":recovery-bootstrap-engine"],
@@ -2964,6 +3028,22 @@ sh_test(
 )
 
 haskell_library(
+    name = "scheduler-lock-value",
+    srcs = ["Emulation/SchedulerLockValue.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":native-adapter",
+        ":native-observation",
+        ":owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_library(
     name = "owned-case",
     srcs = ["Emulation/OwnedCase.hs"],
     ghcopts = [
@@ -3421,6 +3501,7 @@ haskell_library(
         "//host:first-stage",
         "//replacement/rtos_own_first/stage:own-first-artifact",
         "//replacement/general_heap:general-heap-artifact",
+        "//replacement/runtime_helpers:copy-routine",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -3452,6 +3533,7 @@ haskell_test(
         "//host:unix",
         "//host/firmware:ram-push-layout",
         "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//transport:camera-core",
     ],
 )
@@ -4039,7 +4121,7 @@ haskell_library(
     srcs = ["Emulation/PlaybackOwned.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    visibility = ["//replacement/playback:__pkg__"],
+    visibility = ["//replacement/playback:__pkg__", "//replacement/root_task:__pkg__"],
     deps = [
         ":watch-observation",
         "//host/firmware:bank-allowlist",
@@ -4070,6 +4152,87 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "play-plan-lib",
+    srcs = ["Emulation/PlayPlan.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = ["//host:base", "//replacement/root_task:guard-windows-lib", "//replacement/root_task:read-ram"],
+)
+
+haskell_binary(
+    name = "play-plan",
+    srcs = ["PlayPlanMain.hs"],
+    main_file = "PlayPlanMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":play-plan-lib", "//host:aeson", "//host:base", "//host:bytestring", "//host:host-support", "//replacement/root_task:read-ram"],
+)
+
+haskell_library(
+    name = "compact-play-readback-lib",
+    srcs = ["Emulation/CompactPlayReadback.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        ":play-plan-lib",
+        ":playback-owned-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//replacement/file_service:native-lib",
+        "//replacement/root_task:read-ram",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_test(
+    name = "compact-play-readback-tests",
+    size = "small",
+    srcs = ["CompactPlayReadbackTests.hs"],
+    main_file = "CompactPlayReadbackTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":compact-play-readback-lib",
+        ":play-plan-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "service-command-lib",
+    srcs = ["Emulation/ServiceCommand.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//broker:core",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_library(
+    name = "switch-watch-lib",
+    srcs = ["Emulation/SwitchWatch.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4078,11 +4241,21 @@ haskell_binary(
     deps = [
         ":bridge-client",
         ":capture-stream-lib",
+        ":compact-play-readback-lib",
+        ":composed-unit",
         ":media-inspection-lib",
+        ":play-plan-lib",
         ":playback-decode-lib",
         ":playback-device-lib",
         ":playback-owned-lib",
+        ":presentation-sites",
+        ":service-command-lib",
+        ":switch-watch-lib",
         "//host/firmware:playback-contract",
+        "//recovery:sd-boot-card",
+        "//replacement/file_service:native-lib",
+        "//replacement/modal_runtime:task-records-lib",
+        "//replacement/root_task:read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -4901,6 +5074,7 @@ haskell_library(
         "//replacement/rtos_timer:__pkg__",
     ],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         "//host:aeson",
@@ -4920,6 +5094,7 @@ haskell_binary(
     data = ["//replacement/rtos_scheduler:regions.json"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
     deps = [
+        ":scheduler-lock-value",
         ":scheduler-pair-lib",
         "//host:aeson",
         "//host:base",
@@ -4954,6 +5129,7 @@ haskell_test(
     srcs = ["SchedulerPairTests.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         ":scheduler-pair-lib",
@@ -4996,6 +5172,7 @@ haskell_test(
     main_file = "SchedulerPairSemaphoreTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         ":scheduler-pair-lib",
@@ -5015,6 +5192,7 @@ haskell_test(
     main_file = "SchedulerPairFamilyTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":scheduler-pair-lib",
         "//host:base",
         "//host:bytestring",

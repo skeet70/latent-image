@@ -3,7 +3,7 @@ use crate::bridge::{Inputs, menu_value, read, sha256, write};
 use crate::ff80::Ff80;
 use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use crate::reset_observation::Spec;
-use crate::sd_host::{SdHost, SectorAddress};
+use crate::sd_host::{SdHost, SectorAddress, SectorCount};
 use crate::sd_ram_image::{NAND_COMMAND, NandCommand};
 use crate::sd_rom_observe::ModeOneVector;
 use fujimod_emulator::board::bus::{Transaction, TransactionBatch};
@@ -28,9 +28,19 @@ const C1_SITES: [(u32, &str); 7] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { InstallerComparison, FrozenC1 }
-const SD: u64 = 0xfff5_0000;
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ApplicationObservationEnd {
+    Ready,
+    #[default]
+    Finish,
+}
+const SD: u64 = 0xfff5_0000;
+const PARTITION_BOOT: SectorAddress = SectorAddress(2048);
+const JOURNAL_SECTORS: u32 = 8;
+
+#[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct Digest(String);
 
@@ -51,10 +61,89 @@ struct RawGate {
     ffsys_sha256: Digest,
     card_sha256: Digest,
     detached_png_sha256: Digest,
+    #[serde(default)]
+    observe_application_writes: bool,
+    #[serde(default)]
+    application_observation_end: ApplicationObservationEnd,
+    #[serde(default)]
+    cable: CableAtReady,
+    #[serde(default)]
+    startup_journal: Option<JournalPlan>,
     effects: Box<RawValue>,
 }
 
+/// Whether the detached gate ends with the cable raised and the device enumerated, or leaves both to the
+/// `cable` and `enumerate` requests.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum CableAtReady { #[default] In, Out }
+
 pub struct Gate { input: RawGate, effects: Spec, role: Role }
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum JournalExpectation { OneWrite, TwoWrites, Unchanged }
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JournalPlan {
+    first_lba: SectorAddress,
+    card_sectors: u64,
+    partition_boot_sha256: Digest,
+    slot_a_sha256: Digest,
+    slot_b_sha256: Digest,
+    #[serde(default)]
+    expected: Option<JournalExpectation>,
+    #[serde(default)]
+    writes: Vec<SectorAddress>,
+}
+
+impl JournalPlan {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        let plan: Self = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD startup journal plan: {error}"))?;
+        let first = plan.first_lba.0;
+        if first <= PARTITION_BOOT.0 || first % JOURNAL_SECTORS != 0
+            || u64::from(first) + 2 * u64::from(JOURNAL_SECTORS) > plan.card_sectors
+            || plan.card_sectors > u64::from(u32::MAX) {
+            return Err("native startup journal extents leave the prepared card".into());
+        }
+        if plan.writes.len() > 64 {
+            return Err("native startup journal plan has more than 64 writes".into());
+        }
+        if plan.writes.iter().any(|lba| *lba != plan.first_lba && *lba != plan.next()) {
+            return Err("native startup journal write leaves the two slots".into());
+        }
+        match (plan.expected.is_some(), plan.writes.is_empty()) {
+            (true, true) | (false, false) => Ok(plan),
+            _ => Err("native startup journal plan needs exactly one of expected or writes".into()),
+        }
+    }
+
+    pub(crate) fn admit_geometry(&self, sectors: u64) -> Result<(), String> {
+        if sectors == self.card_sectors { Ok(()) } else { Err("native startup journal card geometry differs from the plan".into()) }
+    }
+
+    fn next(&self) -> SectorAddress { SectorAddress(self.first_lba.0 + JOURNAL_SECTORS) }
+
+    fn ordered(&self) -> Option<&[SectorAddress]> {
+        if self.writes.is_empty() { None } else { Some(&self.writes) }
+    }
+
+    fn planned_writes(&self) -> Vec<SectorAddress> {
+        match (self.ordered(), self.expected) {
+            (Some(writes), _) => writes.to_vec(),
+            (None, Some(JournalExpectation::OneWrite)) => vec![self.next()],
+            (None, Some(JournalExpectation::TwoWrites)) => vec![self.next(), self.first_lba],
+            (None, Some(JournalExpectation::Unchanged)) | (None, None) => Vec::new(),
+        }
+    }
+
+    /// Whether each slot's content differs from the plan's pristine digest.
+    fn slot_state_matches(&self, writes: &[SectorAddress], first: &[u8], second: &[u8]) -> bool {
+        (sha256(first) != self.slot_a_sha256.0) == writes.contains(&self.first_lba)
+            && (sha256(second) != self.slot_b_sha256.0) == writes.contains(&self.next())
+    }
+}
 
 impl Gate {
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -69,7 +158,25 @@ impl Gate {
         let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
+        if let Some(plan) = &input.startup_journal {
+            if role != Role::InstallerComparison || plan.ordered().is_none() {
+                return Err("native SD application gate startup journal needs ordered writes on the installer comparison path".into());
+            }
+        }
+        if input.observe_application_writes {
+            let mut ranges: Vec<_> = effects.write_watch_ranges().collect();
+            ranges.sort_unstable_by_key(|range| range.start);
+            if role != Role::InstallerComparison
+                || ranges.len() > 4
+                || ranges.iter().any(|range| range.end > input.ffboot_bytes.get() as u64 || range.end - range.start > 64)
+                || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+                return Err("native SD application writes need disjoint bounded loaded-memory ranges".into());
+            }
+        }
         if role == Role::FrozenC1 {
+            if input.application_observation_end != ApplicationObservationEnd::Finish {
+                return Err("frozen C1 requires application observation through finish".into());
+            }
             let protected = std::env::var_os("XM1_PROTECTED_FETCH_WORDS").ok_or("frozen C1 needs its protected fetch words")?;
             if sha256(&read(Path::new(&protected))?) != GUARD_SHA256
                 || input.ffboot_bytes.get() != 24_231_488
@@ -113,10 +220,12 @@ impl Gate {
         }
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
         self.effects.arm_trace(machine)?;
-        AppWatch::begin(machine, vector, self.length(), self.role)
+        let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
+        AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end,
+            self.input.startup_journal.clone())
     }
 
-    pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
+    fn observe_detached(&self, bridge: &mut Ff80, app: &AppWatch, output: &Path, before: &mut Value) -> Result<(), String> {
         let elapsed = match self.role { Role::InstallerComparison => DETACHED_TICKS, Role::FrozenC1 => C1_DETACHED_TICKS };
         let until = app.vector.tick.checked_add(elapsed).ok_or("detached endpoint overflow")?;
         *before = json!({"native_vector_tick":app.vector.tick, "detached_deadline_tick":until});
@@ -142,7 +251,18 @@ impl Gate {
                 Role::FrozenC1 => "native detached scanout did not match the frozen C1 shooting icons",
             }.into());
         }
+        Ok(())
+    }
+
+    pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
+        self.observe_detached(bridge, app, output, before)?;
+        let machine = &bridge.machine;
         app.require_unchanged(machine)?;
+        if let Some(plan) = &app.journal {
+            before["startup_journal"] = json!({"sectors":JOURNAL_SECTORS,
+                "planned":plan.planned_writes().iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "observed":app.journal_prefix.iter().map(|lba| lba.0).collect::<Vec<_>>()});
+        }
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
             let ordered = facts["ordered_xmtr_task43_root"].as_bool() == Some(true);
@@ -151,6 +271,9 @@ impl Gate {
             if !ordered || before["first_output_completion"].is_null() || before["first_scanout_plane"].is_null() {
                 return Err("frozen C1 startup or first output is not established at the detached gate".into());
             }
+        }
+        if self.input.cable == CableAtReady::Out {
+            return Ok(Attachment { pre_attach: before.take(), device: Vec::new(), configuration: Vec::new() });
         }
         match bridge.enumerate_once() {
             Ok(enumeration) => {
@@ -165,6 +288,34 @@ impl Gate {
             }
         }
     }
+
+    pub(crate) fn observe_startup_journal(&self, bridge: &mut Ff80, vector: ModeOneVector, plan: &JournalPlan, output: &Path) -> Result<(), String> {
+        let app = self.begin(&mut bridge.machine, vector)?;
+        let first = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let second = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
+        let boot = journal_extent(&bridge.machine, PARTITION_BOOT, 1)?;
+        if sha256(&first) != plan.slot_a_sha256.0 || sha256(&second) != plan.slot_b_sha256.0
+            || sha256(&boot) != plan.partition_boot_sha256.0
+            || app.before.accepted_writes != 0 || app.before.accepted_write_bytes != 0 || app.before.pending {
+            return Err("native startup journal is not at its pristine vector state".into());
+        }
+        let mut detached = Value::Null;
+        self.observe_detached(bridge, &app, output, &mut detached)?;
+        let after_a = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let after_b = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
+        let correct_slots = plan.slot_state_matches(&plan.planned_writes(), &after_a, &after_b);
+        write(&output.join("detached.json"), &serde_json::to_vec_pretty(&detached).map_err(|error| error.to_string())?)?;
+        write(&output.join("slot-a.bin"), &after_a)?;
+        write(&output.join("slot-b.bin"), &after_b)?;
+        write(&output.join("startup-trace.json"), &serde_json::to_vec(&bridge.machine.traces.hits).map_err(|error| error.to_string())?)?;
+        app.finish_inner(&bridge.machine, output, None, Some((plan, correct_slots)))
+    }
+}
+
+fn journal_extent(machine: &Machine, first: SectorAddress, sectors: u32) -> Result<Vec<u8>, String> {
+    let count = SectorCount::try_from(sectors)?;
+    machine.session.board.inspect_device::<SdHost, _>(machine.session.node(&machine.document.sd.0)?,
+        |host| host.read_sectors(first, count).map(|read| read.bytes))
 }
 
 fn advance(bridge: &mut Ff80, until: u64) -> Result<(), String> {
@@ -236,7 +387,7 @@ fn connected(machine: &Machine) -> Result<bool, String> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct CardStatus { started: u64, completed: u64, accepted_writes: u64, accepted_write_bytes: u64, pending: bool }
+struct CardStatus { started: u64, completed: u64, failed: u64, accepted_writes: u64, accepted_write_bytes: u64, pending: bool }
 
 fn card_status(machine: &Machine) -> Result<CardStatus, String> {
     serde_json::from_value(machine.card_state()?).map_err(|error| error.to_string())
@@ -286,21 +437,47 @@ fn app_sd(rows: &[Transaction]) -> Result<AppSd, String> {
 pub struct AppWatch {
     vector: ModeOneVector,
     memory: Option<Box<MemoryWatch>>,
+    writes: Vec<WatchRange>,
+    at_vector: Vec<Value>,
     suffix_start: u64,
     suffix_bytes: usize,
     before: CardStatus,
     media_before: (Value, Value),
     role: Role,
     pre_attach_transactions: Option<TransactionBatch>,
+    observation_end: ApplicationObservationEnd,
+    journal: Option<JournalPlan>,
+    journal_prefix: Vec<SectorAddress>,
+}
+
+fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value>, String> {
+    ranges.iter().map(|range| {
+        let bytes = machine.read(range.start, (range.end - range.start) as usize)?;
+        Ok(json!({"address":range.start,"bytes":bytes}))
+    }).collect()
 }
 
 impl AppWatch {
-    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role) -> Result<Self, String> {
+    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>,
+        observation_end: ApplicationObservationEnd, journal: Option<JournalPlan>) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
+        if let Some(plan) = &journal {
+            if before.accepted_writes != 0 || before.accepted_write_bytes != 0 || before.pending {
+                return Err("native startup journal is not at its pristine vector state".into());
+            }
+            let boot = journal_extent(machine, PARTITION_BOOT, 1)?;
+            let first = journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?;
+            let second = journal_extent(machine, plan.next(), JOURNAL_SECTORS)?;
+            if sha256(&boot) != plan.partition_boot_sha256.0 || sha256(&first) != plan.slot_a_sha256.0
+                || sha256(&second) != plan.slot_b_sha256.0 {
+                return Err("native startup journal card differs from its plan".into());
+            }
+        }
         let start = length.get();
         let end = start.next_multiple_of(512);
-        let mut ranges = Vec::new();
+        let at_vector = snapshot_ranges(machine, &writes)?;
+        let mut ranges = writes.clone();
         if end != start {
             ranges.push(WatchRange { start:start as u64, end:end as u64, kinds:WatchKinds::ALL });
         }
@@ -311,8 +488,8 @@ impl AppWatch {
             Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
-            pre_attach_transactions:None })
+        Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
+            pre_attach_transactions:None, observation_end, journal, journal_prefix:Vec::new() })
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
@@ -331,16 +508,50 @@ impl AppWatch {
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
     }
 
-    fn require_unchanged(&self, machine: &Machine) -> Result<(), String> {
+    fn require_unchanged(&mut self, machine: &Machine) -> Result<(), String> {
         let current = card_status(machine)?;
-        if current.accepted_writes != self.before.accepted_writes || current.accepted_write_bytes != self.before.accepted_write_bytes
-            || media_state(machine)? != self.media_before {
-            return Err("native application changed SD or NAND before attachment".into());
+        let Some(plan) = self.journal.clone() else {
+            if current.accepted_writes != self.before.accepted_writes || current.accepted_write_bytes != self.before.accepted_write_bytes
+                || media_state(machine)? != self.media_before {
+                return Err("native application changed SD or NAND before attachment".into());
+            }
+            return Ok(());
+        };
+        let batch = machine.session.board.transaction_watch_end()?;
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
+        let prefix = journal_sequence(sd_register_writes(&batch.transactions), &plan, false)
+            .map_err(|reason| format!("native startup journal before attachment: {reason}"));
+        self.journal_prefix = match &prefix { Ok(addresses) => addresses.clone(), Err(_) => Vec::new() };
+        self.pre_attach_transactions = Some(batch);
+        prefix?;
+        if current.pending {
+            return Err("native startup journal write is still pending at attachment".into());
+        }
+        let sectors = self.journal_prefix.len() as u64 * u64::from(JOURNAL_SECTORS);
+        if current.accepted_writes.checked_sub(self.before.accepted_writes) != Some(sectors)
+            || current.accepted_write_bytes.checked_sub(self.before.accepted_write_bytes) != Some(sectors * 512) {
+            return Err("native startup journal sector counts differ from the planned prefix".into());
+        }
+        let media = media_state(machine)?;
+        if media.1 != self.media_before.1 {
+            return Err("native startup journal changed NAND before attachment".into());
+        }
+        let first = journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let second = journal_extent(machine, plan.next(), JOURNAL_SECTORS)?;
+        if !plan.slot_state_matches(&self.journal_prefix, &first, &second) {
+            return Err("native startup journal slot contents differ from the planned prefix".into());
         }
         Ok(())
     }
 
-    pub fn finish(mut self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
+    pub fn ends_at_ready(&self) -> bool { self.observation_end == ApplicationObservationEnd::Ready }
+
+    pub fn finish(self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
+        self.finish_inner(machine, output, route_error, None)
+    }
+
+    fn finish_inner(mut self, machine: &Machine, output: &Path, route_error: Option<&str>,
+        journal: Option<(&JournalPlan, bool)>) -> Result<(), String> {
         let mut batch = machine.session.board.transaction_watch_end()?;
         if let Some(mut pre_attach) = self.pre_attach_transactions.take() {
             pre_attach.transactions.append(&mut batch.transactions);
@@ -356,20 +567,71 @@ impl AppWatch {
         let state = card_status(machine)?;
         let after = media_state(machine)?;
         let sd = app_sd(&batch.transactions);
-        let coverage_complete = batch.omitted == 0 && !state.pending && state.started == state.completed
+        let coverage_complete = batch.omitted == 0 && !state.pending && state.started == state.completed + state.failed
             && sd.as_ref().is_ok_and(|sd| state.started.checked_sub(self.before.started) == Some(sd.command_count));
         let nand: Vec<_> = batch.transactions.iter().filter(|row| row.operation == "write" && row.address == NAND_COMMAND).collect();
         let mutating = nand.iter().filter(|row| nand_mutating(row)).count();
         let suffix_now = machine.read(self.suffix_start, self.suffix_bytes).map(|bytes| sha256(&bytes));
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
+        let plan_owned = self.journal.clone();
+        let plan = journal.map(|(plan, _)| plan).or(plan_owned.as_ref());
+        if let Some(plan) = plan {
+            write(&output.join("slot-a.bin"), &journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?)?;
+            write(&output.join("slot-b.bin"), &journal_extent(machine, plan.next(), JOURNAL_SECTORS)?)?;
+        }
+        let journal_outcome = plan.map(|plan| {
+            let complete_required = journal.is_some();
+            let sequence = journal_sequence(sd_register_writes(&batch.transactions), plan, complete_required);
+            let (observed, refusal) = match &sequence {
+                Ok(addresses) => (addresses.clone(), None),
+                Err(reason) => (Vec::new(), Some(reason.clone())),
+            };
+            let slots_match = if complete_required {
+                journal.is_some_and(|(_, slots_match)| slots_match)
+            } else {
+                match (journal_extent(machine, plan.first_lba, JOURNAL_SECTORS), journal_extent(machine, plan.next(), JOURNAL_SECTORS)) {
+                    (Ok(first), Ok(second)) => plan.slot_state_matches(&observed, &first, &second),
+                    _ => false,
+                }
+            };
+            let sectors = observed.len() as u64 * u64::from(JOURNAL_SECTORS);
+            let counts_match = state.accepted_writes.checked_sub(self.before.accepted_writes) == Some(sectors)
+                && state.accepted_write_bytes.checked_sub(self.before.accepted_write_bytes) == Some(sectors * 512);
+            let passed = refusal.is_none() && slots_match && counts_match && after.1 == self.media_before.1;
+            let complete = complete_required || observed.len() == plan.planned_writes().len();
+            (plan.clone(), passed, observed, refusal, complete)
+        });
+        let journal_verdict = journal_outcome.as_ref().map(|(_, passed, ..)| *passed);
         let mut report = json!({"schema":1, "route_error":route_error, "guest_failure":machine.failure, "vector_tick":self.vector.tick,
+            "application_observation_end":self.observation_end,
             "end_tick":machine.session.board.now(), "end_instructions":machine.instructions(), "usb_connected":connected(machine).ok(),
             "core0_pc":machine.session.board.read_register(0, fujimod_emulator_cpu::Register::Pc).ok(),
             "application_sd":sd, "application_sd_coverage_complete":coverage_complete, "sd_before":self.before, "sd_after":state,
-            "sd_unchanged":after.0==self.media_before.0, "nand_unchanged":after.1==self.media_before.1, "nand_commands":nand,
+            "sd_unchanged":journal_verdict.unwrap_or(after.0==self.media_before.0), "nand_unchanged":after.1==self.media_before.1, "nand_commands":nand,
             "nand_mutating_operations":mutating, "transaction_rows_omitted":batch.omitted,
             "suffix":{"start":self.suffix_start, "bytes":self.suffix_bytes,"before_sha256":self.vector.sector_suffix_sha256,
                 "after_sha256":suffix_now,"watch":suffix_watch}});
+        if let Some((plan, passed, observed, refusal, complete)) = &journal_outcome {
+            report["startup_journal"] = json!({"passed":passed,"first_lba":plan.next(),"sectors":JOURNAL_SECTORS,
+                "planned":plan.planned_writes().iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "observed":observed.iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "complete":complete,"reason":refusal});
+        }
+        if !self.writes.is_empty() {
+            let mut rows = Vec::new();
+            if let Some(records) = report["suffix"]["watch"]["records"].as_array_mut() {
+                records.retain_mut(|row| {
+                    let in_write_range = row["physical"].as_u64().zip(row["size"].as_u64()).is_some_and(|(start, size)| {
+                        let end = start.saturating_add(size);
+                        self.writes.iter().any(|range| start < range.end && range.start < end)
+                    });
+                    if in_write_range { rows.push(row.take()); }
+                    !in_write_range
+                });
+            }
+            report["application_writes"] = json!({"at_vector":self.at_vector,
+                "at_finish":snapshot_ranges(machine, &self.writes)?,"records":rows});
+        }
         if let Some(c1) = c1 {
             let latch: Vec<_> = batch.transactions.iter().filter(|row| row.operation == "write"
                 && (GREEN_PORT.0..GREEN_PORT.1).contains(&row.address)).collect();
@@ -379,11 +641,226 @@ impl AppWatch {
             }
         }
         write(&output.join("native-application.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-        if route_error.is_none() && (!coverage_complete || !unchanged || mutating != 0 || suffix_now.is_err()
+        if route_error.is_none() && (!coverage_complete || !journal_verdict.unwrap_or(unchanged) || mutating != 0 || suffix_now.is_err()
             || suffix_watch.as_ref().is_some_and(|watch| !watch["violation"].is_null())) {
             return Err("native application ended with incomplete evidence or a medium effect".into());
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SdRegisterWrite { address: u64, size: u8, value: u64, accepted: bool, cpu: usize }
+
+fn sd_register_writes(rows: &[Transaction]) -> impl Iterator<Item = SdRegisterWrite> + '_ {
+    rows.iter().filter(|row| row.operation == "write").map(|row| SdRegisterWrite {
+        address: row.address, size: row.size, value: row.value, accepted: row.accepted, cpu: row.cpu })
+}
+
+fn journal_sequence(writes: impl Iterator<Item = SdRegisterWrite>, plan: &JournalPlan, complete: bool)
+    -> Result<Vec<SectorAddress>, String> {
+    let planned = plan.planned_writes();
+    let ordered = plan.ordered().is_some();
+    let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
+    let mut addresses = Vec::new();
+    // The record under way and its sectors so far.
+    let mut open: Option<(SectorAddress, u16)> = None;
+    for row in writes {
+        let command = match (row.address.wrapping_sub(SD), row.size) {
+            (6, 2) if row.accepted => { blocks = Some(row.value as u16); continue; }
+            (8, 2) if row.accepted => { argument_lo = Some(row.value as u16); continue; }
+            (10, 2) if row.accepted => { argument_hi = Some(row.value as u16); continue; }
+            (8, 4) if row.accepted => {
+                argument_lo = Some(row.value as u16);
+                argument_hi = Some((row.value >> 16) as u16);
+                continue;
+            }
+            (12, 2) if row.accepted => { transfer = Some(row.value as u16); continue; }
+            (12, 4) => {
+                transfer = row.accepted.then_some(row.value as u16);
+                (row.value >> 16) as u16
+            }
+            (14, 2) => row.value as u16,
+            _ => continue,
+        };
+        match (command >> 8) & 0x3f {
+            25 => {
+                let index = addresses.len() + 1;
+                // 0x0027 moves the sectors by DMA.
+                if !(row.accepted && row.cpu == 0 && command == 0x193a && matches!(transfer, Some(0x0026 | 0x0027))
+                    && blocks.is_some_and(|count| (1..=JOURNAL_SECTORS as u16).contains(&count))) {
+                    return Err(format!("journal plan: write {index} is not a CMD25 of up to eight sectors from core 0"));
+                }
+                let count = blocks.unwrap_or(0);
+                let address = argument_lo.zip(argument_hi)
+                    .map(|(low, high)| SectorAddress(u32::from(low) | u32::from(high) << 16))
+                    .ok_or_else(|| format!("journal plan: write {index} lacks its sector argument"))?;
+                let (address, done) = match open.take() {
+                    Some((start, done)) if address.0 == start.0 + u32::from(done) => (start, done + count),
+                    Some((start, done)) => return Err(format!("journal plan: write {index} at LBA {} ends after {done} sectors", start.0)),
+                    None => (address, count),
+                };
+                if u32::from(done) > JOURNAL_SECTORS {
+                    return Err(format!("journal plan: write {index} at LBA {} is longer than a record", address.0));
+                }
+                if address != plan.first_lba && address != plan.next() {
+                    return Err(format!("journal plan: write {index} at LBA {} is outside the two slots", address.0));
+                }
+                if ordered {
+                    match planned.get(addresses.len()) {
+                        Some(expected) if *expected == address => {}
+                        Some(expected) => return Err(format!("journal plan: write {index} at LBA {} is out of order, expected LBA {}",
+                            address.0, expected.0)),
+                        None => return Err(format!("journal plan: write {index} at LBA {} is beyond the {} planned writes",
+                            address.0, planned.len())),
+                    }
+                }
+                if u32::from(done) == JOURNAL_SECTORS { addresses.push(address); } else { open = Some((address, done)); }
+            }
+            24 | 38 => return Err(format!("journal plan: command {:#x} is not a sector write", command)),
+            _ => {}
+        }
+        (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
+    }
+    if let Some((start, done)) = open.filter(|_| complete) {
+        return Err(format!("journal plan: the last write at LBA {} ends after {done} sectors", start.0));
+    }
+    if ordered {
+        if complete && addresses.len() != planned.len() {
+            return Err(format!("journal plan: {} of {} planned writes completed", addresses.len(), planned.len()));
+        }
+    } else {
+        match plan.expected {
+            Some(JournalExpectation::OneWrite) if addresses != [plan.next()] =>
+                return Err(format!("journal plan: one-write expects only LBA {}", plan.next().0)),
+            Some(JournalExpectation::TwoWrites) if addresses.len() != 2
+                || !addresses.contains(&plan.next()) || !addresses.contains(&plan.first_lba) =>
+                return Err("journal plan: two-writes expects one write to each slot".into()),
+            Some(JournalExpectation::Unchanged) if !addresses.is_empty() =>
+                return Err("journal plan: unchanged expects no journal write".into()),
+            None => return Err("journal plan: no expected writes".into()),
+            _ => {}
+        }
+    }
+    Ok(addresses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIRST: u32 = 78_912;
+    const NEXT: u32 = 78_920;
+
+    fn digest() -> Digest { Digest("0".repeat(64)) }
+
+    fn ordered_plan(writes: &[u32]) -> JournalPlan {
+        JournalPlan { first_lba: SectorAddress(FIRST), card_sectors: 8_388_608,
+            partition_boot_sha256: digest(), slot_a_sha256: digest(), slot_b_sha256: digest(),
+            expected: None, writes: writes.iter().map(|lba| SectorAddress(*lba)).collect() }
+    }
+
+    fn expected_plan(expected: JournalExpectation) -> JournalPlan {
+        JournalPlan { first_lba: SectorAddress(FIRST), card_sectors: 8_388_608,
+            partition_boot_sha256: digest(), slot_a_sha256: digest(), slot_b_sha256: digest(),
+            expected: Some(expected), writes: Vec::new() }
+    }
+
+    fn write(lba: u32) -> Vec<SdRegisterWrite> {
+        vec![
+            SdRegisterWrite { address: SD + 6, size: 2, value: u64::from(JOURNAL_SECTORS), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 8, size: 2, value: u64::from(lba & 0xffff), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 10, size: 2, value: u64::from(lba >> 16), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 12, size: 2, value: 0x26, accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 14, size: 2, value: 0x193a, accepted: true, cpu: 0 },
+        ]
+    }
+
+    fn sequence(lbas: &[u32]) -> Vec<SdRegisterWrite> { lbas.iter().flat_map(|lba| write(*lba)).collect() }
+
+    #[test]
+    fn an_exact_plan_is_admitted() {
+        let plan = ordered_plan(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]);
+        let observed = journal_sequence(sequence(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]).into_iter(), &plan, true)
+            .expect("an exact ordered plan");
+        assert_eq!(observed, plan.planned_writes());
+    }
+
+    #[test]
+    fn a_write_by_dma_counts_and_one_of_another_mode_does_not() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let with_mode = |mode: u64| {
+            let mut writes = sequence(&[NEXT, FIRST]);
+            for row in writes.iter_mut().filter(|row| row.address == SD + 12) { row.value = mode; }
+            journal_sequence(writes.into_iter(), &plan, true)
+        };
+        assert_eq!(with_mode(0x27).unwrap(), plan.planned_writes());
+        assert!(with_mode(0x36).is_err());
+    }
+
+    #[test]
+    fn a_record_may_come_sector_by_sector_but_has_to_be_whole() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let sectors = |start: u32, count: u32| (start..start + count).flat_map(|lba| {
+            let mut rows = write(lba);
+            rows[0].value = 1;
+            rows
+        }).collect::<Vec<_>>();
+        let run = |rows: Vec<SdRegisterWrite>, complete| journal_sequence(rows.into_iter(), &plan, complete);
+        assert_eq!(run([sectors(NEXT, 8), sectors(FIRST, 8)].concat(), true).unwrap(), plan.planned_writes());
+        assert_eq!(run([sectors(NEXT, 8), sectors(FIRST, 3)].concat(), false).unwrap(), [SectorAddress(NEXT)]);
+        assert!(run([sectors(NEXT, 8), sectors(FIRST, 7)].concat(), true).is_err());
+        assert!(run([sectors(NEXT, 7), sectors(FIRST, 8)].concat(), true).is_err());
+        assert!(run([sectors(NEXT, 4), sectors(NEXT + 5, 3)].concat(), true).is_err());
+    }
+
+    #[test]
+    fn an_extra_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[NEXT, FIRST, NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("beyond the 2 planned writes"), "{refusal}");
+    }
+
+    #[test]
+    fn a_write_at_another_lba_is_refused() {
+        let plan = ordered_plan(&[NEXT]);
+        let refusal = journal_sequence(sequence(&[12_345]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("outside the two slots"), "{refusal}");
+    }
+
+    #[test]
+    fn a_missing_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("1 of 2 planned writes completed"), "{refusal}");
+    }
+
+    #[test]
+    fn an_out_of_order_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[FIRST, NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("out of order"), "{refusal}");
+    }
+
+    #[test]
+    fn a_planned_prefix_is_admitted_before_attachment() {
+        let plan = ordered_plan(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]);
+        let prefix = journal_sequence(sequence(&[NEXT, FIRST]).into_iter(), &plan, false).expect("a planned prefix");
+        assert_eq!(prefix, vec![SectorAddress(NEXT), SectorAddress(FIRST)]);
+        assert!(journal_sequence(sequence(&[FIRST]).into_iter(), &plan, false).is_err());
+    }
+
+    #[test]
+    fn expected_modes_keep_their_totals() {
+        let one = expected_plan(JournalExpectation::OneWrite);
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &one, true).is_ok());
+        assert!(journal_sequence(sequence(&[]).into_iter(), &one, true).is_err());
+        let two = expected_plan(JournalExpectation::TwoWrites);
+        assert!(journal_sequence(sequence(&[FIRST, NEXT]).into_iter(), &two, true).is_ok());
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &two, true).is_err());
+        let none = expected_plan(JournalExpectation::Unchanged);
+        assert!(journal_sequence(sequence(&[]).into_iter(), &none, true).is_ok());
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &none, true).is_err());
     }
 }
 

@@ -1,5 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -51,10 +51,26 @@ xm1_rust_elf(
 )
 
 xm1_rust_staticlib(
+    name = "image5-sd-resident-rust",
+    src = "src.rs",
+    crate_name = "xm1_image5_load",
+    rustc_flags = ["--cfg", "xm1_sd_resident"],
+)
+
+xm1_rust_elf(
+    name = "image5-sd-resident-image",
+    rust_staticlib = ":image5-sd-resident-rust",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_image5_load_entry",
+    link_script = "image5-load.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_staticlib(
     name = "image5-decoder-rust",
     src = "decoder.rs",
     crate_name = "xm1_image5_decoder",
-    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs"],
+    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs", "//replacement/embassy_platform:src/clock.rs"],
     rustc_flags = ["--cfg", "decoder_standalone"],
 )
 
@@ -62,8 +78,16 @@ xm1_rust_rlib(
     name = "decoder-arm",
     src = "decoder.rs",
     crate_name = "xm1_image5_decoder",
-    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs"],
+    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs", "//replacement/embassy_platform:src/clock.rs"],
     out = "arm/libxm1_image5_decoder.rlib",
+)
+
+xm1_rust_host_test(
+    name = "decoder-host-tests",
+    src = "decoder.rs",
+    crate_name = "xm1_image5_decoder",
+    data = ["decoder_tests.rs", "//replacement/first_stage:engine.rs", "//replacement/embassy_platform:src/clock.rs"],
+    rustc_flags = ["--cfg", "image5_decoder"],
 )
 
 xm1_rust_elf(
@@ -179,8 +203,15 @@ haskell_test(
     args = [
         "$(rootpath :image5-load-image.bin)",
         "$(rootpath :image5-load-image.symbols)",
+        "$(rootpath :image5-sd-resident-image.bin)",
+        "$(rootpath :image5-sd-resident-image.symbols)",
     ],
-    data = [":image5-load-image.bin", ":image5-load-image.symbols"],
+    data = [
+        ":image5-load-image.bin",
+        ":image5-load-image.symbols",
+        ":image5-sd-resident-image.bin",
+        ":image5-sd-resident-image.symbols",
+    ],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":image5-load-artifact",

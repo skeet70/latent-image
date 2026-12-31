@@ -189,6 +189,7 @@ hex address = "0x" ++ let digits = showHex address "" in replicate (8 - length d
 
 analyse :: [Dispatcher] -> [SiteException] -> E.Elf -> Either String (S.Set Word32, S.Set Word32, Dispatch)
 analyse dispatchers exceptions elf = do
+  maybe (Right ()) (\address -> Left ("Thumb code at " ++ hex address ++ " is outside this A32 walk")) (E.thumbCode elf)
   relocations <- E.addressRelocations elf
   let taken = S.fromList [E.addressTarget relocation | relocation <- relocations, E.addressKind relocation == E.DataReference]
       transfers = S.unions (S.fromList [E.addressTarget relocation | relocation <- relocations, E.addressKind relocation /= E.DataReference] : direct : [S.fromList [target | Target target <- results] | (_, results) <- walked])

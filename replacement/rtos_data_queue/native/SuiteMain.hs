@@ -10,6 +10,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Word (Word32)
 import Data.List (isPrefixOf)
+import Data.Maybe (isJust)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.NativeObservation (parseWord32)
 import Emulation.Sha256 (sha256File, sha256Hex)
@@ -19,7 +20,7 @@ import Replacement.RtosDataQueue.Layout (parseFacts)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosOwnFirst.Regions as Regions
-import Replacement.RtosDataQueue.Suite (Aggregate (..), CaseRun (..), ControlRun (..), Image (..), runDomain)
+import Replacement.RtosDataQueue.Suite (Aggregate (..), CaseRun (..), ControlRun (..), Image (..), Staged (..), runDomain)
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs)
@@ -43,12 +44,18 @@ main = do
   let aggregateFlags = [aggregateABin, aggregateASymbols, aggregateAPlacements, aggregateBBin, aggregateBSymbols, aggregateBPlacements, aggregateCarriers]
   unless (all (== Nothing) aggregateFlags || all (/= Nothing) aggregateFlags)
     (failH "aggregate mode requires both binary/symbol/placement triples and --aggregate-carriers")
-  ownedA <- maybe (required "--owned-a-bin") pure aggregateABin
-  ownedB <- maybe (required "--owned-b-bin") pure aggregateBBin
+  -- K2: the owned role boots the staged FFBOOT's loader and its bank body, named by the K2 link symbols in
+  -- `--owned-a-symbols`. A staged run covers one loader: A, or B with `--staged-domain b`.
+  side <- either failH pure . Agg.stagedSide =<< getArgs
+  stagedFfboot <- optional "--staged-ffboot"
+  ownedA <- maybe (maybe (required "--owned-a-bin") pure aggregateABin) pure stagedFfboot
+  ownedB <- maybe (maybe (required "--owned-b-bin") pure aggregateBBin) pure stagedFfboot
   symbolsAPath <- maybe (required "--owned-a-symbols") pure aggregateASymbols
-  symbolsBPath <- maybe (required "--owned-b-symbols") pure aggregateBSymbols
-  timerA <- maybe (required "--timer-a-bin") pure aggregateABin
-  timerB <- maybe (required "--timer-b-bin") pure aggregateBBin
+  symbolsBPath <- case stagedFfboot of
+    Just _ -> pure Nothing
+    Nothing -> Just <$> maybe (required "--owned-b-symbols") pure aggregateBSymbols
+  timerA <- maybe (maybe (required "--timer-a-bin") pure aggregateABin) pure stagedFfboot
+  timerB <- maybe (maybe (required "--timer-b-bin") pure aggregateBBin) pure stagedFfboot
   carriers <- traverse (\path -> either (failH . show) pure . Union.parseUnion =<< B.readFile path) aggregateCarriers
   resultsPath <- required "--results"
   reviewPath <- required "--review"
@@ -60,9 +67,9 @@ main = do
   timerABytes <- B.readFile timerA
   timerBBytes <- B.readFile timerB
   symbolsA <- parseOwnedSymbols symbolsAPath
-  symbolsB <- parseOwnedSymbols symbolsBPath
+  symbolsB <- maybe (pure []) parseOwnedSymbols symbolsBPath
   baseA <- ownedBase symbolsAPath
-  baseB <- ownedBase symbolsBPath
+  baseB <- maybe (pure 0xd0000) ownedBase symbolsBPath
   layoutDigest <- sha256File layoutPath
   runnerDigest <- sha256File runner
   loaderADigest <- sha256File loaderA
@@ -84,16 +91,37 @@ main = do
   createDirectoryIfMissing True cacheRoot
   createDirectoryIfMissing True (takeDirectory resultsPath)
   createDirectoryIfMissing True (takeDirectory reviewPath)
+  stagedBankA <- case stagedFfboot of
+    Nothing -> pure Nothing
+    Just _ -> Just . bankImage <$> (either failH pure . Agg.stagedBank ownedABytes =<< B.readFile symbolsAPath)
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
-      ownedAImage = Image baseA ownedABytes
-      ownedBImage = Image baseB ownedBBytes
-      timerAImage = Image 0x44a50 timerABytes
-      timerBImage = Image 0xd4a10 timerBBytes
+      staged = isJust stagedFfboot
+      ownedAImage = if staged then Image 0x40000 (slice ownedABytes 0x40000 (fromIntegral (B.length loaderABytes))) else Image baseA ownedABytes
+      ownedBImage = if staged then Image 0xd0000 (slice ownedBBytes 0xd0000 (fromIntegral (B.length loaderBBytes))) else Image baseB ownedBBytes
+      timerAImage = if staged then Image 0x44a50 (slice timerABytes 0x44a50 0x4dc) else Image 0x44a50 timerABytes
+      timerBImage = if staged then Image 0xd4a10 (slice timerBBytes 0xd4a10 0x4dc) else Image 0xd4a10 timerBBytes
   aggregateA <- aggregateOf DomainA carriers aggregateABin aggregateASymbols aggregateAPlacements
   aggregateB <- aggregateOf DomainB carriers aggregateBBin aggregateBSymbols aggregateBPlacements
-  (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA stockA ownedAImage timerAImage symbolsA
-  (runB, controlsB) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB aggregateB stockB ownedBImage timerBImage symbolsB
+  helperSymbols <- optional "--staged-helper-symbols"
+  helperBankA <- case (stagedFfboot, helperSymbols) of
+    (Just _, Just path) -> Just . bankImage . snd <$> (either failH pure . Agg.stagedHelpers side ownedABytes =<< B.readFile path)
+    _ -> pure Nothing
+  -- K9: `--staged-scheduler-symbols` (repeated) adds each slice's bank body.
+  sliceBanks <- case stagedFfboot of
+    Nothing -> pure []
+    Just _ -> do
+      arguments <- getArgs
+      tables <- mapM B.readFile [value | (key, value) <- zip arguments (drop 1 arguments), key == "--staged-scheduler-symbols"]
+      either failH pure (mapM (fmap bankImage . Agg.stagedBank ownedABytes) tables)
+  let stagedOf bank = if staged then Just (Staged bank helperBankA sliceBanks) else Nothing
+      runStagedB = side == Agg.stagedSideB
+  (runA, controlsA) <- if runStagedB then pure ([], [])
+    else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA (stagedOf stagedBankA) stockA ownedAImage timerAImage symbolsA
+  (runB, controlsB) <- if runStagedB
+    then runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB Nothing (stagedOf stagedBankA) stockB ownedBImage timerBImage symbolsA
+    else if staged then pure ([], [])
+    else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB aggregateB Nothing stockB ownedBImage timerBImage symbolsB
   let runs = runA ++ runB
       controls = controlsA ++ controlsB
       failures = [(domainLabel (runEntryDomain run), runName run, message) | run <- runs, message <- runDifferences run]
@@ -241,6 +269,12 @@ parseOwnedSymbols path = do
           (Just address, Just size) | size > 0 && address >= 0x40000 -> [(address, size)]
           _ -> []
       _ -> []
+
+slice :: B.ByteString -> Word32 -> Word32 -> B.ByteString
+slice bytes address size = B.take (fromIntegral size) (B.drop (fromIntegral address) bytes)
+
+bankImage :: Agg.BankImage -> Image
+bankImage (Agg.BankImage address bytes) = Image address bytes
 
 ownedBase :: FilePath -> IO Word32
 ownedBase path = do

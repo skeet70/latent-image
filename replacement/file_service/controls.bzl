@@ -55,6 +55,3 @@ FILE_SERVICE_CONTROLS = [
     "pages_keep_state",
     "read_redirect_keeps_position",
 ]
-
-def file_service_suffixes():
-    return [""] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]

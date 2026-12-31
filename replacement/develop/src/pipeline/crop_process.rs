@@ -547,7 +547,7 @@ const SCALE_RESOURCE: Address32 = Address32(0x009412c8);
 pub(super) struct ScaleCoefficients {
     xx: i32, xy: i32, x_fraction: i32, x_shift: u32, x_bias: i32,
     yx: i32, yy: i32, y_fraction: i32, y_shift: u32, y_bias: i32,
-    origin_x: Pixels, origin_y: Pixels, offset_x: Pixels, offset_y: Pixels,
+    offset_x: Pixels, offset_y: Pixels, origin_x: Pixels, origin_y: Pixels,
 }
 #[derive(Clone, Copy)]
 enum CoefficientEncoding { Horizontal, Vertical, Fraction, Bias }
@@ -656,10 +656,10 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_scale_coefficients(coefficien
         Address32(0xfff47058).write_word(fraction | (c.y_shift << 16));
         Address32(0xfff4705c).write_word(CoefficientEncoding::Bias.encode(c.y_bias));
     }
-    if c.origin_x.0 > 8191 || c.origin_y.0 > 8191 { halt(); }
-    unsafe { Address32(0xfff47060).write_word(c.origin_x.0 | (c.origin_y.0 << 16)) };
     if c.offset_x.0 > 8191 || c.offset_y.0 > 8191 { halt(); }
-    unsafe { Address32(0xfff47064).write_word(c.offset_x.0 | (c.offset_y.0 << 16)) };
+    unsafe { Address32(0xfff47060).write_word(c.offset_x.0 | (c.offset_y.0 << 16)) };
+    if c.origin_x.0 > 8191 || c.origin_y.0 > 8191 { halt(); }
+    unsafe { Address32(0xfff47064).write_word(c.origin_x.0 | (c.origin_y.0 << 16)) };
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_scale_program(packet: *const ScalePacket, burst: *const [u32; 3]) -> i32 {

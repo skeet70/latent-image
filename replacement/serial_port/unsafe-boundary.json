@@ -1,0 +1,9 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Device registers, retained kernel and DMA services, and the C entries stock callers use."},
+    {"path": "src/port.rs", "reason": "Volatile access to the words of stock's port table, which retained code also changes."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

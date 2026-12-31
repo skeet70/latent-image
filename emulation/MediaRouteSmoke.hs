@@ -5,34 +5,45 @@ module Main (main) where
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), force)
-import Control.Exception (IOException, SomeException, displayException, evaluate, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Exception (IOException, SomeException, displayException, evaluate, finally, try)
+import Control.Monad (forM, forM_, replicateM, replicateM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
-import Data.Aeson (FromJSON (..), Value (..), encode, fromJSON, object, toJSON, (.=))
+import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Aeson.Types as AT
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
 import Data.Foldable (toList)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (find, isInfixOf, isPrefixOf, nub)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word32, Word64, Word8)
-import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
+import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
+import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
+import Emulation.PlayPlan (Browsing (..), PlayPlan (..), parsePlan)
+import Emulation.ServiceCommand (runServiceCommands)
+import Emulation.SwitchWatch (SwitchWatch (..), runSwitchWatch)
+import qualified Emulation.ComposedUnit as CU
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
 import qualified Emulation.PlaybackDevice as PJ
 import qualified Emulation.PlaybackOwned as PO
+import Emulation.PresentationSites (presentationSitesArguments)
 import qualified PlaybackContract as PC
 import GHC.Generics (Generic)
 import Numeric (readHex, showHex)
+import qualified Replacement.FileService.Cold as FS
+import qualified Replacement.ModalRuntime.TaskRecords as TR
+import Replacement.RootTask.ReadRam (planWindows)
+import qualified SdBootCard as SD
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, doesPathExist, makeAbsolute)
 import System.Environment (getArgs, getEnvironment)
 import System.Exit (ExitCode (..), exitWith)
@@ -59,6 +70,13 @@ newtype Digest = Digest String deriving (Eq, Show)
 
 -- | A run document the bridge receives unchanged as `--run`.
 newtype RunDocumentPath = RunDocumentPath FilePath
+
+newtype NativeSdGatePath = NativeSdGatePath FilePath
+
+data ColdPlaybackPaths = ColdPlaybackPaths FilePath FilePath FilePath
+data ColdFileServicePath = ColdFileServicePath FS.FileServiceCut FilePath
+
+data ComposedCapture = ComposedCapture FilePath FilePath
 
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
@@ -94,6 +112,24 @@ data Options = Options
   , optCaptureObservation :: CaptureObservation
   , optInstalled :: Maybe FilePath
   , optOwnedPlayback :: Maybe FilePath
+  , optNativeSdGate :: Maybe NativeSdGatePath
+  , optColdPlayback :: Maybe ColdPlaybackPaths
+  , optColdFileService :: Maybe ColdFileServicePath
+  , optComposedCapture :: Maybe ComposedCapture
+  , optPlayPlan :: PlayPlan
+  , optBrowse :: [T.Text]
+  , optToTerminal :: Bool
+  , optServiceCommands :: [Word8]
+  , optServiceWatch :: (Word32, Int)
+  , optSwitchWatch :: Maybe SwitchWatch
+  , optRead :: Bool
+  , optTickRecords :: Bool
+  , optPlug :: Bool
+  , optAfterTerminal :: Int
+  , optSetDial :: Bool
+  , optMenuFirst :: Bool
+  , optQuickMenu :: Bool
+  , optNoPhoto :: Bool
   }
 
 usage :: String
@@ -103,10 +139,20 @@ usage = unlines
   , "  [--installed-nand NAND] [--boot-rom ROM] [--run-document JSON [--run-document-sha256 HEX]]"
   , "  [--expect-ramp12-width N]"
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
+  , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
+  , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
+  , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-service-tail FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF]"
+  , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|log|kd4b|sp1|adc1|clk1|in1|fb3|PLAN.json] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--switch-watch PLAN_JSON SECONDS] (after the read: the plan's words round after round, POWER OFF after the first round, until a read fails or the board time is over; switch-watch.json; excludes --to-terminal)"
+  , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
+  , "  [--service-command BYTE ADDRESS COUNT]... (after the plug, before the read; service-commands.json holds the camera's answer and COUNT bytes of guest memory at ADDRESS around it)"
+  , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
+  , "--no-photo: PLAY on a card no photo comes from, 20 s, the USB read, 60 s more; no-photo.json holds the screen and the trigger at each step, and the photo's findings fail."
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
-  , "It restores a matching keyed attach checkpoint or cold-boots and saves one."
+  , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
 
 parseOptions :: [String] -> IO Options
@@ -114,11 +160,25 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False [] (0, 0) Nothing True False True 0 True False False False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
+      | isJust (optSwitchWatch o) && (optToTerminal o || not (optPlug o)) =
+          usageError "--switch-watch needs the cable and excludes --to-terminal"
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
+      | isJust (optComposedCapture o) && not (captureObservationEnabled (optCaptureObservation o) || isJust (optNativeSdGate o)) =
+          usageError "--composed-elf requires capture observation or --native-sd-gate"
+      | isJust (optColdFileService o) && not (isJust (optNativeSdGate o)) =
+          usageError "--cold-file-service requires --native-sd-gate"
+      | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
+          usageError "--cold-playback requires --native-sd-gate"
+      | Just (ColdFileServicePath FS.ReadWorkersOnly _) <- optColdFileService o, isJust (optColdPlayback o) =
+          usageError "--cold-file-read-workers requires stock playback"
+      | isJust (optNativeSdGate o) && route /= PlayRoute =
+          usageError "--native-sd-gate requires --route play"
+      | isJust (optNativeSdGate o) && (isJust (optInstalled o) || isJust (optOwnedPlayback o)) =
+          usageError "--native-sd-gate cannot be combined with an installed playback package"
       | otherwise = case PO.selection (route == PlayRoute) (optInstalled o) (optOwnedPlayback o) of
           Left problem -> usageError problem
           Right _ -> pure o { optSdk = sdk, optBridgeSha = sha, optOutput = output, optRoute = route }
@@ -143,8 +203,43 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--card" : v : rest) = go s h out r o { optCard = v } rest
     go s h out r o ("--firmware" : v : rest) = go s h out r o { optFirmware = v } rest
     go s h out r o ("--installed-nand" : v : rest) = go s h out r o { optNand = v } rest
+    go s h out r o ("--native-sd-gate" : v : rest)
+      | not (isJust (optNativeSdGate o)) = go s h out r o { optNativeSdGate = Just (NativeSdGatePath v) } rest
+    go s h out r o ("--cold-playback" : parent : runtime : elf : rest)
+      | not (isJust (optColdPlayback o)) = go s h out r o { optColdPlayback = Just (ColdPlaybackPaths parent runtime elf) } rest
+    go s h out r o ("--cold-file-service" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.WholeFileService elf) } rest
+    go s h out r o ("--cold-file-service-tail" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.WholeFileServiceJournalTail elf) } rest
+    go s h out r o ("--cold-file-read-workers" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.ReadWorkersOnly elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
+    go s h out r o ("--composed-elf" : elf : "--composed-publications" : publications : rest)
+      | isNothing (optComposedCapture o) = go s h out r o { optComposedCapture = Just (ComposedCapture elf publications) } rest
+    go s h out r o ("--play-plan" : v : rest)
+      | Just plan <- parsePlan v = go s h out r o { optPlayPlan = plan } rest
+      | ".json" `isSuffixOf` v = do
+          file <- BL.readFile v
+          windows <- either (usageError . ((v ++ ": ") ++)) pure (A.eitherDecode file >>= AT.parseEither planWindows)
+          go s h out r o { optPlayPlan = Listed windows } rest
+    go s h out r o ("--browse" : v : rest)
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait", "left-frames", "right-frames"]) names = go s h out r o { optBrowse = names } rest
+    go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
+    go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
+    go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
+    go s h out r o ("--tick-records" : rest) = go s h out r o { optTickRecords = True } rest
+    go s h out r o ("--after-terminal" : v : rest)
+      | [(seconds, "")] <- reads v, seconds >= 0 = go s h out r o { optAfterTerminal = seconds } rest
+    go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
+    go s h out r o ("--menu-first" : rest) = go s h out r o { optMenuFirst = True } rest
+    go s h out r o ("--quick-menu" : rest) = go s h out r o { optQuickMenu = True } rest
+    go s h out r o ("--service-command" : code : address : count : rest)
+      | [(byte, "")] <- reads code, byte >= 0, byte < (256 :: Int), [(at, "")] <- reads address, [(size, "")] <- reads count =
+          go s h out r o { optServiceCommands = optServiceCommands o ++ [fromIntegral byte], optServiceWatch = (at, size) } rest
+    go s h out r o ("--switch-watch" : plan : v : rest)
+      | [(seconds, "")] <- reads v = go s h out r o { optSwitchWatch = Just (SwitchWatch plan seconds) } rest
+    go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
     go s h out r o ("--run-document-sha256" : v : rest)
@@ -168,10 +263,6 @@ fixtureBytes = 3515192
 
 fixtureSha :: Digest
 fixtureSha = Digest "40bc1f32a0091307e1d2e18b5855ce110373afa60d81878296ee62f7e2f05969"
-
--- | The run document's sd node declares 8388608 sectors.
-cardBytes :: Integer
-cardBytes = 4294967296
 
 -- | Re-holding P stores the same ADC3 sample that is already held; FujiMod's setter only replaces
 -- the converter's external sample (emulator/src/session/inputs.rs:25-35, emulator-exr2-io/src/adc/
@@ -209,6 +300,91 @@ parseHex32 text = case T.unpack text of
   '0' : 'x' : digits | [(value, "")] <- readHex digits -> Just value
   _ -> Nothing
 
+data StartupJournalPlan = StartupJournalPlan
+  { journalCardSectors :: Word32
+  , journalSlotA :: MI.SectorExtent
+  , journalSlotB :: MI.SectorExtent
+  , journalSlotASha :: T.Text
+  , journalSlotBSha :: T.Text
+  , journalWrites :: [Word32]
+  }
+
+-- | Whether the bridge raises the cable before its ready event or the route plugs it in after the photo.
+data CableAtReady = CableIn | CableOut deriving Eq
+
+data NativeGateSpec = NativeGateSpec
+  { gateStartupJournal :: Maybe StartupJournalPlan
+  , gateCable :: CableAtReady
+  , gateSites :: Map.Map Word32 T.Text
+  }
+
+data JournalEvidence = JournalEvidence
+  { evidencePassed :: Bool
+  , evidenceObserved :: [Word32]
+  , evidenceComplete :: Bool
+  , evidenceReason :: Maybe T.Text
+  }
+
+parseJournalEvidence :: Value -> Maybe JournalEvidence
+parseJournalEvidence (Object fields) = do
+  journal <- objectAt "startup_journal" fields
+  passed <- num "passed" journal
+  complete <- num "complete" journal
+  observed <- case KM.lookup "observed" journal of
+    Just (Array items) -> mapM word32 (toList items)
+    _ -> Nothing
+  let reason = case KM.lookup "reason" journal of
+        Just (String text) -> Just text
+        _ -> Nothing
+  pure (JournalEvidence passed observed complete reason)
+  where
+    word32 value = case fromJSON value of
+      Success lba -> Just lba
+      Error _ -> Nothing
+parseJournalEvidence _ = Nothing
+
+parseNativeGate :: Value -> Either String NativeGateSpec
+parseNativeGate (Object fields) = do
+  journal <- case KM.lookup "startup_journal" fields of
+    Nothing -> Right Nothing
+    Just Null -> Right Nothing
+    Just (Object plan) -> Just <$> parseStartupJournal plan
+    Just _ -> Left "native gate startup_journal is not an object"
+  sites <- case objectAt "effects" fields >>= KM.lookup "sites" of
+    Nothing -> Right Map.empty
+    Just (Object table) -> Map.fromList <$> mapM site (KM.toList table)
+    Just _ -> Left "native gate effects.sites is not an object"
+  cable <- case KM.lookup "cable" fields of
+    Nothing -> Right CableIn
+    Just (String "in") -> Right CableIn
+    Just (String "out") -> Right CableOut
+    Just _ -> Left "native gate cable is neither in nor out"
+  Right (NativeGateSpec journal cable sites)
+  where
+    site (name, String label) = maybe (Left ("native gate site " ++ T.unpack (K.toText name) ++ " is not a hex address"))
+      (\address -> Right (address, label)) (parseHex32 (K.toText name))
+    site _ = Left "native gate effects.sites has a non-text label"
+parseNativeGate _ = Left "native gate is not an object"
+
+parseStartupJournal :: Fields -> Either String StartupJournalPlan
+parseStartupJournal plan = do
+  card <- maybe (Left "startup journal lacks card_sectors") Right (num "card_sectors" plan)
+  first <- maybe (Left "startup journal lacks first_lba") Right (num "first_lba" plan)
+  firstSha <- maybe (Left "startup journal lacks slot_a_sha256") Right (textAt "slot_a_sha256" plan)
+  secondSha <- maybe (Left "startup journal lacks slot_b_sha256") Right (textAt "slot_b_sha256" plan)
+  writes <- case KM.lookup "writes" plan of
+    Just (Array items) -> mapM address (toList items)
+    _ -> Left "startup journal lacks its ordered writes"
+  unless (not (null writes) && all (\lba -> lba == first || lba == first + 8) writes)
+    (Left "startup journal writes leave the two slots")
+  slotA <- either Left Right (MI.sectorExtent card first 8)
+  slotB <- either Left Right (MI.sectorExtent card (first + 8) 8)
+  Right (StartupJournalPlan card slotA slotB firstSha secondSha writes)
+  where
+    address value = case fromJSON value of
+      Success lba -> Right lba
+      Error _ -> Left "startup journal write is not a sector address"
+
 
 -- Journal -------------------------------------------------------------------------------------
 
@@ -229,40 +405,70 @@ extentValue :: Extent -> Value
 extentValue (Extent (Sector first) count) = object ["first" .= first, "sectors" .= count]
 
 data Volume = Volume
-  { volClusterSectors :: Word32
+  { volStart :: Sector
+  , volClusterSectors :: Word32
   , volReserved :: Word32
   , volFats :: Word32
   , volFatSectors :: Word32
   , volRootCluster :: Cluster
   , volTotalSectors :: Word32
+  , volDataClusters :: Word32
   }
 
 volumeValue :: Volume -> Value
 volumeValue v = object
   [ "sectors_per_cluster" .= volClusterSectors v, "reserved_sectors" .= volReserved v, "fats" .= volFats v
   , "fat_sectors" .= volFatSectors v, "root_cluster" .= (let Cluster c = volRootCluster v in c)
-  , "total_sectors" .= volTotalSectors v, "data_start" .= dataStart v ]
+  , "total_sectors" .= volTotalSectors v, "start_sector" .= volumeStart v, "data_start" .= dataStart v ]
+
+volumeStart :: Volume -> Word32
+volumeStart v = let Sector s = volStart v in s
 
 dataStart :: Volume -> Word32
-dataStart v = volReserved v + volFats v * volFatSectors v
+dataStart v = volumeStart v + volReserved v + volFats v * volFatSectors v
 
 clusterSector :: Volume -> Cluster -> Sector
 clusterSector v (Cluster c) = Sector (dataStart v + (c - 2) * volClusterSectors v)
 
-parseVolume :: B.ByteString -> Either String Volume
-parseVolume boot
-  | B.length boot /= 512 = Left "boot sector length"
-  | B.index boot 510 /= 0x55 || B.index boot 511 /= 0xaa = Left "boot sector lacks 55aa"
+sectorSignature :: B.ByteString -> Bool
+sectorSignature bytes = B.length bytes == 512 && B.drop 510 bytes == "\x55\xaa"
+
+parseBootPartition :: Word64 -> B.ByteString -> Either String (Sector, Word64)
+parseBootPartition capacity mbr
+  | not (sectorSignature mbr) = Left "invalid MBR signature"
+  | B.index mbr 446 `notElem` [0,0x80] || B.index mbr 450 /= 0x0c = Left "expected a primary FAT32 LBA partition"
+  | B.any (/=0) (B.take (3*16) (B.drop 462 mbr)) = Left "expected only one MBR partition"
+  | otherwise = do
+      geometry <- SD.cardGeometry capacity
+      if first == SD.partitionStart && size == SD.geometryPartitionSectors geometry
+        then Right (Sector (fromIntegral first), SD.geometryFilesystemSectors geometry)
+        else Left "MBR partition differs from the SD boot geometry"
+  where
+    first = le mbr 454 4
+    size = le mbr 458 4
+
+fat32BootMarker :: B.ByteString -> Bool
+fat32BootMarker boot = B.take 8 (B.drop 82 boot) == "FAT32   "
+
+parseVolume :: Sector -> Word64 -> B.ByteString -> Either String Volume
+parseVolume origin@(Sector start) capacity boot
+  | not (sectorSignature boot) = Left "boot sector lacks 55aa"
   | le boot 11 2 /= 512 = Left "bytes per sector is not 512"
-  | B.take 8 (B.drop 82 boot) /= "FAT32   " = Left "file-system type is not FAT32"
+  | not (fat32BootMarker boot) = Left "file-system type is not FAT32"
   | le boot 17 2 /= 0 || le boot 22 2 /= 0 = Left "FAT12/16 fields are nonzero"
   | spc == 0 || fats == 0 || fatSectors == 0 = Left "zero geometry field"
-  | otherwise = Right (Volume spc reserved fats fatSectors (Cluster (fromIntegral (le boot 44 4))) (fromIntegral (le boot 32 4)))
+  | start /= 0 && (le boot 28 4 /= fromIntegral start || total /= capacity) = Left "FAT32 volume differs from the SD boot geometry"
+  | total > capacity || metadata >= total = Left "FAT32 extent exceeds the volume or has no data"
+  | clusters < 1 || (clusters + 2) * 4 > fromIntegral fatSectors * 512 = Left "FAT32 data clusters exceed the FAT"
+  | otherwise = Right (Volume origin spc reserved fats fatSectors (Cluster (fromIntegral (le boot 44 4))) (fromIntegral total) (fromIntegral clusters))
   where
     spc = fromIntegral (B.index boot 13)
     reserved = fromIntegral (le boot 14 2)
     fats = fromIntegral (B.index boot 16)
     fatSectors = fromIntegral (le boot 36 4)
+    total = le boot 32 4
+    metadata = fromIntegral reserved + fromIntegral fats * fromIntegral fatSectors
+    clusters = (total - metadata) `div` fromIntegral spc
 
 maxMediaRead :: Word32
 maxMediaRead = 512
@@ -287,7 +493,7 @@ data Card = Card { cardRead :: SectorReader, cardVolume :: Volume, cardFat :: IO
 fatEntry :: Card -> Cluster -> IO Word32
 fatEntry card (Cluster c) = do
   let offset = fromIntegral c * 4 :: Word64
-      sector = volReserved (cardVolume card) + fromIntegral (offset `div` 512)
+      sector = volumeStart (cardVolume card) + volReserved (cardVolume card) + fromIntegral (offset `div` 512)
       within = fromIntegral (offset `mod` 512)
   cached <- Map.lookup sector <$> readIORef (cardFat card)
   bytes <- case cached of
@@ -303,6 +509,7 @@ chain card start limit = go start 0 []
   where
     go cluster@(Cluster c) n acc
       | c < 2 = harness ("FAT chain reaches reserved cluster " ++ show c)
+      | c - 2 >= volDataClusters (cardVolume card) = harness ("FAT chain reaches a cluster outside the volume " ++ show c)
       | n >= limit = harness "FAT chain exceeds its bound"
       | otherwise = do
           next <- fatEntry card cluster
@@ -368,10 +575,14 @@ data Folder = Folder { folderName :: B.ByteString, folderExtents :: [Extent], fo
 
 data CardView = CardView { viewVolume :: Volume, viewCard :: Card, viewDcimExtents :: [Extent], viewFolders :: [Folder] }
 
-walkCard :: SectorReader -> IO CardView
-walkCard reader = do
-  boot <- reader (Sector 0) 1
-  volume <- either (harness . ("card boot sector: " ++)) pure (parseVolume boot)
+walkCard :: Word64 -> SectorReader -> IO CardView
+walkCard sectors reader = do
+  first <- reader (Sector 0) 1
+  (origin, capacity, boot) <- if fat32BootMarker first then pure (Sector 0, sectors, first) else do
+    (origin, filesystem) <- either (harness . ("card partition: " ++)) pure (parseBootPartition sectors first)
+    boot <- reader origin 1
+    pure (origin, filesystem, boot)
+  volume <- either (harness . ("card boot sector: " ++)) pure (parseVolume origin capacity boot)
   cache <- newIORef Map.empty
   let card = Card reader volume cache
   (_, root) <- readDirectory card (volRootCluster volume)
@@ -410,13 +621,14 @@ inspectionLabel :: InspectionPhase -> T.Text
 inspectionLabel BeforeRoute = "media-inspection-before"
 inspectionLabel _ = "media-inspection-after"
 
-inspectCard :: FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
-inspectCard original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
+inspectCard :: Word64 -> Maybe StartupJournalPlan -> FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
+inspectCard card plan original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
   (before, _) <- mediaState bridge
   total <- newIORef (0 :: Word64)
   reports <- newIORef []
   matches <- newIORef True
-  let reader (Sector first) count = do
+  let excluded = maybe [] (\journalPlan -> [journalSlotA journalPlan, journalSlotB journalPlan]) plan
+      reader (Sector first) count = do
         used <- readIORef total
         require (used + fromIntegral count <= 262144) "card inspection exceeds its 128 MiB read budget"
         writeIORef total (used + fromIntegral count)
@@ -424,16 +636,19 @@ inspectCard original directory phase bridge journal consume = withBinaryFile ori
           let n = min maxMediaRead (count - offset)
               at = toInteger first + toInteger offset
           require (at <= toInteger (maxBound :: Word32)) "card inspection sector address wraps"
-          extent <- either harness pure (MI.sectorExtent (fromInteger at) n)
+          extent <- either harness pure (MI.sectorExtent (fromIntegral card) (fromInteger at) n)
           actual <- readSectors bridge (Sector (fromInteger at)) n
-          hSeek input AbsoluteSeek (MI.extentByteOffset extent)
-          expected <- B.hGet input (MI.extentByteCount extent)
-          comparison <- either harness pure (MI.inspect extent expected actual)
-          modifyIORef' matches (&& MI.inspectionMatches comparison)
-          report <- evaluate (force (MI.inspectionValue comparison))
-          modifyIORef' reports (report :)
+          forM_ (MI.extentOutside excluded extent) $ \piece -> do
+            let skip = fromIntegral (MI.extentFirst piece - fromInteger at) * 512
+                bytes = MI.extentByteCount piece
+            hSeek input AbsoluteSeek (MI.extentByteOffset piece)
+            expected <- B.hGet input bytes
+            comparison <- either harness pure (MI.inspect piece expected (B.take bytes (B.drop skip actual)))
+            modifyIORef' matches (&& MI.inspectionMatches comparison)
+            report <- evaluate (force (MI.inspectionValue comparison))
+            modifyIORef' reports (report :)
           pure actual)
-  result <- walkCard reader >>= consume
+  result <- walkCard card reader >>= consume
   (after, _) <- mediaState bridge
   comparisons <- reverse <$> readIORef reports
   allMatch <- readIORef matches
@@ -442,6 +657,7 @@ inspectCard original directory phase bridge journal consume = withBinaryFile ori
       report = object
         [ "scope" .= ("actual inserted-card sectors versus immutable original file, including allocation slack" :: T.Text)
         , "sectors_read" .= sectors, "read_budget_sectors" .= (262144 :: Int)
+        , "journal_extents_excluded" .= [object ["first" .= MI.extentFirst e, "sectors" .= MI.extentSectors e] | e <- excluded]
         , "all_sectors_match_original" .= allMatch, "media_state_unchanged" .= unchanged
         , "media_state_before" .= Object before, "media_state_after" .= Object after
         , "reads" .= comparisons ]
@@ -460,6 +676,7 @@ data SdState = SdState
   { sdCompleted :: Word64
   , sdAccepted :: Word64
   , sdDirty :: Word64
+  , sdSectors :: Word64
   , sdProtected :: Maybe Bool
   , sdPresent :: Maybe Bool
   , sdHistory :: [SdCommand]
@@ -470,10 +687,11 @@ parseSd fields = do
   completed <- need "completed"
   accepted <- need "accepted_writes"
   dirty <- need "dirty_sectors"
+  sectors <- need "sectors"
   history <- case KM.lookup "history" fields of
     Just (Array items) -> mapM entry (toList items)
     _ -> Left "media-state lacks history"
-  Right (SdState completed accepted dirty (num "write_protected" fields) (num "present" fields) history)
+  Right (SdState completed accepted dirty sectors (num "write_protected" fields) (num "present" fields) history)
   where
     need field = maybe (Left ("media-state lacks " ++ K.toString field)) Right (num field fields)
     entry (Object o) = maybe (Left "media-state history entry") Right
@@ -495,6 +713,16 @@ completedSince before now =
 
 commandSectors :: SdCommand -> Word64
 commandSectors c = max 1 ((fromIntegral (sdQuantity c) + 511) `div` 512)
+
+-- | The first sector of each record of eight sectors, written by one or more commands in a row. Nothing if one is not whole.
+recordStarts :: [SdCommand] -> Maybe [Word32]
+recordStarts [] = Just []
+recordStarts (first : rest) = go (commandSectors first) rest
+  where
+    start = sdArgument first
+    go 8 after = (start :) <$> recordStarts after
+    go written (next : after) | written < 8, fromIntegral (sdArgument next) == fromIntegral start + written = go (written + commandSectors next) after
+    go _ _ = Nothing
 
 touches :: [Extent] -> SdCommand -> Bool
 touches extents c = any overlap extents
@@ -830,13 +1058,37 @@ secondFilterSaveSites =
   , Site 0x011c1b30 "exif-gps-directory" exif
   , Site 0x011cf990 "exif-filtered-directory" exif
   , Site 0x011d5aac "storage-machine-open" "reports/save-file-machine.md"
+  , Site 0x00da46ac "still-geometry-request" "image5 e92d49f8; request r0"
+  , Site 0x00da46e0 "still-request-copy" "image5 ebca7ba5; runtime+0x20, request, 240 bytes"
+  , Site 0x00da4768 "still-register-single" "image5 ebe2a86a; descriptor 0x36, callback, handle output"
+  , Site 0x00da476c "still-register-single-result" "image5 e3500000; subscription result"
+  , Site 0x00da47ac "still-register-first" "image5 ebe2a859; descriptor 0x36, callback, handle output"
+  , Site 0x00da47ec "still-register-second" "image5 ebe2a849; descriptor 0x37, callback, handle output"
+  , Site 0x00da482c "still-register-third" "image5 ebe2a839; descriptor 0x38, callback, handle output"
+  , Site 0x00e64910 "still-mode-call" "image5 ebfcf7fe; mode index from caller"
+  , Site 0x00da2944 "still-runtime-mode" "image5 e3530001; runtime+0x18 loaded after scheduler call"
+  , Site 0x00da2974 "still-runtime-alternate" "image5 13a03001; r3 from runtime+0xe8 before normalization"
+  , Site 0x00da295c "still-start-centered" "image5 ebe34772; source 0x40 path"
   , Site 0x00da2978 "still-start-call" "image5 ebe3476b BL 0067472c; r0-r3 select the transform source"
   , Site 0x006747dc "still-start-program" "image4 e5832000 STR r2,[r3]; full-word source programming"
   , Site 0x00674838 "still-start-update" "image4 e5832000 STR r2,[r3]; source 0x80 read-modify-write"
-  ]
+  , Site 0x00da2630 "still-mode-completion" "image5 e92d4870; non-0x80 source geometry subscriber"
+  ] ++ map (\(pc, label) -> Site pc label "image4 e5832000; r2 word, r3 register address") stillStores
   where
     dcf = "reports/capture-save-path.md"
     exif = "replacement/exif_writer/plain-overlay-unit.json"
+    stillStores =
+      [ (0x00674968, "still-store-mode")
+      , (0x00674cec, "still-store-raw-bounds")
+      , (0x00674e10, "still-store-raw-address")
+      , (0x00674e20, "still-store-raw-pitch")
+      , (0x00674fa0, "still-store-color-address")
+      , (0x00674fb0, "still-store-color-pitch")
+      , (0x006750a8, "still-store-writeback-address")
+      , (0x006750b8, "still-store-writeback-pitch")
+      , (0x006752b0, "still-store-color-window")
+      , (0x00675660, "still-store-writeback-window")
+      ]
 
 captureObservationSites :: Route -> CaptureObservation -> [Site]
 captureObservationSites _ NoCaptureObservation = []
@@ -1169,6 +1421,7 @@ data Observed = Observed
   , obsJpegCursor :: IORef PJ.Cursor
   , obsJpegBatch :: IORef Int
   , obsHitFloor :: IORef TraceHitFloor
+  , obsJournalSlots :: IORef (Maybe (Digest, Digest))
   }
 
 data NewFile = NewFile { newJpeg :: Bool, newValue :: Value }
@@ -1183,7 +1436,7 @@ newObserved = Observed <$> newIORef Nothing <*> newIORef [] <*> newIORef 0 <*> n
   <*> newIORef Nothing
   <*> newIORef []
   <*> newIORef False <*> newIORef PJ.initialCursor <*> newIORef 0
-  <*> newIORef (TraceHitFloor 0)
+  <*> newIORef (TraceHitFloor 0) <*> newIORef Nothing
 
 -- | Folds hits into the ledger and returns their journal record; after the press, kept hits also feed the verdict.
 foldHits :: Observed -> TracePhase -> [Hit] -> IO Value
@@ -1231,16 +1484,30 @@ data DecodeJob
 
 data DecodeRelease = DecodeRelease { releaseHolds :: Bool, releaseValue :: Value }
 data DecodePause = PreviewCopyPause | StartDecodePause | StatusPause | EndpointPause | ReleasePause
+data PlaybackPause = DecodeBoundary DecodePause | PendingReset
+data TraceBoundary = TraceReady | TraceReset | TraceStopped | TraceDone
 
-decodePause :: T.Text -> Either String DecodePause
-decodePause label = case label of
-  "jpeg-preview-copy" -> Right PreviewCopyPause
-  "jpeg-start-store" -> Right StartDecodePause
-  "jpeg-status-loaded" -> Right StatusPause
-  "jpeg-endpoint-loaded" -> Right EndpointPause
-  "jpeg-request-released" -> Right ReleasePause
-  "jpeg-request-cancelled" -> Right ReleasePause
-  _ -> Left "unexpected trace pause in playback"
+traceBoundaryName :: TraceBoundary -> String
+traceBoundaryName boundary = case boundary of
+  TraceReady -> "ready"
+  TraceReset -> "reset"
+  TraceStopped -> "stop"
+  TraceDone -> "done"
+
+jpegResetPause :: T.Text
+jpegResetPause = "jpeg-reset-pending"
+
+decodePause :: T.Text -> Either String PlaybackPause
+decodePause label
+  | label == jpegResetPause = Right PendingReset
+  | otherwise = DecodeBoundary <$> case label of
+      "jpeg-preview-copy" -> Right PreviewCopyPause
+      "jpeg-start-store" -> Right StartDecodePause
+      "jpeg-status-loaded" -> Right StatusPause
+      "jpeg-endpoint-loaded" -> Right EndpointPause
+      "jpeg-request-released" -> Right ReleasePause
+      "jpeg-request-cancelled" -> Right ReleasePause
+      _ -> Left "unexpected trace pause in playback"
 
 decodeObservationSites :: Maybe PO.Package -> [Site]
 decodeObservationSites owned =
@@ -1293,8 +1560,8 @@ checkCompletionCaller bridge journal owned = do
 
 newtype PlaybackPauseId = PlaybackPauseId Word64
 
-playbackAdvance :: FilePath -> Bridge -> Journal -> Observed -> Target -> Maybe PO.Package -> Value -> IO Fields
-playbackAdvance directory bridge journal observed target owned request = call bridge request >>= continue
+playbackAdvance :: FilePath -> Bridge -> Journal -> Observed -> Target -> Maybe PO.Package -> Maybe (TraceBoundary -> IO ()) -> Value -> IO Fields
+playbackAdvance directory bridge journal observed target owned telemetry request = call bridge request >>= continue
   where
     continue reply
       | textAt "state" reply /= Just "trace-paused" = pure reply
@@ -1307,6 +1574,11 @@ playbackAdvance directory bridge journal observed target owned request = call br
           hit <- maybe (harness "trace pause lacks its event") pure (case reverse hits of h:_ -> Just h; [] -> Nothing)
           require (case hitRaw hit of Object o -> num "core" o == Just (0 :: Int); _ -> False) "decode pause is not on the primary CPU"
           paused <- either harness pure (decodePause (hitLabel hit))
+          case paused of
+            PendingReset -> maybe (harness "unexpected JPEG reset snapshot") ($ TraceReset) telemetry
+            DecodeBoundary boundary -> sampleDecode boundary hit
+          call bridge (command "trace-resume" ["pause_id" .= pauseId]) >>= continue
+    sampleDecode paused hit = do
           bus <- jpegBatch directory bridge journal observed owned True
           case paused of
             PreviewCopyPause -> do
@@ -1416,7 +1688,6 @@ playbackAdvance directory bridge journal observed target owned request = call br
               modifyIORef' (obsDecodeReleases observed) (++ [DecodeRelease (either (const False) (const True) checked) receipt])
               writeIORef (obsDecodePending observed) Nothing
               note journal "decode-released" receipt
-          call bridge (command "trace-resume" ["pause_id" .= pauseId]) >>= continue
 
 data RawGeometry = RawGeometry
   { rgDestination :: Word32, rgLeft :: Int, rgTop :: Int, rgWidth :: Int, rgHeight :: Int
@@ -1558,11 +1829,421 @@ newFiles directory before after = fmap concat . forM (viewFolders after) $ \fold
                   , "extents" .= map extentValue (extentsOf (viewVolume after) clusters)
                   , "sha256" .= digestText (digest bytes), "soi" .= soi, "eoi" .= eoi, "fujifilm_in_first_64k" .= fujifilm ]))
 
-runRoute :: Options -> Maybe PO.Package -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
-runRoute options owned ownedPreparation ownedWitness directory original bridge journal observed = do
+fileServiceLabel :: String -> T.Text
+fileServiceLabel name = T.pack ("owned-file-service-" ++ name)
+
+selectedFileCut :: Options -> Maybe FS.FileServiceCut
+selectedFileCut options = case optColdFileService options of
+  Just (ColdFileServicePath cut _) -> Just cut
+  Nothing -> Nothing
+
+startupFileEntries :: [String]
+startupFileEntries = ["volume_attach_worker", "rebuild_catalog_worker", "find_first_entry_worker", "capacity_worker"]
+
+requiredFileEntries :: FS.FileServiceCut -> FS.ColdFileService -> [String]
+requiredFileEntries cut service
+  | cut `elem` [FS.WholeFileService, FS.WholeFileServiceJournal] = filter (`elem` names) ["route", "read_worker"]
+  | cut == FS.WholeFileServiceJournalTail = ["post", "read_worker"]
+  | "route" `elem` names = filter (`elem` names) ["route", "read_worker"]
+  | otherwise = [name | name <- names, name `notElem` startupFileEntries]
+  where names = map FS.entryName (FS.coldEntries service)
+
+fileServiceSites :: FS.FileServiceCut -> FS.ColdFileService -> [Site]
+fileServiceSites cut service =
+  [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
+  | entry <- FS.coldEntries service, let name = FS.entryName entry,
+    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries cut service)] ++
+  [Site address label "bound owned call to retained filesystem"
+  | FS.Boundary operation pc <- FS.coldBoundaries service,
+    (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
+
+newtype CompletionTarget = CompletionTarget Word32
+
+data CompletionBody = OpenInterceptor | StockCompletion Int Digest
+
+data CompletionOperation = Transfer FS.FileOperation | SeekCompletion
+
+completionName :: CompletionOperation -> T.Text
+completionName (Transfer operation) = fileOperationName operation
+completionName SeekCompletion = "seek"
+
+data FileCompletionLayout = FileCompletionLayout
+  { completionOperation :: CompletionOperation
+  , completionLabel :: T.Text
+  , completionCode :: Word32
+  , completionFlagOffset :: Int
+  , completionReturnsValue :: Bool
+  , completionTarget :: CompletionTarget
+  , completionBody :: CompletionBody
+  }
+
+fileCompletionLayouts :: [FileCompletionLayout]
+fileCompletionLayouts =
+  [ FileCompletionLayout (Transfer FS.Open) (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) OpenInterceptor
+  , FileCompletionLayout (Transfer FS.Read) (fileServiceLabel "read_worker") 0x2c18 0x10 True (CompletionTarget 0x0121a8e4)
+      (StockCompletion 56 (Digest "1f9ce6ac5ea38c4990b440506d5f8c50d2963ec0a6995f09d5e93dbe5b41bf49"))
+  , FileCompletionLayout (Transfer FS.Close) (fileServiceLabel "close_worker") 0x2c1a 0x20 False (CompletionTarget 0x0121a988)
+      (StockCompletion 52 (Digest "350341ba20d340b856b8fcd87dc1ab1a811957dec9f967eedd589963949a7402"))
+  , FileCompletionLayout SeekCompletion (fileServiceLabel "seek_worker") 0x2c1c 0x14 False (CompletionTarget 0x0121a954)
+      (StockCompletion 52 (Digest "e0f83126a503f4226aa5f7861f93088e7d23d9d6eef41e6d34ee1571d1661f66"))
+  ]
+
+checkFileCallbackGuest :: Bridge -> FS.ColdFileService -> IO ()
+checkFileCallbackGuest bridge service = do
+  checkStock forwardedOpenAddress 56 (Digest "ff2c696f36d28b4ef2964e8102f5727550b880315b81410230a218d89a8e2dc9")
+  forM_ fileCompletionLayouts $ \layout -> do
+    let CompletionTarget address = completionTarget layout
+    case completionBody layout of
+      OpenInterceptor -> unless (any ((== address) . FS.spanAddress) (FS.coldRetired service)) $
+        checkStock address 68 (Digest "d8d74eb0efa932abe9886ee48dffdeb6e1a7d099a1e2d9ab5e51265f2c623735")
+      StockCompletion bytes expected -> checkStock address bytes expected
+  where
+    checkStock address bytes expected = do
+      body <- readGuest bridge address bytes
+      require (digest body == expected) "PLAY file callback differs from its pinned stock bytes"
+
+forwardedOpenAddress :: Word32
+forwardedOpenAddress = 0x0121a8ac
+
+forwardedOpenLabel :: T.Text
+forwardedOpenLabel = "file-completion-forwarded-open"
+
+mediaTask :: TR.TaskNumber
+mediaTask = TR.TaskNumber 0x1c
+
+readMediaTask :: Bridge -> IO TR.TaskDefinition
+readMediaTask bridge = do
+  task <- TR.readTaskDefinition (readGuest bridge) mediaTask >>= either harness pure
+  let stack = TR.definitionStack task
+  require (TR.definitionTaskId task == 0x1c && TR.definitionEntry task == 0x71fe7c
+    && TR.stackSize stack == 0xc00 && TR.stackBase stack >= 0xa10200 && TR.stackBase stack <= 0xa5a200 - 0xc00)
+    "PLAY media task differs from its X-M1 1.50 stack contract"
+  pure task
+
+callbackLabel :: FileCompletionLayout -> T.Text
+callbackLabel layout = "file-completion-callback-" <> completionName (completionOperation layout)
+
+fileCallbackSites :: [Site]
+fileCallbackSites =
+  Site forwardedOpenAddress forwardedOpenLabel "X-M1 1.50 PLAY open forwarded completion" :
+  [ Site address (callbackLabel layout) "X-M1 1.50 PLAY completion"
+  | layout <- fileCompletionLayouts, let CompletionTarget address = completionTarget layout ]
+
+completionPayloadBytes :: FileCompletionLayout -> Int
+completionPayloadBytes layout = completionFlagOffset layout + if completionReturnsValue layout then 12 else 8
+
+fileCompletionReads :: [Site] -> Value
+fileCompletionReads sites = object
+  ([ K.fromString (hex32 (siteAddress site)) .=
+      [currentTask, registerRead 0 12 False, registerRead 8 (completionPayloadBytes layout) True]
+   | site <- sites, layout <- fileCompletionLayouts, siteLabel site == completionLabel layout ]
+   ++ [K.fromString (hex32 address) .= (currentTask : saved layout)
+      | layout <- fileCompletionLayouts, let CompletionTarget address = completionTarget layout]
+   ++ [K.fromString (hex32 forwardedOpenAddress) .= [currentTask]])
+  where
+    currentTask = toJSON ([0x40054760,4] :: [Word32])
+    saved layout = case completionBody layout of
+      OpenInterceptor -> [toJSON ([0x91028c,4] :: [Word32])]
+      StockCompletion {} -> []
+    registerRead :: Int -> Int -> Bool -> Value
+    registerRead offset bytes indirect = object
+      (["register" .= (0 :: Int), "offset" .= offset, "bytes" .= bytes] ++ ["indirect" .= True | indirect])
+
+fileCompletionSamples :: TR.TaskDefinition -> TraceLedger -> [Hit] -> Either String [Value]
+fileCompletionSamples task ledger hits = do
+  let layouts = Map.fromList [(completionLabel layout, layout) | layout <- fileCompletionLayouts]
+      labels = forwardedOpenLabel : Map.keys layouts ++ map callbackLabel fileCompletionLayouts
+      selected = filter ((`elem` labels) . hitLabel) hits
+      counts = Map.fromListWith (+) [(hitLabel hit, 1 :: Integer) | hit <- selected]
+      covered label = let n = Map.findWithDefault 0 label counts in n > 0 && n == sincePress ledger label
+      paired _ [] = Right []
+      paired node (worker : callback : rest) = do
+        layout <- needed "worker before callback" (Map.lookup (hitLabel worker) layouts)
+        unless (hitLabel callback == callbackLabel layout) (Left "PLAY file callback is out of order")
+        (forwarded, remaining) <- case completionBody layout of
+          StockCompletion {} -> Right (Nothing, rest)
+          OpenInterceptor -> case rest of
+            forward : others | hitLabel forward == forwardedOpenLabel -> Right (Just forward, others)
+            _ -> Left "PLAY open interceptor did not invoke the expected stock callback"
+        entry <- sample node layout worker callback forwarded
+        (entry :) <$> paired node remaining
+      paired _ _ = Left "PLAY file worker has no observed callback"
+  unless (all covered labels) (Left "PLAY file completion observations are incomplete")
+  node <- TR.taskNodeAddress mediaTask
+  paired node selected
+  where
+    word :: B.ByteString -> Int -> Word32
+    word bytes offset = fromIntegral (le bytes offset 4)
+    needed label = maybe (Left ("PLAY file completion lacks " ++ label)) Right
+    context node record = do
+      core <- needed "core" (num "core" record :: Maybe Int)
+      sp <- needed "stack pointer" (textAt "sp" record)
+      address <- needed "decoded stack pointer" (parseHex32 sp)
+      psr <- needed "processor status" (num "cpsr" record :: Maybe Word32)
+      regions <- case KM.lookup "memory" record of
+        Just (Array rows) -> traverse memoryWord (toList rows)
+        _ -> Left "PLAY file completion lacks current task"
+      case regions of
+        current : extras | B.length current == 4 && word current 0 == node
+          , core == 0 && psr .&. 31 == 0x13
+          , let stack = TR.definitionStack task
+          , TR.stackBase stack <= address && address <= TR.stackTop stack -> Right (core, sp, psr, extras)
+        _ -> Left "PLAY file completion escaped the media task's SVC stack"
+    memoryWord (String bytes) = decodeHex bytes
+    memoryWord _ = Left "PLAY file completion memory is not hexadecimal"
+    sample node layout hit callbackHit forwardedHit = do
+      record <- asObject (hitRaw hit)
+      callbackRecord <- asObject (hitRaw callbackHit)
+      (core, sp, psr, _) <- context node record
+      link <- needed "return site" (textAt "lr" record)
+      instructions <- needed "instruction count" (hitInstructions hit)
+      invoked <- needed "callback instruction count" (hitInstructions callbackHit)
+      callbackLink <- needed "callback return site" (textAt "lr" callbackRecord)
+      (_, callbackStack, callbackPsr, saved) <- context node callbackRecord
+      status <- needed "callback status" (hitR0 callbackHit)
+      forwarded <- traverse (\forward -> do
+        case saved of
+          [bytes] | B.length bytes == 4 && word bytes 0 == forwardedOpenAddress -> pure ()
+          _ -> Left "PLAY open callback forwarding slot differs from the observed entry"
+        at <- needed "forwarded callback instruction count" (hitInstructions forward)
+        forwardRecord <- asObject (hitRaw forward)
+        (_, forwardStack, forwardPsr, _) <- context node forwardRecord
+        forwardLink <- needed "forwarded callback return site" (textAt "lr" forwardRecord)
+        unless (invoked < at && hitR0 forward == Just status && hitR 1 forward == hitR 1 callbackHit)
+          (Left "PLAY forwarded callback differs from the interceptor handback")
+        pure (object ["target" .= forwardedOpenAddress, "instruction" .= at,
+          "sp" .= forwardStack, "lr" .= forwardLink, "cpsr" .= forwardPsr])) forwardedHit
+      let CompletionTarget target = completionTarget layout
+      unless (invoked > instructions) (Left "PLAY file callback preceded its worker")
+      headerAddress <- needed "header address" (hitR0 hit)
+      ranges <- case KM.lookup "stack_memory" record of
+        Just (Array rows) -> traverse (\row -> asObject row >>= needed "read bytes" . textAt "bytes" >>= decodeHex) (toList rows)
+        _ -> Left "PLAY file completion lacks request reads"
+      case ranges of
+        [header, payload]
+          | B.length header == 12, B.length payload == completionPayloadBytes layout
+          , word header 0 .&. 0xffff == completionCode layout -> do
+              let flags = completionFlagOffset layout
+                  callback = word payload 0
+                  blocking = word payload flags /= 0
+              unless (callback == target) (Left "PLAY file callback differs from the posted request")
+              value <- if completionReturnsValue layout
+                then Just <$> needed "callback return value" (hitR 1 callbackHit)
+                else Right Nothing
+              let operation = completionOperation layout
+                  position = case operation of
+                    SeekCompletion -> Just (object ["handle" .= word payload 4, "low" .= word payload 8,
+                      "high" .= word payload 12, "origin" .= word payload 16])
+                    Transfer _ -> Nothing
+              pure (object ["operation" .= completionName operation, "position" .= position,
+                "instruction" .= instructions, "core" .= core, "sp" .= sp, "lr" .= link,
+                "cpsr" .= psr, "header" .= headerAddress, "payload" .= word header 8,
+                "callback" .= callback, "callback_instruction" .= invoked, "callback_lr" .= callbackLink,
+                "callback_sp" .= callbackStack, "callback_cpsr" .= callbackPsr,
+                "forwarded_callback" .= (forwardedOpenAddress <$ forwarded), "forwarded_delivery" .= forwarded,
+                "status" .= status, "value" .= value, "blocking" .= blocking,
+                "status_slot" .= word payload (flags+4),
+                "result_slot" .= (if completionReturnsValue layout then Just (word payload (flags+8)) else Nothing)])
+        _ -> Left "PLAY file completion request differs from its layout"
+
+fileOperationName :: FS.FileOperation -> T.Text
+fileOperationName FS.Open = "open"
+fileOperationName FS.Read = "read"
+fileOperationName FS.Close = "close"
+
+fileCallLabel, fileReturnLabel :: FS.FileOperation -> T.Text
+fileCallLabel operation = "owned-file-call-" <> fileOperationName operation
+fileReturnLabel operation = "owned-file-return-" <> fileOperationName operation
+
+fileBoundaryCalls :: TraceLedger -> [Hit] -> FS.ColdFileService -> Either String [Value]
+fileBoundaryCalls ledger hits service = do
+  let operations = map FS.boundaryOperation (FS.coldBoundaries service)
+      labels = concatMap (\operation -> [fileCallLabel operation, fileReturnLabel operation]) operations
+      selected = filter ((`elem` labels) . hitLabel) hits
+      counts = Map.fromListWith (+) [(hitLabel hit, 1 :: Integer) | hit <- selected]
+      ensure ok problem = if ok then Right () else Left problem
+      value field = maybe (Left ("file boundary lacks " ++ field)) Right
+      pair [] = pure []
+      pair (callHit : returnHit : rest) = do
+        operation <- value "entry label" (find ((== hitLabel callHit) . fileCallLabel) operations)
+        entered <- value "call instruction count" (hitInstructions callHit)
+        returned <- value "return instruction count" (hitInstructions returnHit)
+        ensure (hitLabel returnHit == fileReturnLabel operation && returned > entered
+          && case rest of [] -> True; next : _ -> maybe False (> returned) (hitInstructions next))
+          "file boundary handback is unpaired or out of order"
+        args <- mapM (\i -> value "argument register" (hitR i callHit)) (case operation of FS.Open -> [1,2]; FS.Read -> [0,1,2]; FS.Close -> [0])
+        result <- value "return register" (hitR0 returnHit)
+        others <- pair rest
+        pure (object ["operation" .= fileOperationName operation, "arguments" .= args, "r0" .= result,
+          "entered_instruction" .= entered, "returned_instruction" .= returned] : others)
+      pair _ = Left "file boundary record ends with an unmatched call"
+  ensure (all (\label -> Map.findWithDefault 0 label counts == sincePress ledger label) labels)
+    "file boundary observation lost trace hits"
+  pair selected
+
+checkFileServiceGuest :: Bridge -> Journal -> Maybe StartupJournalPlan -> FS.ColdFileService -> IO ()
+checkFileServiceGuest bridge journal plan service = do
+  let spans = FS.coldBody service : FS.coldAreaCode service ++ FS.coldRetired service
+      layout = FS.journalPlanAddress =<< FS.coldJournalProbe service
+  forM_ spans $ \(FS.Span address expected) -> do
+    actual <- readGuest bridge address (B.length expected)
+    case [ at - address | Just at <- [layout], at >= address
+         , toInteger at + 16 <= toInteger address + toInteger (B.length expected) ] of
+      [] -> require (actual == expected) ("cold file service differs from its link at " ++ hex32 address)
+      offset : _ -> do
+        let (before, rest) = B.splitAt (fromIntegral offset) actual
+            (bound, after) = B.splitAt 16 rest
+            (expectedBefore, expectedRest) = B.splitAt (fromIntegral offset) expected
+        require (before == expectedBefore && after == B.drop 16 expectedRest)
+          ("cold file service differs from its link at " ++ hex32 address)
+        require (B.take 4 bound == "\x53\x4a\x50\x31") "journal card layout magic differs"
+        forM_ plan $ \p -> require
+          (le bound 4 4 == fromIntegral (MI.extentFirst (journalSlotA p))
+            && le bound 8 4 == fromIntegral (journalCardSectors p))
+          ("journal card layout binds " ++ show (le bound 4 4) ++ "/" ++ show (le bound 8 4)
+            ++ ", the gate plan binds " ++ show (MI.extentFirst (journalSlotA p)) ++ "/" ++ show (journalCardSectors p))
+  note journal "cold-file-service-guest-bytes" (object
+    ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)
+    , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
+
+-- | Each key `browsePause` seconds after the last. The frame and the witness's trigger words are taken before the first key and
+-- `pictureDelay` kernel ticks after the tick each press began in. A key with "-frames" keeps the frame of each of the next
+-- `browseFrames` ticks: a key's reply can come between two drawings of one picture.
+browse :: Recorder -> Bridge -> [T.Text] -> IO [Value]
+browse _ _ [] = pure []
+browse recorder bridge names = do
+  first <- stepRecord bridge "photo-0"
+  (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
+    seconds <- replicateM (if index == 1 then browsePause else browsePause - pictureDelay `div` 100)
+      (idleSecond recorder bridge >> wakeRecord bridge)
+    let label = T.pack ("photo-" ++ show index)
+    case T.stripSuffix "-frames" name of
+     Just plain -> do
+      before <- wakeRecord bridge
+      pressed <- call bridge (command "key" ["key" .= plain, "settle_instructions" .= (1 :: Int)])
+      first' <- stepRecord bridge (label <> "-tick-0")
+      frames <- forM [1 .. browseFrames] (\tick -> do
+        _ <- call bridge (command "idle-ticks" ["ticks" .= (120000 :: Int)])
+        stepRecord bridge (label <> "-tick-" <> T.pack (show (tick :: Int))))
+      pure (object ["key" .= plain, "reply" .= Object pressed, "seconds" .= seconds, "before" .= before, "frames" .= (first' : frames)])
+     Nothing -> do
+      begun <- kernelTick bridge
+      pressed <- if name == "wait" then pure KM.empty else key bridge name
+      idleUntil recorder bridge (begun + fromIntegral pictureDelay)
+      record <- stepRecord bridge label
+      pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
+
+-- | In seconds and in kernel ticks.
+browsePause, pictureDelay, browseFrames :: Int
+browsePause = 5
+pictureDelay = 100
+browseFrames = 60
+
+kernelTick :: Bridge -> IO Word32
+kernelTick bridge = (`littleWord` 0) <$> readMemory bridge 0x400c0800 4
+
+-- | Idles to the kernel tick @end@, which may not have passed.
+idleUntil :: Recorder -> Bridge -> Word32 -> IO ()
+idleUntil recorder bridge end = do
+  now <- kernelTick bridge
+  require (now <= end) ("kernel tick " ++ show now ++ " is past " ++ show end)
+  when (now < end) $ do
+    case recorder of
+      EachTick _ -> idleTick recorder bridge
+      Unrecorded -> () <$ call bridge (command "idle-ticks" ["ticks" .= (120000 * fromIntegral (min 25 (end - now)) :: Int)])
+    idleUntil recorder bridge end
+
+-- | `EachTick` keeps a `wakeRecord` for each kernel tick, latest first.
+data Recorder = Unrecorded | EachTick (IORef [Value])
+
+-- | One kernel tick, 10 ms of board time.
+idleTick :: Recorder -> Bridge -> IO ()
+idleTick Unrecorded _ = pure ()
+idleTick (EachTick records) bridge = do
+  _ <- call bridge (command "idle-ticks" ["ticks" .= (120000 :: Int)])
+  record <- wakeRecord bridge
+  modifyIORef' records (record :)
+
+-- | A second of board time, in quarters: one `idle-ticks` runs at most 90,000,000 instructions.
+idleSecond :: Recorder -> Bridge -> IO ()
+idleSecond recorder@(EachTick _) bridge = replicateM_ 100 (idleTick recorder bridge)
+idleSecond Unrecorded bridge = replicateM_ 4 (call bridge (command "idle-ticks" ["ticks" .= (3000000 :: Int)]))
+
+-- | Raises the cable and enumerates the device, with the wake record before and after.
+plugIn :: Bridge -> IO Value
+plugIn bridge = do
+  before <- wakeRecord bridge
+  raised <- call bridge (command "cable" ["connected" .= True])
+  enumerated <- call bridge (command "enumerate" [])
+  after <- wakeRecord bridge
+  pure (object ["before" .= before, "cable" .= Object raised, "enumeration" .= Object enumerated, "after" .= after])
+
+-- | Ends the route's traces, whose hits are bounded: the one site left is image 5's header, which never runs.
+quietTrace :: Bridge -> IO ()
+quietTrace bridge = () <$ call bridge (command "trace-sites" ["sites" .= object ["0x00bf1a00" .= ("unreached" :: T.Text)]])
+
+-- | Idles a second at a time until core 0's witness block holds a fault code, for at most 300 s, then @after@ more.
+toTerminal :: Recorder -> Int -> Bridge -> IO [Value]
+toTerminal recorder after bridge = go (300 :: Int) where
+  go 0 = harness "the test terminal did not come within 300 s"
+  go left = do
+    idleSecond recorder bridge
+    block <- readMemory bridge 0xb20600 0xb0
+    if B.all (== 0) (B.take 8 (B.drop 0x48 block)) then (:) <$> wakeRecord bridge <*> go (left - 1) else do
+      record <- stepRecord bridge "terminal"
+      replicateM_ after (idleSecond Unrecorded bridge)
+      pure [record]
+
+-- | The kernel tick; `helper_progress::USB_GATE`'s rows, for Tasks 2 and 7 the last releasing call and its time in ms;
+-- the header of Task 7's last message (code, sender, receiver); core 0's TRIGGER, DUE_TICK and ACTIVITY_STAMP; the USB
+-- reply words at 0x414698ac and 0x414698b8; and the USB driver's connect request flags, poll count and state.
+wakeRecord :: Bridge -> IO Value
+wakeRecord bridge = do
+  let words' at count = (\bytes -> map (littleWord bytes) [0, 4 .. 4 * count - 4]) <$> readMemory bridge at (4 * fromIntegral count)
+  tick <- kernelTick bridge
+  rows <- words' 0xb200ec 4
+  message <- words' 0x15c20c4 1
+  trigger <- words' 0xb20638 3
+  replies <- (++) <$> words' 0x414698ac 1 <*> words' 0x414698b8 1
+  request <- concat <$> mapM (`words'` 1) [0x146a090, 0x146a0a4, 0x146a180]
+  pure (object ["tick" .= tick, "task_2" .= take 2 rows, "task_7" .= drop 2 rows, "message" .= message
+    , "trigger" .= trigger, "usb_reply" .= replies, "connect_request" .= request])
+
+littleWord :: B.ByteString -> Int -> Word32
+littleWord bytes at = foldr (\i rest -> rest * 256 + fromIntegral (B.index bytes (at + i))) 0 [0 .. 3]
+
+-- | The frame, and `witness::page::core0`'s TRIGGER, DUE_TICK, ACTIVITY_STAMP, FAULT_A and FAULT_B.
+stepRecord :: Bridge -> T.Text -> IO Value
+stepRecord bridge label = do
+  shot <- capture bridge label
+  block <- readMemory bridge 0xb20600 0xb0
+  wake <- wakeRecord bridge
+  let word = littleWord block
+  pure (object ["label" .= label, "capture" .= shotValue shot, "wake" .= wake, "trigger" .= word 0x38, "due_tick" .= word 0x3c
+    , "activity_stamp" .= word 0x40, "fault_a" .= word 0x48, "fault_b" .= word 0x4c])
+
+runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> Word64 -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
+runRoute options gate owned fileService telemetry ownedPreparation ownedWitness cardCapacity directory original bridge journal observed = do
   let route = optRoute options
+      journalPlan = gate >>= gateStartupJournal
+      fileCut = fromMaybe FS.WholeFileService (selectedFileCut options)
+      resetPause = [Site start jpegResetPause "owned reset entry after pending status publication"
+        | isJust telemetry, (PC.JpegReset, start, _) <- PO.deviceServices owned]
+      receipt = fileService >>= FS.coldFileReceipt
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
-  _ <- call bridge (command "trace-sites" ["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]])
+        ++ maybe [] (fileServiceSites fileCut) fileService ++ [site | isJust receipt, site <- fileCallbackSites]
+      completionReads = ["reads" .= fileCompletionReads sites | isJust receipt]
+  forM_ fileService (checkFileServiceGuest bridge journal journalPlan)
+  forM_ journalPlan $ \plan -> do
+    (_, sd) <- mediaState bridge
+    require (sdSectors sd == fromIntegral (journalCardSectors plan))
+      ("card model reports " ++ show (sdSectors sd) ++ " sectors, the gate plan binds " ++ show (journalCardSectors plan))
+  mediaTaskAtReady <- forM receipt $ \placed -> do
+    bytes <- readGuest bridge (FS.receiptBase placed) (fromIntegral (FS.receiptLength placed))
+    require (B.all (== 0) bytes) "cold file receipt was already active before PLAY"
+    forM_ fileService (checkFileCallbackGuest bridge)
+    readMediaTask bridge
+  _ <- call bridge (command "trace-sites" (["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]] ++ completionReads))
   note journal "trace-sites" (toJSON (map siteValue sites))
   ownedPrefixAck <- forM owned $ \package -> do
     checkOwnedGuest bridge journal package
@@ -1575,21 +2256,41 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
     either harness pure (PJ.parseBegin (Object begun))
     writeIORef (obsJpegActive observed) True
     note journal "jpeg-observation-begin" (Object begun)
-  (before, target, fixture) <- inspectCard original directory BeforeRoute bridge journal $ \view -> do
+  (before, target, fixture) <- inspectCard cardCapacity journalPlan original directory BeforeRoute bridge journal $ \view -> do
     (target, fixture) <- verifyFixture view
     pure (view, target, fixture)
   note journal "card-before" (viewValue before)
   writeIORef (obsTarget observed) (Just target)
   note journal "fixture-through-media-read" fixture
   when (optShootWithoutLens options) $ shootWithoutLens bridge >>= note journal "shoot-without-lens-keys" . toJSON
-  dial <- call bridge (command "mode-dial" ["position" .= windowDial])
-  note journal "mode-dial" (Object dial)
+  let setDial label = when (optSetDial options) $
+        call bridge (command "mode-dial" ["position" .= windowDial]) >>= note journal label . Object
+      wake label = when (optToTerminal options) $ wakeRecord bridge >>= note journal label
+  wake "wake-ready"
+  setDial "mode-dial"
+  wake "wake-dial"
+  hitsRead <- newIORef 0
+  let foldBeforePress label = do
+        (next, hits) <- readIORef hitsRead >>= traceHits bridge observed
+        writeIORef hitsRead next
+        foldHits observed BeforePress hits >>= note journal label
+      -- A bridge reply holds at most 1 MiB, less than the hits of the start and these keys together.
+      beforePlay name label = do
+        foldBeforePress ("trace-before-" <> label)
+        key bridge name >>= note journal ("before-play-" <> label) . Object
+  when (optMenuFirst options) $ do
+    forM_ ["menu", "down", "back"] $ \name -> beforePlay name name
+    wake "wake-menu"
+  when (optQuickMenu options) $ do
+    forM_ [("q", "quick-menu"), ("back", "quick-back")] $ \(name, label) -> do
+      beforePlay name label
+      capture bridge label >>= note journal ("capture-" <> label) . shotValue
+    wake "wake-quick-menu"
   prePressA <- capture bridge "pre-press-a"
   note journal "capture-pre-press-a" (shotValue prePressA)
-  settleDial <- call bridge (command "mode-dial" ["position" .= windowDial])
-  note journal "mode-dial-before-press" (Object settleDial)
-  (startHits, preHits) <- traceHits bridge observed 0
-  foldHits observed BeforePress preHits >>= note journal "trace-before-press"
+  setDial "mode-dial-before-press"
+  foldBeforePress "trace-before-press"
+  startHits <- readIORef hitsRead
   writeIORef (obsHitIndex observed) (Just startHits)
   (sdFields0, sd0) <- mediaState bridge
   writeIORef (obsSdBefore observed) (Just sd0)
@@ -1654,10 +2355,11 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
     note journal "jpeg-prefix-bus" (object
       ["empty" .= either (const False) (const True) (PJ.emptyBatch prefix), "qualified_play_jobs" .= False])
     _ <- call bridge (command "trace-sites"
-      [ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]
-      , "pauses" .= object [K.fromText label .= (64 :: Int) | label <- ["jpeg-preview-copy","jpeg-start-store","jpeg-status-loaded","jpeg-endpoint-loaded","jpeg-request-released","jpeg-request-cancelled"]] ])
+      ([ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites ++ resetPause]
+      , "pauses" .= object ([K.fromText label .= (64 :: Int) | label <- ["jpeg-preview-copy","jpeg-start-store","jpeg-status-loaded","jpeg-endpoint-loaded","jpeg-request-released","jpeg-request-cancelled"]]
+          ++ [K.fromText jpegResetPause .= (1 :: Int) | not (null resetPause)]) ] ++ completionReads))
     pure ()
-  let advance = if route == PlayRoute then playbackAdvance directory bridge journal observed target owned else call bridge
+  let advance = if route == PlayRoute then playbackAdvance directory bridge journal observed target owned telemetry else call bridge
   pressed <- if captureObservationEnabled (optCaptureObservation options)
     then captureAdvance bridge journal observed CS.ShutterSequence (routeInput route)
     else advance (routeInput route)
@@ -1672,9 +2374,29 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
   note journal "image-input-after-press" (Object fingerprint1)
   recorderServiceState bridge >>= note journal "recorder-service-after-press" . recorderServiceValue
   rawSamples bridge (optRamp options) input1 >>= note journal "raw-samples-after-press" . maybe Null snd
-  let window index quiet previous hitIndex
-        | index > optWindows options || quiet >= 2 = pure previous
-        | otherwise = do
+  journalRemaining <- forM journalPlan $ \plan -> do
+    let path = directory </> "bridge" </> "native-application.json"
+    present <- doesFileExist path
+    prefix <- if present then do
+        report <- either (harness . ("native application report: " ++)) pure . A.eitherDecodeStrict' =<< B.readFile path
+        case report of
+          Object fields -> case objectAt "startup_journal" fields >>= KM.lookup "observed" of
+            Just (Array items) -> mapM (\value -> case (fromJSON value :: Result Word32) of
+              Success lba -> pure lba
+              Error _ -> harness "startup journal observed entry is not a sector address") (toList items)
+            _ -> harness "native application report lacks its startup journal prefix"
+          _ -> harness "native application report is not an object"
+      else harness "native application report is missing before the route"
+    require (length prefix <= length (journalWrites plan)) "startup journal prefix exceeds its plan"
+    pure (drop (length prefix) (journalWrites plan))
+  let window index quiet previous hitIndex = do
+        commandsSoFar <- readIORef (obsCommands observed)
+        let journalSettled = case journalRemaining of
+              Nothing -> True
+              Just expected -> [sdArgument c | (_, c) <- commandsSoFar, isWrite c] == expected
+        if index > optWindows options || (quiet >= 2 && journalSettled)
+          then pure previous
+          else do
             (sdFields, sd) <- if index == 0 then mediaState bridge else do
               reply <- if captureObservationEnabled (optCaptureObservation options)
                 then captureAdvance bridge journal observed CS.Window (command "capture-observation-window" [])
@@ -1712,6 +2434,21 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
               , "sd_commands" .= map (sdCommandValue index) seen, "sd_commands_outside_history" .= lost ])
             window (index + 1) (if active || index == 0 then 0 else quiet + 1 :: Int) sd count
   final <- window (0 :: Int) (0 :: Int) sd0 startHits
+  forM_ fileService (checkFileServiceGuest bridge journal journalPlan)
+  forM_ ((,) <$> receipt <*> mediaTaskAtReady) $ \(placed, task) -> do
+    settledTask <- readMediaTask bridge
+    require (settledTask == task) "PLAY media task allocation changed"
+    let stack = TR.definitionStack task
+    writeJson (directory </> "file-worker-stack.json") (object
+      ["task" .= TR.definitionTaskId task, "entry" .= TR.definitionEntry task, "creation" .= TR.definitionAddress task,
+       "base" .= TR.stackBase stack, "bytes" .= TR.stackSize stack, "top" .= TR.stackTop stack])
+    bytes <- readGuest bridge (FS.receiptBase placed) (fromIntegral (FS.receiptLength placed))
+    B.writeFile (directory </> "file-receipt.bin") bytes
+    ledger <- readIORef (obsLedger observed)
+    hits <- readIORef (obsHits observed)
+    completions <- either harness pure (fileCompletionSamples task ledger hits)
+    writeJson (directory </> "file-completions.json") (toJSON completions)
+    note journal "file-completions" (toJSON completions)
   when (route == PlayRoute) $ do
     tailBatch <- jpegBatch directory bridge journal observed owned False
     either harness pure (PJ.emptyBatch tailBatch)
@@ -1751,7 +2488,7 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
              , "programmed_jobs" .= programmed, "endpoint_loads" .= endpoints, "released_jobs" .= released, "all_jobs_sampled" .= covered]))
   decode <- readIORef (obsDecode observed)
   note journal "decode-binding" (maybe Null snd decode)
-  (after, intact, added) <- inspectCard original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
+  (after, intact, added) <- inspectCard cardCapacity journalPlan original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
     intact <- try (verifyFixture view)
     added <- newFiles directory before view
     pure (view, intact, added)
@@ -1762,6 +2499,14 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
   shot <- capture bridge "final"
   writeIORef (obsShotFinal observed) (Just shot)
   note journal "capture-final" (shotValue shot)
+  forM_ journalPlan $ \plan -> do
+    let readSlot extent = readSectors bridge (Sector (MI.extentFirst extent)) (MI.extentSectors extent)
+    first <- readSlot (journalSlotA plan)
+    second <- readSlot (journalSlotB plan)
+    B.writeFile (directory </> "startup-slot-a.bin") first
+    B.writeFile (directory </> "startup-slot-b.bin") second
+    writeIORef (obsJournalSlots observed) (Just (digest first, digest second))
+    note journal "startup-journal-slots" (object ["slot_a_sha256" .= digestText (digest first), "slot_b_sha256" .= digestText (digest second)])
 
 -- Verdict -------------------------------------------------------------------------------------
 
@@ -1788,6 +2533,7 @@ data StopBoundary
   | HarnessFailure
   | BridgeExitFailure
   | OriginalCardChanged
+  | RetiredStopOff
   | DiagnosticGateNotHeld GateName
 
 stopBoundaryName :: StopBoundary -> T.Text
@@ -1796,6 +2542,7 @@ stopBoundaryName BridgeCommandFailure = "bridge-command-failure"
 stopBoundaryName HarnessFailure = "harness-error"
 stopBoundaryName BridgeExitFailure = "bridge-exit"
 stopBoundaryName OriginalCardChanged = "card-original-changed"
+stopBoundaryName RetiredStopOff = "retired-stop-off"
 stopBoundaryName (DiagnosticGateNotHeld (GateName name)) = name
 
 sessionStopBoundary :: Value -> Maybe StopBoundary
@@ -1803,9 +2550,15 @@ sessionStopBoundary (Object fields)
   | Just (String _) <- objectAt "boundary" fields >>= KM.lookup "failure" = Just MachineStop
   | Just (String _) <- KM.lookup "bridge_error" fields = Just BridgeCommandFailure
 sessionStopBoundary _ = Nothing
+
+-- | The bridge session's retired-span stop record (`emulation/fujimod-xm1/src/retired.rs`) says it was armed.
+retiredArmed :: Value -> Bool
+retiredArmed (Object fields) = (objectAt "retired" fields >>= KM.lookup "armed") == Just (Bool True)
+retiredArmed _ = False
+
 -- | Ordered findings; the first gate that does not hold, or is unknown, names where the route stopped.
-verdict :: Route -> Bool -> Observed -> IO ([Judged], Maybe GateName)
-verdict route lensOn observed = do
+verdict :: Maybe NativeGateSpec -> Maybe JournalEvidence -> Route -> Bool -> Observed -> IO ([Judged], Maybe GateName)
+verdict gate evidence route lensOn observed = do
   pressReply <- readIORef (obsPressReply observed)
   stop <- readIORef (obsStop observed)
   commands <- readIORef (obsCommands observed)
@@ -1828,6 +2581,7 @@ verdict route lensOn observed = do
   beforeHits <- readIORef (obsBeforeHits observed)
   recovered <- readIORef (obsRecovered observed)
   captureProgress <- readIORef (obsCapture observed)
+  slots <- readIORef (obsJournalSlots observed)
   let settle = pressReply >>= objectAt "settle" >>= textAt "status"
       r0s label = [r | hit <- hitsAt label hits, Just r <- [hitR0 hit]]
       count = sincePress ledger
@@ -1849,6 +2603,38 @@ verdict route lensOn observed = do
             (object ["ui_mode_current" .= cell cellsBefore "ui_mode_current", "shooting_mode" .= cell cellsBefore "shooting_mode"])
             "reports/service-shoot-feasibility.md:127; reports/autofocus-static-map.md:35"
         , Finding "pre-press-frames-identical" Context (prePressStable == Just True) (toJSON prePressStable) "screenshots pre-press-a.png and pre-press.png" ]
+      journalFindings =
+        [ Finding "startup-journal-writes-match-plan" Gate holds detail
+            "native gate startup_journal; bridge native-application.json; media-state window census"
+        | plan <- maybe [] pure (gate >>= gateStartupJournal), let (holds, detail) = journalVerdict plan ]
+      journalVerdict plan =
+        let planned = journalWrites plan
+            bridgeWrites = maybe [] evidenceObserved evidence
+            records = recordStarts writeCommands
+            harnessWrites = fromMaybe [] records
+            remaining = drop (length bridgeWrites) planned
+            slotsMatch = case slots of
+              Just (Digest first, Digest second) ->
+                (first /= T.unpack (journalSlotASha plan)) == (MI.extentFirst (journalSlotA plan) `elem` planned)
+                  && (second /= T.unpack (journalSlotBSha plan)) == (MI.extentFirst (journalSlotB plan) `elem` planned)
+              Nothing -> False
+            counterMatch = case (sdBefore, sdFinal) of
+              (Just start, Just end) -> sdAccepted end >= sdAccepted start
+                && sdAccepted end - sdAccepted start == 8 * fromIntegral (length harnessWrites)
+              _ -> False
+            holds = maybe False evidencePassed evidence && bridgeWrites == take (length bridgeWrites) planned
+              && records == Just remaining
+              && counterMatch && slotsMatch && lost == 0
+            detail = object
+              [ "planned" .= planned, "bridge_observed" .= bridgeWrites, "harness_observed" .= harnessWrites
+              , "bridge_passed" .= fmap evidencePassed evidence, "bridge_complete" .= fmap evidenceComplete evidence
+              , "bridge_reason" .= (evidence >>= evidenceReason)
+              , "slot_a_sha256" .= fmap (\(Digest first, _) -> first) slots
+              , "slot_b_sha256" .= fmap (\(_, Digest second) -> second) slots
+              , "accepted_writes_before" .= fmap sdAccepted sdBefore
+              , "accepted_writes_final" .= fmap sdAccepted sdFinal
+              , "commands_outside_history" .= lost ]
+        in (holds, detail)
       play =
         [ Finding "playback-ui-mode" Gate (cell cellsAfterPress "ui_mode_current" == Just 4 && cell cellsAfterPress "ui_mode_previous" == Just 3)
             (object [ "ui_mode_current_after_press" .= cell cellsAfterPress "ui_mode_current"
@@ -1937,13 +2723,15 @@ verdict route lensOn observed = do
                     , "modal_4a_state_final" .= cell cellsFinal "modal_4a_state"
                     , "reccont_class_final" .= cell cellsFinal "reccont_class" ])
             "af/functions/00e1dc9c.c, 00ddb5cc.c, 00dd68b8.c, 00c6ce48.c, 00e36208.c" ]
-      findings = common ++ (if route == PlayRoute then play else shutter)
+      findings = common ++ (if route == PlayRoute then play ++ journalFindings else shutter)
       routeEnded = isJust targetAfter
       traceComplete = isNothing stop || isJust recovered
       reasons =
         [ ("raw-dma-matches-ramp12", "no ramp comparison was made") | maybe True (isNothing . fst) raw ]
+        ++ [ ("startup-journal-writes-match-plan", "the bridge wrote no startup journal report")
+           | isJust (gate >>= gateStartupJournal), isNothing evidence ]
         ++ [ (name, "the route ended before its final card walk and capture") | not routeEnded
-           , name <- ["final-frame-differs-from-pre-press-frame", "decode-source-in-loaded-file", "completed-decode-source-layout-and-extent", "card-written", "new-jpeg-on-card", "fixture-unchanged-after"] ]
+           , name <- ["final-frame-differs-from-pre-press-frame", "decode-source-in-loaded-file", "completed-decode-source-layout-and-extent", "card-written", "new-jpeg-on-card", "fixture-unchanged-after", "startup-journal-writes-match-plan"] ]
         ++ [ (name, "trace hits after the last collected window were not recovered") | not traceComplete
            , name <- ["target-sectors-read", "admitted", "save-chain-entered", "raw-open-requested", "raw-open-returned-success", "raw-irq-handler-entered", "ui-816-posted-after-press"] ]
         ++ [ (name, "bounded capture observation has missing event detail or an uncollected interval")
@@ -2014,11 +2802,35 @@ observeConstructionState directory bridge journal = do
     ["interval" .= ("paused after natural preparation, before prefix guard end" :: T.Text)
     , "snapshots" .= snapshots])
 
+bindFileService :: FS.FileServiceCut -> B.ByteString -> Either String FS.ColdFileService
+bindFileService FS.WholeFileService bytes = do
+  service <- FS.bindColdFileService bytes
+  case FS.coldJournalProbe service of
+    Nothing -> FS.selectFileServiceCut FS.WholeFileService service
+    Just _ -> FS.selectFileServiceCut FS.WholeFileServiceJournal service
+bindFileService cut bytes = FS.bindColdFileService bytes >>= FS.selectFileServiceCut cut
+
 main :: IO ()
 main = do
   options <- getArgs >>= parseOptions
   selection <- either harness pure (PO.selection (optRoute options == PlayRoute) (optInstalled options) (optOwnedPlayback options))
-  owned <- mapM PO.loadPackage selection
+  installed <- mapM PO.loadPackage selection
+  cold <- case optColdPlayback options of
+    Nothing -> pure Nothing
+    Just (ColdPlaybackPaths parent runtime elf) -> do
+      parentBytes <- B.readFile parent
+      runtimeBytes <- B.readFile runtime
+      elfBytes <- B.readFile elf
+      Just <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
+  fileService <- forM (optColdFileService options) $ \(ColdFileServicePath cut elf) ->
+    B.readFile elf >>= \bytes -> either harness pure (bindFileService cut bytes)
+  let owned = case cold of
+        Just playback -> Just (PO.coldPackage playback)
+        Nothing -> snd <$> installed
+      trace = cold >>= PO.coldTelemetry
+      playReceipt = cold >>= PO.coldPlayReceipt
+  require (not (isJust playReceipt) || isJust (fileService >>= FS.coldFileReceipt))
+    "the compact PLAY receipt requires the linked file witness"
   ownedWitness <- newIORef Nothing
   ownedPreparation <- newIORef Nothing
   directory <- freshOutput (optOutput options)
@@ -2029,8 +2841,20 @@ main = do
   runDocument <- case optRunDocument options of
     Just (RunDocumentPath path) -> makeAbsolute path
     Nothing -> pure (optSdk options </> "share/fujimod-xm1/xm1-150.json")
+  nativeGate <- traverse (\(NativeSdGatePath path) -> makeAbsolute path) (optNativeSdGate options)
   let bridgePath = optSdk options </> "bin/fujimod-xm1-ram-push"
-  forM_ [bridgePath, runDocument, firmware, nand, rom] $ \path -> doesFileExist path >>= \present -> require present (path ++ " is missing")
+  forM_ ([bridgePath, runDocument, firmware, nand, rom] ++ maybe [] pure nativeGate) $ \path ->
+    doesFileExist path >>= \present -> require present (path ++ " is missing")
+  nativeGateSpec <- forM nativeGate $ \path -> do
+    bytes <- B.readFile path
+    value <- either (harness . ("native SD gate: " ++)) pure (A.eitherDecodeStrict' bytes)
+    require (case value of
+      Object fields -> KM.lookup "application_observation_end" fields == Just (String "ready")
+      _ -> False) "media routes require the native SD application observation to end at ready"
+    spec <- either (harness . ("native SD gate: " ++)) pure (parseNativeGate value)
+    pure (digest bytes, spec)
+  let nativeGateSha = fst <$> nativeGateSpec
+      gateSpec = snd <$> nativeGateSpec
   bridgeSha <- fileDigest bridgePath
   require (bridgeSha == optBridgeSha options) ("bridge SHA-256 " ++ digestText bridgeSha ++ " differs from --bridge-sha256")
   runSha <- fileDigest runDocument
@@ -2041,20 +2865,31 @@ main = do
     require (case runValue of
       Right (Object fields) -> KM.lookup "second_filter_scenario" fields == Just (String "second-filter-save-software-v1")
       _ -> False) "save observation requires the second-filter-save-software-v1 run document scenario"
+  composed <- forM (optComposedCapture options) $ \(ComposedCapture elf publications) -> do
+    elfBytes <- B.readFile elf
+    publicationBytes <- B.readFile publications
+    either (harness . ("composed image: " ++)) pure (CU.bindComposedImage elfBytes publicationBytes)
   originalBefore <- cardStat card
   let CardStat originalSize _ _ = originalBefore
-  require (originalSize == cardBytes) "card image is not the declared 4 GiB capacity"
+      cardCapacity = maybe (fromIntegral originalSize `div` 512)
+        (fromIntegral . journalCardSectors) (gateSpec >>= gateStartupJournal)
+  require (originalSize == toInteger cardCapacity * 512) "card image size differs from the planned card capacity"
   originalShaBefore <- fileDigest card
   createDirectory (directory </> "card")
   let copy = directory </> "card" </> "card.img"
   callProcess "cp" ["--reflink=auto", "--", card, copy]
   copyStat <- cardStat copy
-  require (copyStat /= originalBefore && (let CardStat s _ _ = copyStat in s) == cardBytes) "card copy is not a distinct 4 GiB file"
+  require (copyStat /= originalBefore && (let CardStat s _ _ = copyStat in s) == originalSize)
+    "card copy is not a distinct file of the card's size"
   checkpoints <- makeAbsolute (maybe "private-data/emulator-checkpoints/xm1-ram-push-fujimod" id (optCheckpoints options))
   createDirectoryIfMissing True checkpoints
   let arguments =
-        [ "--run", runDocument, "--boot-rom", rom, "--installed-dat", firmware, "--adjustment-nand", nand
+        [ "--run", runDocument, "--boot-rom", rom, "--installed-dat", firmware
         , "--output", directory </> "bridge", "--ram-push-checkpoints", checkpoints, "--sd-card-image", copy ]
+        ++ (case nativeGate of
+          Nothing -> ["--adjustment-nand", nand]
+          Just path -> ["--committed-nand", nand, "--programmed-settings", "--fresh-boot", "--native-sd-gate", path])
+        ++ maybe [] (presentationSitesArguments . CU.composedPresentationSites) composed
   environment <- getEnvironment
   errors <- openBinaryFile (directory </> "bridge.stderr") WriteMode
   requests <- openBinaryFile (directory </> "bridge.stdin.jsonl") WriteMode
@@ -2064,7 +2899,9 @@ main = do
     [ "route" .= routeName (optRoute options), "bridge" .= bridgePath, "bridge_sha256" .= digestText bridgeSha
     , "run_document" .= runDocument, "run_document_sha256" .= digestText runSha
     , "run_document_selected" .= isJust (optRunDocument options)
+    , "native_sd_gate_sha256" .= fmap digestText nativeGateSha
     , "expect_ramp12_width" .= fmap (\(RampRasterWidth w) -> w) (optRamp options)
+    , "composed" .= fmap CU.composedImageJson composed
     , "arguments" .= arguments, "card_original" .= card, "card_original_stat" .= statValue originalBefore
     , "card_original_sha256" .= digestText originalShaBefore
     , "card_copy_stat" .= statValue copyStat, "windows" .= optWindows options
@@ -2076,27 +2913,62 @@ main = do
     , env = Just (environment ++ [("XM1_KEY_RELEASE_LOG", directory </> "key-release.jsonl"), ("XM1_KEY_RELEASE_ROUTE", "issue124-" ++ routeName (optRoute options))]) }
   reader <- CS.newBoundedReader output
   let bridge = Bridge input reader requests replies
+      snapshotFor storage boundary = do
+        let label = traceBoundaryName boundary
+        pending <- readGuest bridge (PO.coldPendingWord storage) 4
+        bytes <- readGuest bridge (PO.coldTraceStart storage) (PO.coldTraceBytes storage)
+        B.writeFile (directory </> ("jpeg-trace-" ++ label ++ ".bin")) bytes
+        B.writeFile (directory </> ("jpeg-pending-" ++ label ++ ".bin")) pending
+        forM_ playReceipt $ \r -> do
+          compact <- readGuest bridge (PO.coldPlayReceiptStart r) (PO.coldPlayReceiptBytes r)
+          case boundary of
+            TraceReady -> require (B.all (== 0) compact) "compact PLAY receipt was already active before PLAY"
+            _ -> pure ()
+          B.writeFile (directory </> ("jpeg-receipt-" ++ label ++ ".bin")) compact
+        note journal "jpeg-telemetry" (object ["boundary" .= label, "bytes" .= B.length bytes, "pending_sha256" .= digestText (digest pending)])
+      snapshotTrace = snapshotFor <$> trace
+      snapshot boundary = forM_ snapshotTrace ($ boundary)
   observed <- newObserved
   outcome <- try $ do
     startOptions <- event bridge "start-options"
     note journal "start-options" (Object startOptions)
-    start <- case owned of
+    start <- case installed of
       Nothing -> pure (object ["command" .= ("start" :: T.Text), "installed" .= Null])
       Just (selected, package) -> do
         record <- B.readFile (PO.installedDirectory selected </> "ram-push-install.json")
         either harness pure (PO.validateInstalled selected package record (Object startOptions))
     send bridge start
     ready <- event bridge "ready"
-    forM_ owned $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
+    forM_ installed $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
     note journal "ready" (object ["checkpoint" .= KM.lookup "checkpoint" ready, "pre_attach" .= KM.lookup "pre_attach" ready])
-    stopped <- try (runRoute options (snd <$> owned) ownedPreparation ownedWitness directory card bridge journal observed)
+    forM_ composed $ \image -> do
+      mismatch <- CU.composedGuestMismatch (readGuest bridge) image
+      forM_ mismatch (harness . ("booted composed image: " ++) . show)
+      note journal "composed-image-verified" (CU.composedImageJson image)
+    snapshot TraceReady
+    noPhoto <- newIORef []
+    let noPhotoStep label seconds = when (optNoPhoto options) $ do
+          replicateM_ seconds (idleSecond Unrecorded bridge)
+          step <- stepRecord bridge label
+          modifyIORef' noPhoto (step :)
+          readIORef noPhoto >>= writeJson (directory </> "no-photo.json") . toJSON . reverse
+    stopped <- try (if optNoPhoto options
+      then do
+        _ <- call bridge (command "mode-dial" ["position" .= windowDial])
+        key bridge "play" >>= note journal "no-photo-play" . Object
+        noPhotoStep "no-photo" 20
+      else runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
         note journal "bridge-stopped" (toJSON message)
+        stoppedTrace <- try (snapshot TraceStopped)
+        case stoppedTrace of
+          Left e -> note journal "jpeg-telemetry-stop-error" (toJSON (displayException (e :: SomeException)))
+          Right () -> pure ()
         jpegActive <- readIORef (obsJpegActive observed)
         when jpegActive $ do
-          tailResult <- try (jpegBatch directory bridge journal observed (snd <$> owned) False)
+          tailResult <- try (jpegBatch directory bridge journal observed owned False)
           case tailResult of
             Left e -> note journal "jpeg-observation-tail-error" (toJSON (displayException (e :: SomeException)))
             Right _ -> pure ()
@@ -2113,11 +2985,41 @@ main = do
             Left e -> note journal "capture-observation-finish-error" (toJSON (displayException (e :: SomeException)))
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
-        finished <- call bridge (command "finish" [])
-        note journal "finish" (Object finished)
+        snapshot TraceDone
+        records <- newIORef []
+        let writeRecords = when (optTickRecords options) $
+              readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
+        flip finally writeRecords $ do
+          let recorder = if optTickRecords options then EachTick records else Unrecorded
+          when (optToTerminal options) $ quietTrace bridge
+          browseSteps <- browse recorder bridge (optBrowse options)
+          when (optPlug options && fmap gateCable gateSpec == Just CableOut) $ do
+            plugged <- plugIn bridge
+            writeJson (directory </> "plug-in.json") plugged
+            note journal "plug-in" plugged
+          unless (null (optServiceCommands options)) $ do
+            answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
+            writeJson (directory </> "service-commands.json") (toJSON answers)
+            note journal "service-commands" (toJSON answers)
+          when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+            (label, result) <- case playReceipt of
+              Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
+              Nothing -> (,) "play-files-usb" <$> readPlayFiles (idleTick recorder bridge) (optPlayPlan options)
+                (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
+            writeJson (directory </> label ++ ".json") result
+            note journal (T.pack label) result
+          noPhotoStep "after-read" 60
+          forM_ (optSwitchWatch options) $ \watch -> do
+            result <- runSwitchWatch bridge (directory </> "switch-watch-usb") watch
+            writeJson (directory </> "switch-watch.json") result
+            note journal "switch-watch" result
+          terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
+          unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
+          finished <- call bridge (command "finish" [])
+          note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)
   when jpegActive $ do
-    tailResult <- try (jpegBatch directory bridge journal observed (snd <$> owned) False)
+    tailResult <- try (jpegBatch directory bridge journal observed owned False)
     case tailResult of
       Left e -> note journal "jpeg-observation-tail-error" (toJSON (displayException (e :: SomeException)))
       Right _ -> pure ()
@@ -2137,7 +3039,8 @@ main = do
       | Just (Array contexts) <- KM.lookup "contexts" o, from <= length contexts
       , not (captureObservationEnabled (optCaptureObservation options))
       , rest <- drop from (toList contexts), parsed <- mapMaybe parseHit rest, length parsed == length rest -> do
-          let sites = map siteLabel (routeSites (optRoute options))
+          let sites = map siteLabel (routeSites (optRoute options)
+                ++ maybe [] (fileServiceSites (fromMaybe FS.WholeFileService (selectedFileCut options))) fileService)
           traced <- foldHits observed AfterPress (filter ((`elem` sites) . hitLabel) parsed)
           writeIORef (obsRecovered observed) (Just (length rest))
           note journal "trace-recovered-from-session" (object ["from" .= from, "session_hits" .= length contexts, "trace" .= traced])
@@ -2146,32 +3049,64 @@ main = do
     _ -> pure ()
   originalAfter <- cardStat card
   originalShaAfter <- fileDigest card
-  (routeFindings, routeStopped) <- verdict (optRoute options) (optShootWithoutLens options) observed
+  journalEvidence <- case gateSpec >>= gateStartupJournal of
+    Nothing -> pure Nothing
+    Just _ -> do
+      let path = directory </> "bridge" </> "native-application.json"
+      present <- doesFileExist path
+      if present then do
+          value <- A.eitherDecodeStrict' <$> B.readFile path
+          pure (either (const Nothing) parseJournalEvidence value)
+        else pure Nothing
+  (routeFindings, routeStopped) <- verdict gateSpec journalEvidence (optRoute options) (optShootWithoutLens options) observed
   epochEvidence <- readIORef ownedWitness
   preparationWitness <- readIORef ownedPreparation
+  ledger <- readIORef (obsLedger observed)
+  afterPress <- readIORef (obsHits observed)
   let pairWitness = PO.playWitness <$> epochEvidence
+      calls = fileBoundaryCalls ledger afterPress <$> fileService
+      fileHits = Map.fromList [(siteLabel site,
+        Map.findWithDefault 0 (siteLabel site) (ledgerCounts ledger) - Map.findWithDefault 0 (siteLabel site) (ledgerBeforePress ledger))
+        | site <- maybe [] (fileServiceSites (fromMaybe FS.WholeFileService (selectedFileCut options))) fileService]
+      fileCut = fromMaybe FS.WholeFileService (selectedFileCut options)
+      startupEntries = maybe [] (filter (`elem` startupFileEntries) . map FS.entryName . FS.coldEntries) fileService
+      entryLabels name = nub (fileServiceLabel name :
+        [label | entry <- maybe [] FS.coldEntries fileService, FS.entryName entry == name,
+          Just label <- [Map.lookup (FS.entrySite entry) (maybe Map.empty gateSites gateSpec)]])
+      startupHits = Map.fromList [(fileServiceLabel name,
+        Map.findWithDefault 0 (fileServiceLabel name) (ledgerBeforePress ledger))
+        | name <- startupEntries]
+      startupObserved = and [any (\label -> Map.findWithDefault 0 label (ledgerBeforePress ledger) > 0) (entryLabels name)
+        | name <- startupEntries]
+      fileEntriesObserved = maybe False (\service -> startupObserved
+        && all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) (requiredFileEntries fileCut service)) fileService
   let ownedFindings = case owned of
         Nothing -> []
-        Just (_, package) -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
+        Just package -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
           (if PO.qualificationScope package `elem` [PO.JpegConsumers, PO.JpegLifecycle]
             then maybe Null PO.qualificationEvidenceValue epochEvidence
             else maybe Null PO.witnessValue pairWitness)
-          "installed package bytes and loss-accounted SDK execution watch")
+          "owned package bytes and loss-accounted SDK execution watch")
           (if maybe False predicate epochEvidence then Nothing else Just
             (if PO.qualificationScope package `elem` [PO.JpegConsumers, PO.JpegLifecycle]
               then "owned entry unobserved in its required preparation or PLAY interval"
               else "owned entry unobserved in the bounded PLAY interval"))
           | (name, predicate) <- PO.requiredEpochObservations package]
-      findings = routeFindings ++ ownedFindings
-      stopped = routeStopped <|> case owned of
+      fileFindings = [Judged (Finding "owned-file-service-read-path" Gate fileEntriesObserved
+        (object ["play_hits" .= fileHits, "startup_hits" .= startupHits, "startup_entries" .= startupEntries])
+        (if FS.ReadWorkersOnly == cut then "linked open, seek, read and close workers during PLAY"
+          else "linked file-service router and read worker during PLAY")) Nothing
+        | Just (ColdFileServicePath cut _) <- [optColdFileService options]]
+      findings = routeFindings ++ ownedFindings ++ fileFindings
+      fileStopped = if isJust fileService && not fileEntriesObserved then Just (GateName "owned-file-service-unobserved") else Nothing
+      stopped = routeStopped <|> fileStopped <|> case owned of
         Nothing -> Nothing
-        Just (_, package) -> if maybe False (PO.qualificationEpochsObserved package) epochEvidence then Nothing
+        Just package -> if maybe False (PO.qualificationEpochsObserved package) epochEvidence then Nothing
           else Just (GateName (case PO.qualificationScope package of
             PO.PreparationPair -> "owned-playback-pair-unobserved"
             PO.JpegTransaction -> "owned-playback-jpeg-transaction-unobserved"
             PO.JpegConsumers -> "owned-playback-jpeg-consumers-unobserved"
             PO.JpegLifecycle -> "owned-playback-jpeg-lifecycle-unobserved"))
-  ledger <- readIORef (obsLedger observed)
   recoveredCount <- readIORef (obsRecovered observed)
   captureProgress <- readIORef (obsCapture observed)
   jpegBatches <- readIORef (obsJpegBatch observed)
@@ -2183,6 +3118,7 @@ main = do
         <|> (HarnessFailure <$ harnessError)
         <|> (if bridgeSucceeded then Nothing else Just BridgeExitFailure)
         <|> (if unchanged then Nothing else Just OriginalCardChanged)
+        <|> (if retiredArmed session then Nothing else Just RetiredStopOff)
         <|> fmap DiagnosticGateNotHeld stopped
       reached = isNothing stoppedAt
       sessionField name = case session of
@@ -2192,7 +3128,8 @@ main = do
   CS.closeJournal journal
   writeJson (directory </> "result.json") (object $
     [ "schema" .= (1 :: Int)
-    , "scope" .= ("emulated X-M1 1.50 stock " ++ routeName (optRoute options) ++ " route on the granted FujiMod SDK; diagnostic reachability, not acceptance"
+    , "scope" .= ("emulated X-M1 1.50 " ++ (if isJust composed then "composed " else "stock ")
+        ++ routeName (optRoute options) ++ " route on the granted FujiMod SDK; diagnostic reachability, not acceptance"
         ++ (case optRoute options of
               ShutterContactRoute -> "; one S2 contact (GPIO0.3, row6) with no host S1"
               ShutterSequenceRoute -> "; physical S1 hold, S1+S2, S1 hold, then both released; no firmware-state seeding"
@@ -2216,6 +3153,7 @@ main = do
     , "bridge_exit_success" .= bridgeSucceeded
     , "bridge_boundary" .= sessionField "boundary"
     , "bridge_error" .= sessionField "bridge_error"
+    , "retired" .= sessionField "retired"
     , "capture_evidence_error" .= sessionField "capture_evidence_error"
     , "checkpoint" .= sessionField "checkpoint"
     , "card_original_unchanged" .= unchanged
@@ -2223,8 +3161,23 @@ main = do
     , "card_original_sha256_after" .= digestText originalShaAfter
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
     ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
+    ++ [ "startup_journal" .= object
+        (["planned" .= journalWrites plan, "slot_a_sha256" .= journalSlotASha plan, "slot_b_sha256" .= journalSlotBSha plan] ++
+         case journalEvidence of
+           Just evidence -> ["bridge_passed" .= evidencePassed evidence, "bridge_observed" .= evidenceObserved evidence,
+             "bridge_complete" .= evidenceComplete evidence, "bridge_reason" .= evidenceReason evidence]
+           Nothing -> []) | plan <- maybe [] pure (gateSpec >>= gateStartupJournal) ]
+    ++ [ "owned_file_service" .= object
+        (["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits, "startup_hits" .= startupHits,
+          "required_entries_observed" .= fileEntriesObserved] ++
+         case calls of
+           Just (Right receipts) -> ["retained_filesystem_calls" .= receipts]
+           Just (Left problem) -> ["retained_filesystem_refusal" .= problem]
+           Nothing -> []) | service <- maybe [] pure fileService ]
     ++ [ "owned_playback" .= object
-        ["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected
+        (concat [["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected]
+         | (selected, _) <- maybe [] pure installed] ++
+        ["origin" .= (if isJust installed then "installed" else "native-sd" :: T.Text)
         , "witness" .= fmap PO.witnessValue pairWitness
         , "integrated_pair" .= maybe False (\w -> PO.sourceObserved w && PO.modeObserved w) pairWitness
         , "qualification_scope" .= PO.qualificationScopeText (PO.qualificationScope package)
@@ -2232,7 +3185,7 @@ main = do
         , "epochs" .= object
             [ "preparation" .= fmap PO.witnessValue preparationWitness
             , "play" .= fmap PO.witnessValue pairWitness ]
-        , "whole_playback_acceptance" .= False] | (selected, package) <- maybe [] pure owned ])
+        , "whole_playback_acceptance" .= False]) | package <- maybe [] pure owned ])
   forM_ findings $ \(Judged f unknown) -> putStrLn
     ((if isJust unknown then "unknown " else if findingHolds f then "holds " else "fails ")
       ++ (if findingRole f == Gate then "gate    " else "context ") ++ T.unpack (findingName f))

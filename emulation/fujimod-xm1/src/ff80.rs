@@ -251,6 +251,10 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+impl AsMut<Machine> for Ff80 {
+    fn as_mut(&mut self) -> &mut Machine { &mut self.machine }
+}
+
 impl Ff80 {
     pub fn new(machine: Machine, rendezvous_inputs: RendezvousInputs) -> Self {
         let hits_seen = machine.traces.hit_count();
@@ -306,6 +310,9 @@ impl Ff80 {
         self.hits_seen = 0;
         Ok(())
     }
+
+    /// Starts the rendezvous protocol after the hits recorded so far.
+    pub fn skip_trace_hits(&mut self) { self.hits_seen = self.machine.traces.hit_count(); }
 
     /// Removes the trace hits below `below` that the rendezvous protocol has read.
     pub fn release_trace_hits(&mut self, below: usize) -> Result<std::vec::Drain<'_, crate::trace::Hit>, String> {
@@ -582,6 +589,49 @@ impl Ff80 {
         Ok(payload)
     }
 
+    /// A control request with a data stage to the host. `None`: the firmware took the setup and refused it, bit 4 of `0xfff54008`.
+    pub fn control_read(&mut self, setup: [u8; 8]) -> Result<Option<Vec<u8>>, String> {
+        /// A refusal must stand this long, for the register keeps an earlier one.
+        const REFUSED_FOR: u64 = 5 * TICKS_PER_MS;
+        if setup[0] & 0x80 == 0 {
+            return Err("a control read has bit 7 of its first setup byte set".into());
+        }
+        self.control_setup(setup)?;
+        let mut refused_since = None;
+        self.wait(&format!("answer to setup {}", encode_hex(&setup)), WAIT_BUDGET, |host| {
+            let status = host.status()?;
+            if status.tx_packets[0] > 0 {
+                refused_since = None;
+                return Ok(true);
+            }
+            let refused = status.setup_position == status.setup_length && status.register(8) & 0x10 != 0;
+            let now = host.machine.session.board.now();
+            refused_since = refused.then(|| refused_since.unwrap_or(now));
+            Ok(refused_since.is_some_and(|since| now - since >= REFUSED_FOR))
+        })?;
+        if refused_since.is_some() {
+            return Ok(None);
+        }
+        let count = usize::from(u16::from_le_bytes([setup[6], setup[7]]));
+        let mut payload = Vec::new();
+        while payload.len() < count {
+            self.wait("control read data", WAIT_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
+            let packet = self.machine.session.usb_in(&self.usb(), 0x80, count - payload.len())?;
+            let short = packet.len() < PACKET_BYTES;
+            payload.extend(packet);
+            if short { break; }
+        }
+        self.machine.session.usb_out(&self.usb(), 0, &[])?;
+        Ok(Some(payload))
+    }
+
+    /// Takes the cable out. With `cause` the controller reports it first, as stock's end of a session needs.
+    pub fn take_cable_out(&mut self, cause: bool) -> Result<(), String> {
+        if cause { self.machine.session.usb_detach(&self.usb())?; }
+        let cable = self.machine.document.usb_cable.0.clone();
+        self.machine.session.logic_input(&cable, false)
+    }
+
     fn control_status(&mut self, setup: [u8; 8]) -> Result<(), WaitError> {
         self.control_setup(setup)?;
         self.wait(&format!("control status IN for setup {}", encode_hex(&setup)), WAIT_BUDGET,
@@ -839,7 +889,43 @@ fn wait_board_ticks(port: &mut impl EnumerationPort, ticks: u64, label: &str) ->
     Ok(())
 }
 
+/// The FF80 service's session and memory-read frames.
+mod service {
+    pub const OPEN: u8 = 0xc0;
+    pub const CLOSE: u8 = 0xc4;
+    pub const REQUEST: u8 = 0xd0;
+    pub const REPLY: u8 = 0xd1;
+    pub const REPLY_HEAD: usize = 36;
+
+    pub fn control(opcode: u8, length: usize, session: [u8; 2]) -> [u8; 12] {
+        let [high, low] = (length as u16).to_be_bytes();
+        [opcode, 0, 0, 0, 0, 0, 0, 0, high, low, session[1], session[0]]
+    }
+
+    pub fn memory_read(address: u32, count: u32) -> Vec<u8> {
+        [0x20_0001, 0, 0, 0, 2, 0, 0, address, count].into_iter().flat_map(u32::to_le_bytes).collect()
+    }
+}
+
 impl Ff80 {
+    /// Reads `count` bytes at `address` through the FF80 service, in a session of its own.
+    pub fn service_read(&mut self, address: u32, count: u32) -> Result<Vec<u8>, String> {
+        self.release_rendezvous()?;
+        self.control_out(&service::control(service::OPEN, 8, [0; 2]))?;
+        let opened = self.bulk_in(BULK_IN, 8)?;
+        let session = [opened[0], opened[1]];
+        let request = service::memory_read(address, count);
+        self.control_out(&service::control(service::REQUEST, request.len(), session))?;
+        self.bulk_out(BULK_OUT, &request)?;
+        let length = service::REPLY_HEAD + count as usize;
+        self.control_out(&service::control(service::REPLY, length, session))?;
+        let reply = self.bulk_in(BULK_IN, length)?;
+        self.control_out(&service::control(service::CLOSE, 2, session))?;
+        self.bulk_in(BULK_IN, 2)?;
+        if reply.len() != length { return Err(format!("the memory read returned {} of {length} bytes", reply.len())); }
+        Ok(reply[service::REPLY_HEAD..].to_vec())
+    }
+
     pub fn transfer(&mut self, request: &Transfer) -> Result<(usize, Vec<u8>), String> {
         let started = self.machine.instructions();
         let clock = Instant::now();

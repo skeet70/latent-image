@@ -112,6 +112,11 @@ struct PlaybackRequest {
 
 const PLAYBACK: *mut PlaybackRequest = 0x014e_ae2c as *mut PlaybackRequest;
 
+#[cfg(xm1_playback_receipt)]
+pub(super) fn is_play_request(request: *mut Request) -> bool {
+    request == PLAYBACK.cast()
+}
+
 unsafe extern "C" {
     fn xm1_jpeg_timer_start(milliseconds: TimerMilliseconds, argument: TimerArgument, handler: CallbackWord, output: *mut TimerHandle) -> ServiceResult;
     fn xm1_jpeg_timer_cancel(handle: TimerHandle) -> ServiceResult;
@@ -218,14 +223,18 @@ pub unsafe extern "C" fn xm1_playback_jpeg_preserve_prefix(restore: u32) {
 /// The request owns the active channel and its source prefix is writable through restoration.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_jpeg_finish_request() {
+    unsafe { xm1_playback_jpeg_cancel_timer() };
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::begin_release();
+    unsafe { xm1_playback_jpeg_release() };
     unsafe {
-        xm1_playback_jpeg_cancel_timer();
-        xm1_playback_jpeg_release();
         core::arch::asm!(".global xm1_playback_jpeg_finish_released", ".set xm1_playback_jpeg_finish_released, .", options(nostack, preserves_flags));
     }
     write_field!(PLAYBACK, finished, 1);
+    unsafe { xm1_playback_jpeg_preserve_prefix(1) };
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::released(cold_play_receipt::ReleaseKind::Finish);
     unsafe {
-        xm1_playback_jpeg_preserve_prefix(1);
         xm1_playback_jpeg_complete_first();
         xm1_playback_jpeg_complete_second();
     }
@@ -235,18 +244,24 @@ pub unsafe extern "C" fn xm1_playback_jpeg_finish_request() {
 /// The request owns the active channel and its source prefix is writable through restoration.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_jpeg_cancel_request() {
+    unsafe { xm1_playback_jpeg_cancel_timer() };
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::begin_release();
+    unsafe { xm1_playback_jpeg_release() };
     unsafe {
-        xm1_playback_jpeg_cancel_timer();
-        xm1_playback_jpeg_release();
         core::arch::asm!(".global xm1_playback_jpeg_cancel_released", ".set xm1_playback_jpeg_cancel_released, .", options(nostack, preserves_flags));
         xm1_playback_jpeg_preserve_prefix(1);
     }
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::released(cold_play_receipt::ReleaseKind::Cancel);
 }
 
 /// # Safety
 /// The initialized request owns a writable source prefix, output capacity and live subscribers until release.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_jpeg_submit() {
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::submitted(PLAYBACK.cast());
     unsafe {
         xm1_playback_jpeg_preserve_prefix(0);
         xm1_playback_jpeg_acquire(PLAYBACK as u32);

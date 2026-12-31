@@ -25,9 +25,11 @@
 //! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
 //! A call whose masking may not have taken (User mode) still records and is counted in its core's
 //! `unmasked_calls`. [`Trace`]'s methods require that no other writer of the same core runs during
-//! the call.
+//! the call. `--cfg xm1_trace_null` compiles every record out, for a Root image without telemetry.
 
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, Ordering};
+
+pub use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
 #[cfg(test)]
 mod tests;
@@ -38,7 +40,6 @@ pub const PANIC_MAGIC: u32 = u32::from_le_bytes(*b"XMPN");
 /// Written last, after the exception record's other words.
 pub const EXCEPTION_MAGIC: u32 = u32::from_le_bytes(*b"XMEX");
 pub const SCHEMA: u32 = 1;
-pub const RECORD_BYTES: u32 = 16;
 pub const CORES: usize = 2;
 pub const KEEP_FIRST: usize = 384;
 pub const WRAPPING: usize = 256;
@@ -190,47 +191,6 @@ pub fn painted_use(bottom: u32, end: u32, top: u32, paint: u32, read: impl Fn(u3
     top - at
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind {
-    RetainedEnter = 1,
-    RetainedReturn = 2,
-    PeerPost = 3,
-    PeerRefused = 4,
-    PersistRefused = 5,
-    Halt = 6,
-    HeapRefusal = 7,
-    Panic = 8,
-    CompletionTimeout = 9,
-    Milestone = 10,
-    KernelPost = 11,
-    /// A NAND command issuer refused a request the request layer did not stop: (command, detail).
-    StorageUntrusted = 12,
-    /// A CPU exception reached stock's dispatcher: (pc, type << 24 | fault status bits 0..23).
-    Exception = 13,
-}
-
-impl Kind {
-    pub const fn from_byte(byte: u8) -> Option<Kind> {
-        Some(match byte {
-            1 => Kind::RetainedEnter,
-            2 => Kind::RetainedReturn,
-            3 => Kind::PeerPost,
-            4 => Kind::PeerRefused,
-            5 => Kind::PersistRefused,
-            6 => Kind::Halt,
-            7 => Kind::HeapRefusal,
-            8 => Kind::Panic,
-            9 => Kind::CompletionTimeout,
-            10 => Kind::Milestone,
-            11 => Kind::KernelPost,
-            12 => Kind::StorageUntrusted,
-            13 => Kind::Exception,
-            _ => return None,
-        })
-    }
-}
-
 /// Kinds whose records also go to the refusal area ([`Trace::keep_refusals`]); every record of a
 /// [`Budgeted`] site does too, whatever its kind.
 pub const fn refusal_class(kind: u8) -> bool {
@@ -352,16 +312,6 @@ pub const fn file_id(path: &str) -> u32 {
         index += 1;
     }
     hash
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record {
-    pub clock: u32,
-    pub site: u16,
-    /// The kind byte without the wrapping ring's lap bit.
-    pub kind: u8,
-    pub context: u8,
-    pub words: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -508,7 +458,7 @@ struct Status {
     /// race this core's interrupt handlers.
     unmasked_calls: AtomicU32,
     /// Normal-operation calls dropped for out-of-range arguments: census entries no table has
-    /// (`census_bit` refused them), counter indices past the table, record kinds outside 1..=13.
+    /// (`census_bit` refused them), counter indices past the table, unsupported record kinds.
     rejected: AtomicU32,
     /// NAND issuer-level refusals on this core (`storage_untrusted`); nonzero ends the session. The
     /// first one's site, command word, detail word and clock follow.
@@ -843,7 +793,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     }
 
     /// Writes one record to `core`'s rings and, when its kind is refusal class, to its refusal area;
-    /// a kind outside 1..=13 is dropped and counted in `rejected`.
+    /// an unsupported kind is dropped and counted in `rejected`.
     pub fn record(&self, core: usize, record: Record) -> Option<Placement> {
         if Kind::from_byte(record.kind & 0x7f).is_none() {
             saturating_increment(&self.status[core % CORES].rejected);
@@ -1284,7 +1234,7 @@ fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
 
 /// Runs `f` for the executing core with interrupts masked once the trace is ready, counting a call
 /// whose masking may not have taken.
-fn on_core(f: impl FnOnce(usize)) {
+fn on_core(f: impl FnOnce(usize)) { if cfg!(xm1_trace_null) { return; }
     masked(|unmasked| {
         let core = current_core();
         if ready(core) {
@@ -1294,6 +1244,13 @@ fn on_core(f: impl FnOnce(usize)) {
             f(core);
         }
     });
+}
+
+/// Publishes the trace header on core 0 before its first instrumented operation.
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+pub fn initialize_recorder() {
+    on_core(|_| {});
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1379,7 +1336,7 @@ pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
 /// It refreshes no stack mark: in handler context the scan's frame would set the handler stack's
 /// worst path, which a halting path must not.
 #[cfg_attr(target_arch = "arm", inline(never))]
-pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
+pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) { if cfg!(xm1_trace_null) { return; }
     let task = resolve(task as u8);
     masked(|_| {
         trace().panic(current_core(), clock(), task, pc, lr, location);

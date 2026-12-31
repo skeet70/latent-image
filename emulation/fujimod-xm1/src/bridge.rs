@@ -8,9 +8,13 @@ use crate::record_medium::RecordMedium;
 use crate::nand_image::CommittedImage;
 use crate::run::{self, RunDocument, ValidatedUpdate};
 use crate::sd_host::{self, Backing, RetainedCard};
+use fujimod_emulator_devices::Device;
+use fujimod_emulator_exr2_serial::spi::SpiController;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 pub const SNAPSHOT: &str = "session.fujimod";
@@ -39,6 +43,46 @@ pub fn menu_value(menu: Option<MenuState>) -> Value {
     }
 }
 
+pub const BACKUP_NODE: &str = "serial_spi1";
+
+#[derive(Deserialize, Serialize)]
+pub struct CompanionClock {
+    pub registers: [u8; 4],
+    initial_seconds: u32,
+    ticks_per_second: NonZeroU64,
+    maximum_seconds: u32,
+    started: u64,
+}
+
+impl CompanionClock {
+    pub fn seconds_at(&self, tick: u64) -> u64 {
+        (u64::from(self.initial_seconds) + tick.saturating_sub(self.started) / self.ticks_per_second.get())
+            .min(u64::from(self.maximum_seconds))
+    }
+}
+
+#[derive(Serialize)]
+pub struct CompanionBackup {
+    pub registers: Vec<(usize, u8)>,
+    pub clock: CompanionClock,
+}
+
+pub fn companion_backup(machine: &Machine) -> Result<CompanionBackup, String> {
+    let node = machine.session.node(BACKUP_NODE)?;
+    let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
+    let mut clocked = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
+        .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null());
+    let (Some(part), None) = (clocked.next(), clocked.next()) else {
+        return Err(format!("{BACKUP_NODE} has no single clocked register file"));
+    };
+    let clock = CompanionClock::deserialize(&part["clock"]).map_err(|e| e.to_string())?;
+    let values = Vec::<u8>::deserialize(&part["values"]).map_err(|e| e.to_string())?;
+    let present = Vec::<bool>::deserialize(&part["present"]).map_err(|e| e.to_string())?;
+    let registers = values.into_iter().zip(present).enumerate()
+        .filter_map(|(address, (value, present))| present.then_some((address, value))).collect();
+    Ok(CompanionBackup { registers, clock })
+}
+
 /// Everything needed to build the same unexecuted session again.
 pub struct Inputs {
     pub document_bytes: Vec<u8>,
@@ -57,6 +101,11 @@ pub enum BootSource {
 
 impl Inputs {
     pub fn into_machine(self) -> Result<(Machine, CommittedImage), String> {
+        self.into_declared_machine(&[])
+    }
+
+    /// As [`Inputs::into_machine`], with `declarations` added to the retired-span stop's sources.
+    pub fn into_declared_machine(self, declarations: &[std::path::PathBuf]) -> Result<(Machine, CommittedImage), String> {
         let document = RunDocument::parse(&self.document_bytes)?;
         let update = ValidatedUpdate(self.update);
         let mut session = run::open(&document, &update, &self.boot_rom)?;
@@ -74,7 +123,7 @@ impl Inputs {
                 image
             }
         };
-        let mut machine = Machine::new(document, session)?;
+        let mut machine = Machine::declared(document, session, declarations)?;
         if let Some(card) = self.card {
             machine.insert_card(card)?;
         }

@@ -9,7 +9,7 @@ _GHCOPTS = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
 
 haskell_library(
     name = "session-conditions-lib",
-    srcs = ["Replacement/SessionConditions.hs"],
+    srcs = ["Replacement/LogMap.hs", "Replacement/SessionConditions.hs"],
     src_strip_prefix = ".",
     ghcopts = _GHCOPTS,
     deps = [
@@ -31,6 +31,28 @@ haskell_binary(
         ":session-conditions-lib",
         "//host:base",
         "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+    ],
+)
+
+# The NAND operation log across two stock boots, from `log-map-plan.json` (written by `session-conditions log-map plan`).
+haskell_test(
+    name = "log-map-tests",
+    size = "small",
+    srcs = ["LogMapTests.hs"],
+    main_file = "LogMapTests.hs",
+    args = ["$(rootpath log-map-plan.json)", "$(rootpath :session-conditions)"],
+    data = ["log-map-plan.json", ":session-conditions"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:unix",
     ],
 )
 
@@ -47,6 +69,7 @@ haskell_test(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:process",

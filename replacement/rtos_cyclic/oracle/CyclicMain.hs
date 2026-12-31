@@ -3,6 +3,9 @@
 -- | Cyclic lifecycle and admission controls through the cached native batch.
 -- Aggregate mode takes --aggregate-{a,b}-{bin,symbols,placements} and
 -- --aggregate-carriers. Standalone cyclic/timer flags are ignored in that mode.
+-- Staged mode takes --staged-ffboot, --staged-symbols and --staged-timer-symbols (a K8 stage's FFBOOT, K8 link
+-- symbols and K1 timer symbols) and runs one domain, A or with `--staged-domain b` B: the loader below its count word and
+-- K8's bank body, with the sized functions of both symbol files declared.
 -- Both modes require --runner, --layout, --loader-{a,b} and --results; --cache-root
 -- defaults to the shared private-data/cache/native. Repeated flags use their last value.
 module Main (main) where
@@ -10,8 +13,10 @@ module Main (main) where
 import Control.Monad (forM_, unless)
 import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
 import Data.List (tails)
+import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import FujiAF.Host (failH)
@@ -39,13 +44,30 @@ main = do
   loaderA <- required "--loader-a"
   loaderB <- required "--loader-b"
   aggregatePaths <- mapM optional ["--aggregate-a-bin", "--aggregate-a-symbols", "--aggregate-a-placements", "--aggregate-b-bin", "--aggregate-b-symbols", "--aggregate-b-placements", "--aggregate-carriers"]
+  stagedPaths <- mapM optional ["--staged-ffboot", "--staged-symbols", "--staged-timer-symbols"]
   cacheRoot <- maybe defaultNativeCacheRoot id <$> optional "--cache-root"
   resultsPath <- required "--results"
   facts <- either failH pure . parseFacts =<< B.readFile layoutPath
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
-  (inputA, inputB, inputDigests) <- case aggregatePaths of
-    [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing] -> do
+  side <- either failH pure . Agg.stagedSide =<< getArgs
+  (inputA, inputB, inputDigests) <- case (stagedPaths, aggregatePaths) of
+    ([Just ffbootPath, Just symbolsPath, Just timerSymbolsPath], _) -> do
+      ffboot <- B.readFile ffbootPath
+      table <- B.readFile symbolsPath
+      timerTable <- readFile timerSymbolsPath
+      let sized text = [ (address, size) | row <- lines text, [a, z, kind, _] <- [words row], kind `elem` ["T", "t"]
+                       , [(address, "")] <- [readHex a], [(size, "")] <- [readHex z], size > 0 ]
+      Agg.BankImage bankAt bankBytes <- either failH pure (Agg.stagedBank ffboot table)
+      digests <- mapM (\path -> do digest <- sha256File path; pure (path, sha256Hex digest)) [ffbootPath, symbolsPath, timerSymbolsPath]
+      let base = Agg.sideLoader side
+          countWord = if side == Agg.stagedSideB then 0xdda90 else 0x4dacc
+          code = B.take (countWord - fromIntegral base) (B.drop (fromIntegral base) ffboot)
+          -- Domain B's configure stays stock.
+          configure = [(0xdbdfc, 0x48) | side == Agg.stagedSideB]
+          input = Staged (Image base code) (Image bankAt bankBytes) (sized (C.unpack table) ++ sized timerTable ++ configure)
+      pure (input, input, digests)
+    (_, [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing]) -> do
       let standalone domain binFlag symbolsFlag timerFlag timerSymbolsFlag timerBase = do
             bin <- required binFlag
             symbols <- required symbolsFlag
@@ -63,7 +85,7 @@ main = do
       (a, da) <- standalone DomainA "--owned-a-bin" "--owned-a-symbols" "--timer-a-bin" "--timer-a-symbols" 0x44a50
       (b, db) <- standalone DomainB "--owned-b-bin" "--owned-b-symbols" "--timer-b-bin" "--timer-b-symbols" 0xd4a10
       pure (a, b, da ++ db)
-    [Just ab, Just aSymbols, Just ap, Just bb, Just bs, Just bp, Just carriers] -> do
+    (_, [Just ab, Just aSymbols, Just ap, Just bb, Just bs, Just bp, Just carriers]) -> do
       union <- either (failH . show) pure . Union.parseUnion =<< B.readFile carriers
       let bind domain stock bin symbols placements = do
             bytes <- B.readFile bin
@@ -87,8 +109,13 @@ main = do
   createDirectoryIfMissing True (takeDirectory resultsPath)
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
-  (runA, controlsA) <- runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA inputA
-  (runB, controlsB) <- runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB inputB
+      covered other = case inputA of
+        Staged _ _ _ -> side == other
+        _ -> True
+  (runA, controlsA) <- if not (covered Agg.stagedSideA) then pure ([], [])
+    else runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA inputA
+  (runB, controlsB) <- if not (covered Agg.stagedSideB) then pure ([], [])
+    else runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB inputB
   let runs = runA ++ runB
       controls = admissionControls ++ controlsA ++ controlsB
       failures =

@@ -263,11 +263,9 @@ impl<M: Machine> LensResources for Tables<'_, M> {
 impl<M: Machine> Logarithms for Tables<'_, M> {
     fn centi_log2(&mut self, value: u64) -> Option<u32> {
         (value != 0).then(|| {
-            call(
-                self.0,
-                stock::LOGARITHM,
-                &[value as u32, (value >> 32) as u32],
-            )
+            let mut bytes = [0; 4];
+            buffer(self.0, stock::LOGARITHM, &[w(value as u32), w((value >> 32) as u32), out(0)], &mut bytes);
+            stock::word(&bytes, 0)
         })
     }
 }

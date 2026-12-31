@@ -1,0 +1,23 @@
+package(default_visibility = ["//replacement:__subpackages__"])
+
+alias(
+    name = "unicorn-library",
+    actual = select({
+        "@platforms//os:macos": "@lab_unicorn//:lib/libunicorn.2.dylib",
+        "//conditions:default": "@lab_unicorn//:lib/libunicorn.so.2",
+    }),
+)
+
+genrule(
+    name = "rlib",
+    srcs = glob(["src/*.rs"]),
+    outs = ["libstock_compare.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-type=rlib --crate-name=stock_compare $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

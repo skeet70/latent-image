@@ -52,12 +52,7 @@
           "requirement": "repointed table words selecting `xm1_property_get`/`xm1_property_set`. the stock entry/dispatch tables. owned entry and dispatch replace both stock dispatchers"
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
-          "kind": "export",
-          "symbols": [
-            "xm1_property_get",
-            "xm1_property_set"
-          ],
+          "kind": "reference-only",
           "contract": "replacement/property_service/property-service.ld",
           "requirement": "repointed table words selecting `xm1_property_get`/`xm1_property_set`. the stock entry/dispatch tables. owned entry and dispatch replace both stock dispatchers"
         }
@@ -236,12 +231,7 @@
           "requirement": "`xm1_property_get`/`xm1_property_set` exports. develop and power_lifecycle. both callers link the crate directly and both sides compare with stock in one image"
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
-          "kind": "export",
-          "symbols": [
-            "xm1_property_get",
-            "xm1_property_set"
-          ],
+          "kind": "reference-only",
           "contract": "replacement/property_service/property-service.ld",
           "requirement": "`xm1_property_get`/`xm1_property_set` exports. develop and power_lifecycle. both callers link the crate directly and both sides compare with stock in one image"
         }

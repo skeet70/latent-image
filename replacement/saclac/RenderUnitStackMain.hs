@@ -1,4 +1,4 @@
--- | Static stack bounds for the render unit's 23 published rows in the composed bank, each against the stock task
+-- | Static stack bounds for the render unit's 23 published rows, each against the stock task
 -- its target runs on: task 1 for the modal dispatcher, the engine wrapper and the presenter arms, task 33 for the
 -- drawers and the draw root, task 73 for the frame step.
 module Main (main) where
@@ -54,7 +54,7 @@ main = do
   arguments <- getArgs
   elfPath <- case arguments of
     [path] -> pure path
-    _ -> failWith "usage: render-unit-stack-tests SACLAC_IMAGE_ELF"
+    _ -> failWith "usage: render-unit-stack-tests RENDER_UNIT_ELF"
   elf <- B.readFile elfPath >>= either failWith pure . ELF.parseElf
   bounds <- either failWith pure (unitBounds elf)
   forM_ Unit.unitRows $ \row -> case find ((== Unit.rowTarget row) . boundTarget) bounds of

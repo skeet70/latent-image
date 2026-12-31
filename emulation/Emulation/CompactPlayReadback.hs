@@ -1,0 +1,124 @@
+{-# LANGUAGE OverloadedStrings #-}
+module Emulation.CompactPlayReadback (readCompactPlay, qualifyCompactPlay, readPlayFiles, qualifyPlayFiles) where
+
+import Data.Aeson (Value, encode, object, (.=))
+import Data.Aeson.Types (Pair)
+import Data.Bits ((.&.), shiftR)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy as L
+import Data.Word (Word32)
+import Emulation.BridgeClient (Bridge, exchangeLine, harness, readMemory, require)
+import Emulation.PlaybackOwned (ColdPlayReceipt (..))
+import Emulation.PlayPlan (Browsing (..), PlayPlan, firstRefusal, playWindows)
+import EmulatorUsb (bridgeUsbApi, emulatedClock)
+import FujiAF.ReadRam (mkRamWatch, ramCaptureName, runReadRam, singlePass)
+import FujiAF.Routes (RouteWindow (..))
+import FujiAF.Transport (ensurePrivateDirectory)
+import Replacement.FileService.Cold (ReceiptPlacement (..))
+import Replacement.RootTask.ReadRam (Window (..), planJson)
+import System.FilePath ((</>))
+
+readCompactPlay :: Bridge -> FilePath -> ReceiptPlacement -> ColdPlayReceipt -> IO Value
+readCompactPlay bridge directory file play = do
+  require (coldPlayReceiptBytes play == 128 && receiptBase file + receiptLength file == coldPlayReceiptStart play)
+    "compact PLAY receipt extents are not adjacent"
+  readReceipt (pure ()) bridge directory file FilesAndDecode
+
+-- | @afterTransfer@ runs after each USB exchange.
+readPlayFiles :: IO () -> PlayPlan -> Browsing -> Bridge -> FilePath -> ReceiptPlacement -> IO Value
+readPlayFiles afterTransfer plan browsing bridge directory file = readReceipt afterTransfer bridge directory file (FilesOnly plan browsing)
+
+data ReceiptScope = FilesOnly PlayPlan Browsing | FilesAndDecode
+
+readReceipt :: IO () -> Bridge -> FilePath -> ReceiptPlacement -> ReceiptScope -> IO Value
+readReceipt afterTransfer bridge directory file scope = do
+  let base = receiptBase file
+      alias = base + 0x40000000
+      (bytes, qualify, windows) = case scope of
+        FilesOnly plan browsing -> (96, qualifyPlayFiles browsing, playWindows plan base)
+        FilesAndDecode -> (224, qualifyCompactPlay,
+          [ Window 0x40aca400 32 "fixed boot header", Window (alias + 12) 152 "PLAY terminal generations before snapshot"
+          , Window alias 224 "owned PLAY snapshot", Window (alias + 8) 156 "PLAY terminal generations after snapshot" ])
+      routes = [RouteWindow index (fromIntegral (windowAddress w)) (windowBytes w) (windowPurpose w) | (index, w) <- zip [0 ..] windows]
+  require (receiptLength file == 96) "PLAY file receipt extent is not 96 bytes"
+  watch <- either harness pure (mkRamWatch routes singlePass)
+  ensurePrivateDirectory directory
+  L.writeFile (directory </> "plan.json") (encode (planJson windows) <> "\n")
+  stopped <- readMemory bridge base bytes
+  boot <- readMemory bridge 0xaca400 32
+  clock <- emulatedClock
+  requests <- runReadRam watch clock (bridgeUsbApi (\line -> exchangeLine bridge line <* afterTransfer)) directory
+  captured <- traverse (\w -> B.readFile (directory </> "ram" </> (ramCaptureName 0 (fromIntegral (windowAddress w)) ++ ".bin"))) windows
+  case captured of
+    header : before : snapshot : after : _ -> do
+      require (requests == length windows && header == boot && snapshot == stopped) "PLAY USB receipt differs from the stopped image"
+      result <- either harness pure (qualify (word32 boot 16) before snapshot after)
+      pure (object ["requests" .= requests, "bytes" .= sum (map windowBytes windows), "receipt" .= result])
+    _ -> harness "PLAY USB read returned an unexpected window set"
+
+word32 :: B.ByteString -> Int -> Word32
+word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]
+
+data ReadSpan = ReadSpan { fileOffset :: Word32, buffer :: Word32, returnedBytes :: Word32, identity :: (Word32, Word32) }
+
+data Decode = Decode { source :: Word32, sourceBytes :: Word32, produced :: Word32, covered :: Bool, dimensions :: Word32 }
+
+ensure :: Bool -> String -> Either String ()
+ensure ok refusal = if ok then Right () else Left refusal
+
+readFileGenerations :: Browsing -> Word32 -> B.ByteString -> Either String (ReadSpan, ReadSpan)
+readFileGenerations browsing build snapshot = do
+  let w = word32 snapshot
+      readSpan offset = do
+        let field i = w (offset + i*4)
+            end = toInteger (field 5) + toInteger (field 7)
+        ensure (field 0 == 4 && field 1 /= 0 && field 6 > 0 && field 6 == field 7 && end <= 0x20000000)
+          "PLAY file generation did not close after a full read into guest RAM"
+        pure (ReadSpan (field 4) (field 5) (field 7) (field 2, field 3))
+  ensure (w 0 == 0x31464d58 && w 4 == build && w 8 == 2 && w 12 == 0 && w 24 == firstRefusal browsing)
+    "PLAY file receipt has the wrong build, active generation or refusal"
+  first <- readSpan 32
+  second <- readSpan 64
+  ensure (identity first == identity second && fileOffset first == 0 && fileOffset second == returnedBytes first
+    && toInteger (buffer first) + toInteger (returnedBytes first) == toInteger (buffer second))
+    "PLAY file generations do not cover adjacent extents of one file"
+  pure (first, second)
+
+fileFields :: Word32 -> ReadSpan -> ReadSpan -> [Pair]
+fileFields build first second =
+  [ "build_id" .= build, "source" .= buffer first
+  , "source_bytes" .= (toInteger (returnedBytes first) + toInteger (returnedBytes second))
+  , "read_bytes" .= map returnedBytes [first, second], "read_offsets" .= map fileOffset [first, second]
+  ]
+
+qualifyPlayFiles :: Browsing -> Word32 -> B.ByteString -> B.ByteString -> B.ByteString -> Either String Value
+qualifyPlayFiles browsing build before snapshot after = do
+  ensure (B.length snapshot == 96 && before == B.drop 12 snapshot && after == B.drop 8 snapshot)
+    "PLAY file receipt is truncated or torn"
+  (first, second) <- readFileGenerations browsing build snapshot
+  pure (object (fileFields build first second))
+
+qualifyCompactPlay :: Word32 -> B.ByteString -> B.ByteString -> B.ByteString -> Either String Value
+qualifyCompactPlay build before snapshot after = do
+  let decode offset = do
+        let field i = word32 snapshot (offset + i*4)
+            base = field 2
+            count = field 3
+            padding = base .&. 31
+            extent start len = len > 0 && toInteger start + toInteger len <= 0x20000000
+        ensure (field 0 == 4 && field 1 <= 1 && field 4 == base - padding
+          && toInteger (field 5) == toInteger count + toInteger padding && extent (field 4) (field 5)
+          && extent (field 6) (field 8) && field 7 .&. 0xffff /= 0 && field 7 `shiftR` 16 /= 0
+          && field 9 > 0 && field 9 <= field 8 && field 11 == 0 && field 12 == 0 && field 13 == 0
+          && field 14 == build && field 15 `elem` [1,2]) "compact PLAY decode did not return and release normally"
+        pure (Decode base count (field 9) (field 1 == 1) (field 7))
+  ensure (B.length snapshot == 224 && before == B.take 152 (B.drop 12 snapshot)
+    && after == B.take 156 (B.drop 8 snapshot)) "compact PLAY receipt is truncated or torn"
+  (first, second) <- readFileGenerations FirstPhotoOnly build snapshot
+  preview <- decode 96
+  full <- decode 160
+  ensure (source full == buffer first && toInteger (sourceBytes full) == toInteger (returnedBytes first) + toInteger (returnedBytes second)
+    && not (covered preview) && covered full) "compact PLAY full decode is not covered by the two file generations"
+  pure (object (fileFields build first second ++
+    ["preview_bytes" .= produced preview, "full_bytes" .= produced full,
+    "full_width" .= (dimensions full .&. 0xffff), "full_height" .= (dimensions full `shiftR` 16)]))

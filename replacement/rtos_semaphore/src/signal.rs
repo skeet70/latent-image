@@ -17,20 +17,28 @@ pub fn signal<M: Wake>(
     let object_lock = words.context(id.domain).object_lock();
     m.disable_irq();
     m.lock(object_lock);
+    if m.control_lose(id) {
+        m.unlock(object_lock);
+        m.enable_irq();
+        return Ok(());
+    }
     let waiter = m.load_word(control.queue().next());
     if waiter == control.0 .0 {
+        m.note_signal(id, mode, false);
         let count = Count::from_word(m.load_word(control.count()));
         let maximum = Maximum::from_word(m.load_word(config.maximum()));
         let result = if count.below(maximum) {
             m.store_word(control.count(), count.increment().get());
             Ok(())
         } else {
+            m.note_overflow(id);
             Err(SemaphoreStatus::Overflow)
         };
         m.unlock(object_lock);
         m.enable_irq();
         return result;
     }
+    m.note_signal(id, mode, true);
     let task = Task(GuestAddress(waiter));
     let owner = m.context(m.waiter_domain(task));
     m.lock(owner.scheduler_lock());

@@ -24,6 +24,8 @@ module FujiAF.RunOutput
   , closeRun
   , makeRunLockInheritable
   , keepInput
+  , Cleared (..)
+  , clearWork
   , describeRefusal
   , runEnvironment
   , awaitWithinWorkBudget
@@ -42,6 +44,7 @@ import qualified Crypto.Hash.SHA256 as SHA
 import Data.Aeson (FromJSON (parseJSON), Object, ToJSON (toJSON), Value (Object, String), eitherDecodeStrict', encode, object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (Pair)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
@@ -145,7 +148,7 @@ data RunHandle = RunHandle
   , handleLabel :: Label
   , handleOpener :: Opener
   , handleCommand :: [String]
-  , handleCommit :: Maybe String
+  , handleRevision :: Maybe Revision
   , handleOpenedAt :: UTCTime
   , handleWorkBudget :: StorageBytes
   , handleLock :: Fd
@@ -153,6 +156,12 @@ data RunHandle = RunHandle
 
 runPaths :: RunHandle -> RunPaths
 runPaths = handlePaths
+
+-- | The workspace's HEAD when the run opened, and whether `git status --porcelain` was empty then.
+data Revision = Revision { revisionCommit :: String, revisionClean :: Bool }
+
+revisionPairs :: Maybe Revision -> [Pair]
+revisionPairs revision = ["commit" .= fmap revisionCommit revision, "tree_clean" .= fmap revisionClean revision]
 
 data OpenRequest = OpenRequest
   { openTask :: Task
@@ -219,8 +228,13 @@ gitOutput arguments = do
       _ -> Nothing
     _ -> Nothing
 
-gitCommit :: FilePath -> IO (Maybe String)
-gitCommit workspace = gitOutput ["-C", workspace, "rev-parse", "HEAD"]
+gitRevision :: FilePath -> IO (Maybe Revision)
+gitRevision workspace = do
+  commit <- gitOutput ["-C", workspace, "rev-parse", "HEAD"]
+  status <- try (readProcessWithExitCode "git" ["-C", workspace, "status", "--porcelain"] "") :: IO (Either IOException (ExitCode, String, String))
+  pure $ case (commit, status) of
+    (Just hash, Right (ExitSuccess, output, _)) -> Just (Revision hash (null output))
+    _ -> Nothing
 
 openRun :: OpenRequest -> IO OpenResult
 openRun request = do
@@ -254,9 +268,9 @@ createRun request = do
       createDirectory (runWork paths)
       createDirectory (runResult paths)
       lock <- openLock (directory </> "lock")
-      commit <- gitCommit (taskWorkspace task) `onException` closeFd lock
-      let handle = RunHandle task paths label (openOpener request) (openCommand request) commit now (openWorkBudget request) lock
-      writeRunJson directory (openRecord task label (openOpener request) (openCommand request) (openWorkBudget request) commit now)
+      revision <- gitRevision (taskWorkspace task) `onException` closeFd lock
+      let handle = RunHandle task paths label (openOpener request) (openCommand request) revision now (openWorkBudget request) lock
+      writeRunJson directory (openRecord task label (openOpener request) (openCommand request) (openWorkBudget request) revision now)
         `onException` closeFd lock
       pure (RunOpened handle))
     (removePathForcibly directory)
@@ -467,6 +481,34 @@ removeOldestFailedWork task target = do
                     go rest (remaining - bytes) (removed + bytes)
           _ -> go rest remaining removed
 
+data Cleared
+  = Cleared FilePath StorageBytes
+  | StillOpen FilePath
+
+-- | Removes @work/@ of the task's closed runs whose label starts with the given one.
+clearWork :: Task -> Label -> IO [Cleared]
+clearWork task prefix = do
+  directories <- runDirectories task
+  concat <$> forM directories clear
+ where
+  clear directory = do
+    record <- readRunJson directory
+    present <- entryExists (directory </> "work")
+    let labelled = (record >>= (`objectText` "label") >>= stripPrefix (labelText prefix)) /= Nothing
+    if not (labelled && present)
+      then pure []
+      else do
+        state <- probeLock (directory </> "lock")
+        if lockHeld state
+          then pure [StillOpen directory]
+          else
+            ( do
+                bytes <- measureAllocated (directory </> "work")
+                removePathForcibly (directory </> "work")
+                pure [Cleared directory (StorageBytes bytes)]
+            )
+              `finally` releaseLock state
+
 largestChildren :: [(FilePath, Integer)] -> [(FilePath, StorageBytes)]
 largestChildren children = take 5 [(name, StorageBytes bytes) | (name, bytes) <- sortOn (negate . snd) children]
 
@@ -514,16 +556,16 @@ resolveWorkBudget = do
 budgetBytes :: StorageBytes -> Integer
 budgetBytes (StorageBytes value) = value
 
-openRecord :: Task -> Label -> Opener -> [String] -> StorageBytes -> Maybe String -> UTCTime -> Value
-openRecord task label opener command workBudget commit openedAt =
-  object
+openRecord :: Task -> Label -> Opener -> [String] -> StorageBytes -> Maybe Revision -> UTCTime -> Value
+openRecord task label opener command workBudget revision openedAt =
+  object $
     [ "schema_version" .= (1 :: Int)
     , "task" .= taskName task
     , "label" .= labelText label
     , "opener" .= openerText opener
     , "command" .= command
-    , "commit" .= commit
-    , "work_budget_bytes" .= budgetBytes workBudget
+    ] ++ revisionPairs revision ++
+    [ "work_budget_bytes" .= budgetBytes workBudget
     , "opened_at" .= utcIso openedAt
     , "closed_at" .= (Nothing :: Maybe String)
     , "exit_status" .= (Nothing :: Maybe Int)
@@ -582,14 +624,14 @@ closeRun handle status forced = do
 
 closeRecord :: RunHandle -> Maybe ExitCode -> Outcome -> Maybe CloseFailure -> UTCTime -> WorkDigest -> Value
 closeRecord handle status outcome failure now digest =
-  object
+  object $
     [ "schema_version" .= (1 :: Int)
     , "task" .= taskName (handleTask handle)
     , "label" .= labelText (handleLabel handle)
     , "opener" .= openerText (handleOpener handle)
     , "command" .= handleCommand handle
-    , "commit" .= handleCommit handle
-    , "work_budget_bytes" .= budgetBytes (handleWorkBudget handle)
+    ] ++ revisionPairs (handleRevision handle) ++
+    [ "work_budget_bytes" .= budgetBytes (handleWorkBudget handle)
     , "opened_at" .= utcIso (handleOpenedAt handle)
     , "closed_at" .= utcIso now
     , "exit_status" .= fmap exitStatusNumber status

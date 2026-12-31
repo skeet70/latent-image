@@ -1,0 +1,68 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+_FACES = "//replacement/ui_font:faces"
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "ui_screens",
+    out = "arm/libui_screens.rlib",
+    data = _MODULES + [_FACES],
+    env = {"UI_FONTS_RS": "$$PWD/$(location %s)" % _FACES},
+    rlib_deps = {
+        "settings_table": "//replacement/settings_table:arm",
+        "ui_drawing": "//replacement/ui_drawing:arm",
+    },
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs", _FACES, "//replacement/settings_table:host", "//replacement/ui_drawing:host"] + _MODULES,
+    outs = ["libui_screens.rlib"],
+    cmd = "UI_FONTS_RS=$$PWD/$(location %s) $(location @lab_rustc//:bin/rustc) --crate-name=ui_screens --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) $(location src/lib.rs) -o $@" % _FACES,
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
+_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern ui_screens=$(location :host) "
+_HOST_DEPS = [":host", "//replacement/settings_table:host", "//replacement/ui_drawing:host", "//replacement/ui_drawing:host/png.rs"] + glob(["examples/*.rs"])
+
+genrule(
+    name = "ui-shots-build",
+    srcs = ["host/shots.rs"] + _HOST_DEPS,
+    outs = ["ui-shots"],
+    cmd = _HOST_RUSTC + "$(location host/shots.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+genrule(
+    name = "screens-tests-build",
+    testonly = True,
+    srcs = ["tests/screens.rs"] + _HOST_DEPS,
+    outs = ["screens-tests-bin"],
+    cmd = _HOST_RUSTC + "--test $(location tests/screens.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "screens-tests",
+    srcs = [":screens-tests-build"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"] + glob(["*.ld"], allow_empty = True),
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

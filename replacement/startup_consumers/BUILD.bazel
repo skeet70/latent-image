@@ -38,6 +38,7 @@ haskell_library(
         "//host/firmware:bank-allowlist",
         "//replacement/kernel_install:kernel-install-artifact",
         "//replacement/loader_orchestration:loader-orchestration-artifact",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/startup_composition:startup-composition-artifact",
         "//replacement/startup_composition:loader-startup-composition-artifact",
         "//replacement/startup_dispatch:startup-dispatch-artifact",
@@ -91,6 +92,7 @@ haskell_test(
         "//host:base",
         "//host:bytestring",
         "//replacement/kernel_install:kernel-install-artifact",
+        "//replacement/runtime_helpers:copy-routine",
     ],
 )
 

@@ -42,6 +42,7 @@ import Emulation.BridgeBoot (BootNand (..), BridgeBoot (..), bridgeBootArguments
 import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
+import Replacement.RuntimeHelpers.CopyRoutine (CopyRoutine (..), copyLength, copyStart, installedCopy)
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
 import Emulation.LiveSettings (describeLiveSettingChange, liveSettingChange, readLiveSettings)
 import Emulation.MachineFingerprint (parseMachineFingerprintEnvelope)
@@ -1388,7 +1389,8 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
       writers <- either (ioError . userError) pure (case modalOwnedPackage settings of
         Just _ -> (stockSettingsWriters ++) <$> ownedSettingsWriters elfBytes
         Nothing -> Right stockSettingsWriters)
-      lifetimeBound <- either (ioError . userError) pure (bindModalLifetimeSource writers manifest elfBytes loaderA loaderB)
+      copyRoutine <- readInstalledCopy emulator
+      lifetimeBound <- either (ioError . userError) (pure . withSettingsCopy copyRoutine) (bindModalLifetimeSource writers manifest elfBytes loaderA loaderB)
       retiredSource <- either (ioError . userError) pure (maybe (Right lifetimeBound)
         (\owned -> withRetiredExecution (ownedRetired owned) lifetimeBound) (modalOwnedPackage settings))
       lifetimeSource <- case stackDiagnostic of
@@ -2552,6 +2554,10 @@ runFlashSession settings python runtime installedMedia adjustmentNand plan e2e =
       , "observations" .= (observed :: [ObservationRef])
       ])) <> "\n")
 
+-- | The byte copy in the running guest.
+readInstalledCopy :: Emulator -> IO CopyRoutine
+readInstalledCopy emulator = emulatorReadMemory emulator copyStart copyLength >>= either (ioError . userError) pure . installedCopy
+
 -- | Fresh-boots the firmware and runs its whole before-unload route under one fixed watch, armed at menu readiness,
 -- over the modal dispatcher's stock body (counted), the stock settings reloads' call and return sites and the
 -- live-settings block's stores, which yield the route's settings writes. A composed image's watch also guards the
@@ -2608,6 +2614,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
       Just (Just (ModalSourceDiffers address)) ->
         stop "modal-source" ("guest modal code at " ++ hexAddress address ++ " differs from the bank ELF")
       _ -> pure ()
+    settingsStores <- copyStores <$> readInstalledCopy emulator
     bootStack <- forM (stackObservation settings) (const (stackReport emulator True))
     resetHits <- forM (resetObservation settings) $ \_ -> do
       reply <- emulatorBridgeCommand emulator (object ["command" .= String "trace-hits", "from" .= (0 :: Int)])
@@ -2646,7 +2653,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
           rows <- fixedWatchRecords <$> watchObservation
           unless (and [isJust stored && isJust prior | CpuRecord { cpuAccess = CpuWrite, cpuValue = stored, cpuBefore = prior } <- rows])
             (Left "a live-settings store lacks its value or prior bytes")
-          settingsWritesFrom writers stockSettingsReloads rows
+          settingsWritesFrom writers settingsStores stockSettingsReloads rows
         inModalBody fetch = let (low, high) = watchRangeBounds modalStockBody
                                 physical = fromIntegral (watchAddressValue (forbiddenFetchPhysical fetch))
                             in low <= physical && physical < high
@@ -2685,6 +2692,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
           , "protected_write_ranges" .= [bounds liveSettingsBlock]
           , "settings_writers" .= map bounds writers
           , "settings_reloads" .= map settingsReloadJson stockSettingsReloads
+          , "settings_copy_stores" .= settingsCopyStoresJson settingsStores
           , "settings_writes" .= either (const Null) settingsWritesJson liveWrites
           , "settings_error" .= either Just (const Nothing) liveWrites
           , "problem" .= either Just (const Nothing) watched ]

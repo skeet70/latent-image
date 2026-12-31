@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_scheduler-01",
-      "shim": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders",
+      "shim": "Owned S1/S2/S3 bodies in loader A",
       "kind": "stock-ABI export",
       "other_side": "stock scheduler, task and exception callers",
       "owned": "no",
@@ -15,10 +15,10 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_scheduler/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_scheduler:k7a-a",
           "kind": "export",
           "symbols": [
             "s3c_disable_exception",
@@ -32,78 +32,6 @@
             "s3c_resume",
             "s3c_sleep",
             "s3c_suspend",
-            "s3d_change_priority",
-            "s3d_delay",
-            "s3d_interrupt_release_wait",
-            "s3d_release_wait",
-            "s3d_terminate",
-            "s3d_timed_sleep",
-            "xm1_platform_veneer_s1_acquire",
-            "xm1_platform_veneer_s1_insert",
-            "xm1_platform_veneer_s1_notify",
-            "xm1_platform_veneer_s1_prepare",
-            "xm1_platform_veneer_s1_release",
-            "xm1_platform_veneer_s1_remove",
-            "xm1_platform_veneer_s1_reset",
-            "xm1_platform_veneer_s1_rotate",
-            "xm1_platform_veneer_s2_dispatch_first_entry",
-            "xm1_platform_veneer_s2_dispatch_irq_return",
-            "xm1_platform_veneer_s2_dispatch_save",
-            "xm1_platform_veneer_s2_irq_doorbell",
-            "xm1_platform_veneer_s3a_xm1_s3a_core_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_disable_dispatch",
-            "xm1_platform_veneer_s3a_xm1_s3a_enable_dispatch",
-            "xm1_platform_veneer_s3a_xm1_s3a_exit_task",
-            "xm1_platform_veneer_s3a_xm1_s3a_interrupt_core_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_interrupt_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_rotate_ready",
-            "xm1_platform_veneer_s3b_xm1_s3b_activate",
-            "xm1_platform_veneer_s3b_xm1_s3b_cancel_activation",
-            "xm1_platform_veneer_s3b_xm1_s3b_cancel_wake",
-            "xm1_platform_veneer_s3b_xm1_s3b_interrupt_activate",
-            "xm1_platform_veneer_s3b_xm1_s3b_interrupt_wake",
-            "xm1_platform_veneer_s3b_xm1_s3b_wake",
-            "xm1_platform_veneer_s3c_s3c_disable_exception",
-            "xm1_platform_veneer_s3c_s3c_enable_exception",
-            "xm1_platform_veneer_s3c_s3c_force_resume",
-            "xm1_platform_veneer_s3c_s3c_get_priority",
-            "xm1_platform_veneer_s3c_s3c_interrupt_raise",
-            "xm1_platform_veneer_s3c_s3c_raise",
-            "xm1_platform_veneer_s3c_s3c_resume",
-            "xm1_platform_veneer_s3c_s3c_sleep",
-            "xm1_platform_veneer_s3c_s3c_suspend",
-            "xm1_platform_veneer_s3d_change_priority",
-            "xm1_platform_veneer_s3d_delay",
-            "xm1_platform_veneer_s3d_interrupt_release_wait",
-            "xm1_platform_veneer_s3d_release_wait",
-            "xm1_platform_veneer_s3d_terminate",
-            "xm1_platform_veneer_s3d_timed_sleep",
-            "xm1_platform_veneer_scheduler_delay_completion",
-            "xm1_platform_veneer_scheduler_timeout",
-            "xm1_rtos_scheduler_acquire",
-            "xm1_rtos_scheduler_delay_completion",
-            "xm1_rtos_scheduler_delay_completion_body",
-            "xm1_rtos_scheduler_doorbell",
-            "xm1_rtos_scheduler_find",
-            "xm1_rtos_scheduler_first_entry",
-            "xm1_rtos_scheduler_insert",
-            "xm1_rtos_scheduler_irq_resume",
-            "xm1_rtos_scheduler_irq_return",
-            "xm1_rtos_scheduler_irq_tail",
-            "xm1_rtos_scheduler_no_save",
-            "xm1_rtos_scheduler_notify",
-            "xm1_rtos_scheduler_prepare",
-            "xm1_rtos_scheduler_prepare_body",
-            "xm1_rtos_scheduler_release",
-            "xm1_rtos_scheduler_remove",
-            "xm1_rtos_scheduler_requeue",
-            "xm1_rtos_scheduler_reset",
-            "xm1_rtos_scheduler_resume",
-            "xm1_rtos_scheduler_rotate",
-            "xm1_rtos_scheduler_save",
-            "xm1_rtos_scheduler_select",
-            "xm1_rtos_scheduler_timeout",
-            "xm1_rtos_scheduler_timeout_body",
             "xm1_s3a_core_rotate_ready",
             "xm1_s3a_disable_dispatch",
             "xm1_s3a_enable_dispatch",
@@ -118,83 +46,34 @@
             "xm1_s3b_interrupt_wake",
             "xm1_s3b_wake"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders. every scheduler caller is owned or migrated",
-          "retained_targets": []
+          "contract": "replacement/rtos_scheduler/k7a-a.ld",
+          "requirement": "Owned S1/S2/S3 bodies in loader A. every scheduler caller is owned or migrated"
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
+          "image": "//replacement/rtos_scheduler:k7b-a",
           "kind": "export",
           "symbols": [
-            "s3c_disable_exception",
-            "s3c_enable_exception",
-            "s3c_exception_delivery",
-            "s3c_exception_loop",
-            "s3c_force_resume",
-            "s3c_get_priority",
-            "s3c_interrupt_raise",
-            "s3c_raise",
-            "s3c_resume",
-            "s3c_sleep",
-            "s3c_suspend",
             "s3d_change_priority",
             "s3d_delay",
             "s3d_interrupt_release_wait",
             "s3d_release_wait",
             "s3d_terminate",
             "s3d_timed_sleep",
-            "xm1_platform_veneer_s1_acquire",
-            "xm1_platform_veneer_s1_insert",
-            "xm1_platform_veneer_s1_notify",
-            "xm1_platform_veneer_s1_prepare",
-            "xm1_platform_veneer_s1_release",
-            "xm1_platform_veneer_s1_remove",
-            "xm1_platform_veneer_s1_reset",
-            "xm1_platform_veneer_s2_dispatch_first_entry",
-            "xm1_platform_veneer_s2_dispatch_irq_return",
-            "xm1_platform_veneer_s2_dispatch_save",
-            "xm1_platform_veneer_s2_irq_doorbell",
-            "xm1_platform_veneer_s3a_xm1_s3a_core_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_disable_dispatch",
-            "xm1_platform_veneer_s3a_xm1_s3a_enable_dispatch",
-            "xm1_platform_veneer_s3a_xm1_s3a_exit_task",
-            "xm1_platform_veneer_s3a_xm1_s3a_interrupt_core_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_interrupt_rotate_ready",
-            "xm1_platform_veneer_s3a_xm1_s3a_rotate_ready",
-            "xm1_platform_veneer_s3b_xm1_s3b_activate",
-            "xm1_platform_veneer_s3b_xm1_s3b_cancel_activation",
-            "xm1_platform_veneer_s3b_xm1_s3b_cancel_wake",
-            "xm1_platform_veneer_s3b_xm1_s3b_interrupt_activate",
-            "xm1_platform_veneer_s3b_xm1_s3b_interrupt_wake",
-            "xm1_platform_veneer_s3b_xm1_s3b_wake",
-            "xm1_platform_veneer_s3c_s3c_disable_exception",
-            "xm1_platform_veneer_s3c_s3c_enable_exception",
-            "xm1_platform_veneer_s3c_s3c_force_resume",
-            "xm1_platform_veneer_s3c_s3c_get_priority",
-            "xm1_platform_veneer_s3c_s3c_interrupt_raise",
-            "xm1_platform_veneer_s3c_s3c_raise",
-            "xm1_platform_veneer_s3c_s3c_resume",
-            "xm1_platform_veneer_s3c_s3c_sleep",
-            "xm1_platform_veneer_s3c_s3c_suspend",
-            "xm1_platform_veneer_s3d_change_priority",
-            "xm1_platform_veneer_s3d_delay",
-            "xm1_platform_veneer_s3d_interrupt_release_wait",
-            "xm1_platform_veneer_s3d_release_wait",
-            "xm1_platform_veneer_s3d_terminate",
-            "xm1_platform_veneer_s3d_timed_sleep",
-            "xm1_platform_veneer_scheduler_delay_completion",
-            "xm1_platform_veneer_scheduler_timeout",
-            "xm1_rtos_scheduler_acquire",
             "xm1_rtos_scheduler_delay_completion",
             "xm1_rtos_scheduler_delay_completion_body",
-            "xm1_rtos_scheduler_doorbell",
+            "xm1_rtos_scheduler_timeout",
+            "xm1_rtos_scheduler_timeout_body"
+          ],
+          "contract": "replacement/rtos_scheduler/k7b-a.ld",
+          "requirement": "Owned S1/S2/S3 bodies in loader A. every scheduler caller is owned or migrated"
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k9-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_rtos_scheduler_acquire",
             "xm1_rtos_scheduler_find",
-            "xm1_rtos_scheduler_first_entry",
             "xm1_rtos_scheduler_insert",
-            "xm1_rtos_scheduler_irq_resume",
-            "xm1_rtos_scheduler_irq_return",
-            "xm1_rtos_scheduler_irq_tail",
-            "xm1_rtos_scheduler_no_save",
             "xm1_rtos_scheduler_notify",
             "xm1_rtos_scheduler_prepare",
             "xm1_rtos_scheduler_prepare_body",
@@ -202,29 +81,28 @@
             "xm1_rtos_scheduler_remove",
             "xm1_rtos_scheduler_requeue",
             "xm1_rtos_scheduler_reset",
-            "xm1_rtos_scheduler_resume",
-            "xm1_rtos_scheduler_rotate",
-            "xm1_rtos_scheduler_save",
-            "xm1_rtos_scheduler_select",
-            "xm1_rtos_scheduler_timeout",
-            "xm1_rtos_scheduler_timeout_body",
-            "xm1_s3a_core_rotate_ready",
-            "xm1_s3a_disable_dispatch",
-            "xm1_s3a_enable_dispatch",
-            "xm1_s3a_exit_task",
-            "xm1_s3a_interrupt_core_rotate_ready",
-            "xm1_s3a_interrupt_rotate_ready",
-            "xm1_s3a_rotate_ready",
-            "xm1_s3b_activate",
-            "xm1_s3b_cancel_activation",
-            "xm1_s3b_cancel_wake",
-            "xm1_s3b_interrupt_activate",
-            "xm1_s3b_interrupt_wake",
-            "xm1_s3b_wake"
+            "xm1_rtos_scheduler_rotate"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders. every scheduler caller is owned or migrated",
-          "retained_targets": []
+          "contract": "replacement/rtos_scheduler/k9-a.ld",
+          "requirement": "Owned S1/S2/S3 bodies in loader A. every scheduler caller is owned or migrated"
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k10-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_rtos_scheduler_doorbell",
+            "xm1_rtos_scheduler_first_entry",
+            "xm1_rtos_scheduler_irq_resume",
+            "xm1_rtos_scheduler_irq_return",
+            "xm1_rtos_scheduler_irq_tail",
+            "xm1_rtos_scheduler_no_save",
+            "xm1_rtos_scheduler_resume",
+            "xm1_rtos_scheduler_save",
+            "xm1_rtos_scheduler_null_select",
+            "xm1_rtos_scheduler_select"
+          ],
+          "contract": "replacement/rtos_scheduler/k10-a.ld",
+          "requirement": "Owned S1/S2/S3 bodies in loader A. every scheduler caller is owned or migrated"
         }
       ],
       "predicates": {
@@ -245,20 +123,11 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_scheduler/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_scheduler:k7a-a",
           "kind": "retained-import",
-          "symbols": [
-            "s3b_release_wait"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier). the scheduler's own S1/timer groups, rtos_objects and the RTOS family units. the groups link as Rust items and both sides compare with stock in one image"
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
           "symbols": [
             "s3a_stock_discard",
             "s3a_stock_notify",
@@ -269,50 +138,20 @@
             "s3a_stock_save",
             "s3b_notify",
             "s3b_prepare",
+            "s3b_release_wait",
             "s3b_switch",
             "s3c_insert",
             "s3c_notify",
             "s3c_remove",
-            "s3c_switch",
-            "s3d_insert_ready",
-            "s3d_notify_dispatch",
-            "s3d_remove_ready",
-            "s3d_reset_task",
-            "s3d_restart_task",
-            "s3d_switch",
-            "s3d_timer_insert",
-            "s3d_timer_remove"
+            "s3c_switch"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
-          "symbols": [
-            "s3b_release_wait"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
+          "contract": "replacement/rtos_scheduler/k7a-a.ld",
           "requirement": "`s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier). the scheduler's own S1/timer groups, rtos_objects and the RTOS family units. the groups link as Rust items and both sides compare with stock in one image"
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "publication",
+          "image": "//replacement/rtos_scheduler:k7b-a",
+          "kind": "retained-import",
           "symbols": [
-            "s3a_stock_discard",
-            "s3a_stock_notify",
-            "s3a_stock_prepare",
-            "s3a_stock_remove",
-            "s3a_stock_reset",
-            "s3a_stock_rotate",
-            "s3a_stock_save",
-            "s3b_notify",
-            "s3b_prepare",
-            "s3b_switch",
-            "s3c_insert",
-            "s3c_notify",
-            "s3c_remove",
-            "s3c_switch",
             "s3d_insert_ready",
             "s3d_notify_dispatch",
             "s3d_remove_ready",
@@ -322,42 +161,23 @@
             "s3d_timer_insert",
             "s3d_timer_remove"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
+          "contract": "replacement/rtos_scheduler/k7b-a.ld",
+          "requirement": "These aliases name linked code in loader A."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_scheduler:k7b-a",
           "kind": "export",
           "symbols": [
             "s3d_change_priority_body",
             "s3d_delay_body",
             "s3d_interrupt_release_wait_body",
-            "s3d_release_core",
             "s3d_release_wait_body",
             "s3d_terminate_body",
             "s3d_timed_sleep_body",
             "s3d_timer_active"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "export",
-          "symbols": [
-            "s3d_change_priority_body",
-            "s3d_delay_body",
-            "s3d_interrupt_release_wait_body",
-            "s3d_release_core",
-            "s3d_release_wait_body",
-            "s3d_terminate_body",
-            "s3d_timed_sleep_body",
-            "s3d_timer_active"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
+          "contract": "replacement/rtos_scheduler/k7b-a.ld",
+          "requirement": "The linked symbols of this image."
         }
       ],
       "predicates": {
@@ -372,31 +192,186 @@
       "kind": "trampoline into retained stock",
       "other_side": "the stock IRQ raise helper",
       "owned": "no",
-      "removal": "the RTOS platform owns IRQ raising",
+      "removal": "the owned kernel owns IRQ raising",
       "state": "required",
       "evidence": [
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_scheduler/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
+          "image": "//replacement/rtos_scheduler:k9-a",
+          "kind": "retained-import",
           "symbols": [
             "xm1_rtos_scheduler_stock_raise_irq"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
+          "contract": "replacement/rtos_scheduler/k9-a.ld",
+          "requirement": "These aliases name linked code in loader A."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_scheduler-ladder-publication",
+      "shim": "Entries and labels of the camera image's links of this unit",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers of the replaced addresses",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
         {
-          "image": "//replacement/rtos_platform:platform-b",
+          "image": "//replacement/rtos_scheduler:k7a-a",
           "kind": "publication",
           "symbols": [
-            "xm1_rtos_scheduler_stock_raise_irq"
+            "__activate_end",
+            "__cancel_activation_end",
+            "__cancel_wake_end",
+            "__crotate_end",
+            "__disable_end",
+            "__disable_exception_end",
+            "__enable_end",
+            "__enable_exception_end",
+            "__exception_delivery_end",
+            "__exception_loop_end",
+            "__exit_end",
+            "__force_resume_end",
+            "__gate_end",
+            "__get_priority_end",
+            "__icrotate_end",
+            "__interrupt_activate_end",
+            "__interrupt_raise_end",
+            "__interrupt_wake_end",
+            "__irotate_end",
+            "__note_end",
+            "__raise_end",
+            "__resume_end",
+            "__rotate_end",
+            "__sleep_end",
+            "__suspend_end",
+            "__wake_end",
+            "xm1_k7a_gate",
+            "xm1_k7a_note"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
+          "contract": "replacement/rtos_scheduler/k7a-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k7b-a",
+          "kind": "publication",
+          "symbols": [
+            "__k7b_bank_end",
+            "__k7b_bank_start",
+            "__requeue_retired"
+          ],
+          "contract": "replacement/rtos_scheduler/k7b-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k9-a",
+          "kind": "publication",
+          "symbols": [
+            "__acquire_body_end",
+            "__find_body_end",
+            "__k9_bank_end",
+            "__k9_bank_start",
+            "__notify_body_end",
+            "__release_body_end",
+            "xm1_k9_acquire_head",
+            "xm1_k9_veneer_insert",
+            "xm1_k9_veneer_remove",
+            "xm1_k9_veneer_requeue",
+            "xm1_k9_veneer_reset",
+            "xm1_k9_veneer_rotate"
+          ],
+          "contract": "replacement/rtos_scheduler/k9-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k10-a",
+          "kind": "publication",
+          "symbols": [
+            "__k10_bank_end",
+            "__k10_bank_start",
+            "__s2_doorbell_body_end",
+            "__s2_first_entry_body_end",
+            "__s2_irq_resume_body_end",
+            "__s2_irq_return_body_end",
+            "__s2_pool_body_end",
+            "__s2_resume_body_end",
+            "__s2_save_body_end",
+            "__s2_select_body_end",
+            "xm1_k10_doorbell",
+            "xm1_k10_first_entry",
+            "xm1_k10_irq_disabled",
+            "xm1_k10_irq_discard",
+            "xm1_k10_irq_same",
+            "xm1_k10_irq_switch",
+            "xm1_k10_null",
+            "xm1_k10_null_unlock",
+            "xm1_k10_save_discard",
+            "xm1_k10_save_switch",
+            "xm1_rtos_scheduler_exception_return_stop",
+            "xm1_rtos_scheduler_irq_discarded_read",
+            "xm1_rtos_scheduler_irq_selected_read",
+            "xm1_rtos_scheduler_null_window",
+            "xm1_rtos_scheduler_pool",
+            "xm1_rtos_scheduler_save_discarded_read",
+            "xm1_rtos_scheduler_selected_read"
+          ],
+          "contract": "replacement/rtos_scheduler/k10-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_scheduler-ladder-imports",
+      "shim": "Stock functions and data the link scripts of the camera image's links name",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock code and data at their own addresses",
+      "owned": "partly",
+      "removal": "the named stock code is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_scheduler:k7a-a",
+          "kind": "retained-import",
+          "symbols": [
+            "s3a_stock_discard_returning"
+          ],
+          "contract": "replacement/rtos_scheduler/k7a-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k9-a",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_spin_acquire"
+          ],
+          "contract": "replacement/rtos_scheduler/k9-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_scheduler:k10-a",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_scheduler_s2_clear_irq",
+            "xm1_rtos_scheduler_s2_deliver_exception",
+            "xm1_rtos_scheduler_s2_exit_task",
+            "xm1_rtos_scheduler_s2_global_unlock"
+          ],
+          "contract": "replacement/rtos_scheduler/k10-a.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {

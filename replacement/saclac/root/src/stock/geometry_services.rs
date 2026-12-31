@@ -44,9 +44,9 @@ struct Delay<'a, M>(&'a M);
 impl<M: Machine> xm1_saclac_config::services::KernelDelay for Delay<'_, M> { fn delay(&mut self, ticks: u32) -> u32 { self.0.enter(0x72_3ce8, &[ticks as usize]) } }
 impl<M: Machine, P, I> DeviceRegisters for GeometryBindings<M, P, I> { fn register(&mut self, register: Register) -> u32 { self.stages.machine.read_u32(register.0) } }
 impl<M: Machine, P, I> PeakService for GeometryBindings<M, P, I> {
-    fn read_selection(&mut self) { self.stages.machine.enter(0x6b_7830, &[]); }
-    fn notify_return(&mut self) { self.stages.machine.enter(0x6b_7840, &[]); }
-    fn state(&mut self) -> u32 { self.stages.machine.enter(0x6b_7820, &[]) }
+    fn read_selection(&mut self) { let _ = self.stages.machine.enter_lens_with(xm1_saclac_shared::lens_entries::LensEntry::ReadAngularRate, &[Buffer(0)], &mut Aligned([0; 4])[..]); }
+    fn notify_return(&mut self) { let _ = self.stages.machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::RequestAngularRate, &[]); }
+    fn state(&mut self) -> u32 { let mut bytes = Aligned([0; 4]); self.stages.machine.enter_with(0x6b_7820, &[Buffer(0)], &mut bytes); word(&bytes, 0) }
 }
 impl<M: Machine + Clone, P, I> LensValues for GeometryBindings<M, P, I> { fn lens_value(&mut self, index: u32) -> i16 { xm1_saclac_shared::lens::LensControl::zone_limit(&mut Stock::new(self.stages.machine.clone()), index as u8) } }
 impl<M: Machine, P, I> ProfileResources for GeometryBindings<M, P, I> { fn resource_byte(&mut self, record: u32) -> u8 { self.stages.machine.enter(0x75_0474, &[record as usize]) as u8 } }
@@ -118,9 +118,11 @@ impl<M: Machine, P, I> DisplayDriver for GeometryBindings<M, P, I> {
     fn update_configuration_bits(&mut self, value: u32) -> bool { self.stages.machine.enter(0x6c_ffbc, &[value as usize]) == 0 }
     fn forward_selection(&mut self, value: Location) -> bool { self.stages.machine.enter(0x6d_0244, &[address(value) as usize]) == 0 }
     fn apply_selected(&mut self, value: u32) -> bool {
-        #[cfg(target_arch = "arm")]
+        #[cfg(xm1_root_placed)]
+        { self.stages.machine.enter(0x6d_1520, &[value as usize]) == 0 }
+        #[cfg(all(target_arch = "arm", not(xm1_root_placed)))]
         { display_scanout_panel::mode_frontends::apply_selected(value) == 0 }
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(all(not(target_arch = "arm"), not(xm1_root_placed)))]
         { let _ = value; panic!("live display selection requires the ARM display backend") }
     }
     fn set_selected_colour(&mut self, rgb: u32) { self.stages.machine.enter(0x6d_0ee4, &[rgb as usize]); }
@@ -138,5 +140,5 @@ impl<M: Machine, P, I> DumpFiles for GeometryBindings<M, P, I> {
     fn finish_file(&mut self, callback: FileCompletion, handle: u32) { self.stages.machine.enter(0x71_c938, &[completion(callback), handle as usize]); }
     fn read_file_numbers(&mut self, numbers: StockData) { self.stages.machine.enter(0x70_fb68, &[numbers.0 as usize, (numbers.0 + 2) as usize]); }
 }
-pub extern "C" fn file_opened(status: u32, handle: u32) { xm1_saclac_profile_geometry::services::file_opened(&mut Memory(xm1_saclac_shared::stock::Guest), status, handle); }
-pub extern "C" fn file_done(status: u32) { xm1_saclac_profile_geometry::services::file_done(&mut Memory(xm1_saclac_shared::stock::Guest), status); }
+#[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn file_opened(status: u32, handle: u32) { xm1_saclac_profile_geometry::services::file_opened(&mut Memory(xm1_saclac_shared::stock::Guest), status, handle); }
+#[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn file_done(status: u32) { xm1_saclac_profile_geometry::services::file_done(&mut Memory(xm1_saclac_shared::stock::Guest), status); }

@@ -12,26 +12,28 @@ Use `devenv shell -- host-build` for every Bazel build/test/run, normally with `
 | --- | --- | --- |
 | Own-first slots | `//replacement/rtos_own_first:own-first-a`, `:own-first-b`, `:own-first-host-tests`; oracle/stager below | [Manifest](../reports/rtos-platform-manifest-draft.md), [regions](rtos_own_first/regions.json) |
 | Scheduler | `//replacement/rtos_scheduler:all`; oracle/stager below | [Thread/shim design](../reports/rtos-platform-options.md#413-owned-thread-layer-and-stock-abi-shim-design-input-from-the-decomp) |
-| Flags/mailboxes | `//replacement/rtos_objects:objects-rust`, `:objects-host-tests`, `:family-suite-runner` | [Family contract](../reports/rtos-platform-options.md#414-owned-eventflag-and-mailbox-family-the-recovered-0xd4-body-and-the-family-design) |
+| Flags/mailboxes | `//replacement/rtos_objects:objects-rust`, `:objects-host-tests` | [Family contract](../reports/rtos-platform-options.md#414-owned-eventflag-and-mailbox-family-the-recovered-0xd4-body-and-the-family-design) |
 | Data queues | `//replacement/rtos_data_queue:data-queue-host-tests`, `:data-queue-a`, `:data-queue-b`, `:data-queue-oracle` | [Blocking returns and timer seam](../reports/rtos-platform-options.md#417-owned-data-queue-family-blocking-returns-and-the-timer-seam) |
 | Task records | `//replacement/rtos_task_records:task-records-host-tests`; [native targets](rtos_task_records/BUILD.bazel) | [Create/delete contract](../reports/rtos-task-records.md) |
-| Timer heap | `//replacement/rtos_timer:timer-rust`, `:timer-host-tests`; pooled loaders link `//replacement/rtos_platform:timer-{a,b}-rlib`; `:timer-bank-a`, `:timer-bank-b` serve only the probe cohort; [native targets](rtos_timer/oracle/BUILD.bazel) | [Membership and arenas](../reports/rtos-platform-options.md#415-owned-timer-heap-membership-host-increment), [family contract and fixed-bank form](../reports/rtos-timer-family.md) |
+| Timer heap | `//replacement/rtos_timer:timer-rust`, `:timer-host-tests`; the kernel links take `//replacement/rtos_platform:timer-{a,b}-rlib`; `:timer-bank-a`, `:timer-bank-b` serve only the probe cohort; [native targets](rtos_timer/oracle/BUILD.bazel) | [Membership and arenas](../reports/rtos-platform-options.md#415-owned-timer-heap-membership-host-increment), [family contract and fixed-bank form](../reports/rtos-timer-family.md) |
 | Global lock | `//replacement/rtos_global_lock:global-lock-rust`, `:global-lock-a`, `:global-lock-b`, `:global-lock-host-tests`; `//replacement/rtos_global_lock/oracle:global-lock-oracle` | [Package/staging](rtos_global_lock/), [platform contract](../reports/rtos-platform-options.md) |
 | Exception entry/exit | `//replacement/rtos_exception:exception-a`, `:exception-b`, `:exception-host-tests`, `:exception-artifact-tests`; `//replacement/rtos_exception/stage:stage-exception` | [Exception contract](../reports/rtos-exception-entry-exit.md) |
 | IRQ control, masks and cache maintenance | `//replacement/rtos_irq_control:irq-host-tests`, `:irq-a`, `:irq-b`, `:irq-native-suite`; bank form `:irq-bank-{a,b}`, `:irq-bank-probe-{a,b}-split`, `:irq-bank-cohort` | [IRQ contract](../reports/rtos-platform-options.md#422-owned-irq-control-and-handler-registration-host-and-native-increment), [interrupt and cache services](../reports/rtos-irq-cache-services.md) |
 | Kernel startup and object initialization | `//replacement/rtos_kernel_init:kernel-init-host-tests`; bank form `:kernel-bank-{a,b}`, `:kernel-bank-probe-{a,b}-split`, `:kernel-bank-cohort` | [Kernel startup contract](../reports/rtos-kernel-startup.md) |
 | Cyclic handlers | `//replacement/rtos_cyclic/oracle:cyclic-oracle`; [host/native targets](rtos_cyclic/BUILD.bazel) | [Lifecycle, expiry and reentrancy](../reports/rtos-platform-options.md#421-owned-cyclic-handler-family-lifecycle-expiry-and-reentrancy) |
-| Platform union | `//replacement/rtos_platform:platform-a`, `:platform-b`, `:platform-tests`; `:place-platform`, `:stage-platform` | [Aggregate carrier](../reports/rtos-platform-carrier.md), [platform section](#platform-union-and-images) |
+| Kernel stack and carriers | `//replacement/rtos_platform:task43-kernel-stack-tests`, `:platform-tests`, `carriers.json` | [Aggregate carrier](../reports/rtos-platform-carrier.md), [platform section](#platform-union-and-images) |
 
 Current results belong in these technical homes and the ledger. A host model, native return, dispatcher stop and resumed caller establish different scopes; matching unsupported stops are not acceptance.
 
 ## Platform union and images
 
-`//replacement/rtos_platform` links one relocatable bodies object from the family archives, places every section with `:place-platform` and links the explicit script. `carriers.json` declares each domain's entry veneers, carrier extents, retained externals, emitted demand and reserved section prefixes. Carrier groups are `s1`, `s2`, `s3a`-`s3d`, `own-first`, `semaphore`, `fixed-pool`, `task-records`, `data-queue`, `global-lock`, `cyclic`, `timer`, `shared` and `event-flag`.
+The combined kernel link, one image per loader (`platform-a` and `platform-b`) for the single fixed bank, is retired. Its last sources are at `8c66274ea`, and the C1 images that carried it build from `0d57f9963`. The camera images carry the kernel as the `k*-a` links and `//replacement/runtime_helpers:loader-a.elf`, which leave domain B's kernel stock.
 
-The loader veneers branch to the fixed-bank family bodies at the addresses the bank image links them, so each linked bank image has its own loader pair: `:platform-a`/`:platform-b` for `//replacement/saclac:saclac-image`, and `:platform-a<suffix>`/`:platform-b<suffix>` (with `placement-{a,b}<suffix>.json`) for every other suffix in `replacement/saclac/bank.bzl`. Stage a bank variant with its own pair; `stage-platform` refuses a pair linked against another bank with `VeneerTargetMismatch`.
+`carriers.json` stays: it declares each domain's entry veneers, carrier extents, retained externals, emitted demand and reserved section prefixes, which the family suites' aggregate modes read. Carrier groups are `s1`, `s2`, `s3a`-`s3d`, `own-first`, `semaphore`, `fixed-pool`, `task-records`, `data-queue`, `global-lock`, `cyclic`, `timer`, `shared` and `event-flag`.
 
-Platform source admission requires each supplied decoded loader to equal the corresponding loader extracted from the supplied DAT, byte for byte. A same-size loader with one changed byte returns `LoaderMismatch` for that domain. This check also applies when composing the platform over an already admitted startup package; it does not require that package's loaders to be stock.
+`:task43-kernel-stack` walks the kernel links of the camera images from every entry task 43 calls and writes the deepest path; `task43-stack-a.json` declares each entry's calls out of the links and a bound for each. `:task43-kernel-stack-tests` checks the result.
+
+The rest of this section and the two sections below it record the retired link.
 
 ### Qualified flag-only aggregate
 
@@ -45,7 +47,7 @@ The RTOS carrier components in `rtos_platform` and standalone family components 
 
 The restored component policy reproduces all four published image digests below byte for byte. The affected gate passes `platform-tests` and retains the cached `objects-host-tests` pass (`RtosFlagCapacity/runs/20261116T211033Z-rtos-flag-capacity-restored`). Fresh aggregate native execution passes 100 cases, rejects all 440 observation mutations and passes six code/readonly guards with no failures (`RtosFlagCapacity/runs/20261116T211610Z-rtos-flag-capacity-native`). Both domains execute stock and owned batches afresh; no other family cohort is replayed.
 
-At tip `3bc19f3d` the four linked images are platform-a `f5f9c935707f18e7…`, platform-b `41adbaed3d18d88d…`, objects-family-stage-a `402cd9df96c889b2…` and objects-family-stage-b `102c357a8dcc8950…`; the digests are unchanged since `6f234db4`. `:stage-platform stage` on the two platform images wrote `candidate.DAT` `a78209f9…`, `loader-a.bin` `fe28e845…`, `loader-b.bin` `43cf5c57…` and `contract.json` `55f127de…` (run `20261111T223051Z-pfc-stage-platform5`; `carriers.json` is unchanged since `6f234db4`). Image identities, the staged digests and the boot pair are in E-RTOS-EVENT-FLAG-AGGREGATE-150.
+At tip `3bc19f3d` the four linked images are platform-a `f5f9c935707f18e7…`, platform-b `41adbaed3d18d88d…`, objects-family-stage-a `402cd9df96c889b2…` and objects-family-stage-b `102c357a8dcc8950…`; the digests are unchanged since `6f234db4`. `:stage-platform stage` on the two platform images wrote `candidate.DAT` `a78209f9…`, `loader-a.bin` `fe28e845…`, `loader-b.bin` `43cf5c57…` and `contract.json` `55f127de…` (run `20261111T223051Z-pfc-stage-platform5`; `carriers.json` is unchanged since `6f234db4`). Image identities, the staged digests and the boot pair are in E-RTOS-EVENT-FLAG-AGGREGATE-150. These four images no longer build. KD2 `dfb9656e…` carries the flags and mailboxes of core 0, KD3b `898e3645…` those of core 1.
 
 The event-flag family's stock-versus-owned comparisons, all on the four images above: the standalone family stage passes 100 cases, 50 per domain, with 416 observation controls and no failure (run `20261112T011447Z` executed both role batches fresh at `6f234db4`; run `20261112T011549Z` reused them and retained the result). Against the aggregate, the family suite passes 100 cases with 440 observation controls, the semaphore suite 64 cases with 16 observation controls, the fixed-pool suite 90 compared cases with 104 observation controls and two wrong-variant rows, and the S3b suite 7,968 cases (664 per service per domain). Each of the four per-domain report pairs carries a `//emulation:judge` verdict `equal`: family `4951c0a5…`/`e83588c2…`, semaphore `c2babaf1…`/`f1d070c6…`, fixed-pool `2ac06a9f…`/`10f55f04…`, S3b `aef54617…`/`4e18dae1…`. The reruns at the merged tip dd368fb0 are family `20261112T160118Z`, semaphore `20261112T160803Z`, fixed-pool `20261112T160924Z` and S3b `20261112T141114Z`; every batch executed (`reuse` all `BatchExecuted`, S3b `reused_observations` 0), the S3b report carries a `differences` array on every case row, all empty, and the judge detects six of six wrong variants. The forced release at A `0x44744` / B `0xd4704` removes the timer, unlinks a task whose state carries `OBJECT_QUEUED` and stores −49, matching stock `0x446fc` / `0xd46bc`; `release_with` unlinks only for the forced completion, the satisfied release at `0x44568` never does, and the standalone stage carries the same body. The semaphore and fixed-pool delete rows that run through `helper_release` are declared differences: stock delete calls only `0x42560`/`0x42568` and never `0x44744`, so the owned role is checked against an owned expectation and the stock role against the waiter staying queued. The family's `wait-resume-delete` row is also a declared difference: its stock side reaches the 20,000-instruction budget without returning, and its owned side expects the wait to return −49 with the task ready and the queue head unchanged. The deliberately wrong variant for that body is the current tree with the forced-release unlink block removed from `wake.rs`: `inputs/wrong-variant/no-unlink-a.bin` `a9a501fc…` and `no-unlink-b.bin` `e1f0c269…`, which differ from the platform images in 668 bytes between A `0x44584` and `0x4d49b` because the removal moves the sections that follow; `helper-release-queued` and both `delete-waiter` rows differ on them. Each suite's wrong-variant control row carries the digest of the image it ran: `a9a501fc…` for domain A and `e1f0c269…` for domain B. The rows the rerun at dd368fb0 detects are `helper-release-queued` (family), `delete-waiter`, `delete-two-waiters`, `delete-handler-defers` and `wait-delete-return` (semaphore), and `delete-waiter`, `delete-two-waiters` and `get-resume-delete` (fixed-pool).
 
@@ -168,7 +170,7 @@ The [scheduler report](../reports/rtos-platform-options.md#413-owned-thread-laye
 | Oracle target under `//replacement/rtos_scheduler/oracle` | Arguments after Bazel-supplied inputs |
 | --- | --- |
 | `:scheduler-oracle` (S1) | `--loader-a LOADER_A --loader-b LOADER_B --work NEW_DIRECTORY --summary NEW_JSON` |
-| `:scheduler-s2-oracle` | `--loader-a LOADER_A --loader-b LOADER_B --work NEW_DIRECTORY --summary NEW_JSON` |
+| `:scheduler-s2-oracle` | `--loader-a LOADER_A --loader-b LOADER_B --staged-a LOADER_A_OF_THE_IMAGE --work NEW_DIRECTORY --summary NEW_JSON`; Bazel supplies `k10-a.symbols` for the staged loader |
 | `:s3a-oracle` | `--loader-a LOADER_A --loader-b LOADER_B --work NEW_DIRECTORY --summary NEW_JSON` |
 | `:s3b-oracle` | `RUNNER STOCK_LOADER_A STOCK_LOADER_B OWNED_A_BIN OWNED_B_BIN NEW_WORK_DIRECTORY` (all positional, including under Bazel); aggregate mode adds `--symbols-{a,b}`, `--placements-{a,b}`, `--carriers`, `--bank-body BANK_BODY` and `--bank-symbols BANK_SYMBOLS`; `--services B:Wake,A:Activate,...` runs only the named services (default all twelve). Each service's report is `WORK/<True\|False><Service>.json` and its batch directory is kept |
 | `:s3c-oracle` | `--loader-a LOADER_A --loader-b LOADER_B --work NEW_DIRECTORY` |
@@ -195,7 +197,6 @@ Family CLIs use `Emulation.CachedNativeBatch`: completed raw observations can be
 
 Family CLIs stage their batch directories outside that cache root, beside their `--results`, `--output` or `--work` output; `rtos_irq_control` uses `$XM1_RUN_WORK/irq-control` when `run-output` exports it and otherwise a `batches` directory beside `--results`. The cache root holds only reusable observations, so concurrent suites never overwrite each other's batches.
 
-- Flags/mailboxes: `//replacement/rtos_objects:family-suite-runner` takes `--layout`, `--loader-a`, `--loader-b`, `--owned-a-bin`, `--owned-b-bin`, `--results`; aggregate mode replaces the owned bins with `--aggregate-{a,b}-bin`, `--aggregate-{a,b}-symbols`, `--aggregate-{a,b}-placements`, `--aggregate-carriers`, `--bank-body` (the `fixed-body.bin` output of stage-saclac) and `--bank-symbols` (`bazel-bin/replacement/saclac/saclac-image.symbols`). The usual layout is `bazel-bin/replacement/rtos_scheduler/oracle/layout.json`. Aggregate mode takes the linked platform image, not a pre-composed slice: it installs carrier bytes over the stock loader and leaves non-carrier extents stock. Owned cases also map the fixed bank, where the event-flag bodies behind the stock entry veneers live. Its [family contract](../reports/rtos-platform-options.md#414-owned-eventflag-and-mailbox-family-the-recovered-0xd4-body-and-the-family-design) distinguishes host pending-token semantics, selected-task arrival and actual suspended-service resumption.
 - Global lock: `//replacement/rtos_global_lock/oracle:global-lock-oracle --loader-a LOADER_A --loader-b LOADER_B --results RESULTS`. Direct-helper ABI, stamp conventions and exclusive-monitor limits are in its [package](rtos_global_lock/) and platform report.
 - Data queues: `//replacement/rtos_data_queue:data-queue-oracle --loader-a LOADER_A --loader-b LOADER_B --results RESULTS --review REVIEW`. The [family contract](../reports/rtos-platform-options.md#417-owned-data-queue-family-blocking-returns-and-the-timer-seam) distinguishes actual blocking caller returns, per-role timer membership, the retry IRQ window and the task-context caller requirement. Inspect the semantic results/review packet separately from the host-build launcher verdict.
 - Cyclic: `//replacement/rtos_cyclic/oracle:cyclic-oracle` supplies the current cyclic/timer dependencies through [its build target](rtos_cyclic/oracle/BUILD.bazel). The [lifecycle contract](../reports/rtos-platform-options.md#421-owned-cyclic-handler-family-lifecycle-expiry-and-reentrancy) covers callback reentrancy and zero-period policy. Native scratch placement does not admit installation over overlapping stock code.
@@ -234,7 +235,7 @@ This bounded qualifier executes registration, repeated ticks, delivery and unreg
 
 ### Composed root package
 
-No J5 composition joins the pooled loaders: their kernel-early carriers cover A `0x40430..0x40b00` and B `0xd0430..0xd0b00`, the ranges of the J5 primary-initializer and loader-orchestration pieces. `//replacement/rtos_platform:stage-platform` stages the pooled loaders (see [Kernel groups in the pooled loaders](#kernel-groups-in-the-pooled-loaders)). The `TimerAppSystemJoin/root-closure-composed-01` package used below is the output of the former J5 packager, recorded in `rtos_timer/root-closure-plan.json`.
+No J5 composition joins the pooled loaders: their kernel-early carriers cover A `0x40430..0x40b00` and B `0xd0430..0xd0b00`, the ranges of the J5 primary-initializer and loader-orchestration pieces. The `TimerAppSystemJoin/root-closure-composed-01` package used below is the output of the former J5 packager, recorded in `rtos_timer/root-closure-plan.json`.
 
 For that package, the app join additionally takes `--startup-loader-a PACKAGE/startup-loader-a.bin --packaged-image4 PACKAGE/image4.bin`. Loader admission reconstructs the platform change over the recorded admitted startup loader instead of canonical stock; stock comparison still uses pinned canonical input. App admission checks the emitted dispatcher and caller spans in final image4. Owned execution maps its app, dispatcher and retained callback/checker bytes from that final image4. These bounded mappings do not execute the complete image4 or boot its root task.
 
@@ -258,6 +259,8 @@ Cache reuse requires the canonical immutable runner path and its bytes, the comp
 
 After explicit slot and output admission, use Bazel's `--run_under` with the parent-verified main slot wrapper. Host-build owns `--script_path` internally; supplying another one creates the requested launcher but breaks host-build's follow-on handoff. `--run_under` starts the contained qualifier after build admission is released. Keep `XM1_EMULATOR_SLOTS=1` and explicit 2 GiB for these small native scopes. `RUN` must be a newly admitted output directory, `P` the newly staged package and `B` this output base's `bazel-bin`. The native cache root defaults to the shared bounded `private-data/cache/native`. Replace `smoke` with `full` only under its own allowance.
 
+The commands below name the combined link's outputs, `platform-{a,b}.symbols`, `platform-{a,b}.bin` and `placement-{a,b}.json`; `PLATFORM` is a `bazel-bin/replacement/rtos_platform` built at `8c66274ea`.
+
 The wrapper normally honors `BUILD_WORKING_DIRECTORY`; remove that variable only around a Bazel `--run_under` wrapper so relative runfiles arguments retain Bazel's working directory. The executed private plans instead record absolute argv for every linked input and avoid this cwd dependency.
 
 ```sh
@@ -269,10 +272,10 @@ SLOT_WRAPPER=/var/home/murph/Code/latent-image/private-data/scratch/HostAdmissio
 XM1_EMULATOR_SLOTS=1 XM1_EMULATOR_MEMORY_MAX=2G devenv shell -- "$HB" --output_base="$OB" run --jobs=4 --run_under="env -u BUILD_WORKING_DIRECTORY $SLOT_WRAPPER" \
   //replacement/rtos_timer/oracle:timer-oracle -- --scope smoke \
   --loader-a "$STOCK/decode/loader-40000.bin" --loader-b "$STOCK/decode/loader-d0000.bin" \
-  --aggregate-a-bin "$P/effective-carrier-a.bin" --aggregate-a-symbols "$B/replacement/rtos_platform/platform-a.symbols" \
-  --aggregate-a-placements "$B/replacement/rtos_platform/placement-a.json" \
-  --aggregate-b-bin "$P/effective-carrier-b.bin" --aggregate-b-symbols "$B/replacement/rtos_platform/platform-b.symbols" \
-  --aggregate-b-placements "$B/replacement/rtos_platform/placement-b.json" \
+  --aggregate-a-bin "$P/effective-carrier-a.bin" --aggregate-a-symbols "$PLATFORM/platform-a.symbols" \
+  --aggregate-a-placements "$PLATFORM/placement-a.json" \
+  --aggregate-b-bin "$P/effective-carrier-b.bin" --aggregate-b-symbols "$PLATFORM/platform-b.symbols" \
+  --aggregate-b-placements "$PLATFORM/placement-b.json" \
   --aggregate-carriers "$PWD/replacement/rtos_platform/carriers.json" --results "$RUN/timer/results.json"
 ```
 
@@ -282,10 +285,10 @@ The cyclic and app commands use separate work directories:
 XM1_EMULATOR_SLOTS=1 XM1_EMULATOR_MEMORY_MAX=2G devenv shell -- "$HB" --output_base="$OB" run --jobs=4 --run_under="env -u BUILD_WORKING_DIRECTORY $SLOT_WRAPPER" \
   //replacement/rtos_cyclic/oracle:cyclic-oracle -- --scope smoke \
   --loader-a "$STOCK/decode/loader-40000.bin" --loader-b "$STOCK/decode/loader-d0000.bin" \
-  --aggregate-a-bin "$P/effective-carrier-a.bin" --aggregate-a-symbols "$B/replacement/rtos_platform/platform-a.symbols" \
-  --aggregate-a-placements "$B/replacement/rtos_platform/placement-a.json" \
-  --aggregate-b-bin "$P/effective-carrier-b.bin" --aggregate-b-symbols "$B/replacement/rtos_platform/platform-b.symbols" \
-  --aggregate-b-placements "$B/replacement/rtos_platform/placement-b.json" \
+  --aggregate-a-bin "$P/effective-carrier-a.bin" --aggregate-a-symbols "$PLATFORM/platform-a.symbols" \
+  --aggregate-a-placements "$PLATFORM/placement-a.json" \
+  --aggregate-b-bin "$P/effective-carrier-b.bin" --aggregate-b-symbols "$PLATFORM/platform-b.symbols" \
+  --aggregate-b-placements "$PLATFORM/placement-b.json" \
   --aggregate-carriers "$PWD/replacement/rtos_platform/carriers.json" --results "$RUN/cyclic/results.json"
 XM1_EMULATOR_SLOTS=1 XM1_EMULATOR_MEMORY_MAX=2G devenv shell -- "$HB" --output_base="$OB" run --jobs=4 --run_under="env -u BUILD_WORKING_DIRECTORY $SLOT_WRAPPER" \
   //replacement/rtos_cyclic/oracle:join-oracle -- --scope smoke \
@@ -293,9 +296,9 @@ XM1_EMULATOR_SLOTS=1 XM1_EMULATOR_MEMORY_MAX=2G devenv shell -- "$HB" --output_b
   --loader-a "$STOCK/decode/loader-40000.bin" --loader-b "$STOCK/decode/loader-d0000.bin" \
   --packaged-loader-a "$P/loader-a.bin" --startup-loader-a "$P/startup-loader-a.bin" \
   --packaged-image4 "$P/image4.bin" \
-  --aggregate-bin-a "$B/replacement/rtos_platform/platform-a.bin" \
-  --aggregate-symbols-a "$B/replacement/rtos_platform/platform-a.symbols" \
-  --aggregate-placements-a "$B/replacement/rtos_platform/placement-a.json" \
+  --aggregate-bin-a "$PLATFORM/platform-a.bin" \
+  --aggregate-symbols-a "$PLATFORM/platform-a.symbols" \
+  --aggregate-placements-a "$PLATFORM/placement-a.json" \
   --aggregate-carriers "$PWD/replacement/rtos_platform/carriers.json" --results "$RUN/app/results.json"
 ```
 

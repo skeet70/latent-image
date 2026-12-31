@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.PlainLoad.Artifact
   ( CanonicalSource, LinkedArtifact, StagedImage4, StagedCandidate, ArtifactError (..)
-  , canonicalSource, deriveArtifact, artifactProof, stageImage4, stagedBytes, contractValue
+  , canonicalSource, deriveArtifact, artifactProof, plainCarrier, stageImage4, stagedBytes, contractValue
   , stageCandidate, candidateBytes, candidateContractValue
   ) where
 
@@ -32,6 +32,9 @@ data StagedCandidate = StagedCandidate StagedImage4 Image4.StagedCandidate
 origin, limit :: CodeAddress
 origin = CodeAddress 0x6a9844
 limit = CodeAddress 0x6a9938
+
+carrierBytes :: Int
+carrierBytes = let CodeAddress start = origin; CodeAddress end = limit in fromIntegral (end-start)
 
 require :: Bool -> ArtifactError -> Either ArtifactError ()
 require premise refusal = unless premise (Left refusal)
@@ -76,14 +79,15 @@ artifactProof :: LinkedArtifact -> ProducerProof
 artifactProof (LinkedArtifact _ _ _ _ proof) = proof
 
 stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
-stageImage4 source@(CanonicalSource _ (DecodedImage4 original) _) artifact@(LinkedArtifact linked _ _ _ _) =
+stageImage4 source@(CanonicalSource _ (DecodedImage4 original) _) artifact =
   let CodeAddress start = origin
-      CodeAddress end = limit
       offset = fromIntegral (start-0x61c400)
-      extent = fromIntegral (end-start)
-      padding = B.concat (replicate ((extent-B.length linked) `div` 4) (U.putWord32 0xe320f000))
-      staged = B.take offset original <> linked <> padding <> B.drop (offset+extent) original
+      staged = B.take offset original <> plainCarrier artifact <> B.drop (offset+carrierBytes) original
   in StagedImage4 source artifact (DecodedImage4 staged)
+
+plainCarrier :: LinkedArtifact -> B.ByteString
+plainCarrier (LinkedArtifact linked _ _ _ _) =
+  linked <> B.concat (replicate ((carrierBytes-B.length linked) `div` 4) (U.putWord32 0xe320f000))
 
 stagedBytes :: StagedImage4 -> B.ByteString
 stagedBytes (StagedImage4 _ _ (DecodedImage4 bytes)) = bytes

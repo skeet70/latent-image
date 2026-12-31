@@ -2,6 +2,7 @@
 # entry points, observers, checks and receipts. The rest is the closure of machine.rs, run.rs,
 # checkpoint.rs and attach_boot.rs; //emulation:checkpoint-model-tests fails when a source
 # outside this list references one in it.
+card_changes.rs
 composed_mutations.rs
 composed_startup.rs
 continuation_view.rs
@@ -77,6 +78,8 @@ saclac_cycle_route.rs
 saclac_interface.rs
 saclac_retained_stack.rs
 scanout_pair.rs
+scanout_pair_clock.rs
+scanout_pair_clock_tests.rs
 scanout_pair_laws.rs
 scanout_pair_laws_tests.rs
 scanout_pair_route.rs

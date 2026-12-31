@@ -85,6 +85,7 @@ main = do
   expect "a container identity difference is refused" (changed identity == Left (ContainerHeaderDiffers 0x10))
   bankRecords
   codeComparison
+  failureCodeOption
   putStrLn "sd-ram-image tests passed"
 
 -- | A 256-byte body under a record header in an otherwise erased window.
@@ -107,6 +108,26 @@ bankRecords = do
   refused "BSS past the layout's limit is refused" (record L.imageBase (L.imageLimit + 4) body <> erased)
   refused "a body that differs from its CRC is refused" (B.init accepted <> B.singleton 0 <> erased)
   refused "a byte after the record is refused" (accepted <> B.singleton 0 <> erased)
+
+-- | A parent holding the stock words the option replaces, over erased record space.
+failureCodeOption :: IO ()
+failureCodeOption = do
+  let words' = [(0x1f14,0xebffffb3),(0x1f54,0xebffffa3),(0x1f8c,0xebffff95),(0x1fd4,0xebffff83),(0x2028,0x0afffff8),(0x1f88,0x1a000009)]
+      parent = foldr (\(offset,value) bytes -> put offset (U.putWord32 value) bytes) (B.replicate 0x8000 0xff) words'
+      entries = [0xea000004,0xea000003,0xea000002,0xea000001,0xeb000000,0xeaffeffd]
+      routineBytes = B.concat (map U.putWord32 entries) <> B.replicate 8 0x5a
+      expected forced = put 0x6000 routineBytes $ foldr (\(offset,value) bytes -> put offset (U.putWord32 value) bytes) parent
+        ([(0x1f14,0xea001039),(0x1f54,0xea00102a),(0x1f8c,0xea00101d),(0x1fd4,0xea00100c),(0x2028,0x0a000ff8)] ++ forced)
+      refused result = either (const True) (const False) <$> (try result :: IO (Either IOException B.ByteString))
+  routine <- either (ioError . userError) pure (failureRoutine routineBytes)
+  plain <- addFailureCodes routine Nothing parent
+  expect "the option writes five branches and the routine, and nothing else" (plain == expected [])
+  forced <- addFailureCodes routine (Just Trailer) parent
+  expect "a forced trailer failure also drops the test at 0x1f88" (forced == expected [(0x1f88,0xe320f000)])
+  sequence_
+    [ refused (addFailureCodes routine Nothing (flip' offset parent)) >>= expect ("a parent that differs at " ++ showHex offset " is refused")
+    | offset <- [0x1f14,0x1f54,0x1f8c,0x1fd4,0x2028,0x6000,0x6fff] ]
+  expect "an image without the entry table is refused" (either (const True) (const False) (failureRoutine (B.replicate 32 0)))
 
 -- | An image with a bank record of 0x40 bytes at `imageBase` and two decomp function rows.
 codeComparison :: IO ()

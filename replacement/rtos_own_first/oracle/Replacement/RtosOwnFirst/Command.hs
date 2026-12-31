@@ -19,6 +19,8 @@ data Command
   = GridCommand
   | GenerateCommand GenerateOptions
   | ReplayCommand ReplayOptions
+  | -- | The K6 interleaving rows on a staged loader A.
+    InterleaveCommand
 
 data GenerateOptions = GenerateOptions
   { optionSeed :: GenerationSeed
@@ -40,10 +42,18 @@ parseCommand arguments = do
   aggregateValues <- mapM (`flagValue` arguments) aggregateValueFlags
   when (any (/= Nothing) aggregateValues && any (== Nothing) aggregateValues)
     (Left "aggregate mode requires --aggregate-a-bin, --aggregate-a-symbols, --placements-a, --aggregate-b-bin, --aggregate-b-symbols and --placements-b")
+  stagedValues <- mapM (`flagValue` arguments) stagedValueFlags
+  when (any (/= Nothing) stagedValues && any (== Nothing) stagedValues)
+    (Left "staged mode requires --staged-a-loader and --staged-a-symbols")
+  let staged = all (/= Nothing) stagedValues
+      interleave = "--interleave" `elem` arguments
+  when (staged && any (/= Nothing) aggregateValues) (Left "staged and aggregate modes are exclusive")
+  when (interleave && not staged) (Left "--interleave needs --staged-a-loader and --staged-a-symbols")
   generate <- flagValue "--generate" arguments
   replay <- flagValue "--replay" arguments
   let timingOnly = "--timing-only" `elem` arguments
       generationOnly = ["--seed", "--shrink-budget", "--control"]
+  when (staged && (generate /= Nothing || replay /= Nothing || timingOnly)) (Left "staged mode runs the grid or --interleave only")
   case (generate, replay) of
     (Just _, Just _) -> Left "--generate and --replay are mutually exclusive"
     (Just countText, Nothing) -> do
@@ -60,7 +70,7 @@ parseCommand arguments = do
       Right (ReplayCommand (ReplayOptions source))
     (Nothing, Nothing) -> do
       rejectGenerationOnly generationOnly
-      Right GridCommand
+      Right (if interleave then InterleaveCommand else GridCommand)
   where
     requiredFlag name = flagValue name arguments >>= maybe (Left ("missing " ++ name)) Right
     rejectGenerationOnly names = mapM_ (\name -> when (name `elem` arguments) (Left (name ++ " needs --generate"))) names
@@ -75,14 +85,18 @@ parseCommand arguments = do
       Right control
 
 commonValueFlags, generationValueFlags :: [String]
-commonValueFlags = ["--runner", "--regions", "--carriers", "--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols", "--loader-a", "--loader-b", "--work", "--summary"] ++ aggregateValueFlags
+commonValueFlags = ["--runner", "--regions", "--carriers", "--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols", "--loader-a", "--loader-b", "--work", "--summary"] ++ aggregateValueFlags ++ stagedValueFlags
 generationValueFlags = ["--seed", "--shrink-budget", "--control"]
+
+-- | A staged K6 loader A (0x40000..) and its link's symbols; the grid then runs domain A against them.
+stagedValueFlags :: [String]
+stagedValueFlags = ["--staged-a-loader", "--staged-a-symbols"]
 
 aggregateValueFlags :: [String]
 aggregateValueFlags = ["--aggregate-a-bin", "--aggregate-a-symbols", "--placements-a", "--aggregate-b-bin", "--aggregate-b-symbols", "--placements-b"]
 
 allowedFlags :: [String]
-allowedFlags = "--generate" : "--replay" : "--timing-only" : commonValueFlags ++ generationValueFlags
+allowedFlags = "--generate" : "--replay" : "--timing-only" : "--interleave" : commonValueFlags ++ generationValueFlags
 
 isFlag :: String -> Bool
 isFlag ('-' : '-' : _) = True
