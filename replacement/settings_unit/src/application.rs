@@ -122,6 +122,8 @@ unsafe extern "C" fn set(property: u32, code: u32, copy: u32) -> u32 {
     let id = PropertyId(property as u16);
     let before = Camera.ordinary(id);
     let result = xm1_stock_set_outer(property, code, copy);
+    // Nobody sets anything in a camera that switches off.
+    DESK.closing(false);
     let this = application();
     this.keeper.set(&Camera, id, before, Camera.at_custom());
     look_after_change();

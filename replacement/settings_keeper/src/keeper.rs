@@ -89,7 +89,7 @@ impl<const N: usize> Keeper<N> {
         self.notes.bank_restored(self.table, |id| body.ordinary(id), body.now());
     }
 
-    /// The switch was moved to off. Returns once every change is written, or the time is up.
+    /// The switch was moved to off. Returns once every change is written, or the time is up. A write that failed is begun again at once.
     ///
     /// # Safety
     /// See `start`.

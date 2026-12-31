@@ -97,6 +97,8 @@ struct Hands {
     /// C's record, and what stock took from it when the dial last came to C.
     custom: Values,
     in_use: Values,
+    /// Stock was told that the dial came to C and has not yet taken the record.
+    entering: bool,
     request: Option<Request>,
     reply: Option<Reply>,
     bank: Option<Shown>,
@@ -110,7 +112,10 @@ impl Custom for Hands {
     fn at_custom(&self) -> bool { self.at_custom }
     fn custom(&self) -> Payload { core::array::from_fn(|at| if at == 0 { self.custom.0 } else { 0 }) }
     fn put_custom(&mut self, payload: &Payload) { self.custom = Values(payload[0]) }
-    fn enter_custom(&mut self) { self.in_use = self.custom }
+    fn enter_custom(&mut self) -> bool {
+        self.entering = !self.deaf;
+        !self.deaf
+    }
     fn request(&self) -> Option<Request> { self.request }
     fn reply(&mut self, reply: Reply) { (self.request, self.reply) = (None, Some(reply)) }
     fn show_bank(&mut self, bank: &Shown) { self.bank = Some(*bank) }
@@ -536,7 +541,7 @@ impl Custom for Closing<'_, '_> {
     fn at_custom(&self) -> bool { self.hands.at_custom() }
     fn custom(&self) -> Payload { self.hands.custom() }
     fn put_custom(&mut self, payload: &Payload) { self.hands.put_custom(payload) }
-    fn enter_custom(&mut self) { self.hands.enter_custom() }
+    fn enter_custom(&mut self) -> bool { self.hands.enter_custom() }
     fn request(&self) -> Option<Request> { self.hands.request() }
     fn reply(&mut self, reply: Reply) { self.hands.reply(reply) }
     fn show_bank(&mut self, bank: &Shown) { self.hands.show_bank(bank) }
@@ -612,7 +617,7 @@ impl Session<'_> {
     fn turn(&mut self, to_custom: bool) {
         self.hands.at_custom = to_custom;
         if to_custom {
-            self.hands.enter_custom();
+            self.hands.in_use = self.hands.custom;
         }
         if self.keeper.dial_moved(&self.hands) {
             self.step();
@@ -626,6 +631,9 @@ impl Session<'_> {
         self.step();
         if self.hands.reply.is_none() {
             self.second(true);
+        }
+        if core::mem::take(&mut self.hands.entering) {
+            self.hands.in_use = self.hands.custom;
         }
         self.hands.reply.take()
     }
@@ -737,6 +745,31 @@ fn without_a_card_that_keeps_it_nothing_is_saved() {
     card.borrow_mut().present = false;
     let mut without = Session::started(&card);
     assert_eq!(without.ask(Request::Clear(entry(1))), Some(Reply::NotKept));
+}
+
+#[test]
+fn an_entry_stock_cannot_be_told_of_is_not_used() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    session.hands.deaf = true;
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::NotNow));
+    assert_eq!((session.hands.custom, session.choices().0), (Values(1), Some(entry(1))));
+}
+
+#[test]
+fn an_entry_that_came_too_late_for_c_is_not_shown_as_in_use() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::new(&card);
+    session.hands.at_custom = true;
+    session.start();
+    session.media(Event::Asked, true);
+    session.step();
+    assert_eq!((session.hands.custom, session.choices()), (Values(0), (None, Some(entry(1)))));
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::Done));
+    assert_eq!((session.hands.in_use, session.choices().0), (Values(2), Some(entry(2))));
 }
 
 #[test]

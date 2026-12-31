@@ -23,7 +23,7 @@ pub enum Reply {
     NotKept = 4,
 }
 
-/// The bank as the screens show it. An empty entry has no name.
+/// The bank as the screens show it. The current entry is the one C's record holds; an empty entry has no name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub current: Option<EntryIndex>,
@@ -38,8 +38,8 @@ pub trait Custom {
     fn custom(&self) -> Payload;
     /// Puts the values into C's record. Stock reads them when the dial comes to C.
     fn put_custom(&mut self, payload: &Payload);
-    /// Has stock take C's record as if the dial had just come to C.
-    fn enter_custom(&mut self);
+    /// Has stock take C's record as if the dial had just come to C, once this task goes on. `false` if stock cannot be told.
+    fn enter_custom(&mut self) -> bool;
     /// What the screens ask for. It stays until `reply`.
     fn request(&self) -> Option<Request>;
     fn reply(&mut self, reply: Reply);
@@ -51,7 +51,7 @@ pub struct Dial {
     at_custom: bool,
     /// The entry whose values were last put into C's record.
     loaded: Option<EntryIndex>,
-    shown: Option<(Generation, Stamp)>,
+    shown: Option<(Generation, Stamp, Option<EntryIndex>)>,
 }
 
 impl Dial {
@@ -74,6 +74,7 @@ impl Dial {
     }
 
     /// Follows the dial, serves one request and shows the bank. `busy` holds back a change of the values in use.
+    #[inline(never)]
     pub fn follow<const N: usize>(&mut self, notes: &mut Notes<N>, store: &Store, body: &mut impl Custom, busy: bool, now: Tick) {
         let moved = self.moved(body);
         self.at_custom ^= moved;
@@ -95,27 +96,36 @@ impl Dial {
             let reply = self.serve(notes, &bank, body, request, busy, store.writes(), now);
             body.reply(reply);
         }
-        let state = (slot.generation(), notes.stamp());
+        let state = (slot.generation(), notes.stamp(), self.loaded);
         if self.shown != Some(state) {
             self.shown = Some(state);
-            body.show_bank(&Shown {
-                current: notes.current_entry(&bank),
-                default: notes.default_entry(&bank),
-                names: core::array::from_fn(|index| Some(notes.entry(&bank, EntryIndex::new(index)?)?.name)),
-            });
+            self.show(notes, &bank, body);
         }
     }
 
+    #[inline(never)]
+    fn show<const N: usize>(&self, notes: &Notes<N>, bank: &Bank, body: &mut impl Custom) {
+        body.show_bank(&Shown {
+            current: notes.current_entry(bank).filter(|&at| self.loaded == Some(at)),
+            default: notes.default_entry(bank),
+            names: core::array::from_fn(|index| Some(notes.entry(bank, EntryIndex::new(index)?)?.name)),
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn serve<const N: usize>(&mut self, notes: &mut Notes<N>, bank: &Bank, body: &mut impl Custom, request: Request, busy: bool, writes: bool, now: Tick) -> Reply {
         match request {
             Request::Use(_) if !self.at_custom || busy => return Reply::NotNow,
             Request::Use(at) => {
-                if !self.load(notes, bank, at, body) {
+                if notes.entry(bank, at).is_none() {
                     return Reply::EmptyEntry;
                 }
+                if !body.enter_custom() {
+                    return Reply::NotNow;
+                }
+                self.load(notes, bank, at, body);
                 notes.use_entry(at, now);
-                body.enter_custom();
             }
             _ if !writes => return Reply::NotKept,
             Request::Save(..) if !self.at_custom => return Reply::NotNow,
@@ -149,10 +159,11 @@ impl Dial {
         }
     }
 
-    fn load<const N: usize>(&mut self, notes: &Notes<N>, bank: &Bank, at: EntryIndex, body: &mut impl Custom) -> bool {
-        let Some(entry) = notes.entry(bank, at) else { return false };
-        body.put_custom(&entry.payload);
-        self.loaded = Some(at);
-        true
+    #[inline(never)]
+    fn load<const N: usize>(&mut self, notes: &Notes<N>, bank: &Bank, at: EntryIndex, body: &mut impl Custom) {
+        if let Some(entry) = notes.entry(bank, at) {
+            body.put_custom(&entry.payload);
+            self.loaded = Some(at);
+        }
     }
 }

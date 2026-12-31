@@ -102,10 +102,10 @@ impl Custom for Camera {
         }
     }
 
-    fn enter_custom(&mut self) {
+    fn enter_custom(&mut self) -> bool {
         const DIAL_AT_C: u32 = 0x317;
         const PRESSED: u32 = 0x110;
-        unsafe { xm1_stock_input_event(DIAL_AT_C, PRESSED) };
+        unsafe { xm1_stock_input_event(DIAL_AT_C, PRESSED) == 0 }
     }
 
     fn request(&self) -> Option<Request> {

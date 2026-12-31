@@ -3102,6 +3102,8 @@ stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
         below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
         above <- UiUnits.settingsChanges elf (InPlace.applyChanges parent below)
         let words' = Map.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
+        -- The unit fills the copy of C's record that stock appends to the NAND from.
+        Guards.guardsHeld (InPlace.applyChanges (InPlace.applyChanges parent below) above)
         Right [Guards.Change at old new | (at, new) <- Map.toAscList words', let old = Guards.wordAt parent at, old /= new]
   stageColdChanges "cold-settings-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked, "interface_elf_sha256" .= fmap sha ui]
     (fmap ((,) [] . (controlMarker :)) . changesOf) bootPath sysPath twinPath

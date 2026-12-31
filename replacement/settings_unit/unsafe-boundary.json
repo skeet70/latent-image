@@ -8,6 +8,10 @@
       "reason": "The application task's state, and stock's receive and setters."
     },
     {
+      "path": "src/bank.rs",
+      "reason": "The words at a fixed place that the interface's task shares."
+    },
+    {
       "path": "src/camera.rs",
       "reason": "Stock's settings record and the cells that hold a write."
     },
