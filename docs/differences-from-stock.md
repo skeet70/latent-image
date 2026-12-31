@@ -153,6 +153,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The frame length is worked out during the load test (`0x10058ec`, `0x742054`) | has a branch for it | the branch is left out (`exposure`). The load test is a service mode | written |
 | The scan rate is worked out while the first configuration word is 0 (`0x1007ce0`) | the division stops the task | gives 0 (`exposure`). No table read so far holds a 0 there | written |
 | The gain is worked out for a speed about 17 stops below the base (`0x1006360`) | takes the logarithm of a value from its stack | takes a defined value (`exposure`). No setting asks for that speed | written |
+| Diagnostic values of the exposure calculation (`0x3c01`, `0x3c10`, `0x3c11`) in the block of `0xed800` bytes at `0x5fec35c0` | writes every intermediate value there. The picture output appends the block to the file when configuration byte `0xa8` has bit 7 (`0xe726e4`) | does not write them (`exposure`). Body B has 0 at `0xa8`, so its files never hold the block | written |
+| No display buffer has been shown yet (`0x103fd88`) | marks index `0xffff` of a pool of seven, which writes a 6 to `0x187ed14` | writes nothing (`live_view`) | written |
+| A sensor mode without a frame time (`0x1005f60` answers `0x85` and stores nothing) | keeps a stack word as the display buffer's frame time | keeps the last frame time (`live_view`) | written |
+| The small copies of the live frame, in stills (`0x1031664`) | makes none while the movie size at state `+0x44b4` is 8 to 10, a word nobody sets in stills | does not read that word (`live_view`). Movie recording (`+0x452c` = 1) is left out | written |
+| Live view's callback `0x1031a88` and its query `0xed95b4` | calls both; the first has no effect, the result of the second is discarded | calls neither (`live_view`) | written |
 | The coefficient record of a still picture, words `+0x178` to `+0x188` | keep the values of an earlier picture made from several frames | are 0 (`develop_settings`). Stock reads them only for record kind `0x35`, so not for a still in P, S, A or M | written |
 | The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
