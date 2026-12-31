@@ -3210,7 +3210,7 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldExposureEvaluation, coldExposureLight, coldWhiteBalance, coldExposureCorrection, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldExposureEvaluation, coldExposureLight, coldWhiteBalance, coldExposureCorrection, coldShotBalance, coldShotTargets, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3222,6 +3222,8 @@ coldExposureEvaluation = ColdUnit "cold-exposure-evaluation-sd.json" InPlace.exp
 coldExposureLight = ColdUnit "cold-exposure-light-sd.json" InPlace.exposureLight (const sameStock) []
 coldWhiteBalance = ColdUnit "cold-white-balance-sd.json" InPlace.whiteBalance (const sameStock) []
 coldExposureCorrection = ColdUnit "cold-exposure-correction-sd.json" InPlace.exposureCorrection (const sameStock) []
+coldShotBalance = ColdUnit "cold-shot-balance-sd.json" InPlace.shotBalance (const sameStock) []
+coldShotTargets = ColdUnit "cold-shot-targets-sd.json" InPlace.shotTargets (const sameStock) []
 -- Core 1 runs all three.
 coldFrameMeasurement = ColdUnit "cold-frame-measurement-sd.json" InPlace.frameMeasurement (const sameStock) [DomainBOwned]
 coldFrameEvaluation = ColdUnit "cold-frame-evaluation-sd.json" InPlace.frameEvaluation (const sameStock) [DomainBOwned]
@@ -4271,6 +4273,10 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldWhiteBalance image5 elf root parentBoot parentSys twin
   ["cold-exposure-correction", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldExposureCorrection image5 elf root parentBoot parentSys twin
+  ["cold-shot-balance", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldShotBalance image5 elf root parentBoot parentSys twin
+  ["cold-shot-targets", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldShotTargets image5 elf root parentBoot parentSys twin
   ["cold-frame-measurement", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldFrameMeasurement image5 elf root parentBoot parentSys twin
   ["cold-frame-evaluation", image5, elf, root, parentBoot, parentSys, twin] ->
@@ -4403,7 +4409,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-exposure-evaluation | cold-exposure-light | cold-white-balance | cold-exposure-correction | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-exposure-evaluation | cold-exposure-light | cold-white-balance | cold-exposure-correction | cold-shot-balance | cold-shot-targets | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
