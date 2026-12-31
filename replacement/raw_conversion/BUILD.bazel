@@ -11,6 +11,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
+    data = ["src/picture.rs"],
     out = "arm/libxm1_raw_conversion.rlib",
     rlib_deps = {"xm1_develop_settings": _SETTINGS + ":arm", "xm1_raw_file": _RAW_FILE + ":arm"},
 )
@@ -19,6 +20,7 @@ xm1_rust_host_rlib(
     name = "host",
     src = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
+    data = ["src/picture.rs"],
     rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
 )
 
@@ -33,7 +35,7 @@ stock_compare(
     name = "raw-conversion-compare",
     crate = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
-    crate_sources = [],
+    crate_sources = ["src/picture.rs"],
     extern_crates = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
     main = "compare/main.rs",
 )

@@ -1,17 +1,20 @@
 //! `raw-conversion-compare MEMORY SEED [CHECK=COUNT ...]`: the changed settings over a record, by stock and by ours.
 //!
 //! Stock's page turns the menu's choices into thirteen words, `0x12546a8`, and `0xebf880` lays them over the record. Both run here.
+//! Then `0xe55918` collects from the record what selects the development's coefficients, and ours goes through `picture`.
+//! `RAW_RECORDS` names a file of restored records, `RECORD_BYTES` each; without it they are drawn.
 
-use std::process::ExitCode;
+use std::{process::ExitCode, sync::LazyLock};
 
 use stock_compare::{Check, Random, Stock};
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
-use xm1_raw_conversion::{Changes, ColorSpace, Orientation, Push, Shift, Taken, Temperature, WhiteBalance};
+use xm1_develop_settings::{record::{LightRow, Record, StockData}, shot::{Pass, Reduction}};
+use xm1_raw_conversion::{picture, Changes, ColorSpace, Orientation, Push, Shift, Taken, Temperature, WhiteBalance};
 use xm1_raw_file::RECORD_BYTES;
 
 type Case = stock_compare::Case<()>;
 
-const CHECKS: [Check<()>; 1] = [("changes", changes, 3000)];
+const CHECKS: [Check<()>; 2] = [("changes", changes, 3000), ("development", development, 3000)];
 
 const RECORD: u32 = 0x7002_0000;
 const WHOLE_RECORD: usize = 0x3280;
@@ -116,6 +119,111 @@ fn changes(random: &mut Random, stock: &Stock) -> Case {
         Ok(changed(words(&stock.bytes(RECORD, RECORD_BYTES))))
     };
     Case { input: format!("{ours:?} choices {choices:x?}"), owned: Ok(changed(words(&record[..]))), stock: run() }
+}
+
+const PACKET: u32 = 0x7004_0000;
+const PARAMETERS: u32 = 0x7004_1000;
+const PARAMETER_BYTES: usize = 0x244;
+/// The camera's adjustment data, and the word that names it.
+const ADJUSTMENT: u32 = 0x41ac_d800;
+const ADJUSTMENT_WORD: u32 = 0x0096_ca50;
+const LIGHT_SOURCES: u32 = 0x00d7_97a4;
+/// The operation of a filtered picture. Another one is not filtered.
+const FILTERED: u32 = 14;
+
+static RECORDS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+    let bytes = std::env::var_os("RAW_RECORDS").map_or_else(Vec::new, |path| std::fs::read(path).expect("RAW_RECORDS is readable"));
+    bytes.chunks_exact(RECORD_BYTES).map(<[u8]>::to_vec).collect()
+});
+
+struct Camera<'a>(&'a Stock);
+impl StockData for Camera<'_> {
+    fn configured(&self, key: u32) -> u8 {
+        self.0.bytes(ADJUSTMENT + key, 1)[0]
+    }
+    fn light_source(&self, row: LightRow) -> [u16; 2] {
+        self.0.halves(LIGHT_SOURCES + 4 * row.index(), 2).try_into().unwrap()
+    }
+}
+
+/// A record from a file or a drawn one that holds values a picture can have, with other settings laid over it.
+fn development(random: &mut Random, stock: &Stock) -> Case {
+    let mut whole: Vec<u8> = (0..WHOLE_RECORD).map(|_| random.below(256) as u8).collect();
+    let drawn = RECORDS.is_empty() || random.one_in(4);
+    if drawn {
+        let mut set = |at: usize, value: u32| whole[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        for (at, value) in [
+            (0x4bc, random.pick(&[0, 1, 4, 8, 10, 11, 17, 25, 27, 28])), (0x668, random.below(1200)), (0x664, random.below(1200)), (0x62c, random.below(2)), (0x548, random.below(3)),
+            (0x448, random.below(9000)), (0x44c, random.below(9000)), (0x2708, random.below(2)), (0x6c0, random.below(2) << 16 | random.below(0x10000)), (0x4a8, 0), (0x530, 0),
+        ] {
+            set(at, value);
+        }
+        whole[0x1b74] = random.below(5) as u8;
+        for face in 0..5 {
+            whole[0x1b74 + 44 * face + 31] = random.below(12) as u8;
+        }
+        whole[0x2245] = random.below(6) as u8;
+        whole[0x224d] = random.below(6) as u8;
+    } else {
+        let picked = random.below(RECORDS.len() as u32) as usize;
+        whole[..RECORD_BYTES].copy_from_slice(&RECORDS[picked]);
+        // What the file does not hold, both sides may only ignore.
+        for hole in [0..0x424, 0x220c..0x2210, 0x2714..0x2718] {
+            for byte in &mut whole[hole] {
+                *byte = random.below(256) as u8;
+            }
+        }
+    }
+    // A still picture that is no scene of its own.
+    whole[0x78..0x7c].fill(0);
+    whole[0x4b4..0x4b8].copy_from_slice(&(0x21 + random.below(4)).to_le_bytes());
+    let changed = !random.one_in(8) || drawn;
+    if changed {
+        let film = random.pick(&FilmSimulation::ALL);
+        let mut step = || Step::ALL[random.below(5) as usize];
+        let settings = PictureSettings {
+            film, dynamic_range: DynamicRange::Percent100, highlight: HighlightTone(step()), shadow: ShadowTone(step()), color: Color(step()), sharpness: Sharpness(step()),
+            noise_reduction: NoiseReduction(step()),
+        };
+        let kelvin = random.pick(&Temperature::KELVIN);
+        let white_balance = random.pick(&[
+            WhiteBalance::Auto, WhiteBalance::Daylight, WhiteBalance::Shade, WhiteBalance::Fluorescent1, WhiteBalance::Fluorescent2, WhiteBalance::Fluorescent3, WhiteBalance::Incandescent,
+            WhiteBalance::Underwater, WhiteBalance::Custom, WhiteBalance::Temperature(Temperature::new(kelvin).unwrap()),
+        ]);
+        let changes = Changes {
+            push: Push::new(random.below(13) as i8 - 3).unwrap(), settings: PictureSettings { dynamic_range: random.pick(&DynamicRange::ALL), ..settings }, white_balance,
+            shift: [Shift::NONE; 2], color_space: ColorSpace::Srgb,
+        };
+        let record: &mut [u8; RECORD_BYTES] = (&mut whole[..RECORD_BYTES]).try_into().unwrap();
+        changes.apply(&Taken { orientation: Orientation::Level, dates: [[0; 20]; 2] }, record);
+        whole[0x4b4..0x4b8].copy_from_slice(&0x21u32.to_le_bytes());
+    }
+    let quarters = random.below(41);
+    let filtered = random.one_in(2);
+    stock.write_words(ADJUSTMENT_WORD, &[ADJUSTMENT]);
+    let record: &[u8; RECORD_BYTES] = (&whole[..RECORD_BYTES]).try_into().unwrap();
+    let owned = picture::settings(record).and_then(|settings| {
+        let shot = picture::shot(record)?;
+        let pass = Pass { noise_reduction: filtered, reduction: Reduction(quarters << 10) };
+        let parameters = Record::new(&settings, &shot, &pass, &Camera(stock));
+        // SAFETY: `Record` is `repr(C)`, 0x244 bytes, without padding.
+        Ok(unsafe { core::mem::transmute::<Record, [u32; PARAMETER_BYTES / 4]>(parameters) }.to_vec())
+    });
+    let run = || {
+        stock.write(RECORD, &whole);
+        stock.write_words(PARAMETERS, &[0; PARAMETER_BYTES / 4]);
+        stock.write_words(PACKET, &[0; 0x61]);
+        stock.call(0x00e5_5918, &[RECORD, PARAMETERS, PACKET, if filtered { FILTERED } else { 8 }, 0])?;
+        stock.write_words(PARAMETERS + 0xf0, &[quarters]);
+        stock.write_words(PARAMETERS + 0x140, &[0]);
+        stock.call(0x00e5_43b0, &[RECORD, if filtered { FILTERED } else { 8 }])?;
+        Ok(vec![stock.words(PARAMETERS, PARAMETER_BYTES / 4)])
+    };
+    let source = if drawn { "drawn" } else { "from a file" };
+    match owned {
+        Ok(words) => Case { input: format!("{source}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
+        Err(unknown) => Case { input: format!("{source}: {unknown:x?}"), owned: Err(()), stock: run() },
+    }
 }
 
 fn main() -> ExitCode {

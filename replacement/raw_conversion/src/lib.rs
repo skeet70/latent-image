@@ -1,5 +1,8 @@
-//! The settings of a RAW conversion, laid over the record of the picture that `xm1_raw_file` restored.
+//! A RAW conversion: the picture's record that `xm1_raw_file` restored, the settings laid over it, and what our development
+//! takes from it.
 #![no_std]
+
+pub mod picture;
 
 use xm1_develop_settings::settings::{DynamicRange, FilmSimulation, PictureSettings, Step};
 use xm1_raw_file::RECORD_BYTES;
