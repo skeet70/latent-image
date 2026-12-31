@@ -1,9 +1,9 @@
 use core::ptr::read_volatile;
 use input::ModePosition;
-use settings_table::{PropertyId, StoredCode};
+use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{BatteryFlags, Lever, LiveExposure, NotKept};
+use ui_screens::{BatteryFlags, DateTime, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, message::wake_application};
@@ -14,12 +14,18 @@ const LIVE: u32 = 0x0094_32a0;
 const DIAL: u32 = 0x0095_0424;
 /// The number of the screen that stock's interface task drew last.
 const STOCK_SCREEN: u32 = 0x015e_4b44;
+/// The self-timer's seconds, which stock's application task counts down.
+const TIMER: u32 = 0x0095_1530;
+/// A row of stock's input table.
+const LENS_PRESENT: u32 = 0x38;
 
 unsafe extern "C" {
     fn xm1_stock_property(property: u32, record: u32) -> u32;
     /// Whether a row of stock's input table is on.
     fn xm1_stock_input_is_on(code: u32) -> bool;
     fn xm1_stock_battery(flags: *mut u32);
+    /// Year since 2000, month, day, hour, minute and second.
+    fn xm1_stock_clock(fields: *mut [u8; 6]);
     fn xm1_stock_schedule_frame(slot: u32, completion: u32) -> i32;
 }
 
@@ -52,7 +58,10 @@ impl Body for Xm1 {
         match unsafe { stock::<u16>(STOCK_SCREEN) } {
             2 => StockScreen::Shooting,
             // While the camera focuses, and with its result.
-            4 | 39 => StockScreen::HalfPressed,
+            4 => StockScreen::Focusing,
+            39 => StockScreen::HalfPressed,
+            // Stock counts one more than it draws.
+            34 => StockScreen::Countdown(SecondsLeft(unsafe { stock::<u8>(TIMER) }.saturating_sub(1))),
             _ => StockScreen::Other,
         }
     }
@@ -62,10 +71,16 @@ impl Body for Xm1 {
     fn property(&self, property: PropertyId) -> StoredCode {
         StoredCode(unsafe { xm1_stock_property(property.0.into(), 0) } as u16)
     }
+    fn clock(&self) -> Option<DateTime> {
+        let mut fields = [0; 6];
+        unsafe { xm1_stock_clock(&mut fields) };
+        let [year, month, day, hour, minute, second] = fields;
+        DateTime::new(year, month, day, hour, minute, second)
+    }
     fn live(&self) -> LiveExposure {
-        const LENS_PRESENT: u32 = 0x38;
         const FLASH_RAISED: u32 = 0x1c;
         const FIXED_ISO: u32 = 0x0095_68b4;
+        const FILM: u32 = 0x0095_68b8;
         unsafe {
             LiveExposure {
                 shutter: stock(LIVE + 0xf4),
@@ -73,6 +88,7 @@ impl Body for Xm1 {
                 deviation: stock(LIVE + 0x108),
                 sensitivity: stock(LIVE + 0x168),
                 fixed_iso: stock(FIXED_ISO),
+                film: stock(FILM),
                 flash: if xm1_stock_input_is_on(FLASH_RAISED) { Lever::Raised } else { Lever::Lowered },
             }
         }
@@ -89,6 +105,20 @@ impl Body for Xm1 {
         /// The settings store's word. Without the store nothing is kept, and Wi-Fi code or a trap word stands there.
         const KEPT: u32 = 0x012f_8000;
         NotKept::from_word(unsafe { stock(KEPT) })
+    }
+    fn fault(&self) -> Option<Fault> {
+        /// The picture sequence's, through the uncached alias.
+        const SEQUENCE_STOP: u32 = 0x40f9_c720;
+        const WARNINGS: u32 = 0x0095_0118;
+        let low: u32 = unsafe { stock(WARNINGS) };
+        let high: u32 = unsafe { stock(WARNINGS + 4) };
+        let no_lens = || {
+            let needs_one = self.property(shoot_without_lens::ID) == shoot_without_lens::OFF;
+            (needs_one && !unsafe { xm1_stock_input_is_on(LENS_PRESENT) }).then_some(Fault::NoLens)
+        };
+        SequenceStop(unsafe { stock(SEQUENCE_STOP) }).fault()
+            .or_else(|| Warnings(u64::from(high) << 32 | u64::from(low)).fault())
+            .or_else(no_lens)
     }
     fn request(&mut self, request: Request) {
         application::REQUESTS.push(request.words());

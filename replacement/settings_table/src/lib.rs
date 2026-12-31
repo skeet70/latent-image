@@ -27,6 +27,8 @@ pub struct Setting {
     pub in_custom_record: bool,
     /// Stock does not reset it at every start.
     pub kept: bool,
+    /// The number by which stock's commit `0xd4fc74` and its table of rows know the setting. `None` where a dial sets it.
+    pub commit: Option<PropertyId>,
     /// The properties a commit of this one can set as well.
     pub companions: &'static [PropertyId],
 }

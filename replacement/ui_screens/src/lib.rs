@@ -5,6 +5,7 @@
 mod edit;
 mod fonts;
 mod live;
+mod menu;
 mod reading;
 mod screens;
 mod state;
@@ -13,8 +14,10 @@ mod theme;
 mod values;
 
 pub use edit::Effect;
-pub use live::{frames_word, BatteryFlags, LiveExposure};
+pub use live::{frames_word, BatteryFlags, LiveExposure, SequenceStop, Warnings};
+pub use menu::{ClockField, Group, Line, Menu, MenuFocus, Row, RowChange, RowLocked};
 pub use reading::ExposureMode;
 pub use state::*;
 pub use stored::{Change, Changes, Stored};
 pub use values::*;
+pub use xm1_clock_chip::calendar::{Counter, DateTime};

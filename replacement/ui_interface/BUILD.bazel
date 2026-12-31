@@ -15,6 +15,7 @@ xm1_rust_staticlib(
         "ui_control": "//replacement/ui_control:arm",
         "ui_screens": "//replacement/ui_screens:arm",
         "ui_session": "//replacement/ui_session:arm",
+        "xm1_clock_chip": "//replacement/clock_chip:arm",
     },
     rustc_flags = ["-C", "lto=fat"],
 )

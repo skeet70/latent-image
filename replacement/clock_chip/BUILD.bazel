@@ -16,6 +16,14 @@ xm1_rust_rlib(
 )
 
 genrule(
+    name = "host",
+    srcs = ["src/lib.rs"] + _SOURCES,
+    outs = ["libxm1_clock_chip.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=xm1_clock_chip --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+)
+
+genrule(
     name = "host-tests",
     srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
     outs = ["host-tests.passed"],

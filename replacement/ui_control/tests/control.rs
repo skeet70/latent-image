@@ -1,6 +1,7 @@
 use core::num::NonZeroU8;
 use input::*;
 use ui_control::*;
+use settings_table::{image_size, StoredCode};
 use ui_drawing::Short;
 use ui_screens::*;
 
@@ -11,7 +12,7 @@ fn settings(shooting: Shooting) -> Settings {
     Settings {
         shooting,
         gain: Gain::new(Sensitivity::Fixed(iso("400")), DynamicRange::Dr200).expect("an allowed range"),
-        auto_iso: AutoIso::new(iso("200"), iso("800"), ShutterSpeed::named("1/60").expect("a shutter speed")),
+        auto_iso: Some(AutoIso::new(iso("200"), iso("800"), ShutterSpeed::named("1/60").expect("a shutter speed"))),
         white_balance: WhiteBalance::Auto,
         focus: FocusMode::Area,
         metering: Metering::Multi,
@@ -37,13 +38,16 @@ struct Bench {
     relay: ShutterRelay,
     settings: Settings,
     fault: bool,
+    /// Every property's code.
+    stored: StoredCode,
+    clock: Option<DateTime>,
     now: u32,
     snapshot: Snapshot,
 }
 
 impl Bench {
     fn new(shooting: Shooting, snapshot: Snapshot) -> Self {
-        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, now: 1000, snapshot }
+        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, stored: StoredCode(0), clock: None, now: 1000, snapshot }
     }
     fn at_a() -> Self {
         Self::new(Shooting::Dial(aperture_priority()), QUIET)
@@ -55,7 +59,7 @@ impl Bench {
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fn_tile: Some(Tile::Sensitivity) };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fn_tile: Some(Tile::Sensitivity), clock: self.clock, stored: &|_| self.stored };
         let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
         Outcome { shutter, command }
     }
@@ -180,10 +184,56 @@ fn holding_q_switches_sunlight_mode_once() {
 }
 
 #[test]
-fn holding_menu_opens_stocks_menu_and_a_press_does_not() {
+fn a_press_opens_the_menu_and_its_rows_change_on_a_turn_or_on_ok() {
     let mut bench = Bench::at_a();
-    assert_eq!(bench.press(Key::MenuOk), None);
-    bench.press(Key::Q);
+    bench.stored = image_size::LARGE;
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Image)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Setting(Row::ImageSize))));
+    let smaller = Some(Command::Set(Row::ImageSize, image_size::MEDIUM));
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), None, "L is the largest");
+    assert_eq!(bench.turn(Dial::Main, Direction::Left, 1), smaller);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.press(Key::Left), None);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Setting(Row::ImageSize))));
+    bench.press(Key::MenuOk);
+    bench.press(Key::Left);
+    assert_eq!(bench.press(Key::MenuOk), smaller);
+    bench.press(Key::DispBack);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.view(), View::LiveView);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Group(Group::Image)));
+}
+
+#[test]
+fn the_clock_is_set_on_ok_and_a_day_too_many_becomes_the_month_s_last() {
+    let mut bench = Bench::at_a();
+    bench.clock = DateTime::new(27, 1, 31, 23, 59, 42);
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 1);
+    bench.press(Key::Right);
+    bench.press(Key::Up);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetClock(DateTime::new(28, 2, 29, 23, 59, 0).expect("a leap day"))));
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Clock)));
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Sub, Direction::Right, 9);
+    bench.turn(Dial::Main, Direction::Right, 1);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetClock(DateTime::new(27, 1, 31, 23, 0, 0).expect("a time"))));
+}
+
+#[test]
+fn holding_menu_opens_stocks_menu() {
+    let mut bench = Bench::at_a();
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
     bench.now += HOLD_TICKS;
     assert_eq!(bench.controller.poll(Tick(bench.now)), Some(Command::OpenMenu));

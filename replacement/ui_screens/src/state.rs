@@ -1,3 +1,4 @@
+use crate::menu::Menu;
 use crate::values::*;
 use ui_drawing::Short;
 
@@ -5,13 +6,19 @@ use ui_drawing::Short;
 pub enum Screen {
     LiveView(LiveView),
     Control(ControlScreen),
+    Menu(Menu),
     /// Over live view.
     FocusArea(FocusArea),
+    /// Over live view, while the self-timer runs.
+    Countdown(SecondsLeft),
     /// The mode dial is on a position this version does not shoot with.
     NotInThisVersion(ExcludedPosition),
     /// The mode dial's position is still not known one second after start.
     DialUnknown,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SecondsLeft(pub u8);
 
 /// What sets the exposure. `None` is not metered yet, or an aperture the lens does not report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,7 +37,13 @@ pub enum Shooting {
     /// C, with the bank of named settings.
     Custom { bank: Bank, exposure: Exposure },
     /// The camera sets the exposure and most values.
-    Automatic { program: AutomaticProgram, shutter: Option<ShutterSpeed>, aperture: Option<Aperture> },
+    Automatic {
+        program: AutomaticProgram,
+        shutter: Option<ShutterSpeed>,
+        aperture: Option<Aperture>,
+        /// The highest ISO that AUTO picks. SR+ has none to show.
+        iso_limit: Option<Iso>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,6 +177,8 @@ pub enum Focus {
     Auto { area: FocusArea, state: FocusState },
     /// The camera's own frame, which the display hardware lays over the screen.
     Overlaid,
+    /// SR+ chooses the place itself. A cross marks the centre, as stock does.
+    Chosen,
     Manual,
 }
 
@@ -223,7 +238,17 @@ pub enum Fault {
     NoLens,
     LensControlError,
     LensError,
+    /// Stock's "TURN OFF THE CAMERA", for faults it does not name.
+    TurnOff,
     BatteryExhausted,
+    /// A part of the image processing did not come back from its reset.
+    DeviceLost,
+    /// The rest end only with the battery out: the switch may not work any more.
+    ShutterFailed,
+    PictureLost,
+    LiveViewLost,
+    /// Nothing is written to this card until the next start.
+    CardDamaged,
 }
 
 /// The Control Screen's values. Brackets shoot without flash, so only single shots have a flash mode.
@@ -231,7 +256,8 @@ pub enum Fault {
 pub struct Settings {
     pub shooting: Shooting,
     pub gain: Gain,
-    pub auto_iso: AutoIso,
+    /// `None` where the program sets the ISO.
+    pub auto_iso: Option<AutoIso>,
     pub white_balance: WhiteBalance,
     pub focus: FocusMode,
     pub metering: Metering,
@@ -429,6 +455,7 @@ impl Settings {
         let exposure = match self.shooting {
             Shooting::Automatic { program, .. } => return match tile {
                 Tile::Bank | Tile::Drive | Tile::Format => None,
+                Tile::Focus if matches!(program, AutomaticProgram::Auto) => None,
                 Tile::Flash => self.flash_locked(),
                 _ => Some(Locked::Automatic(program)),
             },
@@ -456,7 +483,9 @@ impl Settings {
             Shooting::Automatic { .. } => None,
         };
         crate::stored::offered().filter(move |mode| match (mode, exposure) {
-            (FlashMode::Forced | FlashMode::Rear, _) | (_, None | Some(Exposure::Program { .. })) => true,
+            (FlashMode::Forced, _) | (FlashMode::Rear, Some(_)) | (_, Some(Exposure::Program { .. })) => true,
+            (FlashMode::Auto | FlashMode::Suppressed, None) => true,
+            (FlashMode::Slow | FlashMode::Rear, None) => false,
             (FlashMode::Slow, Some(exposure)) => matches!(exposure, Exposure::AperturePriority { .. }),
             (FlashMode::Auto | FlashMode::Suppressed, Some(_)) => false,
         })

@@ -17,8 +17,12 @@ const REPLACEMENTS: u32 = 16;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StockScreen {
     Shooting,
-    /// The shutter button is half pressed, and stock colours its focus frame by the result.
+    /// The shutter button is half pressed, and the camera has not finished focusing and metering.
+    Focusing,
+    /// It has, and stock colours its focus frame by the result.
     HalfPressed,
+    /// The self-timer runs, in stock's own counting.
+    Countdown(SecondsLeft),
     /// A menu, a message, playback or a picture being taken.
     Other,
 }
@@ -31,11 +35,15 @@ pub trait Body {
     fn stock_screen(&self) -> StockScreen;
     fn mode(&self) -> Option<ModePosition>;
     fn property(&self, property: PropertyId) -> StoredCode;
+    /// `None` for a date the clock cannot hold.
+    fn clock(&self) -> Option<DateTime>;
     fn live(&self) -> LiveExposure;
     /// A count of stock's record, by the index of `frames_word`.
     fn frames_left(&self, word: usize) -> u32;
     fn battery(&self) -> BatteryFlags;
     fn not_kept(&self) -> Option<NotKept>;
+    /// What stops the shutter, but for the battery.
+    fn fault(&self) -> Option<Fault>;
     fn request(&mut self, request: Request);
     fn set_screens(&mut self, screens: Screens);
     /// The focus frame that the display hardware lays over both stock's and the owned screens.
@@ -56,16 +64,23 @@ pub struct Session {
     replaced: Option<Change>,
 }
 
-/// How a position's values are read. `None` where stock's screens stay: C waits for the bank (#236), AUTO and SR+ for
-/// the values the camera chooses there. At a position with the notice nothing is shown of the values.
-const fn exposure_mode(mode: ModePosition) -> Option<ExposureMode> {
+enum Program {
+    Dial(ExposureMode),
+    Automatic(AutomaticProgram),
+}
+
+/// How a position's values are read. `None` where stock's screens stay: C waits for the bank (#236). At a position with the notice nothing is shown of the values.
+const fn program(mode: ModePosition) -> Option<Program> {
+    use Program::{Automatic, Dial};
     match mode {
         ModePosition::Program | ModePosition::Advanced | ModePosition::Scene | ModePosition::Portrait | ModePosition::Landscape
-        | ModePosition::Sport => Some(ExposureMode::Program),
-        ModePosition::Shutter => Some(ExposureMode::ShutterPriority),
-        ModePosition::Aperture => Some(ExposureMode::AperturePriority),
-        ModePosition::Manual => Some(ExposureMode::Manual),
-        ModePosition::Custom | ModePosition::Auto | ModePosition::SrAuto => None,
+        | ModePosition::Sport => Some(Dial(ExposureMode::Program)),
+        ModePosition::Shutter => Some(Dial(ExposureMode::ShutterPriority)),
+        ModePosition::Aperture => Some(Dial(ExposureMode::AperturePriority)),
+        ModePosition::Manual => Some(Dial(ExposureMode::Manual)),
+        ModePosition::Auto => Some(Automatic(AutomaticProgram::Auto)),
+        ModePosition::SrAuto => Some(Automatic(AutomaticProgram::SceneRecognition)),
+        ModePosition::Custom => None,
     }
 }
 
@@ -102,6 +117,11 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
             let code = match body.property(sunlight_mode::ID) { sunlight_mode::ON => sunlight_mode::OFF, _ => sunlight_mode::ON };
             Some(Request::Commit(Change { property: sunlight_mode::ID, code }))
         }
+        Command::Set(row, code) => row.change(code, settings).map(|change| match change {
+            RowChange::Property(change) => Request::Commit(change),
+            RowChange::Shape(size, aspect) => Request::SetPictureShape(size, aspect),
+        }),
+        Command::SetClock(time) => Some(Request::SetClock(time)),
         Command::OpenPlayback => Some(Request::OpenPlayback),
         Command::OpenMenu => Some(Request::OpenMenu),
     };
@@ -110,10 +130,24 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
     }
 }
 
+/// AUTO and SR+ choose their exposure at the half press. Stock's record keeps the last one after it.
+fn metered(settings: Settings, stock: StockScreen) -> Settings {
+    match settings.shooting {
+        Shooting::Automatic { program, iso_limit, .. } if stock != StockScreen::HalfPressed => Settings {
+            shooting: Shooting::Automatic { program, shutter: None, aperture: None, iso_limit },
+            gain: Gain::automatic(None),
+            ..settings
+        },
+        _ => settings,
+    }
+}
+
 /// The screen for `view`. `None` for one this version cannot fill.
 fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen) -> Option<Screen> {
+    let settings = &metered(*settings, stock);
     let level = body.battery().level();
     let battery = level.unwrap_or(Battery::Low);
+    let fault = level.is_none().then_some(Fault::BatteryExhausted).or_else(|| body.fault());
     let frames = FramesLeft::from_count(body.frames_left(frames_word(settings.format)));
     Some(match view {
         View::LiveView => Screen::LiveView(LiveView {
@@ -121,14 +155,15 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
             gain: settings.gain,
             battery,
             not_kept: body.not_kept(),
-            readiness: match level {
-                None => Readiness::Blocked(Fault::BatteryExhausted),
-                Some(_) => Readiness::Ready {
+            readiness: match fault {
+                Some(fault) => Readiness::Blocked(fault),
+                None => Readiness::Ready {
                     frames,
                     film: settings.film,
                     focus: match (settings.focus, stock) {
                         (FocusMode::Manual, _) => Focus::Manual,
-                        (_, StockScreen::HalfPressed) => Focus::Overlaid,
+                        (_, StockScreen::Focusing | StockScreen::HalfPressed) => Focus::Overlaid,
+                        _ if matches!(settings.shooting, Shooting::Automatic { program: AutomaticProgram::SceneRecognition, .. }) => Focus::Chosen,
                         (FocusMode::Area | FocusMode::Multi | FocusMode::Continuous, _) => {
                             Focus::Auto { area: focus_area(body), state: FocusState::Idle }
                         }
@@ -137,9 +172,10 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
             },
         }),
         View::Control(focus) => {
-            let card = if level.is_none() { CardStatus::Fault(Fault::BatteryExhausted) } else { CardStatus::Frames(frames) };
+            let card = fault.map_or(CardStatus::Frames(frames), CardStatus::Fault);
             Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
         }
+        View::Menu(focus) => Screen::Menu(Menu::read(focus, settings, body.clock(), |property| body.property(property))),
         View::FocusArea(area) => Screen::FocusArea(area),
         View::NotInThisVersion(position) => Screen::NotInThisVersion(position),
         View::DialUnknown => Screen::DialUnknown,
@@ -156,7 +192,7 @@ impl Session {
     pub fn next_refresh(&self, body: &impl Body, now: Tick) -> Option<u32> {
         match &self.controller {
             Some(controller) => Some(controller.next_poll(now).unwrap_or(REFRESH_TICKS).min(REFRESH_TICKS)),
-            None => (body.stock_screen() == StockScreen::Shooting && body.mode().and_then(exposure_mode).is_some()).then_some(REFRESH_TICKS),
+            None => (body.stock_screen() == StockScreen::Shooting && body.mode().and_then(program).is_some()).then_some(REFRESH_TICKS),
         }
     }
 
@@ -176,8 +212,9 @@ impl Session {
         }
         let Some(settings) = self.settings(body) else { return };
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), fn_tile: None };
-        if let Some(command) = controller.handle(event, &camera, || snapshot(body.mode())) {
+        let camera = Camera { settings: &settings, focus_area: focus_area(body), fn_tile: None, clock: body.clock(), stored: &|property| body.property(property) };
+        let command = controller.handle(event, &camera, || snapshot(body.mode()));
+        if let Some(command) = command {
             perform(body, &settings, command);
         }
     }
@@ -196,7 +233,8 @@ impl Session {
         let stock = body.stock_screen();
         match stock {
             StockScreen::Shooting if taken || body.is_ready() => {}
-            StockScreen::HalfPressed if taken => {}
+            StockScreen::Focusing | StockScreen::HalfPressed if taken => {}
+            StockScreen::Countdown(left) if taken => return Some(self.count_down(body, now, left)),
             _ => return None,
         }
         let mut settings = self.settings(body)?;
@@ -208,11 +246,14 @@ impl Session {
             settings = self.settings(body)?;
         }
         screen(body, view, &settings, stock)?.lay_out(&mut self.list);
-        // Stock switches its frame on again at each change of its screen.
-        if !taken || self.stock != stock {
-            body.switch_focus_rectangle(stock == StockScreen::HalfPressed && settings.focus != FocusMode::Manual);
-            self.stock = stock;
+        // Stock switches its frame on again at each change of its screen and of some settings.
+        let half_pressed = matches!(stock, StockScreen::Focusing | StockScreen::HalfPressed);
+        if !half_pressed || settings.focus == FocusMode::Manual {
+            body.switch_focus_rectangle(false);
+        } else if self.stock != stock {
+            body.switch_focus_rectangle(true);
         }
+        self.stock = stock;
         if !taken {
             self.committer.take(body.display(), now, &self.list);
         } else {
@@ -220,6 +261,17 @@ impl Session {
         }
         body.set_screens(Screens { up: true, shoots: shoots && body.battery().level().is_some() });
         Some(())
+    }
+
+    /// Stock keeps every control: it stops the timer and ends it with the picture.
+    fn count_down(&mut self, body: &mut impl Body, now: Tick, left: SecondsLeft) {
+        if !matches!(self.stock, StockScreen::Countdown(_)) {
+            body.switch_focus_rectangle(false);
+            body.set_screens(Screens::default());
+        }
+        self.stock = StockScreen::Countdown(left);
+        Screen::Countdown(left).lay_out(&mut self.list);
+        self.committer.show(body.display(), now, &self.list);
     }
 
     fn give_back(&mut self, body: &mut impl Body) {
@@ -237,9 +289,14 @@ impl Session {
     /// The settings at the dial's position, after replacing what this version leaves out. `None` where stock's screens
     /// stay or a replacement did not take.
     fn settings(&mut self, body: &mut impl Body) -> Option<Settings> {
-        let mode = body.mode().and_then(exposure_mode)?;
+        let program = body.mode().and_then(program)?;
         for _ in 0..REPLACEMENTS {
-            match Settings::read(mode, body.live(), |property| body.property(property)) {
+            let get = |property| body.property(property);
+            let read = match program {
+                Program::Dial(mode) => Settings::read(mode, body.live(), get),
+                Program::Automatic(program) => Settings::read_automatic(program, body.live(), get),
+            };
+            match read {
                 Ok(settings) => {
                     self.replaced = None;
                     return Some(settings);

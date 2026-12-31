@@ -1,5 +1,5 @@
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Change, FocusArea};
+use ui_screens::{Aspect, Change, Counter, DateTime, FocusArea, ImageSize, Stored};
 
 /// What the interface asks stock's application task to do, where stock's own menus change the settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,8 @@ pub enum Request {
     ShiftProgram(i8),
     /// The three properties of the focus area in one step.
     SetFocusArea(FocusArea),
+    SetPictureShape(ImageSize, Aspect),
+    SetClock(DateTime),
     OpenPlayback,
     OpenMenu,
 }
@@ -24,6 +26,8 @@ const PLAYBACK: u32 = 3;
 const MENU: u32 = 4;
 const APERTURE: u32 = 5;
 const SHIFT: u32 = 6;
+const SHAPE: u32 = 7;
+const CLOCK: u32 = 8;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -35,6 +39,8 @@ impl Request {
             Self::SetFocusArea(area) => {
                 [FOCUS, area.stored().iter().fold(0, |word, change| word << 8 | u32::from(change.code.0))]
             }
+            Self::SetPictureShape(size, aspect) => [SHAPE, u32::from(size.code().0) << 16 | u32::from(aspect.code().0)],
+            Self::SetClock(time) => [CLOCK, time.counter().seconds()],
             Self::OpenPlayback => [PLAYBACK, 0],
             Self::OpenMenu => [MENU, 0],
         }
@@ -55,6 +61,8 @@ impl Request {
                     _ => u8::MAX,
                 })))?)
             }
+            SHAPE => Self::SetPictureShape(ImageSize::from_code(StoredCode((word >> 16) as u16))?, Aspect::from_code(StoredCode(word as u16))?),
+            CLOCK => Self::SetClock(Counter::new(word)?.into()),
             PLAYBACK => Self::OpenPlayback,
             MENU => Self::OpenMenu,
             _ => return None,

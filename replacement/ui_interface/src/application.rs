@@ -2,8 +2,8 @@
 
 use core::sync::atomic::{AtomicI8, AtomicU32, AtomicU8, Ordering};
 use input::Tick;
-use settings_table::{flash_mode, focus_area_size, StoredCode};
-use ui_screens::{Change, FocusArea};
+use settings_table::{flash_mode, focus_area_size, image_size, PropertyId, StoredCode, SETTINGS};
+use ui_screens::{Aspect, Change, DateTime, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
 use crate::message::{wake_interface, CHANGED};
@@ -54,25 +54,38 @@ unsafe extern "C" {
     static xm1_stock_aperture_last: AtomicU8;
     static xm1_stock_aperture_first: AtomicU8;
     static xm1_stock_program_shift: AtomicI8;
+    /// The date and the time that the call below gives the clock, and that stock's own menu fills.
+    static mut xm1_stock_menu_date: MenuDate;
+    static mut xm1_stock_menu_time: [u8; 2];
+    fn xm1_stock_set_clock();
     fn xm1_stock_set_focus_column(from_centre: i32);
     fn xm1_stock_set_focus_row(from_centre: i32);
     fn xm1_stock_set_focus_size(size: u32);
 }
 
 fn commit(change: Change) {
-    /// Stock's commit and its table of rows know the flash mode by the number of its menu.
-    const FLASH_MENU: u32 = 0x1ee;
-    let property = if change.property == flash_mode::ID { FLASH_MENU } else { change.property.0.into() };
+    /// AUTO and SR+ keep a flash mode of their own.
+    const AUTOMATIC_FLASH: [PropertyId; 2] = [PropertyId(0x1ef), PropertyId(0x209)];
+    let menu = if AUTOMATIC_FLASH.contains(&change.property) { Some(&flash_mode::SETTING) } else { SETTINGS.get(change.property) };
+    let Some(property) = menu.and_then(|setting| setting.commit) else { return count_refusal() };
     let code = u32::from(change.code.0);
     // SAFETY: stock's menus make these calls in this task.
     unsafe {
-        let row = xm1_stock_convert(property, code, 1, 0);
+        let row = xm1_stock_convert(property.0.into(), code, 1, 0);
         if xm1_stock_convert_failed.load(Ordering::Relaxed) == 0 {
-            xm1_stock_commit(property, row);
+            xm1_stock_commit(property.0.into(), row);
         } else {
             count_refusal();
         }
     }
+}
+
+fn set_picture_shape(size: ImageSize, aspect: Aspect) {
+    /// Stock's table `0x7a00cc` holds four aspects for each size, and the first is not in its menu.
+    const ASPECTS: u32 = 4;
+    let row = u32::from(size.code().0) * ASPECTS + u32::from(aspect.code().0);
+    // SAFETY: stock's menu makes this call in this task.
+    unsafe { xm1_stock_commit(image_size::ID.0.into(), row) };
 }
 
 fn count_refusal() {
@@ -148,6 +161,23 @@ fn set_focus_area(area: FocusArea) {
     }
 }
 
+#[repr(C)]
+struct MenuDate {
+    year: u16,
+    month: u8,
+    day: u8,
+}
+
+fn set_clock(time: DateTime) {
+    let [year, month, day, hour, minute, _] = time.fields();
+    // SAFETY: stock's menu fills the two cells and makes this call in this task.
+    unsafe {
+        (&raw mut xm1_stock_menu_date).write_volatile(MenuDate { year: 2000 + u16::from(year), month, day });
+        (&raw mut xm1_stock_menu_time).write_volatile([hour, minute]);
+        xm1_stock_set_clock();
+    }
+}
+
 struct Application {
     gate: Gate,
     /// Codes stock is to get as if a key had posted them.
@@ -166,9 +196,11 @@ impl Application {
             match Request::from_words(REQUESTS.pop()?)? {
                 Request::Commit(change) => commit(change),
                 Request::SetFocusArea(area) => set_focus_area(area),
+                Request::SetPictureShape(size, aspect) => set_picture_shape(size, aspect),
                 Request::SetShutter(code) => set_shutter(code),
                 Request::StepAperture(steps) => step_aperture(steps),
                 Request::ShiftProgram(steps) => shift_program(steps),
+                Request::SetClock(time) => set_clock(time),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
                 Request::OpenMenu => self.due = [Some(StockCode::MENU_PRESSED), Some(StockCode::MENU_RELEASED)],
             }

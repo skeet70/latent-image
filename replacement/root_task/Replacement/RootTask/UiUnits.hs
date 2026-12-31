@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | The owned UI's units that are placed in free space of an image: the interface
 -- (`//replacement/ui_interface`) and the drawing measurement (`//replacement/ui_measure`).
 module Replacement.RootTask.UiUnits (interfaceChanges, StripUse (..), measureChanges) where
@@ -26,8 +28,7 @@ interfaceChanges elf parent = do
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
-  -- With SHOT0 the parent is known by that stage's send gate.
-  unless (wordAt parent saclacDispatch == 0xe92d4ff0) (Left "the parent's Root takes the full press and has no capture")
+  unless (wordAt parent saclacDispatch == 0xe92d4ff0 || takesShots) (Left "the parent's Root takes the full press and has no capture")
   let hooks = [frame, frame + 4 .. frame + 12]
   forM_ (unitSections elf) $ \s -> unless (inPlace s || (E.sectionAddress s, E.sectionSize s) == (frame, 16))
     (Left ("the unit leaves its place at " ++ hex (E.sectionAddress s)))
@@ -49,6 +50,8 @@ interfaceChanges elf parent = do
     receiveWord = 0xebd87095 -- bl 0x725318
     applicationReceive = 0xc23214
     saclacDispatch = 0xefca6c
+    -- Root's image names its capture in 16 characters.
+    takesShots = any (\text -> not (B.null (snd (B.breakSubstring text parent)))) ["XM1:shot=camera ", "XM1:shot=emulate"]
 
 -- | Whether the measurement finds its strip clear. `StripInUse` is the control for its refusal.
 data StripUse = StripClear | StripInUse deriving (Eq, Show)

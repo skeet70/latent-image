@@ -96,6 +96,28 @@ fn every_choice_of_every_editor_fits() {
 }
 
 #[test]
+fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
+    let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
+    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock => None });
+    for row in rows {
+        let setting = SETTINGS.get(row.property()).expect("a setting of the table");
+        let mut code = row.moved(StoredCode(u16::MAX), 0);
+        let mut offered = vec![code];
+        while row.moved(code, 1) != code {
+            code = row.moved(code, 1);
+            offered.push(code);
+        }
+        let allowed = (0..100).map(StoredCode).filter(|code| setting.allows(*code)).count();
+        assert!(offered.len() == allowed && offered.iter().all(|code| setting.allows(*code)), "{row:?} offers {offered:?}");
+        for code in offered {
+            let list = laid_out(&Screen::Menu(gallery::menu(base.settings(), MenuFocus::Editing(row, code))));
+            assert!(!list.overflowed(), "{row:?} leaves shapes out");
+            assert_eq!(overrun(&list), None, "{row:?}: a text leaves its line");
+        }
+    }
+}
+
+#[test]
 fn a_state_shows_only_when_it_is_not_the_default() {
     let standard = texts(&example("live-view-standard"));
     assert!(standard.contains(&"VELVIA".into()) && standard.contains(&"DR200".into()));
@@ -189,7 +211,7 @@ impl Properties {
         }
     }
     fn read(&self, mode: ExposureMode) -> Result<Settings, Change> {
-        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400, fixed_iso: 0, flash: Lever::Raised };
+        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised };
         Settings::read(mode, live, |property| self.0[&property.0])
     }
 }
@@ -228,17 +250,35 @@ fn the_flash_offers_the_modes_of_the_position_and_none_while_it_is_down() {
     assert_eq!(offered(ExposureMode::AperturePriority), editors(&[Forced, Slow, Rear]));
     assert_eq!(offered(ExposureMode::ShutterPriority), editors(&[Forced, Rear]));
     assert_eq!(offered(ExposureMode::Manual), editors(&[Forced, Rear]));
-    let down = LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso: 0, flash: Lever::Lowered };
+    let down = LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso: 0, film: 0, flash: Lever::Lowered };
     let properties = Properties::new();
     let settings = Settings::read(ExposureMode::Program, down, |property| properties.0[&property.0]).expect("the defaults");
     assert_eq!(Editor::open(&settings, Tile::Flash), None);
+}
+
+/// Stock at AUTO: 2 in the word while its screen showed AUTO 800, and a flash mode of its own.
+#[test]
+fn the_automatic_programs_leave_the_focus_the_files_and_the_flash_to_choose() {
+    let mut properties = Properties::new();
+    properties.0.insert(0x1ef, StoredCode(1));
+    properties.0.insert(0x209, StoredCode(0));
+    let live = LiveExposure { shutter: 400, aperture: 0, deviation: 0, sensitivity: 0, fixed_iso: 2, film: 0, flash: Lever::Raised };
+    let read = |program| Settings::read_automatic(program, live, |property| properties.0[&property.0]).expect("the defaults");
+    let auto = read(AutomaticProgram::Auto);
+    let Shooting::Automatic { iso_limit, .. } = auto.shooting else { panic!("an automatic program") };
+    assert_eq!(iso_limit, Iso::named("800"));
+    assert_eq!(Editor::open(&auto, Tile::Flash), Some(Editor::Flash(FlashMode::Forced)));
+    let open = |settings: &Settings, tiles: [Tile; 6]| tiles.map(|tile| Editor::open(settings, tile).is_some());
+    let tiles = [Tile::Focus, Tile::Format, Tile::WhiteBalance, Tile::Sensitivity, Tile::Film, Tile::Exposure];
+    assert_eq!(open(&auto, tiles), [true, true, false, false, false, false]);
+    assert_eq!(open(&read(AutomaticProgram::SceneRecognition), tiles), [false, true, false, false, false, false]);
 }
 
 /// Stock's DR bracket showed ISO 800 over a stored ISO 200, with 16 in the word.
 #[test]
 fn the_iso_in_use_is_shown_where_stock_raised_it() {
     let properties = Properties::new();
-    let live = |fixed_iso| LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso, flash: Lever::Lowered };
+    let live = |fixed_iso| LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso, film: 0, flash: Lever::Lowered };
     for (word, name) in [(10, "200"), (13, "400"), (16, "800"), (25, "6400")] {
         let settings = Settings::read(ExposureMode::ShutterPriority, live(word), |property| properties.0[&property.0]).expect("the defaults");
         assert_eq!(settings.gain.sensitivity(), Sensitivity::Fixed(Iso::named(name).expect("a step")));
@@ -261,7 +301,7 @@ fn codes_this_version_leaves_out_are_replaced_until_the_settings_can_be_read() {
 /// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.
 #[test]
 fn stocks_live_words_read_as_its_screen_shows_them() {
-    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200, fixed_iso: 0, flash: Lever::Raised };
+    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200, fixed_iso: 0, film: 0, flash: Lever::Raised };
     assert_eq!(live.shutter(), ShutterSpeed::named("1/60"));
     assert_eq!(live.aperture(), Aperture::named("F3.5"));
     assert_eq!(live.deviation(), Stops::from_thirds(-4));
@@ -274,8 +314,18 @@ fn stocks_live_words_read_as_its_screen_shows_them() {
 
 #[test]
 fn a_live_word_outside_the_steps_shows_no_value() {
-    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0, fixed_iso: 0, flash: Lever::Raised };
+    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0, fixed_iso: 0, film: 0, flash: Lever::Raised };
     assert_eq!((live.shutter(), live.aperture(), live.deviation(), live.sensitivity()), (None, None, None, None));
+}
+
+/// Stock's word on a card with an error, read on the body: warning 0x13.
+#[test]
+fn stocks_warnings_name_the_fault_and_the_gravest_comes_first() {
+    assert_eq!(Warnings(0).fault(), None);
+    assert_eq!(Warnings(0x0008_0000).fault(), Some(Fault::CardError));
+    assert_eq!(Warnings(1 << 0x11).fault(), Some(Fault::NoCard));
+    assert_eq!(Warnings(1 << 0x11 | 1 << 0x1b).fault(), Some(Fault::LensControlError));
+    assert_eq!(Warnings(1 << 0x27 | 1 << 0x08).fault(), None);
 }
 
 #[test]

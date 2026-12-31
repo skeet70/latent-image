@@ -29,6 +29,8 @@ struct Camera {
     shift: i8,
     screens: Screens,
     focus_rectangle: bool,
+    fault: Option<Fault>,
+    clock: Option<DateTime>,
     stock_draws: u32,
     buffers: [Pixels; 2],
     front: BufferIndex,
@@ -39,19 +41,24 @@ struct Camera {
 }
 
 const DRIVE: u16 = 0x1b1;
+const AUTO_FLASH: u16 = 0x1ef;
+const IMAGE_SIZE: u16 = 0xf6;
+const ASPECT: u16 = 0xf9;
 const WHITE_BALANCE: u16 = 0xed;
 const SHUTTER_PRIORITY: u16 = 0x1ce;
 
 impl Camera {
     fn new(mode: ModePosition) -> Self {
         Self {
-            properties: SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).collect(),
+            properties: SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).chain([(AUTO_FLASH, StoredCode(0))]).collect(),
             mode,
             stock: StockScreen::Shooting,
             burst_stays: false,
             shift: 0,
             screens: Screens::default(),
             focus_rectangle: true,
+            fault: None,
+            clock: DateTime::new(26, 12, 30, 21, 45, 10),
             stock_draws: 0,
             buffers: [blank(), blank()],
             front: BufferIndex::First,
@@ -131,14 +138,20 @@ impl Body for Camera {
     fn property(&self, property: PropertyId) -> StoredCode {
         self.properties[&property.0]
     }
+    fn clock(&self) -> Option<DateTime> {
+        self.clock
+    }
     fn live(&self) -> LiveExposure {
-        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, flash: Lever::Raised }
+        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised }
     }
     fn frames_left(&self, _: usize) -> u32 {
         512
     }
     fn battery(&self) -> BatteryFlags {
         BatteryFlags(0)
+    }
+    fn fault(&self) -> Option<Fault> {
+        self.fault
     }
     fn not_kept(&self) -> Option<NotKept> {
         None
@@ -160,6 +173,12 @@ impl Body for Camera {
                     self.properties.insert(change.property.0, change.code);
                 }
             }
+            Request::SetPictureShape(size, aspect) => {
+                self.focus_rectangle = true;
+                self.properties.insert(IMAGE_SIZE, size.code());
+                self.properties.insert(ASPECT, aspect.code());
+            }
+            Request::SetClock(time) => self.clock = Some(time),
             Request::OpenPlayback => self.stock = StockScreen::Other,
             Request::OpenMenu => self.stock = StockScreen::Other,
         }
@@ -244,6 +263,50 @@ fn a_half_press_keeps_the_screen_and_shows_the_camera_s_focus_frame() {
 }
 
 #[test]
+fn auto_shows_the_chosen_exposure_only_while_the_button_is_held() {
+    let mut bench = Bench::new(ModePosition::Auto);
+    bench.settle();
+    let idle = bench.camera.panel().clone();
+    let mut seen = |stock| {
+        bench.camera.stock = stock;
+        bench.settle();
+        bench.camera.panel().clone()
+    };
+    let focusing = seen(StockScreen::Focusing);
+    assert!(seen(StockScreen::HalfPressed) != focusing, "no exposure after metering");
+    assert!(seen(StockScreen::Shooting) == idle, "an old exposure stays");
+}
+
+#[test]
+fn a_fault_is_shown_until_it_ends_and_stock_still_gets_the_shutter() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let idle = bench.camera.live_view();
+    bench.camera.fault = Some(Fault::CardFull);
+    bench.settle();
+    assert!(bench.camera.panel() != &idle);
+    assert_eq!(bench.camera.screens, OURS);
+    bench.camera.fault = None;
+    bench.settle();
+    assert!(bench.camera.panel() == &idle);
+}
+
+#[test]
+fn the_self_timer_is_shown_and_stock_has_every_control_while_it_runs() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let idle = bench.camera.live_view();
+    for seconds in [9, 8] {
+        bench.camera.stock = StockScreen::Countdown(SecondsLeft(seconds));
+        bench.settle();
+        assert!(bench.camera.panel() == &picture(&Screen::Countdown(SecondsLeft(seconds))));
+        assert_eq!(bench.camera.screens, STOCK);
+    }
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
+    assert!(bench.camera.panel() == &idle);
+}
+
+#[test]
 fn holding_menu_gives_stock_the_display_until_its_menu_closes() {
     let mut bench = Bench::new(ModePosition::Program);
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
@@ -255,6 +318,23 @@ fn holding_menu_gives_stock_the_display_until_its_menu_closes() {
     bench.settle();
     assert_eq!(bench.camera.screens, OURS);
     assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn the_menu_sets_the_size_and_the_aspect_each_without_the_other() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let shape = |bench: &Bench| [IMAGE_SIZE, ASPECT].map(|property| bench.camera.properties[&property]);
+    let [size, aspect] = shape(&bench);
+    for key in [Key::MenuOk, Key::Right, Key::Right, Key::MenuOk, Key::MenuOk, Key::Left, Key::MenuOk] {
+        bench.press(key);
+    }
+    let [smaller, same] = shape(&bench);
+    assert!(smaller != size && same == aspect);
+    for key in [Key::Down, Key::MenuOk, Key::Right, Key::MenuOk] {
+        bench.press(key);
+    }
+    assert!(shape(&bench)[0] == smaller && shape(&bench)[1] != aspect);
+    assert!(!bench.camera.focus_rectangle, "stock's frame lies over the menu");
 }
 
 #[test]

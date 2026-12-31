@@ -252,6 +252,10 @@ pub struct Gain {
 pub struct RangeNeeds(pub Iso);
 
 impl Gain {
+    /// AUTO's and SR+'s.
+    pub const fn automatic(picked: Option<Iso>) -> Self {
+        Self { sensitivity: Sensitivity::Auto { picked }, range: DynamicRange::Auto }
+    }
     pub fn new(sensitivity: Sensitivity, range: DynamicRange) -> Result<Self, RangeNeeds> {
         const ISO_400: Iso = Iso::at(4);
         const ISO_800: Iso = Iso::at(7);

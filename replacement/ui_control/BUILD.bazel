@@ -15,6 +15,7 @@ xm1_rust_rlib(
         "settings_table": "//replacement/settings_table:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
         "ui_screens": "//replacement/ui_screens:arm",
+        "xm1_clock_chip": "//replacement/clock_chip:arm",
     },
     visibility = ["//visibility:public"],
 )
@@ -24,6 +25,7 @@ _HOST_CRATES = {
     "settings_table": "//replacement/settings_table:host",
     "ui_drawing": "//replacement/ui_drawing:host",
     "ui_screens": "//replacement/ui_screens:host",
+    "xm1_clock_chip": "//replacement/clock_chip:host",
 }
 _HOST_DEPS = _HOST_CRATES.values()
 _HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C debug-assertions=on " + "".join([

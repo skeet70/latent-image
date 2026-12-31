@@ -15,21 +15,22 @@ xm1_rust_rlib(
     rlib_deps = {
         "settings_table": "//replacement/settings_table:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
+        "xm1_clock_chip": "//replacement/clock_chip:arm",
     },
     visibility = ["//visibility:public"],
 )
 
 genrule(
     name = "host",
-    srcs = ["src/lib.rs", _FACES, "//replacement/settings_table:host", "//replacement/ui_drawing:host"] + _MODULES,
+    srcs = ["src/lib.rs", _FACES, "//replacement/settings_table:host", "//replacement/ui_drawing:host", "//replacement/clock_chip:host"] + _MODULES,
     outs = ["libui_screens.rlib"],
-    cmd = "UI_FONTS_RS=$$PWD/$(location %s) $(location @lab_rustc//:bin/rustc) --crate-name=ui_screens --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) $(location src/lib.rs) -o $@" % _FACES,
+    cmd = "UI_FONTS_RS=$$PWD/$(location %s) $(location @lab_rustc//:bin/rustc) --crate-name=ui_screens --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern xm1_clock_chip=$(location //replacement/clock_chip:host) $(location src/lib.rs) -o $@" % _FACES,
     tools = ["@lab_rustc//:bin/rustc"],
     visibility = ["//visibility:public"],
 )
 
-_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern ui_screens=$(location :host) "
-_HOST_DEPS = [":host", "//replacement/settings_table:host", "//replacement/ui_drawing:host", "//replacement/ui_drawing:host/png.rs"] + glob(["examples/*.rs"])
+_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern xm1_clock_chip=$(location //replacement/clock_chip:host) -Ldependency=$$(dirname $(location //replacement/clock_chip:host)) --extern ui_screens=$(location :host) "
+_HOST_DEPS = [":host", "//replacement/clock_chip:host", "//replacement/settings_table:host", "//replacement/ui_drawing:host", "//replacement/ui_drawing:host/png.rs"] + glob(["examples/*.rs"])
 
 genrule(
     name = "ui-shots-build",

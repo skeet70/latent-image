@@ -195,7 +195,7 @@ impl Settings {
             Editor::Aperture(value) => at(if manual { table::aperture_manual::ID } else { table::aperture_priority::ID }, value),
             Editor::Shutter(value) => at(if manual { table::shutter_manual::ID } else { table::shutter_priority::ID }, value),
             Editor::Sensitivity(IsoChoice::Fixed(iso)) => of(iso),
-            Editor::Sensitivity(IsoChoice::Auto) => Some(Change { property: table::iso::ID, code: self.auto_iso.limit_code() }),
+            Editor::Sensitivity(IsoChoice::Auto) => self.auto_iso.map(|auto| Change { property: table::iso::ID, code: auto.limit_code() }),
             Editor::Exposure(value) => of(value),
             Editor::Metering(value) => of(value),
             Editor::Drive(value) => of(value),

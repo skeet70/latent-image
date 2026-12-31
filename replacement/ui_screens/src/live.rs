@@ -1,8 +1,8 @@
 //! The values stock's record task keeps for the shooting screen, in its record at `0x9432a0`. The units are read from
 //! stock's drawers: shutter `0x1148378`, aperture `0x1143d10`, M's scale `0x11417b4`, ISO `0x1146cf0`, counts `0x11058f0`.
 
-use crate::state::{Battery, FramesLeft, Lever};
-use crate::values::{Aperture, Aspect, Choice, ImageFormat, ImageSize, Iso, JpegQuality, ShutterSpeed, Stops};
+use crate::state::{Battery, Fault, FramesLeft, Lever};
+use crate::values::{Aperture, Aspect, Choice, FilmSimulation, ImageFormat, ImageSize, Iso, JpegQuality, ShutterSpeed, Stops};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LiveExposure {
@@ -14,8 +14,11 @@ pub struct LiveExposure {
     pub deviation: i8,
     /// `+0x168`: the ISO of the last metering.
     pub sensitivity: u16,
-    /// `0x9568b4`: the fixed ISO in use, in thirds of a stop. 10 is ISO 200.
+    /// `0x9568b4`: the fixed ISO in use, in thirds of a stop. 10 is ISO 200, and 1 to 5 are AUTO up to 400, 800, 1600, 3200
+    /// and 6400.
     pub fixed_iso: u32,
+    /// `0x9568b8`: the film simulation in use.
+    pub film: u32,
     pub flash: Lever,
 }
 
@@ -33,6 +36,21 @@ impl LiveExposure {
     }
     pub fn deviation(self) -> Option<Stops> {
         Stops::from_thirds(self.deviation)
+    }
+    pub fn auto_iso_limit(self) -> Option<Iso> {
+        let limit = 200 << self.fixed_iso.min(6);
+        Iso::ALL.iter().copied().find(|iso| (1..=5).contains(&self.fixed_iso) && iso.number() == limit)
+    }
+    /// 1 has not been seen: it is the one film simulation left for it.
+    pub fn film(self) -> Option<FilmSimulation> {
+        Some(match self.film {
+            0 => FilmSimulation::Provia,
+            1 => FilmSimulation::Astia,
+            3 => FilmSimulation::Velvia,
+            4 => FilmSimulation::Monochrome,
+            5 => FilmSimulation::Sepia,
+            _ => return None,
+        })
     }
     /// `None` below ISO 200 and above 6400, where stock counts otherwise.
     pub fn fixed_iso(self) -> Option<Iso> {
@@ -72,6 +90,48 @@ impl FramesLeft {
     /// Stock counts to 99999.
     pub fn from_count(count: u32) -> Self {
         Self(count.min(Self::MOST.into()) as u16)
+    }
+}
+
+/// The warnings stock has raised, a bit for each number: `0x950118`. Stock draws their texts in `0x112ede0`, over its own
+/// live view only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Warnings(pub u64);
+
+impl Warnings {
+    /// Stock's numbers for each fault, the gravest first. The later numbers are those of its other screens.
+    const FAULTS: [(Fault, &'static [u8]); 10] = [
+        (Fault::TurnOff, &[0x16, 0x17, 0x18, 0x19]),
+        (Fault::LensError, &[0x1a]),
+        (Fault::LensControlError, &[0x1b]),
+        (Fault::WriteError, &[0x1d, 0x29, 0x32]),
+        (Fault::CardError, &[0x13, 0x2e]),
+        (Fault::CardNotInitialized, &[0x12]),
+        (Fault::CardProtected, &[0x1e]),
+        (Fault::CardFull, &[0x14, 0x2f, 0x30]),
+        (Fault::FrameNumbersFull, &[0x15, 0x28, 0x31]),
+        (Fault::NoCard, &[0x11, 0x1c, 0x2d]),
+    ];
+
+    pub fn fault(self) -> Option<Fault> {
+        let raised = |number: &u8| self.0 >> number & 1 != 0;
+        Self::FAULTS.iter().find(|(_, numbers)| numbers.iter().any(raised)).map(|(fault, _)| *fault)
+    }
+}
+
+/// Why the picture sequence takes no more pictures. An image without it has code at the word's place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceStop(pub u32);
+
+impl SequenceStop {
+    pub const fn fault(self) -> Option<Fault> {
+        match self.0 {
+            1 => Some(Fault::ShutterFailed),
+            2 => Some(Fault::PictureLost),
+            3 => Some(Fault::LiveViewLost),
+            4 => Some(Fault::DeviceLost),
+            _ => None,
+        }
     }
 }
 

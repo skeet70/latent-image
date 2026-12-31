@@ -11,7 +11,8 @@ pub use shutter::{ShutterCommands, ShutterRelay};
 
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
-use ui_screens::{ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
+use settings_table::{PropertyId, StoredCode};
+use ui_screens::{ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -24,6 +25,9 @@ pub enum Command {
     ShiftProgram(i8),
     SetFocusArea(FocusArea),
     ToggleSunlight,
+    /// A row of the menu and its new code.
+    Set(Row, StoredCode),
+    SetClock(DateTime),
     OpenPlayback,
     /// Stock's menu, for what the owned screens do not have yet.
     OpenMenu,
@@ -35,6 +39,9 @@ pub struct Camera<'a> {
     pub focus_area: FocusArea,
     /// The tile that stock's record gives the Fn key, where it has one.
     pub fn_tile: Option<Tile>,
+    /// `None` if the clock was never set.
+    pub clock: Option<DateTime>,
+    pub stored: &'a dyn Fn(PropertyId) -> StoredCode,
 }
 
 /// What the display shows. The caller fills in the values.
@@ -46,6 +53,7 @@ pub enum View {
     NotInThisVersion(ExcludedPosition),
     LiveView,
     Control(ControlFocus),
+    Menu(MenuFocus),
     FocusArea(FocusArea),
 }
 
@@ -53,6 +61,7 @@ pub enum View {
 enum Place {
     LiveView,
     Control(ControlFocus),
+    Menu(MenuFocus),
     FocusArea(FocusArea),
 }
 
@@ -61,6 +70,7 @@ pub struct Controller {
     mode: Option<ModePosition>,
     place: Place,
     left_on: OpenTile,
+    group_left_on: Group,
     holding: Holding,
     /// Down since before the interface could see them; they do nothing until released.
     stale: KeySet,
@@ -106,6 +116,7 @@ impl Controller {
             mode: snapshot.mode,
             place: Place::LiveView,
             left_on: OpenTile::FIRST,
+            group_left_on: Group::Exposure,
             holding: Holding::Nothing,
             stale: snapshot.keys,
         }
@@ -124,6 +135,7 @@ impl Controller {
                 (Some(position), _) => View::NotInThisVersion(position),
                 (None, Place::LiveView) => View::LiveView,
                 (None, Place::Control(focus)) => View::Control(focus),
+                (None, Place::Menu(focus)) => View::Menu(focus),
                 (None, Place::FocusArea(area)) => View::FocusArea(area),
             },
         }
@@ -170,7 +182,7 @@ impl Controller {
                 self.mode = Some(mode);
                 self.place = match self.place {
                     Place::Control(focus) => Place::Control(ControlFocus::Tile(self.reachable(focus.tile(), mode))),
-                    Place::LiveView | Place::FocusArea(_) => Place::LiveView,
+                    Place::LiveView | Place::FocusArea(_) | Place::Menu(_) => Place::LiveView,
                 };
                 None
             }
@@ -178,7 +190,10 @@ impl Controller {
             InputKind::Turn { dial, direction, steps } if shoots => self.turn(dial, signed(direction, steps.get()), camera),
             InputKind::Turn { .. } => None,
             InputKind::Key(key, change) => match self.acts(key, change, event.at) {
-                Some(change) if shoots => self.key(key, change, camera),
+                Some(change) if shoots => match self.place {
+                    Place::Menu(focus) if key != Key::Play => self.menu_key(focus, key, camera),
+                    _ => self.key(key, change, camera),
+                },
                 Some(KeyChange::Pressed) if key == Key::Play => Some(Command::OpenPlayback),
                 _ => None,
             },
@@ -248,6 +263,31 @@ impl Controller {
                 self.edit(editor.moved(settings, steps));
                 None
             }
+            (Place::Menu(MenuFocus::Group(group)), _) => {
+                self.place = Place::Menu(MenuFocus::Group(group.along(steps)));
+                None
+            }
+            (Place::Menu(MenuFocus::Line(line)), Dial::Sub) => {
+                self.place = Place::Menu(MenuFocus::Line(line.along(steps)));
+                None
+            }
+            (Place::Menu(MenuFocus::Line(Line::Setting(row))), Dial::Main) if row.locked(settings).is_none() => {
+                let code = (camera.stored)(row.property());
+                let next = row.moved(code, steps);
+                (next != code).then_some(Command::Set(row, next))
+            }
+            (Place::Menu(MenuFocus::Line(_)), Dial::Main) => None,
+            (Place::Menu(MenuFocus::Editing(row, code)), _) => {
+                self.place = Place::Menu(MenuFocus::Editing(row, row.moved(code, steps)));
+                None
+            }
+            (Place::Menu(MenuFocus::Clock(field, time)), dial) => {
+                self.place = Place::Menu(match dial {
+                    Dial::Sub => MenuFocus::Clock(field.along(steps), time),
+                    Dial::Main => MenuFocus::Clock(field, field.moved(time, steps)),
+                });
+                None
+            }
             (Place::FocusArea(area), Dial::Sub) => {
                 self.place = Place::FocusArea(moves::resized(area, steps));
                 None
@@ -279,6 +319,7 @@ impl Controller {
         match self.place {
             Place::LiveView if !repeated => match key {
                 Key::Q => self.focus(match settings.shooting { Shooting::Custom { .. } => Tile::Bank, _ => self.left_on.tile() }),
+                Key::MenuOk => self.place = Place::Menu(MenuFocus::Group(self.group_left_on)),
                 Key::Up => self.place = Place::FocusArea(camera.focus_area),
                 Key::Right => self.open(settings, Tile::WhiteBalance),
                 Key::Down => self.open(settings, Tile::Drive),
@@ -317,8 +358,59 @@ impl Controller {
                 Key::DispBack => self.place = Place::FocusArea(FocusArea::CENTRE.sized(area.size)),
                 _ => self.place = Place::FocusArea(moves::shifted(area, key)),
             },
-            Place::LiveView | Place::Control(ControlFocus::Tile(_)) => {}
+            Place::LiveView | Place::Control(ControlFocus::Tile(_)) | Place::Menu(_) => {}
         }
+        None
+    }
+
+    fn menu_key(&mut self, focus: MenuFocus, key: Key, camera: &Camera) -> Option<Command> {
+        let next = match (focus, key) {
+            (MenuFocus::Group(group), Key::Left) => MenuFocus::Group(group.along(-1)),
+            (MenuFocus::Group(group), Key::Right) => MenuFocus::Group(group.along(1)),
+            (MenuFocus::Group(group), Key::Up) => MenuFocus::Group(group.across(-1)),
+            (MenuFocus::Group(group), Key::Down) => MenuFocus::Group(group.across(1)),
+            (MenuFocus::Group(group), Key::MenuOk | Key::SubDial) => {
+                self.group_left_on = group;
+                MenuFocus::Line(*group.lines().first()?)
+            }
+            (MenuFocus::Group(group), Key::DispBack) => {
+                self.group_left_on = group;
+                self.place = Place::LiveView;
+                return None;
+            }
+            (MenuFocus::Line(line), Key::Up) => MenuFocus::Line(line.along(-1)),
+            (MenuFocus::Line(line), Key::Down) => MenuFocus::Line(line.along(1)),
+            (MenuFocus::Line(Line::Setting(row)), Key::MenuOk | Key::SubDial) if row.locked(camera.settings).is_none() => {
+                MenuFocus::Editing(row, (camera.stored)(row.property()))
+            }
+            (MenuFocus::Line(Line::Clock), Key::MenuOk | Key::SubDial) => {
+                const NEVER_SET: DateTime = match DateTime::new(27, 1, 1, 12, 0, 0) { Some(time) => time, None => panic!("a date") };
+                MenuFocus::Clock(ClockField::Year, camera.clock.unwrap_or(NEVER_SET))
+            }
+            (MenuFocus::Line(line), Key::DispBack) => MenuFocus::Group(line.group()),
+            (MenuFocus::Clock(field, time), Key::Left) => MenuFocus::Clock(field.along(-1), time),
+            (MenuFocus::Clock(field, time), Key::Right) => MenuFocus::Clock(field.along(1), time),
+            (MenuFocus::Clock(field, time), Key::Up) => MenuFocus::Clock(field, field.moved(time, 1)),
+            (MenuFocus::Clock(field, time), Key::Down) => MenuFocus::Clock(field, field.moved(time, -1)),
+            (MenuFocus::Clock(_, time), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::Clock));
+                return Some(Command::SetClock(time));
+            }
+            (MenuFocus::Clock(..), Key::DispBack) => MenuFocus::Line(Line::Clock),
+            (MenuFocus::Editing(row, code), Key::Left | Key::Down) => MenuFocus::Editing(row, row.moved(code, -1)),
+            (MenuFocus::Editing(row, code), Key::Right | Key::Up) => MenuFocus::Editing(row, row.moved(code, 1)),
+            (MenuFocus::Editing(row, code), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::Setting(row)));
+                return Some(Command::Set(row, code));
+            }
+            (MenuFocus::Editing(row, _), Key::DispBack) => MenuFocus::Line(Line::Setting(row)),
+            (_, Key::Q) => {
+                self.focus(self.left_on.tile());
+                return None;
+            }
+            _ => focus,
+        };
+        self.place = Place::Menu(next);
         None
     }
 }
