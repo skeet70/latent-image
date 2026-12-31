@@ -214,7 +214,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
             readout.mode = state.read_mode.get();
             readout.window = [state.output.window[0].get(), state.output.window[1].get()];
         });
-        self.follow_aperture();
+        self.settle_exposure();
         let (read, shown) = self.change_readout(|readout| {
             services.stamp(readout);
             readout.output_flags = state.picture.output_flags.get();
@@ -282,9 +282,12 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     /// Not inlined, as `change_readout`.
     #[inline(never)]
-    pub(crate) fn follow_aperture(&self) {
+    /// The controller's exposure with the aperture as it stands. A sensor mode with overlapping frames becomes the ordinary one: this unit
+    /// has no pools for the second frame.
+    pub(crate) fn settle_exposure(&self) {
         let services = &self.services;
         let mut exposure = services.exposure();
+        if services.mode_overlaps(exposure.mode) { exposure.mode = SensorMode::METERED; }
         exposure.aperture_index = services.aperture_index();
         exposure.aperture_position = services.aperture_position();
         services.set_exposure(&exposure);

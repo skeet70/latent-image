@@ -149,11 +149,6 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     /// Live view again as it was before the last stop, with what the controller was told meanwhile.
     fn resume(&self, started: Callback) {
         let state = self.state;
-        let mut exposure = self.services.exposure();
-        if self.services.mode_overlaps(exposure.mode) {
-            exposure.mode = SensorMode::METERED;
-            self.services.set_exposure(&exposure);
-        }
         let readout = self.services.readout();
         state.channel.processing_option.set(readout.processing_option);
         state.channel.scan_limit.set(readout.scan_limit);
@@ -255,7 +250,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     /// Gives the controller the first two buffers and every setting, and starts the readout.
     pub(crate) fn start_readout(&self, watcher: Watcher) {
         let (state, services) = (self.state, &self.services);
-        self.follow_aperture();
+        self.settle_exposure();
         let Some((frame, display_index, display)) = self.next_buffers() else { return };
         services.set_selection(state.settings.selection.get());
         let (read, shown) = self.change_readout(|readout| {

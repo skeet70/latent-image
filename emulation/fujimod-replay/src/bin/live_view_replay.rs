@@ -111,7 +111,9 @@ impl Entry {
 #[derive(Clone)]
 struct Event { entry: Entry, arguments: [u32; 2], aperture: u16,
     /// Added to the configuration's focus limits, once more for each one.
-    limits: u8, before: Vec<Vec<u8>>, after: Vec<Vec<u8>> }
+    limits: u8,
+    /// Words outside the recorded ranges that an earlier call left.
+    also: Vec<(u32, u32)>, before: Vec<Vec<u8>>, after: Vec<Vec<u8>> }
 struct Recording { digest: String, memory: Vec<(u32, Vec<u8>)>, pieces: Vec<(u32, usize)>, events: Vec<Event> }
 
 impl Recording {
@@ -160,7 +162,7 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
         let ends = rows[index + 1..].iter().take_while(|row| label(row) == format!("{name}-done")).last()
             .or_else(|| rows.get(index + 1).filter(|_| entry == Entry::Shown));
         let Some(end) = ends else { continue };
-        events.push(Event { entry, arguments: [number(&row[3])?, number(&row[4])?], aperture: 0, limits: 0, before: state(row)?, after: state(end)? });
+        events.push(Event { entry, arguments: [number(&row[3])?, number(&row[4])?], aperture: 0, limits: 0, also: Vec::new(), before: state(row)?, after: state(end)? });
     }
     Ok(Recording { digest: sha256(&bytes), memory, pieces, events })
 }
@@ -241,6 +243,10 @@ const HELD_CONFIGURATION: [(u32, u32, usize); 11] = [(0x0, STATE + 0x4468, 0x10)
     (0xb8, STATE + 0x4c50, 4), (0xbc, STATE + 0x4c58, 4), (0xc0, STATE + 0x4c60, 4), (0xc8, STATE + 0x4630, 4), (0xcc, STATE + 0x4668, 4)];
 const TOLD: [(u32, u32, usize); 7] = [(0x80, 0x10, 4), (0xb4, 0xc4, 2), (0x48, 0x14, 4), (0x54, 0x5c, 4), (0x5c, 0x64, 4), (0x60, 0x68, 8), (0x24, 0x9c, 4)];
 const READOUT: u32 = 0x1699584;
+/// Stock's setter of the exposure record, whose first word is the sensor mode, and a place for the record that it gets.
+const SET_EXPOSURE: u32 = 0xed8b2c;
+const EXPOSURE_BYTES: usize = 0x48;
+const SPARE: u32 = 0x16feb40;
 
 /// The bytes of `before` at `address`.
 fn held<'a>(before: &'a mut [Vec<u8>], pieces: &[(u32, usize)], address: u32, count: usize) -> &'a mut [u8] {
@@ -250,7 +256,9 @@ fn held<'a>(before: &'a mut [Vec<u8>], pieces: &[(u32, usize)], address: u32, co
 }
 
 /// A half press that ours refuses, and the start that stock has to be given for the same live view.
-fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) {
+///
+/// Also stock's change of the sensor mode, if the frames overlapped.
+fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event, Option<Event>) {
     let mut press = varied(event, pieces, seed);
     held(&mut press.before, pieces, PAYLOAD + OVERLAPPED, 1)[0] = 1;
     held(&mut press.before, pieces, REFUSED, 1)[0] = [0, 7, u8::MAX][seed as usize % 3];
@@ -258,6 +266,14 @@ fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) 
     held(&mut press.before, pieces, PAYLOAD + METERED_ANSWER, 4).copy_from_slice(&metered);
     let overlapping = seed % 4 == 0;
     if overlapping { held(&mut press.before, pieces, MODE, 4).copy_from_slice(&21u32.to_le_bytes()); }
+    let change = overlapping.then(|| {
+        let mut change = press.clone();
+        let mut exposure = held(&mut change.before, pieces, MODE, EXPOSURE_BYTES).to_vec();
+        exposure[..4].copy_from_slice(&20u32.to_le_bytes());
+        held(&mut change.before, pieces, SPARE, EXPOSURE_BYTES).copy_from_slice(&exposure);
+        (change.entry, change.arguments) = (Entry::Message(SET_EXPOSURE), [SPARE, 0]);
+        change
+    });
     let mut start = press.clone();
     if overlapping { held(&mut start.before, pieces, MODE, 4).copy_from_slice(&20u32.to_le_bytes()); }
     held(&mut start.before, pieces, PAYLOAD + STARTED_ANSWER, 4).copy_from_slice(&metered);
@@ -266,7 +282,7 @@ fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) 
         let bytes = held(&mut start.before, pieces, from, count).to_vec();
         held(&mut start.before, pieces, PAYLOAD + part, count).copy_from_slice(&bytes);
     }
-    (press, start)
+    (press, start, change)
 }
 
 /// The recorded call with some of the state's switches and buffers at other values.
@@ -498,6 +514,8 @@ impl<'a> Guest<'a> {
         let cpu = &*self.cpu;
         for (address, word) in std::mem::take(&mut self.clean) { put(cpu, address, &[word])?; }
         for ((address, _), bytes) in self.inputs.recording.pieces.iter().zip(&event.before) { cpu.write_memory(u64::from(*address), bytes)?; }
+        let originals = event.also.iter().map(|(address, _)| Ok((*address, words(cpu, *address, 4)?[0]))).collect::<Result<Vec<_>>>()?;
+        for (address, word) in &event.also { put(cpu, *address, &[*word])?; }
         cpu.write_memory(u64::from(APERTURE), &event.aperture.to_le_bytes())?;
         for (count, address) in (1..).zip(FOCUS_LIMITS.into_iter().flatten()) {
             let address = self.inputs.recording.word(CONFIGURATION)? + address;
@@ -527,6 +545,7 @@ impl<'a> Guest<'a> {
         }
         let state = self.context.state.get_mut();
         self.clean = std::mem::take(&mut state.written);
+        self.clean.extend(originals);
         self.steps = state.steps;
         if let (Some(lowest), None) = (state.lowest, interrupt) {
             let depth = self.depths.entry(event.entry).or_default();
@@ -776,8 +795,20 @@ fn report() -> Result<bool> {
     }
     for (index, event) in events.iter().enumerate().filter(|(_, event)| event.entry == Entry::Message(START_METERED)) {
         for seed in 0..REFUSALS {
-            let (mut press, start) = refused(event, pieces, REFUSALS_FROM + seed);
+            let (mut press, mut start, change) = refused(event, pieces, REFUSALS_FROM + seed);
+            let mut changed = Left { memory: Vec::new(), effects: Vec::new() };
+            if let Some(change) = change {
+                changed = guest.call(&change, SET_EXPOSURE)?;
+                for (address, word) in &changed.memory {
+                    if CONTROLLER_STATE.contains(address) { held(&mut start.before, pieces, *address, 4).copy_from_slice(&word.to_le_bytes()); } else if (*address as usize) < RAM_BYTES { start.also.push((*address, *word)); }
+                }
+            }
             let Ok(mut left) = guest.call(&start, START) else { continue };
+            // Stock's start sets the same record before it names the selection.
+            let at = left.effects.iter().position(|effect| matches!(effect, Effect::Service { service: Service::SetSelection | Service::Attach, .. })).unwrap_or(left.effects.len());
+            left.effects.splice(at..at, changed.effects);
+            let written: BTreeSet<u32> = left.memory.iter().map(|(address, _)| *address).collect();
+            left.memory.extend(changed.memory.into_iter().filter(|(address, _)| CONTROLLER_STATE.contains(address) && !written.contains(address)));
             let count = held(&mut press.before, pieces, REFUSED & !3, 4);
             let word = u32::from_le_bytes([count[0], count[1].saturating_add(1), count[2], count[3]]);
             left.memory.push((REFUSED & !3, word));
