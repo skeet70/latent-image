@@ -42,7 +42,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
 | A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after the last part's answer, the outputs go idle, the lamp says so and names the parts that answered, and core 0 parks. A part that never answers is reported too. Only a file task that never answers gives no sign, as in stock, so that no card write is cut | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
-| The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
+| A movement of the lens (focus, aperture, start) does not end within 3 seconds | waits for pin 0.7 without a limit; the lens keeps its supply | core 0's tick cuts the lens's supply (deadline word `0x40b20fc4`), the asker is released 200 ms later, and the lens does not move again until the next start. The camera stays on (`lens_control`) | written |
+| A lens whose tables give no range of travel | is driven to focus | gets no focus drive; the asker is called back at once (`lens_control`) | written |
+| A focus target outside the lens's own travel | is sent as it is, and place plus distance wraps on 16 bits | goes to the nearer end of the travel, the outermost of the two ranges stock's `0x74b05c` gives with margins (`lens_control`) | written |
 | The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
 | A device does not answer its reset within the limit | waits forever | the device is lost until the next start | written for the four resets of development (`develop`, 1,000,000 polls), decided for the others |
 | A service refuses an operation of development, or its configuration is invalid | the task stops for good | the operation never starts and ends as cancelled (`develop`: still processor, warp engine, motion search) | written |
@@ -174,6 +176,12 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A request to the lens whose message cannot be posted | writes a log line, and the caller waits for good | ends with status 1 at its caller (`lens_requests`) | written |
 | The requests `0x7241` and `0x7242` (`0x6bb050`, `0x6bafa0`) | are sent | are never sent and end with status 1; `0x96b04c` and `0x96b050` count them and hold the last caller's task (`lens_requests`) | written |
 | `0x96b054` and `0x96b056` | unused | count the focus drives (`0x721d`) and aperture drives (`0x7222`) sent (`lens_requests`) | written |
+| The lens link's answer to an order or a question does not come | waits without a limit (`0x76a734`) | after 5,000 ticks the movement ends like a failed one (`lens_control`) | written |
+| The wait for pin 0.7 is over at once | calls the asker back and drives all the same | ends the movement, and no drive goes out (`lens_control`) | written |
+| An aperture drive fails while the focus moves | gives up pin 0.7 (`0x76a910`), and the end of the focus drive is never reported | leaves the pin to the focus (`lens_control`) | written |
+| Two focus drives nothing in the camera orders (`0x76c8f4`, `0x76ca68`) | drive the lens | only call the asker back (`lens_control`) | written |
+| The lens's test target from setting `0xa8` bit 5 (`0x772a8c`), the load test's hooks (`0x742064`, `0x76c428`), its log lines, and the refusal of calls from other tasks | exist | do not exist (`lens_control`) | written |
+| A lens order fails | has a word for each kind of order | keeps one word, `0x95b35c` (`lens_control`) | written |
 | The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
 | A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
 | A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
