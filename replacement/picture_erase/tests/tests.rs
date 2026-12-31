@@ -688,6 +688,23 @@ fn protected_and_foreign_entries_stay() {
 }
 
 #[test]
+fn neither_file_of_a_raw_and_jpeg_pair_goes_alone() {
+    for kind in KINDS {
+        let mut disk = Disk::new(kind, 0, &[picture(b"DSCF0002JPG", &[60], 1), picture(b"DSCF0002RAF", &[61], 1), picture(b"DSCF0003RAF", &[62], 1)]);
+        let mut session = Session::new(&mut disk);
+        for file in [b"DSCF0002JPG", b"DSCF0002RAF"] {
+            assert_eq!(session.identify(&mut disk, file), Err(Refusal::Pair));
+        }
+        let alone = session.identify(&mut disk, b"DSCF0003RAF").unwrap();
+        // The partner came after the question.
+        let slot = disk.free_folder_slot();
+        disk.folder_slot(slot, &entry(b"DSCF0003JPG", 0x20, 0, 0, 1));
+        assert_eq!(session.erase(&mut disk, &alone), Err(Failure::Refused(Refusal::Pair)));
+        assert!(disk.writes.is_empty());
+    }
+}
+
+#[test]
 fn only_dcf_pictures_have_a_name() {
     let named = |folder: &[u8; 11], file: &[u8; 11]| PictureName::new(ShortName(*folder), ShortName(*file)).is_some();
     assert!(named(b"100_FUJI   ", b"DSCF9999JPG") && named(b"999ABCDE   ", b"_ABC0001RAF"));

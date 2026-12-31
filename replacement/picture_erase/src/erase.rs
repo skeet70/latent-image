@@ -23,6 +23,8 @@ pub enum Refusal {
     /// The file is not the one shown, or is gone.
     PictureChanged,
     Protected,
+    /// Its other file would stay behind.
+    Pair,
     /// A folder, or a hidden or system file.
     NotAPicture,
     Unsupported,
@@ -114,6 +116,7 @@ impl From<Failure> for Answer {
                 Refusal::CardClosed => Self::CardClosed,
                 Refusal::CardChanged | Refusal::PictureChanged => Self::Changed,
                 Refusal::Protected => Self::Protected,
+                Refusal::Pair => Self::Pair,
                 Refusal::NotAPicture | Refusal::Unsupported | Refusal::Memory => Self::Unsupported,
                 Refusal::Read => Self::ReadFailed,
                 Refusal::Damaged(_) => Self::ChainDamaged,
@@ -260,22 +263,26 @@ fn describe(io: &mut impl SectorIo, volume: &Volume<'_>, name: PictureName, entr
     Ok(PictureIdentity { card: volume.card, name, size, first, modified: Modified(u32_at(entry, 22)), head })
 }
 
-fn may_go(entry: &Slot) -> Result<(), Refusal> {
-    let attributes = entry[ATTRIBUTES];
+/// `found` holds the picture's entry in `folder`.
+fn may_go(io: &mut impl SectorIo, layout: &Layout, folder: Cluster, name: &PictureName, workspace: &mut Workspace) -> Result<(), Refusal> {
+    let attributes = workspace.found.entry[ATTRIBUTES];
     if attributes & (FOLDER | HIDDEN | SYSTEM) != 0 {
         Err(Refusal::NotAPicture)
     } else if attributes & READ_ONLY != 0 {
         Err(Refusal::Protected)
     } else {
-        Ok(())
+        match name.partner() {
+            Some(partner) if find(io, layout, Cursor::chain(folder), partner, &mut workspace.other)? => Err(Refusal::Pair),
+            _ => Ok(()),
+        }
     }
 }
 
 /// Of a picture that may go.
 pub fn identify(io: &mut impl Card, volume: &Volume<'_>, name: PictureName, workspace: &mut Workspace) -> Result<PictureIdentity, Refusal> {
+    let place = locate(io, volume.layout, &name, &mut workspace.found)?.ok_or(Refusal::PictureChanged)?;
+    may_go(io, volume.layout, place.folder, &name, workspace)?;
     let Workspace { found, page, .. } = workspace;
-    locate(io, volume.layout, &name, found)?.ok_or(Refusal::PictureChanged)?;
-    may_go(&found.entry)?;
     Ok(describe(io, volume, name, &found.entry, page)?)
 }
 
@@ -296,7 +303,7 @@ pub fn erase_picture<C: Card>(
     if !shown && !cfg!(picture_erase_control_identity_ignored) {
         return Err(Refusal::PictureChanged.into());
     }
-    may_go(&workspace.found.entry)?;
+    may_go(card, layout, place.folder, &picture.name, workspace)?;
     let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
     let whole = match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
         Ok(()) => true,

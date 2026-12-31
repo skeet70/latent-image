@@ -47,6 +47,17 @@ impl PictureName {
     pub fn file(&self) -> ShortName {
         self.file
     }
+    /// The picture's other file, if it can have one.
+    pub fn partner(&self) -> Option<ShortName> {
+        let mut name = self.file;
+        let other = match &name.0[8..] {
+            b"JPG" => b"RAF",
+            b"RAF" => b"JPG",
+            _ => return None,
+        };
+        name.0[8..].copy_from_slice(other);
+        Some(name)
+    }
 }
 
 /// CRC-32 of a file's first 4 KiB.

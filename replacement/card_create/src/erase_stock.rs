@@ -7,13 +7,23 @@ use crate::identity::{Conditions, PictureIdentity, PictureName, Supply};
 use crate::order::{Answer, Ask, EraseOrder};
 use core::mem::{align_of, size_of};
 
+core::arch::global_asm!(
+    r#".section .entry.6ff84c,"ax",%progbits
+    b xm1_picture_erase
+    .section .text.picture_stock_erase,"ax",%progbits
+    .type picture_stock_erase,%function
+picture_stock_erase:
+    push {{r4, r5, r6, r7, r8, r9, r10, r11, lr}}
+    b picture_stock_erase_rest"#
+);
+
 extern "C" {
     fn picture_stock_erase(path: *const OpenPath, first: u32) -> u32;
 }
 
 const SUPPLY_LEVEL: u32 = 0x95_039c;
 
-#[link_section = ".state.order"]
+#[link_section = ".erase_order"]
 #[export_name = "picture_erase_order"]
 static mut ORDER: EraseOrder = EraseOrder::new();
 
@@ -83,6 +93,11 @@ fn refused(raw: Raw) -> Answer {
 
 #[inline(never)]
 fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name: PictureName, ask: Ask, order: &mut EraseOrder) -> Answer {
+    let conditions = Conditions { supply: Supply::from_level(load(SUPPLY_LEVEL)), file_open: load(OPEN_COUNT) != 0, write_protected: false };
+    // Before the question, not after it.
+    if conditions.supply == Supply::Low {
+        return Answer::SupplyLow;
+    }
     let Some((workspace, marks)) = split(order.memory, order.memory_bytes) else { return Answer::Unsupported };
     let damaged = match ask {
         Ask::Identify => {
@@ -99,7 +114,6 @@ fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name:
         Ask::EraseNameOnly => DamagedChain::EraseNameOnly,
     };
     let Some(picture) = PictureIdentity::from_order(&order.identity).filter(|picture| picture.name == name) else { return Answer::Changed };
-    let conditions = Conditions { supply: Supply::from_level(load(SUPPLY_LEVEL)), file_open: load(OPEN_COUNT) != 0, write_protected: false };
     let answer = match erase_picture(card, from, conditions, &picture, damaged, marks, workspace) {
         Ok(space) => Answer::from(space),
         Err(failure) => failure.into(),
