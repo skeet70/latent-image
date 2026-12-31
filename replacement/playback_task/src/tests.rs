@@ -904,6 +904,7 @@ fn a_picture_that_may_not_go_stays() {
     assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::Protected))), Why::Protected);
     assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Erase, Answer::SupplyLow))), Why::SupplyLow);
     assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::SupplyLow))), Why::SupplyLow);
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::FileOpen))), Why::Saving);
     assert_eq!(refusal(|camera| camera.port.changed = true), Why::Changed);
     assert_eq!(refusal(|camera| camera.port.worker = false), Why::NotInImage);
     assert_eq!(refusal(|camera| camera.own(1, Command::Page(Grid::Nine, 0))), Why::NotNow);
@@ -942,7 +943,9 @@ fn erasing_all_leaves_protected_pictures_and_counts_them() {
 fn erasing_all_of_an_ordinary_card_ends_without_pictures() {
     let mut camera = Camera::entered(7);
     erase(&mut camera, 1, ALL);
+    let shown = camera.port.shown.len();
     assert_eq!(erase(&mut camera, 2, YES(1)).erased, 25);
+    assert_eq!(camera.port.shown.len(), shown + 1, "the last picture stays on the display");
     assert_eq!((camera.state().screen, camera.state().pictures), (Screen::NoPictures, 0));
 }
 

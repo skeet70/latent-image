@@ -30,8 +30,10 @@ pub enum Why {
     Stopped = 8,
     /// The image has no worker, or the picture is a pair of RAW and JPEG.
     NotInImage = 9,
+    /// A file is open on the card, a picture that is being saved.
+    Saving = 10,
     /// No single picture is on the display, or one still loads.
-    NotNow = 10,
+    NotNow = 11,
 }
 
 impl From<Answer> for Why {
@@ -44,7 +46,7 @@ impl From<Answer> for Why {
             Answer::ChainDamaged | Answer::CardClosed | Answer::ErasedCardClosed | Answer::FolderDamaged | Answer::TableDamaged => Self::CardDamaged,
             Answer::CardGone => Self::CardGone,
             Answer::Unsupported => Self::NotInImage,
-            Answer::FileOpen => Self::NotNow,
+            Answer::FileOpen => Self::Saving,
             Answer::ReadFailed | Answer::NotErased | Answer::Identified | Answer::CardSound | Answer::Erased | Answer::ErasedSpaceKept => Self::CardError,
         }
     }

@@ -633,7 +633,9 @@ impl Task {
         match (self.state.pictures.checked_sub(1), self.grid) {
             (None, _) => {
                 self.grid = None;
-                self.state = State { command: self.state.command, screen: Screen::NoPictures, ..State::NOTHING };
+                self.state = State { command: self.state.command, screen: Screen::Loading, ..State::NOTHING };
+                let empty = Page { grid: Grid::Nine, first: PictureId(OWN), pictures: 0 };
+                self.run(Event::Command(Command::ShowPage(empty)), port);
             }
             (Some(last), None) => self.single(self.state.place.min(last), port),
             (Some(last), Some(grid)) => {
@@ -878,7 +880,7 @@ impl Task {
                 self.state.reason = failure.into();
             }
             Report::PageShown => {
-                self.state.screen = Screen::Page;
+                self.state.screen = if self.grid.is_some() { Screen::Page } else { Screen::NoPictures };
                 self.answer_stock(Notice::Done, port);
             }
             Report::Left => {
