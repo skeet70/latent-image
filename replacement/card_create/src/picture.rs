@@ -2,6 +2,8 @@
 
 use crate::below_dcim;
 
+const CLIPS: bool = cfg!(card_clips);
+
 /// What the file service hands an open.
 pub type OpenPath = [u8; 48];
 
@@ -22,8 +24,11 @@ impl<'a> Picture<'a> {
         let (folder_path, name) = path.rsplit_once('\\')?;
         let (_, folder) = folder_path.rsplit_once('\\')?;
         let depth = folder_path.bytes().filter(|byte| *byte == b'\\').count();
-        (depth == 2 && (name.ends_with(".JPG") || name.ends_with(".RAF"))).then_some(Self { folder_path, folder, name })
+        let picture = Self { folder_path, folder, name };
+        (depth == 2 && (name.ends_with(".JPG") || name.ends_with(".RAF") || picture.is_clip())).then_some(picture)
     }
+
+    pub fn is_clip(&self) -> bool { CLIPS && self.name.ends_with(".MOV") }
 
     /// The numbers in `100_FUJI` and `DSCF0001.JPG`, 0 for one without digits.
     pub fn number(&self) -> PictureNumber {
@@ -104,7 +109,7 @@ impl Loss {
     }
 }
 
-/// A raw result of stock's filesystem. 40 and 41 are not stock's.
+/// A raw result of stock's filesystem. 40 to 42 are not stock's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Raw {
@@ -126,4 +131,6 @@ pub enum Raw {
     CardNeedsCheck = 40,
     /// Another folder can take the picture.
     FolderUnusable = 41,
+    /// A picture is being written.
+    PictureOpen = 42,
 }

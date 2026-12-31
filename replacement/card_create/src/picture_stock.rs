@@ -21,6 +21,9 @@ core::arch::global_asm!(
     b picture_erase_file"#
 );
 
+#[path = "clip_stock.rs"]
+mod clip;
+
 extern "C" {
     /// 0x700cd8
     fn picture_volume_read(volume: u32, first: u32, count: u32, buffer: *mut u8) -> u32;
@@ -292,6 +295,9 @@ unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u
     let bytes = unsafe { &*path };
     if picture_open() && (creates(mode as u8) || (mode as u8).eq_ignore_ascii_case(&b'a')) {
         if let Some(picture) = Picture::of(bytes) {
+            if picture.is_clip() {
+                return Raw::PictureOpen as u32;
+            }
             lost(picture.number(), Raw::TooManyOpen as u32);
         }
         return Raw::TooManyOpen as u32;
@@ -315,6 +321,8 @@ unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u
             unsafe { CURRENT = Some(picture.number()) };
             Raw::Done as u32
         }
+        // Nothing of a clip has been recorded yet.
+        Err(raw) if picture.is_clip() => raw,
         Err(raw) => {
             lost(picture.number(), raw);
             raw
@@ -410,6 +418,7 @@ fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Re
         opened = writer.create_folder(&mut card, insertions, layout, picture.folder, now().created)
             .and_then(|()| writer.open(&mut card, insertions, layout, picture.folder_path, picture.name, partner));
     }
+    let opened = opened.and_then(|()| clip::begin(writer, &mut card, picture));
     settle(volume, writer);
     opened?;
     if let Some(stem) = stem {
@@ -478,11 +487,13 @@ unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u3
     } else {
         // SAFETY: the client's buffer of `length` bytes. The volume cannot change without a start of a card.
         let (writer, mut card) = unsafe { parts(Volume(0)) };
-        match writer.write(&mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
+        match clip::write(writer, &mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
             Ok(()) => (Raw::Done, length),
             Err(error) => {
                 let result = Raw::from(error);
-                current_lost(result as u32);
+                if !clip::is_named(writer) {
+                    current_lost(result as u32);
+                }
                 (result, 0)
             }
         }
@@ -491,11 +502,14 @@ unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u3
     count
 }
 
-/// Entered at 0x6ff138. The writer only appends.
+/// Entered at 0x6ff138. A picture is only appended to; for a clip see [`clip::seek`].
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_seek(index: u32, pad: u32, low: u32, high: u32, whence: u32) -> u32 {
     if !ours(index) {
         return unsafe { picture_stock_seek(index, pad, low, high, whence) };
+    }
+    if let Some(raw) = clip::seek(low, high, whence) {
+        return raw as u32;
     }
     let size = unsafe { (*addr_of!(WRITER)).size() };
     let stays = high == 0 && match whence {
@@ -510,14 +524,15 @@ unsafe extern "C" fn xm1_picture_seek(index: u32, pad: u32, low: u32, high: u32,
 fn finish(index: u32, limit: Option<u32>, stamp: Stamp) -> u32 {
     // SAFETY: Task 28.
     let (writer, mut card) = unsafe { parts(Volume(0)) };
-    let result = unsafe { write_caches() }.and_then(|()| Ok(limit.map_or(Ok(()), |bytes| writer.cut(bytes)).and_then(|()| writer.close(&mut card, stamp))?));
+    let named = clip::is_named(writer);
+    let result = unsafe { write_caches() }.and_then(|()| Ok(clip::close(writer, &mut card, limit, stamp)?));
     writer.release();
     settle(Volume(0), writer);
     // The name lies in no table.
     drop_caches();
     forget(index);
     let raw = result.map_or_else(|raw| raw as u32, |()| Raw::Done as u32);
-    if raw != Raw::Done as u32 {
+    if raw != Raw::Done as u32 && !named {
         current_lost(raw);
     }
     raw
@@ -533,8 +548,18 @@ fn forget(index: u32) {
 /// Entered at 0x6ffff4.
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_close(index: u32) -> u32 {
-    if ours(index) { finish(index, None, now()) } else { unsafe { picture_stock_close(index) } }
+    if !ours(index) {
+        return unsafe { picture_stock_close(index) };
+    }
+    let raw = finish(index, None, now());
+    #[cfg(card_trial_stock_file)]
+    trial::after_a_picture();
+    raw
 }
+
+#[cfg(card_trial_stock_file)]
+#[path = "trial_stock.rs"]
+mod trial;
 
 /// Entered at 0x6ffdcc.
 #[no_mangle]
@@ -571,7 +596,7 @@ unsafe extern "C" fn xm1_picture_release(index: u32) -> u32 {
 unsafe extern "C" fn xm1_picture_card_starts() {
     unsafe {
         write_volatile(addr_of_mut!(CARDS), cards().0.wrapping_add(1));
-        if (*addr_of!(WRITER)).is_open() {
+        if (*addr_of!(WRITER)).is_open() && !clip::is_named(&*addr_of!(WRITER)) {
             current_lost(Raw::NoCard as u32);
         }
         (*addr_of_mut!(WRITER)).release();
