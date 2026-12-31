@@ -159,7 +159,7 @@ pub(crate) fn settle(s: &mut MotionState, p: &mut impl PlanPorts) {
         s.plan.flags.found = false;
         s.plan.flags.searching = true;
         s.plan.flags.side = 1;
-        s.plan.result.position = s.layout.treated_position as u16;
+        s.plan.result.position = s.layout.start_position as u16;
     } else {
         if s.readings.load_test || s.search.mode != SearchMode::Channel || s.plan.result.area > 48 {
             s.plan.result.area = area(s);
@@ -178,7 +178,7 @@ pub(crate) fn settle(s: &mut MotionState, p: &mut impl PlanPorts) {
             s.plan.flags.found = false;
             if s.search.mode == SearchMode::Treated && s.plan.result.treated_pending != 0 {
                 s.plan.flags.side = 1;
-                s.plan.result.position = s.layout.treated_position as u16;
+                s.plan.result.position = s.layout.start_position as u16;
             }
         } else {
             s.plan.flags.searching = false;

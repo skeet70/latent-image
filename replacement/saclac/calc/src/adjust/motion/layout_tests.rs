@@ -173,7 +173,6 @@ fn a_treated_run_ends_its_window_where_its_areas_rate_drives_and_traces_it() {
     treated(&mut state, 0);
     rated(&mut world, &mut state);
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().treated_position, 15);
     assert_eq!(section_words(&world, 0x469e0, 9), [500, 500, 500_000, 1000, LENS, 100, 50, 2000, 15]);
     assert_ne!(state.layout().start_position, 15);
     world.property(stock::TREATED_WINDOW_START, 1);
@@ -192,7 +191,6 @@ fn an_untreated_run_has_no_window() {
     let mut state = state();
     rated(&mut world, &mut state);
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().treated_position, 0);
     assert_eq!(section_words(&world, 0x469e0, 9), [0; 9]);
 }
 

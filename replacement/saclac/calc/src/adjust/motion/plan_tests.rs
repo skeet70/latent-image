@@ -303,6 +303,17 @@ fn an_admitted_confirmation_starts_a_target_window_instead_of_a_full_scan() {
 }
 
 #[test]
+fn a_search_that_finds_nothing_returns_the_lens_to_its_start() {
+    let (mut s, mut w) = fixture();
+    s.plan.kind = PlanKind(1);
+    s.plan.result.kind = 2;
+    s.layout.start_position = 97;
+    s.layout.low_limit = -72;
+    assert_eq!(s.plan_next(&mut w), PlanKind::SETTLED);
+    assert_eq!(s.plan().result.position, 97);
+}
+
+#[test]
 fn settled_keeps_the_installed_drive_and_reports_result_and_pending_state() {
     let (mut s, mut w) = fixture();
     s.plan.kind = PlanKind(10);

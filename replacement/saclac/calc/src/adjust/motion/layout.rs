@@ -74,9 +74,7 @@ pub struct SampleLayout {
     pub step_setting: u8,
     /// The primary and secondary sample grids.
     pub grids: [AreaGrid; 2],
-    /// The end of a treated run's drive window; 0 for the others.
-    pub treated_position: i16,
-    /// Where the run's drive starts, within its bounds.
+    /// Where the run's drive starts, within its bounds, and where the lens returns when nothing is found.
     pub start_position: i16,
     /// Channel 0's two table positions at the second exposure's lens step.
     pub channel_positions: [i16; 2],
@@ -247,7 +245,7 @@ impl MotionState {
         let grids = self.sample_grids(ports, framing, grid, tracking, &crop);
         self.bounds = search_bounds(ports, &readings, self.search.channel_class == ChannelClass::Wide, second.lens_step);
         self.sampling = self.time_areas(ports, &grids, tracking);
-        let treated_position = if treated { treated_window(ports, self, second.lens_step) } else { 0 };
+        if treated { treated_window(ports, self, second.lens_step); }
         let start_position = self.start_position(ports, treated);
         let channel_positions = ports.channel_positions(readings.lens, second.lens_step, readings.reference, 0);
         let limits = ports.lens_limits(&LimitQuery { channel: 0, lens: readings.lens, step: second.lens_step, reference: readings.reference, with_margins: true, lens_state: 0 });
@@ -266,7 +264,6 @@ impl MotionState {
             crop,
             step_setting,
             grids,
-            treated_position,
             start_position,
             channel_positions,
             low_limit: limits.low,

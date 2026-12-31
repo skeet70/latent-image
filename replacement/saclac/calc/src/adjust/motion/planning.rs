@@ -241,7 +241,7 @@ fn pass_bounds(
         8 => symmetric(
             s,
             p,
-            s.layout.treated_position,
+            s.layout.start_position,
             travel,
             cfg::Window::Treated,
         ),
