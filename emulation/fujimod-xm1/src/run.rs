@@ -106,6 +106,9 @@ pub struct RunDocument {
     /// Ticks one turn of a picture takes in the block at `0xfff6f000`. Without it the block is absent.
     #[serde(default)]
     image_turn_ticks: Option<u64>,
+    /// A lens that answers on the lens port. Without it the port has the plan's own model.
+    #[serde(default)]
+    x_mount_lens: Option<crate::x_mount::Options>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -317,6 +320,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     }
     crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
     crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
+    crate::x_mount::install(&mut devices, &mut nodes, document.x_mount_lens.as_ref(), &document.gpio.0, &built.resources, &built.core_interrupts)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     if document.image_turn_ticks.is_some() {
