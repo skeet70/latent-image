@@ -3092,13 +3092,25 @@ stageColdHeldLoops = stageColdChanges "cold-held-loops-sd.json" TwinKeepsParent 
     else Left "the parent does not carry the witness's fault path"
 
 -- | Replaces the linked file service with another link of the same entries, in the owned image and its twin. The card
--- layout words the journal stage bound stay.
+-- layout words the journal stage bound stay. A service with the journal's copy in the card area has its spins as owned
+-- panics: the new link gets them too, the changed ELF goes beside the image, and the twin stays the parent's.
 stageColdServiceUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdServiceUpdate oldPath newPath bootPath sysPath twinPath = do
-  old <- H.readRegular 0x800000 oldPath
-  new <- H.readRegular 0x800000 newPath
-  stageColdChanges "cold-service-update-sd.json" TwinTakesChanges ["elf_sha256" .= sha new, "parent_elf_sha256" .= sha old]
-    (fmap ((,) []) . serviceChanges old new) bootPath sysPath twinPath
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  case FS.journalPlace old of
+    Just (FS.InFileAndArea _) -> do
+      let changesOf parent = JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
+      bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+      patched <- checked (boundElf newElf new bound)
+      stageInPlace reportName ["elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf] changesOf bootPath sysPath twinPath
+      work <- getEnv "XM1_RUN_WORK"
+      B.writeFile (work </> "cold-file-service.elf") patched
+    _ -> stageColdChanges reportName TwinTakesChanges ["elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf]
+      (fmap ((,) []) . serviceChanges oldElf newElf) bootPath sysPath twinPath
+  where reportName = "cold-service-update-sd.json"
 
 serviceChanges :: B.ByteString -> B.ByteString -> B.ByteString -> Either String [Guards.Change]
 serviceChanges oldElf newElf parent = do
