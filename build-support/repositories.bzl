@@ -111,6 +111,7 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/adc_replay.rs",
     "//emulation:fujimod-replay/src/bin/clock_replay.rs",
     "//emulation:fujimod-replay/src/bin/input_replay.rs",
+    "//emulation:fujimod-replay/src/bin/picture_watch_replay.rs",
     "//emulation:fujimod-replay/src/bin/serial_replay.rs",
     "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
     "//emulation:fujimod-replay/src/bin/time_oracle.rs",

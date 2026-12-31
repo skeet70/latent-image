@@ -2,7 +2,7 @@
 //! notices: a sound picture must pass unchanged. Then each fault, against effects written out here, and one-word faults.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -32,6 +32,7 @@ const NEXT_NAME: u32 = 0xf08f00;
 const TICK: u32 = 0xc0800;
 const SHUTTER: u32 = 0xb20fc0;
 const STATES: u32 = 0x1545850;
+const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
 
 const QUEUE: u32 = 3;
 const FOREVER: u32 = u32::MAX;
@@ -42,7 +43,10 @@ const PICTURE: u32 = 0x2381;
 const ACCEPTED: u16 = 0x837;
 const REFUSED: u16 = 0x838;
 const DONE: u16 = 0x816;
+const SERIES_DONE: u16 = 0x842;
 const FAILED: u16 = 0x906;
+/// Stands for the unit's own callback in the expected effects.
+const LENS_CALLBACK: u32 = 0x4c454e53;
 
 #[derive(Clone, Debug, Serialize)]
 enum Step {
@@ -56,15 +60,18 @@ enum Step {
     Shutter(u32),
     NextName(u32),
     LostDevices(u32),
+    LensMoves([u32; 2]),
     ReadRestart,
+    /// Lens control calls back.
+    LensClosed,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, [u32; 3]), Restart(u32) }
+enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u32>), Restart(u32) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Seen { effects: Vec<Effect>, waits: Vec<u32>, state: Vec<u32> }
 type Script = Vec<(Step, Vec<Effect>)>;
 
-struct State { due: u32, event: Option<(u32, u16, Vec<u32>)>, next_name: u32, idle: bool, effects: Vec<Effect>, waits: Vec<u32>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
+struct State { lens_callback: Option<u32>, due: u32, event: Option<(u32, u16, Vec<u32>)>, next_name: u32, idle: bool, effects: Vec<Effect>, waits: Vec<u32>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, data: (u32, Vec<u8>), _context: Box<Context>, _ram: Backing }
@@ -102,7 +109,9 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
         RECEIVE => receive(cpu, state),
         SEND => get(cpu, arm::CORE[0]).and_then(|queue| {
             let message = words(cpu, get(cpu, arm::CORE[1])?, 12)?;
-            state.effects.push(Effect::Send(queue, [message[0], message[1], message[2]]));
+            let mut payload = if message[1] == 0 { Vec::new() } else { words(cpu, message[2], message[1] as usize)? };
+            if message[0] >> 16 == 0x0332 && message[1] == 16 && state.lens_callback.is_none_or(|known| known == payload[0]) { state.lens_callback = Some(std::mem::replace(&mut payload[0], LENS_CALLBACK)); }
+            state.effects.push(Effect::Send(queue, message[0], payload));
             Ok(())
         }),
         SEND_NOTICE => get(cpu, arm::CORE[0]).and_then(|at| words(cpu, at, 8)).map(|notice| state.effects.push(Effect::Notice(notice[0], notice[1]))),
@@ -128,7 +137,7 @@ impl Guest {
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         for base in [0, UNCACHED] { unsafe { cpu.map_backing(u64::from(base), RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? }; }
         cpu.map_zeroed(u64::from(SCRATCH), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { due: 0, event: None, next_name: 1, idle: false, effects: Vec::new(), waits: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
+        let state = Box::new(UnsafeCell::new(State { lens_callback: None, due: 0, event: None, next_name: 1, idle: false, effects: Vec::new(), waits: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
         let stubs = [RECEIVE, SEND, SEND_NOTICE, NEXT_NAME, AFTER_RECEIVE, END];
@@ -146,7 +155,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -188,8 +197,13 @@ impl Guest {
             Step::Notice(code, number) => self.call(NOTICE_ENTRY, [u32::from(*code), *number, 0])?,
             Step::Wait(ticks) => self.receive(*ticks, None)?,
             Step::Machine(machine, value) => self.machine(*machine, *value)?,
+            Step::LensClosed => {
+                let callback = self.state.get_mut().lens_callback.ok_or("the lens got no callback")?;
+                self.call(callback, [0, 0, 0])?;
+            }
             Step::Shutter(word) => put(&*self.cpu, SHUTTER, &[*word])?,
             Step::NextName(answer) => self.state.get_mut().next_name = *answer,
+            Step::LensMoves(moves) => put(&*self.cpu, LENS_MOVES[0], moves)?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
             Step::ReadRestart => { let word = words(&*self.cpu, RESTART, 4)?[0]; self.state.get_mut().effects.push(Effect::Restart(word)); }
         }
@@ -220,7 +234,8 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) => vec![Effect::Notice(u32::from(*code), *number)],
-        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) => Vec::new(),
+        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) => Vec::new(),
+        Step::LensClosed => vec![Effect::Send(3, 0x3203_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
     };
     (step, effects)
@@ -237,7 +252,51 @@ fn with_machine(steps: impl IntoIterator<Item = Step>) -> Script {
     }).map(sound).collect()
 }
 
-fn after_the_fault() -> Script {
+/// What a part answers, or that it stays silent for its limit.
+#[derive(Clone, Copy)]
+enum Parts { Answer, Silent, LensStaysInMotion }
+
+/// The link's limits in ticks: live view 200, a lens in motion 300, lens 300, lens link 100.
+fn switch_off(live_view_runs: bool, parts: Parts) -> Script {
+    let stop = Step::Message(0x201, vec![0xe6, 0x81, 0x22b, 0x81, 0x2041]);
+    let (accepted, stopped) = (notice(ACCEPTED, 0x2041), notice(DONE, 0x2041));
+    let live_view = || vec![Effect::Send(43, 0x032b_3b25, vec![0xdf6b48, 0, 0]), Effect::Send(43, 0x032b_3b03, vec![0xdefc10, 3, 2, 0, 0, 0])];
+    let lens = Effect::Send(50, 0x0332_4203, vec![LENS_CALLBACK, 15, 0, 0]);
+    let link = Effect::Send(99, 0x0363_7302, vec![0xde8784, 0, 0, 0, 0, 0]);
+    let power = |phase| Step::Message(0x13e7, vec![phase, 0, 0xec6a50]);
+    let answered = Effect::Send(2, 0x0302_93e7, Vec::new());
+    let ends = |code: u16, words: usize, limit: u32, effects: Vec<Effect>| match parts {
+        Parts::Answer => vec![(Step::Message(code, vec![0; words]), effects)],
+        Parts::Silent | Parts::LensStaysInMotion => vec![(Step::Wait(limit - 1), Vec::new()), (Step::Wait(1), effects)],
+    };
+    let mut script = Vec::new();
+    if live_view_runs {
+        script.push((stop, [vec![accepted], live_view()].concat()));
+        script.extend(ends(0x139d, 5, 200, vec![stopped]));
+    } else {
+        script.push((stop, vec![accepted, stopped]));
+    }
+    match parts {
+        Parts::Answer => {
+            for moves in [[1, 0], [0, 1]] { script.push(sound(Step::LensMoves(moves))); script.push(if moves[0] == 1 { (power(1), Vec::new()) } else { sound(Step::Wait(100)) }); }
+            script.extend([sound(Step::LensMoves([0, 0])), (Step::Wait(1), vec![lens]), sound(Step::LensClosed)]);
+            script.extend(ends(0x139a, 0, 300, vec![Effect::Send(50, 0x0332_4201, Vec::new()), link]));
+        }
+        Parts::Silent => {
+            script.push((power(1), vec![lens]));
+            script.extend(ends(0x139a, 0, 300, vec![link]));
+        }
+        Parts::LensStaysInMotion => {
+            script.extend([sound(Step::LensMoves([1, 1])), (power(1), Vec::new())]);
+            script.extend(ends(0x139a, 0, 300, vec![link]));
+        }
+    }
+    script.extend(ends(0x13ea, 0, 100, vec![answered.clone()]));
+    script.extend([(power(0), vec![answered]), (Step::Wait(100_000), Vec::new())]);
+    script
+}
+
+fn after_the_fault(live_view_runs: bool) -> Script {
     let ended = |number| vec![notice(ACCEPTED, number), notice(DONE, number)];
     let request = |code, first, words: usize, number| {
         let mut payload = vec![0x8080_8080; words];
@@ -247,23 +306,23 @@ fn after_the_fault() -> Script {
     };
     let refused = |code, payload: Vec<u32>, number| (Step::Message(code, payload), vec![notice(REFUSED, number)]);
     let kept = |code, payload: &[u32]| (Step::Message(code, payload.to_vec()), Vec::new());
-    let power_part = |phase| (Step::Message(0x13e7, vec![phase, 0, 0xec6a50]), vec![Effect::Send(2, [0x0302_93e7, 0, 0])]);
-    vec![
+    let mut script = vec![
         request(0x206, 0x40, 7, 0x2382),
         refused(0x204, vec![0x9f, 0x202, 1, 0x22c1], 0x22c1),
         refused(0x206, vec![0x87, 0x9f, 0x81, 0x262, 0, 1, 0x2383], 0x2383),
         refused(0x206, vec![0x9a, 0x9f, 0x81, 0x262, 0, 1, 0x2384], 0x2384),
         refused(0x207, vec![0x87, 0x9f, 0x81, 0x262, 0, 1, 0x20c1], 0x20c1),
         (Step::Message(0x205, vec![0x2301, 0x15, 0]), ended(0x2301)),
-        kept(0x20a, &[0, 0]), kept(0x212, &[0xa2, 0, 0]), kept(0x209, &[0x87, 0, 0, 0, 0x8080_8080]),
+        kept(0x20a, &[0, 0]), kept(0x212, &[0xa2, 0, 0x2001]), kept(0x209, &[0x87, 0, 0, 0, 0x8080_8080]),
         request(0x200, 0, 5, 0x2001), request(0x202, 0, 2, 0x2081), request(0x203, 0, 4, 0x2401), request(0x209, 0, 5, 0x23c1), request(0x20b, 0, 4, 0x2241),
         request(0x20c, 0, 2, 0x2341), request(0x20d, 0, 2, 0x2281), request(0x20e, 0, 6, 0x2181), request(0x20f, 0, 2, 0x2101), request(0x210, 0, 3, 0x2441), request(0x213, 0, 3, 0x24c1),
         kept(0x1354, &[0, 0, 0, 0, 0, PICTURE]), kept(0x135d, &[PICTURE]), kept(0x136a, &[PICTURE]), kept(0x136c, &[2, PICTURE, 0]), kept(0x9334, &[PICTURE]), kept(0x13a4, &[]),
         (Step::Notice(DONE, PICTURE), Vec::new()), (Step::Notice(FAILED, PICTURE), Vec::new()), sound(Step::Notice(0x82e, 0)),
+        (Step::Status(-5i32 as u32), Vec::new()),
         (Step::Wait(100_000), Vec::new()),
-        request(0x201, 0xe6, 5, 0x2041), power_part(1), power_part(0),
-        (Step::Wait(100_000), Vec::new()),
-    ]
+    ];
+    script.extend(switch_off(live_view_runs, Parts::Answer));
+    script
 }
 
 /// The FINE shot without its message `lost`. All that does not depend on it comes at once, then the limit runs from there.
@@ -277,7 +336,7 @@ fn losing(fine: &[Step], lost: u16, limit: u32, restart: u32) -> Script {
     }).cloned());
     script.extend([Step::Wait(limit - 1), Step::ReadRestart].map(sound));
     script.extend([(Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(restart)])]);
-    script.extend(after_the_fault());
+    script.extend(after_the_fault(lost != 0x1354));
     script
 }
 
@@ -298,17 +357,14 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
 
     let event = |code: u16, number: u32| Step::Message(code, match code { 0x1354 => vec![0x1533668, 0, 0x1533140, 0, 0, number], 0x136c => vec![2, number, 0], 0xac27 => vec![0, u32::MAX], 0x13a4 => Vec::new(), _ => vec![number] });
     let events = |codes: &[u16]| codes.iter().map(|code| sound(event(*code, PICTURE))).collect::<Vec<_>>();
-    // Given up by the message itself, which stock still gets.
     for (last, restart, file) in [(0xac27, 3, 0x136a), (0xac27, 2, 0x136c)] {
         let mut late = open();
         late.extend(events(&[0x1354, 0x135d]));
         late.push(sound(Step::Wait(151)));
         late.extend(events(&[file]));
         late.push(sound(Step::Wait(100)));
-        let (message, mut effects) = sound(event(last, PICTURE));
-        effects.insert(0, notice(FAILED, PICTURE));
-        late.extend([(message, effects), (Step::ReadRestart, vec![Effect::Restart(restart)])]);
-        late.extend(after_the_fault());
+        late.extend([(event(last, PICTURE), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(restart)])]);
+        late.extend(after_the_fault(true));
         all.push((format!("live view lost, then {file:x}"), late));
     }
     for (name, codes, limit, restart) in [
@@ -324,9 +380,34 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         let limit = if file_open { 300 } else { limit };
         script.push(sound(Step::Wait(limit - 1)));
         script.extend([(Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(if file_open { 2 } else { restart })])]);
-        script.extend(after_the_fault());
+        script.extend(after_the_fault(true));
         all.push((name.into(), script));
     }
+    for (name, live_view_runs, parts) in [("no raw frame, silent parts", false, Parts::Silent), ("no file, silent parts", true, Parts::Silent), ("no raw frame, lens in motion", false, Parts::LensStaysInMotion)] {
+        let mut script = open();
+        // Two other requests are under way, and one of them ends in time.
+        script.splice(0..0, [0x22c1, 0x23c1].map(|number| sound(Step::Notice(ACCEPTED, number))));
+        script.push(sound(Step::Notice(DONE, 0x22c1)));
+        let limit = if live_view_runs { script.extend(events(&[0x1354, 0x135d, 0x13a4])); 300 } else { 510 };
+        script.extend([sound(Step::Wait(limit - 1)), (Step::Wait(1), vec![notice(FAILED, PICTURE), notice(DONE, 0x23c1)]), (Step::Notice(DONE, 0x23c1), Vec::new())]);
+        script.extend(switch_off(live_view_runs, parts));
+        all.push((name.into(), script));
+    }
+    let stock = |code, number| sound(Step::Notice(code, number));
+    let mut requests: Script = [0x2001, 0x20c1, 0x2281, 0x22c1, 0x23c1, 0x24c1].map(|number| stock(ACCEPTED, number)).to_vec();
+    requests.extend([stock(SERIES_DONE, 0x20c1), stock(REFUSED, 0x2281), stock(DONE, 0x22c2), stock(FAILED, 0x23c1), stock(ACCEPTED, 0x23c2), stock(DONE, 0x24c1), stock(ACCEPTED, 0x816), stock(ACCEPTED, 0x2fc1)]);
+    requests.extend(open());
+    requests.push(stock(ACCEPTED, PICTURE));
+    requests.extend([sound(Step::Wait(509)), (Step::Wait(1), [vec![notice(FAILED, PICTURE)], [0x2001, 0x22c1, 0x23c2].map(|number| notice(DONE, number)).to_vec()].concat())]);
+    all.push(("requests of many kinds under way".into(), requests));
+
+    let mut late = open();
+    late.extend(events(&[0x1354]));
+    late.push(sound(Step::Wait(150)));
+    late.extend(events(&[0x135d]));
+    late.extend([sound(Step::Wait(150)), (Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(2)])]);
+    all.push(("the file's limit before live view's".into(), late));
+
     for codes in [[0x135d, 0x1354, 0x13a4, 0x136a, 0xac27, 0x9334], [0x1354, 0x136a, 0xac27, 0x135d, 0x13a4, 0x9334], [0x1354, 0x9334, 0x135d, 0x13a4, 0x136c, 0xac27], [0x1354, 0x135d, 0x136c, 0x9334, 0xac27, 0x13a4]] {
         let mut script = open();
         script.extend(codes.iter().flat_map(|code| [sound(Step::Wait(20)), sound(event(*code, PICTURE))]));
@@ -357,8 +438,10 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     all.push(("no free name".into(), names));
 
     let half = || Step::Message(0x204, vec![0x9f, 0x202, 1, 0x22c1]);
-    let mut lost = vec![sound(half())];
-    for word in [1, 0x100, 0x1_0000, 0x100_0000] {
+    let decoder = vec![Step::LostDevices(0xff), half(), press(PICTURE), Step::Message(0x207, vec![0x87, 0, 0, 0, 0, 0, 0x20c1]), Step::ReadRestart];
+    all.push(("the JPEG decoder lost".into(), decoder.into_iter().map(sound).collect()));
+    let mut lost = vec![sound(half()), sound(Step::LostDevices(0x100)), sound(half()), (Step::ReadRestart, vec![Effect::Restart(4)])];
+    for word in [0x100, 0x1_0000, 0x100_0000] {
         lost.push(sound(Step::LostDevices(word)));
         for (code, key) in [(0x206, 0x87), (0x206, 0x9a), (0x207, 0x87)] { lost.push((Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2383]), vec![notice(REFUSED, 0x2383)])); }
         lost.push((Step::ReadRestart, vec![Effect::Restart(4)]));

@@ -2028,7 +2028,7 @@ sh_binary(
 
 sh_binary(
     name = "picture-watch-replay",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-picture-watch-replay"],
+    srcs = ["@lab_fujimod_replay//:bin/picture-watch-replay"],
     visibility = ["//visibility:public"],
 )
 

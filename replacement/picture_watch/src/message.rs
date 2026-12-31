@@ -1,5 +1,7 @@
 use xm1_picture_sequence::{CardError, FrameEvent, Input, RequestId};
 
+use crate::closing::Part;
+
 /// A message as the recording task's receive leaves it.
 #[derive(Clone, Copy, Debug)]
 pub struct Message<'a> {
@@ -22,10 +24,13 @@ pub enum Meaning {
     Pressed(Press, RequestId),
     /// With a number, the interface waits for its end.
     Released(Option<RequestId>),
-    /// Any other request whose end the interface waits for, the stop among them.
+    /// The interface asks the task to stop recording.
+    Stop(RequestId),
+    /// Any other request whose end the interface waits for.
     Request(RequestId),
     /// The power task asks for the task's part of a switch-off. It comes twice.
     PowerPart,
+    Ended(Part),
     Picture(Input),
     Other,
 }
@@ -35,7 +40,7 @@ const FULL_PRESS: u32 = 0x87;
 const WITHOUT_PICTURE: u32 = 0x40;
 
 /// The interface numbers its requests to this task in this range.
-const REQUEST_NUMBERS: core::ops::Range<u32> = 0x2000..0x3000;
+pub(crate) const REQUEST_NUMBERS: core::ops::Range<u32> = 0x2000..0x3000;
 
 impl Message<'_> {
     fn word(&self, index: usize) -> Option<u32> { self.payload.get(index).copied() }
@@ -59,8 +64,13 @@ impl Message<'_> {
             0x207 => Some(Meaning::Pressed(Press::Series, self.number(6)?)),
             0x205 => Some(Meaning::Released(self.request(0))),
             0x20a => Some(Meaning::Released(None)),
+            0x212 => None,
+            0x201 => Some(Meaning::Stop(self.request(4)?)),
             0x200..=0x213 => Some(Meaning::Request(self.request(self.payload.len().checked_sub(1)?)?)),
             0x13e7 => Some(Meaning::PowerPart),
+            0x139d => Some(Meaning::Ended(Part::LiveView)),
+            0x139a => Some(Meaning::Ended(Part::Lens)),
+            0x13ea => Some(Meaning::Ended(Part::LensLink)),
             0x134f => frame(FrameEvent::Accepted),
             0x1351 => frame(FrameEvent::ExposureSent),
             0x1353 => frame(FrameEvent::ExposureEnded),

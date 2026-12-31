@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{Devices, Machine, Meaning, Message, Notice, Press, Restart, Task, Verdict, Wait, Watch};
+use crate::{ClosingLimits, Devices, Machine, Meaning, Message, Notice, Part, Press, Restart, Task, Verdict, Wait, Watch, WatchLimits};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -33,15 +33,16 @@ fn lines(recording: &str) -> impl Iterator<Item = Line> + '_ {
 fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 
 /// Made up: taking 200, live view 100, file 1000, free space 50, end 40.
-fn limits() -> Limits {
-    Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits")
+fn limits() -> WatchLimits {
+    let picture = Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40));
+    WatchLimits { picture: picture.expect("ordered limits"), closing: ClosingLimits { live_view: ticks(30), lens_at_rest: ticks(50), lens: ticks(60), lens_link: ticks(20) } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sent { Notice(Notice, RequestId), PowerPart }
-use Sent::PowerPart;
+enum Sent { Notice(Notice, RequestId), End(Part), LensReleased, PowerPart }
+use Sent::{End, LensReleased, PowerPart};
 
-struct Recording { now: Tick, devices: Devices, next_name: NextName, single_picture: u16, sent: Vec<Sent>, restart: Option<Restart> }
+struct Recording { now: Tick, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart> }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
@@ -52,6 +53,9 @@ impl Task for Recording {
         match machine { Machine::SinglePicture => self.single_picture, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
     }
     fn notify(&mut self, notice: Notice, number: RequestId) { self.sent.push(Sent::Notice(notice, number)); }
+    fn lens_moves(&mut self) -> bool { self.lens_moves }
+    fn end(&mut self, part: Part) { self.sent.push(End(part)); }
+    fn release_lens(&mut self) { self.sent.push(LensReleased); }
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
     fn ask_for_restart(&mut self, restart: Restart) { self.restart = Some(restart); }
 }
@@ -60,12 +64,14 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, sent: vec![], restart: None };
+        let task = Recording { now: Tick(1000), devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
         self.watch.before_wait(ticks(2), &mut self.task);
-        self.watch.message(Message { code, payload }, &mut self.task)
+        let verdict = self.watch.message(Message { code, payload }, &mut self.task);
+        self.watch.before_wait(ticks(2), &mut self.task);
+        verdict
     }
     fn press(&mut self, id: RequestId) -> Verdict { self.receive(0x206, &[0x87, 0, 0, 0, 0, 0, id.0]) }
     fn half_press(&mut self) -> Verdict { self.receive(0x204, &[0x9f, 0, 0, 0x22c1]) }
@@ -124,7 +130,7 @@ fn stock_codes(notice: SequenceNotice) -> &'static [u16] {
 #[test]
 fn the_sequence_gives_stock_s_notices_in_stock_s_order() {
     for recording in RECORDINGS {
-        let mut sequence = Sequence::new(limits());
+        let mut sequence = Sequence::new(limits().picture);
         let (mut ours, mut stocks) = (vec![], vec![]);
         for line in lines(recording) {
             match line {
@@ -167,16 +173,118 @@ fn a_sound_picture_and_a_sound_stop_are_left_to_stock() {
 }
 
 #[test]
-fn after_a_fault_nothing_reaches_stock_and_the_stop_is_answered_at_once() {
+fn after_a_fault_nothing_reaches_stock_and_no_press_is_taken() {
     for mut camera in [Camera::without_raw_frame(), Camera::without_file()] {
         for late in [0x1378, 0x137e, 0x13a4] { assert_eq!(camera.receive(late, &[2]), Verdict::Kept); }
         assert_eq!((camera.half_press(), camera.press(NEXT), camera.release()), (Verdict::Kept, Verdict::Kept, Verdict::Kept));
         assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, RequestId(0x22c1)), Sent::Notice(Notice::Refused, NEXT), Sent::Notice(Notice::Accepted, RequestId(0x2301)), Sent::Notice(Notice::Done, RequestId(0x2301))]);
-        assert_eq!(camera.stop(), Verdict::Kept);
-        assert_eq!(camera.sent(), [Sent::Notice(Notice::Accepted, STOP), Sent::Notice(Notice::Done, STOP)]);
-        assert_eq!((camera.power_part(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
-        assert_eq!(camera.sent(), [PowerPart, PowerPart]);
+        assert!(camera.watch.keeps_all());
+        assert_eq!((camera.stop(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
     }
+}
+
+const ACCEPTED: Sent = Sent::Notice(Notice::Accepted, STOP);
+const STOPPED: Sent = Sent::Notice(Notice::Done, STOP);
+
+#[test]
+fn with_the_shutter_at_rest_live_view_the_lens_and_its_link_end_in_this_order() {
+    let mut camera = Camera::without_file();
+    camera.stop();
+    assert_eq!(camera.sent(), [ACCEPTED, End(Part::LiveView)]);
+    camera.receive(0x139d, &[0; 5]);
+    assert_eq!(camera.sent(), [STOPPED]);
+    camera.power_part();
+    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    camera.receive(0x139a, &[]);
+    assert_eq!(camera.sent(), [LensReleased, End(Part::LensLink)]);
+    camera.receive(0x13ea, &[]);
+    assert_eq!(camera.sent(), [PowerPart]);
+    camera.power_part();
+    camera.wait(1000);
+    assert_eq!(camera.sent(), [PowerPart]);
+}
+
+#[test]
+fn without_a_raw_frame_live_view_is_left_alone_and_the_lens_still_ends() {
+    let mut camera = Camera::without_raw_frame();
+    camera.stop();
+    assert_eq!(camera.sent(), [ACCEPTED, STOPPED]);
+    camera.power_part();
+    assert_eq!(camera.sent(), [End(Part::Lens)]);
+}
+
+#[test]
+fn parts_that_do_not_answer_hold_the_switch_off_no_longer_than_their_limits() {
+    let mut camera = Camera::without_file();
+    camera.stop();
+    camera.wait(29);
+    assert_eq!(camera.sent(), [ACCEPTED, End(Part::LiveView)]);
+    camera.wait(1);
+    assert_eq!(camera.sent(), [STOPPED]);
+    camera.power_part();
+    camera.wait(59);
+    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    camera.wait(20);
+    assert_eq!(camera.sent(), [End(Part::LensLink)]);
+    camera.wait(1);
+    assert_eq!(camera.sent(), [PowerPart]);
+}
+
+#[test]
+fn the_lens_gets_its_end_when_it_has_come_to_rest() {
+    let mut camera = Camera::without_raw_frame();
+    camera.task.lens_moves = true;
+    camera.power_part();
+    camera.wait(40);
+    assert_eq!(camera.sent(), []);
+    camera.task.lens_moves = false;
+    camera.wait(1);
+    assert_eq!(camera.sent(), [End(Part::Lens)]);
+}
+
+#[test]
+fn a_lens_that_does_not_come_to_rest_gets_no_end_and_only_its_link_closes() {
+    let mut camera = Camera::without_raw_frame();
+    camera.task.lens_moves = true;
+    camera.power_part();
+    camera.wait(49);
+    assert_eq!(camera.sent(), []);
+    camera.wait(1);
+    assert_eq!(camera.sent(), [End(Part::LensLink)]);
+}
+
+#[test]
+fn a_switch_off_that_does_not_ask_the_interface_still_stops_live_view_first() {
+    let mut camera = Camera::without_file();
+    camera.power_part();
+    assert_eq!(camera.sent(), [End(Part::LiveView)]);
+    camera.receive(0x139d, &[0; 5]);
+    assert_eq!(camera.sent(), [End(Part::Lens)]);
+}
+
+#[test]
+fn a_request_that_stock_had_accepted_ends_with_the_picture() {
+    const OTHER: RequestId = RequestId(0x23c1);
+    const ENDED: RequestId = RequestId(0x22c1);
+    let mut camera = Camera::new();
+    for number in [ENDED, OTHER, PICTURE] { assert!(camera.stock_notices(Notice::Accepted, number)); }
+    assert!(camera.stock_notices(Notice::Done, ENDED));
+    camera.press(PICTURE);
+    camera.task.single_picture = 2;
+    camera.wait(500);
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Failed, PICTURE), Sent::Notice(Notice::Done, OTHER)]);
+    assert!(!camera.stock_notices(Notice::Done, OTHER));
+}
+
+#[test]
+fn the_message_that_brings_the_fault_does_not_reach_stock() {
+    let mut camera = Camera::new();
+    camera.press(PICTURE);
+    camera.task.single_picture = 2;
+    for (code, payload) in [(0x1354, vec![0, 0, 0, 0, 0, PICTURE.0]), (0x135d, vec![PICTURE.0])] { camera.receive(code, &payload); }
+    camera.wait(500);
+    assert_eq!(camera.receive(0x136a, &[PICTURE.0]), Verdict::ToStock);
+    assert_eq!(camera.receive(0xac27, &[0, u32::MAX]), Verdict::Kept);
 }
 
 #[test]
@@ -195,7 +303,7 @@ fn after_a_fault_every_request_the_interface_waits_for_gets_its_end() {
         assert_eq!(camera.sent(), [Notice::Accepted, Notice::Done].map(|notice| Sent::Notice(notice, RequestId(number))), "{code:x}");
     }
     let mut camera = Camera::without_raw_frame();
-    for (code, payload) in [(0x20a, &[0, 0][..]), (0x212, &[0xa2, 0, 0]), (0x209, &[0x87, 0, 0, 0, 0x8080_8080])] { camera.receive(code, payload); }
+    for (code, payload) in [(0x20a, &[0, 0][..]), (0x212, &[0xa2, 0, 0x2001]), (0x209, &[0x87, 0, 0, 0, 0x8080_8080])] { camera.receive(code, payload); }
     assert_eq!(camera.sent(), []);
 }
 
@@ -243,10 +351,10 @@ fn without_a_free_name_stock_hears_the_release_but_not_the_press() {
 fn with_a_lost_device_every_full_press_is_refused_and_the_rest_stays_with_stock() {
     let mut camera = Camera::new();
     camera.task.devices = Devices::Lost;
-    assert_eq!((camera.half_press(), camera.task.restart), (Verdict::ToStock, None));
+    assert_eq!((camera.half_press(), camera.task.restart), (Verdict::ToStock, Some(Restart::DeviceLost)));
     for (code, key) in [(0x206, 0x87), (0x206, 0x9a), (0x207, 0x87)] {
         assert_eq!(camera.receive(code, &[key, 0, 0, 0, 0, 0, NEXT.0]), Verdict::Kept);
-        assert_eq!((camera.sent(), camera.task.restart), (vec![Sent::Notice(Notice::Refused, NEXT)], Some(Restart::DeviceLost)));
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT)]);
     }
     assert_eq!((camera.release(), camera.stop(), camera.power_part()), (Verdict::ToStock, Verdict::ToStock, Verdict::ToStock));
     assert_eq!(camera.sent(), []);

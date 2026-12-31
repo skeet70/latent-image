@@ -1,8 +1,11 @@
+use core::num::NonZeroU16;
+
 use xm1_picture_sequence::{
-    Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
+    Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
 };
 
-use crate::message::{Meaning, Message, Press};
+use crate::closing::{Closing, ClosingLimits, Part, Shutter};
+use crate::message::{Meaning, Message, Press, REQUEST_NUMBERS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -11,6 +14,7 @@ pub enum Notice {
     Accepted = 0x837,
     Refused = 0x838,
     Done = 0x816,
+    SeriesDone = 0x842,
     Failed = 0x906,
 }
 
@@ -52,6 +56,10 @@ pub trait Task {
     fn shutter(&mut self) -> ShutterWord;
     fn state(&mut self, machine: Machine) -> u16;
     fn notify(&mut self, notice: Notice, number: RequestId);
+    fn lens_moves(&mut self) -> bool;
+    fn end(&mut self, part: Part);
+    /// After the lens has answered its end.
+    fn release_lens(&mut self);
     fn answer_power_part(&mut self);
     fn ask_for_restart(&mut self, restart: Restart);
 }
@@ -66,6 +74,30 @@ pub enum Verdict {
 pub enum Wait {
     Forever,
     For(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WatchLimits {
+    pub picture: Limits,
+    pub closing: ClosingLimits,
+}
+
+/// The interface's requests that stock has accepted and not ended. The interface waits for one number of each kind.
+#[derive(Debug)]
+struct OpenRequests([Option<NonZeroU16>; 20]);
+
+impl OpenRequests {
+    fn place(&mut self, number: RequestId) -> Option<(&mut Option<NonZeroU16>, NonZeroU16)> {
+        if !REQUEST_NUMBERS.contains(&number.0) { return None; }
+        let kind = number.0 >> 6 & 0x3f;
+        Some((self.0.get_mut(kind as usize)?, NonZeroU16::new(number.0 as u16)?))
+    }
+    fn open(&mut self, number: RequestId) {
+        if let Some((place, number)) = self.place(number) { *place = Some(number); }
+    }
+    fn close(&mut self, number: RequestId) {
+        if let Some((place, number)) = self.place(number) { if *place == Some(number) { *place = None; } }
+    }
 }
 
 /// The states of `HalfPress`, `Release` and `Focus` in which a full press has been recorded.
@@ -86,15 +118,22 @@ pub struct Watch {
     sequence: Sequence,
     /// A full press that stock has not begun yet.
     pressed: Option<RequestId>,
-    given_up: Option<RequestId>,
+    open: OpenRequests,
+    device_loss_told: bool,
+    /// Since a picture was given up.
+    closing: Option<Closing>,
+    limits: ClosingLimits,
     counts: Counts,
 }
 
 impl Watch {
-    pub const fn new(limits: Limits) -> Self {
+    pub const fn new(limits: WatchLimits) -> Self {
         let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0 };
-        Self { sequence: Sequence::new(limits), pressed: None, given_up: None, counts }
+        Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, counts }
     }
+
+    /// No message may reach stock any more.
+    pub const fn keeps_all(&self) -> bool { self.closing.is_some() }
 
     pub const fn counts(&self) -> Counts { self.counts }
     pub const fn sequence(&self) -> &Sequence { &self.sequence }
@@ -112,7 +151,8 @@ impl Watch {
             let shutter = task.shutter();
             if let Some(actions) = self.sequence.expire(now, shutter) { self.act(actions, task); }
         }
-        match self.sequence.deadline() {
+        if let Some(closing) = &mut self.closing { closing.advance(now, task); }
+        match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()) {
             Some(due) => Wait::For(due.left(now)),
             None => Wait::Forever,
         }
@@ -121,32 +161,36 @@ impl Watch {
     /// Each message once, before stock sees it.
     pub fn message(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
         let meaning = message.meaning();
-        match self.sequence.admits() {
-            Err(Refusal::Fault(_)) => self.answer_alone(meaning, task),
-            Ok(()) | Err(Refusal::Busy) => self.while_sound(meaning, task),
-        }
+        if self.closing.is_some() { return self.answer_alone(meaning, task); }
+        self.while_sound(meaning, task)
     }
 
     /// Each of stock's notices. `false` keeps it from the interface.
     pub fn notice(&mut self, code: u16, number: RequestId, now: Tick) -> bool {
-        if code == Notice::Refused as u16 {
-            if self.pressed == Some(number) { self.pressed = None; }
-        } else if code == Notice::Done as u16 || code == Notice::Failed as u16 {
-            if self.given_up == Some(number) {
-                self.counts.late_ends = self.counts.late_ends.saturating_add(1);
-                return false;
-            }
-            self.sequence.take(Input::EndedByStock(number), now);
+        let [accepted, refused, done, series_done, failed] = [Notice::Accepted, Notice::Refused, Notice::Done, Notice::SeriesDone, Notice::Failed].map(|notice| notice as u16 == code);
+        if !(accepted || refused || done || series_done || failed) { return true; }
+        if self.closing.is_some() {
+            self.counts.late_ends = self.counts.late_ends.saturating_add(1);
+            return false;
         }
+        if accepted {
+            self.open.open(number);
+            return true;
+        }
+        self.open.close(number);
+        if refused && self.pressed == Some(number) { self.pressed = None; }
+        if done || failed { self.sequence.take(Input::EndedByStock(number), now); }
         true
     }
 
     fn while_sound(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
+        let device_lost = self.sequence.admits().is_ok() && task.devices() == Devices::Lost;
+        if device_lost && !self.device_loss_told {
+            self.device_loss_told = true;
+            task.ask_for_restart(Restart::DeviceLost);
+        }
         match meaning {
-            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if self.sequence.admits().is_ok() && task.devices() == Devices::Lost => {
-                task.ask_for_restart(Restart::DeviceLost);
-                return self.refuse(id, task);
-            }
+            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if device_lost => return self.refuse(id, task),
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
                 if self.counts.last_press != RECORDED { self.counts.unrecorded_presses = self.counts.unrecorded_presses.saturating_add(1); }
@@ -160,19 +204,22 @@ impl Watch {
             }
             _ => {}
         }
-        Verdict::ToStock
+        if self.closing.is_some() { Verdict::Kept } else { Verdict::ToStock }
     }
 
     /// Stock's picture stays open after a fault, and until it ends stock refuses the stop. The interface repeats a refused
     /// stop at once and without end.
     fn answer_alone(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
+        let Some(closing) = &mut self.closing else { return Verdict::ToStock };
         match meaning {
             Meaning::Pressed(_, id) => return self.refuse(id, task),
+            Meaning::Stop(number) => closing.stop(number, task),
+            Meaning::PowerPart => closing.power_part(),
+            Meaning::Ended(part) => closing.ended(part, task),
             Meaning::Request(number) | Meaning::Released(Some(number)) => {
                 task.notify(Notice::Accepted, number);
                 task.notify(Notice::Done, number);
             }
-            Meaning::PowerPart => task.answer_power_part(),
             Meaning::Released(None) | Meaning::Picture(_) | Meaning::Other => self.counts.withheld = self.counts.withheld.saturating_add(1),
         }
         Verdict::Kept
@@ -188,13 +235,16 @@ impl Watch {
     fn act(&mut self, actions: Actions, task: &mut impl Task) {
         for action in actions.iter() {
             if let Action::Notify(SequenceNotice::Ended(Ending::GivenUp(fault, file))) = action {
-                self.given_up = Some(actions.id);
+                let shutter = if fault == Fault::NoRawFrame { Shutter::Unknown } else { Shutter::AtRest };
+                self.closing = Some(Closing::new(self.limits, shutter));
                 task.ask_for_restart(match (fault, file) {
                     (Fault::NoRawFrame, _) => Restart::ShutterFailed,
                     (_, File::NotSaved) => Restart::PictureLost,
                     (_, File::Closed) => Restart::PictureSaved,
                 });
                 task.notify(Notice::Failed, actions.id);
+                self.open.close(actions.id);
+                for place in &mut self.open.0 { if let Some(number) = place.take() { task.notify(Notice::Done, RequestId(number.get().into())); } }
             }
         }
     }

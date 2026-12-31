@@ -12,7 +12,7 @@ _IMAGES = {
     "desk": ["xm1_beside_stock_root"],
 } | {
     "desk-control-lose-" + lost.replace("_", "-"): ["xm1_beside_stock_root", "xm1_lose_" + lost]
-    for lost in ["raw", "sensor", "live_view", "file", "free_space", "end"]
+    for lost in ["raw", "sensor", "live_view", "file", "free_space", "end", "half_press_end", "stop_answer", "lens_answers"]
 }
 
 [
