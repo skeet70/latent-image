@@ -9,7 +9,7 @@ use xm1_saclac_profile_records::MeasurementSelection;
 
 use super::history::push_front;
 use super::ports::{DetectorPorts, Overlay, Steadiness, SubjectQuery, SubjectRequest};
-use super::{read_grid, Features, FilterOutcome, Grid, Mode, Scene, SceneFlags, SceneRecognition};
+use super::{read_grid, Features, FilterOutcome, Grid, Mode, Scene, SceneRecognition};
 use crate::adjust::configuration::MotionRecord;
 use crate::exposure::ports::{ProfileAccess, Properties, Property, StockMemory};
 use crate::exposure::settings;
@@ -263,34 +263,6 @@ pub fn enabled(ports: &mut impl Properties, scene: Scene) -> bool {
         Some(property) => ports.property(property) != 0,
         None => false,
     }
-}
-
-/// Adds digital shake reduction to `flags` for a handheld frame whose level lies within the
-/// scene's bounds (0xf4b49c).
-pub fn with_shake_reduction(ports: &mut (impl Properties + ProfileAccess), handle: RecordHandle, features: &Features, scene: Scene, flags: SceneFlags) -> SceneFlags {
-    let (allowed, style, at_0054, at_0032) = {
-        let profile = ports.profile();
-        let allowed = profile.read(handle, &group_00::AT_0065) != 0;
-        (allowed, profile.read(handle, &group_00::AT_003F), profile.read(handle, &group_00::AT_0054), profile.read(handle, &group_00::AT_0032))
-    };
-    if !allowed || ports.property(stock::SHAKE_REDUCTION) == 0 || record_selected(ports, handle) {
-        return flags;
-    }
-    if matches!(style, 2 | 3 | 7) || at_0054 == 1 || at_0032 != 0 {
-        return flags;
-    }
-    let (level, bounds) = match scene {
-        Scene::AUTO | Scene::CLOSEUP => (features.primary_level, features.bounds[0]),
-        Scene::HANDHELD_NIGHT => (features.alternate_level, features.bounds[1]),
-        _ => return flags,
-    };
-    if level < bounds.low || level > bounds.high {
-        return flags;
-    }
-    if switch(ports, handle, stock::KEEP_STATIONARY) != 0 && features.stationary {
-        return flags;
-    }
-    flags.with(SceneFlags::SHAKE_REDUCTION)
 }
 
 /// The scene groups the rate filter tests: a base scene and the two scenes after it.

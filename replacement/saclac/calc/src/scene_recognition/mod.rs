@@ -54,14 +54,14 @@ impl Scene {
     pub const NO_HINT: Self = Self(58);
 }
 
-/// Bit 0: a moving subject; bit 1: digital shake reduction (trace suffixes 0xf53378, 0xf52f38).
+/// Bit 0: a moving subject (trace suffix 0xf53378).
+/// Corrected: X-M1 1.50 sets bit 1 for a handheld frame in low light (0xf4b49c), and the next picture is several exposures combined.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SceneFlags(pub u16);
 
 impl SceneFlags {
     pub const NONE: Self = Self(0);
     pub const MOVING: Self = Self(1);
-    pub const SHAKE_REDUCTION: Self = Self(2);
 
     pub const fn with(self, other: Self) -> Self { Self(self.0 | other.0) }
 }

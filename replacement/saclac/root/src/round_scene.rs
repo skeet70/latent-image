@@ -129,7 +129,6 @@ implement!(SceneTrace {
         let mut line = Aligned([0; 64]);
         let mut length = 0;
         if flags.0 & 1 != 0 { append(&self.services.machine, 0xf5_3378, &mut line.0, &mut length); }
-        if flags.0 & 2 != 0 { append(&self.services.machine, 0xf5_2f38, &mut line.0, &mut length); }
         if flags.0 == 0 { append(&self.services.machine, 0xf5_3380, &mut line.0, &mut length); }
         self.services.machine.enter_with(0x64_744c, &[Word(LOG_SOURCE as u32), Buffer(0)], &mut line.0);
     }

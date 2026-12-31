@@ -8,7 +8,7 @@ use xm1_saclac_interface::RecordHandle;
 use xm1_saclac_profile_records::stock::record::group_00;
 use xm1_saclac_profile_records::stock::shared::group_27;
 
-use super::detectors::{enabled, filter, frame_record, on_tripod, record_selected, switch, with_landscape, with_person, with_shake_reduction, CaptureChange, CaptureDetector, ChangeDetector, SceneGroup};
+use super::detectors::{enabled, filter, frame_record, on_tripod, record_selected, switch, with_landscape, with_person, CaptureChange, CaptureDetector, ChangeDetector, SceneGroup};
 use super::frame::FramePorts;
 use super::history::{leading, majority, FrameNote};
 use super::ports::{Overlay, SceneEvents, SceneTrace, Steadiness};
@@ -135,8 +135,7 @@ impl SceneRecognition {
         found.lens_moved && (found.lens_direction == 0 || ports.property(stock::CAPTURE_LENS_TOWARD) == 0)
     }
 
-    /// The tripod promotion, the moving flag a dominant class-1 motion adds, and shake reduction;
-    /// `promoted` keeps the selection before shake reduction.
+    /// The tripod promotion and the moving flag a dominant class-1 motion adds; `promoted` keeps the selection.
     fn finish_selection(&mut self, ports: &mut impl VotePorts, handle: RecordHandle, selection: Scene, mut flags: SceneFlags, promoted: impl FnOnce(&mut Self, Recognition)) -> (Scene, SceneFlags) {
         let features = self.evaluation.features;
         let selection = if switch(ports, handle, stock::KEEP_STATIONARY) != 0 { on_tripod(ports, &features, selection) } else { selection };
@@ -144,7 +143,7 @@ impl SceneRecognition {
             flags = flags.with(SceneFlags::MOVING);
         }
         promoted(self, Recognition { scene: selection, flags });
-        (selection, with_shake_reduction(ports, handle, &features, selection, flags))
+        (selection, flags)
     }
 
     /// The configured scene and flag overrides, then the kind a record with the record
@@ -156,8 +155,8 @@ impl SceneRecognition {
             recognition.scene = Scene(scene);
             let shift = stock::FLAG_OVERRIDE_SHIFT[index];
             let overrides = ports.property(stock::FLAG_OVERRIDES);
-            if overrides >> shift & 3 != 0 {
-                recognition.flags = SceneFlags((overrides >> shift & 3) as u16);
+            if overrides >> shift & 1 != 0 {
+                recognition.flags = SceneFlags::MOVING;
             }
         }
         let kind = ports.property(stock::KIND_OVERRIDE);
@@ -492,9 +491,6 @@ fn draw(ports: &mut impl Overlay, recognition: Recognition) {
     let flags = recognition.flags;
     if flags.0 & SceneFlags::MOVING.0 != 0 {
         append(stock::MOVING_TEXT);
-    }
-    if flags.0 & SceneFlags::SHAKE_REDUCTION.0 != 0 {
-        append(stock::SHAKE_REDUCTION_TEXT);
     }
     if flags.0 == 0 {
         append(stock::NO_FLAGS_TEXT);

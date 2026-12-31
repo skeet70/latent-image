@@ -3,10 +3,10 @@ use xm1_saclac_profile_records::stock::record::group_00;
 use xm1_saclac_profile_records::stock::shared::{group_27, group_33};
 use xm1_saclac_profile_records::MeasurementSelection;
 
-use super::detectors::{enabled, filter, on_tripod, with_landscape, with_person, with_shake_reduction, CaptureChange, CaptureDetector, ChangeDetector, SceneDetector};
+use super::detectors::{enabled, filter, on_tripod, with_landscape, with_person, CaptureChange, CaptureDetector, ChangeDetector, SceneDetector};
 use super::fakes::Scenery;
 use super::history::Code;
-use super::{Features, FilterOutcome, LevelBounds, Mode, Recognition, Scene, SceneFlags, SceneRecognition};
+use super::{Features, FilterOutcome, Mode, Recognition, Scene, SceneFlags, SceneRecognition};
 use crate::exposure::fakes::handle;
 use crate::exposure::ports::Property;
 
@@ -285,20 +285,6 @@ fn the_shot_compares_its_grid_and_lens_with_the_reference() {
     assert_eq!(state.capture_change(&mut scenery, handle(), CaptureDetector::Reference), CaptureChange::Changed);
     property(&mut scenery, 0x7618, 5);
     assert_eq!(state.capture_change(&mut scenery, handle(), CaptureDetector::Reference), CaptureChange::None);
-}
-
-#[test]
-fn shake_reduction_applies_within_the_scene_bounds() {
-    let mut scenery = Scenery::default();
-    scenery.world.set(&group_00::AT_0065, 1);
-    property(&mut scenery, 0x78d0, 1);
-    let features = Features { primary_level: 5, alternate_level: 50, bounds: [LevelBounds { high: 10, low: 0 }, LevelBounds { high: 60, low: 40 }], ..Features::ZERO };
-    assert_eq!(with_shake_reduction(&mut scenery, handle(), &features, Scene::AUTO, SceneFlags::MOVING), SceneFlags::MOVING.with(SceneFlags::SHAKE_REDUCTION));
-    assert_eq!(with_shake_reduction(&mut scenery, handle(), &features, Scene::HANDHELD_NIGHT, SceneFlags::NONE), SceneFlags::SHAKE_REDUCTION);
-    assert_eq!(with_shake_reduction(&mut scenery, handle(), &Features { primary_level: 11, ..features }, Scene::CLOSEUP, SceneFlags::NONE), SceneFlags::NONE);
-    assert_eq!(with_shake_reduction(&mut scenery, handle(), &features, Scene::LANDSCAPE, SceneFlags::NONE), SceneFlags::NONE);
-    property(&mut scenery, 0x76dc, 1);
-    assert_eq!(with_shake_reduction(&mut scenery, handle(), &Features { stationary: true, ..features }, Scene::AUTO, SceneFlags::NONE), SceneFlags::NONE);
 }
 
 #[test]

@@ -127,7 +127,6 @@ pub const OVERLAY: Property = Property(0xeb);
 /// The overlay line's text before the steadiness digits (0xf52c84).
 pub const STATIONARY_TEXT: &[u8] = b"GETSTATIC:";
 pub const TRIPOD: Property = Property(0x76dd);
-pub const SHAKE_REDUCTION: Property = Property(0x78d0);
 /// Read only for a record without the record measurement selection (0xf4acd4, 0xf4ad54, 0xf4a554).
 pub const KEEP_STATIONARY: Property = Property(0x76dc);
 pub const SHAKE_CHECK: Property = Property(0x76da);
@@ -328,9 +327,8 @@ pub fn scene_label(scene: Scene) -> &'static [u8] {
     }
 }
 
-/// The on-screen text's flag words (0xf52f30, 0xf52f38, 0xf52f40).
+/// The on-screen text's flag words (0xf52f30, 0xf52f40).
 pub const MOVING_TEXT: &[u8] = b"&MOTION";
-pub const SHAKE_REDUCTION_TEXT: &[u8] = b"&ADIS";
 pub const NO_FLAGS_TEXT: &[u8] = b"NO_EXT_SCENE";
 
 /// Where the trace's scene names lie, by scene 1..=57, AUTO's for the rest (0xf50fa0 table).
@@ -347,10 +345,9 @@ pub const fn trace_scene_name(scene: Scene) -> SharedAddress {
     })
 }
 
-/// The trace's flag words: moving, shake reduction, neither (0xf53378, 0xf52f38, 0xf53380), and
+/// The trace's flag words: moving, neither (0xf53378, 0xf53380), and
 /// the measurements line's format (0xf53390). The trace writes to log 0xffb104 through 0x64744c.
 pub const TRACE_MOVING: SharedAddress = SharedAddress(0xf5_3378);
-pub const TRACE_SHAKE_REDUCTION: SharedAddress = SharedAddress(0xf5_2f38);
 pub const TRACE_NO_FLAGS: SharedAddress = SharedAddress(0xf5_3380);
 pub const TRACE_MEASUREMENTS: SharedAddress = SharedAddress(0xf5_3390);
 pub const TRACE_LOG: u32 = 0xff_b104;

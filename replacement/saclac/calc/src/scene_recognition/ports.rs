@@ -68,7 +68,7 @@ pub trait SceneEvents {
 pub trait SceneTrace {
     /// The scene's name line.
     fn scene_name(&mut self, scene: Scene);
-    /// The flags' line: moving, then shake reduction, or neither.
+    /// The flags' line: moving or neither.
     fn scene_flags(&mut self, flags: SceneFlags);
     /// The measurements line, in the format's order.
     fn measurements(&mut self, values: &[i32; 21]);
