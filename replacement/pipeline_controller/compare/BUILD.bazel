@@ -19,7 +19,7 @@ xm1_rust_elf(
     name = "probe",
     rust_staticlib = ":probe-rust",
     entry = "xm1_compare",
-    link_script = "probe.ld",
+    link_script = "//replacement/native_cohort:probe.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
 )
 
@@ -28,15 +28,5 @@ haskell_binary(
     srcs = ["CompareMain.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     main_file = "CompareMain.hs",
-    deps = [
-        "//emulation:case-sha256",
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:containers",
-        "//host:directory",
-        "//host:filepath",
-        "//host/firmware:bank-allowlist",
-        "//replacement/file_service:native-lib",
-    ],
+    deps = ["//host:base", "//replacement/native_cohort"],
 )
