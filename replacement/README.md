@@ -1135,6 +1135,17 @@ devenv shell -- host-build build //replacement/movie_machine:all
 bazel-bin/replacement/movie_machine/movie-machine-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/movie_machine/in-place-image.elf 7
 ```
 
+## Recording clips: the file task
+
+`replacement/movie_task` is our task behind the clip writer's six entries (`0x11d886c` to `0x11d8b78`). It runs the video engine, the sound unit and the converter through `replacement/movie`, keeps up to eight seconds in 64 MiB at `0x47800000`, and writes the file through stock's file service. The Exif block of the header still comes from stock's header code. `:in-place-image` stands over the rest of stock's writer and in `[0x6e50b0, 0x6ea4cc)`, stock's sound code, so it goes only into images with `silent_sound`. A cut of the battery loses the clip that is being recorded, as with stock.
+
+`movie-task-compare` gives our task and stock's the same requests, pictures and sound, and compares the answers, the engine's registers and the finished file. `XM1_CLIP` names a clip that stock recorded.
+
+```sh
+devenv shell -- host-build build //replacement/movie_task:all
+XM1_CLIP=private-data/scratch/Movie/route/stock-clip/DSCF3096.MOV bazel-bin/replacement/movie_task/movie-task-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/movie_task/in-place-image.elf 7
+```
+
 ## The camera without sound
 
 `replacement/silent_sound:in-place-image` stands over stock's sound code in `[0x6e4a7c, 0x6ed350)`, around the key sounds. Each request gets its answer at once: the start, the release, the change of output, clips, the play list and the stream. A stream says "ready" and "stopped" and never "played a piece", so a caller that waits for its pieces waits forever; stock's service code at `0xdbc260` and `0xdbc41c` does. It is placed only together with the movie unit, because recording takes its sound from this code. The stage step is `cold-silent-sound`, after `cold-key-sounds`. `silent-sound-image-compare` compares the answers with stock's without its sound started.

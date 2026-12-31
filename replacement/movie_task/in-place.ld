@@ -1,6 +1,6 @@
-/* The file task over stock's, whose entries it keeps, and in three places of the sound code that //replacement/silent_sound retires. Stock's `0x11d8988`, which fills the thumbnail's request, its copy at
-   `0x11d7ef8` with `0x11d7708`, the pause at `[0x11d8a88, 0x11d8b28)`, its header code below `0x11d752c` and everything from
-   `0x11daa50` stay. */
+/* The file task over stock's, whose entries it keeps, and in three places of the sound code that //replacement/silent_sound
+   retires. Stock's `0x11d8988`, which fills the thumbnail's request, its copy at `0x11d7ef8` with `0x11d7708`, the pause at
+   `[0x11d8a88, 0x11d8b28)`, its header code below `0x11d752c` and everything from `0x11daa50` stay. */
 ENTRY(xm1_movie_task_open)
 
 xm1_stock_clean_cache = 0x42634;

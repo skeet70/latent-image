@@ -1,6 +1,7 @@
-//! `movie-task-compare MEMORY ELF SEED [CHECK=COUNT ...]`: our file task and stock's on the clip that `XM1_CLIP` names. Both
-//! get the same requests, and the devices give them that clip's pictures and sound. Compared are the answers, the engine's
-//! registers and the finished file; the pieces of stock's file are those of the clip.
+//! `movie-task-compare MEMORY ELF SEED [CHECK=COUNT ...]`: our file task and stock's get the same requests, and the devices
+//! give them the same pictures and sound. Compared are the answers, the engine's registers and the finished file.
+//! `clip` has the pictures and sound of the clip that `XM1_CLIP` names, and stock's file has to have that clip's pieces.
+//! `format` has any format, banks, picture sizes and seconds.
 use std::collections::{BTreeMap, VecDeque};
 use std::process::ExitCode;
 use std::sync::LazyLock;
@@ -9,9 +10,22 @@ use stock_compare::{Case, PlacedCheck, Random, Requests, Stock};
 
 const HEADER_BYTES: usize = 0xf_85c0;
 const PICTURES: usize = 30;
+/// Of a second at 30 or 60 pictures.
 const SOUND_BYTES: usize = 192_192;
 
-/// What the recording gave: each picture as the engine coded it, and each second's sound.
+/// What the devices give: each picture as the engine codes it, and each second's sound.
+struct Film {
+    size: u32,
+    rate: usize,
+    bank_bytes: usize,
+    /// The picture that is started behind the end: whether the engine still codes it.
+    codes_behind_the_end: bool,
+    sets: Vec<u8>,
+    pictures: Vec<Vec<u8>>,
+    /// All of one length.
+    sounds: Vec<Vec<u8>>,
+}
+impl Film { fn sound_bytes(&self) -> usize { self.sounds[0].len() } }
 struct Clip { sets: Vec<u8>, pictures: Vec<Vec<u8>>, sounds: Vec<Vec<u8>>, data: Vec<u8> }
 static CLIP: LazyLock<Clip> = LazyLock::new(|| {
     let file = std::fs::read(std::env::var("XM1_CLIP").expect("XM1_CLIP names a clip of stock's")).expect("the clip is readable");
@@ -72,7 +86,10 @@ const NOTICES: u32 = ENGINE + 0xc24;
 const TIMER: u32 = 0xfff9_1000;
 const CHANNEL: u32 = 0xfff0_2040;
 const GENERATOR: u32 = 0xfff8_8040;
-const BANK: u32 = 0x4693_d200;
+/// The second follows it: stock copies a picture that goes from the first to the second in one piece.
+const FIRST_BANK: u32 = 0x4693_d200;
+const BANK_CONTROL: u32 = ENGINE + 0x4a4;
+const SECOND_IN_USE: u32 = 1 << 5;
 
 fn note(machine: &Stock, words: &[u32]) {
     let used = machine.words(NOTES, 1)[0];
@@ -150,6 +167,7 @@ const FILE: u32 = 0x77;
 enum Later { Call(u32, Vec<u32>), Engine(u32) }
 
 struct Side<'a> {
+    film: &'a Film,
     is_stock: bool,
     machine: &'a Stock,
     this: u32,
@@ -158,14 +176,14 @@ struct Side<'a> {
     handlers: BTreeMap<u32, u32>,
     answers: Vec<(&'static str, u32)>,
     engine: Vec<Vec<u32>>,
+    notices: u32,
     file: Vec<u8>,
     place: usize,
     closed: bool,
-    /// Bytes in the first bank.
-    stream: u32,
+    bank: usize,
+    offset: usize,
+    free: [bool; 2],
     coded: usize,
-    /// The picture that is started behind the end: whether the engine still codes it.
-    codes_behind_the_end: bool,
     finishing: bool,
     finished: bool,
     buffers: usize,
@@ -174,9 +192,9 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(machine: &'a Stock, is_stock: bool, codes_behind_the_end: bool) -> Self {
-        Self { is_stock, machine, this: 0, messages: VecDeque::new(), later: VecDeque::new(), handlers: BTreeMap::new(), answers: Vec::new(), engine: Vec::new(), file: Vec::new(), place: 0,
-            closed: false, stream: 0, coded: 0, codes_behind_the_end, finishing: false, finished: false, buffers: 0, piece: None, heard: 0 }
+    fn new(machine: &'a Stock, is_stock: bool, film: &'a Film) -> Self {
+        Self { film, is_stock, machine, this: 0, messages: VecDeque::new(), later: VecDeque::new(), handlers: BTreeMap::new(), answers: Vec::new(), engine: Vec::new(), notices: 0, file: Vec::new(), place: 0,
+            closed: false, bank: 0, offset: 0, free: [false; 2], coded: 0, finishing: false, finished: false, buffers: 0, piece: None, heard: 0 }
     }
 
     fn call(&mut self, function: u32, arguments: &[u32]) -> u32 {
@@ -190,7 +208,14 @@ impl<'a> Side<'a> {
         for write in self.machine.take_writes() {
             match write.address {
                 ENGINE..=0xfff6_0fff => {
-                    self.engine.push(vec![write.address, write.value]);
+                    // Stock clears one notice at a time, ours all that it takes.
+                    let bits = if write.address == NOTICES { (0..32).map(|bit| write.value & 1 << bit).filter(|&bit| bit != 0).collect() } else { vec![write.value] };
+                    self.engine.extend(bits.into_iter().map(|value| vec![write.address, value]));
+                    if write.address == NOTICES { self.notices &= !write.value; }
+                    if write.address == BANK_CONTROL {
+                        for bank in 0..2 { self.free[bank] |= write.value & 4 << bank != 0; }
+                        self.show_position();
+                    }
                     if write.address == COMMAND && write.value & 0xa000 != 0 { self.later.push_back(Later::Engine(write.value)); }
                 }
                 address if address == CHANNEL + 0x28 && write.value == 1 => self.piece = Some((self.machine.register(CHANNEL + 4), self.machine.register(CHANNEL + 8))),
@@ -234,7 +259,7 @@ impl<'a> Side<'a> {
                 SOUND_START => self.later.push_back(Later::Call(d, vec![0])),
                 SOUND_STOP => self.later.push_back(Later::Call(0x11d_a768, vec![3])),
                 SOUND_BUFFER => {
-                    if let Some(sound) = CLIP.sounds.get(self.buffers) { self.machine.write(a, &sound[..b as usize]); }
+                    if let Some(sound) = self.film.sounds.get(self.buffers) { self.machine.write(a, &sound[..b as usize]); }
                     self.buffers += 1;
                 }
                 _ => {
@@ -260,34 +285,55 @@ impl<'a> Side<'a> {
         // It clears itself.
         machine.set_register(COMMAND, 0);
         let codes = command & 0x8000 != 0;
-        if !codes && self.codes_behind_the_end && !self.finishing {
+        if !codes && self.film.codes_behind_the_end && !self.finishing {
             self.finishing = true;
             self.later.push_back(Later::Engine(command));
             return;
         }
         if codes && self.finished { return; }
-        let notice = if codes {
-            let picture = &CLIP.pictures[self.coded.min(CLIP.pictures.len() - 1)];
-            let bytes = if self.coded == 0 { [&CLIP.sets[..], picture].concat() } else { picture.clone() };
-            machine.write(BANK + self.stream, &bytes);
+        if codes {
+            let picture = &self.film.pictures[self.coded.min(self.film.pictures.len() - 1)];
+            let bytes = if self.coded == 0 { [&self.film.sets[..], picture].concat() } else { picture.clone() };
             machine.set_register(ENGINE + 0xd88, 8 * bytes.len() as u32 & 0xffff);
             machine.set_register(ENGINE + 0xd8c, 8 * bytes.len() as u32 >> 16);
-            self.stream += bytes.len() as u32;
             self.coded += 1;
-            machine.set_register(ENGINE + 0x4ac, self.stream);
-            1 << 12
+            self.notices |= 1 << 12;
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                assert!(self.free[self.bank], "the engine fills a bank that was not given back");
+                let (now, later) = rest.split_at(rest.len().min(self.film.bank_bytes - self.offset));
+                machine.write(FIRST_BANK + (self.bank * self.film.bank_bytes + self.offset) as u32, now);
+                self.offset += now.len();
+                rest = later;
+                if self.offset == self.film.bank_bytes {
+                    self.free[self.bank] = false;
+                    self.notices |= 1 << (9 + self.bank);
+                    (self.bank, self.offset) = (1 - self.bank, 0);
+                }
+            }
+            self.show_position();
         } else {
             self.finished = true;
-            1 << 15
-        };
-        machine.set_register(NOTICES, notice);
-        self.call(self.handlers[&0x52], &[]);
-        machine.set_register(NOTICES, 0);
+            self.notices |= 1 << 15;
+        }
+        // The line stays up until all are cleared.
+        for _ in 0..4 {
+            machine.set_register(NOTICES, self.notices);
+            if self.notices == 0 { return; }
+            self.call(self.handlers[&0x52], &[]);
+        }
+        panic!("a notice stays");
+    }
+
+    fn show_position(&self) {
+        let control = self.machine.register(BANK_CONTROL) & !SECOND_IN_USE;
+        self.machine.set_register(BANK_CONTROL, if self.bank == 1 { control | SECOND_IN_USE } else { control });
+        self.machine.set_register(ENGINE + 0x4ac, self.offset as u32);
     }
 
     fn sound_piece(&mut self) {
         let Some((at, bytes)) = self.piece.take() else { return };
-        let sound: Vec<u8> = (self.heard..self.heard + bytes as usize).map(|index| CLIP.sounds.get(index / SOUND_BYTES).map_or(0, |second| second[index % SOUND_BYTES])).collect();
+        let sound: Vec<u8> = (self.heard..self.heard + bytes as usize).map(|index| self.film.sounds.get(index / self.film.sound_bytes()).map_or(0, |second| second[index % self.film.sound_bytes()])).collect();
         self.machine.write(at, &sound);
         self.heard += bytes as usize;
         if self.machine.register(CHANNEL + 0x2c) & 1 << 28 != 0 {
@@ -316,11 +362,13 @@ impl<'a> Side<'a> {
     /// Time goes on until this question has its answer.
     fn until(&mut self, count: usize) {
         self.settle();
-        while self.answers.len() < count {
+        for _ in 0..200 {
+            if self.answers.len() >= count { return; }
             assert!(self.piece.is_some(), "no answer after {:?}", self.answers.last());
             self.sound_piece();
             self.settle();
         }
+        panic!("no answer after {} and {:?}", self.answers.len(), self.answers.last());
     }
 
     fn ask(&mut self, entry: u32, request: &[u32]) {
@@ -328,9 +376,11 @@ impl<'a> Side<'a> {
         self.call(entry, &[REQUEST]);
     }
 
-    fn record(&mut self, pictures: usize) {
+    fn record(&mut self) {
+        let pictures = self.film.pictures.len();
         let answer = |name: &str| ANSWERS.iter().find(|answer| answer.0 == name).unwrap().1;
-        let mut open = vec![0, 3, 30, 48_048, 2, BANK, 1 << 20, 0x46a3_d200, 1 << 20, 0x4733_7200, 0x1857_a8e0, 0x1f8b_dfc0, 1 << 20, 0x4733_5200, 0x1000, 0x4733_6200, 0x1000];
+        let bank_bytes = self.film.bank_bytes as u32;
+        let mut open = vec![0, self.film.size, self.film.rate as u32, self.film.sound_bytes() as u32 / 4, 2, FIRST_BANK, bank_bytes, FIRST_BANK + bank_bytes, bank_bytes, 0x4733_7200, 0x1857_a8e0, 0x1f8b_dfc0, 1 << 20, 0x4733_5200, 0x1000, 0x4733_6200, 0x1000];
         open.push(answer("open"));
         self.machine.write_words(REQUEST, &open);
         self.call(0x11d_886c, &[1, REQUEST]);
@@ -348,7 +398,7 @@ impl<'a> Side<'a> {
             self.ask(0x11d_8a38, &[latest, 0x4100_0000 + 0x40_0000 * (index as u32 % 5), references[index % 2], index as u32 + 1, answer("picture")]);
             self.until(3 + index);
             // 20 pieces are a second and two hundredths.
-            while self.piece.is_some() && self.heard * PICTURES < (index + 1) * SOUND_BYTES { self.sound_piece(); self.settle(); }
+            while self.piece.is_some() && self.heard * self.film.rate < (index + 1) * self.film.sound_bytes() { self.sound_piece(); self.settle(); }
         }
         self.ask(0x11d_8b28, &[answer("stop"), 0, 0]);
         self.until(3 + pictures);
@@ -358,30 +408,71 @@ impl<'a> Side<'a> {
     }
 }
 
-/// Lengths and the first difference, for lists too long to print.
+/// One word for each 4 KiB, for files too long to print.
 fn digest(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks(4096).map(|chunk| chunk.iter().fold(0x811c_9dc5u32, |hash, &byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))).collect()
 }
 
+fn record<'a>(film: &'a Film, stock: &'a Stock, owned: &'a Stock) -> [Side<'a>; 2] {
+    [(stock, true), (owned, false)].map(|(machine, is_stock)| {
+        let mut side = Side::new(machine, is_stock, film);
+        machine.set_register(BANK_CONTROL, 0);
+        side.show_position();
+        side.record();
+        side
+    })
+}
+
+fn requests(side: Side) -> Requests {
+    let answers = side.answers.iter().map(|(name, status)| vec![name.len() as u32, *status]);
+    let file = vec![vec![side.file.len() as u32, side.closed.into()], digest(&side.file)];
+    // Ours gives a bank back when the picture is copied, stock's when the next one has started.
+    let (banks, engine): (Vec<_>, Vec<_>) = side.engine.into_iter().partition(|write| write[0] == BANK_CONTROL);
+    answers.chain(engine).chain(banks).chain(file).collect()
+}
+
 fn clip(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
     let seconds = random.within(1, CLIP.sounds.len() as u32 + 1) as usize;
-    let codes_behind_the_end = random.within(0, 2) == 1;
-    let sides = [(stock, true), (owned, false)].map(|(machine, is_stock)| {
-        let mut side = Side::new(machine, is_stock, codes_behind_the_end);
-        machine.set_register(ENGINE + 0x4ac, 0);
-        side.record(seconds * PICTURES);
-        side
-    });
+    let film = Film {
+        size: 3,
+        rate: PICTURES,
+        bank_bytes: 1 << 20,
+        codes_behind_the_end: random.within(0, 2) == 1,
+        sets: CLIP.sets.clone(),
+        pictures: CLIP.pictures[..seconds * PICTURES].to_vec(),
+        sounds: CLIP.sounds[..seconds].to_vec(),
+    };
+    let sides = record(&film, stock, owned);
     let pieces = sides[0].file.len() - HEADER_BYTES;
     assert!(sides[0].file[HEADER_BYTES..] == CLIP.data[..pieces], "stock's side does not give the recorded clip");
-    let [theirs, ours] = sides.map(|side| -> Requests {
-        let answers = side.answers.iter().map(|(name, status)| vec![name.len() as u32, *status]);
-        let file = vec![vec![side.file.len() as u32, side.closed.into()], digest(&side.file)];
-        answers.chain(side.engine).chain(file).collect()
-    });
+    let [theirs, ours] = sides.map(requests);
     Case { input: format!("{seconds} seconds"), owned: Ok(ours), stock: Ok(theirs) }
 }
 
-const CHECKS: [PlacedCheck<()>; 1] = [("clip", clip, 5)];
+fn format(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
+    let (size, rate) = [(3, 60), (3, 30), (3, 24), (2, 60), (2, 30), (2, 24), (0, 30)][random.within(0, 7) as usize];
+    // The recording task stops at the end of a second.
+    let count = random.within(1, 4) * rate as u32;
+    let sound_bytes = if rate == 24 { 192_000 } else { SOUND_BYTES };
+    let largest = [40, 3000, 60_000][random.within(0, 3) as usize];
+    let picture = |index: u32, bytes: u32| -> Vec<u8> {
+        let kind = if index as usize * 2 % rate == 0 { 0x65 } else { 0x41 };
+        [0, 0, 0, 1, kind].into_iter().chain((0..bytes).map(|at| ((at / 7 + index) % 255 + 1) as u8)).collect()
+    };
+    let film = Film {
+        size,
+        rate,
+        bank_bytes: 0x100 * random.within(0x200, 0x1001) as usize,
+        codes_behind_the_end: random.within(0, 2) == 1,
+        sets: CLIP.sets.clone(),
+        pictures: (0..count).map(|index| picture(index, random.within(1, largest))).collect(),
+        sounds: (0..count.div_ceil(rate as u32)).map(|second| (0..sound_bytes).map(|at| (at as u32 / 5 + 31 * second) as u8).collect()).collect(),
+    };
+    let sides = record(&film, stock, owned);
+    let [theirs, ours] = sides.map(requests);
+    Case { input: format!("size {size}, {rate} a second, {count} pictures up to {largest}, banks {:#x}", film.bank_bytes), owned: Ok(ours), stock: Ok(theirs) }
+}
+
+const CHECKS: [PlacedCheck<()>; 2] = [("clip", clip, 5), ("format", format, 20)];
 
 fn main() -> ExitCode { stock_compare::run_placed(&CHECKS, prepare) }

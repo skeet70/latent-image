@@ -185,7 +185,11 @@ fn format() -> Format {
         2 => Size::Hd,
         _ => Size::Full,
     };
-    let rate = if rate == 60 && size != Size::Vga { Rate::Sixty } else { Rate::Thirty };
+    let rate = match rate {
+        60 if size != Size::Vga => Rate::Sixty,
+        24 if size != Size::Vga => Rate::TwentyFour,
+        _ => Rate::Thirty,
+    };
     let Some(format) = Format::new(size, rate) else { unreachable!() };
     format
 }

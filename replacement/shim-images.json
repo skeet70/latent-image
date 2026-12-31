@@ -1120,6 +1120,63 @@
       "expected_sha256": "999e0128a3183d95e8996ff456622c87d6bff28a85af25b5a0899bbe4786ca5a"
     },
     {
+      "id": "//replacement/movie_task:in-place-image",
+      "elf": "replacement/movie_task/in-place-image.elf",
+      "units": [
+        "movie_task"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/movie_task/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_11d42b4",
+        "xm1_stock_append_text",
+        "xm1_stock_attach_interrupt",
+        "xm1_stock_begin_header",
+        "xm1_stock_clean_cache",
+        "xm1_stock_clip_name",
+        "xm1_stock_code_thumbnail",
+        "xm1_stock_configuration",
+        "xm1_stock_configuration_half",
+        "xm1_stock_convert_thumbnail",
+        "xm1_stock_copy_stream",
+        "xm1_stock_date_header",
+        "xm1_stock_detach_interrupt",
+        "xm1_stock_engine_clock_off",
+        "xm1_stock_engine_clock_on",
+        "xm1_stock_file_close",
+        "xm1_stock_file_create",
+        "xm1_stock_file_drop",
+        "xm1_stock_file_seek",
+        "xm1_stock_file_time",
+        "xm1_stock_file_write",
+        "xm1_stock_finish_header",
+        "xm1_stock_hold",
+        "xm1_stock_machine_enter",
+        "xm1_stock_machine_leave",
+        "xm1_stock_machine_post",
+        "xm1_stock_mask",
+        "xm1_stock_name_tags",
+        "xm1_stock_plan_header",
+        "xm1_stock_serial_close",
+        "xm1_stock_serial_open",
+        "xm1_stock_serial_send",
+        "xm1_stock_serial_start",
+        "xm1_stock_serial_status",
+        "xm1_stock_serial_stop",
+        "xm1_stock_sleep",
+        "xm1_stock_space_for_clip",
+        "xm1_stock_timer_cancel",
+        "xm1_stock_timer_start",
+        "xm1_stock_unmask",
+        "xm1_stock_write_header",
+        "xm1_stock_writer_clock"
+      ],
+      "expected_sha256": "5447a93e7e1b3ed1cdc04c38ea63f12e79c756a3379577e8267f95789fcc9046"
+    },
+    {
       "id": "//replacement/movie_machine:in-place-image",
       "elf": "replacement/movie_machine/in-place-image.elf",
       "units": [
