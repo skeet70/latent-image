@@ -502,6 +502,78 @@ mod bank {
         mask::restore(&Cpu, MaskBits::Fiq, irq::SavedInterrupts(saved))
     }
 
+    // Loader A's four switches and its data invalidate use no stack, as stock's: a word pushed with the data cache on is
+    // not in memory when a pop with the cache off reads it, and an invalidate of the whole cache drops it. Loader B's
+    // entries have no caller.
+    #[cfg(feature = "domain-a")]
+    core::arch::global_asm!(
+        r#"
+    .macro cache_leaf name
+    .pushsection .text.irq_body_\name, "ax", %progbits
+    .arm
+    .p2align 2
+    .global xm1_rtos_\name\()_a
+    .type xm1_rtos_\name\()_a, %function
+xm1_rtos_\name\()_a:
+    .endm
+    .macro cache_leaf_end name
+    bx lr
+    .size xm1_rtos_\name\()_a, . - xm1_rtos_\name\()_a
+    .popsection
+    .endm
+    .macro cache_switch name
+    cache_leaf \name
+    mrc p15, 0, r0, c1, c0, 0
+    .endm
+    .macro cache_switched name, bit
+    mcr p15, 0, r0, c1, c0, 0
+    mov r0, #\bit
+    isb sy
+    cache_leaf_end \name
+    .endm
+
+    cache_switch cache_enable_instruction
+    orr r0, r0, #0x1000
+    mov r1, #0
+    dsb sy
+    mcr p15, 0, r1, c15, c5, 0
+    cache_switched cache_enable_instruction, 0x1000
+
+    cache_switch cache_enable_data
+    orr r0, r0, #4
+    mov r1, #0
+    dsb sy
+    mcr p15, 0, r1, c7, c5, 0
+    cache_switched cache_enable_data, 4
+
+    cache_switch cache_disable_instruction
+    bic r0, r0, #0x1000
+    dsb sy
+    cache_switched cache_disable_instruction, 0x1000
+
+    cache_switch cache_disable_data
+    bic r0, r0, #4
+    dsb sy
+    cache_switched cache_disable_data, 4
+
+    cache_leaf cache_invalidate_data_range
+    cmp r0, #0
+    cmpne r1, #0
+    bne 1f
+    mov r0, #0
+    mcr p15, 0, r0, c15, c5, 0
+    bx lr
+1:  add r1, r1, r0
+    bic r0, r0, #31
+2:  mcr p15, 0, r0, c7, c6, 1
+    add r0, r0, #32
+    cmp r0, r1
+    blt 2b
+    cache_leaf_end cache_invalidate_data_range
+"#
+    );
+
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_instruction"]
@@ -509,6 +581,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_data"]
@@ -516,6 +589,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Data)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_instruction"]
@@ -523,6 +597,7 @@ mod bank {
         cache::disable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_data"]
@@ -551,6 +626,7 @@ mod bank {
         cache::range(&Cpu, RangeOp::CleanData, start, length)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_invalidate_data_range")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_invalidate_data_range"]
