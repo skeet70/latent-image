@@ -118,7 +118,7 @@ parseTable bytes = do
       Range first end -> unless (first <= end && fits end) (bad "the range does not fit the field")
       Listed codes -> unless (not (null codes) && all (fits . choiceCode) codes) (bad "a code does not fit the field")
     unless (length (nub (map choiceCode named)) == length named) (bad "a code has two names")
-    unless (maybe True (\code -> allowed code || code `elem` map choiceCode (settingLeftOut s)) (settingDefault s)) (bad "stock's default is not known")
+    unless (maybe True allowed (settingDefault s)) (bad "stock's default is not allowed")
     unless (all (known . companionProperty) (settingCompanions s)) (bad "a companion has no row")
     when (isNothing (settingScreen s) && settingProperty s `notElem` concatMap (map companionProperty . settingCompanions) settings)
       (bad "neither a screen nor another setting sets it")
