@@ -879,6 +879,20 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `bazel run //emulation:startup-oracle -- PARENT_FFBOOT IMAGE4 WRAPPERS_ELF START_ELF OUTPUT_JSON` compares both links with stock, call by call, with the kernel slots stubbed. No delay may be shorter than stock's, for device reads that cost 0 to 1.5 timer counts. The report lists single-word faults the rows do not catch.
 
+`replacement/calculation_messages` owns two messages of stock's calculation task (44). `:flicker-image` is `0x3c0c`, the mains flicker detector of every live frame, with its state's start-up; `:floor-image` is `0x3c0e`, a capture's third calculation. Each is linked over the stock code it replaces, with branches at stock's entries. The detector keeps stock's state layout at `0x16d5554`. It leaves out two modes that configuration byte `0x11400` turns on, the on-screen text (bit 1) and the comparison of half-words (bit 2), whose half-words stock never fills.
+
+`stage-root-telemetry cold-flicker-detector` and `cold-capture-floor` place one link each over an image whose receipts name the given Root link. `check-shared-state --whole` runs with `flicker-shared-state.tsv` and `--retired 0xf7e624-0xf7fb04`, or with `floor-shared-state.tsv`, `--retired 0xf4977c-0xf497d0` and `--retired 0xfb1ee4-0xfb236c`.
+
+`replacement/frame_measurement` owns messages 0x3d00 (a live frame's brightness and levels), 0x3d01 (the exposure it asks for next) and 0x3d02 (its white balance), which core 1's Task 45 receives. `:measurement-image`, `:evaluation-image` and `:balance-image` each replace the message's stock body. State, planes and answers keep stock's layout for the focus code. Everything another message also calls stays stock's.
+
+`bazel run //emulation:message-replay -- 3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`. `@STOP` compares 0x3d01 only up to that address.
+
+`message-replay inputs 3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
+
+`stage-root-telemetry cold-frame-measurement`, `cold-frame-evaluation` and `cold-frame-balance` refuse a parent without KD3b, by the marks of domain B's pages. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, `evaluation-shared-state.tsv` and `--retired 0xf7aa88-0xf7e364`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
+
+`bazel run //emulation:calculation-oracle -- PARENT_FFBOOT IMAGE5 FLICKER_ELF FLOOR_ELF OUTPUT_JSON` compares both with stock, message by message: streams of frames under changing light, settings and requests, then single captures. It compares the callback's arguments, stock's state, the cache clean and the trace, refuses stores outside them, and lists single-word faults the messages do not catch.
+
 Apply `//replacement/fixed_image:check-fixed-image` to the ELF and body with `replacement/time_services/image-allowlist.json`, naming each exercised entry and its owned stack budget. This accounts for direct owned calls only; indirect callbacks and retained callees need their own headroom accounting. `//replacement/time_services:mutants ELF FUNCTION[,FUNCTION...] SEED COUNT OUTPUT_DIRECTORY` samples the shared mutation generator's eligible conditional branches and stores across the named linked functions; `mutants site ELF ADDRESS OUTPUT_DIRECTORY` emits one eligible site. Each variant emits the mutated ELF, fixed body and a seed-bound receipt. Stage its body with the unchanged symbols and publications before running its matching full-system scenario, and require a fetch at the mutated site rather than merely somewhere in the owned image.
 
 Exception analysis uses a conservative 2,048-byte budget at `0x70001800..0x70002000`, below the source-initialized IRQ top (`E-PEER-ENTRY-FRAME-HANDOFF-SOURCE-150`). This is an analysis budget, not a hardware guard or a recovered allocation boundary. Nested attach and notify demand adds their direct bounds; the run-derived record reports root margins and observed SPs. Startup hits without a current task are classified separately from TCM exception stacks. Retained callee and callback demand remains observed rather than statically bounded.
@@ -1197,6 +1211,24 @@ E-RTOS-KERNEL-POOLED-PLACEMENT-150: The pooled staged DAT f515ab74ae42ad5e31b381
 Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fixed bank, and full-system evidence uses guarded pooled images when the owned or composed role is selected. Startup uses the declared timer-arena correspondence, omits barriers from value comparison and checks the release store, dsb sy and reset_core_sync order separately.
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
+
+## The loaders' starts
+
+`replacement/loader_start` owns both loaders from the boot record's hand-over to the first dispatch, linked over the stock extents it replaces (`:loader-a` from `0x40020`, `:loader-b` from `0xd0020`). It reuses the start-up group's and the interrupt controller's sources, and writes KD4c's vector entries into the slots. Each link keeps these stock addresses: the header, the entry, the fault dispatcher, the tick handler, the two IRQ mask services, the core identity, the empty handler, both words the witness hooks (`+0xb58`, `+0xcf4`), and in loader B the task reset `0xd3d8c`, which KD3's code calls.
+
+Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1 may be sending, and enters `record_failure` at `0x6018`: code 6 for a missing core 1, code 7 once core 1 has counted a fault. If phase 1 leaves no Task 104, it enters at `0x601c`: code 8. Core 1 waits without a limit, reports nothing, and touches no device before core 0 releases it. The start page at `0x400a0600` (`src/page.rs`) holds the step each core began last.
+
+`stage-root-telemetry cold-loader-start` places the start, `record_failure` and `rtos_exception:vectors-a-started`, KD4c's entries without core 0's switch, and updates the file service. The parent needs `cold-vectors` in its lineage. The witness's hooks at `0x40b58` and `0x40cf4` stay.
+
+`bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
+
+## The kernel log and the mailbox services
+
+`replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.
+
+No code creates a mailbox. Send, receive and poll therefore answer as stock does for a missing one, and create halts with the panic unit `LoaderServices`. The delete accepts every number and stores nothing, because `0x724f08` calls it with the number of each task queue it deletes. Stock's delete also marks the event flag of the task before as missing.
+
+`bazel run //emulation:loader-services-oracle -- a|b PARENT_FFBOOT UNIT_ELF OUTPUT_JSON` makes each call on stock and on ours, over a parent whose loader is stock in these extents. It compares the registers, the bytes each call changes, the log hook's calls and the timer reads in order, and lists single-word faults no case notices.
 
 ## Playback decode observation
 

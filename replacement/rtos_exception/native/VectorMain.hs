@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | vector-oracle RUNNER LOADER_A LOADER_B IMAGE_4 VECTORS_A VECTORS_B WAIT_BANK WAIT_SYMBOLS WORK RESULT
+-- | vector-oracle RUNNER LOADER_A LOADER_B IMAGE_4 VECTORS_A VECTORS_B WAIT_BANK CORE1_BANK WAIT_SYMBOLS WORK RESULT
 --
 -- KD4c's Rust half against the pinned loaders. VECTORS_x is a link's path without its extension: `-entries.bin`,
 -- `-bodies.bin` and `.symbols`. `xm1_vector_open` runs against stock `+0x258` up to the unmask at `+0x2c8`,
@@ -34,6 +34,7 @@ data Images = Images
   { loaders :: M.Map String B.ByteString
   , linked :: M.Map String (B.ByteString, B.ByteString, M.Map String (Word32, Word32))
   , waitBank :: B.ByteString
+  , core1Bank :: B.ByteString
   , image4 :: B.ByteString
   }
 
@@ -142,7 +143,7 @@ spec images d role change label row =
     , caseExit = ga exitAt
     , caseRegions =
         [ mkRegion (RegionId "loader") (ga (base d)) (B.length loader) ReadExecute loader
-        , mkRegion (RegionId "wait-bank") (ga 0xb28000) (B.length (waitBank images)) ReadExecute (waitBank images)
+        , mkRegion (RegionId "wait-bank") (ga (fst wait)) (B.length (snd wait)) ReadExecute (snd wait)
         , mkRegion (RegionId "bank-stack") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0)
         , mkRegion (RegionId "exit") (ga exitAt) 4 ReadExecute (le [0xe12fff1e])
         , mkRegion (RegionId "hook") (ga hookAt) 0x14 ReadExecute (le [0xe59f1008, 0xe5810000, 0xe12fff1e, 0xe320f000, hookCell])
@@ -157,7 +158,7 @@ spec images d role change label row =
         , mkRegion (RegionId "records-b") (ga 0x400df0c0) 0x60 ReadWrite (poke 0x400df0c0 0x60 hooks)
         , mkRegion (RegionId "controller") (ga 0xfffb3000) 0x2000 Device (poke 0xfffb3000 0x2000 controllerWords)
         , mkRegion (RegionId "lamp") (ga lampPort) 4 ReadWrite (le [0])
-        , mkRegion (RegionId "witness") (ga witness) 0x100 ReadWrite (poke witness 0x100 blockWords)
+        , mkRegion (RegionId "witness") (ga witness) 0x200 ReadWrite (poke witness 0x200 blockWords)
         , mkRegion (RegionId "stack") (ga (stackTop - 0x200)) 0x200 ReadWrite (poke (stackTop - 0x200) 0x200 stackWords)
         , mkRegion (RegionId "slots") (ga (slotBase d)) 0x80 ReadWrite (poke (slotBase d) 0x80 slotWords)
         ]
@@ -177,6 +178,8 @@ spec images d role change label row =
     , caseKernel = Just (KernelCase (InstructionLimit 300000) (if role == Stock && stops then Just (ga stop) else Nothing) (Just 0x1234) Nothing Nothing [] contexts Nothing (Just (ProvenanceRows 131072)))
     }
   where
+    -- Each core's vector calls the wait over its own core's bank.
+    wait = if d == A then (0xb28000, waitBank images) else (0xb2a000, core1Bank images)
     fromImage4 at size = B.take size (B.drop (fromIntegral (at - 0x61c400)) (image4 images))
     pinned = loaders images M.! show d
     loader = case role of
@@ -229,7 +232,7 @@ spec images d role change label row =
     functions =
       [(base d + a, base d + z) | (a, z) <- [(0x258, 0x2f0), (0x2f0, 0x368), (0xd50, 0xd60), (0xd60, 0xd70), (0xd70, 0xd98), (0x1668, 0x16f0), (0x27b8, 0x27d4), (0x27d4, 0x27fc), (0x27fc, 0x2828), (0x2828, 0x2830), (0x2854, 0x286c), (0x30a8, 0x31d8), (0x31d8, 0x32f8), (0x375c, 0x3760)]]
         ++ [(at, at + size) | role == Owned, name <- ["fiq_hook", "open", "close", "switch"] ++ ["after_write" | d == A], let (at, size) = symbolOf images d name]
-        ++ [(0xb28000, 0xb28000 + fromIntegral (B.length (waitBank images))), (hookAt, hookAt + 12)]
+        ++ [(fst wait, fst wait + fromIntegral (B.length (snd wait))), (hookAt, hookAt + 12)]
         ++ [span' | AfterWrite {afterWorkers = workers} <- [row], span' <- (submitAsync, submitAsync + 0x158) : (completeAt, completeAt + 0x4c) : [(at, at + 4 * fromIntegral (length code)) | (at, code) <- standIns workers]]
     contexts = either error id (mapM (uncurry mkStackContext) [(ga (stackTop - 0x200), ga stackTop), (ga 0xb29c00, ga 0xb29e00)])
     initial = [(register, M.findWithDefault (seed register) register arguments) | register <- [R0 .. R12]]
@@ -300,7 +303,9 @@ rows d =
   ]
     ++ [ ("open-held-" ++ hexWord32 tag ++ "-" ++ name, Open tag release 1 handlerAt 0x14 0)
        | tag <- [otherTag d, 0x10 + otherTag d]
-       , (name, release) <- [("freed-3", FreedAt 3), ("freed-199", FreedAt 199), ("freed-230", FreedAt 230), ("kept", Held)] ]
+       , (name, release) <- [("freed-3", FreedAt 3), ("freed-199", FreedAt 199), ("freed-230", FreedAt 230), ("kept", Held)]
+       -- What core 1 does past the limit is in `witness-core1-oracle`.
+       , d == A || release `elem` [FreedAt 3, FreedAt 199] ]
     ++ [ ("close-" ++ show leaving ++ "-" ++ name, Close leaving depth lastWord level)
        | (leaving, depth) <- [(OuterReturn, 1), (Dispatch, 1), (Nested, 2)]
        , (name, lastWord, level) <- [("later", 0x12, 1), ("first", first' .|. 0x12, 1), ("first-dark", first' .|. 0x12, 0)] ]
@@ -322,7 +327,7 @@ mutants :: [(String, String, (Word32, Word32), (Word32, Word32), String)]
 mutants =
   [ ("wrong-tag", "open", (0x03004011, 0xe3a04012), (0x03004012, 0xe3a04011), "open-free")
   , same "claim-unnoted" "open" 0xe3870002 0xe3870001 "open-free"
-  , ("wait-skipped", "open", (0xeb2b7e85, 0xeb293e99), (nop, nop), "open-held-kept")
+  , ("wait-skipped", "open", (0xeb2b7e85, 0xeb294c21), (nop, nop), "open-held-kept")
   , same "nesting-kept" "close" 0xe2500001 0xe2500000 "close-Nested-later"
   , same "reschedule-lost" "close" 0x13a00001 0x13a00002 "close-Dispatch-later"
   , ("reschedule-kept", "close", (0x15880134, 0x15840134), (nop, nop), "close-Dispatch-later")
@@ -421,7 +426,7 @@ checks images d row owned stock subject =
     switches = case row of
       AfterWrite 3 2 word refused _ -> word /= 0 && word .&. first' == 0 && not refused
       _ -> False
-    longest = readWordAt (region "witness" subject) 0x80
+    longest = readWordAt (region "witness" subject) (if d == A then 0x80 else 0x144)
     own = case row of
       Open {} -> ["longest wait " ++ hexWord32 longest | longest /= wantedLongest]
       Switch refusal _ ->
@@ -471,9 +476,9 @@ entryWords images d =
 main :: IO ()
 main = do
   args <- getArgs
-  (runner, la, lb, fourth, va, vb, bankPath, bankSymbols, work, result) <- case args of
-    [r, a, b, i, x, y, w, z, k, o] -> pure (r, a, b, i, x, y, w, z, k, o)
-    _ -> die "usage: vector-oracle RUNNER LOADER_A LOADER_B IMAGE_4 VECTORS_A VECTORS_B WAIT_BANK WAIT_SYMBOLS WORK RESULT"
+  (runner, la, lb, fourth, va, vb, bankPath, core1Path, bankSymbols, work, result) <- case args of
+    [r, a, b, i, x, y, w, c, z, k, o] -> pure (r, a, b, i, x, y, w, c, z, k, o)
+    _ -> die "usage: vector-oracle RUNNER LOADER_A LOADER_B IMAGE_4 VECTORS_A VECTORS_B WAIT_BANK CORE1_BANK WAIT_SYMBOLS WORK RESULT"
   let table' :: FilePath -> IO (M.Map String (Word32, Word32))
       table' path = M.fromList . concatMap entryOf . C.lines <$> B.readFile path
       entryOf line = case map C.unpack (C.words line) of
@@ -483,10 +488,11 @@ main = do
   pinned <- mapM B.readFile [la, lb]
   links <- mapM link [va, vb]
   bank <- B.readFile bankPath
+  secondary <- B.readFile core1Path
   application <- B.readFile fourth
   bankTable <- table' bankSymbols
-  unless (fmap fst (M.lookup "xm1_spin_vector_wait" bankTable) == Just 0xb285b8) (die "the wait is not at the address the vectors call")
-  let images = Images (M.fromList (zip ["A", "B"] pinned)) (M.fromList (zip ["A", "B"] links)) bank application
+  unless (map (fmap fst . (`M.lookup` bankTable)) ["xm1_spin_vector_wait", "xm1_core1_vector_wait"] == [Just 0xb285b8, Just 0xb2bbd8]) (die "a wait is not at the address the vectors call")
+  let images = Images (M.fromList (zip ["A", "B"] pinned)) (M.fromList (zip ["A", "B"] links)) bank secondary application
       cases = [(d, name, row) | d <- [A, B], (name, row) <- rows d]
       tag d name = map toLower name ++ "-" ++ (if d == A then "a" else "b")
       hasStock row = case row of { Switch {} -> False; AfterWrite {afterGeneration = 2, afterStep = 1, afterWorkers = workers} -> workers `elem` [Free, FirstTaken]; AfterWrite {} -> False; _ -> True }

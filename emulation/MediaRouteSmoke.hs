@@ -143,7 +143,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|kd4b] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|log|kd4b] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--switch-watch PLAN_JSON SECONDS] (after the read: the plan's words round after round, POWER OFF after the first round, until a read fails or the board time is over; switch-watch.json; excludes --to-terminal)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "  [--service-command BYTE ADDRESS COUNT]... (after the plug, before the read; service-commands.json holds the camera's answer and COUNT bytes of guest memory at ADDRESS around it)"
@@ -2118,11 +2118,9 @@ browse recorder bridge names = do
       pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
 -- | In seconds and in kernel ticks.
-browsePause, pictureDelay :: Int
+browsePause, pictureDelay, browseFrames :: Int
 browsePause = 5
 pictureDelay = 100
-
-browseFrames :: Int
 browseFrames = 60
 
 kernelTick :: Bridge -> IO Word32

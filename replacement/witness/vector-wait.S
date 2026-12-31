@@ -1,6 +1,6 @@
 @ KD4c: the global lock's wait as the owned interrupt vectors call it, over the bounded waits' bank (spin_stubs.rs). It
 @ enters their loop as the vector's site and returns once the word reads 0. Bit 30 of r3 marks it, so the loop takes the
-@ site from bits 24..29.
+@ site from bits 24..29. Core 1's vector calls the same over core 1's waits (core1_stubs.rs), whose limit and frame it keeps.
 
     .syntax unified
     .arm
@@ -48,3 +48,28 @@ xm1_spin_frame_stage:
 
     .section .text.vector_wait_last_head, "ax", %progbits
     b xm1_spin_vector_return
+
+    .section .text.vector_wait_core1, "ax", %progbits
+    .global xm1_core1_vector_wait
+    .type xm1_core1_vector_wait, %function
+xm1_core1_vector_wait:
+    mov r3, #0x40000000
+    b xm1_core1_global_loop
+    .size xm1_core1_vector_wait, . - xm1_core1_vector_wait
+
+    .type xm1_core1_vector_return, %function
+xm1_core1_vector_return:
+    cmp r12, #0x40
+    bxeq lr
+    b xm1_core1_head_vector_claim
+    .size xm1_core1_vector_return, . - xm1_core1_vector_return
+
+    .section .text.vector_wait_core1_row_site, "ax", %progbits
+    ubfx r2, r3, #24, #6
+
+    .section .text.vector_wait_core1_last_head, "ax", %progbits
+    b xm1_core1_vector_return
+
+@ In xm1_core1_expired: 0 is the vector's site.
+    .section .text.vector_wait_core1_frame_site, "ax", %progbits
+    ands r1, r3, #0x3f000000

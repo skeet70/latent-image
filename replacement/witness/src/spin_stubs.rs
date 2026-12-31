@@ -11,11 +11,15 @@
 use core::arch::global_asm;
 
 use super::{Hardware, FORM};
-use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_COUNT};
+use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_COUNT, TIMER_RELOAD};
 use crate::page::{core0, core1, wait};
 use crate::spin::{self, Site, Wait, EXPIRY_WRAPS};
 use xm1_trace_wire::witness_progress;
 use xm1_witness_panic::Unit;
+
+/// Before the tick start the count runs over 32 bits, afterwards below its reload.
+const TIMER_BITS: u32 = 15;
+const _: () = assert!(TIMER_RELOAD < 1 << TIMER_BITS);
 
 const CORE1: u32 = witness_progress::ALIAS | witness_progress::CORE1;
 
@@ -36,7 +40,7 @@ extern "C" fn xm1_spin_blink(lock: u32, held: u32, caller: u32, site: u32) -> u3
 global_asm!(
     r#"
     .equ LOCK, {lock}
-    .equ TIMER, {timer}
+    .equ TIMER_BELOW, {timer_below}
     .equ WAITS, {waits}
     .equ EXPIRED, {expired}
     .macro site name, value, to
@@ -56,16 +60,16 @@ xm1_spin_\name:
 1:  movw r0, #:lower16:LOCK
     movt r0, #:upper16:LOCK
 2:  mov r1, #0
-3:  movw r2, #:lower16:TIMER
-    movt r2, #:upper16:TIMER
-    ldr r2, [r2]
+3:  mvn r2, #TIMER_BELOW
+    ldr r2, [r2, #1]
+    ubfx r2, r2, #0, #{timer_bits}
 4:  ldr r12, [r0]
     cmp r12, #0
     beq 6f
     mov r1, r12
-    movw r12, #:lower16:TIMER
-    movt r12, #:upper16:TIMER
-    ldr r12, [r12]
+    mvn r12, #TIMER_BELOW
+    ldr r12, [r12, #1]
+    ubfx r12, r12, #0, #{timer_bits}
     cmp r12, r2
     mov r2, r12
     bhs 4b
@@ -135,7 +139,8 @@ xm1_spin_critical_gate:
     .popsection
 "#,
     lock = const GLOBAL_LOCK,
-    timer = const TIMER_COUNT,
+    timer_below = const !(TIMER_COUNT - 1),
+    timer_bits = const TIMER_BITS,
     waits = const (super::super::forms::k::CORE0 + core0::LONGEST_WAITS),
     expired = const wait::EXPIRED,
     wraps_shift = const wait::WRAPS_SHIFT,
