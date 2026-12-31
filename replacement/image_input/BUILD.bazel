@@ -14,6 +14,7 @@ xm1_rust_staticlib(
     rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
     rlib_deps = {
         "bounded_wait": "//replacement/bounded_wait:arm",
+        "image_blocks": "//replacement/image_blocks:arm",
         "xm1_witness_panic": "//replacement/witness:panic",
     },
 )

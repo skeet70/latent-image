@@ -1,4 +1,5 @@
-use crate::registers::{at_most, field, flag, with, Device, Error, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, at_most, field, flag, with};
 
 /// One of the six planes a delivered frame is measured in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

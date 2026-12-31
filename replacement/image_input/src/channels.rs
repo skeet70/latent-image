@@ -1,5 +1,5 @@
-use crate::registers::{at_most, field, flag, with, Device, Error, Half, Register};
-use bounded_wait::{until, Timer};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, Half, Handle, Session, Waiting, Waits, at_most, await_device, field, flag, with};
 
 /// One of the five channels that move data for the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,50 +205,28 @@ impl Output {
     }
 }
 
-/// What gives a caller the use of a channel or of the block, never 0.
-pub(crate) type Handle = u32;
-/// The session's handle while nobody holds it.
-const NOBODY: u16 = 0xffff;
-const LAST_SESSION: u16 = 0x1000;
-
 /// What the block's requests and waits showed, read over USB.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
-pub(crate) struct Telemetry { magic: u32, pub(crate) refused: u32, pub(crate) lost: u32, pub(crate) longest: u32, pub(crate) longest_polls: u32 }
-/// "IMI1".
-const MAGIC: u32 = 0x3149_4d49;
+pub(crate) struct Telemetry { pub(crate) refused: u32, pub(crate) waits: Waits }
 
 #[repr(C)]
 pub(crate) struct State {
     pub(crate) telemetry: Telemetry,
     handles: [Handle; Channel::COUNT],
     interrupts: [Handle; Interrupt::COUNT],
-    session: u16,
-    next_session: u16,
+    pub(crate) session: Session,
     started: [bool; Channel::COUNT],
 }
 impl State {
     pub(crate) const fn new() -> Self {
         Self {
-            telemetry: Telemetry { magic: MAGIC, refused: 0, lost: 0, longest: 0, longest_polls: 0 },
+            telemetry: Telemetry { refused: 0, waits: Waits::new() },
             handles: [0; Channel::COUNT],
             interrupts: [0; Interrupt::COUNT],
-            session: NOBODY,
-            next_session: 1,
+            session: Session::new(),
             started: [false; Channel::COUNT],
         }
-    }
-    /// The new session's handle. The error holds the handle to give out with it, which releases a session nobody holds.
-    pub(crate) fn acquire(&mut self) -> Result<Handle, Handle> {
-        if self.session != NOBODY { return Err(NOBODY.into()); }
-        self.session = self.next_session;
-        self.next_session = if self.session == LAST_SESSION { 1 } else { self.session + 1 };
-        Ok(self.session.into())
-    }
-    pub(crate) fn release(&mut self, session: Handle) -> Result<(), Error> {
-        if session != u32::from(self.session) { return Err(Error::Handle); }
-        self.session = NOBODY;
-        Ok(())
     }
     #[inline(never)]
     pub(crate) fn channel(&self, handle: Handle) -> Result<Channel, Error> {
@@ -279,7 +257,7 @@ impl State {
 pub(crate) type Callback = core::num::NonZeroU32;
 
 /// The block with its interrupts and its state.
-pub(crate) trait Board: Device + Timer {
+pub(crate) trait Board: Device + Waiting {
     fn exclusively<T>(&mut self, act: impl FnOnce(&mut State) -> T) -> T;
     fn set_callback(&mut self, interrupt: Interrupt, callback: Option<Callback>);
     /// Whether raw frames are kept from their callers.
@@ -288,24 +266,14 @@ pub(crate) trait Board: Device + Timer {
     fn detach_interrupt(&mut self, handle: Handle);
 }
 
-/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry::longest` measures it.
+/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry::waits` measures it.
 const LIMIT: u32 = 10;
-fn await_device<B: Board>(board: &mut B, ready: impl FnMut(&mut B) -> bool) -> Result<(), Error> {
-    let waited = until(board, LIMIT, ready);
-    board.exclusively(|state| {
-        let telemetry = &mut state.telemetry;
-        let took = match waited { Ok(took) => took, Err(took) => { telemetry.lost = telemetry.lost.saturating_add(1); took } };
-        telemetry.longest = telemetry.longest.max(took.counts);
-        telemetry.longest_polls = telemetry.longest_polls.max(took.polls);
-    });
-    waited.map(|_| ()).map_err(|_| Error::Failed)
-}
 
 #[inline(never)]
 pub(crate) fn reset(board: &mut impl Board) -> Result<(), Error> {
     let others = board.read(Register::CONTROL);
     board.write(Register::CONTROL, others & !1);
-    await_device(board, |board| board.read(Register::CONTROL) & 1 != 0)
+    await_device(board, LIMIT, |board| board.read(Register::CONTROL) & 1 != 0)
 }
 
 /// Starts a channel. Without a callback, and on the command channels, its end raises no interrupt.
@@ -349,7 +317,7 @@ pub(crate) fn stop(board: &mut impl Board, handle: Handle) -> Result<(), Error> 
 #[inline(never)]
 fn await_rest(board: &mut impl Board, channel: Channel) -> Result<(), Error> {
     if let Channel::Raw(_) = channel { return Ok(()); }
-    await_device(board, |board| channel.rests(board))
+    await_device(board, LIMIT, |board| channel.rests(board))
 }
 
 /// Sends the output channel's rows to another address. A channel that does not come to rest keeps its old one, stopped.

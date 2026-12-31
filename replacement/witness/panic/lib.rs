@@ -59,6 +59,7 @@ pub enum Unit {
     Clocks = 0x32,
     Adc = 0x33,
     ImageInput = 0x34,
+    ImageStatistics = 0x35,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

@@ -26,6 +26,7 @@ module Replacement.RootTask.InPlace
   , clocks
   , adc
   , imageInput
+  , imageStatistics
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -267,6 +268,21 @@ imageInput = Unit
   -- Half of what the emulator's stock left unused in a RAW shot: 492 bytes of the first task's stack, which runs the start-up,
   -- and 1,276 of Task 47's. Task 48 left 2,092, and the interrupt stack ends 3,444 below the deepest call of the unit.
   , unitStack = [StackLimit [0x662e48] 246, StackLimit [at | at <- unitEntries imageInput, at /= 0x662e48] 638] }
+
+-- | The statistics block (`//replacement/image_statistics:in-place-image`), with the telemetry in the session's words. The
+-- pointers are the text "peg". The stacks are `imageInput`'s: the first task runs the start-up, Task 47 the rest.
+imageStatistics :: Unit
+imageStatistics = Unit
+  { unitCode = [(0x676054, 0x67c3e0)]
+  , unitState = [(0x956690, 0x9566ac), (0x820f40, 0x820f50)]
+  , unitEntries = [ 0x676054, 0x676104, 0x676254, 0x676344, 0x67647c, 0x6768f8, 0x676c18, 0x677014, 0x6771b0, 0x6774cc, 0x677698, 0x6777a4, 0x677888, 0x6783b0
+                  , 0x678754, 0x6788e8, 0x6789b4, 0x678dc4, 0x678f60, 0x6792b4, 0x679490, 0x6798a0, 0x679a3c, 0x679c60, 0x679eac, 0x679fb0, 0x67a26c, 0x67a384
+                  , 0x67a640, 0x67a80c, 0x67a930, 0x67aa54, 0x67ab78, 0x67ac9c, 0x67adc0, 0x67aee4, 0x67b08c, 0x67b194, 0x67b3ec, 0x67b510, 0x67b634, 0x67b73c
+                  , 0x67b800, 0x67b878, 0x67ba44, 0x67bfdc ]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0xe49994, 0x676570), (0xe49aac, 0x676570)]
+  , unitExcludes = []
+  , unitStack = [StackLimit [0x676054] 246, StackLimit [at | at <- unitEntries imageStatistics, at /= 0x676054] 638] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

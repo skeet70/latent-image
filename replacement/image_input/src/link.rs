@@ -1,4 +1,5 @@
-use crate::registers::{at_most, flag, within, Device, Error, Half, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, Half, at_most, flag, within};
 
 /// One of the two command links to the sensor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

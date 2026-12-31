@@ -1,4 +1,5 @@
-use crate::registers::{at_most, field, flag, with, within, Device, Error, Half, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, Half, at_most, field, flag, with, within};
 
 /// One of the block's four windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

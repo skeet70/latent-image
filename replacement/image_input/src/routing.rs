@@ -1,4 +1,5 @@
-use crate::registers::{at_most, field, flag, with, Device, Error, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, at_most, field, flag, with};
 
 /// Where a switch of stock's request lies in `Register::ROUTING`.
 const SWITCHES: [u32; 8] = [16, 17, 24, 25, 23, 15, 7, 8];

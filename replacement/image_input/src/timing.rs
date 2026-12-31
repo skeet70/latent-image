@@ -1,4 +1,5 @@
-use crate::registers::{at_most, flag, with, within, Device, Error, Half, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{Error, Half, at_most, flag, with, within};
 
 /// One of the two generators of frame timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

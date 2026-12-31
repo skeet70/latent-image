@@ -34,27 +34,3 @@ pub(crate) trait Device {
     fn read(&mut self, register: Register) -> u32;
     fn write(&mut self, register: Register, value: u32);
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub(crate) enum Error {
-    Argument = -30,
-    Handle = -20,
-    Busy = -12,
-    Idle = -11,
-    Failed = -255,
-}
-
-/// One of two equal parts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Half { First = 0, Second = 1 }
-impl Half {
-    pub(crate) const fn new(number: u32) -> Option<Self> { match number { 0 => Some(Self::First), 1 => Some(Self::Second), _ => None } }
-}
-
-pub(crate) const fn flag(word: u32) -> Option<bool> { match word { 0 => Some(false), 1 => Some(true), _ => None } }
-pub(crate) const fn at_most(word: u32, limit: u32) -> Option<u32> { if word <= limit { Some(word) } else { None } }
-pub(crate) const fn within(value: u32, first: u32, last: u32) -> Option<u32> { if first <= value && value <= last { Some(value) } else { None } }
-/// `register` with the `width` bits from `shift` set to `field`.
-pub(crate) const fn with(register: u32, shift: u32, width: u32, field: u32) -> u32 { register & !(((1 << width) - 1) << shift) | field << shift }
-pub(crate) const fn field(register: u32, shift: u32, width: u32) -> u32 { register >> shift & ((1 << width) - 1) }

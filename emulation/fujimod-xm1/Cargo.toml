@@ -126,8 +126,8 @@ name = "fujimod-xm1-adc-replay"
 path = "src/adc_replay.rs"
 
 [[bin]]
-name = "fujimod-xm1-image-input-replay"
-path = "src/image_input_replay.rs"
+name = "fujimod-xm1-image-blocks-replay"
+path = "src/image_blocks_replay.rs"
 
 [[bin]]
 name = "fujimod-xm1-clock-replay"

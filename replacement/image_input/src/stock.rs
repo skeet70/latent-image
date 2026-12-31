@@ -1,7 +1,8 @@
-use crate::channels::{self, Board, Callback, Channel, Handle, Interrupt, Memory, MemoryWords, Output, OutputWords, State};
+use crate::channels::{self, Board, Callback, Channel, Interrupt, Memory, MemoryWords, Output, OutputWords, State};
 use crate::link::{Link, Transfer, TransferWords};
 use crate::planes::{Access, Area, Plane, PlaneWords, Update};
-use crate::registers::{flag, Device, Error, Half, Register};
+use crate::registers::{Device, Register};
+use image_blocks::{flag, Error, Half, Handle, Waiting, Waits};
 use crate::routing::{self, DeliveredFormat, Monitor, Routing, SensorFormat, Sync as Synchronization};
 use crate::timing::{Generator, Mode, Period, PeriodWords, Slot};
 use crate::windows::{self, Frame, RegionControl, Window};
@@ -34,6 +35,9 @@ struct Camera;
 impl Timer for Camera {
     fn count(&mut self) -> u32 { camera::count() }
     fn reload(&mut self) -> u32 { camera::reload() }
+}
+impl Waiting for Camera {
+    fn note(&mut self, act: impl FnOnce(&mut Waits)) { self.exclusively(|state| act(&mut state.telemetry.waits)) }
 }
 impl Device for Camera {
     fn read(&mut self, register: Register) -> u32 { unsafe { read_volatile((REGISTERS + register.offset()) as *const u32) } }
@@ -100,12 +104,12 @@ extern "C" fn xm1_image_input_start_up() {
 /// `session` is writable. The same holds for the pointers of all entries below: each is valid for its type.
 #[no_mangle]
 unsafe extern "C" fn xm1_image_input_acquire(session: *mut Session) -> i32 {
-    let (handle, result) = match Camera.exclusively(State::acquire) { Ok(handle) => (handle, 0), Err(handle) => (handle, Error::Handle as i32) };
+    let (handle, result) = match Camera.exclusively(|state| state.session.acquire()) { Ok(handle) => (handle, 0), Err(handle) => (handle, Error::Handle as i32) };
     unsafe { (*session).handle = handle };
     result
 }
 #[no_mangle]
-extern "C" fn xm1_image_input_release(_caller: u32, handle: Handle) -> i32 { answer(Camera.exclusively(|state| state.release(handle))) }
+extern "C" fn xm1_image_input_release(_caller: u32, handle: Handle) -> i32 { answer(Camera.exclusively(|state| state.session.release(handle))) }
 
 #[no_mangle]
 extern "C" fn xm1_image_input_stop_all(_: *const Session) -> i32 {

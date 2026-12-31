@@ -884,7 +884,27 @@
         "xm1_image_input_enter_critical",
         "xm1_image_input_leave_critical"
       ],
-      "expected_sha256": "56bb223a585d5f6d2b8efb3a6ec9f42c10a238997d20548801eec369ec98ecda"
+      "expected_sha256": "e073ad5073d626921e6dc12927f9e78836aa3ed18e04fc79f08cfe770d6f687e"
+    },
+    {
+      "id": "//replacement/image_statistics:in-place-image",
+      "elf": "replacement/image_statistics/in-place-image.elf",
+      "units": [
+        "image_statistics"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_statistics/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_statistics_allocate_handle",
+        "xm1_image_statistics_attach_interrupt",
+        "xm1_image_statistics_detach_interrupt",
+        "xm1_image_statistics_enter_critical",
+        "xm1_image_statistics_leave_critical"
+      ],
+      "expected_sha256": "c49a0a9f350205be8799c83c5d999af9725407d6ac5aa76e4763edf9db593df6"
     },
     {
       "id": "//replacement/input_driver:in-place-image",
