@@ -46,6 +46,7 @@ pub(super) const UNIT: Block = Block {
     open: 0,
     start: 0,
     without_result: &[SWITCH, SWITCH_IN_RESET],
+    answers_alone: &[],
     reports_and_goes_on: &[],
     routes: &[],
     // The owned state says whether the sensor is on.
@@ -130,6 +131,15 @@ fn different(guest: &mut Guest) -> Result<()> {
     expect(guest, name, vec![services(NO_CLOCK), on(), Step::Nodes(ALL), call(IS_ON, &[])],
         &[(0, vec![list()]), (0, [main_on(), vec![waited(2), waited(6), waited(1), waited(3), list()], all_off(None)].concat()), (0, vec![])], [0, 0])?;
     counted(guest, name, [0, 0, 0, 1, 0, 0])?;
+    let name = "what is asked while a sensor without a clock goes off";
+    let answering = |failure| Step::Call(IS_ON, vec![Argument::Block(vec![failure])]);
+    let seen = begun(guest, vec![answering(NO_CLOCK), on(), asked(), Step::Nodes(5), asked(), Step::Nodes(ALL), asked()])?;
+    let answers: Vec<u32> = [2, 4, 6].map(|at: usize| seen[at].result).into();
+    if answers != [1, 0, 0] || seen[5].effects != all_off(None)[1..] { return Err(format!("{name}: {answers:?}, {:x?}", seen[5].effects)); }
+    let name = "a sensor without a clock that finds no place to go off";
+    let seen = begun(guest, vec![answering(NO_CLOCK), on(), Step::Nodes(4), answering(NO_PLACE), Step::Nodes(ALL), answering(0), on(), off(), Step::Nodes(ALL)])?;
+    if seen[4].effects != [waited(3), list()] || !seen[6].effects.is_empty() || seen[8].effects != all_off(Some(END_OFF)) { return Err(format!("{name}: {seen:x?}")); }
+    counted(guest, name, [0, 0, 1, 1, 0, 0])?;
     let name = "a timer without a place";
     expect(guest, name, vec![services(NO_PLACE), on(), Step::Nodes(ALL), call(IS_ON, &[])], &[(0, vec![list()]), (0, vec![]), (0, vec![])], [0, 0])?;
     counted(guest, name, [0, 0, 1, 0, 0, 0])

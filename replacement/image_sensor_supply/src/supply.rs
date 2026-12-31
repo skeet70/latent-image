@@ -88,13 +88,13 @@ pub fn is_on(board: &mut impl Board) -> bool {
 /// Begins what waits, unless a switch runs.
 #[inline(never)]
 fn advance(board: &mut impl Board) {
-    let Some((request, before)) = board.exclusively(|state| {
+    let Some((request, before, clocked)) = board.exclusively(|state| {
         if !state.settled() { return None; }
         let (request, before) = (state.waiting.take()?, state.phase);
         if (request.wanted == Wanted::Off) != (before == Phase::Off) {
             (state.phase, state.told) = (if before == Phase::Off { Phase::SwitchingOn } else { Phase::SwitchingOff }, request.told);
         }
-        Some((request, before))
+        Some((request, before, state.clocked))
     }) else { return };
     let (list, there) = match request.wanted {
         Wanted::On => (List::On, Phase::On),
@@ -102,6 +102,8 @@ fn advance(board: &mut impl Board) {
         Wanted::Off => (List::Off, Phase::Off),
     };
     if before != there { return run(board, list, before); }
+    // The list that switches a sensor without a clock off found no place.
+    if there == Phase::On && !clocked { return; }
     // It is so already. Stock tells the end of a switch to off first, and off has one callback, which comes first.
     for callback in request.told.into_iter().flatten() { board.tell(callback); }
 }
@@ -144,7 +146,7 @@ pub fn step(board: &mut impl Board, step: Step) {
         Step::LetGo => board.store(const { &[Pin::RESET.drive(true)] }),
         Step::TellBegin => tell(board, 0),
         Step::EndOn | Step::EndOnInReset if !clocked => {
-            board.exclusively(|state| (state.phase, state.told) = (Phase::SwitchingOff, [None; 2]));
+            board.exclusively(|state| (state.phase, state.told[0]) = (Phase::SwitchingOff, None));
             run(board, List::Off, Phase::On);
         }
         Step::EndOn => end(board, Phase::On, 1),

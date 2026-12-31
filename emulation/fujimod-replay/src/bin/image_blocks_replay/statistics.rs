@@ -37,6 +37,7 @@ pub(super) const BLOCK: Block = Block {
     open: OPEN,
     start: START,
     without_result: &[START_UP, INTERRUPT],
+    answers_alone: &[],
     reports_and_goes_on: &[0x676c18, 0x677014, 0x6771b0, 0x6774cc],
     routes: &[],
     reads_less: &[],

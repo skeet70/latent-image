@@ -1,0 +1,54 @@
+{
+  "unit": "development_drivers",
+  "summary": "Development's register drivers at `0xfff30000`, `0xfff38000` and `0xfff40000`.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "development-drivers-01",
+      "shim": "The `xm1_development_drivers_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's development at 0xda2630, 0xda3b64, 0xda3ff4, 0xda426c and 0xda4430 in image 5, and `replacement/develop`'s `SensorRequests_stock.S`",
+      "owned": "partly",
+      "removal": "development links the drivers",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/development_drivers:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_development_drivers_bounds",
+            "xm1_development_drivers_colours",
+            "xm1_development_drivers_commit",
+            "xm1_development_drivers_extra",
+            "xm1_development_drivers_fifth",
+            "xm1_development_drivers_fourth",
+            "xm1_development_drivers_large",
+            "xm1_development_drivers_lookup",
+            "xm1_development_drivers_mode",
+            "xm1_development_drivers_offsets",
+            "xm1_development_drivers_padding",
+            "xm1_development_drivers_planes",
+            "xm1_development_drivers_primary",
+            "xm1_development_drivers_routing",
+            "xm1_development_drivers_runtime_first",
+            "xm1_development_drivers_runtime_second",
+            "xm1_development_drivers_runtime_third",
+            "xm1_development_drivers_second",
+            "xm1_development_drivers_set_first",
+            "xm1_development_drivers_set_second",
+            "xm1_development_drivers_set_third",
+            "xm1_development_drivers_tables",
+            "xm1_development_drivers_third"
+          ],
+          "contract": "replacement/development_drivers/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments and records. Eight entries answer 1 for a request that is not carried out, where stock stops for good; stock callers do not look."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

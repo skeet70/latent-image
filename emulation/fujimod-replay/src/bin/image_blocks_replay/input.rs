@@ -41,6 +41,7 @@ pub(super) const BLOCK: Block = Block {
     open: OPEN,
     start: START,
     without_result: &[START_UP, PREPARE_COMMAND, SEND_PREPARED, INTERRUPTS[0], INTERRUPTS[1], INTERRUPTS[2], PAUSE, RESUME],
+    answers_alone: &[],
     reports_and_goes_on: &[SYNC_ROUTE, LINE_LENGTH_ROUTE],
     routes: &[PERIOD_ROUTES[0], PERIOD_ROUTES[1], ROUTING_ROUTE, SYNC_ROUTE, FORMAT_ROUTE, FORMAT_BIT4_ROUTE],
     reads_less: &[READ_BIT31, CONFIGURE],

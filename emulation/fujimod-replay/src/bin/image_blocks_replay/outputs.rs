@@ -30,6 +30,7 @@ pub(super) const UNIT: Block = Block {
     open: OPEN,
     start: START,
     without_result: &INTERRUPTS,
+    answers_alone: &[],
     reports_and_goes_on: &[],
     routes: &[],
     reads_less: &[],

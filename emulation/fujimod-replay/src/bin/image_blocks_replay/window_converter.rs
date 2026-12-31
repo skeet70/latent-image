@@ -57,6 +57,7 @@ pub(super) const UNIT: Block = Block {
     open: 0,
     start: 0,
     without_result: &[COMPLETE, SUM, FILTER, PREPARE, RELEASE, BEGIN, INITIALIZE],
+    answers_alone: &[],
     reports_and_goes_on: &[],
     routes: &[],
     reads_less: &[],

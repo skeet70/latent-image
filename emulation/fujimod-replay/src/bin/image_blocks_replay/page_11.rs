@@ -27,6 +27,7 @@ pub(super) const UNIT: Block = Block {
     open: 0,
     start: 0,
     without_result: &[RESET, STOP, CONFIGURE, PREPARE, START],
+    answers_alone: &[],
     reports_and_goes_on: &[],
     routes: &[],
     reads_less: &[],

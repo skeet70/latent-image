@@ -1135,7 +1135,7 @@
         "xm1_image_sensor_supply_start_clock",
         "xm1_image_sensor_supply_stop_clock"
       ],
-      "expected_sha256": "b4845a6784b3be8ea7dc4f264ebd2a542118d5c15462a82a61b3976b242e1a78"
+      "expected_sha256": "dd0a120b0252f0e3125dcb8da8e5af40850c3d9bc4518eb78e4210c79ee2f5ef"
     },
     {
       "id": "//replacement/image_statistics:in-place-image",
@@ -2766,6 +2766,20 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
+    },
+    {
+      "id": "//replacement/development_drivers:in-place-image",
+      "elf": "replacement/development_drivers/in-place-image.elf",
+      "units": [
+        "development_drivers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/development_drivers/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "b849b6f04d15dc38c0bcea13cca6aaa0973ddb566a16439f3d7200c11a06f9b1"
     },
     {
       "id": "//replacement/window_converter:in-place-image",

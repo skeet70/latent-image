@@ -8,6 +8,7 @@ use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, ge
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
+mod development_drivers;
 mod input;
 mod levels;
 mod outputs;
@@ -19,7 +20,7 @@ mod statistics;
 mod window_converter;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11|sensor_clocks|sensor_supply|window_converter IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
+const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11|sensor_clocks|sensor_supply|window_converter|development_drivers IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
 const IMAGE4: u32 = 0x61c400;
 const IMAGE5: u32 = 0xbf1a00;
 const RETURN: u32 = 0xe12fff1e;
@@ -78,6 +79,8 @@ struct Block {
     start: u32,
     /// These give no result; stock leaves its last value in r0.
     without_result: &'static [u32],
+    /// These give no result in stock, and 0 in the owned unit for a request that stock carries out.
+    answers_alone: &'static [u32],
     /// These also report a request that they carry out with a value moved to its limit.
     reports_and_goes_on: &'static [u32],
     /// These answer a refused request with `NOT_TAKEN`, which stock does not report and partly carries out.
@@ -334,6 +337,7 @@ impl Guest {
                 let mut registers = [0x5c5c_0000, 0x5c5c_0001, 0x5c5c_0002, 0x5c5c_0003];
                 let passed: Vec<u32> = arguments.iter().skip(4).filter_map(|argument| if let Argument::Word(word) = argument { Some(*word) } else { None }).collect();
                 put(cpu, STACK, &passed)?;
+                for argument in arguments.iter().skip(4) { if let Argument::Block(block) = argument { put(cpu, BLOCK, block)?; } }
                 for (register, argument) in registers.iter_mut().zip(arguments) {
                     *register = match argument {
                         Argument::Word(word) => *word,
@@ -373,7 +377,8 @@ impl Guest {
             _ => {}
         }
         for (address, bytes) in self.block.memory { answer.extend(words(cpu, *address, *bytes)?); }
-        let result = if self.block.without_result.contains(&entry) { 0 } else { get(cpu, arm::CORE[0])? };
+        let silent = self.block.without_result.contains(&entry) || !self.state.get_mut().owned && self.block.answers_alone.contains(&entry);
+        let result = if silent { 0 } else { get(cpu, arm::CORE[0])? };
         if let (true, Step::Call(_, arguments), 0) = (entry == self.block.open, step, result) {
             if let Some(Argument::Word(channel @ 0..5)) = arguments.iter().find(|argument| matches!(argument, Argument::Word(_))) { self.handles[*channel as usize] = answer[0]; }
         }
@@ -561,7 +566,7 @@ fn report() -> Result<bool> {
         [block, image4, image5, link, output, recorded] => (block, [image4, image5], link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
-    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, "sensor_clocks" => &sensor_clocks::UNIT, "sensor_supply" => &sensor_supply::UNIT, "window_converter" => &window_converter::UNIT, _ => return Err(USAGE.into()) };
+    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, "sensor_clocks" => &sensor_clocks::UNIT, "sensor_supply" => &sensor_supply::UNIT, "window_converter" => &window_converter::UNIT, "development_drivers" => &development_drivers::UNIT, _ => return Err(USAGE.into()) };
     let stock: Stock = [(IMAGE4, read(&PathBuf::from(images[0]))?), (IMAGE5, read(&PathBuf::from(images[1]))?)];
     let link = read(&PathBuf::from(link))?;
     let state = block.state.iter().map(|(address, bytes)| (*address, address + *bytes as u32));

@@ -41,6 +41,7 @@ pub(super) const UNIT: Block = Block {
     open: 0,
     start: 0,
     without_result: EVERY,
+    answers_alone: &[],
     reports_and_goes_on: &[],
     routes: &[],
     reads_less: &[],

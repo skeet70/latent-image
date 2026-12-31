@@ -44,6 +44,7 @@ module Replacement.RootTask.InPlace
   , imageSensorClocks
   , imageSensorSupply
   , windowConverter
+  , developmentDrivers
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -441,6 +442,14 @@ windowConverter = bare
   { unitCode = [(0x681478, 0x683824), (0xda5edc, 0xda61d8)]
   , unitEntries = [0xda5edc, 0xda5f14, 0xda5f24, 0xda5f34, 0xda5f4c, 0xda5f5c, 0xda5f88, 0xda608c, 0xda6158, 0xda6184]
   , unitPointers = [(0x12bde80, 0x68160c), (0x12d4e80, 0x681590)] }
+
+-- | Development's register drivers (`//replacement/development_drivers:in-place-image`). The pointers are words of the Root image's
+-- Thumb code that read as branches.
+developmentDrivers :: Unit
+developmentDrivers = bare
+  { unitCode = [(0x6748a8, 0x67566c), (0x6757c8, 0x675ff8), (0x688f58, 0x689298), (0x68b750, 0x68bf44)]
+  , unitEntries = [0x6748a8, 0x674978, 0x674a4c, 0x674d8c, 0x6750c4, 0x6757c8, 0x675cbc, 0x675cf0, 0x688f58, 0x688ff0, 0x689048, 0x6890a0, 0x6890f8, 0x689150, 0x6891c8, 0x689240, 0x68b750, 0x68b7a8, 0x68b800, 0x68b858, 0x68bab0, 0x68bd4c, 0x68be84]
+  , unitPointers = [(0xb8d254, 0x689060), (0xb8d574, 0x689060)] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
