@@ -16,12 +16,18 @@
           "image": "//replacement/hdmi:in-place-image",
           "kind": "export",
           "symbols": [
+            "xm1_television_create",
             "xm1_television_forward_create",
             "xm1_television_forward_hide",
             "xm1_television_forward_mute",
             "xm1_television_forward_show",
             "xm1_television_forward_source",
-            "xm1_television_forward_unmute"
+            "xm1_television_forward_unmute",
+            "xm1_television_hide_picture",
+            "xm1_television_show_picture",
+            "xm1_television_sound",
+            "xm1_television_source",
+            "xm1_television_task"
           ],
           "contract": "replacement/hdmi/in-place.ld",
           "requirement": "The six forwarders stock callers branch to, with stock's arguments and results."

@@ -16,6 +16,8 @@
           "image": "//replacement/input_driver:in-place-image",
           "kind": "export",
           "symbols": [
+            "xm1_input_deliver",
+            "xm1_input_early_start",
             "xm1_input_entry_6a0bb0",
             "xm1_input_entry_6a0cc4",
             "xm1_input_entry_6a0d00",
@@ -33,7 +35,19 @@
             "xm1_input_entry_6a2f94",
             "xm1_input_entry_6a33f0",
             "xm1_input_entry_6a3b4c",
-            "xm1_input_entry_6a406c"
+            "xm1_input_entry_6a406c",
+            "xm1_input_is_settled",
+            "xm1_input_release_all",
+            "xm1_input_scan",
+            "xm1_input_scan_dials",
+            "xm1_input_set_combination",
+            "xm1_input_set_repeat",
+            "xm1_input_set_settled",
+            "xm1_input_set_voltage_profile",
+            "xm1_input_shutter",
+            "xm1_input_start",
+            "xm1_input_start_dials",
+            "xm1_input_supply_state"
           ],
           "contract": "replacement/input_driver/in-place.ld",
           "requirement": "The entries, timer callbacks and interrupt handlers stock branches to, with stock's arguments and results."

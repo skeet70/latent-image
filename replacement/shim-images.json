@@ -319,7 +319,7 @@
         "xm1_calendar_timer_cancel",
         "xm1_calendar_timer_start"
       ],
-      "expected_sha256": "22695b68e5d63fe9e2b869b96c7f36ca4a1b4d8c73888b26347329d269842ee6"
+      "expected_sha256": "d942f2efccfb4e4b28675f359bf2f689bf8b6006688427dc24028dc54041945a"
     },
     {
       "id": "//replacement/calibration_liveview:calibration-liveview",
@@ -374,7 +374,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "6eadac075ed0491786a5e4163dcee35375fe708b3ea4f5d044a1c65e7461bf7c"
+      "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
     },
     {
       "id": "//replacement/clocks:in-place-image",

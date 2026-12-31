@@ -128,10 +128,13 @@ extern "C" fn xm1_clock_chip_kind(again: u32) -> u32 {
     }
 }
 
-/// A part of the date by stock's number. The callers take a year past the last for a clock that has to be set.
+/// A part of the date by stock's number. The callers take a year past the last for a clock that has to be set. Without an
+/// answer from the chip each part is `NO_ANSWER`, which stock's calendar takes for such a year in the year's place.
 #[no_mangle]
 extern "C" fn xm1_clock_chip_date_part(part: u32) -> u32 {
-    let fields = match chip().seconds().ok().and_then(Counter::new) {
+    const NO_ANSWER: u32 = 0xff;
+    let Ok(seconds) = chip().seconds() else { return NO_ANSWER };
+    let fields = match Counter::new(seconds) {
         Some(counter) => date(counter).fields(),
         None => [LAST_YEAR + 1, 0, 0, 0, 0, 0],
     };

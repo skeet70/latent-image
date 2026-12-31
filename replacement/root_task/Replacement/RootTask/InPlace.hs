@@ -182,7 +182,7 @@ cardReadPlaced image4 elf = do
 
 -- | A linked unit's stock code extents in image 4, the stock RAM its state takes, its entries that other code calls, and
 -- the words of its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@.
--- @unitPointers@ are the words that name its code past its entries and stay: site and value. The parent
+-- @unitPointers@ are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent
 -- may hold none of @unitExcludes@.
 data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch]}
 
@@ -192,7 +192,7 @@ timeServices = Unit
   { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
   , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628]
-  , unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [] }
+  , unitGuarded = [], unitReliesOn = [], unitPointers = [(0xd686cc, 0x69b660)], unitExcludes = [] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
@@ -208,7 +208,7 @@ serialPort = Unit
   , unitEntries = [0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c]
   , unitGuarded = [Change 0x64c5e0 0xe1833001 0xea128bd3]
   , unitReliesOn = [(0x64c61c, 0x64d1f0), (0x7c884c, 0x7c8a44)]
-  , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0)], unitExcludes = [] }
+  , unitPointers = [(0xaef5dc, 0x64c5e4), (0xaf047c, 0x64c5e0), (0xaf09c4, 0x64c5e0), (0x8110c8, 0x64bff0)], unitExcludes = [] }
 
 -- | The keys, dials and shutter button (`//replacement/input_driver:in-place-image`). The unit relies on stock's power
 -- interrupt handler and its attach, which set the power word's countdown, on the tables of handlers and keys with the two
@@ -222,7 +222,7 @@ input = Unit
                   , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
   , unitGuarded = []
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
-  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c)], unitExcludes = [] }
+  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c), (0x7dd6c8, 0x6a2e54), (0xb50bf4, 0x6a24d0)], unitExcludes = [] }
 
 -- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise. The wait
 -- for the AV clock masks core 0 and holds the cross-core lock for up to 100 ms, which core 1's fault path does not allow.
@@ -271,6 +271,7 @@ lamps = Unit
   , unitGuarded = [], unitReliesOn = []
   , unitPointers = [(0x7c96e8 + 56 * row + 8, 0x69c77c) | row <- [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13]]
       ++ zip [0x828538, 0x82853c ..] [0x6a4a8c, 0x6a4a70, 0x6a4a54, 0x6a4a38, 0x6a4a1c, 0x6a4a1c]
+      ++ [(0x10a0740, 0x6a4c90), (0x10a2c9c, 0x6a55c4)]
   , unitExcludes = [] }
 
 -- | The television's driver and the forwarders that alone call it (`//replacement/hdmi:in-place-image`). The pointers are
@@ -284,7 +285,7 @@ television = Unit
   , unitGuarded = [], unitReliesOn = []
   , unitPointers =
       [ (0xb6e354, 0x6ce890), (0xb89068, 0x6ce890), (0xbb0ef0, 0x6ce894), (0xbcb08c, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
-      , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000) ]
+      , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000), (0x1097330, 0x6d6bb0), (0x109a6a8, 0x6d6a4c) ]
       ++ [ (0x7cfb14, 0x6d6c88), (0x7cfb38, 0x6d5b6c), (0x7cfb5c, 0x6d60c8), (0x7cfb60, 0x6d60a8), (0x7cfb64, 0x6d6088), (0x7cfb68, 0x6d605c)
         , (0x7cfb6c, 0x6d6030), (0x7cfb70, 0x6d6004), (0x7cfb74, 0x6d5ff4), (0x7cfb78, 0x6d6c10), (0x7cfb84, 0x6d5f18), (0x7cfb88, 0x6d6818)
         , (0x7cfb8c, 0x6d4a60), (0x7cfb94, 0x6d658c), (0x7cfb98, 0x6d6b50), (0x7cfbb4, 0x6d5e44), (0x7cfbe4, 0x6d69e0) ]
@@ -293,9 +294,9 @@ television = Unit
 -- | The camera's clock with its task (`//replacement/calendar:in-place-image`).
 calendar :: Unit
 calendar = Unit
-  { unitCode = [(0x69d2e8, 0x69da4c), (0x6b0e74, 0x6b21e0)]
+  { unitCode = [(0x69d2e8, 0x69da38), (0x6b0e74, 0x6b21e0)]
   , unitState = [(0x409c3498, 0x409c34cc)]
-  , unitEntries = [0x69d2e8, 0x69d2f8, 0x69d308, 0x69d318, 0x69d328, 0x69d338, 0x69d348, 0x69d358, 0x69d384, 0x69d534]
+  , unitEntries = [0x69d2e8, 0x69d2f8, 0x69d308, 0x69d318, 0x69d328, 0x69d338, 0x69d348, 0x69d358, 0x69d384, 0x69d534, 0x69d56c, 0x69d894, 0x6b2014]
   , unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
@@ -304,7 +305,7 @@ kernelWrappers = Unit
   { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
   , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318]
   , unitGuarded = [], unitReliesOn = []
-  , unitPointers = [(0xdad714, 0x657270)] -- the text "pre"
+  , unitPointers = [(0xdad714, 0x657270), (0x69ce78, 0x657300)] -- the text "pre", and stock's start-up, which `startUp` replaces
   , unitExcludes = [] }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
@@ -354,12 +355,12 @@ unitHeldStock unit image4 boot = do
   code <- unitStock unit image4
   keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitReliesOn unit]) boot
 
--- | The A32 branches in `censusImages`, outside the unit, to a word of its code that is not an entry: site and target.
+-- | The A32 branches in `censusImages`, outside the unit and its @unitPointers@, to a word of its code that is not an entry: site and target.
 strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayBranches unit boot =
   [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
   , Just target <- [branchTarget at (wordAt boot at)]
-  , inUnit target, target `notElem` unitEntries unit ]
+  , inUnit target, target `notElem` unitEntries unit, (at, target) `notElem` unitPointers unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | What the image does at a branch of @unitExcludes@: site and effect.
@@ -378,23 +379,28 @@ branchTarget at word
 stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
 stateNames unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
-  , let word = wordAt boot at, Just named <- [if inState word then Just word else paired base at word] ]
+  , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)] ]
   where
     inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
     inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
-    immediate word = (word `shiftR` 4 .&. 0xf000) .|. (word .&. 0xfff)
-    paired base at word
-      | word .&. 0x0ff00000 /= 0x03400000 = Nothing
-      | otherwise = find inState [immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
-          , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000]
 
--- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold the address of an instruction in its
--- code past its entries: site and value.
+-- | The addresses an A32 @movt@ in the image at @base@ makes with each @movw@ to its register in the 16 words before it, the
+-- nearest first. None for another word.
+addressPairs :: B.ByteString -> Word32 -> Word32 -> Word32 -> [Word32]
+addressPairs boot base at word
+  | word .&. 0x0ff00000 /= 0x03400000 = []
+  | otherwise = [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
+                , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000 ]
+  where immediate half = (half `shiftR` 4 .&. 0xf000) .|. (half .&. 0xfff)
+
+-- | The words and the @movw@ and @movt@ pairs in `censusImages`, outside the unit and its @unitPointers@, that hold the
+-- address of an instruction in its code past its entries: site and value.
 strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
-  [ (at, word) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , word .&. 3 == 0, inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
+  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
+  , named <- word : take 1 (addressPairs boot base at word)
+  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit ]
   where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its

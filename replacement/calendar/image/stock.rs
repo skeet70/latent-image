@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr::null;
-use xm1_calendar::{text, Board, Clock, Fields, Mode, Order, Part, Zone, MIDNIGHT_2000, TEXT_BYTES};
+use xm1_calendar::{text, Board, Clock, Epoch, Fields, Mode, Order, Part, Since1990, Zone, MIDNIGHT_2000, TEXT_BYTES};
 use xm1_clock_chip::calendar::{DateTime, Difference};
 
 const TASK: u32 = 8;
@@ -189,20 +189,52 @@ unsafe extern "C" fn xm1_calendar_set(fields: *const Fields, selection: u16, don
     post(SET, Some(&Body { fields: home.map_or(NO_DATE, DateTime::fields), selection, done, stopped: None }))
 }
 
+fn order(number: u32) -> Order {
+    match number { 0 => Order::YearMonthDay, 1 => Order::MonthDayYear, _ => Order::DayMonthYear }
+}
+
 /// # Safety
 ///
 /// `to` has room for `TEXT_BYTES`, and `fields` is readable.
 #[no_mangle]
-unsafe extern "C" fn xm1_calendar_text(to: *mut [u8; TEXT_BYTES], fields: *const Fields, order: u32) -> i32 {
+unsafe extern "C" fn xm1_calendar_text(to: *mut [u8; TEXT_BYTES], fields: *const Fields, number: u32) -> i32 {
     let [year, month, day, hour, minute, second] = unsafe { fields.read() };
     let date = DateTime::new(year, month, day, hour, minute, second).unwrap_or(MIDNIGHT_2000);
-    let order = match order { 0 => Order::YearMonthDay, 1 => Order::MonthDayYear, _ => Order::DayMonthYear };
-    unsafe { to.write(text(date, order)) };
+    unsafe { to.write(text(date, order(number))) };
     0
 }
 #[no_mangle]
 unsafe extern "C" fn xm1_calendar_shown_text(to: *mut [u8; TEXT_BYTES], order: u32) -> i32 {
     unsafe { xm1_calendar_text(to, &shown().fields(), order) }
+}
+
+/// # Safety
+///
+/// `to` has room for `TEXT_BYTES`.
+#[no_mangle]
+unsafe extern "C" fn xm1_calendar_seconds_text(to: *mut [u8; TEXT_BYTES], seconds: u32, number: u32) { unsafe { to.write(Since1990(seconds).text(order(number))) }; }
+/// A text that is no date gives 0.
+///
+/// # Safety
+///
+/// `text` is readable and `seconds` writable.
+#[no_mangle]
+unsafe extern "C" fn xm1_calendar_text_seconds(text: *const [u8; TEXT_BYTES], seconds: *mut u32, number: u32) {
+    let parsed = Since1990::from_text(unsafe { &*text }, order(number)).unwrap_or(Since1990(0));
+    unsafe { seconds.write(parsed.0) };
+}
+
+const NO_EPOCH: i32 = -30;
+/// The seconds from an epoch to the time shown.
+///
+/// # Safety
+///
+/// `seconds` is writable.
+#[no_mangle]
+unsafe extern "C" fn xm1_calendar_shown_seconds(epoch: u32, seconds: *mut u32) -> i32 {
+    let epoch = match epoch { 0 => Epoch::Year1900, 1 => Epoch::Year1904, 2 => Epoch::Year2000, _ => return NO_EPOCH };
+    unsafe { seconds.write(epoch.seconds(shown())) };
+    0
 }
 
 // Stock's entries, each with the space it had.
@@ -223,8 +255,16 @@ core::arch::global_asm!(
     "entry xm1_calendar_entry_home, xm1_calendar_home, 4",
     "entry xm1_calendar_entry_local, xm1_calendar_local, 4",
     "entry xm1_calendar_entry_set, xm1_calendar_set, 11",
-    "entry xm1_calendar_entry_text, xm1_calendar_text, 108",
+    ".section .text.entry_text,\"ax\",%progbits",
+    "entry xm1_calendar_entry_text, xm1_calendar_text, 1",
+    ".section .text.entry_shown_text,\"ax\",%progbits",
     "entry xm1_calendar_entry_shown_text, xm1_calendar_shown_text, 1",
+    ".section .text.entry_seconds_text,\"ax\",%progbits",
+    "entry xm1_calendar_entry_seconds_text, xm1_calendar_seconds_text, 1",
+    ".section .text.entry_text_seconds,\"ax\",%progbits",
+    "entry xm1_calendar_entry_text_seconds, xm1_calendar_text_seconds, 1",
+    ".section .text.entry_shown_seconds,\"ax\",%progbits",
+    "entry xm1_calendar_entry_shown_seconds, xm1_calendar_shown_seconds, 1",
     ".purgem entry",
     ".text",
 );

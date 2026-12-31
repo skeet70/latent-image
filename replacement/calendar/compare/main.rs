@@ -22,6 +22,10 @@ const SET: u32 = 0x0069_d358;
 const TEXT: u32 = 0x0069_d384;
 const SHOWN_TEXT: u32 = 0x0069_d534;
 
+const SECONDS_TEXT: u32 = 0x0069_d56c;
+const TEXT_SECONDS: u32 = 0x0069_d894;
+const SHOWN_SECONDS: u32 = 0x006b_2014;
+
 const STATE: u32 = 0x409c_3498;
 const STATE_WORDS: usize = 13;
 
@@ -60,6 +64,10 @@ enum Event {
     ShutDown,
     Text(Fields, u32),
     ShownText(u32),
+    SecondsText(u32, u32),
+    /// A text that `SecondsText` gives for these seconds.
+    TextSeconds(u32, u32),
+    ShownSeconds(u32),
     Settings([u8; 4]),
 }
 
@@ -69,6 +77,11 @@ fn date(random: &mut Random) -> Fields {
     let (year, month, hour, minute, second) = (part(0, 50), part(1, 12), part(0, 23), part(0, 59), part(0, 59));
     (28..=31).rev().find_map(|day| DateTime::new(year, month, day, hour, minute, second)).filter(|_| at_an_end)
         .or_else(|| DateTime::new(year, month, part(1, 28), hour, minute, second)).expect("each part is in its range").fields()
+}
+
+/// Since 1990, near a new year in one of two.
+fn seconds(random: &mut Random) -> u32 {
+    if random.one_in(2) { random.below(u32::MAX) } else { (random.below(100) * 31_556_952).wrapping_add(random.below(200_000)) }
 }
 
 fn run(machine: &Stock, first: Fields, events: &[Event]) -> Result<Requests, Fault> {
@@ -98,6 +111,16 @@ fn run(machine: &Stock, first: Fields, events: &[Event]) -> Result<Requests, Fau
                 0
             }
             Event::ShownText(order) => machine.call_beside(SHOWN_TEXT, &[RESULT, order])?,
+            Event::SecondsText(seconds, order) => {
+                machine.call_beside(SECONDS_TEXT, &[RESULT, seconds, order])?;
+                0
+            }
+            Event::TextSeconds(seconds, order) => {
+                machine.call_beside(SECONDS_TEXT, &[INPUT, seconds, order])?;
+                machine.call_beside(TEXT_SECONDS, &[INPUT, RESULT, order])?;
+                0
+            }
+            Event::ShownSeconds(epoch) => machine.call_beside(SHOWN_SECONDS, &[epoch, RESULT])?,
             Event::Settings([local, behind, hours, minutes]) => {
                 for (offset, byte) in [(0x5c, local), (0x5b, behind), (0x28, hours), (0x20, minutes)] {
                     machine.write(SETTINGS + offset, &[byte]);
@@ -106,8 +129,11 @@ fn run(machine: &Stock, first: Fields, events: &[Event]) -> Result<Requests, Fau
             }
         };
         seen.push(vec![answer]);
-        if matches!(event, Event::Text(..) | Event::ShownText(_)) {
+        if matches!(event, Event::Text(..) | Event::ShownText(_) | Event::SecondsText(..)) {
             seen.push(machine.bytes(RESULT, 18).into_iter().map(u32::from).collect());
+        }
+        if matches!(event, Event::TextSeconds(..) | Event::ShownSeconds(0..=2)) {
+            seen.push(machine.bytes(RESULT, 4).into_iter().map(u32::from).collect());
         }
         let mut others = task.take_posts(machine.take_writes());
         while let Some(message) = task.next_message() {
@@ -132,13 +158,16 @@ fn run(machine: &Stock, first: Fields, events: &[Event]) -> Result<Requests, Fau
 fn sessions_check(random: &mut Random, stock: &Stock, owned: &Stock) -> Case {
     let first = date(random);
     let mut events: Vec<Event> = vec![Event::Settings(std::array::from_fn(|_| random.below(256) as u8))];
-    events.extend((0..random.within(2, 20)).map(|_| match random.below(12) {
+    events.extend((0..random.within(2, 20)).map(|_| match random.below(15) {
         0 => Event::Settings(std::array::from_fn(|_| random.below(256) as u8)),
         1 | 2 => Event::Set(date(random), random.below(0x1_0000) as u16, random.one_in(2)),
         3 => Event::Pause(random.one_in(2)),
         4 | 5 => Event::Resume,
         6 => Event::Text(date(random), random.below(4)),
         7 => Event::ShownText(random.below(4)),
+        12 => Event::SecondsText(seconds(random), random.below(4)),
+        13 => Event::TextSeconds(seconds(random), random.below(4)),
+        14 => Event::ShownSeconds(random.below(4)),
         8 if random.one_in(4) => Event::ShutDown,
         _ => Event::Second(date(random)),
     }));

@@ -7,7 +7,7 @@
       "id": "calendar-01",
       "shim": "The entries in `image/stock.rs`, each at its stock address by `in-place.ld`",
       "kind": "stock-ABI export",
-      "other_side": "stock's start-up, switch-off, sleep, UI, capture and file code",
+      "other_side": "stock's start-up, switch-off, sleep, UI, capture, file, movie and print-order code",
       "owned": "partly",
       "removal": "every caller uses the clock's typed interface",
       "state": "required",
@@ -16,19 +16,36 @@
           "image": "//replacement/calendar:in-place-image",
           "kind": "export",
           "symbols": [
+            "xm1_calendar_create",
             "xm1_calendar_entry_create",
             "xm1_calendar_entry_home",
             "xm1_calendar_entry_local",
             "xm1_calendar_entry_pause",
             "xm1_calendar_entry_resume",
+            "xm1_calendar_entry_seconds_text",
             "xm1_calendar_entry_set",
             "xm1_calendar_entry_shown",
+            "xm1_calendar_entry_shown_seconds",
             "xm1_calendar_entry_shown_text",
             "xm1_calendar_entry_shut_down",
-            "xm1_calendar_entry_text"
+            "xm1_calendar_entry_text",
+            "xm1_calendar_entry_text_seconds",
+            "xm1_calendar_home",
+            "xm1_calendar_local",
+            "xm1_calendar_pause",
+            "xm1_calendar_resume",
+            "xm1_calendar_seconds_text",
+            "xm1_calendar_set",
+            "xm1_calendar_shown",
+            "xm1_calendar_shown_seconds",
+            "xm1_calendar_shown_text",
+            "xm1_calendar_shut_down",
+            "xm1_calendar_task",
+            "xm1_calendar_text",
+            "xm1_calendar_text_seconds"
           ],
           "contract": "replacement/calendar/in-place.ld",
-          "requirement": "The ten entries stock callers branch to, with stock's arguments and results."
+          "requirement": "The thirteen entries stock callers branch to, with stock's arguments and results."
         }
       ],
       "predicates": {

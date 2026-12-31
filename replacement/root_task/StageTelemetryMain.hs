@@ -3244,8 +3244,7 @@ stageColdUnit (ColdUnit reportName unit stockOf needs) image4Path elfPath rootPr
     "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinImage4 stock) twin)
   either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentImage4 stock) parent)
-  -- Stock data that reads as such a branch is in the twin too.
-  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
+  let strays = InPlace.strayBranches unit parent
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       pointers = InPlace.strayPointers unit parent
       names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
