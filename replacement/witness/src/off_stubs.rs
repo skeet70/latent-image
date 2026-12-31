@@ -24,6 +24,12 @@ extern "C" fn xm1_off_check() -> u32 {
     off::tick(&mut Hardware { entry_sp: 0 }, FORM).map_or(0, |cause| cause as u32)
 }
 
+/// `xm1_witness_limits::STAGED_AT`, where `witness-off.ld` keeps it.
+#[used]
+#[no_mangle]
+#[link_section = ".rodata.xm1_off_limits"]
+static XM1_OFF_LIMITS: [u32; 5] = xm1_witness_limits::STAGED;
+
 #[no_mangle]
 extern "C" fn xm1_switch_off(core: u32, cause: u32, detail: u32) -> ! {
     let bus = &mut Hardware { entry_sp: 0 };

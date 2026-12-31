@@ -546,6 +546,12 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
             bus.store32(STATE + state::SWITCH_OFF, kept | state::ASKED_BIT | parts << state::PARTS_SHIFT);
             return false;
         }
+        let ended = state::ALIAS | state::PICTURE_ENDED;
+        if !asked && bus.load32(ended) != 0 {
+            bus.store32(ended, 0);
+            bus.store32(STATE + state::DETAIL, tick.max(1));
+            return false;
+        }
         let limit = match parts & (FILE_PART | BEFORE_FILE_PART) {
             _ if !asked => UNASKED_TICKS,
             BEFORE_FILE_PART => FILE_TICKS,

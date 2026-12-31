@@ -525,6 +525,33 @@ fn a_core_sends_nothing_while_the_other_owns_the_lamp() {
 }
 
 #[test]
+fn each_ended_picture_gives_the_switch_off_its_time_again_until_the_parts_are_asked() {
+    let form = &forms::k::FORM;
+    let ended = state::ALIAS | state::PICTURE_ENDED;
+    let ticks = |machine: &mut Machine| {
+        (1..7000).find(|_| {
+            machine.advance_tick(false);
+            off::tick(machine, form) == Some(Cause::StillPowered)
+        })
+    };
+    for asked in [false, true] {
+        let mut machine = machine();
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        for _ in 0..6 {
+            for _ in 0..5000 {
+                machine.advance_tick(false);
+                assert_eq!(off::tick(&mut machine, form), None);
+            }
+            machine.put(ended, 1);
+        }
+        if asked {
+            machine.put(off::PARTS_DONE, 0);
+        }
+        assert_eq!(ticks(&mut machine), Some(if asked { 1501 } else { 6001 }));
+    }
+}
+
+#[test]
 fn a_part_that_never_answers_is_reported_from_the_last_answer_on() {
     let form = &forms::k::FORM;
     for answers in [[0u32, 0x008, 0x1f8, 0x1fe], [0, 0x020, 0x068, 0x168]] {

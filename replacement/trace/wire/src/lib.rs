@@ -963,8 +963,11 @@ pub mod switch_off_progress {
     pub const LONGEST_GAP: u32 = 0xb2_0cb8;
     /// Core 0's tick when it stood still that long first.
     pub const LONGEST_GAP_TICK: u32 = 0xb2_0cb4;
+    /// Set on core 0, not 0, by an owner of pictures under way each time one has ended. Core 0's tick clears it and, while
+    /// stock has not asked its parts to stop, begins its count again.
+    pub const PICTURE_ENDED: u32 = 0xb2_0cb0;
     /// The flash charger's words end at 0xb20c40.
-    const _: () = assert!(IDLE_MARKER + 4 <= LOG && LONGEST_GAP + 4 <= IDLE_MARKER && LONGEST_GAP_TICK >= 0xb2_0c40);
+    const _: () = assert!(IDLE_MARKER + 4 <= LOG && LONGEST_GAP + 4 <= IDLE_MARKER && PICTURE_ENDED >= 0xb2_0c40);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d

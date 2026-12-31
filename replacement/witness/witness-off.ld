@@ -26,7 +26,8 @@ SECTIONS
   {
     KEEP(*(.text.xm1_off_entries))
     *(.text.xm1_off_entries.more)
-    . = ALIGN(4);
+    . = 0xb287e4;
+    KEEP(*(.rodata.xm1_off_limits))
   } > ENTRIES
   .tails : { KEEP(*(.text.xm1_off_tails)) } > TAILS
   .core1 : { KEEP(*(.text.xm1_off_core1)) } > CORE1
@@ -49,4 +50,5 @@ ASSERT(xm1_off_fault == 0xb28600 && xm1_off_tick == 0xb28604 && xm1_off_panic ==
 ASSERT(xm1_off_test == 0xb2860c && xm1_off_core0_stopped == 0xb28610, "an entry moved")
 ASSERT(xm1_off_fault_tail == 0xb287f8 && xm1_off_tick_tail == 0xb287fc, "a tail moved")
 ASSERT(xm1_off_watched_tick == 0xb35800 && xm1_off_core1_leaf == 0xb3580c && xm1_off_core1_wait == 0xb35828, "a core 1 hook moved")
+ASSERT(XM1_OFF_LIMITS == 0xb287e4 && SIZEOF(.entries) == 0x1f8, "the limits moved")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data present")

@@ -39,9 +39,9 @@ runSpace run = case run of
   Core1 -> 0x100
   Ticks -> 0x800
 
--- | `xm1_trace_wire::switch_off_progress`: its longest gap, its log and its words, start and bytes.
+-- | `xm1_trace_wire::switch_off_progress`: its ended picture and longest gap, its log and its words, start and bytes.
 stateBlocks :: [(Word32, Word32)]
-stateBlocks = [(0xb20cb4, 8), (0xb20cc0, 0x200), (0xb20fc0, 0x40)]
+stateBlocks = [(0xb20cb0, 12), (0xb20cc0, 0x200), (0xb20fc0, 0x40)]
 
 -- | `xm1_trace_wire::switch_off_progress::IDLE_MARKER`.
 idleMarker :: Word32
