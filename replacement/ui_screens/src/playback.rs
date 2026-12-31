@@ -92,11 +92,18 @@ pub struct Erase {
 pub enum EraseStage {
     None,
     Checking,
-    Asking,
+    Asking(EraseQuestion),
     Refused(EraseReason),
     Working,
     Done,
     Ended(EraseReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EraseQuestion {
+    Pictures,
+    /// The card's record of the picture is damaged, and only its name can go.
+    NameOnly,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,6 +117,9 @@ pub enum EraseReason {
     NoCard,
     Stopped,
     NotInThisImage,
+    PictureBeingSaved,
+    /// No picture is up, or it still loads.
+    NotNow,
     /// A reason this version has no words for.
     Other,
 }
@@ -144,6 +154,8 @@ pub struct PlaybackScreen {
     pub playing: Playing,
     pub overlay: PlaybackOverlay,
     pub dialog: PlaybackDialog,
+    /// A picture is on its way to the card, and nothing can be erased.
+    pub saving: bool,
 }
 
 impl PageSize {
@@ -200,7 +212,9 @@ fn erase_words(reason: EraseReason) -> &'static str {
         EraseReason::CardError => "The card has an error.",
         EraseReason::NoCard => "The card is gone.",
         EraseReason::Stopped => "Stopped.",
-        EraseReason::NotInThisImage => "This version cannot erase yet.",
+        EraseReason::NotInThisImage => "This version cannot erase it yet.",
+        EraseReason::PictureBeingSaved => "A picture is still being saved. Try again.",
+        EraseReason::NotNow => "The picture is not ready. Try again.",
         EraseReason::Other => "Nothing was erased.",
     }
 }
@@ -224,6 +238,10 @@ pub(crate) fn playback(list: &mut DisplayList, screen: &PlaybackScreen) {
     }
     if let Some(erase) = playing.erase {
         erasing(list, erase, screen.dialog, playing.file);
+    }
+    if screen.saving {
+        list.fill(Rect::new(610, 6, 104, 32), Radius::new(6), BACKGROUND);
+        list.text(at(700, 30), Align::End, ROW, ACCENT, "SAVING");
     }
 }
 
@@ -324,7 +342,14 @@ fn erasing(list: &mut DisplayList, erase: Erase, dialog: PlaybackDialog, file: P
             line(list, 100, ROW, TEXT, Short::default().number(erase.erased).text(" of ").number(erase.wanted).into());
             line(list, 150, CAPTION, SECONDARY, "BACK: stop after this picture".into());
         }
-        (EraseStage::Asking, PlaybackDialog::Question { action, yes }) => {
+        (EraseStage::Asking(EraseQuestion::NameOnly), PlaybackDialog::Question { yes, .. }) => {
+            panel(list);
+            line(list, 44, ITEM, TEXT, "Erase the name only?".into());
+            line(list, 84, ROW, SECONDARY, "The card has an error at this picture.".into());
+            button(list, 20, !yes, TEXT, "KEEP");
+            button(list, 260, yes, FAULT, "ERASE");
+        }
+        (EraseStage::Asking(EraseQuestion::Pictures), PlaybackDialog::Question { action, yes }) => {
             panel(list);
             line(list, 44, ITEM, TEXT, match action {
                 PlaybackAction::ErasePicture => Short::default().text("Erase ").text(file.name().as_str()).text("?").into(),

@@ -4,7 +4,7 @@ use core::ptr::{read_volatile, addr_of};
 use core::slice;
 use ui_drawing::Samples;
 use ui_control::PlayerCommand;
-use ui_screens::{Erase, EraseReason, EraseStage, Exposed, Page, PageSize, PictureFile, PlayerDisplay, PlayerReason, Playing, Zoom};
+use ui_screens::{Erase, EraseQuestion, EraseReason, EraseStage, Exposed, Page, PageSize, PictureFile, PlayerDisplay, PlayerReason, Playing, Zoom};
 use ui_session::player_words;
 
 use crate::message::post_to_player;
@@ -123,11 +123,14 @@ fn stage(erase: &EraseState) -> EraseStage {
         7 => EraseReason::NoCard,
         8 => EraseReason::Stopped,
         9 => EraseReason::NotInThisImage,
+        10 => EraseReason::PictureBeingSaved,
+        11 => EraseReason::NotNow,
         _ => EraseReason::Other,
     };
     match erase.stage {
         1 => EraseStage::Checking,
-        2 => EraseStage::Asking,
+        2 if reason == EraseReason::CardDamaged => EraseStage::Asking(EraseQuestion::NameOnly),
+        2 => EraseStage::Asking(EraseQuestion::Pictures),
         3 => EraseStage::Refused(reason),
         4 => EraseStage::Working,
         5 => EraseStage::Done,

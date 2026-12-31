@@ -399,7 +399,7 @@ const PLAYING: Playing = Playing {
 };
 
 fn marks(playing: Playing, dialog: PlaybackDialog) -> Pixels {
-    picture(&Screen::Playback(PlaybackScreen { playing, overlay: PlaybackOverlay::Details, dialog }))
+    picture(&Screen::Playback(PlaybackScreen { playing, overlay: PlaybackOverlay::Details, dialog, saving: false }))
 }
 
 #[test]
@@ -436,13 +436,13 @@ fn nothing_is_erased_before_the_player_asks_and_leaving_waits_for_the_end() {
     bench.press(Key::Right);
     bench.press(Key::MenuOk);
     assert_eq!(bench.camera.told.last(), Some(&erase));
-    bench.camera.playing = at(EraseStage::Asking);
+    bench.camera.playing = at(EraseStage::Asking(EraseQuestion::Pictures));
     bench.press(Key::MenuOk);
     assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::Details(false)), "KEEP has the focus");
     bench.camera.playing = Some(PLAYING);
     bench.press(Key::MenuOk);
     bench.press(Key::MenuOk);
-    bench.camera.playing = at(EraseStage::Asking);
+    bench.camera.playing = at(EraseStage::Asking(EraseQuestion::Pictures));
     bench.press(Key::Right);
     bench.press(Key::MenuOk);
     assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::EraseConfirmed));
@@ -549,6 +549,37 @@ fn development_says_which_file_is_on_the_card() {
     assert_eq!(last(0, 0x101), Some((Missing::Picture, LossReason::CardFull)));
     assert_eq!(last(0, 0x803), Some((Missing::Picture, LossReason::DeviceSilent)));
     assert!(PictureReport([0; 3]).is_kept() && !PictureReport([0xe7f0_def0; 3]).is_kept());
+}
+
+#[test]
+fn nothing_is_erased_while_a_picture_is_being_saved() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let asking = |question| Some(Playing { erase: Some(Erase { stage: EraseStage::Asking(question), wanted: 1, erased: 0, protected: 0 }), ..PLAYING });
+    let erases = |bench: &Bench| bench.camera.told.iter().filter(|command| matches!(command, PlayerCommand::Erase(_) | PlayerCommand::EraseConfirmed)).count();
+    bench.camera.playing = Some(PLAYING);
+    bench.camera.stock = StockScreen::Playback;
+    bench.camera.saving = true;
+    bench.settle();
+    assert!(bench.camera.panel() != &marks(PLAYING, PlaybackDialog::None), "SAVING is shown");
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    assert_eq!(erases(&bench), 0);
+    bench.camera.saving = false;
+    bench.settle();
+    assert!(bench.camera.panel() == &marks(PLAYING, PlaybackDialog::None), "the keys are dropped");
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    bench.camera.playing = asking(EraseQuestion::Pictures);
+    bench.press(Key::Right);
+    bench.camera.saving = true;
+    bench.press(Key::MenuOk);
+    assert_eq!(erases(&bench), 1, "only the first question");
+    bench.camera.saving = false;
+    bench.press(Key::MenuOk);
+    assert_eq!(erases(&bench), 2);
+    bench.camera.playing = asking(EraseQuestion::NameOnly);
+    bench.press(Key::MenuOk);
+    assert_eq!(erases(&bench), 2, "the second question starts with KEEP");
 }
 
 #[test]

@@ -292,7 +292,8 @@ impl Session {
             return;
         }
         if let Some(controls) = &mut self.playback {
-            if let Some(command) = body.playing().and_then(|playing| controls.handle(event.kind, &playing)) {
+            let saving = body.is_saving();
+            if let Some(command) = body.playing().and_then(|playing| controls.handle(event.kind, &playing, saving)) {
                 body.request(Request::Player(command));
             }
             return;
@@ -359,7 +360,7 @@ impl Session {
             body.request(Request::Player(PlaybackControls::default().details()));
         }
         let controls = *self.playback.get_or_insert_with(PlaybackControls::default);
-        Screen::Playback(PlaybackScreen { playing, overlay: controls.overlay, dialog: controls.dialog }).lay_out(&mut self.list);
+        Screen::Playback(PlaybackScreen { playing, overlay: controls.overlay, dialog: controls.dialog, saving: body.is_saving() }).lay_out(&mut self.list);
         self.put_up(body, now);
         let erasing = playing.erase.is_some_and(|erase| erase.stage == EraseStage::Working);
         body.set_screens(if erasing { Screens::Locked } else { Screens::Playback });

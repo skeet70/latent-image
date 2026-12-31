@@ -126,8 +126,9 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("playback-cannot-show", played(Playing { display: PlayerDisplay::CannotShow(PlayerReason::Damaged), ..PLAYING }, PlaybackOverlay::Details, PlaybackDialog::None)),
         ("playback-empty", played(Playing { display: PlayerDisplay::NoPictures, ..PLAYING }, PlaybackOverlay::Details, PlaybackDialog::None)),
         ("erase-actions", played(erasing(EraseStage::None), PlaybackOverlay::Details, PlaybackDialog::Actions(PlaybackAction::ErasePicture))),
-        ("erase-one", played(erasing(EraseStage::Asking), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
-        ("erase-all", played(erasing(EraseStage::Asking), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
+        ("erase-one", played(erasing(EraseStage::Asking(EraseQuestion::Pictures)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
+        ("erase-all", played(erasing(EraseStage::Asking(EraseQuestion::Pictures)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
+        ("erase-name-only", played(erasing(EraseStage::Asking(EraseQuestion::NameOnly)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
         ("erase-working", played(erasing(EraseStage::Working), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
         ("erase-protected", played(erasing(EraseStage::Refused(EraseReason::Protected)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
         ("erase-changed", played(erasing(EraseStage::Ended(EraseReason::Changed)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
@@ -180,7 +181,7 @@ fn played(playing: Playing, overlay: PlaybackOverlay, dialog: PlaybackDialog) ->
         time: Some(Short::default().text("21:45")),
     };
     let hill = ui_drawing::Samples(core::array::from_fn(|index| (255 - (index as i32 - 24).pow(2) / 4).clamp(0, 255) as u8));
-    Screen::Playback(PlaybackScreen { playing: Playing { exposed, histogram: Some(hill), ..playing }, overlay, dialog })
+    Screen::Playback(PlaybackScreen { playing: Playing { exposed, histogram: Some(hill), ..playing }, overlay, dialog, saving: false })
 }
 
 fn on_page(size: PageSize, first: u32, failed: [u32; 4]) -> Playing {

@@ -459,7 +459,7 @@ fn the_sub_dial_goes_from_a_hundred_pictures_to_the_magnified_one_and_back() {
         erase: None,
     };
     let mut controls = PlaybackControls::default();
-    let mut on = |display, level, input| controls.handle(input, &playing(display, level));
+    let mut on = |display, level, input| controls.handle(input, &playing(display, level), false);
     let (nine, hundred) = (page(PageSize::Nine), page(PageSize::Hundred));
     use PlayerCommand::*;
     assert_eq!(on(hundred, 0, turn(Direction::Left)), None);

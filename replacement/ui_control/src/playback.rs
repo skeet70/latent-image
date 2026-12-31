@@ -58,7 +58,8 @@ const fn other(action: PlaybackAction) -> PlaybackAction {
 }
 
 impl PlaybackControls {
-    pub fn handle(&mut self, input: InputKind, playing: &Playing) -> Option<PlayerCommand> {
+    /// `saving` while a picture is on its way to the card, which refuses an erase then.
+    pub fn handle(&mut self, input: InputKind, playing: &Playing, saving: bool) -> Option<PlayerCommand> {
         let stage = playing.erase.map_or(EraseStage::None, |erase| erase.stage);
         let pressed = match input {
             InputKind::Key(key, KeyChange::Pressed) => Some(key),
@@ -72,10 +73,11 @@ impl PlaybackControls {
             PlaybackDialog::None => match playing.display {
                 PlayerDisplay::Page(page) => self.in_page(input, page),
                 _ if playing.zoom.level > 0 => self.zoomed(input),
-                _ => self.whole(input, playing),
+                _ => self.whole(input, playing, saving),
             },
             PlaybackDialog::Actions(action) => {
                 match pressed {
+                    Some(Key::MenuOk) if saving => {}
                     Some(Key::MenuOk) => {
                         self.dialog = PlaybackDialog::Question { action, yes: false };
                         return Some(PlayerCommand::Erase(action));
@@ -87,9 +89,14 @@ impl PlaybackControls {
                 None
             }
             PlaybackDialog::Question { action, yes } => match (stage, pressed) {
-                (EraseStage::Asking, Some(Key::MenuOk)) if yes => Some(PlayerCommand::EraseConfirmed),
-                (EraseStage::Asking, Some(Key::MenuOk | Key::DispBack)) | (EraseStage::None | EraseStage::Checking, Some(Key::DispBack)) => Some(self.keep()),
-                (EraseStage::Asking, _) if turned => {
+                (EraseStage::Asking(_), Some(Key::MenuOk)) if yes && saving => None,
+                (EraseStage::Asking(_), Some(Key::MenuOk)) if yes => {
+                    // A second question can follow, and starts with NO again.
+                    self.dialog = PlaybackDialog::Question { action, yes: false };
+                    Some(PlayerCommand::EraseConfirmed)
+                }
+                (EraseStage::Asking(_), Some(Key::MenuOk | Key::DispBack)) | (EraseStage::None | EraseStage::Checking, Some(Key::DispBack)) => Some(self.keep()),
+                (EraseStage::Asking(_), _) if turned => {
                     self.dialog = PlaybackDialog::Question { action, yes: !yes };
                     None
                 }
@@ -111,7 +118,7 @@ impl PlaybackControls {
         PlayerCommand::Details(self.overlay == PlaybackOverlay::Histogram)
     }
 
-    fn whole(&mut self, input: InputKind, playing: &Playing) -> Option<PlayerCommand> {
+    fn whole(&mut self, input: InputKind, playing: &Playing, saving: bool) -> Option<PlayerCommand> {
         match input {
             InputKind::Turn { dial: Dial::Main, direction, steps } => Some(PlayerCommand::Step(signed(direction, steps.get()))),
             InputKind::Turn { dial: Dial::Sub, direction, .. } => {
@@ -130,7 +137,7 @@ impl PlaybackControls {
             }
             InputKind::Key(Key::MenuOk | Key::Up, KeyChange::Pressed) => {
                 let shown = matches!(playing.display, PlayerDisplay::Photo | PlayerDisplay::CannotShow(_));
-                if shown && playing.erase.is_some() {
+                if shown && playing.erase.is_some() && !saving {
                     self.dialog = PlaybackDialog::Actions(PlaybackAction::ErasePicture);
                 }
                 None
