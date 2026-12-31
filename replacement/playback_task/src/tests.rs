@@ -28,6 +28,7 @@ struct Devices {
     decoder: bool,
     drawing: Option<Device>,
     drawing_fails: bool,
+    lost: Option<Device>,
     decoded: Vec<(u32, BusAddress, u32)>,
     shown: Vec<BusAddress>,
     notices: Vec<Notice>,
@@ -136,6 +137,9 @@ impl Port for Devices {
 
     fn start_scaler(&mut self, start: Start, _: &ScaleRequest) -> Result<(), Refused> {
         assert!(!self.decoder && self.drawing.is_none());
+        if self.lost(Device::Scaler) {
+            return Err(Refused);
+        }
         self.drawing = Some(Device::Scaler);
         self.messages.push_back(Message::Drawn(start));
         Ok(())
@@ -155,6 +159,10 @@ impl Port for Devices {
 
     fn abort_drawing(&mut self, device: Device) {
         assert_eq!(self.drawing.take(), Some(device));
+    }
+
+    fn lost(&self, device: Device) -> bool {
+        self.lost == Some(device)
     }
 
     fn complete(&mut self, _: &EdgeCompletion) {}
@@ -184,6 +192,7 @@ impl Camera {
             decoder: false,
             drawing: None,
             drawing_fails: false,
+            lost: None,
             decoded: vec![],
             shown: vec![],
             notices: vec![],
@@ -359,6 +368,29 @@ fn a_silent_device_ends_on_a_notice_and_the_next_picture_works() {
         camera.settle();
         assert!(camera.done(2), "{silent}");
         assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(2))).count(), 1);
+    }
+}
+
+#[test]
+fn with_a_lost_device_every_picture_ends_on_a_notice_and_the_exit_stays_open() {
+    for device in [Device::Decoder, Device::Scaler] {
+        let mut camera = Camera::new();
+        camera.choose(1);
+        camera.message(SHOW(1));
+        camera.settle();
+        assert!(camera.done(1));
+        camera.port.lost = Some(device);
+        for tag in 2..5 {
+            camera.choose(tag);
+            camera.message(SHOW(tag));
+            camera.settle();
+            assert!(camera.failed(tag), "{device:?} {tag}");
+        }
+        camera.message(Message::Show(Tag(5), View::Other));
+        assert!(camera.failed(5), "stock's thumbnails would wait for {device:?} for ever");
+        camera.message(Message::OtherCommand);
+        camera.settle();
+        assert_eq!(camera.stock.last(), Some(&Message::OtherCommand));
     }
 }
 

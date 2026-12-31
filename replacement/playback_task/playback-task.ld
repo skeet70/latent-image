@@ -16,36 +16,40 @@ player_decoder_release = 0x0122026c;
 player_timer_start = 0x0069b328;
 player_timer_cancel = 0x0069b7a4;
 player_configuration = 0x0069f8fc;
-player_scaler_acquire = 0x006df094;
+player_critical_enter = 0x007235d8;
+player_critical_leave = 0x007236b0;
+player_interrupt_acquire = 0x0064e918;
+player_interrupt_release = 0x0064eb20;
+player_cache = 0x00042634;
+player_scaler_claim = 0x0068bf44;
+player_scaler_give_back = 0x0068bfe0;
+player_scaler_clear_interrupts = 0x0068cab4;
 player_scaler_configure = 0x006df978;
-player_scaler_start = 0x006df134;
-player_scaler_abort = 0x006df0d8;
-player_scaler_release = 0x006df0c4;
-player_copy_acquire = 0x00da9824;
-player_copy_configure = 0x00da9914;
-player_copy_start = 0x00da98f4;
-player_copy_result = 0x00da9a60;
-player_copy_abort = 0x00da9868;
-player_copy_release = 0x00da9854;
+player_scaler_latch = 0x0068c9a8;
+player_scaler_enable_interrupts = 0x0068cb58;
+player_scaler_disable_interrupts = 0x0068cbd0;
+player_scaler_go = 0x0068c0c0;
+player_copy_claim = 0x0068d86c;
+player_copy_give_back = 0x0068d8f8;
+player_copy_clear_interrupts = 0x0068dcc4;
+player_copy_program = 0x0068d9c0;
+player_copy_enable_interrupts = 0x0068dd60;
+player_copy_disable_interrupts = 0x0068ddcc;
+player_copy_read_status = 0x0068dc64;
+player_copy_acknowledge = 0x0068dc94;
+player_copy_go = 0x0068dc28;
 player_show = 0x01232274;
 player_show_mask = 0x006d0498;
 player_request_frame = 0x006dcb60;
 player_swap_buffers = 0x0121c9f8;
 SECTIONS {
-  /* Pieces of stock's machines that 0.1 leaves out: Wi-Fi (90 to 93), the slide show (13, then 17 to 19 and 85, there
-     with 65 of panorama), and Wi-Fi again. The gaps between them belong to stock. */
-  .view 0x01208948 : { *(.text.*xm1_player4view*) *(.text.*xm1_player4zoom*) *(.text.*xm1_player6border*) *(.text.*4core*) }
   .call 0x012154b0 : { KEEP(*(.text.playback_task_call)) }
-  .session 0x01222828 : { *(.text.*xm1_player7session*) *(.text.*compiler_builtins*) *(.text.xm1_playback_task_dispatch) }
-  .task 0x0122cd80 : { *(.text.*xm1_playback_task4task*) *(.text.*playback_task5stock*) }
-  .rest 0x012578b8 : { *(.text*) *(.rodata*) *(.data*) *(.bss*) *(COMMON) }
+  /* In the Wi-Fi code that CL1 closes. The image has loaded before stock's playback task first receives. */
+  .body 0x012e0000 : { *(.text*) *(.rodata*) *(.data*) *(.bss*) *(COMMON) }
   .symtab 0 : { *(.symtab) }
   .strtab 0 : { *(.strtab) }
   .shstrtab 0 : { *(.shstrtab) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 ASSERT(SIZEOF(.call) == 4, "the changed call is missing")
-ASSERT(ADDR(.task) + SIZEOF(.task) <= 0x0122fd70, "the task leaves its piece")
-ASSERT(ADDR(.session) + SIZEOF(.session) <= 0x012250fc, "the session leaves its piece")
-ASSERT(ADDR(.view) + SIZEOF(.view) <= 0x0120ae08, "the view leaves its piece")
-ASSERT(ADDR(.rest) + SIZEOF(.rest) <= 0x01259b50, "the rest leaves its piece")
+ASSERT(ADDR(.body) + SIZEOF(.body) <= 0x012f0000, "the player leaves its place")

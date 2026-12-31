@@ -1,6 +1,7 @@
 #![no_std]
 
 mod jpeg_transaction;
+mod reset_limit;
 
 #[cfg(xm1_playback_telemetry)]
 mod cold_telemetry;

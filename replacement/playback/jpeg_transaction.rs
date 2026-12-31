@@ -1,4 +1,5 @@
 use core::num::NonZeroU32;
+use crate::reset_limit::Reset;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 macro_rules! word_type {
@@ -15,7 +16,7 @@ word_type!(BusAddress, ByteCount, Pixels, Coordinate, InterruptToken, ResourceHa
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
-enum CompletionStatus { Complete = 0, DeviceError = 1, OutputLimit = 2, SetupFailed = 3 }
+enum CompletionStatus { Complete = 0, DeviceError = 1, OutputLimit = 2, SetupFailed = 3, Lost = 4 }
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -106,7 +107,7 @@ unsafe extern "C" {
     fn xm1_jpeg_signal(lock: ReservedLock) -> ServiceResult;
     fn xm1_jpeg_resource_acquire(handle: *mut ResourceHandle) -> ServiceResult;
     fn xm1_jpeg_resource_release(handle: ResourceHandle);
-    fn xm1_jpeg_reset();
+    fn xm1_jpeg_reset() -> Reset;
     fn xm1_jpeg_program(configuration: *const Configuration);
     fn xm1_jpeg_start();
     fn xm1_jpeg_publish_restart(configuration: *const Configuration);
@@ -165,11 +166,11 @@ fn fatal() -> ! {
     loop { core::hint::spin_loop(); }
 }
 
-unsafe fn configure(request: *mut Request) -> ServiceResult {
+unsafe fn configure(request: *mut Request) -> Result<(), CompletionStatus> {
     unsafe { write_volatile(ACTIVE, JobAddress(request as u32)) };
     #[cfg(xm1_playback_telemetry)]
     crate::cold_telemetry::reset_begin(crate::cold_telemetry::ResetOrigin::Configure);
-    unsafe { xm1_jpeg_reset() };
+    if unsafe { xm1_jpeg_reset() } == Reset::Lost { return Err(CompletionStatus::Lost); }
     let request = unsafe { current() };
     let configuration = CONFIGURATION;
     let width = read_field!(request, width);
@@ -232,20 +233,22 @@ unsafe fn configure(request: *mut Request) -> ServiceResult {
     write_field!(request, produced_bytes, ByteCount(0));
     unsafe { xm1_jpeg_program(configuration) };
     let result = unsafe { xm1_jpeg_interrupt_acquire(INTERRUPT_DESCRIPTOR, FIRMWARE_INTERRUPT_ENTRY, IRQ_TOKEN) };
-    if result.0 != 0 { return result; }
+    if result.0 != 0 { return Err(CompletionStatus::SetupFailed); }
     #[cfg(xm1_playback_receipt)]
     if consumers::is_play_request(request) { cold_play_receipt::programmed(configuration); }
     unsafe {
         xm1_jpeg_cache(CACHE_ARGUMENT, CACHE_ARGUMENT);
         xm1_jpeg_start();
     }
-    ServiceResult(0)
+    Ok(())
 }
 
 unsafe fn finish() -> bool {
     #[cfg(xm1_playback_telemetry)]
     crate::cold_telemetry::reset_begin(crate::cold_telemetry::ResetOrigin::Release);
-    unsafe { xm1_jpeg_reset() };
+    if unsafe { xm1_jpeg_reset() } == Reset::Lost {
+        write_field!(unsafe { current() }, status, StatusWord(CompletionStatus::Lost as u32));
+    }
     let token = unsafe { read_volatile(IRQ_TOKEN) };
     if token.0 != 0 {
         unsafe {
@@ -266,8 +269,8 @@ pub unsafe extern "C" fn xm1_playback_jpeg_acquire(address: u32) {
     if unsafe { xm1_jpeg_wait(TRANSACTION_LOCK, WaitDeadline::Forever).0 } != 0 { fatal(); }
     if unsafe { read_volatile(RESOURCE).0 } == 0
         && unsafe { xm1_jpeg_resource_acquire(RESOURCE).0 } != 0 { fatal(); }
-    if unsafe { configure(request).0 } != 0 {
-        write_field!(request, status, StatusWord(CompletionStatus::SetupFailed as u32));
+    if let Err(status) = unsafe { configure(request) } {
+        write_field!(request, status, StatusWord(status as u32));
         let on_complete = read_field!(request, completed);
         unsafe { callback(on_complete) };
     }

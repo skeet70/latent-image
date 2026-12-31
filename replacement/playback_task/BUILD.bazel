@@ -8,9 +8,8 @@ xm1_rust_staticlib(
     name = "playback-task-rust",
     src = "src/lib.rs",
     crate_name = "xm1_playback_task",
-    data = ["src/stock.rs", "src/task.rs"],
+    data = ["src/devices.rs", "src/stock.rs", "src/task.rs", "//replacement/playback:reset_limit.rs"],
     rlib_deps = {"xm1_player": _PLAYER + ":arm"},
-    # The unit has to fit into pieces of stock's playback code.
     rustc_flags = ["-C", "lto=fat"],
 )
 

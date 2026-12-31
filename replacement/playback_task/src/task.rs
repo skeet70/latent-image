@@ -4,7 +4,7 @@ use xm1_player::border::Frame;
 use xm1_player::photo_file::{PhotoFile, Sampling, HEAD_BYTES};
 use xm1_player::pieces::{Piece, PieceKind};
 use xm1_player::request::EdgeCompletion;
-use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, PictureId, Player, ReadFailure, Report, RequestNumber};
+use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, Lost, PictureId, Player, ReadFailure, Report, RequestNumber};
 use xm1_player::view::{Display, Step};
 use xm1_player::{BusAddress, ScaleRequest, Size};
 
@@ -109,6 +109,8 @@ pub trait Port {
     fn drawing_result(&self, device: Device) -> Result<(), DeviceError>;
     fn release_drawing(&mut self, device: Device);
     fn abort_drawing(&mut self, device: Device);
+    /// The device did not come out of a reset.
+    fn lost(&self, device: Device) -> bool;
     fn complete(&mut self, edge: &EdgeCompletion);
     fn frame(&mut self, memory: BusAddress, frame: &Frame);
 
@@ -187,6 +189,10 @@ pub struct Task {
     dropped: u32,
 }
 
+fn reset_done(request: RequestNumber, device: Device, port: &impl Port) -> Event<'static> {
+    Event::Answer(request, Answer::Reset(if port.lost(device) { Err(Lost) } else { Ok(()) }))
+}
+
 impl Task {
     pub const fn new() -> Self {
         Self {
@@ -221,6 +227,11 @@ impl Task {
                 }
                 None => self.leave(port),
             },
+            // Stock's own views would wait for a lost device without a limit.
+            Message::Show(tag, View::Other) if [Device::Decoder, Device::Scaler, Device::CopyEngine].into_iter().any(|device| port.lost(device)) => {
+                port.notify(Notice::CannotDisplay(tag));
+                Verdict::Ours
+            }
             Message::Show(_, View::Other) | Message::OtherCommand => self.leave(port),
             Message::Choose | Message::Unknown => Verdict::Stock,
             _ => {
@@ -314,13 +325,13 @@ impl Task {
                     return None;
                 }
                 self.release_decoder(port);
-                Some(Event::Answer(request, Answer::Reset(Ok(()))))
+                Some(reset_done(request, Device::Decoder, port))
             }
             Action::Reset(request, device) => {
                 if self.drawing.take().is_some() {
                     port.abort_drawing(device);
                 }
-                Some(Event::Answer(request, Answer::Reset(Ok(()))))
+                Some(reset_done(request, device, port))
             }
             Action::Display(buffer, _) => {
                 port.show(buffer);
@@ -361,8 +372,8 @@ impl Task {
                 kind: piece.kind,
                 sampling: photo.photo.sampling,
                 size: photo.photo.size,
-                source: FILE_SOURCE,
-                bytes: piece.bytes,
+                source: BusAddress(FILE_SOURCE.0 + photo.jpeg_offset),
+                bytes: piece.bytes.saturating_sub(photo.jpeg_offset),
                 target: photo.header().photo.address,
             },
             port,
@@ -425,7 +436,9 @@ impl Task {
                 if let Some((request, _)) = self.decoding.take_if(|(_, running)| *running == start) {
                     let result = port.decoder_result();
                     self.release_decoder(port);
-                    return Some(Event::Answer(request, Answer::Decoded(result)));
+                    // The session then asks for a reset, whose answer says that the decoder is lost.
+                    let lost = port.lost(Device::Decoder);
+                    return Some(Event::Answer(request, if lost { Answer::LimitReached } else { Answer::Decoded(result) }));
                 }
             }
             Message::DecoderInputNeeded(start) => {
@@ -508,7 +521,7 @@ impl Task {
         self.file = None;
         if let Some(reset) = self.reset.take() {
             self.release_decoder(port);
-            return Some(Event::Answer(reset, Answer::Reset(Ok(()))));
+            return Some(reset_done(reset, Device::Decoder, port));
         }
         let answer = match (part, result) {
             (Part::Head, Ok(())) => {

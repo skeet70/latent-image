@@ -1,6 +1,7 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
 use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use crate::devices::{copy_engine, scaler, Callback};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_player::border::Frame;
@@ -12,7 +13,6 @@ use xm1_player::view::Display;
 use xm1_player::{BusAddress, ScaleRequest};
 
 type FileCallback = extern "C" fn(i32, u32);
-type Callback = extern "C" fn();
 
 unsafe extern "C" {
     fn player_stock_dispatch();
@@ -35,17 +35,6 @@ unsafe extern "C" {
     fn player_timer_cancel(timer: Timer);
 
     fn player_configuration(byte: u32) -> u8;
-    fn player_scaler_acquire() -> i32;
-    fn player_scaler_configure(words: *const [u32; 20]) -> i32;
-    fn player_scaler_start();
-    fn player_scaler_abort();
-    fn player_scaler_release();
-    fn player_copy_acquire() -> i32;
-    fn player_copy_configure(words: *const [u32; 6]) -> i32;
-    fn player_copy_start();
-    fn player_copy_result() -> u32;
-    fn player_copy_abort();
-    fn player_copy_release();
 
     fn player_show(buffer: BusAddress);
     fn player_show_mask(first: u32, second: u32, third: u32);
@@ -310,7 +299,9 @@ impl Port for Services {
             player_decoder_initialize(&requirements);
             player_decoder_reset_state();
             player_decoder_prefix(0);
-            player_decoder_start(DECODER);
+            if !cfg!(playback_task_control = "silent_decoder") {
+                player_decoder_start(DECODER);
+            }
             limit_decoder();
         }
     }
@@ -348,15 +339,8 @@ impl Port for Services {
     fn start_scaler(&mut self, start: Start, request: &ScaleRequest) -> Result<(), Refused> {
         DRAWING_START.store(start.0, Relaxed);
         let words = request.configuration(&filters(), BusAddress(drawn as *const () as u32)).map_err(|_| Refused)?;
-        unsafe {
-            player_scaler_acquire();
-            if player_scaler_configure(&words.0) != 0 {
-                player_scaler_release();
-                return Err(Refused);
-            }
-            player_scaler_start();
-            self.limit_drawing();
-        }
+        scaler::start(&words.0)?;
+        unsafe { self.limit_drawing() };
         Ok(())
     }
 
@@ -364,45 +348,40 @@ impl Port for Services {
     fn start_turn(&mut self, start: Start, request: &ScaleRequest) -> Result<(), Refused> {
         DRAWING_START.store(start.0, Relaxed);
         let Ok(Turn::Engine(words)) = request.turn(BusAddress(drawn as *const () as u32)) else { return Err(Refused) };
-        unsafe {
-            if player_copy_acquire() != 0 || player_copy_configure(&words) != 0 {
-                player_copy_release();
-                return Err(Refused);
-            }
-            player_copy_start();
-            self.limit_drawing();
-        }
+        copy_engine::start(&words)?;
+        unsafe { self.limit_drawing() };
         Ok(())
     }
 
     fn drawing_result(&self, device: Device) -> Result<(), DeviceError> {
-        const FINISHED: u32 = 1;
-        match device {
-            Device::CopyEngine if unsafe { player_copy_result() } > FINISHED => Err(DeviceError),
-            _ => Ok(()),
-        }
+        if device == Device::CopyEngine { copy_engine::result() } else { Ok(()) }
     }
 
     fn release_drawing(&mut self, device: Device) {
-        unsafe {
-            player_timer_cancel(self.timer);
-            match device {
-                Device::Scaler => player_scaler_release(),
-                Device::CopyEngine => player_copy_release(),
-                Device::Decoder => {}
-            }
+        unsafe { player_timer_cancel(self.timer) };
+        match device {
+            Device::Scaler => scaler::give_back(),
+            Device::CopyEngine => copy_engine::give_back(),
+            Device::Decoder => {}
         }
     }
 
     fn abort_drawing(&mut self, device: Device) {
-        unsafe {
-            match device {
-                Device::Scaler => player_scaler_abort(),
-                Device::CopyEngine => player_copy_abort(),
-                Device::Decoder => {}
-            }
+        match device {
+            Device::Scaler => scaler::abort(),
+            Device::CopyEngine => copy_engine::abort(),
+            Device::Decoder => {}
         }
         self.release_drawing(device);
+    }
+
+    fn lost(&self, device: Device) -> bool {
+        const LOST: u32 = 4;
+        match device {
+            Device::Decoder => unsafe { read_volatile(addr_of!((*DECODER).status)) == LOST },
+            Device::Scaler => scaler::lost(),
+            Device::CopyEngine => copy_engine::lost(),
+        }
     }
 
     #[inline(never)]
@@ -469,7 +448,7 @@ impl Received {
         const ONE_PICTURE: u32 = 0;
         match self.code {
             0x0103 => Message::Choose,
-            0x0119 if self.words[VIEW] == ONE_PICTURE && is_jpeg(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), View::OnePicture),
+            0x0119 if self.words[VIEW] == ONE_PICTURE && is_photo(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), View::OnePicture),
             0x0119 => Message::Show(Tag(second), View::Other),
             0x0100..=0x01ff => Message::OtherCommand,
             _ => Message::Unknown,
@@ -477,8 +456,8 @@ impl Received {
     }
 }
 
-fn is_jpeg(path: &Path) -> bool {
-    path.split(|&byte| byte == 0).next().is_some_and(|path| path.ends_with(b".JPG"))
+fn is_photo(path: &Path) -> bool {
+    path.split(|&byte| byte == 0).next().is_some_and(|path| path.ends_with(b".JPG") || path.ends_with(b".RAF"))
 }
 
 /// Takes the place of the call to stock's dispatcher in the task's receive loop.

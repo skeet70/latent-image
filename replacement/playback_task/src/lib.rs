@@ -3,9 +3,14 @@
 
 #![cfg_attr(target_os = "none", no_std)]
 
-mod task;
+#[cfg(target_os = "none")]
+mod devices;
+#[cfg(target_os = "none")]
+#[path = "../../playback/reset_limit.rs"]
+mod reset_limit;
 #[cfg(target_os = "none")]
 mod stock;
+mod task;
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
 

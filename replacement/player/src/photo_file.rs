@@ -1,4 +1,5 @@
-//! What the player needs from the first bytes of a camera JPEG: sizes, orientation and the 320x240 preview.
+//! What the player needs from the first bytes of a camera JPEG or RAF: sizes, orientation and the 320x240 preview. A RAF
+//! is shown by its embedded JPEG, which has no preview.
 
 use crate::geometry::{Margins, Picture, PictureKind};
 use crate::request::EdgePadding;
@@ -36,12 +37,17 @@ pub struct PhotoFile {
     pub photo: JpegSize,
     pub preview: Option<Preview>,
     pub orientation: Orientation,
+    /// Where the photo's JPEG starts in the file, 0 for a JPEG file.
+    pub jpeg_offset: u32,
+    /// The bytes of the file up to the end of that JPEG.
     pub bytes: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileError {
     NotJpeg,
+    /// The embedded JPEG lies outside the file.
+    Truncated,
     /// No picture size before the end of the head.
     NoSize,
     Unsupported,
@@ -109,6 +115,14 @@ fn preview(segment: &Segment<'_>) -> Option<Preview> {
     Some(Preview { offset: (segment.start + JPEG) as u32, bytes: jpeg.len() as u32, jpeg: size_of(jpeg).ok()? })
 }
 
+/// Start and end of a RAF's JPEG, from the two big-endian words of its directory.
+fn embedded_jpeg(raf: &[u8]) -> Option<(u32, u32)> {
+    const DIRECTORY: usize = 0x54;
+    let word = |at: usize| Some(u32::from_be_bytes(*raf.get(at..)?.first_chunk()?));
+    let offset = word(DIRECTORY)?;
+    Some((offset, offset.checked_add(word(DIRECTORY + 4)?)?))
+}
+
 fn orientation(exif: &[u8]) -> Option<Orientation> {
     const ORIENTATION: u16 = 0x0112;
     let tiff = exif.strip_prefix(b"Exif\0\0")?;
@@ -139,10 +153,19 @@ fn orientation(exif: &[u8]) -> Option<Orientation> {
 
 impl PhotoFile {
     pub fn read(head: &[u8], bytes: u32) -> Result<Self, FileError> {
+        if !head.starts_with(b"FUJIFILMCCD-RAW ") {
+            return Self::read_jpeg(head, 0, bytes);
+        }
+        let (jpeg_offset, end) = embedded_jpeg(head).filter(|&(_, end)| end <= bytes).ok_or(FileError::Truncated)?;
+        Self::read_jpeg(head.get(jpeg_offset as usize..).ok_or(FileError::NoSize)?, jpeg_offset, end)
+    }
+
+    fn read_jpeg(head: &[u8], jpeg_offset: u32, bytes: u32) -> Result<Self, FileError> {
         let mut file = Self {
             photo: JpegSize { size: Size::default(), sampling: Sampling::HalfWidth },
             preview: None,
             orientation: Orientation::Upright,
+            jpeg_offset,
             bytes,
         };
         for segment in segments(head)? {
@@ -244,6 +267,28 @@ mod tests {
         assert_eq!((read.header().photo.slack, read.header().preview), (8, None));
     }
 
+    fn raf(jpeg: &[u8]) -> Vec<u8> {
+        let mut file = b"FUJIFILMCCD-RAW 0201".to_vec();
+        file.resize(0x94, 0);
+        file[0x54..0x58].copy_from_slice(&0x94u32.to_be_bytes());
+        file[0x58..0x5c].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        file.extend(jpeg);
+        file.extend([0x55; 64]);
+        file
+    }
+
+    #[test]
+    fn a_raf_is_shown_by_its_embedded_jpeg() {
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend(exif(8));
+        jpeg.extend(frame(1920, 1280, 0x21));
+        let file = raf(&jpeg);
+        let read = PhotoFile::read(&file, file.len() as u32).unwrap();
+        assert_eq!((read.photo.size, read.orientation, read.preview), (Size::new(1920, 1280), Orientation::ThreeQuarters, None));
+        assert_eq!((read.jpeg_offset, read.bytes), (0x94, 0x94 + jpeg.len() as u32));
+        assert_eq!(PhotoFile::read(&file, 0x94 + jpeg.len() as u32 - 1), Err(FileError::Truncated));
+    }
+
     #[test]
     fn no_damaged_start_is_taken_for_a_photo_or_leaves_the_bytes() {
         let bytes = photo(1);
@@ -257,6 +302,6 @@ mod tests {
                 let _ = PhotoFile::read(&bytes, 1);
             }
         }
-        assert_eq!(PhotoFile::read(b"FUJIFILMCCD-RAW", 1), Err(FileError::NotJpeg));
+        assert_eq!(PhotoFile::read(b"GIF89a", 1), Err(FileError::NotJpeg));
     }
 }

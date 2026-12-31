@@ -1,5 +1,10 @@
 use core::ptr::{addr_of, read_volatile, write_volatile};
 use super::{ByteCount, Configuration, Coordinate, EventWord, InterruptStatus};
+use crate::reset_limit::{Reset, ResetRecord};
+
+#[unsafe(export_name = "xm1_playback_jpeg_resets")]
+#[unsafe(link_section = ".data.xm1_playback_jpeg_resets")]
+static RESETS: ResetRecord = ResetRecord::new();
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -58,24 +63,25 @@ unsafe fn tuning(configuration: *const Configuration, index: usize) -> RegisterW
 
 #[inline(never)]
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_jpeg_reset() {
+pub(super) unsafe extern "C" fn xm1_jpeg_reset() -> Reset {
+    if RESETS.lost() { return Reset::Lost; }
     unsafe { Register::Command.write(RegisterWord(1)) };
-    let status = loop {
-        let status = unsafe { Register::Status.read() };
-        if status.0 & (1 << 16) != 0 { break status; }
-        core::hint::spin_loop();
-    };
+    let mut status = RegisterWord(0);
+    let stopped = RESETS.wait(|| {
+        status = unsafe { Register::Status.read() };
+        !cfg!(xm1_jpeg_lost) && status.0 & (1 << 16) != 0
+    });
+    if stopped == Reset::Lost { return Reset::Lost; }
     #[cfg(xm1_playback_telemetry)]
     crate::cold_telemetry::reset_control();
     unsafe {
         Register::Status.write(status);
         Register::Control.write(RegisterWord(1 << 8));
     }
-    while unsafe { Register::Control.read().0 } & (1 << 8) != 0 {
-        core::hint::spin_loop();
-    }
+    let cleared = RESETS.wait(|| unsafe { Register::Control.read().0 } & (1 << 8) == 0);
     #[cfg(xm1_playback_telemetry)]
     crate::cold_telemetry::reset_returned();
+    cleared
 }
 
 #[inline(never)]
