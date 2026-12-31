@@ -39,7 +39,7 @@ pub(crate) fn capture(state: &MotionState) -> CaptureBlock {
     block
 }
 
-fn grid(bytes: &mut [u8], at: usize, grid: &AreaGrid) {
+pub(crate) fn grid(bytes: &mut [u8], at: usize, grid: &AreaGrid) {
     for (offset, value) in [(0, grid.cell_height), (4, grid.cell_width), (8, grid.left), (12, grid.top)] { word(bytes, at + offset, value); }
     half(bytes, at + 16, grid.gap_horizontal); half(bytes, at + 18, grid.gap_vertical);
     bytes[at + 20] = grid.columns; bytes[at + 21] = grid.rows;
@@ -52,7 +52,7 @@ pub(crate) fn lens(state: &MotionState) -> LensBlock {
     word(&mut block.0, 0, search.mode.code());
     if let Some(tracking) = layout.tracking {
         let area = tracking.area;
-        for (offset, value) in [area.centre_y, area.centre_x, area.y, area.x, area.height, area.width, tracking.class.code(), 1].into_iter().enumerate() { word(&mut block.0, 0x14 + 4 * offset, value); }
+        for (offset, value) in [area.centre_y, area.centre_x, area.y, area.x, area.width, area.height, tracking.class.code(), 1].into_iter().enumerate() { word(&mut block.0, 0x14 + 4 * offset, value); }
     }
     let window = layout.crop.window;
     for (at, value) in [(0x38, window.left), (0x3c, window.top), (0x40, window.height), (0x44, window.width), (0x80, layout.curve_limit)] { word(&mut block.0, at, value); }

@@ -3,7 +3,7 @@
 use xm1_saclac_calc::{adjust::motion::ports::{self as motion, FrameGeometry}, exposure::ports::Placement, stock::motion::SEARCH_PROFILE};
 use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::ImageProcessor;
-use xm1_saclac_profile_geometry::{controller::{queries::{ExtendedRequest, GridSummary, Requests, Selection, TrackDirection, Tracking}, windows::{CropInput, GridRequest}, Tables}, profile::ProfileHandle, stock::Parameters};
+use xm1_saclac_profile_geometry::{controller::{queries::{ExtendedRequest, GridSummary, Requests, Selection, TrackDirection, Tracking}, windows::{CropInput, GridRequest}, Tables}, profile::{ProfileHandle, Rectangle}, stock::Parameters};
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_shared::stock::Machine;
 use crate::calculation_services::Calculation;
@@ -16,13 +16,20 @@ fn parameters(framing: &motion::CaptureFraming) -> Parameters {
     parameters
 }
 
+/// The motion library calls the geometry's rows columns: 0xeda668 writes column width, row height, top, left, and
+/// 0xf995d0..0xf9960c reads these as height, width, left, top.
 fn grid(summary: GridSummary) -> motion::AreaGrid {
     motion::AreaGrid {
-        cell_height: summary.row_height, cell_width: summary.column_width,
-        left: summary.left, top: summary.top,
-        gap_horizontal: summary.column_gap, gap_vertical: summary.row_gap,
-        columns: summary.columns, rows: summary.rows, at_16: [0; 2],
+        cell_height: summary.column_width, cell_width: summary.row_height,
+        left: summary.top, top: summary.left,
+        gap_horizontal: summary.row_gap, gap_vertical: summary.column_gap,
+        columns: summary.rows, rows: summary.columns, at_16: [0; 2],
     }
+}
+
+/// The same exchange of axes as [`grid`].
+fn rectangle(rectangle: Rectangle) -> motion::Rectangle {
+    motion::Rectangle { left: rectangle.top, top: rectangle.left, height: rectangle.width, width: rectangle.height }
 }
 
 fn tracking(tracking: motion::Tracking) -> Tracking {
@@ -64,7 +71,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
         let report = self.geometry.profile_geometry(&parameters, Selection { compact_grid: true, ..Selection::default() },
             &Requests { compact: Some(&compact), ..Requests::default() });
         let grid = report.compact_grid.expect("requested statistics grid");
-        [grid.row_height, grid.column_width]
+        [grid.column_width, grid.row_height]
     }
     fn sample_frames(&mut self, request: &motion::SampleFrameRequest) -> [motion::AreaGrid; 2] {
         let parameters = parameters(&request.framing);
@@ -84,15 +91,26 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
     }
     fn crop_geometry(&mut self, framing: &motion::CaptureFraming) -> motion::CropGeometry {
         let geometry = self.geometry.crop_geometry(&CropInput { profile: ProfileHandle(framing.profile), area: framing.area, divisors: framing.row_scale, relative: true });
-        let rectangle = |rectangle: xm1_saclac_profile_geometry::profile::Rectangle| motion::Rectangle {
-            left: rectangle.left, top: rectangle.top, height: rectangle.height, width: rectangle.width,
-        };
         motion::CropGeometry { window: rectangle(geometry.window), crop: rectangle(geometry.crop) }
     }
     fn cell_steps(&mut self, profile: u32) -> [u32; 2] {
         let pair = self.geometry.profiles().flagged_scale_pair(ProfileHandle(profile));
-        [pair.second, pair.first]
+        [pair.first, pair.second]
     }
     fn expanded_ratio(&mut self, value: u32) -> u32 { self.geometry.profiles().expanded_ratio(value) as u32 }
     fn feature_class(&mut self, profile: u32) -> u8 { self.geometry.profiles().entry(ProfileHandle(profile)).feature }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grid, GridSummary};
+
+    /// Stock's request 0x3f1f at a half press with a lens carries these four words in this order.
+    #[test]
+    fn a_focus_cell_reaches_the_image_task_on_the_axes_stock_sends() {
+        let cell = grid(GridSummary { column_width: 0x27, row_height: 0xf3, top: 0x45c, left: 0xc5, rows: 1, columns: 1, ..GridSummary::default() });
+        let mut bytes = [0; 24];
+        crate::motion_projection::grid(&mut bytes, 0, &cell);
+        assert_eq!(core::array::from_fn(|word| u32::from_le_bytes(bytes[4 * word..4 * word + 4].try_into().unwrap())), [0x27, 0xf3, 0x45c, 0xc5]);
+    }
 }
