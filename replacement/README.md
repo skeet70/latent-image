@@ -1019,7 +1019,7 @@ The full-system pair's stock role is the same one-bank image with only the file 
 
 ## Picture erase
 
-`replacement/raw_file` reads the parts of an X-M1 RAF: the preview, the record of the picture that stock saved in it, the black level, and where the pixels lie. `Saved::restore` is stock's `0xebf680`, compared by `raw-file-compare`. No image uses it yet.
+`replacement/raw_file` reads the parts of an X-M1 RAF: the preview, the record of the picture that stock saved in it, the black level, and where the pixels lie. `Saved::restore` is stock's `0xebf680`, compared by `raw-file-compare`. `replacement/raw_conversion` lays the settings of a conversion over that record, as stock's `0xebf880` does with the choices of its page; `raw-conversion-compare` runs both. No image uses them yet.
 
 `replacement/picture_erase` erases one picture from a FAT12, FAT16 or FAT32 card, and refuses exFAT. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and it shares the photo writer's `CardStop`: after a sector that reads neither as before nor as written, neither of them writes to the card until the next start.
 

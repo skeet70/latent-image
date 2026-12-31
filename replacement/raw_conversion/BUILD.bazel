@@ -1,0 +1,38 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_RAW_FILE = "//replacement/raw_file"
+
+_SETTINGS = "//replacement/develop_settings"
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_raw_conversion",
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":arm", "xm1_raw_file": _RAW_FILE + ":arm"},
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_raw_conversion",
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "tests/tests.rs",
+    crate_name = "xm1_raw_conversion_tests",
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_conversion": ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+)
+
+stock_compare(
+    name = "raw-conversion-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_raw_conversion",
+    crate_sources = [],
+    extern_crates = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+    main = "compare/main.rs",
+)
