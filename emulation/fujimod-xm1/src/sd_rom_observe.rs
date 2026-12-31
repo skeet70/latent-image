@@ -296,6 +296,8 @@ enum Action {
     /// Counts the instruction fetches in `FETCHED_CODE` from here to `end-fetch-count` or the run's end.
     CountFetches,
     EndFetchCount,
+    /// Puts the run document's lens on, takes it off or gives it a fault.
+    Lens(crate::x_mount::Change),
 }
 
 /// A declared brightness over time: the red, green, blue and second green sum of every cell at level 0, and steps in
@@ -773,6 +775,7 @@ impl Action {
                 json!(fetches.window - 1)
             }
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
+            Self::Lens(change) => { crate::x_mount::apply(&mut bridge.machine.session, *change)?; json!("declared") }
             Self::DropInterrupts { line, count } => { bridge.machine.session.board.drop_interrupts(*line, *count); json!("declared lost") }
             Self::CardOut(pull) => { bridge.machine.pull_card(*pull)?; json!("declared") }
             Self::CardIn => { bridge.machine.return_card()?; json!("inserted") }
@@ -1009,7 +1012,7 @@ fn run_plan(
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
-    let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
+    let mut report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
         "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
         "face_search": crate::face_search::receipt(&machine.session)?, "image_turns": crate::image_turn::receipt(&machine.session)?,
@@ -1021,6 +1024,7 @@ fn run_plan(
         "lost_statistics": machine.session.board.inspect_device::<Block18000, _>(statistics, |block| Ok(block.dropped_records().to_vec()))?,
         "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
+    if let Some(lens) = crate::x_mount::receipt(&machine.session)? { report["x_mount_lens"] = lens; }
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     let refused = failed_actions(&plan.samples, &progress.samples);
     match failure {

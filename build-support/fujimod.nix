@@ -54,7 +54,8 @@ let
     # The output-feedback patch lets a board name pins whose input follows their
     # output.
     # The first-line patch lets a run document name the interrupt line served
-    # first at equal priority.
+    # first at equal priority. The latched-line patch adds the registers that
+    # show a disabled line's edge.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -84,6 +85,7 @@ let
       ./fujimod-irq-first-line.patch
       ./fujimod-run-faults.patch
       ./fujimod-output-feedback.patch
+      ./fujimod-irq-latched.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
