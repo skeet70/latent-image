@@ -708,6 +708,16 @@ completedSince before now =
 commandSectors :: SdCommand -> Word64
 commandSectors c = max 1 ((fromIntegral (sdQuantity c) + 511) `div` 512)
 
+-- | The first sector of each record of eight sectors, written by one or more commands in a row. Nothing if one is not whole.
+recordStarts :: [SdCommand] -> Maybe [Word32]
+recordStarts [] = Just []
+recordStarts (first : rest) = go (commandSectors first) rest
+  where
+    start = sdArgument first
+    go 8 after = (start :) <$> recordStarts after
+    go written (next : after) | written < 8, fromIntegral (sdArgument next) == fromIntegral start + written = go (written + commandSectors next) after
+    go _ _ = Nothing
+
 touches :: [Extent] -> SdCommand -> Bool
 touches extents c = any overlap extents
   where
@@ -2594,7 +2604,8 @@ verdict gate evidence route lensOn observed = do
       journalVerdict plan =
         let planned = journalWrites plan
             bridgeWrites = maybe [] evidenceObserved evidence
-            harnessWrites = map sdArgument writeCommands
+            records = recordStarts writeCommands
+            harnessWrites = fromMaybe [] records
             remaining = drop (length bridgeWrites) planned
             slotsMatch = case slots of
               Just (Digest first, Digest second) ->
@@ -2606,7 +2617,7 @@ verdict gate evidence route lensOn observed = do
                 && sdAccepted end - sdAccepted start == 8 * fromIntegral (length harnessWrites)
               _ -> False
             holds = maybe False evidencePassed evidence && bridgeWrites == take (length bridgeWrites) planned
-              && harnessWrites == remaining && all ((== 8) . commandSectors) writeCommands
+              && records == Just remaining
               && counterMatch && slotsMatch && lost == 0
             detail = object
               [ "planned" .= planned, "bridge_observed" .= bridgeWrites, "harness_observed" .= harnessWrites
