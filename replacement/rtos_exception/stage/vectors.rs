@@ -12,27 +12,6 @@ extern "C" {
     fn xm1_vector_leave() -> u32;
     /// The witness's bounded wait on the global lock.
     pub fn xm1_spin_vector_wait();
-    /// `dispatch_wait_reserved_timed`: 0, or -50 once `timeout` has passed.
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_permit_wait(semaphore: u32, timeout: i32) -> i32;
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_permit_signal(semaphore: u32) -> i32;
-    /// Image 4's critical pair.
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_critical_enter();
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_critical_leave();
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_current_task() -> u32;
-    /// `dispatch_send_message`: 0 once the message is in the queue. It copies `Request::payload`.
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_send(channel: u32, request: *const Request) -> i32;
-    /// The worker's completion, which frees the slot and the permit.
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_job_complete(slot: u32);
-    /// Loader B's `xm1_vector_switch`.
-    #[cfg(feature = "domain-a")]
-    fn xm1_vector_switch_secondary() -> u32;
 }
 
 const STAGE: GuestAddress = GuestAddress(page::ALIAS | page::STAGES[match DOMAIN { Domain::A => 0, Domain::B => 1 }]);
@@ -176,86 +155,96 @@ mod switch {
 #[cfg(all(feature = "domain-a", not(feature = "started")))]
 use switch::xm1_vector_switch;
 
-/// A job for a worker as `cpu_submit_async` (`0x6b0ae0`) sends it.
-#[cfg(feature = "domain-a")]
-#[repr(C)]
-pub struct Job {
-    task: u32,
-    argument: u32,
-    callback: unsafe extern "C" fn() -> u32,
-    buffer: u32,
-    length: u32,
-    complete: unsafe extern "C" fn(u32),
-    slot: u32,
-}
+/// KD4c's hand-over of the switch to core 1.
+#[cfg(all(feature = "domain-a", not(feature = "peer-started")))]
+mod peer {
+    use super::*;
 
-#[cfg(feature = "domain-a")]
-#[repr(C)]
-pub struct Request {
-    code: u16,
-    task: u8,
-    channel: u8,
-    length: u32,
-    payload: *const Job,
-}
+    extern "C" {
+        /// `dispatch_wait_reserved_timed`: 0, or -50 once `timeout` has passed.
+        fn xm1_vector_permit_wait(semaphore: u32, timeout: i32) -> i32;
+        fn xm1_vector_permit_signal(semaphore: u32) -> i32;
+        /// Image 4's critical pair.
+        fn xm1_vector_critical_enter();
+        fn xm1_vector_critical_leave();
+        fn xm1_vector_current_task() -> u32;
+        /// `dispatch_send_message`: 0 once the message is in the queue. It copies `Request::payload`.
+        fn xm1_vector_send(channel: u32, request: *const Request) -> i32;
+        /// The worker's completion, which frees the slot and the permit.
+        fn xm1_vector_job_complete(slot: u32);
+        /// Loader B's `xm1_vector_switch`.
+        pub fn xm1_vector_switch_secondary() -> u32;
+    }
 
-/// Image 4's worker slots: channel, core, result, state and task.
-#[cfg(feature = "domain-a")]
-const WORKERS: GuestAddress = GuestAddress(0x4089_e9f8);
-#[cfg(feature = "domain-a")]
-const WORKER_BYTES: u32 = 20;
-#[cfg(feature = "domain-a")]
-const WORKER_COUNT: u32 = 5;
-#[cfg(feature = "domain-a")]
-const WORKER_STATE: u32 = 12;
-#[cfg(feature = "domain-a")]
-const WORKER_TASK: u32 = 16;
-#[cfg(feature = "domain-a")]
-const WORKER_BUFFERS: u32 = 0x409c_2f5c;
-#[cfg(feature = "domain-a")]
-const WORKER_BUFFER_BYTES: u32 = 0x10c;
-/// The permits of core 1's workers.
-#[cfg(feature = "domain-a")]
-const PERMITS: u32 = 166;
-#[cfg(feature = "domain-a")]
-const PERMIT_TIMEOUT_MS: i32 = 100;
+    /// A job for a worker as `cpu_submit_async` (`0x6b0ae0`) sends it.
+    #[repr(C)]
+    pub struct Job {
+        task: u32,
+        argument: u32,
+        callback: unsafe extern "C" fn() -> u32,
+        buffer: u32,
+        length: u32,
+        complete: unsafe extern "C" fn(u32),
+        slot: u32,
+    }
 
-/// Hands `callback` to a worker of core 1 without waiting for its end. `cpu_submit_async` stops for ever where this returns
-/// false: no permit in time, no free slot, or a refused message.
-#[cfg(feature = "domain-a")]
-#[inline(always)]
-fn post_secondary(callback: unsafe extern "C" fn() -> u32) -> bool {
-    unsafe {
-        if xm1_vector_permit_wait(PERMITS, PERMIT_TIMEOUT_MS) != 0 {
-            return false;
-        }
-        xm1_vector_critical_enter();
-        let mut slot = 0;
-        let mut worker = WORKERS;
-        while slot < WORKER_COUNT && (Cpu.load_word(worker.offset(4)) != 1 || Cpu.load_word(worker.offset(WORKER_STATE)) != 0) {
-            slot += 1;
-            worker = worker.offset(WORKER_BYTES);
-        }
-        if slot < WORKER_COUNT {
-            Cpu.store_word(worker.offset(WORKER_STATE), 1);
-        }
-        xm1_vector_critical_leave();
-        let mut sent = false;
-        if slot < WORKER_COUNT {
-            let task = xm1_vector_current_task();
-            Cpu.store_word(worker.offset(WORKER_TASK), task);
-            let buffer = WORKER_BUFFERS + slot * WORKER_BUFFER_BYTES;
-            let job = Job { task, argument: 0, callback, buffer, length: 0, complete: xm1_vector_job_complete, slot };
-            let channel = Cpu.load_word(worker);
-            let request = Request { code: 0x6800, task: task as u8, channel: channel as u8, length: 28, payload: &job };
-            sent = xm1_vector_send(channel, &request) == 0;
-            if !sent {
-                xm1_vector_job_complete(slot);
+    #[repr(C)]
+    pub struct Request {
+        code: u16,
+        task: u8,
+        channel: u8,
+        length: u32,
+        payload: *const Job,
+    }
+
+    /// Image 4's worker slots: channel, core, result, state and task.
+    const WORKERS: GuestAddress = GuestAddress(0x4089_e9f8);
+    const WORKER_BYTES: u32 = 20;
+    const WORKER_COUNT: u32 = 5;
+    const WORKER_STATE: u32 = 12;
+    const WORKER_TASK: u32 = 16;
+    const WORKER_BUFFERS: u32 = 0x409c_2f5c;
+    const WORKER_BUFFER_BYTES: u32 = 0x10c;
+    /// The permits of core 1's workers.
+    const PERMITS: u32 = 166;
+    const PERMIT_TIMEOUT_MS: i32 = 100;
+
+    /// Hands `callback` to a worker of core 1 without waiting for its end. `cpu_submit_async` stops for ever where this returns
+    /// false: no permit in time, no free slot, or a refused message.
+    #[inline(always)]
+    pub fn post_secondary(callback: unsafe extern "C" fn() -> u32) -> bool {
+        unsafe {
+            if xm1_vector_permit_wait(PERMITS, PERMIT_TIMEOUT_MS) != 0 {
+                return false;
             }
-        } else {
-            xm1_vector_permit_signal(PERMITS);
+            xm1_vector_critical_enter();
+            let mut slot = 0;
+            let mut worker = WORKERS;
+            while slot < WORKER_COUNT && (Cpu.load_word(worker.offset(4)) != 1 || Cpu.load_word(worker.offset(WORKER_STATE)) != 0) {
+                slot += 1;
+                worker = worker.offset(WORKER_BYTES);
+            }
+            if slot < WORKER_COUNT {
+                Cpu.store_word(worker.offset(WORKER_STATE), 1);
+            }
+            xm1_vector_critical_leave();
+            let mut sent = false;
+            if slot < WORKER_COUNT {
+                let task = xm1_vector_current_task();
+                Cpu.store_word(worker.offset(WORKER_TASK), task);
+                let buffer = WORKER_BUFFERS + slot * WORKER_BUFFER_BYTES;
+                let job = Job { task, argument: 0, callback, buffer, length: 0, complete: xm1_vector_job_complete, slot };
+                let channel = Cpu.load_word(worker);
+                let request = Request { code: 0x6800, task: task as u8, channel: channel as u8, length: 28, payload: &job };
+                sent = xm1_vector_send(channel, &request) == 0;
+                if !sent {
+                    xm1_vector_job_complete(slot);
+                }
+            } else {
+                xm1_vector_permit_signal(PERMITS);
+            }
+            sent
         }
-        sent
     }
 }
 
@@ -266,11 +255,18 @@ fn post_secondary(callback: unsafe extern "C" fn() -> u32) -> bool {
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.vector_after_write"]
-pub extern "C" fn xm1_vector_after_write(generation: u32) {
+pub extern "C" fn xm1_vector_after_write(_generation: u32) {
+    #[cfg(not(feature = "peer-started"))]
+    take_step(_generation);
+}
+
+#[cfg(all(feature = "domain-a", not(feature = "peer-started")))]
+#[inline(always)]
+fn take_step(generation: u32) {
     const STEP: GuestAddress = GuestAddress(page::ALIAS | page::STEP);
     match (generation, Cpu.load_word(STEP)) {
         (2, page::SECONDARY_ARMED) => {
-            let step = if post_secondary(xm1_vector_switch_secondary) { page::SECONDARY_ASKED } else { page::SECONDARY_UNREACHED };
+            let step = if peer::post_secondary(peer::xm1_vector_switch_secondary) { page::SECONDARY_ASKED } else { page::SECONDARY_UNREACHED };
             Cpu.store_word(STEP, step);
         }
         #[cfg(not(feature = "started"))]

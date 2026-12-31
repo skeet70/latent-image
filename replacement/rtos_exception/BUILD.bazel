@@ -88,31 +88,43 @@ _VECTOR_RUNS = {
     for domain in ["a", "b"]
 ]
 
-# KD5a: loader A's entries for an image whose reset entry writes the slots.
-xm1_rust_staticlib(
-    name = "vectors-a-started-rust",
-    src = "//replacement/rtos_exception/stage:abi.rs",
-    crate_name = "xm1_rtos_vectors_a_started",
-    data = [
-        "src/lib.rs",
-        "//replacement/rtos_exception/stage:vectors.rs",
-        "//replacement/rtos_layout:src/lib.rs",
-        "//replacement/rtos_wait:src/lib.rs",
-        "//replacement/rtos_reservation:src/lib.rs",
-    ],
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
-    rustc_flags = ["--cfg", "'feature=\"domain-a\"'", "--cfg", "'feature=\"vectors\"'", "--cfg", "'feature=\"started\"'"],
-)
+# KD5a and KD5b: the entries for an image whose reset entries write the slots, of core 0 and then of both cores.
+_STARTED = {
+    "a-started": ("a", ["started"]),
+    "a-both-started": ("a", ["started", "peer-started"]),
+    "b-started": ("b", ["started"]),
+}
 
-xm1_rust_elf(
-    name = "vectors-a-started",
-    rust_staticlib = ":vectors-a-started-rust",
-    asm_srcs = ["//replacement/rtos_exception/stage:vectors.S"],
-    asm_defines = ["DOMAIN_A"],
-    entry = "xm1_vector_irq",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
-    link_script = "vectors-a.ld",
-)
+[
+    xm1_rust_staticlib(
+        name = "vectors-%s-rust" % name,
+        src = "//replacement/rtos_exception/stage:abi.rs",
+        crate_name = "xm1_rtos_vectors_%s" % name.replace("-", "_"),
+        data = [
+            "src/lib.rs",
+            "//replacement/rtos_exception/stage:vectors.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [flag for feature in ["domain-%s" % domain, "vectors"] + features for flag in ["--cfg", "'feature=\"%s\"'" % feature]],
+    )
+    for name, (domain, features) in _STARTED.items()
+]
+
+[
+    xm1_rust_elf(
+        name = "vectors-%s" % name,
+        rust_staticlib = ":vectors-%s-rust" % name,
+        asm_srcs = ["//replacement/rtos_exception/stage:vectors.S"],
+        asm_defines = ["DOMAIN_%s" % domain.upper()],
+        entry = "xm1_vector_irq",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "vectors-%s.ld" % domain,
+    )
+    for name, (domain, _) in _STARTED.items()
+]
 
 haskell_binary(
     name = "vector-oracle",

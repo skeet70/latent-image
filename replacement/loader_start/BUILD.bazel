@@ -46,7 +46,7 @@ _LOADERS = ["a", "b"]
         cmd = "$(location @lab_llvm//:bin/llvm-nm) $< | awk '$$3 ~ /^xm1_vector_(undefined|svc|reserved|irq|fiq)$$/ { print $$3 \" = 0x\" $$1 \";\" }' > $@",
         tools = ["@lab_llvm//:bin/llvm-nm"],
     )
-    for loader, vectors in [("a", "a-started"), ("b", "b")]
+    for loader, vectors in [("a", "a-started"), ("b", "b-started")]
 ]
 
 [
