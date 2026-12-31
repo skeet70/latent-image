@@ -6,7 +6,7 @@ use xm1_saclac_interface::calc::{CalcPayload, SharedAddress};
 use xm1_saclac_interface::exposure::CorrectionRequest;
 use xm1_saclac_interface::stock::StockCallbackWord;
 use xm1_saclac_profile_records::stock::record::group_00;
-use xm1_saclac_profile_records::SharedHeaderByte;
+use xm1_saclac_profile_records::{Metering, SharedHeaderByte};
 
 use crate::adjust::rate_policy;
 use crate::adjust::scene_settings::{self, SceneSelection};
@@ -96,18 +96,18 @@ pub fn request(ports: &mut impl Ports, context: &ExposureContext, source: Subjec
     let auxiliary = ports.profile().selection_auxiliary(record, refinement_pass);
     let header_61 = ports.profile().header(record, SharedHeaderByte::At61);
     let header_47 = ports.profile().header(record, SharedHeaderByte::At47);
-    let style_byte: u8 = ports.profile().read(record, &group_00::AT_0043);
+    let metering = Metering(ports.profile().read(record, &group_00::METERING));
     let start_above_target = levels.start.wrapping_sub(levels.target);
     let image_word = if ports.profile().read::<u8, _>(record, &group_00::AT_0041) == 1 { ports.second_report_word() } else { 0 };
     CorrectionRequest {
-        style: if matches!(style_byte, 1 | 2) { u32::from(style_byte) } else { 0 },
+        style: if matches!(metering, Metering::SPOT | Metering::AVERAGE) { u32::from(metering.0) } else { 0 },
         measurement_selection: u32::from(selection_code(selection)),
         selection_kind: kind,
         selection_flags: flags,
-        record_kind: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_0034)),
+        record_kind: u32::from(ports.profile().read::<u8, _>(record, &group_00::FILES)),
         record_44: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_0044)),
         focus_class: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_004B)),
-        record_32: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_0032)),
+        record_32: u32::from(ports.profile().read::<u8, _>(record, &group_00::DRIVE)),
         record_3e: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_003E)),
         variant: u32::from(ports.profile().read::<u8, _>(record, &group_00::AT_0066)),
         lens_reference: binding.lens_reference,
@@ -134,7 +134,7 @@ pub fn request(ports: &mut impl Ports, context: &ExposureContext, source: Subjec
         header_61: u32::from(header_61),
         header_47: u32::from(header_47),
         unmeasured: levels.unmeasured,
-        record_20: ports.profile().read(record, &group_00::AT_0020),
+        record_20: ports.profile().read(record, &group_00::APERTURE),
         buffers: shared::CORRECTION_BUFFERS.map(Some),
         frame: binding.frame,
     }

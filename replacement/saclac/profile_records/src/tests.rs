@@ -74,14 +74,14 @@ fn reads_follow_the_selected_record() {
         let mut registry = Registry::new(selected);
         registry.memory.records[record][0x2a..0x2c].copy_from_slice(&0x1234u16.to_le_bytes());
         let view = registry.view();
-        assert_eq!(view.read(word_of(owner()), &record::group_00::AT_002A), Ok(0x1234));
+        assert_eq!(view.read(word_of(owner()), &record::group_00::COLOR_TEMPERATURE), Ok(0x1234));
     }
 }
 
 #[test]
 fn a_selection_word_naming_neither_record_is_reported() {
     let view = Registry::new(2).view();
-    assert_eq!(view.read(word_of(owner()), &record::group_00::AT_002A), Err(Refusal::SelectionOutOfRange(2)));
+    assert_eq!(view.read(word_of(owner()), &record::group_00::COLOR_TEMPERATURE), Err(Refusal::SelectionOutOfRange(2)));
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn signed_fields_read_back_negative() {
     registry.memory.shared[0x1fc..0x1fe].copy_from_slice(&[0x00, 0x80]);
     let view = registry.view();
     let handle = word_of(owner());
-    assert_eq!(view.read(handle, &record::group_00::AT_001A), Ok(-2));
+    assert_eq!(view.read(handle, &record::group_00::FLASH_COMPENSATION), Ok(-2));
     assert_eq!(view.read(handle, &record::group_00::AT_0071), Ok(-128));
     assert_eq!(view.read_shared(handle, &shared::group_26::AT_01FC), Ok(i16::MIN));
 }

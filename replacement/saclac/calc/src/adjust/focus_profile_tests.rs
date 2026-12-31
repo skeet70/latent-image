@@ -43,7 +43,7 @@ fn record_of(armed: bool, selection: u8) -> World { record(armed, selection, 9) 
 fn the_shared_level_step_stands_in_for_a_selected_or_unset_record() {
     let level_of = |selection: u8, own: i16| {
         let mut world = record(false, selection, 0);
-        world.set(&group_00::AT_0022, own);
+        world.set(&group_00::ISO_SPEED, own);
         world.property_word(property::level_step(RECORD_LEVEL_STEP), (-40i16) as u16);
         level(&mut world, handle())
     };

@@ -38,7 +38,7 @@ fn world() -> World {
     world.property_word(property::WEIGHT_LIMIT, 1000);
     world.property(property::window(property::WindowSource::Default).0, 50);
     world.property_word(property::level_step(3), 300);
-    world.set(&group_00::AT_0045, 6);
+    world.set(&group_00::ISO_CHOICE, 6);
     world
 }
 

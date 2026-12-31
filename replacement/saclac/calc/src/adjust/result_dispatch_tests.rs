@@ -13,7 +13,7 @@ fn a_selected_record_dispatches_by_its_kind_byte() {
     world.select(MeasurementSelection::Record);
     world.set(&group_00::AT_0067, 1);
     assert_eq!(result(&mut world), 5);
-    world.set(&group_00::AT_0034, 6);
+    world.set(&group_00::FILES, 6);
     assert_eq!(result(&mut world), 4);
 }
 

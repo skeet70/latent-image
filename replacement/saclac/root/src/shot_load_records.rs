@@ -17,7 +17,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> LoadRecords 
     fn resume_offset(&mut self, record: RecordHandle, source: ResumeSource) -> i16 {
         let services = self.services.borrow();
         match source {
-            ResumeSource::Profile => services.field(record, &r::group_00::AT_001C),
+            ResumeSource::Profile => services.field(record, &r::group_00::EXPOSURE_COMPENSATION),
             ResumeSource::Stored => services.shared(record, &s::group_41::AT_0972),
         }
     }

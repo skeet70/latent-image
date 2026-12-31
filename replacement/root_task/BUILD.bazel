@@ -657,6 +657,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":lamp-frames",
+        ":nand-guards",
         "//host:base",
         "//host:bytestring",
         "//replacement/witness:held-loops",

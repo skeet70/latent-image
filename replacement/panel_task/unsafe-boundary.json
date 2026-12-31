@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Task 34's block at stock's address, the panel's interface register, the kernel's and the drivers' entries, and the task's argument."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
