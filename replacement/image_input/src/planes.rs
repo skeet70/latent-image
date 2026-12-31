@@ -3,17 +3,20 @@ use image_blocks::{Error, at_most, field, flag, with};
 
 /// One of the six planes a delivered frame is measured in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Plane(u8);
+pub struct Plane(u8);
 /// The device has not taken the plane's last setting yet.
 const PENDING: u32 = 1 << 16;
 const POINTS: usize = 4;
 const LAST_COORDINATE: u32 = 0x3fff;
 impl Plane {
     pub(crate) const fn new(number: u32) -> Option<Self> { if number < 6 { Some(Self(number as u8)) } else { None } }
+    pub(crate) const fn index(self) -> usize { self.0 as usize }
     const fn register(self, first: u16) -> Register { Register::repeated(first, 0x14, self.0 as usize) }
     const fn control(self) -> Register { self.register(0x0c4) }
     const fn point(self, index: usize) -> Register { self.register(0x0c8 + 4 * index as u16) }
 
+    /// Bit 31 of the plane's control.
+    pub fn bit31(self, device: &mut impl Device) -> u32 { device.read(self.control()) >> 31 }
     /// The plane's control, once the device has taken the last setting.
     pub(crate) fn settled(self, device: &mut impl Device) -> Result<Control, Error> {
         let control = device.read(self.control());

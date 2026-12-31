@@ -880,11 +880,13 @@
       "allowed_imports": [
         "xm1_image_input_allocate_handle",
         "xm1_image_input_attach_interrupt",
+        "xm1_image_input_clean_cache",
+        "xm1_image_input_configure_planes",
         "xm1_image_input_detach_interrupt",
         "xm1_image_input_enter_critical",
         "xm1_image_input_leave_critical"
       ],
-      "expected_sha256": "537670407f0ed1e45db32c0fabe8a12ea80533dd75d7cce342757cff90aec515"
+      "expected_sha256": "4cf1539cf23d99c8ccdf1c969297ab3d0374cffb6d83b1d6855c1005a99f1e88"
     },
     {
       "id": "//replacement/image_levels:in-place-image",
@@ -901,7 +903,7 @@
         "xm1_image_levels_enter_critical",
         "xm1_image_levels_leave_critical"
       ],
-      "expected_sha256": "605a63832fdb874beb8dcdb91f5df15cb7ac88a90457f03f445cac68fbbfafeb"
+      "expected_sha256": "c3303359a25847925695edaaca264411654ec1227dc8d7326347efc9a2a5cbf6"
     },
     {
       "id": "//replacement/image_outputs:in-place-image",
@@ -921,7 +923,7 @@
         "xm1_image_outputs_enter_critical",
         "xm1_image_outputs_leave_critical"
       ],
-      "expected_sha256": "7316b7cff558cc32a0b285bd6adbc35317bf1e1ad3d666bf8b40de9f85dc76d9"
+      "expected_sha256": "101b84c0abaa5f54df88d4948163e11cb31b35b992e6d83fd1491071a3a65ded"
     },
     {
       "id": "//replacement/image_statistics:in-place-image",
@@ -941,7 +943,7 @@
         "xm1_image_statistics_enter_critical",
         "xm1_image_statistics_leave_critical"
       ],
-      "expected_sha256": "c373a9bb90c95ba550d03e4bd4673b50972ee0742a832708ec8134aaa87ca160"
+      "expected_sha256": "45705cd52387a638894aba07d6e8efbb58c199674f453596f4b17756e42c25c4"
     },
     {
       "id": "//replacement/input_driver:in-place-image",

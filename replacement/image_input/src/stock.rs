@@ -1,10 +1,10 @@
 use crate::channels::{self, Board, Callback, Channel, Interrupt, Memory, MemoryWords, Output, OutputWords, State};
-use crate::link::{Link, Transfer, TransferWords};
 use crate::planes::{Access, Area, Plane, PlaneWords, Update};
+use crate::routes::{self, CommandMemory, List, Planes, Timing, COMMAND_BYTES};
 use crate::registers::{Device, Register};
 use image_blocks::{flag, Error, Half, Handle, Telemetry, Waiting};
 use crate::routing::{self, DeliveredFormat, Monitor, Routing, SensorFormat, Sync as Synchronization};
-use crate::timing::{Generator, Mode, Period, PeriodWords, Slot};
+use crate::timing::{self, Mode, Period, PeriodWords, Slot};
 use crate::windows::{self, Frame, RegionControl, Window};
 use bounded_wait::{camera, Timer};
 use core::cell::UnsafeCell;
@@ -13,7 +13,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 const REGISTERS: u32 = 0xfff1_0000;
-const REPLY_BYTES: usize = 6;
+/// The bytes of a cleaned line, which the commands' memory fills.
+const LINE: usize = 32;
 
 extern "C" {
     fn xm1_image_input_enter_critical() -> u32;
@@ -21,6 +22,8 @@ extern "C" {
     fn xm1_image_input_allocate_handle(index: u32, count: u32, handles: *mut Handle) -> i32;
     fn xm1_image_input_attach_interrupt(pad: u32, handler: extern "C" fn(), handle: *mut Handle) -> i32;
     fn xm1_image_input_detach_interrupt(handle: Handle) -> i32;
+    fn xm1_image_input_clean_cache(start: *const [u8; LINE], bytes: usize);
+    fn xm1_image_input_configure_planes(planes: u32, controls: *const [PlaneControl; Planes::COUNT], geometry: *const PlaneGeometry) -> i32;
 }
 
 #[repr(transparent)]
@@ -29,7 +32,24 @@ struct Shared(UnsafeCell<MaybeUninit<State>>);
 unsafe impl Sync for Shared {}
 static STATE: Shared = Shared(UnsafeCell::new(MaybeUninit::uninit()));
 static CALLBACKS: [AtomicU32; Interrupt::COUNT] = [const { AtomicU32::new(0) }; Interrupt::COUNT];
+/// Task 47's, in stock's place: the handle of the last transfer and the command that the device reads.
+#[repr(C)]
+struct Commands { transfer: AtomicU32, _between: [u32; 4], line: UnsafeCell<[u8; LINE]> }
+// SAFETY: only Task 47 sends commands.
+unsafe impl Sync for Commands {}
+#[link_section = ".bss.commands"]
+static COMMANDS: Commands = Commands { transfer: AtomicU32::new(0), _between: [0; 4], line: UnsafeCell::new([0; LINE]) };
 static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Inside the cross-core critical section, which masks this core's interrupts.
+fn locked<T>(act: impl FnOnce() -> T) -> T {
+    unsafe {
+        let saved = xm1_image_input_enter_critical();
+        let result = act();
+        xm1_image_input_leave_critical(saved);
+        result
+    }
+}
 
 struct Camera;
 impl Timer for Camera {
@@ -42,16 +62,30 @@ impl Waiting for Camera {
 impl Device for Camera {
     fn read(&mut self, register: Register) -> u32 { unsafe { read_volatile((REGISTERS + register.offset()) as *const u32) } }
     fn write(&mut self, register: Register, value: u32) { unsafe { write_volatile((REGISTERS + register.offset()) as *mut u32, value) } }
+    fn change(&mut self, register: Register, change: impl FnOnce(u32) -> u32) {
+        locked(|| {
+            let value = change(self.read(register));
+            self.write(register, value);
+        });
+    }
+}
+impl CommandMemory for Camera {
+    fn transfer(&mut self) -> Handle { COMMANDS.transfer.load(Relaxed) }
+    fn set_transfer(&mut self, handle: Handle) { COMMANDS.transfer.store(handle, Relaxed); }
+    fn open(&mut self, channel: Channel) -> Result<Handle, Error> { open_channel(channel) }
+    fn place(&mut self, command: [u8; COMMAND_BYTES as usize]) -> u32 {
+        let line = COMMANDS.line.get();
+        unsafe {
+            line.cast::<[u8; COMMAND_BYTES as usize]>().write_volatile(command);
+            xm1_image_input_clean_cache(line, LINE);
+        }
+        line as u32
+    }
 }
 impl Board for Camera {
     /// After `xm1_image_input_start_up`.
     fn exclusively<T>(&mut self, act: impl FnOnce(&mut State) -> T) -> T {
-        unsafe {
-            let saved = xm1_image_input_enter_critical();
-            let result = act((*STATE.0.get()).assume_init_mut());
-            xm1_image_input_leave_critical(saved);
-            result
-        }
+        locked(|| act(unsafe { (*STATE.0.get()).assume_init_mut() }))
     }
     fn set_callback(&mut self, interrupt: Interrupt, callback: Option<Callback>) {
         CALLBACKS[interrupt as usize].store(callback.map_or(0, Callback::get), Relaxed);
@@ -90,11 +124,7 @@ pub struct Session { caller: u32, handle: Handle }
 /// Once, before any other entry.
 #[no_mangle]
 extern "C" fn xm1_image_input_start_up() {
-    unsafe {
-        let saved = xm1_image_input_enter_critical();
-        (*STATE.0.get()).write(State::new());
-        xm1_image_input_leave_critical(saved);
-    }
+    locked(|| unsafe { (*STATE.0.get()).write(State::new()) });
     for callback in &CALLBACKS { callback.store(0, Relaxed); }
     PAUSED.store(false, Relaxed);
 }
@@ -113,16 +143,12 @@ extern "C" fn xm1_image_input_release(_caller: u32, handle: Handle) -> i32 { ans
 
 #[no_mangle]
 extern "C" fn xm1_image_input_stop_all(_: *const Session) -> i32 {
-    xm1_image_input_disable();
+    disable(&mut Camera);
     for half in [Half::First, Half::Second] { channels::stop_commands(&mut Camera, half); }
     0
 }
-#[no_mangle]
-extern "C" fn xm1_image_input_disable() -> i32 {
-    let others = Camera.read(Register::CONTROL);
-    Camera.write(Register::CONTROL, others & !1);
-    0
-}
+#[inline(never)]
+fn disable(device: &mut impl Device) { device.change(Register::CONTROL, |others| others & !1); }
 #[no_mangle]
 extern "C" fn xm1_image_input_reset() -> i32 { answer(channels::reset(&mut Camera)) }
 #[no_mangle]
@@ -131,28 +157,6 @@ unsafe extern "C" fn xm1_image_input_deliver(_: *const Session, words: *const [u
     0
 }
 
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_routing(_: *const Session, words: *const [u32; 9]) -> i32 {
-    answer(Routing::parse(unsafe { &*words }).map(|routing| routing.write(&mut Camera)))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_read_routing(_: *const Session, words: *mut [u32; 9]) -> i32 {
-    unsafe { *words = Routing::read(&mut Camera) };
-    0
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_sync(_: *const Session, words: *const [u32; 5]) -> i32 {
-    answer(Synchronization::parse(unsafe { &*words }).map(|sync| sync.write(&mut Camera)))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_sensor_format(_: *const Session, words: *const [u32; 3]) -> i32 {
-    answer(SensorFormat::parse(unsafe { &*words }).map(|format| format.write(&mut Camera)))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_read_sensor_format(_: *const Session, words: *mut [u32; 3]) -> i32 {
-    unsafe { *words = SensorFormat::read(&mut Camera) };
-    0
-}
 #[no_mangle]
 unsafe extern "C" fn xm1_image_input_write_delivered_format(_: *const Session, words: *const [u32; 2]) -> i32 {
     answer(DeliveredFormat::parse(unsafe { &*words }).map(|format| format.write(&mut Camera)))
@@ -183,55 +187,12 @@ unsafe extern "C" fn xm1_image_input_read_region(_: *const Session, window: *mut
     0
 }
 #[no_mangle]
-extern "C" fn xm1_image_input_set_line_length(_: *const Session, length: u32) -> i32 { answer(windows::set_line_length(&mut Camera, length as u16)) }
-#[no_mangle]
 unsafe extern "C" fn xm1_image_input_set_offset(_: *const Session, offset: *const u16) -> i32 { answer(windows::set_offset(&mut Camera, unsafe { *offset })) }
 #[no_mangle]
 extern "C" fn xm1_image_input_set_region_bit7(_: *const Session, on: u32) -> i32 { answer(switch(on).map(|on| windows::set_region_bit7(&mut Camera, on))) }
 #[no_mangle]
 unsafe extern "C" fn xm1_image_input_write_region_control(_: *const Session, words: *const [u32; 3]) -> i32 {
     answer(RegionControl::parse(unsafe { &*words }).map(|control| control.write(&mut Camera)))
-}
-
-#[no_mangle]
-extern "C" fn xm1_image_input_clear_hold(generator: u32) -> i32 { answer(half(generator).map(|half| Generator(half).clear_hold(&mut Camera))) }
-#[no_mangle]
-extern "C" fn xm1_image_input_start_generator(generator: u32) -> i32 { answer(half(generator).map(|half| Generator(half).start(&mut Camera))) }
-#[no_mangle]
-extern "C" fn xm1_image_input_stop_generator(generator: u32) -> i32 { answer(half(generator).map(|half| Generator(half).stop(&mut Camera))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_generator_runs(generator: u32, runs: *mut u32) -> i32 {
-    answer(half(generator).map(|half| unsafe { *runs = Generator(half).runs(&mut Camera).into() }))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_mode(_: *const Session, generator: u32, words: *const [u32; 4]) -> i32 {
-    answer(Mode::parse(generator, unsafe { &*words }).map(|mode| mode.write(&mut Camera)))
-}
-unsafe fn write_period(generator: u32, words: *const PeriodWords, slot: Slot) -> i32 {
-    answer(half(generator).and_then(|half| Ok(Period::parse(unsafe { &*words }, slot)?.write(&mut Camera, Generator(half), slot))))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_period(generator: u32, words: *const PeriodWords) -> i32 { unsafe { write_period(generator, words, Slot::Current) } }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_next_period(generator: u32, words: *const PeriodWords) -> i32 { unsafe { write_period(generator, words, Slot::Next) } }
-
-#[no_mangle]
-extern "C" fn xm1_image_input_send_commands(link: u32) -> i32 { answer(half(link).map(|half| Link(half).send(&mut Camera, true))) }
-#[no_mangle]
-extern "C" fn xm1_image_input_cancel_commands(link: u32) -> i32 { answer(half(link).map(|half| Link(half).send(&mut Camera, false))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_transfer(link: u32, words: *const TransferWords) -> i32 {
-    answer(half(link).and_then(|half| Ok(Transfer::parse(unsafe { &*words })?.write(&mut Camera, Link(half)))))
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_link_busy(link: u32, busy: *mut u32) -> i32 {
-    answer(half(link).map(|half| unsafe { *busy = Link(half).busy(&mut Camera).into() }))
-}
-/// Closed: only stock's service command `0xdc0e08` reads a sensor register back.
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_read_reply(_link: u32, reply: *mut [u8; REPLY_BYTES]) -> i32 {
-    unsafe { *reply = [0; REPLY_BYTES] };
-    answer(Err(Error::Argument))
 }
 
 #[no_mangle]
@@ -259,13 +220,12 @@ unsafe extern "C" fn xm1_image_input_write_plane_update(_: *const Session, words
 }
 
 #[inline(never)]
-fn open_channel(number: u32) -> Result<Handle, Error> {
-    let channel = Channel::new(number).ok_or(Error::Argument)?;
+fn open_channel(channel: Channel) -> Result<Handle, Error> {
     Camera.exclusively(|state| state.open(channel, |index, handles| unsafe { xm1_image_input_allocate_handle(index as u32, handles.len() as u32, handles.as_mut_ptr()) == 0 }))
 }
 #[no_mangle]
 unsafe extern "C" fn xm1_image_input_open_channel(number: u32, handle: *mut Handle) -> i32 {
-    answer(open_channel(number).map(|opened| unsafe { *handle = opened }))
+    answer(Channel::new(number).ok_or(Error::Argument).and_then(open_channel).map(|opened| unsafe { *handle = opened }))
 }
 #[no_mangle]
 extern "C" fn xm1_image_input_close_channel(handle: Handle) -> i32 { answer(Camera.exclusively(|state| state.close(handle))) }
@@ -274,10 +234,6 @@ extern "C" fn xm1_image_input_start_channel(handle: Handle, callback: u32) -> i3
 #[no_mangle]
 extern "C" fn xm1_image_input_stop_channel(handle: Handle) -> i32 { answer(channels::stop(&mut Camera, handle)) }
 fn channel(handle: Handle) -> Result<Channel, Error> { Camera.exclusively(|state| state.channel(handle)) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_input_write_command_memory(handle: Handle, words: *const MemoryWords) -> i32 {
-    answer((|| Ok(Memory::commands(channel(handle)?, unsafe { &*words })?.write(&mut Camera)))())
-}
 #[no_mangle]
 unsafe extern "C" fn xm1_image_input_write_raw_memory(handle: Handle, words: *const MemoryWords) -> i32 {
     answer((|| Ok(Memory::raw(channel(handle)?, unsafe { &*words })?.write(&mut Camera)))())
@@ -316,10 +272,9 @@ extern "C" fn xm1_image_input_output_interrupt() { serve(Interrupt::Output) }
 extern "C" fn xm1_image_input_pause_raw() { PAUSED.store(true, Relaxed); }
 #[no_mangle]
 extern "C" fn xm1_image_input_resume_raw() {
-    Camera.exclusively(|_| {
-        PAUSED.store(false, Relaxed);
-        channels::resume_raw(&mut Camera);
-    });
+    // The channels' interrupts are off until `resume_raw` has taken the marks of the pause.
+    PAUSED.store(false, Relaxed);
+    channels::resume_raw(&mut Camera);
 }
 
 #[no_mangle]
@@ -335,4 +290,139 @@ unsafe extern "C" fn xm1_image_input_write_monitor(words: *const [u32; 5]) -> i3
 unsafe extern "C" fn xm1_image_input_read_monitor(words: *mut [u32; 5]) -> i32 {
     unsafe { *words = Monitor::read(&mut Camera) };
     0
+}
+
+/// A setting of a plane as stock's `0xef1300` takes it.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct PlaneControl { bit31: u32, bit10: u32, bit9: u32, bit8: u32 }
+/// Stock's, which only passes through.
+#[repr(C)]
+pub struct PlaneGeometry([u8; 18]);
+
+const BUSY: i32 = 0x81;
+const FAILED: i32 = 0x86;
+/// Stock's answers at the routes.
+fn route(result: Result<(), Error>) -> i32 {
+    match answer(result) {
+        0 => 0,
+        busy if busy == Error::Busy as i32 => BUSY,
+        _ => FAILED,
+    }
+}
+
+#[no_mangle]
+extern "C" fn xm1_image_routes_disable() -> i32 {
+    disable(&mut Camera);
+    0
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_release_generator() -> i32 {
+    routes::release_generator(&mut Camera);
+    0
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_start_generator() -> i32 {
+    timing::start(&mut Camera);
+    0
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_stop_generator() -> i32 {
+    timing::stop(&mut Camera);
+    0
+}
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_mode(words: *const [u32; 3]) -> i32 {
+    Mode::new(unsafe { &*words }).write(&mut Camera);
+    0
+}
+unsafe fn write_period(words: *const PeriodWords, slot: Slot) -> i32 {
+    route(Period::parse(unsafe { &*words }, slot).map(|period| period.write(&mut Camera, slot)))
+}
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_period(words: *const PeriodWords) -> i32 { unsafe { write_period(words, Slot::Current) } }
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_next_period(words: *const PeriodWords) -> i32 { unsafe { write_period(words, Slot::Next) } }
+
+/// Lets the sensor's picture through in a format.
+#[no_mangle]
+extern "C" fn xm1_image_routes_open(format: u32) -> i32 {
+    Routing::open(&mut Camera);
+    SensorFormat::plain(format).write(&mut Camera);
+    0
+}
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_routing(words: *const [u32; 9]) -> i32 {
+    route(Routing::parse(unsafe { &*words }).map(|routing| routing.write(&mut Camera)))
+}
+/// A setting that the block does not take is refused without a word to the caller, as in stock.
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_sync(words: *const [u32; 5]) -> i32 {
+    let [mode, first, second, third, fourth] = unsafe { *words };
+    // The first and the third switch are 1 for off and 2 for on.
+    let words = [mode, first.wrapping_sub(1), second, third.wrapping_sub(1), fourth];
+    if mode > 3 || words[1..].iter().any(|word| *word > 1) { return route(Err(Error::Argument)); }
+    answer(Synchronization::parse(&words).map(|sync| sync.write(&mut Camera)));
+    0
+}
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_sensor_format(words: *const [u32; 3]) -> i32 {
+    route(SensorFormat::parse(unsafe { &*words }).map(|format| format.write(&mut Camera)))
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_set_format_bit4(on: u32) -> i32 { route(switch(on).map(|on| routing::set_format_bit4(&mut Camera, on))) }
+/// A length the block does not take is refused without a word to the caller, as in stock.
+#[no_mangle]
+extern "C" fn xm1_image_routes_set_line_length(length: u32) -> i32 {
+    answer(windows::set_line_length(&mut Camera, length as u16));
+    0
+}
+
+/// The register's low address and the value, a word each.
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_write_register(words: *const [u32; 2]) -> i32 {
+    let [register, value] = unsafe { *words };
+    route(routes::write_register(&mut Camera, register as u8, value as u8))
+}
+/// Closed: only stock's service command `0xdc0e08` reads a register of the sensor back.
+#[no_mangle]
+extern "C" fn xm1_image_routes_read_register() -> i32 { route(Err(Error::Argument)) }
+#[no_mangle]
+extern "C" fn xm1_image_routes_send_list(address: u32, commands: u32, timing: u32) -> i32 {
+    route(List::new(address, commands as u16).and_then(|list| routes::send_list(&mut Camera, list, Timing::new(timing))))
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_prepare_command(address: u32) {
+    route(List::new(address, 1).and_then(|list| routes::prepare(&mut Camera, list, Timing::Now)));
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_send_prepared() { routes::send(&mut Camera); }
+#[no_mangle]
+extern "C" fn xm1_image_routes_cancel() -> i32 { route(routes::cancel(&mut Camera)) }
+#[no_mangle]
+extern "C" fn xm1_image_routes_finish() -> i32 { route(routes::finish(&mut Camera)) }
+
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_plane_set(word: u32, set: *mut u8) -> i32 {
+    unsafe { *set = Planes::new(word).word() };
+    0
+}
+#[no_mangle]
+extern "C" fn xm1_image_routes_submit_planes(planes: u32) -> i32 {
+    Planes::new(planes).submit(&mut Camera);
+    0
+}
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_read_bit31(planes: u32, words: *mut [u32; Planes::COUNT]) -> i32 {
+    let words = unsafe { &mut *words };
+    for plane in Planes::new(planes).iter() { words[plane.index()] = plane.bit31(&mut Camera); }
+    0
+}
+/// `words` holds the switches of bits 10, 9 and 8 for all of `planes`.
+#[no_mangle]
+unsafe extern "C" fn xm1_image_routes_configure_planes(planes: u32, geometry: *const PlaneGeometry, words: *const [u32; 3]) -> i32 {
+    let [bit10, bit9, bit8] = unsafe { *words };
+    let mut controls = [PlaneControl { bit31: 0, bit10, bit9, bit8 }; Planes::COUNT];
+    for plane in Planes::ALL.iter() { controls[plane.index()].bit31 = plane.bit31(&mut Camera); }
+    unsafe { xm1_image_input_configure_planes(planes, &controls, geometry) }
 }

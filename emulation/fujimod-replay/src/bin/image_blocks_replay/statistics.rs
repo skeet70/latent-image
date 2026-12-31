@@ -23,7 +23,7 @@ fn stored(state: &mut State, word: usize, value: u32) {
     if DONE.contains(&word) { state.waiting.insert(word, 0); }
 }
 pub(super) const BLOCK: Block = Block {
-    unit: [(0x676054, 0x67c3e0)],
+    unit: &[(0x676054, 0x67c3e0)],
     registers: 0xfff1_8000,
     size: 0x1000,
     state: &[(0x95_6690, 28), (0x67_c3d4, 12)],
@@ -34,7 +34,10 @@ pub(super) const BLOCK: Block = Block {
     start: START,
     without_result: &[START_UP, INTERRUPT],
     reports_and_goes_on: &[0x676c18, 0x677014, 0x6771b0, 0x6774cc],
+    routes: &[],
+    reads_less: &[],
     stops_halfway: &[0x6771b0, 0x678f60],
+    one_writer: |_| false,
     shown: |offset| if [0, 0x880, 0x980].contains(&offset) { 1 } else { u32::MAX },
     stored,
     settle: |registers, word| registers[word] = 0,

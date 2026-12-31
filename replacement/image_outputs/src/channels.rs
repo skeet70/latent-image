@@ -1,6 +1,6 @@
 use core::num::NonZeroU32;
 use image_blocks::{await_device, with, Error, Half, Handle, Waiting};
-use xm1_saclac_imaging::driver::{Bank, Isp, Register};
+use xm1_saclac_imaging::driver::{change, Bank, Isp, Register};
 
 const CONTROL: u16 = 0x00;
 /// Clears the marks it is given.
@@ -58,14 +58,12 @@ pub(crate) trait Board: Isp + Waiting {
 const LIMIT: u32 = 10;
 
 pub(crate) fn set_bit16(isp: &mut impl Isp, channel: Channel, on: bool) {
-    let control = isp.read(channel.register(CONTROL));
-    isp.write(channel.register(CONTROL), with(control, 16, 1, on.into()));
+    change(isp, channel.register(CONTROL), |control| with(control, 16, 1, on.into()));
 }
 /// Ends what the channel does. Its bit 0 is set again once it rests.
 #[inline(never)]
 pub(crate) fn reset(board: &mut impl Board, channel: Channel) -> Result<(), Error> {
-    let control = board.read(channel.register(CONTROL));
-    board.write(channel.register(CONTROL), with(with(control, 0, 1, 0), 16, 1, 0));
+    change(board, channel.register(CONTROL), |control| with(with(control, 0, 1, 0), 16, 1, 0));
     await_device(board, LIMIT, |board| board.read(channel.register(CONTROL)) & 1 != 0)
 }
 /// Resets both channels and clears their marks. One that does not come to rest does not keep the other from being reset.

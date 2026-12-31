@@ -1,4 +1,3 @@
-use crate::control::{self, Grade};
 use core::cell::UnsafeCell;
 use image_blocks::imaging::{self, logged, on_request, Blocks, Place, SessionWords};
 use image_blocks::{await_device, Handle, Telemetry};
@@ -51,8 +50,8 @@ unsafe extern "C" fn xm1_image_levels_acquire(session: *mut SessionWords) -> i32
 extern "C" fn xm1_image_levels_release(caller: u32, handle: Handle) -> i32 { imaging::release(&mut camera(), UNIT, caller, handle) }
 #[no_mangle]
 extern "C" fn xm1_image_levels_reset(_: *const SessionWords) -> i32 {
-    control::begin_reset(&mut camera());
-    await_device(&mut camera(), LIMIT, control::is_reset).map_or_else(|error| error as i32, |()| 0)
+    raid0::begin_reset(&mut camera());
+    await_device(&mut camera(), LIMIT, raid0::is_reset).map_or_else(|error| error as i32, |()| 0)
 }
 
 /// A request the block takes whole or not at all.
@@ -84,25 +83,12 @@ unsafe extern "C" fn xm1_image_levels_read_path(_: *const SessionWords, path: *m
     unsafe { *path = [source as u32, enabled.into()] };
     0
 }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_grade(_: *const SessionWords, at: u32) -> i32 {
-    match Grade::new(StockMemory.word(at)) {
-        Some(grade) => { control::set_grade(&mut camera(), grade); 0 }
-        None => camera().refused(),
-    }
-}
 
 const CALLER: Client = Client::NONE;
 #[no_mangle]
 unsafe extern "C" fn xm1_image_levels_write_origin(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_origin(&mut camera(), CALLER, words::origin(&StockMemory, at))) }
 #[no_mangle]
 unsafe extern "C" fn xm1_image_levels_write_format(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_format(&mut camera(), CALLER, words::format(&StockMemory, at))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_extent(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_extent(&mut camera(), CALLER, words::extent(&StockMemory, at))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_division(_: *const SessionWords, at: u32) -> i32 {
-    on_request(&mut camera(), words::division(&StockMemory, at), |isp, division| raid0::set_division(isp, CALLER, division))
-}
 #[no_mangle]
 unsafe extern "C" fn xm1_image_levels_write_gate(_: *const SessionWords, at: u32) -> i32 { set(words::gate(StockMemory.word(at)), raid0::set_gate) }
 #[no_mangle]
@@ -115,27 +101,9 @@ unsafe extern "C" fn xm1_image_levels_write_points(_: *const SessionWords, at: u
     on_request(&mut camera(), words::points(&StockMemory, at), |isp, (points, shift): (&[u32], Shift)| raid0::set_points(isp, CALLER, points, shift))
 }
 #[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_pairs(_: *const SessionWords, at: u32) -> i32 {
-    on_request(&mut camera(), words::pairs(&StockMemory, at), |isp, (entries, shift): (&[u32], u16)| raid0::set_pairs(isp, CALLER, entries, shift))
-}
-#[no_mangle]
 unsafe extern "C" fn xm1_image_levels_write_area(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_area(&mut camera(), CALLER, words::area(&StockMemory, at))) }
 #[no_mangle]
 unsafe extern "C" fn xm1_image_levels_write_block(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_block(&mut camera(), CALLER, words::block(&StockMemory, at))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_output(_: *const SessionWords, at: u32) -> i32 { set(words::output(StockMemory.word(at)), raid0::set_output) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_read_output(_: *const SessionWords, enabled: *mut u32) -> i32 {
-    unsafe { *enabled = raid0::output(&mut camera()).into() };
-    0
-}
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_write_window(_: *const SessionWords, at: u32) -> i32 { logged(raid0::set_window(&mut camera(), CALLER, words::window(&StockMemory, at))) }
-#[no_mangle]
-unsafe extern "C" fn xm1_image_levels_load_curves(_: *const SessionWords, at: u32) -> i32 {
-    raid0::load_curves(&mut camera(), words::curves(&StockMemory, at));
-    0
-}
 
 /// Stock's words for a mode. The caller's structure keeps what lies behind the level.
 #[repr(C)]
@@ -171,3 +139,28 @@ unsafe extern "C" fn xm1_image_levels_load_second_tables(_: *const SessionWords,
     raid0::load_second_tables(&mut camera(), words::table_set(&StockMemory, at));
     0
 }
+
+// The entries whose settings nothing asks for: stock's questions before them always answer no. In assembly, for the compiler
+// would make one body of them.
+macro_rules! unused {
+    ($($entry:literal)*) => {
+        core::arch::global_asm!($(
+            concat!(".section .text.xm1_image_levels_", $entry, ", \"ax\", %progbits"),
+            concat!(".globl xm1_image_levels_", $entry),
+            concat!(".type xm1_image_levels_", $entry, ", %function"),
+            concat!("xm1_image_levels_", $entry, ": b {refused}"),
+            concat!(".size xm1_image_levels_", $entry, ", 4"),
+        )* refused = sym refused);
+    };
+}
+unused! {
+    "write_grade"
+    "write_extent"
+    "write_division"
+    "write_pairs"
+    "write_output"
+    "read_output"
+    "write_window"
+    "load_curves"
+}
+extern "C" fn refused() -> i32 { camera().refused() }

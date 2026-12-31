@@ -1,7 +1,7 @@
 use crate::settings::{read, write, CONTROL};
 use core::num::NonZeroU32;
 use image_blocks::{await_device, with, Error, Half, Handle, Waiting};
-use xm1_saclac_imaging::driver::Isp;
+use xm1_saclac_imaging::driver::{change, Isp, Register};
 
 const FORMAT: u16 = 0x880;
 const RUN: u16 = 0x884;
@@ -113,8 +113,7 @@ pub(crate) fn start(board: &mut impl Board, handle: Handle, callback: Option<Cal
         }
         write(board, channel.register(INTERRUPT), 1 << 28);
     }
-    let others = read(board, channel.register(RUN));
-    write(board, channel.register(RUN), with(with(others, 16, 1, 0), 0, 1, 1));
+    change(board, Register::Auto(channel.register(RUN)), |others| with(with(others, 16, 1, 0), 0, 1, 1));
     Ok(())
 }
 
@@ -125,8 +124,7 @@ pub(crate) fn stop(board: &mut impl Board, handle: Handle) -> Result<(), Error> 
         let channel = state.channel(handle)?;
         if state.started[channel.index()] { Ok(channel) } else { Err(Error::Idle) }
     })?;
-    let others = read(board, channel.register(RUN));
-    write(board, channel.register(RUN), with(with(others, 16, 1, 0), 0, 1, 0));
+    change(board, Register::Auto(channel.register(RUN)), |others| with(with(others, 16, 1, 0), 0, 1, 0));
     let rested = await_device(board, LIMIT, |board| channel.rests(board));
     write(board, channel.register(INTERRUPT), 0);
     board.set_callback(channel, None);

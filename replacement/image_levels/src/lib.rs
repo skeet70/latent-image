@@ -2,7 +2,6 @@
 //! live picture. The settings are `xm1_saclac_imaging::raid0`'s.
 #![cfg_attr(target_arch = "arm", no_std)]
 
-mod control;
 #[cfg(target_arch = "arm")]
 mod stock;
 

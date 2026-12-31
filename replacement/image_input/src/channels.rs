@@ -3,7 +3,7 @@ use image_blocks::{Error, Half, Handle, Session, Telemetry, Waiting, at_most, aw
 
 /// One of the five channels that move data for the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Channel {
+pub enum Channel {
     /// Commands to the sensor, from memory.
     Commands(Half),
     /// Frames as the sensor delivers them, to memory.
@@ -47,8 +47,7 @@ impl Channel {
     #[inline(never)]
     fn enable_interrupt(self, device: &mut impl Device, on: bool) {
         let register = match self { Self::Commands(half) => commands(0x170, half), Self::Raw(half) => raw(0x354, half), Self::Output => Register::OUTPUT_FORMAT };
-        let others = device.read(register);
-        device.write(register, match self {
+        device.change(register, |others| match self {
             Self::Output if on => others | OUTPUT_INTERRUPT,
             Self::Output => others & !(OUTPUT_INTERRUPT | OUTPUT_ENABLE),
             _ => with(others, 28, 1, on.into()),
@@ -61,8 +60,7 @@ impl Channel {
             (Self::Commands(half), _) => device.write(commands(0x154, half), if on { 0x10001 } else { 0 }),
             (Self::Raw(_), _) => {}
             (Self::Output, true) => {
-                let others = device.read(Register::OUTPUT_FORMAT);
-                device.write(Register::OUTPUT_FORMAT, others | OUTPUT_ENABLE);
+                device.change(Register::OUTPUT_FORMAT, |others| others | OUTPUT_ENABLE);
                 device.write(Register::OUTPUT_START, 1);
             }
             (Self::Output, false) => stop_output(device),
@@ -79,7 +77,7 @@ impl Channel {
 
 /// The end of a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Interrupt { FirstRaw = 0, SecondRaw = 1, Output = 2 }
+pub enum Interrupt { FirstRaw = 0, SecondRaw = 1, Output = 2 }
 impl Interrupt {
     pub(crate) const COUNT: usize = 3;
     /// Takes the interrupt. Whether its caller is to hear of it.
@@ -99,8 +97,7 @@ const fn raw(first: u16, half: Half) -> Register { Register::repeated(first, 0x1
 pub(crate) fn stop_commands(device: &mut impl Device, half: Half) { device.write(commands(0x150, half), 0); }
 
 pub(crate) fn stop_output(device: &mut impl Device) {
-    let others = device.read(Register::CONTROL);
-    device.write(Register::CONTROL, others & !OUTPUT_RESTS);
+    device.change(Register::CONTROL, |others| others & !OUTPUT_RESTS);
 }
 
 /// The interrupt causes a channel reports, bits 0 to 2.
@@ -118,16 +115,11 @@ pub(crate) struct MemoryWords { order: u32, burst: u32, address: u32, second: u3
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Memory {
-    Commands { half: Half, order: u32, burst: u32, address: u32, second: u32, option: u32 },
+    /// The first command channel, which reads from `address`.
+    Commands { address: u32 },
     Raw { half: Half, bit0: bool, burst: u32, address: u32, limit: u32, option: u32 },
 }
 impl Memory {
-    pub(crate) fn commands(channel: Channel, words: &MemoryWords) -> Result<Self, Error> {
-        let Channel::Commands(half) = channel else { return Err(Error::Handle) };
-        let order = at_most(words.order, 3).ok_or(Error::Argument)?;
-        let burst = at_most(words.burst, BURSTS).ok_or(Error::Argument)?;
-        Ok(Self::Commands { half, order, burst, address: words.address & 0x3fff_fffc, second: words.second & 0x3fff_fffc, option: words.option.into() })
-    }
     pub(crate) fn raw(channel: Channel, words: &MemoryWords) -> Result<Self, Error> {
         let Channel::Raw(half) = channel else { return Err(Error::Handle) };
         let burst = at_most(words.burst, BURSTS).ok_or(Error::Argument)?;
@@ -136,17 +128,14 @@ impl Memory {
     }
     pub(crate) fn write(self, device: &mut impl Device) {
         match self {
-            Self::Commands { half, order, burst, address, second, option } => {
-                // 0x10c bytes apart, as stock has it, where the channel's other registers are 0x100 apart.
-                device.write(Register::repeated(0x140, 0x10c, half as usize), option);
-                let others = device.read(commands(0x170, half));
-                device.write(commands(0x170, half), with(with(others, 12, 2, order), 20, 3, burst));
-                device.write(commands(0x174, half), address);
-                device.write(commands(0x178, half), second);
+            Self::Commands { address } => {
+                device.write(Register::COMMAND_OPTION, 0);
+                device.change(commands(0x170, Half::First), |others| with(with(others, 12, 2, 1), 20, 3, 1));
+                device.write(commands(0x174, Half::First), address & 0x3fff_fffc);
+                device.write(commands(0x178, Half::First), 0);
             }
             Self::Raw { half, bit0, burst, address, limit, option } => {
-                let others = device.read(raw(0x354, half));
-                device.write(raw(0x354, half), with(with(others, 0, 8, option), 20, 3, burst));
+                device.change(raw(0x354, half), |others| with(with(others, 0, 8, option), 20, 3, burst));
                 device.write(raw(0x35c, half), STOCK_LEFTOVER | u32::from(bit0));
                 device.write(raw(0x358, half), address);
                 device.write(raw(0x360, half), limit);
@@ -199,14 +188,13 @@ impl Output {
         device.write(Register::OUTPUT_LIMITS, self.limits);
         device.write(Register::OUTPUT_STRIDE, self.stride);
         device.write(Register::OUTPUT_ADDRESS, self.address);
-        let others = device.read(Register::OUTPUT_FORMAT);
-        device.write(Register::OUTPUT_FORMAT, with(others, 0, 3, self.format));
+        device.change(Register::OUTPUT_FORMAT, |others| with(others, 0, 3, self.format));
         device.write(Register::OUTPUT_THRESHOLD, self.threshold);
     }
 }
 
 #[repr(C)]
-pub(crate) struct State {
+pub struct State {
     pub(crate) telemetry: Telemetry,
     handles: [Handle; Channel::COUNT],
     interrupts: [Handle; Interrupt::COUNT],
@@ -249,10 +237,10 @@ impl State {
 }
 
 /// The address of a caller's function, never 0.
-pub(crate) type Callback = core::num::NonZeroU32;
+pub type Callback = core::num::NonZeroU32;
 
 /// The block with its interrupts and its state.
-pub(crate) trait Board: Device + Waiting {
+pub trait Board: Device + Waiting {
     fn exclusively<T>(&mut self, act: impl FnOnce(&mut State) -> T) -> T;
     fn set_callback(&mut self, interrupt: Interrupt, callback: Option<Callback>);
     /// Whether raw frames are kept from their callers.
@@ -266,8 +254,7 @@ const LIMIT: u32 = 10;
 
 #[inline(never)]
 pub(crate) fn reset(board: &mut impl Board) -> Result<(), Error> {
-    let others = board.read(Register::CONTROL);
-    board.write(Register::CONTROL, others & !1);
+    board.change(Register::CONTROL, |others| others & !1);
     await_device(board, LIMIT, |board| board.read(Register::CONTROL) & 1 != 0)
 }
 

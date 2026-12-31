@@ -3228,11 +3228,24 @@ sameStock image4 = Right (InPlace.Stock image4 image4)
 -- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
 -- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
 stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUnit (ColdUnit reportName unit stockOf needs) image4Path elfPath rootPrefix bootPath sysPath twinPath = do
+stageColdUnit unit image4Path elfPath rootPrefix bootPath sysPath twinPath = do
   image4 <- canonicalImage4 image4Path
+  stageColdUnitOver unit image4 elfPath rootPrefix bootPath sysPath twinPath
+
+-- | `stageColdUnit` for a unit that has code in image 5 too.
+stageColdUnitInBoth :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitInBoth unit image4Path image5Path elfPath rootPrefix bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  image5 <- H.readRegular 0x600000 image5Path
+  H.ensure (sha image5 == "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a") "the stage requires canonical stock image 5"
+  stageColdUnitOver unit (InPlace.withImage5 image4 image5) elfPath rootPrefix bootPath sysPath twinPath
+
+-- | @stockBytes@ is stock from image 4's base on, as far as the unit has code.
+stageColdUnitOver :: ColdUnit -> B.ByteString -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitOver (ColdUnit reportName unit stockOf needs) stockBytes elfPath rootPrefix bootPath sysPath twinPath = do
   input <- H.readRegular 0x1000000 elfPath
   elf <- checked (E.parseElf input)
-  stock <- checked (stockOf elf image4)
+  stock <- checked (stockOf elf stockBytes)
   placed <- checked (InPlace.unitPlaced unit (InPlace.parentImage4 stock) elf)
   deep <- checked (InPlace.overLimit unit elf)
   H.ensure (null deep) ("the unit takes too much stack below: " ++ unwords ["0x" ++ showHex at (" (" ++ show bytes ++ " B)") | (at, bytes) <- deep])
@@ -4193,8 +4206,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldClocks image4 elf root parentBoot parentSys twin
   ["cold-adc", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldAdc image4 elf root parentBoot parentSys twin
-  ["cold-image-input", image4, elf, root, parentBoot, parentSys, twin] ->
-    stageColdUnit coldImageInput image4 elf root parentBoot parentSys twin
+  ["cold-image-input", image4, image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnitInBoth coldImageInput image4 image5 elf root parentBoot parentSys twin
   ["cold-image-statistics", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldImageStatistics image4 elf root parentBoot parentSys twin
   ["cold-image-levels", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4317,7 +4330,8 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-image-input | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-image-input CANONICAL_IMAGE4 IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"

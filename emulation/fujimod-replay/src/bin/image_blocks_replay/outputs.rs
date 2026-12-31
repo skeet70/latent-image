@@ -14,7 +14,7 @@ const INTERRUPTS: [u32; 2] = [0x674254, 0x674290];
 const CONTROLS: [usize; 2] = [0, 0x1000 / 4];
 fn stored(state: &mut State, word: usize, value: u32) { if CONTROLS.contains(&word) && value & 1 == 0 { state.waiting.insert(word, 0); } }
 pub(super) const UNIT: Block = Block {
-    unit: [(0x671aa8, 0x6742cc)],
+    unit: &[(0x671aa8, 0x6742cc)],
     registers: 0xfff1_2000,
     size: 0x2000,
     state: &[(0x67_2c78, 12)],
@@ -27,7 +27,10 @@ pub(super) const UNIT: Block = Block {
     start: START,
     without_result: &INTERRUPTS,
     reports_and_goes_on: &[],
+    routes: &[],
+    reads_less: &[],
     stops_halfway: &[],
+    one_writer: |_| false,
     shown: |_| u32::MAX,
     stored,
     settle: |registers, word| registers[word] |= 1,

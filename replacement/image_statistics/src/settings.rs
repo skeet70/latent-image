@@ -1,5 +1,5 @@
 use image_blocks::{at_most, field, with, Error};
-use xm1_saclac_imaging::driver::{Isp, Register};
+use xm1_saclac_imaging::driver::{change, Isp, Register};
 
 pub(crate) fn read(isp: &mut impl Isp, offset: u16) -> u32 { isp.read(Register::Auto(offset)) }
 pub(crate) fn write(isp: &mut impl Isp, offset: u16, value: u32) { isp.write(Register::Auto(offset), value) }
@@ -22,10 +22,8 @@ impl Parts {
     /// Switches the parts and leaves the others: a switch is written with its bit 16 places higher.
     pub(crate) fn switch(self, isp: &mut impl Isp, on: bool) {
         let set = |register: u32, shift: u32| with(register, shift, 1, on.into()) | 1 << (shift + 16);
-        let (first, last) = (read(isp, PARTS), read(isp, LAST_PART));
-        let first = SWITCHES.iter().enumerate().filter(|(part, _)| self.0 >> part & 1 != 0).fold(first, |register, (_, shift)| set(register, *shift));
-        write(isp, PARTS, first);
-        write(isp, LAST_PART, if self.0 >> SWITCHES.len() & 1 != 0 { set(last, 0) } else { last });
+        change(isp, Register::Auto(PARTS), |first| SWITCHES.iter().enumerate().filter(|(part, _)| self.0 >> part & 1 != 0).fold(first, |register, (_, shift)| set(register, *shift)));
+        change(isp, Register::Auto(LAST_PART), |last| if self.0 >> SWITCHES.len() & 1 != 0 { set(last, 0) } else { last });
     }
 }
 
@@ -42,9 +40,10 @@ impl Scaling {
     /// The caller's structure keeps what lies between the fields.
     pub(crate) fn answer(self, to: &mut Self) { (to.bits0, to.mode, to.shift, to.margin) = (self.bits0, self.mode, self.shift, self.margin); }
     pub(crate) fn write(self, isp: &mut impl Isp) {
-        let others = read(isp, SCALING);
-        let low = with(with(others, 0, 6, u32::from(self.bits0) & 0x3f), 8, 3, self.mode & 7);
-        write(isp, SCALING, with(with(low, 16, 3, self.shift & 7), 24, 5, u32::from(self.margin) & 0x1f));
+        change(isp, Register::Auto(SCALING), |others| {
+            let low = with(with(others, 0, 6, u32::from(self.bits0) & 0x3f), 8, 3, self.mode & 7);
+            with(with(low, 16, 3, self.shift & 7), 24, 5, u32::from(self.margin) & 0x1f)
+        });
     }
     pub(crate) fn read(isp: &mut impl Isp) -> Self {
         let register = read(isp, SCALING);

@@ -14,8 +14,9 @@ mod outputs;
 mod statistics;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs IMAGE4 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
+const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
 const IMAGE4: u32 = 0x61c400;
+const IMAGE5: u32 = 0xbf1a00;
 const RETURN: u32 = 0xe12fff1e;
 const HALT: u32 = 0xef57544e;
 const RAM_BYTES: usize = 0x200_0000;
@@ -36,9 +37,16 @@ const ENTER: u32 = 0x7235d8;
 const LEAVE: u32 = 0x7236b0;
 const ATTACH: u32 = 0x64e918;
 const DETACH: u32 = 0x64eb20;
+/// Writes a range of the cache back: its start and its bytes.
+const CLEAN: u32 = 0x74_0e3c;
+/// Configures planes, from their set, six settings of four words each and their geometry.
+const CONFIGURE_PLANES: u32 = 0xef_1300;
+/// What the last answers to `Block::routes`.
+const PLANES_CONFIGURED: u32 = 0x7a;
+
 /// A block and its unit.
 struct Block {
-    unit: [(u32, u32); 1],
+    unit: &'static [(u32, u32)],
     registers: u32,
     size: usize,
     /// Stock's state and the owned one's, which hold anything before the owned start-up and zeros before stock's.
@@ -56,8 +64,14 @@ struct Block {
     without_result: &'static [u32],
     /// These also report a request that they carry out with a value moved to its limit.
     reports_and_goes_on: &'static [u32],
+    /// These answer a refused request with `NOT_TAKEN`, which stock does not report and partly carries out.
+    routes: &'static [u32],
+    /// For these the owned unit reads fewer registers than stock, which has no use for the others.
+    reads_less: &'static [u32],
     /// Of a refused request the owned unit stores nothing, except for these, whose first parts it stores as stock does.
     stops_halfway: &'static [u32],
+    /// Registers that only one task changes. The owned unit reads and writes any other in one critical section.
+    one_writer: fn(u32) -> bool,
     /// The bits of a store that are not left over from stock's stack.
     shown: fn(u32) -> u32,
     /// What a store sets off: the word of a register the device will change, and what it changes it to in the end.
@@ -82,6 +96,7 @@ const REPORTS: [u32; 2] = [0x684908, 0x684948];
 
 const REFUSED: u32 = -30i32 as u32;
 const FAILED: u32 = -255i32 as u32;
+const NOT_TAKEN: u32 = 0x86;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 enum Argument { Word(u32), Block(Vec<u32>), Handle(usize), Session, SessionHandle }
@@ -99,11 +114,11 @@ enum Step { Call(u32, Vec<Argument>), Registers(u32), Device(Answers), Recorded(
 struct Recorded { entry: u32, registers: [u32; 4], memory: Vec<(u32, String)>, state: Vec<(u32, String)>, attached: u32, pending: u32 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Halt }
+enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Cleaned(u32, Vec<u32>), PlanesConfigured(u32, Vec<u32>, u32), Halt }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Seen { result: u32, answer: Vec<u32>, session: Vec<u32>, loads: BTreeSet<u32>, effects: Vec<Effect> }
 
-struct State { block: &'static Block, registers: Vec<u32>, leftovers: Vec<u32>, answers: Answers, waiting: BTreeMap<usize, u32>, polls: usize, timer: u32, handles: u32, attached: u32, callbacks: Vec<u32>, critical: i32, reported: u32, loads: BTreeSet<u32>, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
+struct State { block: &'static Block, registers: Vec<u32>, leftovers: Vec<u32>, answers: Answers, waiting: BTreeMap<usize, u32>, polls: usize, timer: u32, handles: u32, attached: u32, callbacks: Vec<u32>, critical: i32, owned: bool, section: u32, read_in: BTreeMap<u32, Option<u32>>, reported: u32, loads: BTreeSet<u32>, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 /// `unset` is what the unit's state holds before its start-up: stock counts on the image's zeros.
@@ -121,6 +136,7 @@ unsafe fn load(offset: u64, size: u32, data: *mut c_void) -> u64 {
     let word = offset as usize / 4;
     state.polls += 1;
     state.loads.insert(offset as u32);
+    state.read_in.insert(offset as u32, (state.critical > 0).then_some(state.section));
     match (state.waiting.get(&word).copied(), state.answers.ready) {
         (Some(polls), Some(ready)) if polls >= ready => { state.waiting.remove(&word); (state.block.settle)(&mut state.registers, word); }
         (Some(polls), _) => { state.waiting.insert(word, polls + 1); }
@@ -132,6 +148,9 @@ unsafe fn store(offset: u64, size: u32, value: u64, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
     if size != 4 { fail(cpu, state, format!("stores {size} bytes at {offset:#x}")); }
     let (word, value) = (offset as usize / 4, value as u32);
+    let own_section = (state.critical > 0).then_some(state.section);
+    let read_elsewhere = state.read_in.get(&(offset as u32)).is_some_and(|read| read.is_none() || *read != own_section);
+    if state.owned && read_elsewhere && !(state.block.one_writer)(offset as u32) { fail(cpu, state, format!("changes {offset:#x} with room for another writer")); }
     let shown = (state.block.shown)(offset as u32);
     if shown != u32::MAX { state.leftovers.push(value); }
     state.effects.push(Effect::Store(offset as u32, value & shown));
@@ -143,7 +162,12 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
     let register = |index: usize| get(cpu, arm::CORE[index]);
     let done = (|| -> Result<()> {
         match address as u32 {
-            ENTER => { state.critical += 1; set(cpu, arm::CORE[0], 0x600d) }
+            ENTER => {
+                if state.owned && state.critical > 0 { return Err("takes the lock twice".into()); }
+                state.critical += 1;
+                state.section += 1;
+                set(cpu, arm::CORE[0], 0x600d)
+            }
             LEAVE => { state.critical -= 1; if register(0)? == 0x600d { Ok(()) } else { Err("leaves the lock with another word".into()) } }
             ATTACH => {
                 state.effects.push(Effect::Attach(register(0)?, register(1)?));
@@ -153,6 +177,11 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
                 set(cpu, arm::CORE[0], 0)
             }
             DETACH => { state.effects.push(Effect::Detach(register(0)?)); set(cpu, arm::CORE[0], 0) }
+            CLEAN => { state.effects.push(Effect::Cleaned(register(0)?, words(cpu, register(0)?, register(1)? as usize)?)); Ok(()) }
+            CONFIGURE_PLANES => {
+                state.effects.push(Effect::PlanesConfigured(register(0)?, words(cpu, register(1)?, 96)?, register(2)?));
+                set(cpu, arm::CORE[0], PLANES_CONFIGURED)
+            }
             at if at == REPORTS[1] => Ok(()),
             at if at == REPORTS[0] => { state.reported += u32::from(register(3)? == 1); Ok(()) }
             at if state.callbacks.contains(&at) => { state.effects.push(Effect::Called(at)); Ok(()) }
@@ -184,31 +213,33 @@ unsafe fn trace(address: u64, _: u32, data: *mut c_void) {
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Mutation { address: u32, word: u32 }
 type Link = [(u32, Vec<u8>)];
+/// Stock's image 4 and image 5.
+type Stock = [(u32, Vec<u8>); 2];
 
 fn bytes_of(text: &str) -> Result<Vec<u8>> {
     (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).map_err(|error| error.to_string())).collect()
 }
 
 impl Guest {
-    fn open(block: &'static Block, stock: &[u8], link: Option<&Link>, mutation: Option<Mutation>, callbacks: &[u32]) -> Result<Self> {
+    fn open(block: &'static Block, stock: &Stock, link: Option<&Link>, mutation: Option<Mutation>, callbacks: &[u32]) -> Result<Self> {
         let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         for base in [0, ALIAS] { unsafe { cpu.map_backing(u64::from(base), RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { block, registers: vec![0; block.size / 4], leftovers: Vec::new(), answers: PROMPT, waiting: BTreeMap::new(), polls: 0, timer: 0, handles: 0, attached: 0, callbacks: callbacks.to_vec(), critical: 0, reported: 0, loads: BTreeSet::new(), effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
+        let state = Box::new(UnsafeCell::new(State { block, registers: vec![0; block.size / 4], leftovers: Vec::new(), answers: PROMPT, waiting: BTreeMap::new(), polls: 0, timer: 0, handles: 0, attached: 0, callbacks: callbacks.to_vec(), critical: 0, owned: link.is_some(), section: 0, read_in: BTreeMap::new(), reported: 0, loads: BTreeSet::new(), effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
-        let stubs: Vec<u32> = [ENTER, LEAVE, ATTACH, DETACH, REPORTS[0], REPORTS[1], END].iter().chain(callbacks).copied().collect();
+        let stubs: Vec<u32> = [ENTER, LEAVE, ATTACH, DETACH, CLEAN, CONFIGURE_PLANES, REPORTS[0], REPORTS[1], END].iter().chain(callbacks).copied().collect();
         unsafe {
             cpu.map_mmio(u64::from(block.registers), block.size, Mmio { read: load, write: store, data })?;
             cpu.map_mmio(u64::from(TIMER), 0x1000, Mmio { read: timer, write: no_store, data })?;
             for at in stubs.iter().copied().map(u64::from) { cpu.install_hook(Hook::Instruction { callback: stub, data, range: HookRange::Inclusive { begin: at, end: at } })?; }
-            for (start, end) in block.unit { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })?; }
+            for &(start, end) in block.unit { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })?; }
         }
-        cpu.write_memory(u64::from(IMAGE4), stock)?;
+        for (base, image) in stock { cpu.write_memory(u64::from(*base), image)?; }
         let mut loaded = Vec::new();
         if let Some(sections) = link {
-            for (start, end) in block.unit { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
+            for &(start, end) in block.unit { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
             for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
             loaded.extend(sections.iter().filter(|(address, _)| block.state.iter().any(|(state, _)| state == address)).cloned());
         }
@@ -269,6 +300,7 @@ impl Guest {
         let state = self.state.get_mut();
         state.effects.clear();
         state.loads.clear();
+        state.read_in.clear();
         state.polls = 0;
         put(cpu, STACK - 4 * STACK_FILL as u32, &[0xa5a5_a5a4; STACK_FILL])?;
         set(cpu, arm::CPSR, 0x13)?;
@@ -396,7 +428,9 @@ fn stock_run(guest: &mut Guest, steps: &[Step], checked: &mut usize) -> Result<V
         }
         let mut seen = guest.run(step).map_err(at)?;
         let state = guest.state.get_mut();
-        let refused = seen.result == REFUSED;
+        let route_refused = seen.result == NOT_TAKEN && step.entry().is_some_and(|entry| guest.block.routes.contains(&entry));
+        if route_refused { state.reported = 1; }
+        let refused = seen.result == REFUSED || route_refused;
         let goes_on = step.entry().is_some_and(|entry| guest.block.reports_and_goes_on.contains(&entry));
         if state.reported != u32::from(refused) && !(state.reported > 0 && goes_on) { return Err(at("stock reports a refusal it does not answer".into())); }
         if refused && !step.entry().is_some_and(|entry| guest.block.stops_halfway.contains(&entry)) { seen.effects.clear(); seen.loads.clear(); }
@@ -416,6 +450,7 @@ fn owned_run(guest: &mut Guest, steps: &[Step], reference: &[Reference]) -> Resu
         let before = refusals(guest);
         let mut seen = guest.run(step).map_err(|error| format!("step {index}, {step:x?}: {error}"))?;
         if stock.registers.is_some() && stock.seen.loads.is_empty() { seen.loads.clear(); }
+        if step.entry().is_some_and(|entry| guest.block.reads_less.contains(&entry)) && seen.loads.is_subset(&stock.seen.loads) { seen.loads.clone_from(&stock.seen.loads); }
         if seen != stock.seen { return Err(format!("step {index}, {step:x?}: {seen:x?}, stock {:x?}", stock.seen)); }
         let begins = step.entry() == Some(guest.block.start_up);
         if begins && telemetry(guest)? != [0; 4] { return Err(format!("step {index}: telemetry {:x?} after the start-up", telemetry(guest)?)); }
@@ -461,21 +496,22 @@ fn over_shapes(shapes: Vec<Shape>, begun: impl Fn() -> Vec<Step>, dice: &mut Dic
 }
 
 #[derive(Default, Serialize)]
-struct Report { image4: String, link: String, scenarios: usize, calls: usize, accepted: usize, recorded: usize, recorded_states: usize, recorded_stores: Vec<(u32, u32)>, registers: BTreeSet<u32>, leftovers: [Vec<u32>; 2], failures: Vec<String>, instructions: [usize; 2], stack: [u32; 2], unexecuted: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
+struct Report { images: [String; 2], link: String, scenarios: usize, calls: usize, accepted: usize, recorded: usize, recorded_states: usize, recorded_stores: Vec<(u32, u32)>, registers: BTreeSet<u32>, leftovers: [Vec<u32>; 2], failures: Vec<String>, instructions: [usize; 2], stack: [u32; 2], unexecuted: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (block, image4, link, output, recorded) = match arguments.as_slice() {
-        [block, image4, link, output] => (block, image4, link, output, None),
-        [block, image4, link, output, recorded] => (block, image4, link, output, Some(recorded)),
+    let (block, images, link, output, recorded) = match arguments.as_slice() {
+        [block, image4, image5, link, output] => (block, [image4, image5], link, output, None),
+        [block, image4, image5, link, output, recorded] => (block, [image4, image5], link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
     let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, _ => return Err(USAGE.into()) };
-    let (stock, link) = (read(&PathBuf::from(image4))?, read(&PathBuf::from(link))?);
+    let stock: Stock = [(IMAGE4, read(&PathBuf::from(images[0]))?), (IMAGE5, read(&PathBuf::from(images[1]))?)];
+    let link = read(&PathBuf::from(link))?;
     let state = block.state.iter().map(|(address, bytes)| (*address, address + *bytes as u32));
-    let link_sections = sections(&link, &block.unit.into_iter().chain(state).collect::<Vec<_>>())?;
+    let link_sections = sections(&link, &block.unit.iter().copied().chain(state).collect::<Vec<_>>())?;
     let linked: Vec<_> = link_sections.iter().filter(|(address, _)| block.unit.iter().any(|(start, end)| (start..end).contains(&address))).cloned().collect();
-    let mut report = Report { image4: sha256(&stock), link: sha256(&link), ..Report::default() };
+    let mut report = Report { images: [sha256(&stock[0].1), sha256(&stock[1].1)], link: sha256(&link), ..Report::default() };
     let mut all = match recorded {
         None => (block.scenarios)(),
         Some(path) => vec![serde_json::from_slice::<Vec<Recorded>>(&read(&PathBuf::from(path))?).map_err(|error| error.to_string())?.into_iter().map(Step::Recorded).collect()],
