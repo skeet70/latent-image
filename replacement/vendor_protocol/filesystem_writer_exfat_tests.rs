@@ -33,7 +33,7 @@ pub(super) fn at(layout: &Layout, cluster: u32) -> usize { cluster_sector(layout
 fn cluster_bytes(layout: &Layout) -> usize { usize::from(layout.cluster_sectors) * SECTOR }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Item { clusters: Vec<u32>, pub(super) data: Vec<u8>, chained: bool }
+pub(super) struct Item { pub(super) clusters: Vec<u32>, pub(super) data: Vec<u8>, chained: bool }
 
 /// Reads the volume by the exFAT specification alone.
 struct Reader<'a> { card: &'a [u8], layout: &'a Layout, items: BTreeMap<String, Item>, owners: BTreeSet<u32> }
@@ -216,7 +216,7 @@ fn a_folder_without_a_chain_gets_one_when_it_grows() {
     }
 }
 
-fn link_of(card: &[u8], layout: &Layout, cluster: u32) -> u32 { number(&card[layout.fat_start.0 as usize * SECTOR + cluster as usize * 4..][..4]) as u32 }
+pub(super) fn link_of(card: &[u8], layout: &Layout, cluster: u32) -> u32 { number(&card[layout.fat_start.0 as usize * SECTOR + cluster as usize * 4..][..4]) as u32 }
 
 /// Stock's erase follows the table whatever the entry set says.
 #[test]

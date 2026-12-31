@@ -136,6 +136,12 @@ fn after_every_cut_the_named_file_holds_the_last_commit() {
                     let now = exfat_tests::items(&card, &layout).unwrap();
                     let old = exfat_tests::items(&start, &layout).unwrap();
                     assert!(old.iter().filter(|(_, item)| !item.data.is_empty()).all(|(name, item)| now[name] == *item), "{fault:?} {number}");
+                    // Stock's erase frees whatever the table leads to.
+                    let map = exfat_tests::at(&layout, 5);
+                    for cluster in now.get(&format!("{FOLDER}/{NAME}")).into_iter().flat_map(|item| &item.clusters) {
+                        let next = exfat_tests::link_of(&card, &layout, *cluster);
+                        assert!(next == 0 || next == u32::MAX || card[map + (next as usize - 2) / 8] >> ((next - 2) % 8) & 1 != 0, "{fault:?} {number}: {cluster} leads to free {next}");
+                    }
                 } else {
                     assert_eq!(lost(&card, &layout, &kept(&start, &layout)), None, "{kind:?} {fault:?} {number}");
                 }
@@ -180,4 +186,21 @@ fn a_clip_without_a_commit_leaves_no_name_and_no_taken_cluster() {
         writer.release();
         assert_eq!((on_card(&card, layout), free_clusters(&card, &layout)), (None, free), "{kind:?}");
     }
+}
+
+#[test]
+fn the_open_sector_takes_no_overwrite_and_the_clip_goes_on() {
+    let (mut card, layout) = card(CardKind::Fat16);
+    let mut io = Medium::new(&mut card, None);
+    let mut writer = PictureWriter::new();
+    writer.open_clip(&mut io, CARD, layout, FOLDER, NAME).unwrap();
+    writer.write(&mut io, &filled(700, 1)).unwrap();
+    writer.commit(&mut io, WRITTEN).unwrap();
+    let before = io.writes;
+    for (at, bytes) in [(512, 512), (100, 512), (0, 1024), (0, 100)] { assert_eq!(writer.overwrite(&mut io, at, &filled(bytes, 2)), Err(SaveError::Unsupported)); }
+    assert_eq!(io.writes, before);
+    writer.write(&mut io, &filled(900, 3)).unwrap();
+    writer.commit(&mut io, WRITTEN).unwrap();
+    writer.close_clip().unwrap();
+    assert!(on_card(&card, layout) == Some([filled(700, 1), filled(900, 3)].concat()));
 }

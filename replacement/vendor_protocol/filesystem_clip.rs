@@ -24,10 +24,10 @@ impl PictureWriter {
     /// `folder` and `name` as for [`Self::open`]. [`Self::write`] appends.
     pub fn open_clip(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str) -> Result<(), SaveError> {
         self.open(card, insertions, layout, folder, name, None)?;
-        if let Some(file) = &mut self.open {
-            if let Free::Bits(bits) = &file.free { file.free = Free::Bits(FreeBits::widest(card, &layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, insertions, error))?); }
-            file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None });
-        }
+        let mut file = self.open.take().ok_or(SaveError::NotOpen)?;
+        if let Free::Bits(bits) = &file.free { file.free = Free::Bits(FreeBits::widest(card, &layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, insertions, error))?); }
+        file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None });
+        self.open = Some(file);
         Ok(())
     }
 
@@ -75,7 +75,8 @@ impl PictureWriter {
             None if card.stop().stopped() => Err(SaveError::Stopped),
             None => work(self, card, &mut file),
         };
-        file.failed = result.err();
+        // A wrong argument wrote nothing.
+        file.failed = file.failed.or(result.err().filter(|error| *error != SaveError::Unsupported));
         self.open = Some(file);
         result
     }
@@ -149,20 +150,20 @@ impl PictureWriter {
         let Free::Bits(bits) = &file.free else { return Err(SaveError::Unsupported) };
         let bitmap = bits.bitmap();
         let goes_on = clip.last.is_none_or(|last| last.0 + 1 == self.runs[from].first.0) && file.runs - from == 1;
-        if clip.chained || goes_on || clip.last.is_none() {
-            clip.chained |= !goes_on;
-            write_links(card, &file.layout, file.insertions, &self.runs[from..file.runs], clip.chained, &mut self.tail, &mut self.compared)?;
-        } else {
-            // The file was in one piece and had no chain.
+        let breaks = !clip.chained && !goes_on;
+        clip.chained |= breaks;
+        let fresh = &self.runs[from..file.runs];
+        write_links(card, &file.layout, file.insertions, fresh, clip.chained, &mut self.tail, &mut self.compared)?;
+        mark_clusters(card, &file.layout, file.insertions, &bitmap, fresh, Use::Taken, &mut self.tail, &mut self.compared)?;
+        if breaks && clip.last.is_some() {
+            // The piece that had no chain. It leads to the new clusters only now that they are taken: stock follows the table.
             let fresh = self.runs[0];
             self.runs[0] = Run { first: clip.first, count: clip.before + whole.count };
             let written = write_links(card, &file.layout, file.insertions, &self.runs[..file.runs], true, &mut self.tail, &mut self.compared);
             self.runs[0] = fresh;
             written?;
-            clip.chained = true;
         }
         let fresh = &self.runs[from..file.runs];
-        mark_clusters(card, &file.layout, file.insertions, &bitmap, fresh, Use::Taken, &mut self.tail, &mut self.compared)?;
         self.taken += fresh.iter().map(|run| run.count).sum::<u32>();
         Ok(())
     }
@@ -196,7 +197,8 @@ impl PictureWriter {
     }
 
     fn place(&mut self, card: &mut impl Card, file: &Open, offset: u32, bytes: &[u8]) -> Result<(), SaveError> {
-        let whole = file.size.next_multiple_of(SECTOR as u64);
+        // The open sector is written again with the next bytes.
+        let whole = file.size - file.size % SECTOR as u64;
         let clip = file.clip.as_ref().ok_or(SaveError::NotOpen)?;
         if offset as usize % SECTOR != 0 || bytes.len() % SECTOR != 0 || u64::from(offset) + bytes.len() as u64 > whole { return Err(SaveError::Unsupported); }
         let mut done = 0;

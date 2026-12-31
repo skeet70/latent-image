@@ -2,7 +2,7 @@
 
 use crate::filesystem_card::{CardSectors, CardTransfer, Page};
 use crate::filesystem_catalog::FatTimestamp;
-use crate::filesystem_format::{FormatControl, FormatError, Layout, Sector, SectorCount};
+use crate::filesystem_format::{FatKind, FormatControl, FormatError, Layout, Sector, SectorCount};
 use crate::filesystem_mount::mount;
 use crate::filesystem_permit::{Card, CardStop, Insertions};
 use crate::filesystem_sector::SectorIo;
@@ -256,9 +256,10 @@ fn mounted(card: &mut CameraCard) -> Result<(Insertions, Layout), Raw> {
     let insertions = cards();
     let capacity = card.sectors.capacity();
     let layout = mount(card, capacity, &FormatControl::new())?.layout;
-    // Stock keeps 16 bits of a partition's start and may have mounted another volume of the card.
+    // Stock keeps 16 bits of a partition's start and takes FAT12 for FAT16 by the card's size.
     let stock = Volume(0).record();
-    if (load(stock + FAT_START), load(stock + DATA_START)) != (layout.fat_start.0, layout.data_start.0) {
+    let kind = match layout.kind { FatKind::Fat12 => 0, FatKind::Fat16 => 1, FatKind::Fat32 => 2, FatKind::ExFat => EXFAT };
+    if byte(stock + KIND) != kind || (load(stock + FAT_START), load(stock + DATA_START)) != (layout.fat_start.0, layout.data_start.0) {
         return Err(Raw::CardNeedsCheck);
     }
     Ok((insertions, layout))
