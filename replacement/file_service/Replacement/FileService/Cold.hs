@@ -1,7 +1,7 @@
 module Replacement.FileService.Cold
   ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..)
-  , JournalProbePlacement (..), FileServiceCut (..), JournalRows (..), bindColdFileService, selectFileServiceCut
-  , bindJournalRows
+  , JournalProbePlacement (..), JournalPlace (..), journalPlace, FileServiceCut (..), JournalRows (..), bindColdFileService, selectFileServiceCut
+  , bindJournalRows, journalPlanAddress
   ) where
 
 import qualified ArmElf as E
@@ -28,7 +28,21 @@ data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength 
 
 data JournalProbePlacement = JournalProbePlacement
   { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32
-  , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
+  , journalCut :: FileServiceCut, journalPlaced :: Maybe JournalPlace }
+
+-- | Where a linked startup journal writes: slots of `xm1trace.bin`, whose first sector the stage puts into the words at
+-- the address, and with the second also the card area before the first partition.
+data JournalPlace = InFile Word32 | InFileAndArea Word32 deriving (Eq, Show)
+
+journalPlace :: ColdFileService -> Maybe JournalPlace
+journalPlace service = journalPlaced =<< coldJournalProbe service
+
+-- | The address of the words a stage binds to a card's layout.
+journalPlanAddress :: JournalProbePlacement -> Maybe Word32
+journalPlanAddress probe = case journalPlaced probe of
+  Just (InFile address) -> Just address
+  Just (InFileAndArea address) -> Just address
+  Nothing -> Nothing
 
 -- | `WholeFileServiceJournalTail` is every entry but mediamsg routing; `JournalTailEntries` is the two entries the
 -- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task. `MediaRouteEntry` is routing.
@@ -52,6 +66,7 @@ probeCut cut
 
 data ColdFileService = ColdFileService
   { coldBody :: Span
+  , coldAreaCode :: [Span] -- ^ The code of the journal's copy in the card area, in the bank but apart from the body.
   , coldRetired :: [Span]
   , coldEntries :: [Entry]
   , coldBoundaries :: [Boundary]
@@ -162,7 +177,9 @@ bindColdFileService input = do
       within start finish section = low section >= start && end section <= toInteger finish
       (probeStorage, allocated) = partition ((`elem` [".bss.journal_probe", ".bss.journal_writer"]) . E.sectionName)
         (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
-      (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) allocated
+      (areaCode, others) = partition ((`elem` map fst areaExtents) . E.sectionName) allocated
+      areaExtents = [(".text.card_area", (0xaecac0, 0xaece00)), (".text.journal_area", (0xaee8c0, 0xaef000))]
+      (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) others
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
       sectionSpan section = Span (low section) (bytes section)
   start <- unique "__fixed_body_start"
@@ -184,6 +201,9 @@ bindColdFileService input = do
     && all (\s -> any (\(Extent a b) -> within a b s) retiredRegions) retired
     && all (\segment -> not (E.loadSegment segment && E.segmentWritable segment && E.segmentExecutable segment)) (E.elfSegments elf))
     (Left "file service sections leave the immutable cold bank or retired stock extents")
+  unless (and [low s == from && end s <= to && E.sectionExecutable s && not (E.sectionWritable s) && E.sectionSize s `mod` 4 == 0
+      | s <- areaCode, Just (from, to) <- [lookup (E.sectionName s) areaExtents]] && length areaCode `elem` [0, 2])
+    (Left "the code of the journal's copy leaves its extents")
   unless (length veneerSymbols == 63 && Map.size veneers == 63 && all isVeneerCode (Map.keys veneers))
     (Left "file service link does not define exactly 63 distinct stock-address veneers")
   entries <- forM (Map.toAscList veneers) $ \(address, (name, size)) -> do
@@ -235,7 +255,7 @@ bindColdFileService input = do
             (Left "startup journal card layout leaves the immutable bank")
           wordsAt <- mapM wordAt [address, address + 4 .. address + 12]
           unless (wordsAt == [0x31504a53, 0, 0, 0]) (Left "startup journal is already bound or its layout ABI changed")
-          pure (Just address)
+          pure (Just ((if null areaCode then InFile else InFileAndArea) address))
         else pure Nothing
       pure (Just (JournalProbePlacement pages (E.sectionSize section) probeReceipt cut plan))
     _ -> Left "cold journal probe extent is not unique"
@@ -255,4 +275,4 @@ bindColdFileService input = do
       _ -> Left ("missing or duplicate cold file operation call: " ++ name)
   let previousEnds = start : map (fromInteger . end) body
       flat = B.concat [B.replicate (fromIntegral (low s-before)) 0 <> bytes s | (before,s) <- zip previousEnds body]
-  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries receipt probe)
+  pure (ColdFileService (Span start flat) (map sectionSpan areaCode) (map sectionSpan retired) entries boundaries receipt probe)

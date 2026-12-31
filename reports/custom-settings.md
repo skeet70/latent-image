@@ -31,8 +31,9 @@ Private leads used without re-derivation: `private-data/analysis/x-m1-1.50/films
 
 The mode dial's C position is a UI state of the shared application layer. Three byte-level landmarks bind it:
 
-- Mode code `0x2c` is the C code. `FUN_0063b4c8` (`0x0063b4c8`, byte-read: dispatch `sub r0, r0, #0x304; cmp r0, #25; ldrls pc, [pc, r0, lsl #2]` with the table at `0x0063b4e0`, whose entry for state `0x314` at `0x0063b614` is `mov r0, #44`) maps state `0x314` to `0x2c`; `FUN_00d20098` (`0x00d20098`, image 5, byte-read: at `0x00d20230`/`0x00d20234` it does `mov r0, #44; bl 0x006337d8`, so the mode cell `0x00956838` holds `0x2c`) is the C-position entry and runs about forty per-mode setup helpers each passed `0x2c`, including the value-resolution helpers `FUN_0063ec1c` (image quality), `FUN_0063c108` (dynamic range), `FUN_0063ea80` and `FUN_0063ead0` (decompiled).
-- `FUN_00d20098` has one caller, `0x00c2de74` (by the decompiled-call scan), which is handler slot `0x46` of the image-5 handler table at `0x00d01000` (`0x00d01118` holds `0x00c2de74`, exact-word table search).
+- **C has no mode code of its own.** Its input state is `0x317`, and `FUN_0063b4c8` (`0x0063b4c8`) takes that state's mode from property `0xe9` through `FUN_00643a38(0x317)` (decompiled). The board's input map `0x00828120` has exactly one line for C, key code `0x317` at `0x008284bc` (byte-read; behaviour on the camera in [the recipe design](recipe-design.md), P15).
+- **Mode code `0x2c` is movie.** An earlier version of this report called it the C code. `FUN_0063b4c8` maps state `0x314` to it (`mov r0, #44` at `0x0063b614`, byte-read), and the input map has no line `0x314` (byte-read). When the mode cell `0x00956838` holds `0x2c`, `FUN_006440b4` reads the image size from property `0xf2` (`cmp r3, #44` at `0x006440c8`, byte-read), whose menu node `0x0078e078` offers two rows labelled 1920x1080 and 1280x720 (byte-read); in every other mode but `0x1d` it reads `0xf9`.
+- `FUN_00d20098` (image 5) enters movie mode, not C: at `0x00d20230`/`0x00d20234` it stores `0x2c` in the mode cell (byte-read) and runs about forty per-mode helpers with that code (decompiled). Its one caller is `0x00c2de74`, handler slot `0x46` of the table at `0x00d01000`.
 - The C record's own mode is stored in the record: `FUN_00643a38(0x317)` returns property `0xe9` converted from encoding 1 to 3 (decompiled; the function's dispatch `sub r0, r0, #0x302; cmp r0, #26; ldrls pc, [pc, r0, lsl #2]` with a 27-entry table at `0x00643a50` is byte-read), and property `0xe9` is what the custom-set routine writes into the destination slot (section 4). Property `0x16d`, the CUSTOM SET menu node's property (`0x00784040`, node header `X=16d`), has three table rows with stored codes `0, 1, 2` (table `0x0077532c`, byte-read), matching the three slot records the bank carries.
 
 **static-inference**: the custom setting is slot record 0, and the record keeps the shooting mode it was saved from as property `0xe9`. The property layer gives only slot 0 a record: slot selector 1 reads the ordinary block, and a selector-2 record at bank `+0x190` would overlap the RAM tail that boot fills from `0x0081b074` ([the settings manifest](settings-service-manifest-draft.md#live-settings-record-and-property-storage), E-SETTINGS-SERVICE-MANIFEST-150).
@@ -169,18 +170,13 @@ Slot 0 is bank 0's slot record, slot 1 is the ordinary block; section 3's bases 
 
 `0x00951564` is written by `FUN_00636230` (`0x00636230`, decompiled: `old = current; current = param_1`). The class is applied from the UI state inside `0x00639b1c` (decompiled), which resolves the active state, maps it to a mode and a class and calls `FUN_006439ac(mode, class)`; `FUN_006439ac` calls `FUN_00636230(class)`. `FUN_0063b728` (`0x0063b728`, byte-read: dispatch `sub r0, r0, #0x304; cmp r0, #24; ldrls pc, [pc, r0, lsl #2]` with the 25-entry table at `0x0063b740`) maps state `0x317` to class 3 (table entry at `0x0063b7ac` is `mov r0, #3`) and states `0x318`/`0x319`/`0x31a` to classes 4/5/6, `0x304`/`0x305` to 1/2, `0x311` to 7, `0x31b` to 8, `0x31c` to 9, everything else to 0.
 
-### 5.3 The C position entry
+### 5.3 The entry with mode `0x2c`
 
-`FUN_00d20098` (image 5, sole caller `0x00c2de74` at handler slot `0x46` of `0x00d01000`) sets the mode cell to `0x2c` and resolves the mode-dependent properties for C. It does not set the class cell; the class comes from the state machine's `(mode, class)` pair for the active state (section 5.2).
+`FUN_00d20098` (sole caller `0x00c2de74` at handler slot `0x46` of `0x00d01000`) sets the mode cell to `0x2c`, movie (section 1), and resolves the mode-dependent properties for it. It has no part in the C position.
 
-### 5.4 What is not closed
+### 5.4 The state C latches
 
-The dial position C is one UI state; two candidates carry C's mode code and its record class:
-
-- state `0x317`: class 3 through `FUN_0063b728`, and mode through property `0xe9` (`FUN_00643a38(0x317)`), which is the mode the record itself carries. `0x317` also sits before `0x314` in the active-state list at `0x007748f8`, and `FUN_0063a3c4` returns the first active state in list order.
-- state `0x314`: mode code `0x2c` through `FUN_0063b4c8` and class 0 through `FUN_0063b728`, which would make the property layer read the live block rather than the record.
-
-The mechanism is byte-read: class 3 selects slot 0 (section 5.2). Which UI state the physical C position latches is **unproved**, because the state conditions are per-state entries of the hardware input map and `FUN_00632950` tests the current input bitfield (`0x00944580 + (row + 0x2cce)*4`, `FUN_00632920`/`FUN_00632934`) without exposing which physical line the dial closes; the state table at `0x007748f8` lists both candidates.
+C latches state `0x317` (section 1): class 3 through `FUN_0063b728`, so the property layer reads slot 0 (section 5.2), and the mode from property `0xe9`, which the record carries. State `0x314` is movie, with class 0.
 
 One capture holds both cells, without dial provenance. `private-data/sessions/20261008T045420Z-dump-ram-id4-bss-0/id4-bss-0.bin` covers `[0x0089ec00, 0x0099ec00)`; at file offset `0x0b2964` the cell `0x00951564` reads `0x00000000` and at offset `0x0b7c38` the cell `0x00956838` reads `0x00000024`. **byte-read**. The session is a service-time RAM dump: its journal's `prepared` record reads `dump-ram;segment=id4-bss-0;requests=4229;gate-index=247`, its 248-byte reads return status `(0,0)` from `0x0089ec00` upward, and its last record is `dump-complete-stock-unverified` with `4229 requests` (**byte-read** in the journal). It shows a plain mode code `0x24` with class 0, so `FUN_006439e0` returned 1 and the property layer read the ordinary block at that moment; the dial position was not recorded independently, so the pair neither establishes nor excludes the C behaviour. It does match the `FUN_0063b728` table, which maps the plain-mode states outside its case list to class 0.
 

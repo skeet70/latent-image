@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::area::{Sector, SectorPage, SlotPage, Unit};
+use crate::area::{decode, Place, Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
 use xm1_settings_table::{Codes, PropertyId, Setting, StoredCode, Table};
 
@@ -630,8 +630,9 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn card_put_in(&mut self) {
-        self.store.card_changed();
+    /// Out, and a card in again.
+    fn card_moved(&mut self) {
+        self.store.card_out();
         self.look_again();
     }
 }
@@ -810,7 +811,6 @@ fn a_sector_that_is_not_ours_is_never_written_over() {
             let mut session = Session::on(&card);
             assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::Damaged)), "kind {kind} at {position}");
             session.look_again();
-            session.card_put_in();
             assert_eq!(session.change(6, START), None);
             assert_eq!(session.not_kept(), Some(NotKept::Damaged));
             assert!(card.borrow().writes.is_empty() && card.borrow().sector(at) == stranger);
@@ -982,28 +982,62 @@ fn a_held_slot_with_a_spoilt_tag_is_not_the_one_last_seen() {
 }
 
 #[test]
-fn another_card_is_not_written_whether_the_swap_was_reported_or_not() {
-    for reported in [true, false] {
-        for used_before in [true, false] {
-            let card = if used_before { used() } else { prepared() };
-            let mut session = Session::on(&card);
-            let first = card.replace(FakeCard::prepared(OTHER_CARD));
-            if reported {
-                session.card_put_in();
-                assert_eq!(session.not_kept(), Some(NotKept::OtherCard));
-                assert_eq!(session.change(6, START), None);
-            } else {
-                assert_eq!(session.change(6, START), Some(Err(MediumError::NotOurs)));
-            }
-            let transfers = card.borrow().transfers;
-            assert_eq!(session.tick(later(9000)), None);
-            assert!(card.borrow().writes.is_empty() && card.borrow().transfers == transfers);
-            card.replace(first);
-            session.card_put_in();
-            assert_eq!(session.not_kept(), None);
-            assert_eq!(session.tick(later(9000)), Some(Ok(())));
-            assert_eq!(Session::on(&card).film(), Some(6));
-        }
+fn after_a_card_went_out_no_card_is_read_or_written_until_the_next_start() {
+    let counts = |card: &RefCell<FakeCard>| (card.borrow().transfers, card.borrow().writes.len());
+    let refused = |session: &mut Session, card: &RefCell<FakeCard>| {
+        let before = counts(card);
+        session.card_moved();
+        assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::OtherCard)));
+        assert_eq!(session.change(6, START), None);
+        assert_eq!(session.tick(later(9000)), None);
+        assert_eq!(counts(card), before);
+    };
+    let card = used();
+    let mut session = Session::on(&card);
+    refused(&mut session, &card);
+    let first = card.replace(FakeCard::prepared(OTHER_CARD));
+    refused(&mut session, &card);
+    card.replace(first);
+    refused(&mut session, &card);
+    assert_eq!(Session::on(&card).film(), Some(5));
+}
+
+#[test]
+fn another_card_whose_swap_was_not_reported_is_not_written_nor_the_first_one_after_it() {
+    for used_before in [true, false] {
+        let card = if used_before { used() } else { prepared() };
+        let mut session = Session::on(&card);
+        let first = card.replace(FakeCard::prepared(OTHER_CARD));
+        assert_eq!(session.change(6, START), Some(Err(MediumError::NotOurs)));
+        assert_eq!(session.not_kept(), Some(NotKept::OtherCard));
+        assert!(card.borrow().writes.is_empty());
+        card.replace(first);
+        let writes = card.borrow().writes.len();
+        session.look_again();
+        assert_eq!(session.tick(later(9000)), None);
+        assert_eq!(card.borrow().writes.len(), writes);
+    }
+}
+
+#[test]
+fn a_card_that_goes_out_during_a_read_or_a_write_ends_both() {
+    let mut store = Store::new(BODY, BuildId(1));
+    let [a, b] = store.candidates();
+    *a = empty(CARD);
+    *b = empty(CARD);
+    store.card_out();
+    assert_eq!(store.read(Ok([Reading::Ours; 2])).err(), Some(NotKept::OtherCard));
+    let _ = store.candidates();
+    assert_eq!(store.read(Ok([Reading::Ours; 2])).err(), Some(NotKept::OtherCard));
+
+    for answer in [Ok(()), Err(MediumError::Absent)] {
+        let mut camera = Camera::with_empty_card();
+        camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+        assert!(camera.store.begin(&mut camera.notes, FREE, START, false).is_some());
+        camera.store.card_out();
+        camera.store.finished(&mut camera.notes, answer, START);
+        assert_eq!(camera.store.not_kept(&camera.notes, START), Some(NotKept::OtherCard));
+        assert!(camera.store.begin(&mut camera.notes, FREE, later(9000), true).is_none());
     }
 }
 
@@ -1052,7 +1086,7 @@ fn a_card_that_is_absent_gets_no_transfer() {
 }
 
 #[test]
-fn after_two_failed_writes_only_another_card_lifts_the_stop() {
+fn after_two_failed_writes_only_a_new_start_lifts_the_stop() {
     let faults: [fn(&mut FakeCard); 2] = [|card| card.refuses_writes = true, |card| card.loses_writes = true];
     for fault in faults {
         let card = used();
@@ -1069,10 +1103,9 @@ fn after_two_failed_writes_only_another_card_lifts_the_stop() {
             assert_eq!(session.not_kept(), Some(NotKept::Failing));
             assert_eq!(session.change(6, later(9000)), None);
         }
-        session.card_put_in();
-        assert_eq!(session.tick(later(9000)), Some(Err(MediumError::Failed)));
-        assert_eq!(session.tick(later(10_000)), Some(Err(MediumError::Failed)));
-        assert_eq!(session.not_kept(), Some(NotKept::Failing));
+        session.card_moved();
+        assert_eq!(session.tick(later(9000)), None);
+        assert_eq!(Session::on(&card).change(6, START), Some(Err(MediumError::Failed)));
     }
 }
 
@@ -1109,29 +1142,60 @@ fn a_slot_that_cannot_be_read_keeps_the_session_from_writing() {
     card.borrow_mut().unreadable = Some((Unit::SettingsA, 2));
     let mut session = Session::on(&card);
     assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::Unread)));
-    session.card_put_in();
+    session.look_again();
     assert_eq!(session.change(7, START), None);
     assert_eq!(Session::on(&card).film(), Some(6));
 }
 
 #[test]
-fn a_change_that_waits_for_a_minute_gives_the_sign_whatever_holds_it() {
+fn a_change_that_waits_for_a_minute_after_the_last_key_gives_the_sign() {
     let sign = |camera: &Camera, at: u32| camera.store.not_kept(&camera.notes, later(at));
-    let busy = [
-        Busy { usb_session: true, ..FREE },
-        Busy { pictures_open: true, ..FREE },
-        Busy { armed: true, ..FREE },
-        Busy { half_pressed: true, ..FREE },
-    ];
-    for busy in busy {
+    let usb = Busy { usb_session: true, ..FREE };
+    let mut camera = Camera::with_empty_card();
+    for at in (0..=9000).step_by(500) {
+        camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, later(at)).unwrap();
+        assert!(camera.store.begin(&mut camera.notes, usb, later(at), false).is_none());
+        assert_eq!(sign(&camera, at), None);
+    }
+    assert!(camera.store.begin(&mut camera.notes, usb, later(14_999), false).is_none());
+    assert_eq!((sign(&camera, 14_999), sign(&camera, 15_000)), (None, Some(NotKept::Overdue)));
+    assert!(camera.tick(later(15_000)));
+    assert_eq!(sign(&camera, 90_000), None);
+}
+
+#[test]
+fn an_exposure_or_a_clip_of_any_length_gives_no_sign() {
+    let sign = |camera: &Camera, at: u32| camera.store.not_kept(&camera.notes, later(at));
+    let takes = [Busy { pictures_open: true, ..FREE }, Busy { armed: true, ..FREE }, Busy { half_pressed: true, ..FREE }];
+    for take in takes {
         let mut camera = Camera::with_empty_card();
         camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
-        camera.notes.setting(&TABLE, note(SIZE, 5), Urgency::Now, later(5000)).unwrap();
-        assert!(camera.store.begin(&mut camera.notes, busy, later(6000), false).is_none());
-        assert_eq!((sign(&camera, 5999), sign(&camera, 6000)), (None, Some(NotKept::Overdue)));
-        assert!(camera.tick(later(6000)));
-        assert_eq!(sign(&camera, 90_000), None);
+        for at in (0..=50_000).step_by(1000) {
+            assert!(camera.store.begin(&mut camera.notes, take, later(at), false).is_none());
+            assert_eq!(sign(&camera, at), None);
+        }
+        assert_eq!((sign(&camera, 55_999), sign(&camera, 56_000)), (None, Some(NotKept::Overdue)));
     }
+}
+
+#[test]
+fn good_looks_between_two_failed_ones_start_their_count_again_but_not_the_writes() {
+    let card = used();
+    let mut session = Session::on(&card);
+    for _ in 0..3 {
+        card.borrow_mut().unreadable = Some((Unit::SettingsB, 1));
+        session.look_again();
+        assert_eq!(session.not_kept(), Some(NotKept::Failing));
+        session.look_again();
+        assert_eq!(session.not_kept(), None);
+    }
+    card.borrow_mut().refuses_writes = true;
+    assert_eq!(session.change(6, START), Some(Err(MediumError::Failed)));
+    session.look_again();
+    assert_eq!(session.tick(later(1000)), Some(Err(MediumError::Failed)));
+    session.look_again();
+    assert_eq!(session.not_kept(), Some(NotKept::Failing));
+    assert_eq!(session.change(7, later(9000)), None);
 }
 
 #[test]
@@ -1195,4 +1259,19 @@ fn the_sign_names_an_unreadable_slot_on_either_side() {
         card.borrow_mut().unreadable = Some((unit, 2));
         assert_eq!(Session::on(&card).not_kept(), Some(NotKept::Unread));
     }
+}
+
+#[test]
+fn a_record_encoded_in_place_is_the_one_encoded_from_elsewhere() {
+    let mut record = empty(CARD);
+    for (at, byte) in record.iter_mut().enumerate() {
+        *byte = (at * 7 + at / 251) as u8;
+    }
+    let place = Place { card: CARD, unit: Unit::JournalB };
+    let (mut apart, mut in_place) = ([0; 4096], [0xee; 4096]);
+    place.encode(&record, &mut apart);
+    in_place[..RECORD_BYTES].copy_from_slice(&record);
+    place.encode_in_place(&mut in_place);
+    assert!(in_place == apart && place.wrote(&in_place));
+    assert!(*decode(&mut in_place) == record);
 }
