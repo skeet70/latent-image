@@ -1,5 +1,4 @@
-//! The owned player in stock's playback task. Stock keeps entry, the choice of a picture, every view but the single
-//! one, and the exit.
+//! The owned player in stock's playback task. It answers every message of the task's queue.
 
 #![cfg_attr(target_os = "none", no_std)]
 
@@ -18,4 +17,4 @@ mod tests;
 #[cfg(target_os = "none")]
 use task::FILE_SOURCE;
 pub use own::{Command, Kind, Name, Numbered, Reason, Screen, State, VERSION};
-pub use task::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
+pub use task::{CardFault, CardWord, Choice, DecodeRequest, DeviceError, Entry, FileAnswer, FileHandle, Message, Notice, Numbering, Output, Port, Refused, Start, Tag, Task, View, ZoomKey, ZoomMarks};

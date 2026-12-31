@@ -1,4 +1,4 @@
-use crate::{Command, DecodeRequest, DeviceError, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Port, Reason, Refused, Screen, Start, State, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
+use crate::{CardFault, Choice, Command, DecodeRequest, DeviceError, Entry, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Numbering, Output, Port, Reason, Refused, Screen, Start, State, Tag, Task, View, ZoomKey, ZoomMarks};
 use std::collections::VecDeque;
 use xm1_player::border::Frame;
 use xm1_player::measure::MeasuredArea;
@@ -15,14 +15,13 @@ const FILE_BYTES: u32 = 3_000_000;
 struct Camera {
     task: Task,
     port: Devices,
-    held: Option<Message>,
-    /// What reached stock.
-    stock: Vec<Message>,
 }
 
 struct Devices {
     messages: VecDeque<Message>,
     head: Vec<u8>,
+    /// What the file service finds next.
+    next: u32,
     chosen: u32,
     kept: u32,
     path: u32,
@@ -36,6 +35,8 @@ struct Devices {
     notices: Vec<Notice>,
     marks: Vec<ZoomMarks>,
     pictures: u32,
+    card: Result<(), CardFault>,
+    announced: Vec<u32>,
     found: Vec<(u32, bool)>,
     states: Vec<State>,
 }
@@ -69,9 +70,47 @@ fn name(place: u32) -> Name {
 }
 
 impl Port for Devices {
-    fn display(&self) -> Option<Display> {
-        Some(Display::Standard)
+    fn open_catalog(&mut self) {
+        self.messages.push_back(Message::CatalogOpened);
     }
+
+    fn prepare_output(&mut self) {
+        self.messages.push_back(Message::OutputSettled);
+    }
+
+    fn confirm_output(&mut self) {
+        self.messages.push_back(Message::OutputReady);
+    }
+
+    fn list_files(&mut self, _: Numbering) -> bool {
+        if self.card.is_ok() {
+            self.messages.push_back(Message::FilesListed);
+        }
+        self.card.is_ok()
+    }
+
+    fn examine_card(&mut self) -> Result<(), CardFault> {
+        self.card
+    }
+
+    fn choose(&mut self, _: Choice) {
+        self.chosen = self.next;
+    }
+
+    fn announce_choice(&mut self) {
+        self.announced.push(self.chosen);
+    }
+
+    fn leave_output(&mut self) {
+        assert!(!self.file_open && !self.decoder && self.drawing.is_none(), "live view would share a device");
+        self.messages.push_back(Message::OutputLeft);
+    }
+
+    fn clear_output(&mut self) {
+        self.messages.push_back(Message::OutputCleared);
+    }
+
+    fn connect(&mut self, _: Output) {}
 
     fn on_display(&self) -> DisplayBuffer {
         match self.shown.last() {
@@ -207,7 +246,7 @@ impl Port for Devices {
 
     fn frame(&mut self, _: BusAddress, _: &Frame) {}
 
-    fn show(&mut self, buffer: BusAddress) {
+    fn show(&mut self, buffer: BusAddress, _: Display) {
         assert_ne!(self.shown.last(), Some(&buffer));
         self.shown.push(buffer);
         self.messages.push_back(Message::FrameShown);
@@ -223,10 +262,24 @@ impl Port for Devices {
 }
 
 impl Camera {
+    /// In playback, before the first picture is chosen.
     fn new() -> Self {
+        let mut camera = Self::outside();
+        camera.enter(1);
+        assert_eq!(camera.port.notices.drain(..).collect::<Vec<_>>(), [Notice::Entered, Notice::Done(Tag(1))]);
+        camera
+    }
+
+    fn enter(&mut self, tag: u32) {
+        self.message(ENTER(tag));
+        self.settle();
+    }
+
+    fn outside() -> Self {
         let port = Devices {
             messages: VecDeque::new(),
             head: photo(),
+            next: 0,
             chosen: 0,
             kept: 0,
             path: 0,
@@ -240,34 +293,23 @@ impl Camera {
             notices: vec![],
             marks: vec![],
             pictures: 25,
+            card: Ok(()),
+            announced: vec![],
             found: vec![],
             states: vec![],
         };
-        Self { task: Task::new(), port, held: None, stock: vec![] }
+        Self { task: Task::new(), port }
     }
 
     fn message(&mut self, message: Message) {
-        match self.task.handle(message, &mut self.port) {
-            Verdict::Ours => {}
-            Verdict::Stock => self.to_stock(message),
-            Verdict::Later => self.held = Some(message),
-            Verdict::OursThenHeld => {
-                let held = self.held.take().expect("nothing was held back");
-                self.message(held);
-            }
-        }
-    }
-
-    fn to_stock(&mut self, message: Message) {
-        if matches!(message, Message::Show(..) | Message::OtherCommand | Message::Leave) {
-            assert!(!self.port.file_open && !self.port.decoder && self.port.drawing.is_none(), "stock would share a device");
-        }
-        self.stock.push(message);
+        self.task.handle(message, &mut self.port);
     }
 
     fn choose(&mut self, picture: u32) {
-        self.message(Message::Choose);
-        self.port.chosen = picture;
+        self.port.next = picture;
+        self.message(Message::Choose(CHOICE, Choice::Step(1)));
+        self.message(Message::Chosen(Ok(())));
+        assert_eq!(self.port.notices.pop(), Some(Notice::Done(CHOICE)));
     }
 
     fn step(&mut self) -> bool {
@@ -283,7 +325,6 @@ impl Camera {
     /// In playback, with the picture at `place` on the display.
     fn entered(place: u32) -> Self {
         let mut camera = Self::new();
-        camera.message(Message::Enter);
         camera.choose(place);
         camera.message(SHOW(1));
         camera.settle();
@@ -311,7 +352,10 @@ impl Camera {
     }
 }
 
-const SHOW: fn(u32) -> Message = |tag| Message::Show(Tag(tag), View::OnePicture);
+const CHOICE: Tag = Tag(0x4081);
+const PANEL: Output = Output { row: 1, resolution: 0xd0, fill: false };
+const ENTER: fn(u32) -> Message = |tag| Message::Enter(Entry { tag: Tag(tag), numbering: Numbering(0) });
+const SHOW: fn(u32) -> Message = |tag| Message::Show(Tag(tag), PANEL, View::OnePicture);
 
 #[test]
 fn a_picture_shows_its_preview_and_then_the_whole_photo() {
@@ -324,7 +368,7 @@ fn a_picture_shows_its_preview_and_then_the_whole_photo() {
     assert_eq!((preview.0, preview.1), (7, BusAddress(0x4678_0c00)));
     assert_eq!(photo, (7, BusAddress(0x45fc_9c00), FILE_BYTES));
     assert_eq!(camera.port.shown.len(), 2);
-    assert_eq!(camera.stock, [Message::Choose]);
+    assert_eq!(camera.port.announced, [7]);
 }
 
 #[test]
@@ -341,34 +385,6 @@ fn the_last_picture_asked_for_is_shown_at_every_moment_of_the_one_before() {
         camera.settle();
         assert!(camera.done(2), "{steps}: {:?}", camera.port.notices);
         assert_eq!(camera.port.decoded.last().unwrap().0, 2);
-    }
-}
-
-#[test]
-fn stock_gets_its_next_view_and_the_exit_only_with_every_device_free() {
-    for message in [Message::OtherCommand, Message::Show(Tag(9), View::Other)] {
-        for steps in 0..20 {
-            let mut camera = Camera::new();
-            camera.choose(1);
-            camera.message(SHOW(1));
-            for _ in 0..steps {
-                camera.step();
-            }
-            camera.message(message);
-            camera.settle();
-            assert_eq!(camera.stock.last(), Some(&message), "{steps}");
-            if let Message::Show(..) = message {
-                let other = match camera.port.on_display() {
-                    DisplayBuffer::First => BusAddress(0x4323_c000),
-                    DisplayBuffer::Second => BusAddress(0x42e4_0000),
-                };
-                camera.port.shown.push(other);
-            }
-            camera.choose(2);
-            camera.message(SHOW(3));
-            camera.settle();
-            assert!(camera.done(3), "{steps}");
-        }
     }
 }
 
@@ -450,11 +466,9 @@ fn with_a_lost_device_every_picture_ends_on_a_notice_and_the_exit_stays_open() {
             camera.settle();
             assert!(camera.failed(tag), "{device:?} {tag}");
         }
-        camera.message(Message::Show(Tag(5), View::Other));
-        assert!(camera.failed(5), "stock's thumbnails would wait for {device:?} for ever");
-        camera.message(Message::OtherCommand);
+        camera.message(Message::Leave(Tag(5)));
         camera.settle();
-        assert_eq!(camera.stock.last(), Some(&Message::OtherCommand));
+        assert!(camera.done(5), "{device:?}");
     }
 }
 
@@ -471,21 +485,6 @@ fn a_device_that_reports_an_error_ends_on_a_notice_and_the_next_picture_works() 
     camera.message(SHOW(2));
     camera.settle();
     assert!(camera.done(2));
-}
-
-#[test]
-fn stock_keeps_its_own_messages_before_during_and_after_the_player() {
-    let mut camera = Camera::new();
-    for _ in 0..2 {
-        camera.message(Message::OtherCommand);
-        camera.message(Message::Unknown);
-        camera.choose(1);
-        camera.message(SHOW(1));
-        camera.message(Message::Unknown);
-        camera.settle();
-    }
-    let round = [Message::OtherCommand, Message::Unknown, Message::Choose, Message::Unknown];
-    assert_eq!(camera.stock, [round, round].concat());
 }
 
 /// The interface sends its next command only after the notice for the last one.
@@ -511,7 +510,7 @@ fn every_zoom_key_gets_its_notice_and_the_level_before_it() {
     ];
     for (tag, (key, level)) in (2..).zip(keys) {
         camera.port.marks.clear();
-        camera.message(Message::Show(Tag(tag), View::Zoom(key)));
+        camera.message(Message::Show(Tag(tag), PANEL, View::Zoom(key)));
         camera.settle();
         assert!(camera.done(tag), "{key:?}");
         assert_eq!(camera.port.marks.iter().map(|marks| marks.level).last(), level, "{key:?}");
@@ -528,7 +527,7 @@ fn a_zoom_key_on_a_picture_that_cannot_be_shown_gets_its_notice() {
     camera.settle();
     assert!(camera.failed(1));
     assert_eq!(camera.port.marks.last().unwrap().levels, 0, "zoom is offered");
-    camera.message(Message::Show(Tag(2), View::Zoom(ZoomKey::Closer)));
+    camera.message(Message::Show(Tag(2), PANEL, View::Zoom(ZoomKey::Closer)));
     camera.settle();
     assert!(camera.done(2));
 }
@@ -551,7 +550,6 @@ fn the_owned_interface_browses_over_both_ends_of_the_card() {
 fn stock_gets_its_notice_when_the_owned_interface_takes_over_at_any_moment() {
     for steps in 0..20 {
         let mut camera = Camera::new();
-        camera.message(Message::Enter);
         camera.choose(3);
         camera.message(SHOW(7));
         for _ in 0..steps {
@@ -561,9 +559,10 @@ fn stock_gets_its_notice_when_the_owned_interface_takes_over_at_any_moment() {
         camera.settle();
         assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(7))).count(), 1, "{steps}");
         assert_eq!((camera.state().screen, camera.state().place), (Screen::Photo, 4), "{steps}");
-        camera.message(Message::Leave);
+        camera.message(Message::Leave(Tag(8)));
         camera.settle();
-        assert_eq!(camera.stock.last(), Some(&Message::Leave), "{steps}");
+        assert!(camera.done(8), "{steps}");
+        assert_eq!(camera.state().screen, Screen::Nothing, "{steps}");
     }
 }
 
@@ -629,14 +628,90 @@ fn details_are_measured_for_each_photo_while_they_are_on() {
 
 #[test]
 fn an_empty_card_and_a_command_outside_playback_start_nothing() {
-    let mut camera = Camera::new();
+    let mut camera = Camera::outside();
     camera.own(1, Command::Step(1));
-    assert!(camera.port.states.is_empty());
-    camera.message(Message::Enter);
+    camera.settle();
+    assert!(camera.port.states.is_empty() && camera.port.found.is_empty());
     camera.port.pictures = 0;
+    camera.enter(1);
     camera.own(2, Command::Step(1));
     camera.settle();
     assert_eq!((camera.state().screen, camera.port.found.len()), (Screen::NoPictures, 0));
-    camera.message(Message::Leave);
-    assert_eq!(camera.stock, [Message::Enter, Message::Leave]);
+}
+
+#[test]
+fn playback_opens_once_everything_has_answered_in_any_order() {
+    for swapped in [false, true] {
+        let mut camera = Camera::outside();
+        camera.message(ENTER(1));
+        if swapped {
+            camera.port.messages.make_contiguous().reverse();
+        }
+        while !camera.port.messages.is_empty() {
+            assert_eq!(camera.port.notices, [Notice::Entered], "{swapped}");
+            camera.step();
+        }
+        assert_eq!(camera.port.notices, [Notice::Entered, Notice::Done(Tag(1))], "{swapped}");
+    }
+}
+
+#[test]
+fn without_a_card_the_interface_gets_the_reason_and_can_leave() {
+    let mut camera = Camera::outside();
+    camera.port.card = Err(CardFault::NoCard);
+    camera.enter(1);
+    assert_eq!(camera.port.notices, [Notice::Entered, Notice::CardFault(Tag(1), CardFault::NoCard)]);
+    camera.message(Message::Leave(Tag(2)));
+    camera.settle();
+    assert!(camera.done(2));
+}
+
+#[test]
+fn the_exit_waits_for_every_device_and_playback_opens_again() {
+    for steps in 0..20 {
+        let mut camera = Camera::new();
+        camera.choose(1);
+        camera.message(SHOW(1));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.message(Message::Leave(Tag(9)));
+        camera.settle();
+        assert!(camera.done(9), "{steps}");
+        assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(9))).count(), 1, "{steps}");
+        camera.port.shown.clear();
+        camera.enter(10);
+        camera.choose(2);
+        camera.message(SHOW(11));
+        camera.settle();
+        assert!(camera.done(11), "{steps}");
+    }
+}
+
+#[test]
+fn a_command_that_0_1_does_not_have_gets_an_answer_and_changes_nothing() {
+    let mut camera = Camera::entered(3);
+    let shown = camera.port.shown.clone();
+    for (tag, message) in [(5, Message::Refused(Tag(5))), (6, Message::Show(Tag(6), PANEL, View::Other)), (7, ENTER(7))] {
+        camera.message(message);
+        assert!(camera.failed(tag), "{message:?}");
+    }
+    let notices = camera.port.notices.len();
+    camera.message(Message::Unknown);
+    camera.settle();
+    assert_eq!((camera.port.notices.len(), camera.port.shown), (notices, shown));
+}
+
+#[test]
+fn stock_s_interface_gets_its_pages_too() {
+    let mut camera = Camera::entered(13);
+    for (tag, grid, looked_up) in [(2, Grid::Nine, Some(9)), (3, Grid::Nine, None), (4, Grid::Hundred, Some(0))] {
+        camera.message(Message::Show(Tag(tag), PANEL, View::Page(grid)));
+        camera.settle();
+        assert!(camera.done(tag), "{tag}");
+        assert_eq!(camera.port.found.drain(..).next(), looked_up.map(|place| (place, false)), "{tag}");
+    }
+    camera.message(SHOW(5));
+    camera.settle();
+    assert_eq!((camera.done(5), camera.port.decoded.last().unwrap().0), (true, 13));
 }

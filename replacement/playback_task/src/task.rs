@@ -31,6 +31,7 @@ pub struct Start(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     OnePicture,
+    Page(Grid),
     Zoom(ZoomKey),
     Other,
 }
@@ -68,15 +69,22 @@ pub enum FileAnswer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
-    Show(Tag, View),
+    Enter(Entry),
+    CatalogOpened,
+    FilesListed,
+    /// The planes have their new output for two frames.
+    OutputSettled,
+    OutputReady,
+    Choose(Tag, Choice),
+    Chosen(Result<(), ReadFailure>),
+    Show(Tag, Output, View),
+    /// A command of stock's interface that 0.1 does not have.
+    Refused(Tag),
+    Leave(Tag),
+    OutputLeft,
+    OutputCleared,
     /// From the owned interface.
     Own(Numbered),
-    /// Stock's interface enters playback.
-    Enter,
-    Leave,
-    /// Choosing a picture. Stock reads its record while ours may still draw.
-    Choose,
-    OtherCommand,
     File(Result<FileAnswer, ReadFailure>),
     Decoded(Start),
     DecoderInputNeeded(Start),
@@ -88,17 +96,95 @@ pub enum Message {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Ours,
-    Stock,
-    /// Stock gets it once the player has let go of the devices.
-    Later,
-    /// The message held back is due now.
-    OursThenHeld,
+pub struct Entry {
+    pub tag: Tag,
+    pub numbering: Numbering,
+}
+
+/// The device whose file numbering `0x00711118` selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Numbering(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Newest,
+    /// Stock's path of the picture.
+    Named(BusAddress),
+    Step(i32),
+}
+
+/// A row of stock's output table at `0x0121c80c`, and whether the photo fills the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub row: u32,
+    /// The interface's code of the HDMI resolution, `0xd1` to `0xd9`.
+    pub resolution: u32,
+    pub fill: bool,
+}
+
+impl Output {
+    pub const fn display(self) -> Option<Display> {
+        Some(match self.row {
+            0 | 1 | 2 | 5 => Display::Standard,
+            3 | 4 | 8 => Display::Letterbox,
+            6 | 9 => Display::High { fill: self.fill },
+            7 => Display::Vga,
+            _ => return None,
+        })
+    }
+}
+
+/// Why no picture of the card can be chosen, by the notice that stock's interface knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CardFault {
+    NoCard = 0x901,
+    /// Bit 3 of the card's word.
+    Unusable = 0x903,
+    Unreadable = 0x904,
+}
+
+/// The card's word from `0x007101e4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct CardWord(pub u8);
+
+impl CardWord {
+    pub const WRITE_PROTECTED: u8 = 1 << 4;
+    pub const UNREADABLE: u8 = 1 << 1;
+
+    pub const fn is_clear(self) -> bool {
+        self.0 & !Self::WRITE_PROTECTED == 0
+    }
+
+    /// What `0x00ec6934` makes of the word.
+    pub const fn state(self) -> u32 {
+        match self.fault() {
+            Ok(()) => 1,
+            Err(CardFault::NoCard) => 2,
+            Err(CardFault::Unusable) => 3,
+            Err(CardFault::Unreadable) => 4,
+        }
+    }
+
+    pub const fn fault(self) -> Result<(), CardFault> {
+        if self.0 & 1 != 0 {
+            Err(CardFault::NoCard)
+        } else if self.0 & 6 != 0 {
+            Err(CardFault::Unreadable)
+        } else if self.0 & 8 != 0 {
+            Err(CardFault::Unusable)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
+    Entered,
+    CardFault(Tag, CardFault),
     PreviewShown(Tag),
     Done(Tag),
     CannotDisplay(Tag),
@@ -115,8 +201,24 @@ pub struct DecodeRequest {
 }
 
 pub trait Port {
-    /// `None` for an output the player does not know.
-    fn display(&self) -> Option<Display>;
+    /// Asks for `CatalogOpened`.
+    fn open_catalog(&mut self);
+    /// Gives the planes to the output. Asks for `OutputSettled` or, when nothing changes, for `OutputReady`.
+    fn prepare_output(&mut self);
+    /// Asks for `OutputReady`.
+    fn confirm_output(&mut self);
+    /// Asks for `FilesListed`; false without a readable card.
+    fn list_files(&mut self, numbering: Numbering) -> bool;
+    fn examine_card(&mut self) -> Result<(), CardFault>;
+    /// Asks for `Chosen`.
+    fn choose(&mut self, choice: Choice);
+    /// Tells the other tasks and the interface which picture is chosen.
+    fn announce_choice(&mut self);
+    /// Asks for `OutputLeft`.
+    fn leave_output(&mut self);
+    /// Asks for `OutputCleared`.
+    fn clear_output(&mut self);
+
     fn on_display(&self) -> DisplayBuffer;
     fn pictures(&self) -> u32;
     /// The place and the name of the picture that stock has chosen.
@@ -153,7 +255,9 @@ pub trait Port {
     fn complete(&mut self, edge: &EdgeCompletion);
     fn frame(&mut self, memory: BusAddress, frame: &Frame);
 
-    fn show(&mut self, buffer: BusAddress);
+    /// The output of the next entry.
+    fn connect(&mut self, output: Output);
+    fn show(&mut self, buffer: BusAddress, display: Display);
     /// Counts the levels and marks the blown pairs; gives the place of both.
     fn measure(&mut self, memory: BusAddress, area: &MeasuredArea) -> u32;
 
@@ -213,18 +317,35 @@ struct Drawing {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seat {
-    Stock,
+    Free,
     Ours,
     Leaving,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visit {
+    Outside,
+    Entering { entry: Entry, files: bool, output: bool },
+    Inside,
+    Choosing(Tag),
+    Leaving(Tag, Exit),
+}
+
+/// What the exit waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    Devices,
+    Output,
+    Planes,
+}
+
 pub struct Task {
     player: Player,
+    visit: Visit,
+    display: Display,
     seat: Seat,
     /// Stock's interface waits for the notice with this tag.
     owed: Option<Tag>,
-    /// Between stock's entry and exit.
-    entered: bool,
     /// The owned interface has taken over.
     own: bool,
     state: State,
@@ -242,6 +363,8 @@ pub struct Task {
     reset: Option<RequestNumber>,
     starts: u32,
     dropped: u32,
+    /// Commands with a tag that got no more than their notice.
+    refused: u32,
     stock_shows: u32,
 }
 
@@ -256,9 +379,10 @@ impl Task {
     pub const fn new() -> Self {
         Self {
             player: Player::new(Display::Standard),
-            seat: Seat::Stock,
+            visit: Visit::Outside,
+            seat: Seat::Free,
+            display: Display::Standard,
             owed: None,
-            entered: false,
             own: false,
             state: State::NOTHING,
             published: State::NOTHING,
@@ -274,6 +398,7 @@ impl Task {
             reset: None,
             starts: 0,
             dropped: 0,
+            refused: 0,
             stock_shows: 0,
         }
     }
@@ -283,60 +408,96 @@ impl Task {
         self.dropped
     }
 
-    pub fn handle(&mut self, message: Message, port: &mut impl Port) -> Verdict {
-        let verdict = self.take(message, port);
+    pub fn handle(&mut self, message: Message, port: &mut impl Port) {
+        self.take(message, port);
+        if let (Visit::Leaving(tag, Exit::Devices), Seat::Free) = (self.visit, self.seat) {
+            self.visit = Visit::Leaving(tag, Exit::Output);
+            port.leave_output();
+        }
         if self.own && self.state != self.published {
             self.published = self.state;
             port.publish(&self.state);
         }
-        verdict
     }
 
-    fn take(&mut self, message: Message, port: &mut impl Port) -> Verdict {
-        match message {
-            Message::Own(Numbered(number, command)) => {
-                if self.entered && self.seat != Seat::Leaving {
-                    self.obey(number, command, port);
-                } else {
-                    self.dropped = self.dropped.saturating_add(1);
+    fn take(&mut self, message: Message, port: &mut impl Port) {
+        match (message, self.visit) {
+            (Message::Enter(entry), Visit::Outside) => {
+                port.open_catalog();
+                port.prepare_output();
+                port.notify(Notice::Entered);
+                self.visit = Visit::Entering { entry, files: false, output: false };
+            }
+            (Message::CatalogOpened, Visit::Entering { entry, .. }) => {
+                if !port.list_files(entry.numbering) {
+                    self.arrive(true, false, port);
                 }
-                Verdict::Ours
             }
-            Message::Enter => {
-                self.entered = true;
-                self.leave(port)
+            (Message::FilesListed, Visit::Entering { .. }) => self.arrive(true, false, port),
+            (Message::OutputSettled, Visit::Entering { .. }) => port.confirm_output(),
+            (Message::OutputReady, Visit::Entering { .. }) => self.arrive(false, true, port),
+            (Message::Choose(tag, choice), Visit::Inside) => {
+                port.choose(choice);
+                self.visit = Visit::Choosing(tag);
             }
-            Message::Leave => {
-                self.entered = false;
-                self.leave(port)
-            }
-            Message::Show(_, View::OnePicture | View::Zoom(_)) if self.seat == Seat::Leaving => Verdict::Later,
-            Message::Show(tag, View::OnePicture) => match port.display() {
-                Some(display) => {
-                    self.show(tag, display, port);
-                    Verdict::Ours
+            (Message::Chosen(result), Visit::Choosing(tag)) => {
+                self.visit = Visit::Inside;
+                if result.is_ok() {
+                    port.announce_choice();
                 }
-                None => self.leave(port),
+                port.notify(if result.is_ok() { Notice::Done(tag) } else { Notice::CannotDisplay(tag) });
+            }
+            (Message::Show(tag, output, view), Visit::Inside) => match (self.connect(output, port), view) {
+                (Some(display), View::OnePicture) => self.show(tag, display, port),
+                (Some(display), View::Page(grid)) => self.page_for_stock(tag, grid, display, port),
+                (Some(display), View::Zoom(key)) if self.seat == Seat::Ours => self.zoom_for_stock(tag, key, display, port),
+                _ => port.notify(Notice::CannotDisplay(tag)),
             },
-            Message::Show(tag, View::Zoom(key)) if self.seat == Seat::Ours => {
-                self.zoom_for_stock(tag, key, port);
-                Verdict::Ours
+            (Message::Own(Numbered(number, command)), Visit::Inside) => self.obey(number, command, port),
+            (Message::Leave(tag), Visit::Entering { .. } | Visit::Inside | Visit::Choosing(_)) => {
+                self.visit = Visit::Leaving(tag, Exit::Devices);
+                if self.seat == Seat::Ours {
+                    self.seat = Seat::Leaving;
+                    self.run(Event::Command(Command::Leave), port);
+                }
             }
-            // Stock's own views would wait for a lost device without a limit.
-            Message::Show(tag, _) if [Device::Decoder, Device::Scaler, Device::CopyEngine].into_iter().any(|device| port.lost(device)) => {
+            (Message::OutputLeft, Visit::Leaving(tag, Exit::Output)) => {
+                self.visit = Visit::Leaving(tag, Exit::Planes);
+                port.clear_output();
+            }
+            (Message::OutputCleared, Visit::Leaving(tag, Exit::Planes)) => {
+                self.visit = Visit::Outside;
+                self.own = false;
+                port.notify(Notice::Done(tag));
+            }
+            (Message::Enter(Entry { tag, .. }) | Message::Choose(tag, _) | Message::Show(tag, ..) | Message::Refused(tag), _) => {
+                self.refused = self.refused.saturating_add(1);
                 port.notify(Notice::CannotDisplay(tag));
-                Verdict::Ours
             }
-            Message::Show(..) | Message::OtherCommand => self.leave(port),
-            Message::Choose | Message::Unknown => Verdict::Stock,
-            _ => {
-                let before = self.seat;
+            (message, _) => {
                 if let Some(event) = self.answer(message, port) {
                     self.run(event, port);
                 }
-                if before == Seat::Leaving && self.seat == Seat::Stock { Verdict::OursThenHeld } else { Verdict::Ours }
             }
         }
+    }
+
+    fn connect(&self, output: Output, port: &mut impl Port) -> Option<Display> {
+        port.connect(output);
+        output.display()
+    }
+
+    fn arrive(&mut self, files_now: bool, output_now: bool, port: &mut impl Port) {
+        let Visit::Entering { entry, files, output } = self.visit else { return };
+        let (files, output) = (files | files_now, output | output_now);
+        if !(files && output) {
+            self.visit = Visit::Entering { entry, files, output };
+            return;
+        }
+        self.visit = Visit::Inside;
+        self.state = State { pictures: port.pictures(), ..State::NOTHING };
+        let card = port.examine_card();
+        port.notify(card.map_or_else(|fault| Notice::CardFault(entry.tag, fault), |()| Notice::Done(entry.tag)));
     }
 
     fn show(&mut self, tag: Tag, display: Display, port: &mut impl Port) {
@@ -350,8 +511,21 @@ impl Task {
         self.run(Event::Command(Command::Show(self.picture)), port);
     }
 
+    fn page_for_stock(&mut self, tag: Tag, grid: Grid, display: Display, port: &mut impl Port) {
+        port.keep_chosen_path();
+        self.owed = Some(tag);
+        self.state.pictures = port.pictures();
+        let (place, _) = port.chosen();
+        self.sit(display, port);
+        self.page(grid, place, port);
+        if self.player.is_idle() {
+            self.answer_stock(Notice::Done, port);
+        }
+    }
+
     fn sit(&mut self, display: Display, port: &mut impl Port) {
-        if self.seat == Seat::Stock {
+        self.display = display;
+        if self.seat == Seat::Free {
             self.player.enter(display, port.on_display());
             self.seat = Seat::Ours;
         } else {
@@ -367,8 +541,7 @@ impl Task {
         self.own = true;
         self.state.command = number.0;
         self.state.pictures = port.pictures();
-        let Some(display) = port.display() else { return };
-        self.sit(display, port);
+        self.sit(self.display, port);
         let Some(last) = self.state.pictures.checked_sub(1) else {
             self.state = State { command: number.0, screen: Screen::NoPictures, ..State::NOTHING };
             return;
@@ -411,11 +584,9 @@ impl Task {
         self.state.name = self.names[(place - first) as usize];
     }
 
-    fn zoom_for_stock(&mut self, tag: Tag, key: ZoomKey, port: &mut impl Port) {
+    fn zoom_for_stock(&mut self, tag: Tag, key: ZoomKey, display: Display, port: &mut impl Port) {
         self.owed = Some(tag);
-        if let Some(display) = port.display() {
-            self.run(Event::Command(Command::Output(display)), port);
-        }
+        self.sit(display, port);
         self.zoom(key, port);
         // A key without effect: at the whole photo, or on a picture that cannot be shown.
         if self.player.is_idle() {
@@ -450,15 +621,6 @@ impl Task {
             moves: [Direction::Up, Direction::Down, Direction::Right, Direction::Left].map(left),
         };
         port.zoom_marks(self.state.zoom);
-    }
-
-    fn leave(&mut self, port: &mut impl Port) -> Verdict {
-        if self.seat == Seat::Stock {
-            return Verdict::Stock;
-        }
-        self.seat = Seat::Leaving;
-        self.run(Event::Command(Command::Leave), port);
-        if self.seat == Seat::Stock { Verdict::Stock } else { Verdict::Later }
     }
 
     fn run(&mut self, event: Event, port: &mut impl Port) {
@@ -535,7 +697,7 @@ impl Task {
                 Some(reset_done(request, device, port))
             }
             Action::Display(buffer, _) => {
-                port.show(buffer);
+                port.show(buffer, self.display);
                 None
             }
             // Stock's own way out takes the picture off the display.
@@ -576,9 +738,12 @@ impl Task {
                 self.state.failed[cell as usize / 32] |= 1 << (cell % 32);
                 self.state.reason = failure.into();
             }
-            Report::PageShown => self.state.screen = Screen::Page,
+            Report::PageShown => {
+                self.state.screen = Screen::Page;
+                self.answer_stock(Notice::Done, port);
+            }
             Report::Left => {
-                self.seat = Seat::Stock;
+                self.seat = Seat::Free;
                 self.state = State { command: self.state.command, ..State::NOTHING };
             }
             _ => {}
@@ -665,7 +830,7 @@ impl Task {
     fn answer(&mut self, message: Message, port: &mut impl Port) -> Option<Event> {
         match message {
             Message::File(answer) if self.file.is_some() => return self.file_answer(answer, port),
-            Message::FrameShown if self.seat != Seat::Stock => {
+            Message::FrameShown if self.seat != Seat::Free => {
                 // The library reports a frame after the picture has left the other buffer.
                 self.run(Event::FrameInterrupt, port);
                 return Some(Event::FrameInterrupt);

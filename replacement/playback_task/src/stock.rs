@@ -1,24 +1,23 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
-use crate::{Command, DecodeRequest, DeviceError, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Port, Refused, Start, State, Tag, Task, Verdict, View, ZoomKey, ZoomMarks, VERSION};
+use crate::{CardFault, CardWord, Choice, Command, DecodeRequest, DeviceError, Entry, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Numbering, Output, Port, Refused, Start, State, Tag, Task, View, ZoomKey, ZoomMarks, VERSION};
 use crate::devices::{copy_engine, scaler, Callback};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
-use core::sync::atomic::{compiler_fence, AtomicU32, Ordering::{Relaxed, SeqCst}};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU32, Ordering::{Relaxed, SeqCst}};
 use xm1_player::border::Frame;
 use xm1_player::measure::{BlownFrom, Channel, Histogram, MeasuredArea};
 use xm1_player::photo_file::Sampling;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::{EdgeCompletion, FilterTable, Turn};
 use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
-use xm1_player::view::Display;
+use xm1_player::view::{Display, Grid};
 use xm1_player::zoom::Direction;
 use xm1_player::{BusAddress, ScaleRequest};
 
 type FileCallback = extern "C" fn(i32, u32);
+type StatusCallback = extern "C" fn(i32);
 
 unsafe extern "C" {
-    fn player_stock_dispatch();
-    fn player_post(code: OwnCode, sender: u32, bytes: u32, payload: *const u32);
     fn player_notify(packet: *const Packet);
     fn player_send(queue: u32, message: *const Header) -> i32;
 
@@ -40,13 +39,43 @@ unsafe extern "C" {
 
     fn player_configuration(byte: u32) -> u8;
 
-    fn player_show(buffer: BusAddress);
     fn player_show_mask(first: u32, second: u32, third: u32);
     fn player_request_frame(plane: u32, shown: Callback);
-    fn player_swap_buffers();
+    fn player_request_frame_only(plane: u32, shown: u32);
 
-    fn player_zoom_level(closer: u32, level: u32);
-    fn player_zoom_moves(up: u32, down: u32, right: u32, left: u32);
+    fn player_core_signal(signal: u32, first: u32, second: u32);
+    fn player_catalog_open(done: StatusCallback);
+    fn player_files_list(done: StatusCallback, name: BusAddress);
+    fn player_find_named(done: FileCallback, record: *mut Path, choose: u32, path: BusAddress);
+    fn player_numbering_device(device: u32);
+    fn player_card_information(item: u32, answer: *mut [u32; CARD_WORDS]) -> i32;
+    fn player_card_group(group: *mut u32, kind: *mut u8);
+    fn player_announce_count(pictures: u32);
+    fn player_announce_kind(kind: u32);
+    fn player_announce_group(group: u32);
+    fn player_announce_speed(speed: u32);
+    fn player_announce_protection(protected: u32);
+    fn player_announce_card(state: u32);
+    fn player_announce_place(place: u32);
+
+    fn player_output_is(mode: *const PlaneMode) -> u32;
+    fn player_output_state(state: *mut u32);
+    fn player_output_mode(mode: *const PlaneMode, done: Callback);
+    fn player_output_preset(preset: u32, done: Callback);
+    fn player_after_frames(request: *const AfterFrames, handle: *mut u32) -> i32;
+    fn player_planes_enable(on: u32);
+    fn player_external_enable(on: u32);
+    fn player_external_format(format: u32);
+    fn player_panel(kind: u32);
+    fn player_plane_window(plane: u32, window: *const Window);
+    fn player_plane_order(plane: u32, order: *const [u32; 2]);
+    fn player_plane_colour(colour: u32);
+    fn player_plane_on(on: u32);
+    fn player_plane_buffer(buffer: BusAddress);
+    fn player_plane_scale(size: *const [u16; 2]);
+    fn player_plane_picture(picture: *const PlanePicture);
+    fn player_overlay(plane: u32, area: *const [u32; 4]);
+
 }
 
 /// Stock's record of a picture. It starts with the path.
@@ -64,6 +93,31 @@ struct Find {
     step: u32,
     all_groups: u32,
 }
+
+const NAME_BYTES: usize = 0x40;
+
+/// The marks of stock's interface, up to the last field that the player writes.
+#[repr(C)]
+struct InterfaceRecord {
+    retained_00: [u32; 8],
+    name: [u8; NAME_BYTES],
+    retained_60: [u32; 30],
+    /// The picture cannot be shown.
+    failed: u32,
+    retained_dc: [u32; 10],
+    /// Up, down, left, right.
+    moves: [u8; 4],
+    level: u8,
+    /// Levels left to the closest.
+    closer: u8,
+    retained_10a: u16,
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(InterfaceRecord, failed) == 0xd8);
+    assert!(core::mem::offset_of!(InterfaceRecord, moves) == 0x104);
+    assert!(core::mem::offset_of!(InterfaceRecord, closer) == 0x109);
+};
 
 /// A message of stock's kernel.
 #[repr(C)]
@@ -118,11 +172,119 @@ struct DecoderRecord {
 
 const DECODER: *mut DecoderRecord = 0x014e_ae2c as *mut DecoderRecord;
 const CHOSEN_PATH: *mut Path = 0x014e_a9c0 as *mut Path;
-const OUTPUT_ROW: *const u32 = 0x014e_a6d8 as *const u32;
-const OUTPUT_FILL: *const u8 = 0x014e_a6dc as *const u8;
+/// Request records of the decoder, the scaler and the copy engine, which stock clears at each entry.
+const RETAINED_RECORDS: [(usize, usize); 5] =
+    [(0x014e_ae2c, 0xac), (0x014e_aca8, 0x98), (0x014e_ad40, 0xec), (0x014e_ac58, 0x50), (0x014e_aaf8, 0x160)];
 
-/// `player_swap_buffers` changes it.
-const BUFFER_ON_DISPLAY: *const u8 = 0x014e_a68b as *const u8;
+const CARD_WORDS: usize = 16;
+/// Both the state that is read and the preset that leads to it.
+const OUTPUT_OFF: u32 = 2;
+
+/// Position in the plane's memory and size.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Window {
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+}
+
+#[repr(C)]
+struct PlanePicture {
+    window: Window,
+    size: [u16; 2],
+    stride: u16,
+    retained_0e: u16,
+    retained_10: u32,
+    opacity: u8,
+}
+
+/// The argument of `0x006cf4e4`.
+#[repr(C)]
+struct PlaneMode {
+    planes: u32,
+    retained_04: u32,
+    panels: u32,
+    external: u32,
+    retained_10: u32,
+    resolution: u32,
+    retained_18: u32,
+}
+
+impl PlaneMode {
+    const fn of(output: Output) -> Self {
+        let external = output.external_format().is_some();
+        Self {
+            planes: 2,
+            retained_04: 1,
+            panels: if output.row == 2 { 2 } else { 1 },
+            external: external as u32,
+            retained_10: 1,
+            resolution: match output.resolution {
+                0xd1 => 1,
+                0xd2 => 4,
+                0xd3 => 5,
+                0xd4 => 2,
+                0xd5 => 6,
+                0xd6 => 7,
+                0xd7 => 8,
+                0xd8 => 9,
+                0xd9 => 10,
+                _ => 0,
+            },
+            retained_18: 0,
+        }
+    }
+}
+
+/// The argument of `0x006c7318`.
+#[repr(C)]
+struct AfterFrames {
+    done: Callback,
+    retained_04: u32,
+    frames: u32,
+    retained_0c: u32,
+}
+
+impl Output {
+    /// The row from stock's `0x0121e698`.
+    const fn named(kind: u32, resolution: u32, filled: u32) -> Self {
+        let row = match kind {
+            0xcb => 2,
+            0xcd | 0xce => 5,
+            0xcf => match resolution {
+                0xd2 | 0xd3 => 9,
+                0xd5..=0xd9 => 6,
+                _ => 7,
+            },
+            _ => 1,
+        };
+        Self { row, resolution, fill: matches!(filled, 0xda | 0xdb) }
+    }
+
+    /// The argument that stock gives `0x006d1134`; none for the camera's own display.
+    const fn external_format(self) -> Option<u32> {
+        Some(match (self.row, self.resolution) {
+            (5, resolution) => (resolution == 0xd1) as u32,
+            (6, 0xd6) => 7,
+            (6, 0xd7 | 0xd9) | (9, _) => 10,
+            (6, 0xd8) => 9,
+            (6, _) => 6,
+            (7, _) => 2,
+            _ => return None,
+        })
+    }
+
+    const fn window(self) -> Window {
+        let (width, height) = match self.row {
+            6 | 9 => (1920, 1080),
+            7 => (640, 480),
+            _ => (720, 480),
+        };
+        Window { left: 0, top: 0, width, height }
+    }
+}
 
 const LIMIT_MILLISECONDS: u32 = 3000;
 
@@ -141,9 +303,16 @@ enum OwnCode {
     Read = 0x14f8,
     Closed = 0x14f9,
     Found = 0x14fa,
+    CatalogOpened = 0x14e1,
+    FilesListed = 0x14e2,
+    OutputSettled = 0x14e3,
+    OutputReady = 0x14e4,
+    Chosen = 0x14e5,
+    OutputLeft = 0x14e6,
+    OutputCleared = 0x14e7,
 }
 
-const OWN_CODES: [OwnCode; 11] = [
+const OWN_CODES: [OwnCode; 18] = [
     OwnCode::Decoded,
     OwnCode::DecoderInputNeeded,
     OwnCode::DecoderLimit,
@@ -155,6 +324,13 @@ const OWN_CODES: [OwnCode; 11] = [
     OwnCode::Read,
     OwnCode::Closed,
     OwnCode::Found,
+    OwnCode::CatalogOpened,
+    OwnCode::FilesListed,
+    OwnCode::OutputSettled,
+    OwnCode::OutputReady,
+    OwnCode::Chosen,
+    OwnCode::OutputLeft,
+    OwnCode::OutputCleared,
 ];
 
 const PLAYBACK: u8 = 4;
@@ -180,14 +356,14 @@ struct Packet([u32; 19]);
 
 static DECODER_START: AtomicU32 = AtomicU32::new(0);
 static DRAWING_START: AtomicU32 = AtomicU32::new(0);
+static SECOND_ON_DISPLAY: AtomicBool = AtomicBool::new(false);
 
 static mut TASK: Task = Task::new();
-static mut SERVICES: Services = Services { path: [0; PATH_BYTES], kept: [0; PATH_BYTES], timer: Timer(0), choose: false };
-static mut HELD: Received = Received { code: 0, sender: 0, receiver: 0, bytes: 0, payload: 0, words: [0; 49] };
+static mut SERVICES: Services = Services { path: [0; PATH_BYTES], kept: [0; PATH_BYTES], timer: Timer(0), choose: false, output: Output { row: 0, resolution: 0, fill: false }, files_listed: false, record: core::ptr::null_mut() };
 
 fn post(code: OwnCode, payload: [u32; 2]) {
-    const NO_TASK: u32 = 0xff;
-    unsafe { player_post(code, NO_TASK, 8, payload.as_ptr()) }
+    const NO_TASK: u8 = 0xff;
+    unsafe { player_send(PLAYBACK.into(), &Header { code: code as u16, sender: NO_TASK, receiver: PLAYBACK, bytes: 8, payload: payload.as_ptr() as u32 }) };
 }
 
 extern "C" fn decoded() {
@@ -211,8 +387,42 @@ extern "C" fn drawing_limit() {
 }
 
 extern "C" fn frame_shown() {
-    unsafe { player_swap_buffers() };
+    SECOND_ON_DISPLAY.fetch_xor(true, Relaxed);
     post(OwnCode::FrameShown, [0; 2]);
+}
+
+extern "C" fn catalog_opened(_: i32) {
+    post(OwnCode::CatalogOpened, [0; 2]);
+}
+
+extern "C" fn files_listed(status: i32) {
+    post(OwnCode::FilesListed, [status as u32, 0]);
+}
+
+/// Stock waits for two frames more before it goes on.
+extern "C" fn output_changed() {
+    let mut handle = 0;
+    unsafe { player_after_frames(&AfterFrames { done: output_settled, retained_04: 0, frames: 2, retained_0c: 0 }, &mut handle) };
+}
+
+extern "C" fn output_settled() {
+    post(OwnCode::OutputSettled, [0; 2]);
+}
+
+extern "C" fn output_ready() {
+    post(OwnCode::OutputReady, [0; 2]);
+}
+
+extern "C" fn chosen(status: i32, _: u32) {
+    post(OwnCode::Chosen, [status as u32, 0]);
+}
+
+extern "C" fn output_left() {
+    post(OwnCode::OutputLeft, [0; 2]);
+}
+
+extern "C" fn output_cleared() {
+    post(OwnCode::OutputCleared, [0; 2]);
 }
 
 extern "C" fn found(status: i32, _: u32) {
@@ -241,11 +451,48 @@ struct Services {
     timer: Timer,
     /// `path` becomes stock's choice when it is found.
     choose: bool,
+    /// The output that the interface named last.
+    output: Output,
+    files_listed: bool,
+    /// Where stock's interface reads its marks, from its last message.
+    record: *mut InterfaceRecord,
 }
 
 impl Services {
+    /// Writes single fields: the interface has the rest of the record for itself. `change` says whether anything is new.
+    fn change_record(&mut self, change: impl FnOnce(&mut InterfaceRecord) -> bool) {
+        const RECORD_CHANGED: u32 = 0x82d;
+        if unsafe { self.record.as_mut() }.is_some_and(change) {
+            self.send_notice(RECORD_CHANGED, 0);
+        }
+    }
+
+    fn send_notice(&self, code: u32, tag: u32) {
+        let mut packet = Packet([0; 19]);
+        packet.0[0] = code;
+        packet.0[1] = tag;
+        unsafe { player_notify(&packet) };
+    }
+
     unsafe fn limit_drawing(&mut self) {
         unsafe { player_timer_start(LIMIT_MILLISECONDS, 0, drawing_limit, &mut self.timer) };
+    }
+}
+
+/// Stock's `0x01232274`.
+#[inline(never)]
+unsafe fn show_plane(buffer: BusAddress, display: Display) {
+    const OPAQUE: u8 = 0x80;
+    let area = display.area();
+    let window = Window { left: 0, top: 0, width: area.width, height: area.height };
+    let size = [area.width, area.height];
+    unsafe {
+        player_plane_colour(0);
+        player_plane_window(0, &window);
+        player_plane_scale(&size);
+        player_plane_buffer(buffer);
+        player_plane_picture(&PlanePicture { window, size, stride: area.width, retained_0e: 0, retained_10: 0, opacity: OPAQUE });
+        player_plane_on(1);
     }
 }
 
@@ -266,18 +513,154 @@ unsafe fn pixels<'a>(memory: BusAddress, words: u32) -> &'a mut [u32] {
 }
 
 impl Port for Services {
-    fn display(&self) -> Option<Display> {
-        match unsafe { read_volatile(OUTPUT_ROW) } {
-            0 | 1 | 2 | 5 => Some(Display::Standard),
-            3 | 4 | 8 => Some(Display::Letterbox),
-            6 => Some(Display::High { fill: unsafe { read_volatile(OUTPUT_FILL) } != 0 }),
-            7 => Some(Display::Vga),
-            _ => None,
+    #[inline(never)]
+    fn open_catalog(&mut self) {
+        SECOND_ON_DISPLAY.store(false, Relaxed);
+        unsafe {
+            for (place, bytes) in RETAINED_RECORDS {
+                core::ptr::write_bytes(place as *mut u8, 0, bytes);
+            }
+            player_core_signal(6, 0, 0);
+            player_catalog_open(catalog_opened);
+        }
+    }
+
+    #[inline(never)]
+    fn prepare_output(&mut self) {
+        let mode = PlaneMode::of(self.output);
+        let mut current = 0;
+        unsafe {
+            let same = player_output_is(&mode) != 0;
+            player_output_state(&mut current);
+            if same && current == OUTPUT_OFF {
+                return player_output_preset(0, output_ready);
+            }
+            player_planes_enable(1);
+            if let Some(format) = self.output.external_format() {
+                player_external_format(format);
+                player_external_enable(1);
+            } else {
+                player_external_enable(0);
+                player_panel(if self.output.row == 2 { 2 } else { 1 });
+            }
+            let window = self.output.window();
+            for plane in 0..2 {
+                player_plane_window(plane, &window);
+            }
+            for plane in 0..2 {
+                player_plane_order(plane, &[0, 3]);
+            }
+            player_output_mode(&mode, output_changed);
+        }
+    }
+
+    fn confirm_output(&mut self) {
+        let mut current = 0;
+        unsafe {
+            player_output_state(&mut current);
+            if current == OUTPUT_OFF { output_ready() } else { player_output_preset(OUTPUT_OFF, output_ready) }
+        }
+    }
+
+    fn list_files(&mut self, numbering: Numbering) -> bool {
+        const NAME: BusAddress = BusAddress(0x0081_4558);
+        const STATE: u32 = 1;
+        unsafe { player_numbering_device(numbering.0) };
+        let mut state = [0; CARD_WORDS];
+        self.files_listed = unsafe { player_card_information(STATE, &mut state) } == 0 && CardWord(state[0] as u8).is_clear();
+        if self.files_listed {
+            unsafe { player_files_list(files_listed, NAME) };
+        }
+        self.files_listed
+    }
+
+    /// Stock's `0x0124a0d4` without the print order.
+    #[inline(never)]
+    fn examine_card(&mut self) -> Result<(), CardFault> {
+        const CARD: u32 = 0;
+        const COUNT: u32 = 15;
+        let (mut card, mut count) = ([0; CARD_WORDS], [0; CARD_WORDS]);
+        let (mut group, mut kind) = (0, 0);
+        let word = unsafe {
+            let mut status = player_card_information(CARD, &mut card);
+            if status == 0 && CardWord(card[0] as u8).is_clear() {
+                status = player_card_information(COUNT, &mut count);
+                if status == 0 {
+                    player_announce_count(count[0]);
+                }
+            }
+            player_card_group(&mut group, &mut kind);
+            player_announce_kind(kind.into());
+            player_announce_group(group);
+            player_announce_speed(match card[1] {
+                4 => 1,
+                5 | 6 => 2,
+                7 => 3,
+                8 => 4,
+                _ => 0,
+            });
+            let unlisted = if self.files_listed && status != 0 { CardWord::UNREADABLE } else { 0 };
+            let word = CardWord(card[0] as u8 | unlisted);
+            player_announce_protection((word.0 & CardWord::WRITE_PROTECTED != 0).into());
+            player_announce_card(word.state());
+            word
+        };
+        let fault = word.fault();
+        let empty = count[0] == 0 || fault.is_err();
+        unsafe {
+            player_plane_colour(if empty { empty_colour() } else { 0 });
+            if empty {
+                player_plane_on(0);
+                player_show_mask(0, 0, 0);
+                player_show_mask(0, 1, 0);
+            }
+            player_overlay(0, &[0; 4]);
+            player_request_frame_only(2, 0);
+        }
+        fault
+    }
+
+    fn choose(&mut self, choice: Choice) {
+        const CHOOSE: u32 = 1;
+        let find = |from, step| Find { done: chosen, record: CHOSEN_PATH, from, choose: CHOOSE, step, all_groups: u32::MAX };
+        match choice {
+            Choice::Newest => unsafe { player_find(&find(2, 0)) },
+            Choice::Step(step) => unsafe { player_find(&find(1, step as u32)) },
+            Choice::Named(path) => unsafe { player_find_named(chosen, CHOSEN_PATH, CHOOSE, path) },
+        }
+    }
+
+    fn announce_choice(&mut self) {
+        let path = unsafe { &*CHOSEN_PATH };
+        let (place, _) = described(path);
+        unsafe { player_announce_place(place) };
+        let name = core::array::from_fn(|index| path[index]);
+        self.change_record(|record| replace(&mut record.name, name) | replace(&mut record.failed, 0));
+    }
+
+    fn leave_output(&mut self) {
+        const LIVE_VIEW: u32 = 3;
+        unsafe {
+            player_output_preset(LIVE_VIEW, output_left);
+            player_numbering_device(0);
+        }
+    }
+
+    fn clear_output(&mut self) {
+        const ALL: u32 = 0xff;
+        unsafe {
+            player_plane_colour(0);
+            for mask in [0, 1, ALL] {
+                player_show_mask(0, mask, 0);
+            }
+            player_plane_on(0);
+            player_overlay(0, &[0; 4]);
+            player_request_frame(2, output_cleared);
         }
     }
 
     fn on_display(&self) -> DisplayBuffer {
-        if unsafe { read_volatile(BUFFER_ON_DISPLAY) } == 0 { DisplayBuffer::First } else { DisplayBuffer::Second }
+        if SECOND_ON_DISPLAY.load(Relaxed) { DisplayBuffer::Second } else { DisplayBuffer::First }
     }
 
     fn pictures(&self) -> u32 {
@@ -464,9 +847,13 @@ impl Port for Services {
         let _ = frame.draw(unsafe { pixels(memory, words) });
     }
 
-    fn show(&mut self, buffer: BusAddress) {
+    fn connect(&mut self, output: Output) {
+        self.output = output;
+    }
+
+    fn show(&mut self, buffer: BusAddress, display: Display) {
         unsafe {
-            player_show(buffer);
+            show_plane(buffer, display);
             player_show_mask(0, 0, 0);
             player_request_frame(2, frame_shown);
         }
@@ -506,25 +893,43 @@ impl Port for Services {
     }
 
     fn zoom_marks(&mut self, marks: ZoomMarks) {
-        let [up, down, right, left] = marks.moves.map(u32::from);
-        unsafe {
-            player_zoom_moves(up, down, right, left);
-            player_zoom_level(u32::from(marks.levels.saturating_sub(marks.level)), marks.level.into());
-        }
+        let [up, down, right, left] = marks.moves;
+        self.change_record(|record| {
+            replace(&mut record.moves, [up, down, left, right])
+                | replace(&mut record.level, marks.level)
+                | replace(&mut record.closer, marks.levels.saturating_sub(marks.level))
+        });
     }
 
     #[inline(never)]
     fn notify(&mut self, notice: Notice) {
         let (code, tag) = match notice {
+            Notice::Entered => (0x803, Tag(0)),
             Notice::PreviewShown(tag) => (0x820, tag),
             Notice::Done(tag) => (0x816, tag),
-            Notice::CannotDisplay(tag) => (0x90a, tag),
+            Notice::CannotDisplay(tag) => {
+                self.change_record(|record| replace(&mut record.failed, 1));
+                (0x90a, tag)
+            }
+            Notice::CardFault(tag, fault) => (fault as u32, tag),
         };
-        let mut packet = Packet([0; 19]);
-        packet.0[0] = code;
-        packet.0[1] = tag.0;
-        unsafe { player_notify(&packet) };
+        self.send_notice(code, tag.0);
     }
+}
+
+fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
+    let new = *field != value;
+    if new {
+        *field = value;
+    }
+    new
+}
+
+/// Stock's colour for a card without pictures, `0x0121df50` with 6 and `0x006d19a8`.
+fn empty_colour() -> u32 {
+    const FIRST: u32 = 0x3c0;
+    let [luma, blue, red] = core::array::from_fn(|index| unsafe { player_configuration(FIRST + index as u32) });
+    u32::from_le_bytes([red.wrapping_sub(128), blue.wrapping_sub(128), luma, luma])
 }
 
 /// The owned interface reads it on the same core. `sequence` is odd during a change.
@@ -587,16 +992,36 @@ impl Received {
                 OwnCode::Read => Message::File(file_result(first, FileAnswer::Read)),
                 OwnCode::Closed => Message::File(file_result(first, FileAnswer::Closed)),
                 OwnCode::Found => Message::File(file_result(first, FileAnswer::Found)),
+                OwnCode::CatalogOpened => Message::CatalogOpened,
+                OwnCode::FilesListed => Message::FilesListed,
+                OwnCode::OutputSettled => Message::OutputSettled,
+                OwnCode::OutputReady => Message::OutputReady,
+                OwnCode::Chosen => Message::Chosen(file_result(first, FileAnswer::Found).map(|_| ())),
+                OwnCode::OutputLeft => Message::OutputLeft,
+                OwnCode::OutputCleared => Message::OutputCleared,
             };
         }
+        const CONNECTED: usize = 6;
+        const RESOLUTION: usize = 7;
         const VIEW: usize = 8;
+        const STEP: usize = 12;
+        const WAY: usize = 15;
+        const FILL: usize = 24;
+        const NUMBERING: usize = 25;
+        const NAME: usize = 42;
+        let tag = Tag(second);
         match self.code {
-            0x0103 => Message::Choose,
-            0x0119 if is_photo(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), view(self.words[VIEW])),
-            0x0119 => Message::Show(Tag(second), View::Other),
-            0x0100 => Message::Enter,
-            0x0101 => Message::Leave,
-            0x0100..=0x01ff => Message::OtherCommand,
+            0x0100 => Message::Enter(Entry { tag, numbering: Numbering(if self.words[NUMBERING] <= 3 { self.words[NUMBERING] } else { 0 }) }),
+            0x0101 => Message::Leave(tag),
+            // It has no tag, so nobody waits.
+            0x0102 => Message::Unknown,
+            0x0103 => Message::Choose(tag, choice(self.words[WAY], self.words[STEP], BusAddress(self.words[NAME]))),
+            0x0119 => {
+                let output = Output::named(self.words[CONNECTED], self.words[RESOLUTION], self.words[FILL]);
+                let view = if is_photo(unsafe { &*CHOSEN_PATH }) { view(self.words[VIEW]) } else { View::Other };
+                Message::Show(tag, output, view)
+            }
+            0x0104..=0x01ff => Message::Refused(tag),
             COMMAND => Command::of(second, third).map_or(Message::Unknown, |command| Message::Own(Numbered(Tag(first), command))),
             _ => Message::Unknown,
         }
@@ -607,6 +1032,8 @@ impl Received {
 fn view(word: u32) -> View {
     View::Zoom(match word {
         0 => return View::OnePicture,
+        1 => return View::Page(Grid::Nine),
+        4 => return View::Page(Grid::Hundred),
         0x21 => ZoomKey::Move(Direction::Up),
         0x22 => ZoomKey::Move(Direction::Down),
         0x23 => ZoomKey::Move(Direction::Left),
@@ -617,6 +1044,17 @@ fn view(word: u32) -> View {
         0xf3 | 0xf4 => ZoomKey::NewOutput,
         _ => return View::Other,
     })
+}
+
+fn choice(way: u32, step: u32, name: BusAddress) -> Choice {
+    const ENTRY: u32 = 0x30;
+    if way != ENTRY {
+        Choice::Step(step as i32)
+    } else if name.0 != 0 && unsafe { read_volatile(name.0 as *const u8) } != 0 {
+        Choice::Named(name)
+    } else {
+        Choice::Newest
+    }
 }
 
 fn is_photo(path: &Path) -> bool {
@@ -640,19 +1078,12 @@ pub unsafe extern "C" fn xm1_player_command(number: u32, kind: u32, argument: u3
 /// Only task 4 calls it, after a receive.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_task_dispatch() {
-    let (task, services, held) = unsafe { (&mut *addr_of_mut!(TASK), &mut *addr_of_mut!(SERVICES), &mut *addr_of_mut!(HELD)) };
-    loop {
-        let message = unsafe { (*RECEIVED).message() };
-        match task.handle(message, services) {
-            Verdict::Ours => return,
-            Verdict::Stock => return unsafe { player_stock_dispatch() },
-            Verdict::Later => {
-                *held = unsafe { *RECEIVED };
-                return;
-            }
-            Verdict::OursThenHeld => unsafe { *RECEIVED = *held },
-        }
+    let (task, services, received) = unsafe { (&mut *addr_of_mut!(TASK), &mut *addr_of_mut!(SERVICES), *RECEIVED) };
+    if let 0x0103 | 0x0119 = received.code {
+        services.record = received.words[0] as *mut InterfaceRecord;
     }
+    let message = received.message();
+    task.handle(message, services);
 }
 
 #[panic_handler]

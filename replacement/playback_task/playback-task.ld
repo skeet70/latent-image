@@ -1,7 +1,37 @@
 ENTRY(xm1_playback_task_dispatch)
 EXTERN(xm1_player_command xm1_player_state)
-player_stock_dispatch = 0x0120b778;
-player_post = 0x0121a73c;
+player_core_signal = 0x006b0c3c;
+player_catalog_open = 0x00ec53c8;
+player_files_list = 0x0070f364;
+player_find_named = 0x0070f8fc;
+player_numbering_device = 0x00711118;
+player_card_information = 0x007101e4;
+player_card_group = 0x00ed5fa8;
+player_announce_count = 0x00ec0238;
+player_announce_kind = 0x00ec0668;
+player_announce_group = 0x00ec0640;
+player_announce_speed = 0x00ec055c;
+player_announce_protection = 0x00ec05b4;
+player_announce_card = 0x00ec0528;
+player_announce_place = 0x00ec05e8;
+player_output_is = 0x006cfadc;
+player_output_state = 0x006d1690;
+player_output_mode = 0x006cf4e4;
+player_output_preset = 0x006d15d4;
+player_after_frames = 0x006c7318;
+player_planes_enable = 0x006d1294;
+player_external_enable = 0x006d136c;
+player_external_format = 0x006d1134;
+player_panel = 0x006d1300;
+player_plane_window = 0x006cfed0;
+player_plane_order = 0x006cfe14;
+player_plane_colour = 0x006d0ee4;
+player_plane_on = 0x006d01bc;
+player_plane_buffer = 0x006cffbc;
+player_plane_scale = 0x006d0e00;
+player_plane_picture = 0x006d0000;
+player_overlay = 0x006dd3b4;
+player_request_frame_only = 0x006dcb60;
 player_notify = 0x0072b680;
 player_send = 0x0072503c;
 player_find = 0x0070f8b8;
@@ -41,12 +71,8 @@ player_copy_disable_interrupts = 0x0068ddcc;
 player_copy_read_status = 0x0068dc64;
 player_copy_acknowledge = 0x0068dc94;
 player_copy_go = 0x0068dc28;
-player_show = 0x01232274;
 player_show_mask = 0x006d0498;
 player_request_frame = 0x006dcb60;
-player_swap_buffers = 0x0121c9f8;
-player_zoom_level = 0x0121b258;
-player_zoom_moves = 0x0121b1bc;
 /* The composition moves this word to where every driver and the shot see it. */
 xm1_lost_devices = ADDR(.lost_devices);
 SECTIONS {
