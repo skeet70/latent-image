@@ -5,7 +5,7 @@ module Main (main) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, replicateM, unless)
 import Data.Aeson (FromJSON (parseJSON), eitherDecodeStrict', withObject, (.:))
 import qualified Data.ByteString as B
 import Data.Char (isHexDigit)
@@ -65,7 +65,7 @@ run source builder wrapper = do
   -- Class peaks above every cap, so a new label or build reserves its cap.
   createDirectoryIfMissing True (home </> ".cache" </> "xm1-host-memory")
   writeFile (home </> ".cache" </> "xm1-host-memory" </> "history") (unlines
-    [show (32 * gib) ++ "\t" ++ prefix ++ " seed-" ++ show index | prefix <- ["full-", "native-", "host-build"], index <- [1 :: Int .. 200]])
+    [show (32 * gib) ++ "\t" ++ prefix ++ " seed-" ++ show index | prefix <- ["full-own", "native-own", "build-own"], index <- [1 :: Int .. 200]])
   writeFile (bin </> "bazel") "#!/bin/sh\necho 'probe-in-slot build'\ncat >/dev/null\nexit 0\n"
   setFileMode (bin </> "bazel") 0o700
   inherited <- probeEnvironment home
@@ -107,15 +107,15 @@ run source builder wrapper = do
   Admission nativeCliLines nativeCliSlot <- admission nativeCli
   release nativeCli
   nativeCliCode <- finish nativeCli
-  nativeCliOk <- expect "the actual --native wrapper admits its command under 12 GiB RAM and 8 GiB swap caps and propagates exit"
-    (nativeCliSlot /= Nothing && "probe-memory-max 12884901888" `elem` nativeCliLines
+  nativeCliOk <- expect "the actual --native wrapper admits its command under 4 GiB RAM and 8 GiB swap caps and propagates exit"
+    (nativeCliSlot /= Nothing && "probe-memory-max 4294967296" `elem` nativeCliLines
       && "probe-memory-swap-max 8589934592" `elem` nativeCliLines && nativeCliCode == Just (ExitFailure 37))
   defaultFull <- spawn environment
   Admission defaultFullLines defaultFullSlot <- admission defaultFull
   release defaultFull
   defaultFullCode <- finish defaultFull
-  defaultFullOk <- expect "full-system defaults enforce 3 GiB RAM and 8 GiB swap"
-    (defaultFullSlot /= Nothing && "probe-memory-max 3221225472" `elem` defaultFullLines
+  defaultFullOk <- expect "full-system defaults enforce 2 GiB RAM and 8 GiB swap"
+    (defaultFullSlot /= Nothing && "probe-memory-max 2147483648" `elem` defaultFullLines
       && "probe-memory-swap-max 8589934592" `elem` defaultFullLines && defaultFullCode == Just ExitSuccess)
   overrideCaps <- forM
     [ (change "XM1_EMULATOR_SWAP_MAX" "4G" (change "XM1_EMULATOR_MEMORY_MAX" "10G" environment), "10737418240", "4294967296")
@@ -164,21 +164,30 @@ run source builder wrapper = do
     (memoryWaiterBlocked && admitted slotUserSeen && admitted memoryWaiterSeen
       && all (== Just ExitSuccess) [slotUserCode, memoryWaiterCode])
   let smallFull = change "XM1_EMULATOR_MEMORY_MAX" "2G" environment
-  full <- forM [1 :: Int .. 4] $ \_ -> do
-    job <- spawn smallFull
+  full <- forM [1 :: Int .. 8] $ \_ -> do
+    job <- spawn (change "XM1_EMULATOR_MEMORY_MAX" "1G" environment)
     seen <- admission job
     pure (job, seen)
-  fullOk <- expect "four full-system scopes overlap within the 16 GiB RAM budget without reserving their 8 GiB swap caps"
-    (all (\(_, Admission seen slot) -> slot /= Nothing && "probe-memory-max 2147483648" `elem` seen
+  fullOk <- expect "eight full-system scopes overlap within the 16 GiB RAM budget without reserving their 8 GiB swap caps"
+    (all (\(_, Admission seen slot) -> slot /= Nothing && "probe-memory-max 1073741824" `elem` seen
       && "probe-memory-swap-max 8589934592" `elem` seen) full)
   copyFile source replacement
   setFileMode replacement 0o700
-  fifth <- start (proc replacement []) {env = Just smallFull}
-  fifthWaiting <- waiting fifth
+  late <- start (proc replacement []) {env = Just smallFull}
+  lateWaiting <- waiting late
   removeFile replacement
   writeFile replacement "#!/bin/sh\necho replacement-ran\nexit 42\n"
   setFileMode replacement 0o700
-  largeNative <- spawn (change "XM1_NATIVE_MEMORY_MAX" "6G" native)
+  slotWaiters <- replicateM 3 (spawn smallFull)
+  waitersWait <- and <$> mapM waiting slotWaiters
+  buildBesideWaiters <- build
+  buildBesideWaitersSeen <- admission buildBesideWaiters
+  release buildBesideWaiters
+  buildBesideWaitersCode <- finish buildBesideWaiters
+  mapM_ release slotWaiters
+  waitersHoldNothing <- expect "with every full-system slot taken, runs whose memory would fill the budget wait for a slot and a build is still admitted"
+    (waitersWait && lateWaiting && admitted buildBesideWaitersSeen && buildBesideWaitersCode == Just ExitSuccess)
+  largeNative <- spawn (change "XM1_NATIVE_MEMORY_MAX" "8G" native)
   Admission largeNativeLines largeNativeSlot <- admission largeNative
   largeNativeWaiter <- spawn (change "XM1_NATIVE_SWAP_MAX" "0" (change "XM1_NATIVE_MEMORY_MAX" "1G" native))
   largeNativeBlocked <- waiting largeNativeWaiter
@@ -187,8 +196,8 @@ run source builder wrapper = do
   release largeNativeWaiter
   largeNativeCode <- finish largeNative
   nativeDefaultCode <- finish largeNativeWaiter
-  largeNativeOk <- expect "explicit 6 GiB native RAM consumes the RAM budget left beside a slot waiter's reservation and a 1 GiB scope waits for it"
-    (largeNativeSlot /= Nothing && "probe-memory-max 6442450944" `elem` largeNativeLines
+  largeNativeOk <- expect "explicit 8 GiB native RAM consumes the RAM budget the full-system scopes leave and a 1 GiB scope waits for it"
+    (largeNativeSlot /= Nothing && "probe-memory-max 8589934592" `elem` largeNativeLines
       && "probe-memory-swap-max 8589934592" `elem` largeNativeLines && largeNativeBlocked
       && nativeDefaultSlot /= Nothing && "probe-memory-max 1073741824" `elem` nativeDefaultLines
       && largeNativeCode == Just ExitSuccess && nativeDefaultCode == Just ExitSuccess)
@@ -197,8 +206,8 @@ run source builder wrapper = do
   firstSeen <- admission firstNative
   secondNative <- spawn (change "XM1_NATIVE_SWAP_MAX" "0" (change "XM1_NATIVE_MEMORY_MAX" "1G" native))
   secondSeen <- admission secondNative
-  overlap <- expect "two native suites overlap four full-system scopes while a full-system waiter waits"
-    (admitted firstSeen && admitted secondSeen && fifthWaiting)
+  overlap <- expect "two native suites overlap eight full-system scopes while a full-system waiter waits"
+    (admitted firstSeen && admitted secondSeen && lateWaiting)
   thirdNative <- spawn fourNative
   overBudget <- waiting thirdNative
   smallDuringWait <- spawn (change "XM1_NATIVE_SWAP_MAX" "0" (change "XM1_NATIVE_MEMORY_MAX" "1G" native))
@@ -210,12 +219,13 @@ run source builder wrapper = do
   case full of
     (firstFull, _) : _ -> release firstFull
     [] -> ioError (userError "no full-system probes were started")
-  fifthSeen@(Admission fifthLines _) <- admission fifth
+  lateSeen@(Admission lateLines _) <- admission late
   pinnedOk <- expect "a saturated full-system waiter runs its pinned executable after replacement"
-    (admitted fifthSeen && not (any (isInfixOf "replacement-ran") fifthLines))
-  mapM_ release (map fst (drop 1 full) ++ [fifth, secondNative, thirdNative, smallDuringWait])
-  codes <- mapM finish (map fst full ++ [fifth, firstNative, secondNative, thirdNative, smallDuringWait])
+    (admitted lateSeen && not (any (isInfixOf "replacement-ran") lateLines))
+  mapM_ release (map fst (drop 1 full) ++ [late, secondNative, thirdNative, smallDuringWait])
+  codes <- mapM finish (map fst full ++ [late, firstNative, secondNative, thirdNative, smallDuringWait] ++ slotWaiters)
   exitsOk <- expect "all concurrent probes preserve successful exit" (all (== Just ExitSuccess) codes)
+  unless exitsOk $ putStrLn ("exits: " ++ show codes)
 
   buildA <- build
   buildSeenA <- admission buildA
@@ -618,7 +628,7 @@ run source builder wrapper = do
   _ <- finish explicitJob
   explicitLabel <- readRunLabel explicitWorkspace
   explicitLabelOk <- expect "XM1_RUN_LABEL overrides the slot's program label" (explicitLabel == Just "explicit-label")
-  pure (and (concat requestedSlots) && and [slotlessWait, nativeCliOk, defaultFullOk, overrideCapsOk, fullOk, largeNativeOk, overlap, atomicOk, pinnedOk, exitsOk, buildOverlap, buildBudget, buildExit, ramQueueOk, legacyRangeOk, smallOk, nativeLimit, nestedOk, grantOk, grantSecondOk, grantWrongSlotOk, grantMovedOk, grantNoPurposeOk, grantRegrantOk, grantOtherOk, grandchildOk, nestedBuildOk, exitOk, crashOk, survivorOk, reusedManagedOk, legacyOk, reusedLegacyOk, invalidLegacyOk, storageOk, capOk, budgetOk, repeatOk, oomOk, cacheOk, sessionOk, startupOk, migrationLockOk, migrationOk, unknownMigrationOk, programLabelOk, explicitLabelOk])
+  pure (and (concat requestedSlots) && and [slotlessWait, nativeCliOk, defaultFullOk, overrideCapsOk, fullOk, waitersHoldNothing, largeNativeOk, overlap, atomicOk, pinnedOk, exitsOk, buildOverlap, buildBudget, buildExit, ramQueueOk, legacyRangeOk, smallOk, nativeLimit, nestedOk, grantOk, grantSecondOk, grantWrongSlotOk, grantMovedOk, grantNoPurposeOk, grantRegrantOk, grantOtherOk, grandchildOk, nestedBuildOk, exitOk, crashOk, survivorOk, reusedManagedOk, legacyOk, reusedLegacyOk, invalidLegacyOk, storageOk, capOk, budgetOk, repeatOk, oomOk, cacheOk, sessionOk, startupOk, migrationLockOk, migrationOk, unknownMigrationOk, programLabelOk, explicitLabelOk])
 
 change :: String -> String -> [(String, String)] -> [(String, String)]
 change key value environment = (key, value) : filter ((/= key) . fst) environment

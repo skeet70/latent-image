@@ -16,7 +16,7 @@ use fujimod_emulator::{
 use fujimod_emulator_cpu::arm::Coprocessor;
 use crate::adapters::Xm1Adapters;
 use crate::sd_host;
-use crate::second_filter::{self, Scenario};
+use crate::second_filter::{self, OwnedSites, Scenario};
 use fujimod_emulator_exr2_plan::{Adapter, MemoryChoices, Model, Plan, Resources};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -95,6 +95,17 @@ pub struct RunDocument {
     pub provenance: Provenance,
     #[serde(default)]
     second_filter_scenario: Option<Scenario>,
+    /// Where owned code makes the scenario's filter store and START, beside stock's addresses.
+    #[serde(default)]
+    second_filter_stores: Vec<Address>,
+    #[serde(default)]
+    second_filter_starts: Vec<Address>,
+    /// Ticks from the face search's START to its completion without a face. Without it a search never ends.
+    #[serde(default)]
+    face_search_ticks: Option<u64>,
+    /// Ticks one turn of a picture takes in the block at `0xfff6f000`. Without it the block is absent.
+    #[serde(default)]
+    image_turn_ticks: Option<u64>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -297,13 +308,20 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     };
     let mut nodes = built.node_ids;
     let mut devices = built.graph;
-    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario)? {
+    let addresses = |list: &[Address]| list.iter().map(|address| address.0).collect();
+    let owned = OwnedSites { stores: addresses(&document.second_filter_stores), starts: addresses(&document.second_filter_starts) };
+    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario, owned)? {
         if nodes.insert(name.into(), id).is_some() {
             return Err(format!("run document uses reserved node name {name}"));
         }
     }
+    crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
+    crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
+    if document.image_turn_ticks.is_some() {
+        for core in 0..2 { board.map_mmio(core, crate::image_turn::BASE, crate::image_turn::PAGE, crate::image_turn::BASE)?; }
+    }
     for controller in built.core_interrupts {
         board.configure_core_interrupts(controller.core, controller.device, Box::new(controller.inputs))?;
     }

@@ -2422,6 +2422,7 @@
   {"address":"0x00db4b34","c":"exact","name":"avout_send_initialization","sha256":"4ae2d6ddf8fbc25885ae94cb4caa8c113ef43389524af2471933a620c178a138","size":"0x0000004c","stack_words":4},
   {"address":"0x00db5124","c":"nonmatching","name":"FUN_00db5124","sha256":"26b38903add61394ec70ad08fe656ab3862ab64e23d45e192640d0984ec266d6","size":"0x000000b8","stack_words":4},
   {"address":"0x00db63e0","c":"nonmatching","name":"FUN_00db63e0","sha256":"6fc8a04bae65e882a2911a12e073c1c2efa4ba7b333c27a4981a0d1625695891","size":"0x00000078","stack_words":4},
+  {"address":"0x00dba464","c":"exact","name":"service_update_signal_result","sha256":"73dfce68aa4260b90b047fc9bc17fa4ed2b6abe64137d772f10b827bffd879c1","size":"0x00000028","stack_words":4},
   {"address":"0x00dca5dc","c":"exact","name":"FUN_00dca5dc","sha256":"f07ede5f25911c16ec2401526f321b8ad58c132db6e6d46c45d5625fb7c7e0f9","size":"0x00000028","stack_words":4},
   {"address":"0x00dca604","c":"nonmatching","name":"FUN_00dca604","sha256":"566737a78ec461dc1a77f9b55a1b582101a4c552d0767583a60baf6ba8cc5b57","size":"0x000000ac","stack_words":4},
   {"address":"0x00e45084","c":"nonmatching","name":"FUN_00e45084","sha256":"95a263faef93d31e122aa4813529677ef15228ec6da7c0b1960bfc6612e4bc32","size":"0x0000009c","stack_words":4},

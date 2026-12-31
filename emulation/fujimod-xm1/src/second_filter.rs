@@ -75,10 +75,17 @@ struct Write {
     value: u64,
 }
 
+/// Where owned code makes stock's filter store and START, beside stock's own addresses.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnedSites { pub(crate) stores: Vec<u64>, pub(crate) starts: Vec<u64> }
+
 impl Write {
-    fn admitted(&self) -> bool {
-        matches!(self.cpu, 0 | 1)
-            && (self.pc, self.address, self.width, self.value) == (PC, ADDRESS, WIDTH, 0)
+    fn admitted(&self) -> bool { self.admitted_with(&[]) }
+
+    fn admitted_with(&self, stores: &[u64]) -> bool {
+        matches!(self.cpu, 0 | 1) && (self.pc == PC || stores.contains(&self.pc))
+            && (self.address, self.width, self.value) == (ADDRESS, WIDTH, 0)
     }
 }
 
@@ -200,6 +207,7 @@ struct Record {
 struct DeclaredStill {
     model: Box<dyn Device>,
     record: Record,
+    owned: OwnedSites,
 }
 
 /// Row `y` of the declared picture of START `index`: ramps in `Y0, Y1, Cb, Cr` order, with the luminance moved per START.
@@ -218,8 +226,8 @@ impl DeclaredStill {
     }
 
     fn start(&mut self, cx: &mut Cx<'_>, value: u64) {
-        if (cx.cpu, cx.pc) != (0, START_PC) {
-            return Self::refuse(cx, START, Some(value), "not stock's START store");
+        if cx.cpu != 0 || cx.pc != START_PC && !self.owned.starts.contains(&cx.pc) {
+            return Self::refuse(cx, START, Some(value), "not stock's START store and not a declared one");
         }
         if !self.record.filter_set {
             return Self::refuse(cx, START, Some(value), "no filter store since the last START");
@@ -278,13 +286,13 @@ impl DeclaredStill {
         cx.raise_irq(PICTURE_IRQ.0, PICTURE_IRQ.1)
     }
 
-    fn valid(record: &Record) -> bool {
-        record.writes.iter().all(Write::admitted) && (record.due.is_none() || !record.starts.is_empty())
+    fn valid(&self, record: &Record) -> bool {
+        record.writes.iter().all(|write| write.admitted_with(&self.owned.stores)) && (record.due.is_none() || !record.starts.is_empty())
     }
 
     fn decode(&self, state: &Checkpoint) -> Result<Record, String> {
         let record: Record = state.decode(self.name())?;
-        if state.children().len() != 1 || !state.blobs().is_empty() || !Self::valid(&record) {
+        if state.children().len() != 1 || !state.blobs().is_empty() || !self.valid(&record) {
             return Err("invalid second-filter scenario checkpoint".into());
         }
         self.model.validate_checkpoint(&state.children()[0])?;
@@ -311,8 +319,8 @@ impl Device for DeclaredStill {
     fn write(&mut self, cx: &mut Cx<'_>, address: u64, width: u8, value: u64) {
         if (ADDRESS..ADDRESS + u64::from(WIDTH)).contains(&address) {
             let write = Write { cpu: cx.cpu, pc: cx.pc, address, width, value };
-            if !write.admitted() {
-                return Self::refuse(cx, address, Some(value), "not stock's zero filter store");
+            if !write.admitted_with(&self.owned.stores) {
+                return Self::refuse(cx, address, Some(value), "not stock's zero filter store and not a declared one");
             }
             self.record.writes.push(write);
             self.record.filter_set = true;
@@ -374,8 +382,11 @@ impl Device for DeclaredStill {
 
 /// Adds the scenario's device to an unopened graph; returns its node name and index.
 pub(crate) fn install(
-    graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, scenario: Option<Scenario>,
+    graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, scenario: Option<Scenario>, owned: OwnedSites,
 ) -> Result<Option<(&'static str, usize)>, String> {
+    if owned != OwnedSites::default() && scenario != Some(Scenario::SecondFilterSaveSoftwareV2) {
+        return Err(format!("only {V2} takes further second-filter addresses"));
+    }
     match scenario {
         None => Ok(None),
         Some(Scenario::SecondFilterSaveSoftwareV1) => {
@@ -387,26 +398,27 @@ pub(crate) fn install(
             let node = graph.nodes.get_mut(id).ok_or_else(|| format!("{V2}: {STILL_NODE} is outside the graph"))?;
             node.mappings.push(Mapping { base: ADDRESS, size: WIDTH.into() });
             let model = std::mem::replace(&mut node.device, Box::<Filter>::default());
-            node.device = Box::new(DeclaredStill { model, record: Record::default() });
+            node.device = Box::new(DeclaredStill { model, record: Record::default(), owned });
             Ok(Some((V2, id)))
         }
     }
 }
 
-fn report(scenario: Scenario, writes: &[Write], starts: &[Start]) -> Value {
+fn report(scenario: Scenario, writes: &[Write], starts: &[Start], owned: &OwnedSites) -> Value {
     let mut report = json!({"scenario": scenario, "scope": SCOPE, "admitted_writes": writes});
     if scenario == Scenario::SecondFilterSaveSoftwareV2 {
         report["starts"] = json!(starts);
+        if *owned != OwnedSites::default() { report["owned"] = json!(owned); }
     }
     report
 }
 
 pub fn receipt(session: &Session) -> Result<Option<Value>, String> {
     if let Some(&id) = session.nodes.get(V1) {
-        return session.board.inspect_device::<Filter, _>(id, |filter| Ok(report(Scenario::SecondFilterSaveSoftwareV1, &filter.0, &[]))).map(Some);
+        return session.board.inspect_device::<Filter, _>(id, |filter| Ok(report(Scenario::SecondFilterSaveSoftwareV1, &filter.0, &[], &OwnedSites::default()))).map(Some);
     }
     session.nodes.get(V2).map(|&id| session.board.inspect_device::<DeclaredStill, _>(id, |still|
-        Ok(report(Scenario::SecondFilterSaveSoftwareV2, &still.record.writes, &still.record.starts)))).transpose()
+        Ok(report(Scenario::SecondFilterSaveSoftwareV2, &still.record.writes, &still.record.starts, &still.owned)))).transpose()
 }
 
 #[derive(Deserialize)]
@@ -423,13 +435,15 @@ struct ScenarioReceipt<'a> {
     admitted_writes: Vec<Write>,
     #[serde(default)]
     starts: Vec<Start>,
+    #[serde(default)]
+    owned: OwnedSites,
 }
 
 pub fn compare_receipts(stock: &[u8], owned: &[u8]) -> Result<(), String> {
     let parse = |bytes: &[u8]| -> Result<(Scenario, Vec<Write>, Vec<Start>), String> {
         let receipt: SessionReceipt = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let receipt = receipt.second_filter_scenario;
-        if receipt.scope != SCOPE || !receipt.admitted_writes.iter().all(Write::admitted) {
+        if receipt.scope != SCOPE || !receipt.admitted_writes.iter().all(|write| write.admitted_with(&receipt.owned.stores)) {
             return Err("invalid second-filter scenario receipt".into());
         }
         // The two roles reach a START at different ticks.
@@ -456,7 +470,7 @@ mod tests {
     #[test]
     fn strict_bus_records_each_exact_store_and_refuses_every_variant() {
         let mut graph = DeviceGraph::new();
-        let (_, id) = install(&mut graph, &BTreeMap::new(), Some(Scenario::SecondFilterSaveSoftwareV1)).unwrap().unwrap();
+        let (_, id) = install(&mut graph, &BTreeMap::new(), Some(Scenario::SecondFilterSaveSoftwareV1), OwnedSites::default()).unwrap().unwrap();
         let mut bus = Bus::from_graph(Mode::Strict, graph).unwrap();
         let mut host = TestHost::default();
         for (pc, address, size, value) in [
@@ -514,7 +528,7 @@ mod tests {
     fn comparison_rejects_different_counts_and_order() {
         let receipt = |cores: &[usize]| {
             let writes: Vec<_> = cores.iter().map(|&cpu| Write { cpu, pc: PC, address: ADDRESS, width: WIDTH, value: 0 }).collect();
-            serde_json::to_vec(&json!({"second_filter_scenario": report(Scenario::SecondFilterSaveSoftwareV1, &writes, &[])})).unwrap()
+            serde_json::to_vec(&json!({"second_filter_scenario": report(Scenario::SecondFilterSaveSoftwareV1, &writes, &[], &OwnedSites::default())})).unwrap()
         };
         let stock = receipt(&[0, 1]);
         assert_eq!(compare_receipts(&stock, &receipt(&[0, 1])), Ok(()));
@@ -548,11 +562,13 @@ mod tests {
 
     impl Rig {
         /// The still processor programmed for a 4896x3264 picture in rows of 9984 bytes at `OUTPUT`, in RAM filled with 0xa5.
-        fn new() -> Self {
+        fn new() -> Self { Self::with(OwnedSites::default()) }
+
+        fn with(owned: OwnedSites) -> Self {
             let mut graph = DeviceGraph::new();
             let id = graph.register(0xfff4_0000, 0x100, Box::<Words>::default()).unwrap();
             let nodes = BTreeMap::from([("still_processor".to_owned(), id)]);
-            install(&mut graph, &nodes, Some(Scenario::SecondFilterSaveSoftwareV2)).unwrap().unwrap();
+            install(&mut graph, &nodes, Some(Scenario::SecondFilterSaveSoftwareV2), owned).unwrap().unwrap();
             let host = TestHost { ram: vec![0xa5; 0x0010_0000 + 9984 * 3264 + 0x1000], ..TestHost::default() };
             let mut rig = Self { host, still: graph.nodes.remove(id).device };
             for (address, value) in [(0xfff4_0038, 0x1320_0cc0), (0xfff4_0048, 0x1380), (0xfff4_0058, OUTPUT)] {
@@ -633,6 +649,27 @@ mod tests {
             assert!(rig.store(RAW_START).unwrap_err().contains("second-filter-save-software-v2"), "{address:#x}");
             rig.store((0, 0, 0xfff4_0000 + address, before)).unwrap();
         }
+    }
+
+    #[test]
+    fn declared_addresses_start_and_store_beside_stocks_own_and_keep_every_other_check() {
+        const OWNED_FILTER: (usize, u64, u64, u64) = (0, 0x0135_7000, 0xfff3_0010, 0);
+        const OWNED_START: (usize, u64, u64, u64) = (0, 0x0135_78b8, 0xfff4_0004, 0x0100_0001);
+        assert!(Rig::new().store(OWNED_FILTER).is_err());
+        let mut rig = Rig::with(OwnedSites { stores: vec![0x0135_7000], starts: vec![0x0135_78b8] });
+        assert!(rig.store(OWNED_START).unwrap_err().contains("no filter store"));
+        for (filter, start, end) in [(OWNED_FILTER, OWNED_START, 2_000), (STOCK_FILTER, STOCK_START, 4_000)] {
+            rig.store(filter).unwrap();
+            assert!(rig.store((1, start.1, start.2, start.3)).is_err());
+            assert!(rig.store((0, start.1 + 4, start.2, start.3)).is_err());
+            rig.store(start).unwrap();
+            rig.at(end);
+            rig.store((0, 0x0067_5000, 0xfff4_0084, 1)).unwrap();
+        }
+        let saved = rig.still.checkpoint().unwrap();
+        rig.still.validate_checkpoint(&saved).unwrap();
+        assert!(Rig::new().still.validate_checkpoint(&saved).is_err());
+        assert_eq!(rig.host.irqs.len(), 2);
     }
 
     #[test]

@@ -2252,6 +2252,22 @@
       "expected_sha256": "f783ed3e430dfe48fcfb5ac4f28421a8e63cf3065f5ae0a5a113ae59ac13b1ac"
     },
     {
+      "id": "//replacement/closed_requests:closed-requests-image",
+      "elf": "replacement/closed_requests/closed-requests-image.elf",
+      "units": [
+        "closed_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/closed_requests/closed-requests.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "closed_service_result"
+      ],
+      "expected_sha256": "fe806a90265ec63de3e9b470eda8c9e8f585af21c388c50024526991d77e6f11"
+    },
+    {
       "id": "//replacement/startup_services:start-image",
       "elf": "replacement/startup_services/start-image.elf",
       "units": [

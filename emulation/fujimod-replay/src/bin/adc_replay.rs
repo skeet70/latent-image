@@ -2,7 +2,7 @@
 //! must be stock's. Without a full round the owned start runs alone. `faults` breaks one word at a time of the owned link.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -14,7 +14,6 @@ const RETURN: u32 = 0xe12fff1e;
 const RAM_BYTES: usize = 0x1000000;
 const REGISTERS: u32 = 0xfff8a000;
 const DONE: usize = 0x24 / 4;
-const RESULTS: usize = 0x30 / 4;
 const STATE: u32 = 0x943248;
 const END: u32 = 0x60000000;
 const OUTPUT: u32 = 0x60001000;

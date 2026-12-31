@@ -1,0 +1,85 @@
+{
+  "unit": "closed_requests",
+  "summary": "Stock's requests into Wi-Fi and the search database, refused at their stock entries.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "closed_requests-01",
+      "shim": "One entry per refused request at its stock address, by `entries.S` and `closed-requests.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's callers in images 4 and 5",
+      "owned": "no",
+      "removal": "no owned task makes the requests and their stock callers are gone",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/closed_requests:closed-requests-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_refuse_search",
+            "xm1_refuse_network",
+            "xm1_refuse_service",
+            "xm1_refuse_key_check"
+          ],
+          "contract": "replacement/closed_requests/closed-requests.ld",
+          "requirement": "Seven search requests, 18 network requests, nine service calls and the key check, each with stock's arguments and stock's own failure as the answer."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "closed_requests-02",
+      "shim": "`closed_service_result` at 0xdba464 by `closed-requests.ld`",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's store of a service's result",
+      "owned": "partly",
+      "removal": "the refused services have no stock caller",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/closed_requests:closed-requests-image",
+          "kind": "retained-import",
+          "symbols": [
+            "closed_service_result"
+          ],
+          "contract": "replacement/closed_requests/closed-requests.ld",
+          "requirement": "Called with the refusal in stock's form."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "closed_requests-03",
+      "shim": "`xm1_refused`, six counts at 0x13eb3f8 by `closed-requests.ld`",
+      "kind": "guest-memory layout view",
+      "other_side": "the read over USB that checks which refusals ran",
+      "owned": "no",
+      "removal": "the refusals are gone",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/closed_requests:closed-requests-image",
+          "kind": "layout",
+          "symbols": [
+            "xm1_refused"
+          ],
+          "contract": "replacement/closed_requests/closed-requests.ld",
+          "requirement": "24 bytes in stock code that the unit retires, 0 at the start."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
