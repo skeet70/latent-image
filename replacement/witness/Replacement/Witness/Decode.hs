@@ -34,7 +34,7 @@ module Replacement.Witness.Decode
 
 import Data.Bits (clearBit, popCount, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Function (on)
-import Data.List (minimumBy, sort, sortOn)
+import Data.List (intercalate, minimumBy, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (comparing)
@@ -315,6 +315,7 @@ waitFields :: [Word32] -> [(String, String)]
 waitFields [] = []
 waitFields (first : rest)
   | codeUnit (faultCode first) `elem` map fst core1Sites = core1WaitFields (first : rest)
+  | codeUnit (faultCode first) == switchOff = switchOffFields (faultCode first) rest
   | codeUnit (faultCode first) == core1Stopped = stoppedFields (first : rest)
   | otherwise =
       [ ("site", site)
@@ -341,6 +342,29 @@ waitFields (first : rest)
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
     recordPc = trappedText (fromMaybe 0 (listToMaybe (drop 1 rest)))
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
+
+-- | `off::UNIT`.
+switchOff :: Word32
+switchOff = 0x1d
+
+-- | The words of a switched-off camera's frame (`off::blink`) that arrived, by name.
+switchOffFields :: FaultCode -> [Word32] -> [(String, String)]
+switchOffFields code rest =
+  [("site", "switch-off"), ("by", "core " ++ show (codeCore code)), ("armed", named classes (codeTask code))]
+    ++ concat (zipWith ($) [cause, \word -> [("detail", hex word)], \word -> [("power_hold", if testBit word 0 then "held" else "released")]] rest)
+  where
+    classes = ["shutter", "lens", "charger", "cleaning", "motor reset"]
+    steps = ["", "outputs", "ports", "hold", "pulse timers", "cleaning", "wait", "outputs again", "ports again", "hold again", "drive low"]
+    cause word =
+      [ ("cause", fromMaybe (hex (word .&. 0xff)) (lookup (word .&. 0xff) causes))
+      ] ++ progress word
+    progress word
+      | word .&. 0xff /= 7 = [("faulted_steps", named steps (word `shiftR` 8))]
+      | otherwise = [("backup_calls_since_begun", if testBit word 17 then show (word `shiftR` 8 .&. 0xff) else "no switch-off seen"), ("backup_call_refused", if testBit word 16 then "yes" else "no"), ("hold_read_1_in_this_boot", if testBit word 18 then "yes" else "no, so power_hold says nothing about a release"), ("motor_reset_ended_by_time", if testBit word 19 then "yes" else "no"), ("parts_answered_of_0x1ff", if testBit word 17 then hex (word `shiftR` 20 .&. 0x1ff) else "no switch-off seen")]
+    causes = zip [1 ..] ["fault", "deadline", "motor limit", "core 0 stopped", "Root panic", "test", "still running after stock's switch-off"]
+    named names bits = case [name | (bit, name) <- zip [0 ..] names, testBit bits bit] of
+      [] -> "none"
+      found -> intercalate ", " found
 
 -- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
 -- (`xm1_trace_wire::guard_progress`).

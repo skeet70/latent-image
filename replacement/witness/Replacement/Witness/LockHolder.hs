@@ -45,7 +45,9 @@ units =
   , ((0xb23000, 0xb24000), "K7c task records")
   , ((0xb24000, 0xb25000), "K8 cyclic")
   , ((0xb25000, 0xb26000), "witness bank 1")
-  , ((0xb26000, 0xb27000), "K9 scheduler")
-  , ((0xb27000, 0xb28000), "K10 dispatcher")
+  , ((0xb26000, 0xb26800), "K9 scheduler")
+  , ((0xb26800, 0xb27000), "the switch-off path's tick")
+  , ((0xb27000, 0xb27800), "K10 dispatcher")
+  , ((0xb27800, 0xb28000), "the switch-off path")
   , ((0xb28000, 0xb2a000), "witness bank 2")
   ]
