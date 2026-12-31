@@ -8,6 +8,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| The block at `0xfff11000` does not come out of its reset after a change of the readout | Task 47 waits forever (`0xee8e88`) | the wait ends after 100 ms, is counted at `0x0169b3b4`, and the readout goes on | compared with stock's code on the host; how long a reset takes on a body is not known |
 | The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
 | Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
 | Core 1 does not come to the loaders' meeting | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted (`loader_start`) | written |
