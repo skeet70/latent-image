@@ -25,9 +25,35 @@ _VARIANTS = {
     extra_ldflags = ["-Wl,--gc-sections"],
 ) for suffix in _VARIANTS]
 
+_FILE_CODE = [
+    "//replacement/vendor_protocol:filesystem_%s.rs" % name
+    for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
+]
+
+# The create with the owned writer below it for pictures on FAT cards.
+xm1_rust_staticlib(
+    name = "card-writer-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = ["src/picture.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer"],
+)
+
+xm1_rust_elf(
+    name = "card-writer-image",
+    rust_staticlib = ":card-writer-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
 xm1_rust_host_test(
     name = "tests",
     src = "src/lib.rs",
     crate_name = "xm1_card_create",
-    data = ["src/tests.rs"],
+    data = [
+        "src/picture.rs",
+        "src/tests.rs",
+    ],
 )

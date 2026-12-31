@@ -70,7 +70,8 @@ pub(crate) struct Medium<'a> {
     pub(crate) bytes: &'a mut [u8],
     pub(crate) writes: usize,
     fault: Option<(usize, Fault)>,
-    dead: bool,
+    pub(crate) dead: bool,
+    pub(crate) reads: usize,
     pub(crate) stop: CardStop,
     pub(crate) insertions: u32,
 }
@@ -79,11 +80,12 @@ impl permit::Card for Medium<'_> {
     fn stop(&mut self) -> &mut CardStop { &mut self.stop }
 }
 impl<'a> Medium<'a> {
-    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self { Self { bytes, writes: 0, fault, dead: false, stop: CardStop::new(), insertions: 1 } }
+    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self { Self { bytes, writes: 0, fault, dead: false, reads: 0, stop: CardStop::new(), insertions: 1 } }
 }
 impl SectorIo for Medium<'_> {
     fn sector_bytes(&self) -> u16 { SECTOR as u16 }
     fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.reads += 1;
         if self.dead { return Err(FormatError::Device(1)); }
         let at = sector.0 as usize * SECTOR;
         // The end of the volume is left out of the bytes.
@@ -169,6 +171,11 @@ impl Kept {
     pub(crate) fn without(&self, cluster: u32) -> Self {
         let mut kept = self.clone();
         kept.entries.retain(|(entry, _)| *entry != cluster);
+        kept
+    }
+    pub(crate) fn without_data(&self, layout: &Layout, cluster: u32) -> Self {
+        let mut kept = self.clone();
+        kept.data.retain(|(at, _)| *at != cluster_sector(layout, Cluster(cluster)).unwrap().0 as usize * SECTOR);
         kept
     }
 }

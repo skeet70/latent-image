@@ -115,3 +115,39 @@ fn one_pictures_two_files_have_the_same_stem() {
     assert_eq!(stem("A:\\DCIM\\100_FUJI"), None);
     assert_eq!(stem("A:\\DCIM\\100_FUJI\\A_NAME_PAST_32_BYTES.JPG"), None);
 }
+
+fn path(text: &str) -> picture::OpenPath {
+    let mut path = [0; 48];
+    path[..text.len()].copy_from_slice(text.as_bytes());
+    path
+}
+
+#[test]
+fn only_a_folder_directly_in_dcim_is_made_by_the_owned_writer() {
+    for folder in ["A:\\DCIM\\101_FUJI", "A:\\DCIM\\101_FUJI\\"] {
+        assert_eq!(picture::folder_below_dcim(&path(folder)), Some("101_FUJI"));
+    }
+    for other in ["A:\\DCIM", "A:\\DCIM\\", "A:\\DCIM\\101_FUJI\\X", "A:\\MISC\\101_FUJI"] {
+        assert_eq!(picture::folder_below_dcim(&path(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
+    let taken = path("A:\\DCIM\\100_FUJI\\DSCF0001.JPG");
+    let picture = picture::Picture::of(&taken).unwrap();
+    assert_eq!((picture.folder_path, picture.folder, picture.name), ("A:\\DCIM\\100_FUJI", "100_FUJI", "DSCF0001.JPG"));
+    assert_eq!(picture.partner().as_str(), "DSCF0001.RAF");
+    assert_eq!(picture.number(), picture::PictureNumber { folder: 100, file: 1 });
+    for other in ["A:\\DCIM\\100_FUJI\\DSCF0001.MOV", "A:\\DCIM\\DSCF0001.JPG", "A:\\DCIM\\100_FUJI\\X\\DSCF0001.JPG", "A:\\MISC\\100_FUJI\\DSCF0001.JPG", "A:\\DCIM", ""] {
+        assert_eq!(picture::Picture::of(&path(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn a_taken_name_or_an_unusable_folder_loses_no_picture() {
+    use picture::{Loss, Raw};
+    for (raw, loss) in [(Raw::NameTaken, None), (Raw::FolderUnusable, None), (Raw::CardFull, Some(Loss::CardFull)), (Raw::WriteProtected, Some(Loss::CardLocked)), (Raw::NoCard, Some(Loss::CardRemoved)), (Raw::WriteFailed, Some(Loss::WriteFailed)), (Raw::CachesNotWritten, Some(Loss::WriteFailed)), (Raw::CardNeedsCheck, Some(Loss::CardNeedsCheck)), (Raw::TooManyOpen, Some(Loss::Other))] {
+        assert_eq!(Loss::of(raw as u32), loss, "{raw:?}");
+    }
+}

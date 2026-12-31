@@ -25,11 +25,17 @@ pub enum TableError {
     Changed,
 }
 
+/// Cards have sectors of 512 bytes, and the camera's memory is short.
+const LARGEST_SECTOR: usize = if cfg!(card_writer) { 512 } else { 2048 };
 /// Three sectors of the largest size.
 #[repr(C, align(32))]
-pub struct TablePages([[u8; 2048]; 3]);
+pub struct TablePages {
+    pages: [[u8; LARGEST_SECTOR]; 3],
+    /// Counts what was loaded.
+    loads: u32,
+}
 impl TablePages {
-    pub const fn new() -> Self { Self([[0; 2048]; 3]) }
+    pub const fn new() -> Self { Self { pages: [[0; LARGEST_SECTOR]; 3], loads: 0 } }
 }
 impl Default for TablePages { fn default() -> Self { Self::new() } }
 
@@ -97,7 +103,8 @@ fn sector(layout: &Layout, copy: TableCopy, page: u32) -> Sector {
 
 /// Reads `page` of table 1 into the first of `pages` and compares it with table 2.
 pub(crate) fn read_equal(io: &mut impl SectorIo, layout: &Layout, page: u32, pages: &mut TablePages) -> Result<(), TableError> {
-    let [one, other, _] = &mut pages.0;
+    pages.loads = pages.loads.wrapping_add(1);
+    let [one, other, _] = &mut pages.pages;
     let (one, other) = (&mut one[..usize::from(layout.sector_bytes)], &mut other[..usize::from(layout.sector_bytes)]);
     io.read(sector(layout, TableCopy::First, page), one).map_err(|_| TableError::Read(TableCopy::First))?;
     if layout.kind == FatKind::ExFat { return Ok(()); }
@@ -113,7 +120,7 @@ pub fn entry_in_both(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, 
     let mut encoded = [0; 4];
     for page in place.page(layout)..=place.last_page(layout) {
         read_equal(io, layout, page, pages)?;
-        for (index, at) in place.within(layout, page) { encoded[index] = pages.0[0][at]; }
+        for (index, at) in place.within(layout, page) { encoded[index] = pages.pages[0][at]; }
     }
     Ok(u32::from_le_bytes(encoded) >> place.shift & place.mask)
 }
@@ -174,14 +181,16 @@ pub(crate) struct FreeClusters {
     next: u32,
     /// The table sector compared last, and whether it may be written.
     compared: Option<(u32, bool)>,
+    /// `TablePages::loads` after that. Another load leaves another sector in the pages.
+    loads: u32,
     closed: Option<TableError>,
 }
 impl FreeClusters {
-    pub(crate) const fn new() -> Self { Self { next: 2, compared: None, closed: None } }
+    pub(crate) const fn new() -> Self { Self { next: 2, compared: None, loads: 0, closed: None } }
     /// Why the volume has fewer free clusters than table 1 says.
     pub(crate) fn closed(&self) -> Option<TableError> { self.closed }
 
-    /// The next cluster that both tables call free, in table sectors that are equal in both. `pages` keeps the last sector
+    /// The next cluster that both tables call free, in table sectors that are equal in both. Ends at the first one that cannot be read. `pages` keeps the last sector
     /// between two calls.
     pub(crate) fn next(&mut self, io: &mut impl SectorIo, layout: &Layout, pages: &mut TablePages) -> Result<Option<Cluster>, TableError> {
         while self.next - 2 < layout.clusters {
@@ -191,13 +200,16 @@ impl FreeClusters {
             let mut encoded = [0; 4];
             let mut open = true;
             for page in place.page(layout)..=place.last_page(layout) {
-                if self.compared.is_none_or(|(compared, _)| compared != page) {
+                if self.loads != pages.loads || self.compared.is_none_or(|(compared, _)| compared != page) {
                     let result = read_equal(io, layout, page, pages);
+                    // A card that is out or no longer answers fails in every table sector.
+                    if let Err(error @ TableError::Read(_)) = result { return Err(error); }
                     self.closed = self.closed.or(result.err());
                     self.compared = Some((page, result.is_ok()));
+                    self.loads = pages.loads;
                 }
                 open &= self.compared == Some((page, true));
-                for (index, at) in place.within(layout, page) { encoded[index] = pages.0[0][at]; }
+                for (index, at) in place.within(layout, page) { encoded[index] = pages.pages[0][at]; }
             }
             if open && u32::from_le_bytes(encoded) >> place.shift & place.mask == 0 { return Ok(Some(cluster)); }
         }
@@ -230,7 +242,8 @@ pub fn edit_tables(io: &mut impl SectorIo, layout: &Layout, edits: &[TableEdit],
 
 fn edit_page(io: &mut impl SectorIo, layout: &Layout, copy: TableCopy, page: u32, edits: &[TableEdit], pages: &mut TablePages) -> Result<(), TableError> {
     let at = sector(layout, copy, page);
-    let [intended, read, before] = &mut pages.0;
+    pages.loads = pages.loads.wrapping_add(1);
+    let [intended, read, before] = &mut pages.pages;
     let bytes = usize::from(layout.sector_bytes);
     let (intended, read, before) = (&mut intended[..bytes], &mut read[..bytes], &mut before[..bytes]);
     io.read(at, intended).map_err(|_| TableError::Read(copy))?;

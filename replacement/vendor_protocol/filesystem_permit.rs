@@ -63,8 +63,8 @@ pub enum Permit<'a> {
     Hint { sector: Sector },
     /// These entries in both tables, from their old values.
     Table(&'a [TableEdit]),
-    /// Anything in the sectors of a cluster that no file owns.
-    Cluster(Cluster),
+    /// Anything in the sectors of clusters in a row that no file owns.
+    Clusters { first: Cluster, count: u32 },
 }
 
 impl Permit<'_> {
@@ -96,9 +96,11 @@ impl Permit<'_> {
     }
 
     fn holds_whole(&self, layout: &Layout, first: Sector, bytes: usize) -> bool {
-        let Self::Cluster(cluster) = *self else { return false };
+        let Self::Clusters { first: cluster, count } = *self else { return false };
+        let Some(last) = count.checked_sub(1).and_then(|more| cluster.0.checked_add(more)) else { return false };
         let sectors = (bytes / SECTOR) as u32;
-        cluster_sector(layout, cluster).is_ok_and(|start| start <= first && first.0 - start.0 + sectors <= u32::from(layout.cluster_sectors))
+        cluster_sector(layout, Cluster(last)).is_ok()
+            && cluster_sector(layout, cluster).is_ok_and(|start| start <= first && first.0 - start.0 + sectors <= count * u32::from(layout.cluster_sectors))
     }
 }
 
@@ -113,6 +115,19 @@ pub enum Holds {
     Gone,
 }
 
+/// A sector before a write, and what the permit makes of it. A small task's stack cannot hold them.
+pub struct Compared { old: Page, allowed: Page }
+impl Compared {
+    pub const fn new() -> Self {
+        Self { old: [0; SECTOR], allowed: [0; SECTOR] }
+    }
+}
+impl Default for Compared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The volume can start anywhere on a small card, so its own bounds are the limit.
 fn in_volume(layout: &Layout, first: Sector, bytes: usize) -> bool {
     let sectors = (bytes / SECTOR) as u64;
@@ -125,17 +140,17 @@ pub struct Permitted<'a, C> {
     layout: &'a Layout,
     permit: Permit<'a>,
     insertions: Insertions,
-    old: &'a mut Page,
+    pages: &'a mut Compared,
     written: Option<Sector>,
     failed: bool,
 }
 
 impl<'a, C: Card> Permitted<'a, C> {
-    pub fn new(card: &'a mut C, layout: &'a Layout, permit: Permit<'a>, insertions: Insertions, old: &'a mut Page) -> Self {
-        Self { card, layout, permit, insertions, old, written: None, failed: false }
+    pub fn new(card: &'a mut C, layout: &'a Layout, permit: Permit<'a>, insertions: Insertions, pages: &'a mut Compared) -> Self {
+        Self { card, layout, permit, insertions, pages, written: None, failed: false }
     }
 
-    /// The last sector written, read from the card again. Not for [`Permit::Cluster`].
+    /// The last sector written, read from the card again. Not for [`Permit::Clusters`].
     pub fn holds(&mut self, page: &mut Page) -> Holds {
         let Some(sector) = self.written else { return if self.card.insertions() == self.insertions { Holds::Old } else { Holds::Gone } };
         let read = self.card.read(sector, page);
@@ -145,11 +160,10 @@ impl<'a, C: Card> Permitted<'a, C> {
         if read.is_err() {
             return Holds::Other;
         }
-        if page == self.old {
+        if *page == self.pages.old {
             return Holds::Old;
         }
-        self.permit.apply(self.layout, sector, self.old);
-        match (page == self.old, self.failed) {
+        match (*page == self.pages.allowed, self.failed) {
             (true, false) => Holds::New,
             (true, true) => Holds::NewUnconfirmed,
             (false, _) => Holds::Other,
@@ -169,9 +183,10 @@ impl<C: Card> SectorIo for Permitted<'_, C> {
             return Err(FormatError::WriteProtected);
         }
         if !self.permit.holds_whole(self.layout, sector, bytes.len()) {
-            self.card.read(sector, self.old)?;
-            let mut allowed = *self.old;
-            let permitted = self.permit.apply(self.layout, sector, &mut allowed) && bytes == allowed;
+            let Compared { old, allowed } = &mut *self.pages;
+            self.card.read(sector, old)?;
+            allowed.copy_from_slice(old);
+            let permitted = self.permit.apply(self.layout, sector, allowed) && bytes == *allowed;
             if !permitted && !cfg!(picture_erase_control_permit_open) {
                 return Err(FormatError::WriteProtected);
             }
@@ -199,7 +214,7 @@ pub enum CountFault {
 
 /// Sets FAT32's free count and next free cluster to "unknown" in both information sectors. A place that does not carry the
 /// marks of such a sector is left alone.
-pub fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Insertions, old: &mut Page, page: &mut Page) -> Result<(), CountFault> {
+pub fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Insertions, pages: &mut Compared, page: &mut Page) -> Result<(), CountFault> {
     if layout.kind != FatKind::Fat32 {
         return Ok(());
     }
@@ -215,7 +230,7 @@ pub fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Inse
             continue;
         }
         page[HINT].fill(0xff);
-        let mut permitted = Permitted::new(card, layout, Permit::Hint { sector }, insertions, old);
+        let mut permitted = Permitted::new(card, layout, Permit::Hint { sector }, insertions, pages);
         // What the sector holds afterwards decides.
         let _ = permitted.write(sector, page);
         match permitted.holds(page) {

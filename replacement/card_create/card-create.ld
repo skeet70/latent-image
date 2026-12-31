@@ -17,5 +17,5 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 ASSERT(SIZEOF(.open_branch) == 4 && SIZEOF(.search_fat) == 4 && SIZEOF(.search_exfat) == 4, "a changed word of stock's open is missing")
-ASSERT(ADDR(.body) + SIZEOF(.body) <= 0xf09594, "the body leaves its piece")
+ASSERT(ADDR(.body) + SIZEOF(.body) <= 0xf08f00, "the body leaves its piece")
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "the unit has other writable statics")
