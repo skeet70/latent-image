@@ -1,6 +1,8 @@
 -- read-ram's session over one to four short windows, read round after round
 -- without a pause until the time is up or a read fails: for words that change
 -- while the camera switches off, where the failed read is the expected end.
+-- Only a failure that the USB provider reports, after a complete round, is
+-- that end.
 --
 -- One round's outgoing frames are durable before the first round; every round
 -- sends the same ones. A round leaves one line in rounds.v1, appended without
@@ -19,6 +21,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Char (isDigit)
 import Data.IORef
 import Data.List (isPrefixOf)
+import Data.Maybe (isNothing)
 import Data.Word (Word64)
 import System.FilePath ((</>))
 import FujiAF.Transport
@@ -62,7 +65,8 @@ watchRamArguments tokens = case tokens of
     outdir [directory] | not (flag directory) = Just (Just directory)
     outdir _ = Nothing
 
-data WatchEnd = TimeUp | ReadFailed String
+-- CallOutstanding is a transfer that never came back. No provider call follows it.
+data WatchEnd = TimeUp | ReadFailed String | CallOutstanding String
   deriving (Eq, Show)
 
 -- watchCleanup holds the cleanup stages that failed. After a failed read the
@@ -72,7 +76,10 @@ data WatchResult = WatchResult { watchRounds :: Int, watchEnd :: WatchEnd, watch
 
 watchRamResultLine :: WatchResult -> String
 watchRamResultLine result = "watch-ram: "++show (watchRounds result)++" complete rounds;end="
-  ++(case watchEnd result of { TimeUp -> "time up"; ReadFailed reason -> "read failed: "++reason })
+  ++(case watchEnd result of
+       TimeUp -> "time up"
+       ReadFailed reason -> "read failed: "++reason
+       CallOutstanding reason -> "call outstanding, cut the supply: "++reason)
   ++(if null (watchCleanup result) then "" else ";cleanup failed: "++show (watchCleanup result))
   ++";no write sent"
 
@@ -136,15 +143,21 @@ runWatchRamCore watch watching clock api dir = do
                          , (P.controlTransfer (P.control 0xd1 (routeReplyBytes size) sid), 12) ]
                        , P.BulkIn input (routeReplyBytes size) )
                      | window <- windows, let size = routeWindowBytes window ]
-          quiet = s { sessionOutcomes = FailingOutcomes }
+      usbFailed <- newIORef False
+      let reported = api { usbTransfer = \packet ms ->
+            usbTransfer api packet ms `catch` \(e::SomeException) -> do
+              when (isNothing (fromException e :: Maybe SomeAsyncException)) (writeIORef usbFailed True)
+              throwIO e }
+          quiet = s { sessionOutcomes = FailingOutcomes, sessionApi = reported }
+          usbReject reason = writeIORef usbFailed True >> P.reject reason
           -- One transfer of a round, without a line for its success.
           transfer packet count = do
             ms <- remaining clock (sessionDeadline s)
             before <- nowNS clock
             (n,bytes) <- dispatchTransfer quiet packet (min ms transferTimeoutMs)
             after <- nowNS clock
-            when (after >= before + fromIntegral transferTimeoutMs*1000000) (P.reject ("dispatch "++show packet++" deadline exceeded"))
-            unless (n == count) (P.reject ("short/partial/oversized transfer: count "++show n++" of "++show count++"; no retry"))
+            when (after >= before + fromIntegral transferTimeoutMs*1000000) (usbReject ("dispatch "++show packet++" deadline exceeded"))
+            unless (n == count) (usbReject ("short/partial/oversized transfer: count "++show n++" of "++show count++"; no retry"))
             pure (after,bytes)
       planTick <- nowNS clock
       recordBatchWithin watchRamJournalCapBytes dir "outgoing-before-dispatch"
@@ -158,18 +171,21 @@ runWatchRamCore watch watching clock api dir = do
               started <- nowNS clock
               if started >= end then pure TimeUp else do
                 samples <- newIORef []
-                outcome <- tryRead $ forM_ requests $ \(window,packets,replyPacket) -> do
+                outcome <- try $ forM_ requests $ \(window,packets,replyPacket) -> do
                   forM_ packets (uncurry transfer)
                   (arrived,bytes) <- transfer replyPacket (routeReplyBytes (routeWindowBytes window))
-                  modifyIORef' samples (++[(window,arrived,bytes)])
-                raw <- readIORef samples
-                values <- mapM (\(window,arrived,bytes) -> do
                   payload <- either (stop ("round-"++show number) bytes) pure
                     (decodeRouteReply (routeWindowAddress window) (routeWindowBytes window) bytes)
-                  pure ("0x"++probeName (routeWindowAddress window),arrived,P.hexBytes payload)) raw
+                  modifyIORef' samples (++[("0x"++probeName (routeWindowAddress window),arrived,P.hexBytes payload)])
+                values <- readIORef samples
                 unless (null values) (line number started values)
                 case outcome of
-                  Left reason -> pure (ReadFailed reason)
+                  Left (e::SomeException) -> do
+                    usb <- readIORef usbFailed
+                    outstanding <- readIORef (sessionUnreturned s)
+                    let reason = takeWhile (/= '\n') (displayException e)
+                    unless (usb && number > 1) (throwIO e)
+                    pure (maybe (ReadFailed reason) (const (CallOutstanding reason)) outstanding)
                   Right () -> do
                     writeIORef completed number
                     when (number == 1) watching
@@ -200,6 +216,3 @@ runWatchRamCore watch watching clock api dir = do
       P.ControlWrite _ _ _ _ bytes -> bytes
       P.BulkOut _ bytes -> bytes
       P.BulkIn _ _ -> []
-    tryRead action = (Right <$> action) `catches`
-      [ Handler (\(e::SomeAsyncException) -> throwIO e)
-      , Handler (\(e::SomeException) -> pure (Left (takeWhile (/= '\n') (displayException e)))) ]
