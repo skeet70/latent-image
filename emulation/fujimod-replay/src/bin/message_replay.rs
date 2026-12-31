@@ -10,7 +10,7 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...\n       message-replay edge PARENT_FFBOOT CONFIGURATION CORRECTION_ELF RECORDING\n       message-replay cost 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT CONFIGURATION UNIT_ELF RECORDING...";
+const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c10|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...\n       message-replay edge PARENT_FFBOOT CONFIGURATION CORRECTION_ELF RECORDING\n       message-replay cost 3c00|3c01|3c0f|3c10|3c11|3c0c|3d00|3d01|3d00-corrections|3d01-corrections|3d02-corrections|3d02 PARENT_FFBOOT CONFIGURATION UNIT_ELF RECORDING...";
 
 const IMAGE5: u32 = 0xbf1a00;
 const RAM_BYTES: usize = 0x2000000;
@@ -314,6 +314,33 @@ const WHITE_BALANCE: Message = Message {
     tones: false,
 };
 
+/// The state of a shot's balance: the question of its frame, its marks and their tick.
+const SHOT_STATE: u32 = 0x16e_cac0;
+/// The colours of the three outputs, the balance's settings and tables, its curves of daylight, the flash's shares, the
+/// limits by light, size and program.
+const SHOT_KEYS: [(u32, u32); 12] = [(0x4a20, 0x4a21), (0x6397, 0x639a), (0x7900, 0x7ca8), (0x7cc2, 0x7eb4), (0x7f90, 0x8038), (0x8052, 0x80d0), (0x81d4, 0x8292), (0x82cf, 0x8660), (0x871c, 0x871e), (0xa59f, 0xa5a1), (0xb0, 0xb1), (0x1_b000, 0x1_c800)];
+const SHOT_BALANCE: Message = Message {
+    command: "3c10",
+    site: "3c10",
+    entry: 0xf4_96d4,
+    extents: SHOT_EXTENTS,
+    pieces: &[RECEIVED, 0x5ffb_6120, 0x16e_c000, 0x16e_d000, 0x16e_e000, 0x16e_f000, 0x16f_0000, COLOURS],
+    ends: &[],
+    compared: &[(RECEIVED, RECEIVED + 252), (SHOT_STATE, SHOT_STATE + 0x2d44)],
+    unlike: &[],
+    unset: None,
+    dropped: None,
+    answer: 0x30,
+    callback: RECEIVED + 0xc,
+    streams: 600,
+    stream: shots,
+    diagnostic: None,
+    tones: false,
+};
+const SHOT_EXTENTS: &[(u32, u32)] = &[(0xf4_96d4, 0xf4_9728), (0xfd_e2dc, 0xfd_e63c), (0xfd_e670, 0xfe_044c), (0xfe_04c4, 0xfe_0694), (0xfe_07ec, 0xfe_170c), (0xfe_1a1c, 0xfe_3cbc), (0xfe_3d70, 0xfe_68dc), (0xfe_6b3c, 0xfe_6cdc)];
+/// Stock's `0x3d02` over the steps that it shares with `0x3c10`.
+const LIVE_BALANCE: Message = Message { command: "3d02-corrections", extents: SHOT_EXTENTS, dropped: None, stream: live_balances, ..BALANCE };
+
 struct Dice(u64);
 impl Dice {
     fn word(&mut self) -> u32 {
@@ -446,6 +473,9 @@ impl Guest {
             // `ldr pc, [pc, #-4]`
             guest.put(entry, &[0xe51ff004, stub])?;
         }
+        // `ldr r0, [pc]; ldr pc, [pc]` around the words, then `ldr r0, [r0]; bx lr`.
+        guest.put(0x743dd8, &[0xe59f_0000, 0xe59f_f000, AGE, STUBS + 0xe08])?;
+        guest.put(STUBS + 0xe08, &[0xe590_0000, 0xe12f_ff1e])?;
         guest.put(END, &[0xeafffffe])?;
         if observed {
             let data: *mut c_void = (&raw const *guest.context).cast_mut().cast();
@@ -476,7 +506,13 @@ impl Guest {
         seen.longest = seen.longest.max(seen.instructions);
         let mut pc = [0; 4];
         self.cpu.read_register(arm::PC, &mut pc)?;
-        if u32::from_le_bytes(pc) != self.stop { *seen.stops.entry(u32::from_le_bytes(pc)).or_default() += 1; }
+        if u32::from_le_bytes(pc) != self.stop {
+            *seen.stops.entry(u32::from_le_bytes(pc)).or_default() += 1;
+            if std::env::var_os("STOPS").is_some() && seen.stops.values().sum::<u32>() <= 3 {
+                let core: Vec<String> = arm::CORE.iter().map(|register| { let mut word = [0; 4]; let _ = self.cpu.read_register(*register, &mut word); format!("{:x}", u32::from_le_bytes(word)) }).collect();
+                eprintln!("STOP {exit:?} {core:?} after {} last {:x?}", seen.instructions, seen.executed.iter().rev().take(3).collect::<Vec<_>>());
+            }
+        }
         let unset = match message.unset { Some((applies, words)) if applies(self)? => words, _ => &[] };
         let memory = message.compared.iter().chain((message.answer != 0).then_some(&(ANSWER, ANSWER + 256))).map(|(from, to)| {
             let mut bytes = self.get(*from, (to - from) as usize)?;
@@ -947,6 +983,98 @@ fn white_balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64
     Ok(true)
 }
 
+/// Milliseconds since a tick, for stock's `0x743dd8`.
+const AGE: u32 = STUBS + 0xe00;
+
+/// The balance's settings as the owner has them, or some of them shifted or drawn anew.
+fn balance_settings(guest: &Guest, images: &Images<'_>, dice: &mut Dice) -> Result<()> {
+    let own = |(from, to): (u32, u32)| &images.configuration[from as usize..to as usize];
+    for range in SHOT_KEYS { guest.bytes(BANK + range.0, own(range))?; }
+    // Which of stock's 24 sets of weights an output takes, and switches.
+    let classes = [0x7cc2, 0x7cc3, 0x7cc4, 0x7cc5, 0x7cc6, 0x7cc7, 0x7e7d, 0x7e7e, 0x8302, 0x8303, 0x833a, 0x833b, 0x7e52, 0x7e53, 0x8450, 0x8451, 0x8456, 0x8457];
+    let switches = [(0x791a, 2), (0x791b, 2), (0x7e79, 2), (0x7e7a, 2), (0x4a20, 2), (0x844b, 2), (0x7cce, 2), (0x7ccf, 2), (0x8449, 2), (0x844a, 2), (0x8052, 3), (0x805c, 4)];
+    if !dice.once_in(3) {
+        for range in SHOT_KEYS {
+            if dice.once_in(2) { continue; }
+            let reach = dice.of(&[1, 3, 12]);
+            let shifted: Vec<u8> = own(range).iter().map(|value| if dice.once_in(3) { (i32::from(*value) + i32::from(dice.around(0, reach))).clamp(1, 255) as u8 } else { *value }).collect();
+            guest.bytes(BANK + range.0, &shifted)?;
+        }
+        for at in classes { guest.bytes(BANK + at, &[if dice.once_in(4) { 0 } else { dice.below(24) as u8 }])?; }
+        for (at, end) in switches { guest.bytes(BANK + at, &[dice.below(end) as u8])?; }
+        for at in (0x7f90..0x7f95).chain(0x8068..0x806d).chain(0x794c..0x7950).chain([0xb0]) { guest.bytes(BANK + at, &[dice.word() as u8])?; }
+        // Where parts are drawn to the curve, how near, how much, and for how long after the marks.
+        guest.bytes(BANK + 0x8053, &[80 + dice.below(80) as u8, 60 + dice.below(80) as u8])?;
+        for at in [0x8055, 0x8057] { guest.bytes(BANK + at, &(dice.below(400) as u16).to_le_bytes())?; }
+        guest.bytes(BANK + 0x8059, &[dice.below(160) as u8])?;
+        guest.bytes(BANK + 0x805a, &(dice.below(3000) as u16).to_le_bytes())?;
+    }
+    guest.put(AGE, &[dice.below(4000)])
+}
+
+/// Shots of one half press: programs, flash and light, over a frame whose parts scatter around one colour.
+fn shots(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    colours(guest, dice)?;
+    let recorded = guest.get(RECEIVED + 0xc, 0xec)?;
+    let statistics = u32::from_le_bytes(recorded[0x6c..0x70].try_into().unwrap());
+    // Which movie the frame's question was for: stock never sets it.
+    guest.put(SHOT_STATE + 0x10c + 0x7c, &[dice.below(6)])?;
+    for _ in 0..CALLS {
+        balance_settings(guest, images, dice)?;
+        let mut payload = recorded.clone();
+        // The callback comes before the request.
+        let mut set = |at: usize, value: &[u8]| payload[at + 4..at + 4 + value.len()].copy_from_slice(value);
+        let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
+        let mode = if dice.once_in(2) { dice.of(&[0, 0, 0x1c, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x39, 0x19]) } else { dice.below(0x3b) };
+        let size = [1 + dice.below(60), 1 + dice.below(60)];
+        let words = [(0x04, mode), (0x08, dice.below(15)), (0x10, dice.below(2)), (0x18, dice.below(15)), (0x24, dice.below(6)), (0x3c, dice.below(6)), (0x40, dice.of(&[1, 3, 0, 2])), (0x44, dice.of(&[0, 0, 0, 1, 1, 2, 3, 4])),
+            (0x48, dice.below(4)), (0x58, dice.below(8)), (0x70, size[0]), (0x74, size[1]), (0x84, dice.below(3)), (0x88, dice.below(2)), (0x8c, dice.below(6)), (0x90, dice.below(7)), (0xa8, dice.below(2)), (0xac, dice.below(4)),
+            (0xd0, dice.below(2)), (0xd4, dice.of(&[0x25, 0x28, 0, 1])), (0xd8, 0)];
+        for (at, value) in words { set(at, &word(value)); }
+        set(0x14, &half(dice.of(&[0, 0, 1, 2])));
+        let fixed = dice.once_in(2);
+        for at in [0x1c, 0x1e, 0x20] { set(at, &half(if fixed { 1 + dice.below(900) as i16 } else { dice.below(3) as i16 })); }
+        set(0x2c, &half(dice.of(&[0, 0, 1, 2, 3])));
+        for at in [0x2e, 0x30, 0x32, 0x34, 0x6c, 0x6e] { set(at, &half(dice.around(400, 600))); }
+        for at in [0x36, 0x38, 0x4c, 0x4e, 0x50, 0x52, 0x54, 0x94, 0x96, 0x98, 0xa6, 0xb0, 0xcc, 0xce] { set(at, &half(dice.around(100, 500))); }
+        if dice.once_in(2) { set(0x54, &half(0)); }
+        for at in (0x9a..0xa6).step_by(2) { set(at, &half(dice.around(0, 500))); }
+        set(0xb2, &[dice.below(101) as u8]);
+        let light = 1 << dice.below(24);
+        for at in (0xb4..0xcc).step_by(4) { set(at, &word(if dice.once_in(12) { 0 } else { light + dice.below(2 * light) })); }
+        guest.bytes(RECEIVED + 0xc, &payload)?;
+        guest.put(RECEIVED + 0xc, &[if dice.once_in(12) { 0 } else { CALLBACK }])?;
+        guest.put(SHOT_STATE + 0x2c10, &[dice.of(&[3, 3, 3, 0, 1, 2])])?;
+        let marked = 1 + dice.below(4);
+        guest.bytes(SHOT_STATE + 0x2c14, &(0..300).map(|_| if dice.once_in(marked) { 0xa0 | dice.below(32) as u8 } else { dice.word() as u8 }).collect::<Vec<_>>())?;
+        guest.put(statistics, &scattered(dice, size[0] * size[1]))?;
+        if !take(format!("stream {seed}, mode {mode:#x}"), guest.call(images.message)?) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// Four planes whose parts of two by two cells have a brightness and a colour of their own around the frame's.
+fn scattered(dice: &mut Dice, size: u32) -> Vec<u32> {
+    let bits = 2 + dice.below(12);
+    let (red, blue) = (30 + dice.below(190) as i32, 30 + dice.below(190) as i32);
+    let reach = dice.of(&[0, 10, 40, 100]);
+    let mut planes = vec![0; 1024];
+    for part in 0..64 {
+        let green = u64::from(size) * u64::from((1 << bits) + dice.below(3 << bits));
+        // About what stock's weights make of a neutral part.
+        let shares = [i32::from(dice.around(red, reach)) * 60, 10_000, i32::from(dice.around(blue, reach)) * 45, 10_000].map(|share| share.max(0) as u64);
+        for cell in [0, 1, 16, 17] {
+            for (plane, share) in shares.into_iter().enumerate() { planes[256 * plane + (part / 8 * 32 + part % 8 * 2 + cell) as usize] = if dice.once_in(400) { 0 } else { (green * share * u64::from(95 + dice.below(10)) / 4_000_000) as u32 }; }
+        }
+    }
+    planes
+}
+
+fn live_balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    balance_settings(guest, images, dice)?;
+    balances(guest, images, dice, seed, take)
+}
+
 fn cases(guest: &Guest, images: &Images<'_>, recorded: &[Vec<Vec<u8>>], take: Take<'_>) -> Result<()> {
     let message = images.message;
     guest.bytes(BANK, images.configuration)?;
@@ -1005,7 +1133,7 @@ fn main() -> ExitCode {
 /// the call, and the code that ran.
 fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     let [name, parent, configuration, recordings @ ..] = arguments else { return Err(USAGE.into()) };
-    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &FLOOR, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &FLOOR, &MEASUREMENT, &CONTRAST, &BALANCE, &SHOT_BALANCE, &LIVE_BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
     let (parent, configuration) = (read(parent)?, read(configuration)?);
     let images = Images { message, parent: &parent, configuration: &configuration, unit: &Elf { sections: Vec::new(), symbols: BTreeMap::new() }, stop: END };
     let calls = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
@@ -1089,7 +1217,7 @@ unsafe fn count(address: u64, _: u32, data: *mut c_void) {
 /// Prints how often each instruction runs over the recorded calls, stock's and then the owned one's.
 fn cost(arguments: &[PathBuf]) -> Result<bool> {
     let [name, parent, configuration, unit, recordings @ ..] = arguments else { return Err(USAGE.into()) };
-    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE, &SHOT_BALANCE, &LIVE_BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
     let (parent, configuration, unit) = (read(parent)?, read(configuration)?, Elf::parse(&read(unit)?)?);
     let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit, stop: END };
     let calls = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
@@ -1125,7 +1253,7 @@ fn report() -> Result<bool> {
         Some((name, stop)) => (name, u32::from_str_radix(stop, 16).map_err(|error| error.to_string())?),
         None => (name, END),
     };
-    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name == message.command).ok_or(USAGE)?;
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE, &SHOT_BALANCE, &LIVE_BALANCE].into_iter().find(|message| name == message.command).ok_or(USAGE)?;
     let (parent, image5, configuration, unit_bytes) = (read(parent)?, read(image5)?, read(configuration)?, read(unit)?);
     let differs = |from: u32, to: u32| parent.get(from as usize..to as usize) != image5.get((from - IMAGE5) as usize..(to - IMAGE5) as usize);
     if let Some((from, _)) = message.extents.iter().find(|(from, to)| differs(*from, *to)) { return Err(format!("the parent is not stock at {from:#x}")); }

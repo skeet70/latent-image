@@ -2,6 +2,7 @@
 //! extent it replaces. They answer through the callback in their requests.
 #![no_std]
 
+mod balance;
 mod colour;
 mod correction;
 mod corrections;

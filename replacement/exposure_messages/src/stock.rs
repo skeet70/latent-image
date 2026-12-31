@@ -1,5 +1,6 @@
-use crate::{colour::{self, Weights}, correction::{self, Limited}, corrections::{self, Areas, Bends, ContrastQuestion, Corrections, Mask, Program}, dynamic, evaluation, faces::{self, Face, FACES}, levels::{Grid, Scale, Sum, Table}, light, settings::{Setting, Settings}, white_balance};
+use crate::{balance::{self, Parts, Question, Seen, State, Tint, Work}, colour::{self, Weights}, correction::{self, Limited}, corrections::{self, Areas, Bends, ContrastQuestion, Corrections, Mask, Program}, dynamic, evaluation, faces::{self, Face, FACES}, levels::{Grid, Scale, Sum, Table}, light, settings::{Setting, Settings}, white_balance};
 use core::{mem::transmute, ptr::read_volatile};
+use xm1_saclac_imaging::capture::{gains::{blend_class, gain_class, GainClass, GainRequest, GainSources, Gains}, ports::Adjustments, AdjustmentKey};
 
 /// The payload in the calculation task's receive buffer: the callback, then the request.
 const PAYLOAD: u32 = 0x16c_2380;
@@ -22,6 +23,14 @@ extern "C" {
     fn xm1_stock_mean_level(amount: u64, offset: i32) -> i32;
     fn xm1_stock_short_mean_level(amount: u32, offset: i32) -> i32;
     fn xm1_stock_shift(plane: *const Grid, exposure: i32);
+    fn xm1_stock_custom_white_balance(source: u32, variant: u32, weights: *mut [u16; 4]);
+    fn xm1_stock_reference(amount: u32, reference: *mut i16) -> i32;
+    fn xm1_stock_rate_class(rate: i32) -> u32;
+    fn xm1_stock_forced_class(setting: u32) -> u32;
+    fn xm1_stock_exposure_level(exposure: u32) -> i32;
+    fn xm1_stock_sensitivity_level(sensitivity: u32, exposure: u32) -> i32;
+    fn xm1_stock_pixels_level(pixels: u32) -> i32;
+    fn xm1_stock_age(tick: u32) -> u32;
     fn xm1_stock_limit(question: *const LimitQuestion, scene: i32, followed: i32, limit: *mut i16, reference: *mut i16, second_limit: *mut i16, record: u32) -> i32;
 }
 
@@ -335,3 +344,128 @@ pub unsafe extern "C" fn xm1_correction_together(list: u32, record: u32, levels:
     let first = unsafe { read_volatile(levels as *const i16) };
     (*own, *share) = faces::together(level as i16, first, unsafe { listed(list, levels, &mut held) }, unsafe { frame(record) }, &Levels);
 }
+
+impl Adjustments for Levels {
+    fn byte(&self, key: AdjustmentKey) -> u8 { self.setting(Setting(key.0)) }
+}
+
+fn triple(class: GainClass, column: i16) -> Weights {
+    let mut weights = [0; 4];
+    unsafe { xm1_stock_white_balance(class.0, i32::from(column) as u32, &mut weights) };
+    let [green, red, blue, _] = weights;
+    Weights { green, red, blue }
+}
+
+fn custom_triple(source: u32, column: i16) -> Weights {
+    let mut weights = [0; 4];
+    unsafe { xm1_stock_custom_white_balance(source, i32::from(column) as u32, &mut weights) };
+    let [green, red, blue, _] = weights;
+    Weights { green, red, blue }
+}
+
+impl GainSources for Levels {
+    fn class_gains(&mut self, class: GainClass, column: i16) -> Gains { let Weights { green, red, blue } = triple(class, column); [green, red, blue] }
+    fn custom_gains(&mut self, source: u32, column: i16) -> Gains { let Weights { green, red, blue } = custom_triple(source, column); [green, red, blue] }
+    fn forced_class(&mut self, setting: u8) -> GainClass { GainClass(unsafe { xm1_stock_forced_class(u32::from(setting)) }) }
+    fn temperature_offset(&mut self) -> u16 { self.standard_film() as u16 }
+}
+
+impl balance::Stock for Levels {
+    #[inline(always)]
+    fn cell(&self, statistics: u32, at: u8) -> [u32; 4] { unsafe { cell(statistics, usize::from(at)) } }
+    fn mark(&self, marks: u32, at: u16) -> u8 { unsafe { read_volatile((marks + u32::from(at)) as *const u8) } }
+    fn age(&self, tick: u32) -> u32 { unsafe { xm1_stock_age(tick) } }
+    fn weights(&self, class: GainClass, column: i16) -> Weights { triple(class, column) }
+    fn custom_weights(&self, source: u32, column: i16) -> Weights { custom_triple(source, column) }
+    fn class(&self, request: &GainRequest) -> GainClass { gain_class(&mut Levels, request) }
+    fn reference(&self, amount: u32) -> u16 {
+        let mut reference = 0;
+        unsafe { xm1_stock_reference(amount, &mut reference) };
+        reference as u16
+    }
+    fn relative(&self, amount: u64, reference: u16) -> i16 { unsafe { xm1_stock_mean_level(amount, i32::from(reference)) as i16 } }
+    fn rate_class(&self, rate: i16) -> u32 { unsafe { xm1_stock_rate_class(i32::from(rate)) } }
+    fn exposure_level(&self, exposure: u32) -> i32 { unsafe { xm1_stock_exposure_level(exposure) } }
+    fn sensitivity_level(&self, sensitivity: u32, exposure: u32) -> i32 { unsafe { xm1_stock_sensitivity_level(sensitivity, exposure) } }
+    fn pixels_level(&self, pixels: u32) -> i32 { unsafe { xm1_stock_pixels_level(pixels) } }
+    fn trace(&self, word: u32) { unsafe { xm1_stock_trace(word) } }
+}
+
+const BALANCE_STATE: u32 = 0x16e_cac0;
+/// Its marks.
+const MARKS: u32 = BALANCE_STATE + 0x2c14;
+
+/// Stock's handler `0xf496d4`.
+#[no_mangle]
+pub extern "C" fn xm1_shot_balance_message() {
+    let callback = unsafe { load(PAYLOAD) };
+    let request = unsafe { &*((PAYLOAD + 4) as *const balance::Request) };
+    let answer = balance::balance(request, unsafe { owned(BALANCE_STATE) }, MARKS, &Levels);
+    unsafe { xm1_stock_trace(0x1401_0000) };
+    if callback != 0 { unsafe { transmute::<usize, extern "C" fn(*const balance::Answer)>(callback as usize)(&answer) }; }
+}
+
+/// `0xfe085c`, also of live view.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_question(request: &balance::Request, question: &mut Question, live: u32) {
+    let seen = if live == 0 { unsafe { owned::<State>(BALANCE_STATE) }.seen(&Levels, MARKS) } else { Seen::LIVE };
+    *question = Question::of(request, live == 1, seen, question, &Levels);
+}
+
+/// `0xfe4304`, also of live view, like the steps after it.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_clear(parts: &mut Parts) { parts.clear(); }
+
+/// `0xfe4340`. Every caller names all parts, the first and the last.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_measure(question: &Question, work: &mut Work, _: u32, _: u32) { work.measure(question, &Levels); }
+
+/// `0xfe4988`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_classify(question: &Question, parts: &mut Parts, _: u32, _: u32) { parts.classify(question, &Levels); }
+
+/// `0xfe4bd4`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_places(question: &Question, parts: &mut Parts, _: u32, _: u32) { parts.weigh_places(question, &Levels); }
+
+/// `0xfe4ea4`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_move(question: &Question, work: &mut Work, _: u32, _: u32) { work.move_to_curve(question, &Levels); }
+
+/// `0xfe65b0`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_draw(question: &Question, work: &mut Work, _: u32, _: u32) { work.draw_to_curve(question, &Levels); }
+
+/// `0xfe52c0`, whose place for the answer lies among the parts.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_first(parts: *mut Parts, centre: *mut Tint) { unsafe { let found = (*parts).first_centre(); *centre = found; } }
+
+/// `0xfe53d0`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_distances(parts: &mut Parts, _: u32, _: u32, mode: u32) { parts.weigh_distances(mode, &Levels); }
+
+/// `0xfe54cc`, like `0xfe52c0`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_second(parts: *mut Parts, centre: *mut Tint) { unsafe { let found = (*parts).second_centre(); *centre = found; } }
+
+/// `0xfe5648`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_reduce(question: &Question, work: &mut Work) { work.reduce(question, &Levels); }
+
+/// `0xfe5c20`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_finish(question: &Question, work: &mut Work) { work.finish(question, &Levels); }
+
+/// `0xfe0ccc`, also of `0xfe170c`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_class(mode: u32, variant: u32, bank: u32, preset: u32, level: i32, variant_set: u32, variant_subset: u32) -> u32 {
+    gain_class(&mut Levels, &GainRequest { mode, variant, bank, preset, level: level as i16, variant_set, variant_subset, ..GainRequest::default() }).0
+}
+
+/// `0xfe0020`, also of `0xfe044c` and `0x7748a4`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_blend_class(mode: u32, variant: u32, sensitivity: u32, preset: u32) -> u32 { blend_class(mode, variant, sensitivity, preset) }
+
+/// `0xfe07ec`, also of `0xfe3d08`.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_balance_marks_ready() { unsafe { owned::<State>(BALANCE_STATE) }.marks_are_ready(); }
