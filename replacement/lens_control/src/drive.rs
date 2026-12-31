@@ -127,9 +127,6 @@ pub(crate) trait Services {
     fn stop_group(&mut self, index: u32) -> u32;
     fn stop_index(&mut self, stop: u32) -> u32;
     fn zoom_known(&mut self, zoom: u32) -> bool;
-    fn zoom_table(&mut self, zoom: u32) -> u32;
-    fn answered_zoom_table(&mut self, zoom: u32) -> u32;
-    fn keep_zoom(&mut self, zoom: u32);
 }
 
 pub(crate) struct Lens<'a, S> { pub(crate) memory: &'static Memory, pub(crate) services: &'a mut S }

@@ -3,6 +3,7 @@
 #![cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 
 mod aim;
+mod bookkeeping;
 mod drive;
 mod focus_requests;
 mod memory;

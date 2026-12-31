@@ -96,7 +96,7 @@ SECTIONS
   .look : { KEEP(*(.text.xm1_lens_look)) } > LOOK
   .attach : { KEEP(*(.text.xm1_lens_attach)) } > ATTACH
   .stop : { KEEP(*(.text.xm1_lens_stop)) } > STOP
-  .front : { *(.text.*6valued*) *(.text.*8identify*) *(.text.*8classify*) *(.text.*9set_class*) *(.text.*6finish*) *(.text.*6attach*) *(.text.*6supply4rest*) *(.text.*10judge_page*) } > FRONT
+  .front : { *(.text.*13leave_cut_off*) *(.text.*11report_lens*) *(.text.*6valued*) *(.text.*8identify*) *(.text.*8classify*) *(.text.*9set_class*) *(.text.*6finish*) *(.text.*6attach*) *(.text.*6supply4rest*) *(.text.*10judge_page*) } > FRONT
   .task : { KEEP(*(.text.xm1_lens_watch_task)) } > MAIN
   .shared : { *(.text .text.* .rodata .rodata.*) } > MAIN
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > MAIN

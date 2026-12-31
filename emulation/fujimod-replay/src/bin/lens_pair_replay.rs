@@ -125,7 +125,10 @@ const MEMORY: [(u32, usize); 27] = [(ROOMS, ROOM_BYTES), (0x95b39c, 4), (MACHINE
     (LOADING + 0xc, 0xc), (LOADING + 0x1c, 8), (LOADING + 0x30, 4), (LOADING + 0x3c, 0x84), (DIRECTORY, DIRECTORY_BYTES)];
 ///
 /// The first is what stock notes of answers that failed, byte 1 of answers 4 and 5 among them.
-const UNSPECIFIED: [(u32, u32); 11] = [(WATCH_STATE + 0x3fc, 0xffff_00ff), (STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0),
+const UNSPECIFIED: [(u32, u32); 14] = [
+    // What a request waits for: stock counts it, and nothing of stock's reads it.
+    (RUNTIME + 0xa0, 0), (RUNTIME + 0xa4, 0), (RUNTIME + 0xa8, 0),
+    (WATCH_STATE + 0x3fc, 0xffff_00ff), (STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0),
     // Of the zoom and the aperture the lens gives two bytes, and stock keeps what lay on its stack beside them.
     (ANSWERS + 4, 0xffff), (ANSWERS + 0x10, 0xffff)];
 

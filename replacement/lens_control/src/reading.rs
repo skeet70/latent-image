@@ -1,4 +1,7 @@
-use crate::drive::{ANSWER, Event, Lens, Mover, Question, Services};
+use crate::aim::Zoomed;
+use crate::bookkeeping::ZoomReading;
+use crate::drive::{ANSWER, Event, Lens, Mover, Question};
+use crate::focus_requests::FocusServices;
 use crate::memory::{OTHER_SIDE, REST};
 use crate::shared::Shared;
 
@@ -9,7 +12,7 @@ const NO_PLACE: i16 = i16::MIN;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Failed;
 
-impl<S: Services> Lens<'_, S> {
+impl<S: FocusServices> Lens<'_, S> {
     fn answer(&mut self, question: Question, event: Event, failed: &Shared<u32>) -> bool {
         self.services.forget_events();
         self.services.ask(question);
@@ -20,7 +23,7 @@ impl<S: Services> Lens<'_, S> {
     fn no_zoom(&mut self) {
         let runtime = self.memory.runtime;
         runtime.zoom.set(0);
-        runtime.zoom_table.set(self.services.zoom_table(0));
+        runtime.zoom_table.set(0);
     }
     #[inline(never)]
     fn take_unknown(&mut self, keep_zoom: bool) {
@@ -29,7 +32,7 @@ impl<S: Services> Lens<'_, S> {
         for (kept, answer) in runtime.unknown.iter().zip(unknown) { kept.set(answer.get()); }
         if unknown[0].get() != 0 {
             self.no_zoom();
-            if keep_zoom { self.services.keep_zoom(0); }
+            if keep_zoom { self.keep_zoom(0); }
         }
         if unknown[1].get() != 0 { runtime.place.set(0); }
         if unknown[2].get() != 0 { runtime.aperture.set(0); }
@@ -80,11 +83,11 @@ impl<S: Services> Lens<'_, S> {
         let zoom = answers.zoom.get() & 0xff;
         if !self.services.zoom_known(zoom) {
             self.no_zoom();
-            return self.services.keep_zoom(0);
+            return self.keep_zoom(0);
         }
         runtime.zoom.set(zoom);
         runtime.zoom_read.set(zoom);
-        let table = self.services.answered_zoom_table(zoom);
+        let table = if self.services.zoom_has_parts() { self.split(ZoomReading::answered(self.memory.answers.zoom.get())).table } else { Zoomed::word(zoom, 0) };
         runtime.zoom_table.set(table);
         runtime.zoom_table_read.set(table);
     }

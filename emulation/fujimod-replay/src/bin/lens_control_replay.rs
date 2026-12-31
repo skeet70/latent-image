@@ -85,25 +85,27 @@ const ZOOM_INDEX: u32 = 0x76d9c8;
 const COPYING: [u32; 2] = [0x7235d8, 0x7236b0];
 /// What the calculations want of the focus: no distance, the distance, whether there is one, its width and its kind.
 const WANTS: [u32; 5] = [0x7503ec, 0x74f9a4, 0x74fa2c, 0x74e648, 0x74fc64];
-const MOVES_TOGETHER: u32 = 0x768bbc;
-/// Tell the rest of the camera that a group of the lens is taken, and that it is free.
-const ANNOUNCE: [u32; 2] = [0x7677c0, 0x767830];
+/// Tell the rest of the camera that a group of the lens is taken and free, that the camera is busy with it, and that it is not.
+const GROUPS: [u32; 4] = [0x740d3c, 0x740d50, 0x74046c, 0x740404];
+/// Tells the picture's data the zoom.
+const TELL_ZOOM: u32 = 0x740b18;
+/// Tells the display where the focus goes.
+const SHOW_PLACE: u32 = 0x76fb00;
+const READ_ZOOM: u32 = 0x744d3c;
+/// Notes which lens it is.
+const KEEP_LENS: u32 = 0x744cc4;
+/// Which drives go alone: eight words for each of 11 kinds, for two ways of the camera.
+const ALONE: u32 = 0x818b00;
+/// How much of a start its asker knows. Stock has two words for the state after its first answer, ours one.
+const TOLD_START: u32 = 0x955e8c;
 /// The lens's tables that a start asks, with the number of words each takes from the stack. They run themselves.
-const ASKED: [(u32, usize); 8] = [(ENDS_REQUEST[0], 0), (TELL_STAGE, 0), (TAKE_REQUEST, 0), (0x74bdd4, 14), (0x7670c0, 2), (0x748730, 2), (0x74b5fc, 6), (0x74a76c, 0)];
-/// Tells the other machine of the start, and takes the request's askers.
-const TELL_STAGE: u32 = 0x766804;
-const TAKE_REQUEST: u32 = 0x767ae4;
+const ASKED: [(u32, usize); 5] = [(0x74bdd4, 14), (0x7670c0, 2), (0x748730, 2), (0x74b5fc, 6), (0x74a76c, 0)];
 /// Where stock's start and ours ask them from.
 const ASKERS: std::ops::Range<u32> = MINE;
-/// Tells the display where the focus goes.
-const AIM: u32 = 0x766fc4;
 /// Whether the lens is the one whose place was kept.
 const SAME_LENS: u32 = 0x744ce0;
-/// Whether the focus moves whatever the aperture does, by the class of a drive and the groups.
-const GOES_ALONE: [u32; 3] = [0x767c10, 0x766e20, 0x767b7c];
 const RECEIVE: u32 = 0x725318;
-/// Tells the picture's data the zoom, and whether the zoom goes first.
-const NOTE_ZOOM: u32 = 0x767dfc;
+/// Whether the zoom goes first.
 const ZOOM_FIRST: u32 = 0x74e5c0;
 /// Ends what came at the wrong time. For the requests that ours leaves out it is all that happens.
 const REJECT: u32 = 0x7675e8;
@@ -122,14 +124,11 @@ const WAY_IN_LIMITS: u32 = 0x74baf4;
 const MINE: std::ops::Range<u32> = 0x75e000..0x76f400;
 /// [`GOOD_PLACES`] itself: its first instruction and a jump to its second.
 const NESTED: u32 = END + 0x300;
-/// Moves the aperture of request `0x4213`.
-const MOVE_APERTURE: u32 = 0x76d884;
-/// Ends a request, and a wait.
-const ENDS_REQUEST: [u32; 2] = [0x76736c, 0x767200];
 /// Stock's note of a request that does not fit. Ours makes none.
 const MISFIT: u32 = 0x7420b4;
-const SERVICES: [u32; 56] = [RECEIVE, GOES_ALONE[2], NOTE_ZOOM, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOES_ALONE[0], GOES_ALONE[1], GOOD_PLACES, WAY_IN_LIMITS, TOLD, MOVE_APERTURE, ENDS_REQUEST[1], MISFIT, SAME_LENS, AIM, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], MOVES_TOGETHER, ANNOUNCE[0], ANNOUNCE[1], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM,
-    ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154];
+const SERVICES: [u32; 54] = [
+    RECEIVE, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MISFIT, SAME_LENS, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM, ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154, GROUPS[0], GROUPS[1], GROUPS[2], GROUPS[3], TELL_ZOOM, SHOW_PLACE, READ_ZOOM, KEEP_LENS,
+];
 
 /// The states of the machines of requests `0x4202` and `0x4203`, and the requests with their askers.
 const MACHINES: u32 = 0x957060;
@@ -165,7 +164,7 @@ const PLACING: [u32; 8] = [4, 6, 7, 9, 0x33, 0x38, 0x40, 0x45];
 fn event(random: &mut Random) -> u32 { if random.one_in(12) { return random.pick(&LEFT_OUT); } match random.below(3) { 0 => random.pick(&DRIVING), 1 => random.pick(&PLACING), _ => random.pick(&EVENTS) } }
 const EVENTS: [u32; 48] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1c, 0x1d, 0x1e, 0x20, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3c, 0x3f, 0x40, 0x41, 0x45, 0x46, 0x4c, NOT_MINE];
 /// Whether lens control's machines drive the focus here, and not an order straight to it.
-fn by_machine(entry: u32) -> bool { matches!(entry, START_NEW | TASK | WHOLE) || focus_machine(entry).is_some() }
+fn by_machine(entry: u32) -> bool { matches!(entry, START_NEW | TASK | WHOLE | ALONG_EVENT) || focus_machine(entry).is_some() }
 fn focus_machine(entry: u32) -> Option<&'static Machine> { FOCUS_MACHINES.iter().find(|machine| machine.entry == entry) }
 /// The machine of the aperture along with a drive.
 const ALONG_EVENT: u32 = 0x766228;
@@ -290,12 +289,9 @@ unsafe fn asked(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
     let found = (|| -> Result<()> {
         if !ASKERS.contains(&get(cpu, arm::CORE[14])?) { return Ok(()); }
-        // Stock marks a room as taken with the same function.
-        if address == u64::from(ENDS_REQUEST[0]) && get(cpu, arm::CORE[1])? != 0 { return Ok(()); }
         let (at, count) = ASKED.into_iter().find(|(at, _)| u64::from(*at) == address).ok_or("no table")?;
         let mut given = (0..4).map(|index| get(cpu, arm::CORE[index])).collect::<Result<Vec<_>>>()?;
         given.extend(words(cpu, get(cpu, arm::CORE[13])?, 4 * count)?);
-        given.truncate(match at { TELL_STAGE => 2, TAKE_REQUEST | 0x76736c => 1, _ => given.len() });
         for word in &mut given { if (END..END + 0x20000).contains(word) { *word = 0; } }
         state.effects.push(Effect::Tables(at, given));
         Ok(())
@@ -317,17 +313,16 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
         MASK => { state.masked = true; answer(0x13) }
         UNMASK => if std::mem::take(&mut state.masked) { Ok(()) } else { Err("changes the deadline with interrupts on".into()) },
         LOG | 0x7235d8 | 0x7236b0 | MISFIT => Ok(()),
-        _ if GOES_ALONE.contains(&at) => { let asked = [argument(0)?, argument(1)?]; state.effects.push(Effect::Announce(at, asked)); answer(u32::from((asked[0] + lens.ticks) % 3 == 0)) }
-        MOVE_APERTURE => { state.effects.push(Effect::Announce(at, [0; 2])); Ok(()) }
-        _ if at == ENDS_REQUEST[1] => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
+        _ if GROUPS.contains(&at) => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); answer(0) }
+        TELL_ZOOM => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
+        SHOW_PLACE => { state.effects.push(Effect::Tables(at, vec![argument(0)?, argument(1)?, argument(2)?, argument(3)?, words(cpu, get(cpu, arm::CORE[13])?, 4)?[0]])); Ok(()) }
+        READ_ZOOM => put(cpu, argument(0)?, &[lens.zoom[0], lens.zoom[1]]),
+        KEEP_LENS => { state.effects.push(Effect::Announce(at, [0; 2])); cpu.write_memory(u64::from(argument(0)?), &[0x5e; 18]) }
         0x742154 => cpu.write_memory(u64::from(argument(0)?), &vec![argument(1)? as u8; argument(2)? as usize]),
         CURRENT_TASK => answer(0x32),
         NOTE_TIME => { put(cpu, argument(0)?, &[0x1234])?; answer(0) }
         SINCE => answer(lens.ticks * 40),
         SAME_LENS => answer(u32::from(argument(0)? == RUNTIME + 0x120 && lens.ticks % 3 != 0)),
-        MOVES_TOGETHER => answer(lens.at_rest ^ 1),
-        AIM => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
-        _ if ANNOUNCE.contains(&at) => { state.effects.push(Effect::Announce(at, [argument(0)?, argument(1)?])); answer(0) }
         // They take the request as their argument, so another one gives another answer.
         _ if let Some(which) = WANTS.iter().position(|want| *want == at) => answer(lens.wants[which] ^ (argument(0)? & 1) * u32::from(which == 1)),
         PHASE => answer(if lens.gone_after.is_some_and(|answers| state.answered > answers) { 0 } else { lens.phase }),
@@ -363,7 +358,6 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
             answer(0)
         }
         _ if (TOLD - 4..=TOLD + 12).contains(&at) => { let told = (0..(at + 8 - TOLD) / 4).map(|index| argument(index as usize)).collect::<Result<_>>()?; state.effects.push(Effect::AskerTold(told)); Ok(()) }
-        NOTE_ZOOM => { state.effects.push(Effect::Announce(at, [argument(1)?, 0])); Ok(()) }
         ZOOM_FIRST => answer(lens.ticks & 1),
         RECEIVE => {
             if [argument(0)?, argument(2)?] != [0x32, u32::MAX] { return Err("receives otherwise".into()); }
@@ -513,7 +507,7 @@ impl Guest {
             0xeaff_fff7, // b to mov r0, r4
         ])?;
         if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
-        let image = [(RUNTIME, 0x150), (ANSWERS, 0x98), (MOVEMENTS, 0x28), (APERTURE_KIND, 4), (0x914e00, 0x100), (VERSION, 4), (CONTEXT, 4), (MACHINES, 0x24), (JOBS, 0x5ac), (SLEPT, 0x1c), (0x97430c, 0x10), (0x955e8c, 0x10), (0x95ca44, 0x10), (0x96e044, 0x10), (0x95b39c, 0x10), (bank + TABLES.0, TABLES.1)].into_iter().map(|(at, bytes)| Ok((at, words(&*cpu, at, bytes)?))).collect::<Result<_>>()?;
+        let image = [(ALONE, 0x2c0), (RUNTIME, 0x150), (ANSWERS, 0x98), (MOVEMENTS, 0x28), (APERTURE_KIND, 4), (0x914e00, 0x100), (VERSION, 4), (CONTEXT, 4), (MACHINES, 0x24), (JOBS, 0x5ac), (SLEPT, 0x1c), (0x97430c, 0x10), (0x955e8c, 0x10), (0x95ca44, 0x10), (0x96e044, 0x10), (0x95b39c, 0x10), (bank + TABLES.0, TABLES.1)].into_iter().map(|(at, bytes)| Ok((at, words(&*cpu, at, bytes)?))).collect::<Result<_>>()?;
         Ok(Self { deepest: 0, cpu, state, _context: context, bank, image, _ram: ram })
     }
     fn run(&mut self, entry: u32, arguments: [u32; 8]) -> Result<u32> {
@@ -571,7 +565,13 @@ impl Guest {
         let nothing = !matches!(step, Step::Call { .. }) || NOTHING.contains(&entry);
         let state = self.state.get_mut();
         if !state.pending.is_empty() { return Err(format!("{entry:x} leaves an answer unread")); }
-        Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events & !PIN_FREE == 0, runtime: words(&*self.cpu, RUNTIME, 0x150)?, answers: self.answers()? }))
+        Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events & !PIN_FREE == 0, runtime: self.runtime()?, answers: self.answers()? }))
+    }
+    /// Without the three words in which stock counts what a request waits for. Nothing of stock's reads them.
+    fn runtime(&self) -> Result<Vec<u32>> {
+        let mut runtime = words(&*self.cpu, RUNTIME, 0x150)?;
+        runtime[0xa0 / 4..0xac / 4].fill(0);
+        Ok(runtime)
     }
     /// Without the failures of orders: stock has a word for each kind, ours one for all.
     fn answers(&self) -> Result<Vec<u32>> {
@@ -581,6 +581,7 @@ impl Guest {
         answers.extend(words(&*self.cpu, MACHINES, 0x24)?);
         answers.extend(words(&*self.cpu, ALONG, 4)?);
         answers.extend(words(&*self.cpu, JOBS, 0x5ac)?);
+        answers.push(match words(&*self.cpu, TOLD_START, 4)?[0] & 0xffff { 2 => 1, told => told });
         Ok(answers)
     }
     /// The lens's travel as stock's own function gives it: the lowest and the highest place of its two halves, with margins.
@@ -623,7 +624,7 @@ fn case(index: usize) -> Case {
     for at in [0x80, 0x84] { words.push((RUNTIME + at, random.below(0x40).wrapping_sub(0x20) & 0xffff | random.below(0x40) << 16)); }
     words.extend([(JOBS + 0x588, random.below(8)), (JOBS + 0x58c, random.below(8) << 16 | random.below(3)), (JOBS + 0x590, random.below(2)), (JOBS + 0x530, random.below(3))]);
     words.push((CONTEXT, random.below(2) << 8));
-    words.push((VERSION, random.pick(&[0, 0xa1a2, 0xffff, 0x2525]) << 16));
+    words.push((VERSION, random.pick(&[0, 0xc7, 0xc8, 0xa1a2, 0xffff, 0x2525]) << 16));
     words.push((NEW, random.below(3) | random.below(2) << 16));
     let maybe = |random: &mut Random, count: u64, value: u32| if random.one_in(count) { 0 } else { value };
     words.extend([(JOBS + 0x8c, maybe(&mut random, 4, ASKER)), (RUNTIME + 0x88, maybe(&mut random, 4, ASKER)), (JOBS + 0x74, maybe(&mut random, 4, ASKER)), (JOBS + 0x78, maybe(&mut random, 4, ASKER)), (RUNTIME + 0xc4, ASKER), (RUNTIME + 0xc8, ASKER), (JOBS + 0x90, random.below(2)), (RUNTIME + 0x148, if random.one_in(2) { 0x8000_0000 } else { random.below(0x2000) }), (RUNTIME + 0xb0, random.below(2))]);
@@ -631,7 +632,7 @@ fn case(index: usize) -> Case {
     // Request `0x420b` with its drive, and the aperture along with it.
     let distance = random.below(0x200).wrapping_sub(0x100);
     words.extend([(ALONG, random.below(2)), (RUNTIME + 0xb0, random.below(2)), (JOBS + 0x1ec, maybe(&mut random, 4, ASKER)), (JOBS + 0x1f0, distance & 0xffff), (JOBS + 0x1f4, random.below(3)),
-        (JOBS + 0x1fc, random.below(3)), (JOBS + 0x200, random.pick(&[0, 1, 5, 9, 10, 11, 23])), (JOBS + 0x204, random.below(4)), (JOBS + 0x344, random.pick(&[0, 1, 1, ASKER])), (JOBS + 0x34c, maybe(&mut random, 3, ASKER)), (JOBS + 0x360, random.below(12))]);
+        (JOBS + 0x1fc, random.below(3)), (JOBS + 0x200, random.pick(&[0, 1, 5, 6, 7, 9, 10, 11, 23])), (JOBS + 0x204, random.below(4)), (JOBS + 0x344, random.pick(&[0, 1, 1, ASKER])), (JOBS + 0x34c, maybe(&mut random, 3, ASKER)), (JOBS + 0x360, random.below(12))]);
     // The other focus requests with their drives.
     let mut states = [0; 17];
     for machine in &FOCUS_MACHINES { states[machine.slot] = if random.one_in(3) { 0 } else { random.pick(machine.states) }; }
@@ -654,14 +655,22 @@ fn case(index: usize) -> Case {
     words.extend([(JOBS + 0x13c, maybe(&mut random, 4, TOLD + 8)), (JOBS + 0x140, random.pick(&[0, 1, 5, 0x63, 0x64, u32::MAX])), (JOBS + 0x144, random.below(0x1000)), (JOBS + 0x14c, u32::from(random.one_in(3))), (RUNTIME + 0x2c, random.below(2)), (RUNTIME + 0x10, random.below(0x100)), (RUNTIME + 0x14, random.below(0x100)), (RUNTIME + 0x18, random.below(0x1000))]);
     words.extend([(JOBS + 0x2c8, maybe(&mut random, 4, ASKER)), (JOBS + 0x2cc, [0, random.below(0x80), random.below(0x80).wrapping_neg()][random.below(3) as usize] & 0xffff | near(&mut random) << 16), (JOBS + 0x2d0, near(&mut random)), (JOBS + 0x2d4, random.below(0x18))]);
     // The askers of what ours leaves out.
-    for at in [0x3a4, 0x3a8, 0x3d0, 0x428, 0x454, 0x480, 0x4d8, 0x504] { words.push((JOBS + at, 0)); }
+    for at in [0x3a4, 0x3d0, 0x428, 0x454, 0x480, 0x4d8, 0x504] { words.push((JOBS + at, maybe(&mut random, 4, ASKER))); }
+    // The start's asker, the aperture along with a drive, and which drives go alone.
+    words.extend([(JOBS + 0x60, maybe(&mut random, 4, TOLD + 8)), (JOBS + 0x68, random.below(0x100)), (JOBS + 0x90, random.below(4)), (JOBS + 0x2dc, random.below(0x40)), (JOBS + 0x350, random.below(0x40)), (JOBS + 0x354, random.below(3)), (JOBS + 0x35c, random.below(3)), (TOLD_START, random.below(4))]);
+    for at in [8, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c] { words.push((RUNTIME + at, random.below(0x100))); }
+    for _ in 0..6 { words.push((ALONE + 4 * random.below(0xb0), random.pick(&[0, 1, 3]))); }
     words.extend([(JOBS + 0x210, random.below(2)), (JOBS + 0x218, maybe(&mut random, 4, ASKER)), (JOBS + 0x21c, random.below(0x200).wrapping_sub(0x100) & 0xffff), (JOBS + 0x220, random.below(0x1_0000)), (JOBS + 0x224, random.below(3)), (JOBS + 0x22c, random.below(3)),
-        (JOBS + 0x230, random.pick(&[0, 1, 5, 9, 10, 11, 23])), (JOBS + 0x234, random.below(4)), (JOBS + 0x23c, random.below(2)), (JOBS + 0x244, random.below(0x1_0000))]);
+        (JOBS + 0x230, random.pick(&[0, 1, 5, 6, 7, 9, 10, 11, 23])), (JOBS + 0x234, random.below(4)), (JOBS + 0x23c, random.below(2)), (JOBS + 0x244, random.below(0x1_0000))]);
     words.extend([(JOBS + 0x29c, maybe(&mut random, 4, ASKER)), (JOBS + 0x2a0, random.below(4)), (JOBS + 0x2a4, random.below(0x2000)), (JOBS + 0x2ac, near(&mut random) | near(&mut random) << 16), (JOBS + 0x2b0, random.below(3)), (JOBS + 0x2b4, random.below(0x18)), (JOBS + 0x2bc, random.below(0x100))]);
     words.extend([(JOBS + 0x2f4, maybe(&mut random, 4, TOLD + 4)), (JOBS + 0x2f8, random.below(0x2000)), (JOBS + 0x2fc, random.below(0x18))]);
     let tick = random.next() as u32;
     let mut settings = vec![(GEAR_PLAY, random.pick(&[0, 3, 9]) as u8), (0x88ef, if random.one_in(2) { 0xf1 } else { random.below(0x100) as u8 }), (RATE_SHIFT, random.below(5) as u8), (ZOOM_COUNT, random.pick(&[1, 1, 4, 100]) as u8)];
     settings.extend((0..0x40).map(|stop| (STOP_CLASS + stop, random.below(4) as u8)));
+    // The bounds of the lens's warmth, the voltage, and what lets two groups move at once.
+    settings.extend([(0x3e15a1, random.below(20).wrapping_sub(8) as u8), (0x3e15df, (30 + random.below(30)) as u8), (0x3e15a2, random.below(6) as u8), (0x3e00b0, random.pick(&[0, 1, 1]) as u8)]);
+    for key in [0x4071, 0x4073] { settings.extend([(key, random.below(0x100) as u8), (key + 1, random.below(8) as u8)]); }
+    for key in (0x3e00b2..0x3e00be).step_by(2) { settings.extend([(key, random.below(0x100) as u8), (key + 1, random.below(3) as u8)]); }
     settings.push((STOP_COUNT, random.pick(&[0, 1, 8, 31]) as u8));
     let without = random.one_in(20);
     if without || random.one_in(3) {
@@ -767,7 +776,7 @@ fn expected(step: Step, known: &Known, counts: &mut Counts) -> Option<Outcome> {
 }
 fn polled_fails(step: Step, known: &Known) -> bool {
     let effects = known.outcome.iter().flat_map(|outcome| &outcome.effects);
-    matches!(step, Step::Call { entry: APERTURE_TO, .. }) && !effects.clone().any(|effect| *effect == Effect::AwaitRelease(true)) && effects.clone().any(|effect| *effect == Effect::AwaitRelease(false))
+    (matches!(step, Step::Call { entry: APERTURE_TO, .. }) || matches!(step, Step::Call { entry, .. } if by_machine(entry)) && known.outcome.as_ref().and_then(drive) == Some(1)) && !effects.clone().any(|effect| *effect == Effect::AwaitRelease(true)) && effects.clone().any(|effect| *effect == Effect::AwaitRelease(false))
 }
 
 /// The movement a request begins, as its place in `Open`.
@@ -780,7 +789,7 @@ struct Open { began: [Option<u32>; 3], pin: Option<usize>, asks: [Asks; 3] }
 #[derive(Clone, Copy, Default)]
 enum Asks { #[default] Nobody, Asker, Machine(u16) }
 fn told_machine(mover: usize, request: u16) -> Effect {
-    if mover == START { told_start() } else { Effect::Post { task: 0x32, request, sender: 0x32, asks: false, commands: vec![0] } }
+    if mover == START { told_start() } else { Effect::Post { task: 0x32, request, sender: 0x32, asks: false, commands: if request == 0x4240 { Vec::new() } else { vec![0] } } }
 }
 /// The event for a movement that waits for its turn at the pin.
 const PIN_FREE: u32 = 0x80;
@@ -814,7 +823,7 @@ fn noted_drive(guest: &Guest, before: &[u32], tick: u32, step: Step, expected: &
 }
 fn drive(outcome: &Outcome) -> Option<usize> { outcome.effects.iter().find_map(|effect| match effect { Effect::Post { request, .. } => drives(*request), _ => None }) }
 /// Stock's functions that tell the task of a focus drive's end, with their messages.
-const TELLERS: [(u32, u16); 6] = [(0x76ed78, 0x4233), (0x76ee7c, 0x4234), (0x76ef04, 0x4235), (0x76fec8, 0x4236), (0x76ef74, 0x4237), (0x76ee0c, 0x4238)];
+const TELLERS: [(u32, u16); 7] = [(0x76f044, 0x4240), (0x76ed78, 0x4233), (0x76ee7c, 0x4234), (0x76ef04, 0x4235), (0x76fec8, 0x4236), (0x76ef74, 0x4237), (0x76ee0c, 0x4238)];
 fn told_start() -> Effect { Effect::Post { task: 0x32, request: 0x424c, sender: 0x32, asks: false, commands: Vec::new() } }
 /// The deadline: the fault path's word holds the earliest one under way, 300 ticks after its movement began, and each
 /// movement has a timer of 3,200 ms. Which movements are under way comes from stock's effects.
@@ -967,9 +976,9 @@ fn stock_run(guest: &mut Guest, case: &Case) -> Result<Vec<Known>> {
         let travel = if matches!(step, Step::Call { entry: FOCUS_BY | FOCUS_AT_RATE, .. }) || matches!(step, Step::Call { entry, .. } if by_machine(*entry)) { guest.travel()? } else { None };
         let waiting = words(&*guest.cpu, MOVEMENTS, 40)?;
         let place = i32::from(words(&*guest.cpu, PLACE, 4)?[0] as i16);
-        let before = [words(&*guest.cpu, RUNTIME, 0x150)?, guest.answers()?];
+        let before = [guest.runtime()?, guest.answers()?];
         let outcome = match step {
-            Step::Call { entry, arguments } if REFUSED.contains(entry) => Some(Outcome { result: Some(0), effects: vec![Effect::AskerCalled; usize::from(arguments[0] != 0)], forgets: false, runtime: words(&*guest.cpu, RUNTIME, 0x150)?, answers: guest.answers()? }),
+            Step::Call { entry, arguments } if REFUSED.contains(entry) => Some(Outcome { result: Some(0), effects: vec![Effect::AskerCalled; usize::from(arguments[0] != 0)], forgets: false, runtime: guest.runtime()?, answers: guest.answers()? }),
             Step::Call { entry: WHOLE, arguments } if LEFT_OUT.contains(&arguments[0]) => {
                 let mut outcome = guest.step(Step::Call { entry: REJECT, arguments: *arguments }, lens)?;
                 if let Some(outcome) = &mut outcome { outcome.result = Some(2); }
@@ -1012,7 +1021,7 @@ fn compare(guest: &mut Guest, case: &Case, stock: &[Known], counts: &mut Counts)
         }
         if let (Some(ours), Some(expected)) = (&ours, &expected) {
             if ours.result != expected.result { return Some((index, format!("result {:x?}, not {:x?}", ours.result, expected.result))); }
-            if expected.forgets && !ours.forgets { return Some((index, "leaves events".into())); }
+            if expected.forgets && !ours.forgets { return Some((index, format!("leaves events after {:x?}", expected.effects))); }
             if ours.effects != expected.effects { return Some((index, format!("effects {:x?}, not {:x?}", ours.effects, expected.effects))); }
             for (name, ours, expected) in [("state", &ours.runtime, &expected.runtime), ("answers", &ours.answers, &expected.answers)] {
                 if let Some(at) = (0..ours.len()).find(|at| ours[*at] != expected[*at]) { return Some((index, format!("{name}+{:x}: {:x}, not {:x}", 4 * at, ours[at], expected[at]))); }

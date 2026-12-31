@@ -43,46 +43,30 @@ xm1_lens_stop_index = 0x746804;
 xm1_lens_stop_number = 0x746834;
 xm1_lens_order_class = 0x748018;
 xm1_lens_zoom_known = 0x74a214;
-xm1_lens_zoom_table = 0x74a740;
 xm1_lens_travel = 0x74b05c;
-xm1_lens_keep_zoom = 0x767ac8;
-xm1_lens_iris_first = 0x768788;
-xm1_lens_iris_next = 0x7687f8;
-xm1_lens_zoom_parts = 0x7689c0;
 xm1_lens_zoom_index = 0x76d9c8;
-xm1_lens_take_request = 0x767ae4;
-xm1_lens_forget_wants = 0x768938;
-xm1_lens_moves_together = 0x768bbc;
-xm1_lens_tell_stage = 0x766804;
-xm1_lens_announce = 0x7677c0;
-xm1_lens_announce_end = 0x767830;
-xm1_lens_watch_values = 0x767eac;
-xm1_lens_finish = 0x76d5e0;
-xm1_lens_keep_place = 0x768040;
-xm1_lens_aim = 0x766fc4;
+xm1_lens_told = 0x955e8c;
+xm1_lens_taken = 0x740d3c;
+xm1_lens_free = 0x740d50;
+xm1_lens_busy = 0x74046c;
+xm1_lens_idle = 0x740404;
+xm1_lens_goes_alone = 0x74ca40;
+xm1_lens_tell_zoom = 0x740b18;
+xm1_lens_show_place = 0x76fb00;
+xm1_lens_read_zoom = 0x744d3c;
+xm1_lens_keep_lens = 0x744cc4;
 xm1_lens_same_lens = 0x744ce0;
 xm1_lens_jobs = 0x95dc24;
 xm1_lens_along = 0x95b39c;
-xm1_lens_class_goes_alone = 0x767c10;
-xm1_lens_kind_goes_alone = 0x766e20;
-xm1_lens_watch_zoom_by = 0x767e84;
-xm1_lens_split_zoom = 0x74a2f0;
-xm1_lens_note_zoom = 0x767dfc;
 xm1_lens_zoom_first = 0x74e5c0;
 xm1_lens_zoom_places = 0x747b50;
 xm1_lens_with_play = 0x747aac;
 xm1_lens_rate_for = 0x74a900;
-xm1_lens_aperture_goes_alone = 0x767b7c;
-xm1_lens_refuse_left_out = 0x7675e8;
 xm1_lens_receive = 0x725318;
 xm1_lens_inbox = 0x972e94;
 xm1_lens_rooms = 0x95dc24;
 xm1_lens_good_places = 0x74bd64;
 xm1_lens_way_in_limits = 0x74baf4;
-xm1_lens_move_aperture = 0x76d884;
-xm1_lens_end_request = 0x76736c;
-xm1_lens_forget_wait = 0x767200;
-xm1_lens_way = 0x76dad4;
 xm1_lens_place_for_scale = 0x74a76c;
 xm1_lens_wanted_place = 0x7670c0;
 xm1_lens_far_place = 0x748730;
@@ -199,7 +183,7 @@ SECTIONS
   .span : { KEEP(*(.text.xm1_lens_span)) } > SPAN
   .task : { KEEP(*(.text.xm1_lens_control_task)) } > TASK
   .to_scale : { KEEP(*(.text.xm1_lens_to_scale)) } > TO_SCALE
-  .focus_requests : { *(.text._RN*14focus_requests*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
+  .focus_requests : { *(.text._RN*11begin_start*) *(.text._RN*14focus_requests*) *(.text._RN*11bookkeeping*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
   .aim_at : { KEEP(*(.text.xm1_lens_aim_at)) *(.text._RN*3aim*) } > AIM_AT
   .along_event : { KEEP(*(.text.xm1_lens_along_event)) } > ALONG_EVENT
   .forget_along : { KEEP(*(.text.xm1_lens_forget_along)) } > FORGET_ALONG
@@ -208,7 +192,7 @@ SECTIONS
   .start_again : { KEEP(*(.text.xm1_lens_start_again)) *(.text._RN*9over_with*) } > START_AGAIN
   .start : { *(.text._RN*11start_event*) *(.text._RN*9place_now*) } > START
   .range : { *(.text._RN*5stock5range) } > RANGE
-  .places : { *(.text._RN*17go_to_first_place*) *(.text._RN*11begin_start*) } > PLACES
+  .places : { *(.text._RN*17go_to_first_place*) } > PLACES
   .same_76a1d8 : { KEEP(*(.text.xm1_lens_same_76a1d8)) } > SAME_76A1D8
   .switch_100 : { KEEP(*(.text.xm1_lens_switch_100)) } > SWITCH_100
   .nothing_76a20c : { KEEP(*(.text.xm1_lens_nothing_76a20c)) } > NOTHING_76A20C

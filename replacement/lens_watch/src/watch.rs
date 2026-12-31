@@ -156,6 +156,8 @@ pub(crate) trait Services: Pins {
     fn forget_value(&mut self, value: Value);
     fn note_error(&mut self, bytes: *const u8);
     fn stop_stabilizer(&mut self);
+    /// A movement did not end in time, and the lens has lost its supply until the next start of the camera.
+    fn cut_off(&mut self) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +243,7 @@ impl<S: Services> Watching<'_, S> {
             Request::USE_TABLES if state == State::Polled => { self.enter(State::Ready); self.services.ask(Ask::UseTables); }
             Request::ANSWER if state == State::Attaching => self.identify(),
             Request::ANSWER if ready => self.valued(),
+            Request::PRESENT if self.services.cut_off() => {}
             Request::PRESENT => { self.memory.public.attached.set(1); self.services.key(Key::PRESENT); }
             Request::REMOVED => self.removed(),
             Request::PULLED if state == State::Attaching => self.pulled(),
@@ -292,6 +295,7 @@ impl<S: Services> Watching<'_, S> {
     fn attach(&mut self) {
         let &Memory { watch, public, last, .. } = self.memory;
         self.enter(State::Attaching);
+        self.leave_cut_off();
         if public.attached.get() == 0 {
             self.answer(self.caller(4), Some(Status::FAILED));
             return watch.contacts_refused.set(1);
@@ -499,8 +503,17 @@ impl<S: Services> Watching<'_, S> {
         self.services.unlock(locked);
         self.answer(caller, None);
     }
+    /// A lens that is [cut off](Services::cut_off) counts as taken off, so that nobody asks for it.
+    fn leave_cut_off(&mut self) {
+        let attached = &self.memory.public.attached;
+        if attached.get() == 0 || !self.services.cut_off() { return; }
+        attached.set(0);
+        self.memory.boot_power.set(0);
+        self.services.key(Key::REMOVED);
+    }
     pub(crate) fn stop(&mut self) {
         let &Memory { watch, public, .. } = self.memory;
+        self.leave_cut_off();
         public.result.set(Status::REFUSED.0);
         public.ready.set(0);
         public.phase.set(0);

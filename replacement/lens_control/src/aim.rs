@@ -29,6 +29,10 @@ impl Goal {
 /// A zoom with its table.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Zoomed { pub(crate) zoom: u32, pub(crate) table: u32 }
+impl Zoomed {
+    /// A place of the zoom with its part of the way to the next, as the tables take it.
+    pub(crate) fn word(zoom: u32, part: u32) -> u32 { zoom << 16 | part }
+}
 
 /// Which way the zoom went, in the picture's data.
 const SHORTER: u32 = 0xfe;
@@ -64,7 +68,7 @@ impl<S: FocusServices> Lens<'_, S> {
                 runtime.last_aim.set(place);
             }
             Goal::Limits => { runtime.zoom_read.set(jobs.limits_width()); return; }
-            Goal::ZoomWatch => { self.services.watch_zoom_by(jobs.zoom_watch()); return; }
+            Goal::ZoomWatch => { self.watch_zoom(jobs.zoom_watch()); return; }
             Goal::Zoom => {
                 let (to, first) = jobs.picture_zoom();
                 if !first { self.turn(to); return; }
@@ -82,8 +86,8 @@ impl<S: FocusServices> Lens<'_, S> {
     fn turn(&mut self, to: Zoomed) {
         let runtime = self.memory.runtime;
         if (to.zoom as i32).abs_diff(runtime.turned_from.get()) > 1 { runtime.turned.set(1); }
-        let before = self.services.split_zoom(runtime.zoom_table.get());
-        let after = self.services.split_zoom(to.table);
+        let before = self.zoom_and_part(runtime.zoom_table.get());
+        let after = self.zoom_and_part(to.table);
         let way = match after.cmp(&before) { core::cmp::Ordering::Less => Some(SHORTER), core::cmp::Ordering::Greater => Some(LONGER), core::cmp::Ordering::Equal => None };
         if let Some(way) = way {
             runtime.way.set(way);

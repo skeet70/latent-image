@@ -1,6 +1,7 @@
 use crate::drive::{Focus, Lens, Rate, Services};
-use crate::focus_requests::{FocusRequest, Place};
-use crate::shared::{Callback, Shared};
+use crate::bookkeeping::Shown;
+use crate::focus_requests::{FocusRequest, FocusServices, Place, Teller};
+use crate::shared::Shared;
 
 /// Requests `0x4202` and `0x4203`: a lens starts, and the same lens starts again before a shot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,11 +43,6 @@ impl Machines {
     }
 }
 
-/// What the other machine of the start hears, stock's events `0x51`, `0x52` and `0x54`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum Stage { Begun = 0x51, Started = 0x52, Over = 0x54 }
-
 /// What an announcement is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -66,18 +62,7 @@ pub(crate) trait StartServices: Services {
     fn forget_state(&mut self);
     fn wait_for_rest(&mut self) -> bool;
     fn machines(&self) -> &'static Machines;
-    fn take_request(&mut self, start: Start);
-    fn forget_wants(&mut self);
-    fn moves_together(&mut self) -> u32;
-    fn tell(&mut self, stage: Stage, wanted: Wanted);
-    /// `asked` is 0 for a movement of the calculations' own.
-    fn announce(&mut self, moving: Moving, asked: bool);
-    fn announce_end(&mut self, moving: Moving, asked: bool);
-    fn watch_values(&mut self);
-    /// Ends request `0x4203` with its asker.
-    fn finish(&mut self);
     fn unknown(&mut self) -> bool;
-    fn keep_place(&mut self);
     fn place_from_sleep(&mut self) -> Option<Kept>;
     fn same_lens(&mut self) -> bool;
     fn place_for_scale(&mut self, scale: i32, iris: u32) -> i16;
@@ -86,21 +71,18 @@ pub(crate) trait StartServices: Services {
     fn has_distance(&mut self, wanted: Wanted) -> bool;
     /// The kept place at the zoom of now, within the lens's range there.
     fn place_now(&mut self, kept: Kept, wanted: Wanted, iris: u32) -> i16;
-    fn aim(&mut self);
     fn is_last(&mut self) -> bool;
 }
 
-/// Stock's function that tells the task `0x4233`, `0x4239` or `0x423a` after a focus drive.
-pub(crate) const MOVED: Callback = Callback(0x76_ed78);
 /// The class of a drive to a place the calculations gave.
 const CALCULATED: u32 = 0xb;
 /// No distance is wanted.
 const NO_SCALE: i32 = i32::MIN;
 /// No place is kept.
-const NO_PLACE: i16 = i16::MIN;
-const FROM_EITHER_SIDE: u32 = 2;
+pub(crate) const NO_PLACE: i16 = i16::MIN;
+pub(crate) const FROM_EITHER_SIDE: u32 = 2;
 
-impl<S: StartServices> Lens<'_, S> {
+impl<S: FocusServices> Lens<'_, S> {
     pub(crate) fn start_event(&mut self, start: Start, event: Event, wanted: Wanted) -> Progress {
         let state = self.services.machines().of(start);
         match (event, State::read(state.get())) {
@@ -123,13 +105,13 @@ impl<S: StartServices> Lens<'_, S> {
     #[inline(never)]
     fn started_again(&mut self) {
         self.began();
-        self.services.announce_end(Moving::Start, true);
-        self.services.finish();
+        self.announce_end(Moving::Start, true);
+        self.started_again_over();
     }
     #[inline(never)]
     fn over_with(&mut self, wanted: Wanted) {
         self.memory.runtime.scale.set(NO_SCALE);
-        self.services.tell(Stage::Over, wanted);
+        self.start_over(wanted);
     }
     #[inline(never)]
     fn begin_start(&mut self, start: Start, wanted: Wanted) -> Progress {
@@ -138,33 +120,33 @@ impl<S: StartServices> Lens<'_, S> {
         if start == Start::New {
             self.services.forget_state();
             at_rest = self.services.wait_for_rest();
-            self.services.forget_wants();
+            self.forget_wants();
         } else {
             runtime.halted.set(0);
         }
-        self.services.take_request(start);
         if start == Start::New {
-            let together = self.services.moves_together();
-            runtime.together.set(together);
-            self.services.tell(Stage::Begun, wanted);
+            self.take_start();
+            let together = self.moves_together();
+            runtime.together.set(u32::from(together));
+            self.start_begins();
             runtime.halted.set(0);
         } else {
-            self.services.keep_place();
+            self.keep_place();
             runtime.scale.set(NO_SCALE);
         }
         if !self.services.ready() {
             self.read_unknown();
             if start == Start::New {
                 runtime.scale.set(NO_SCALE);
-                self.services.tell(Stage::Started, wanted);
-                self.services.tell(Stage::Over, wanted);
+                self.tell_started();
+                self.start_over(wanted);
             } else {
-                self.services.finish();
+                self.started_again_over();
             }
             return Progress::Over;
         }
         self.services.machines().of(start).set(State::Starts as u16);
-        self.services.announce(Moving::Start, true);
+        self.announce(Moving::Start, true);
         if at_rest { self.services.report_start(); } else { self.start(u8::from(start == Start::Again)); }
         Progress::GoesOn
     }
@@ -172,8 +154,8 @@ impl<S: StartServices> Lens<'_, S> {
     fn go_to_first_place(&mut self, wanted: Wanted) -> Progress {
         let state = self.services.machines().of(Start::New);
         self.began();
-        self.services.tell(Stage::Started, wanted);
-        self.services.watch_values();
+        self.tell_started();
+        self.watch_values();
         if self.services.unknown() {
             state.set(State::Rest as u16);
             self.over_with(wanted);
@@ -199,8 +181,9 @@ impl<S: StartServices> Lens<'_, S> {
             (self.services.far_place(wanted, iris), 1, 0)
         };
         let last = self.services.is_last();
-        self.focus(&Focus { distance: target.wrapping_sub(runtime.place.get()), rate: Rate::NONE, approach, side: 0, class, last }, MOVED);
-        if class == CALCULATED && approach == FROM_EITHER_SIDE { self.services.aim(); }
+        let done = self.services.teller(Teller::Moved);
+        self.focus(&Focus { distance: target.wrapping_sub(runtime.place.get()), rate: Rate::NONE, approach, side: 0, class, last }, done);
+        if class == CALCULATED && approach == FROM_EITHER_SIDE { self.show_aim(Shown::Scaled); }
         Progress::GoesOn
     }
 }
