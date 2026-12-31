@@ -12,12 +12,16 @@ import System.Exit (die)
 image5Base :: Word32
 image5Base = 0xbf1a00
 
--- | The receive call, the notice function's first word, and the piece.
 piece :: String
 piece = "0xf99ad0 0xf9c744\n"
 
+-- | Stock's handlers that only its table of machine 20 enters.
+retired :: [(Word32, String)]
+retired = [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")]
+
+-- | The notice function's first word, the receive call, and machine 20's handlers in stock's table.
 entries :: [Word32]
-entries = [0xdcb6c0, 0xe00aac]
+entries = [0xdcb6c0, 0xe00aac, 0xe3bf34, 0xe3bf44, 0xe3bf8c, 0xe3bf90, 0xe3bfa8, 0xe3bfd0, 0xe3bfdc, 0xe3bfec, 0xe3bffc, 0xe3c004, 0xe3c024, 0xe3c02c, 0xe3c058, 0xe3c084, 0xe3c0a4]
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
@@ -25,7 +29,8 @@ main = getArgs >>= \args -> case args of
     image5 <- B.readFile image5Path
     elf <- B.readFile elfPath >>= checked . E.parseElf
     boot <- B.readFile bootPath
-    space <- checked (trapsOver [(image5Base, image5)] piece)
+    let used = [row | (start, row) <- retired, any ((== start) . E.sectionAddress) (E.elfSections elf)]
+    space <- checked (trapsOver [(image5Base, image5)] (concat used ++ piece))
     let stockWord at = B.take 4 (B.drop (fromIntegral (at - image5Base)) image5)
     placed <- checked (linkedInto elf ([Placed at (stockWord at) (stockWord at) | at <- entries] ++ space))
     changes <- checked (placeOver placed boot)

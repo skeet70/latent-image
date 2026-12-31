@@ -5,10 +5,12 @@ use xm1_picture_sequence::{FaultPathLimits, Limits, NextName, RequestId, Shutter
 
 use crate::closing::{ClosingLimits, Order, Route};
 use crate::message::Message;
-use crate::watch::{Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::watch::{Devices, Machine, Mode, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
 
 const KERNEL_TICK: *const u32 = 0x400c_0800 as *const u32;
 const MACHINE_STATES: *const u16 = 0x0154_5850 as *const u16;
+/// The recording task's word with the address of the picture settings.
+const PICTURE_SETTINGS: *const u32 = 0x0152_9fb4 as *const u32;
 /// Lens control's words for a running focus and aperture movement.
 const LENS_MOVES: [*const u32; 2] = [0x0094_2b90 as *const u32, 0x0094_2b94 as *const u32];
 
@@ -27,8 +29,8 @@ const LENS_ENDED: u32 = 0xde_fb50;
 const LENS_CONTROL_ENDED: u32 = 0xde_fd88;
 const LENS_LINK_CLOSED: u32 = 0xde_8784;
 
-/// Task 43 passes them on from `0x3b05` to `0x4203` (`0xf151e8`).
-const LENS_END_WORDS: [u32; 2] = [15, 0];
+/// Stock sends 1 in place of 15 when this word is 1 (`0xdf1ae8`). Nothing in its task is known to set it.
+const SHORT_LENS_END: *const u32 = 0x0152_c984 as *const u32;
 
 const UNITS_PER_TICK: u32 = 10;
 const FOREVER: u32 = u32::MAX;
@@ -107,6 +109,7 @@ struct RecordingTask;
 impl Task for RecordingTask {
     fn now(&mut self) -> Tick { Tick(unsafe { read_volatile(KERNEL_TICK) }) }
 
+    fn mode(&mut self) -> Mode { Mode::from_settings(unsafe { read_volatile(read_volatile(PICTURE_SETTINGS) as *const u32) }) }
     fn devices(&mut self) -> Devices {
         const UNCACHED: usize = 0x4000_0000;
         /// No picture starts the JPEG decoder.
@@ -139,9 +142,9 @@ impl Task for RecordingTask {
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b25, &[LENS_FOLLOWED, 0, 0]);
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b03, &[LIVE_VIEW_STOPPED, 3, 2, 0, 0, 0]);
             }
-            Order::EndLens(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b05, &[LENS_ENDED, LENS_END_WORDS[0], LENS_END_WORDS[1]]),
+            Order::EndLens(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b05, &[LENS_ENDED, lens_end(), 0]),
             Order::EndLens(Route::Direct) => {
-                send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, LENS_END_WORDS[0], LENS_END_WORDS[1], 0]);
+                send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, lens_end(), 0, 0]);
             }
             Order::EndLensControl(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b01, &[LENS_CONTROL_ENDED]),
             Order::EndLensControl(Route::Direct) => send(RECORDING_TASK, LENS_TASK, 0x4201, &[]),
@@ -153,6 +156,9 @@ impl Task for RecordingTask {
 
     fn ask_for_restart(&mut self, restart: Restart) { unsafe { write_volatile(&raw mut xm1_picture_watch_restart_uncached, restart as u32) } }
 }
+
+/// The word that Task 43 passes on from `0x3b05` to `0x4203` (`0xf151e8`).
+fn lens_end() -> u32 { if unsafe { read_volatile(SHORT_LENS_END) } == 1 { 1 } else { 15 } }
 
 /// The kernel copies the payload.
 fn send(from: u8, to: u8, code: u16, payload: &[u32]) {

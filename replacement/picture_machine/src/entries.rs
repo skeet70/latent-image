@@ -1,0 +1,23 @@
+use crate::{closing, taking};
+
+macro_rules! entries {
+    ($($symbol:ident => $handler:path,)*) => { $(#[no_mangle] extern "C" fn $symbol() -> u32 { $handler() })* };
+}
+
+entries! {
+    xm1_picture_machine_requested => taking::requested,
+    xm1_picture_machine_accepted => taking::accepted,
+    xm1_picture_machine_exposure_began => taking::exposure_began,
+    xm1_picture_machine_while_exposing => taking::while_exposing,
+    xm1_picture_machine_raw_frame => taking::raw_frame,
+    xm1_picture_machine_raw_ended => taking::raw_ended,
+    xm1_picture_machine_nothing => closing::nothing,
+    xm1_picture_machine_next_development => closing::next_development,
+    xm1_picture_machine_can_be_shown => closing::can_be_shown,
+    xm1_picture_machine_developed => closing::developed,
+    xm1_picture_machine_step_19 => closing::step_19,
+    xm1_picture_machine_saved => closing::saved,
+    xm1_picture_machine_free_space => closing::free_space,
+    xm1_picture_machine_live_view => closing::live_view,
+    xm1_picture_machine_end => closing::end,
+}

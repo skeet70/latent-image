@@ -20,6 +20,14 @@ pub enum Press {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerStep {
+    First,
+    Second,
+    /// Stock ends the parts in another way for 2 and 3. No run has shown them.
+    Unrecorded(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Meaning {
     Pressed(Press, RequestId),
     /// With a number, the interface waits for its end.
@@ -28,8 +36,8 @@ pub enum Meaning {
     Stop(RequestId),
     /// Any other request whose end the interface waits for.
     Request(RequestId),
-    /// The power task asks for the task's part of a switch-off. It comes twice.
-    PowerPart,
+    /// The power task asks for the task's part of a switch-off.
+    PowerPart(PowerStep),
     Ended(Part),
     Picture(Input),
     Other,
@@ -67,7 +75,7 @@ impl Message<'_> {
             0x212 => None,
             0x201 => Some(Meaning::Stop(self.request(4)?)),
             0x200..=0x213 => Some(Meaning::Request(self.request(self.payload.len().checked_sub(1)?)?)),
-            0x13e7 => Some(Meaning::PowerPart),
+            0x13e7 => Some(Meaning::PowerPart(match self.word(0)? { 1 => PowerStep::First, 0 => PowerStep::Second, other => PowerStep::Unrecorded(other) })),
             0x139d => Some(Meaning::Ended(Part::LiveView)),
             0x139a => Some(Meaning::Ended(Part::Lens)),
             0x1395 => Some(Meaning::Ended(Part::LensControl)),

@@ -21,7 +21,7 @@ const RECEIVE_CALL: u32 = 0xe00aac;
 const AFTER_RECEIVE: u32 = RECEIVE_CALL + 4;
 const NOTICE_ENTRY: u32 = 0xdcb6c0;
 const PIECE: (u32, u32) = (0xf99ad0, 0xf9c740);
-const EXTENTS: [(u32, u32); 3] = [(RECEIVE_CALL, AFTER_RECEIVE), (NOTICE_ENTRY, NOTICE_ENTRY + 4), PIECE];
+const EXTENTS: [(u32, u32); 4] = [(RECEIVE_CALL, AFTER_RECEIVE), (NOTICE_ENTRY, NOTICE_ENTRY + 4), TABLE, PIECE];
 const RESTART: u32 = 0xf9c720;
 /// Where the link puts `xm1_lost_devices` until its owner is linked.
 const LOST_DEVICES: u32 = RESTART + 4;
@@ -34,6 +34,11 @@ const SHUTTER: u32 = 0xb20fc0;
 const STATES: u32 = 0x1545850;
 const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
 const CURRENT_TASK: u32 = 0x723cb8;
+const SHORT_LENS_END: u32 = 0x152c984;
+const PICTURE_SETTINGS: u32 = 0x1529fb4;
+const SETTINGS: u32 = SCRATCH + 0x3000;
+/// Machine 20's words in stock's table, with stock's handlers in this image.
+const TABLE: (u32, u32) = (0xe3bf34, 0xe3c0a8);
 
 const QUEUE: u32 = 3;
 const FOREVER: u32 = u32::MAX;
@@ -63,6 +68,8 @@ enum Step {
     NextName(u32),
     LostDevices(u32),
     LensMoves([u32; 2]),
+    ShortLensEnd(u32),
+    Mode(u32),
     /// Stock calls its notice function from another task.
     NoticeFrom(u32, u16, u32),
     ReadRestart,
@@ -160,7 +167,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -215,6 +222,8 @@ impl Guest {
             Step::Shutter(word) => put(&*self.cpu, SHUTTER, &[*word])?,
             Step::NextName(answer) => self.state.get_mut().next_name = *answer,
             Step::LensMoves(moves) => put(&*self.cpu, LENS_MOVES[0], moves)?,
+            Step::ShortLensEnd(word) => put(&*self.cpu, SHORT_LENS_END, &[*word])?,
+            Step::Mode(number) => put(&*self.cpu, SETTINGS, &[*number])?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
             Step::ReadRestart => { let word = words(&*self.cpu, RESTART, 4)?[0]; self.state.get_mut().effects.push(Effect::Restart(word)); }
         }
@@ -245,7 +254,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) | Step::NoticeFrom(_, code, number) => vec![Effect::Notice(u32::from(*code), *number)],
-        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) => Vec::new(),
+        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
     };
@@ -435,6 +444,37 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     control.extend([sound(Step::Wait(99)), (Step::Wait(1), through_43[silent].1.clone())]);
     all.push(("lens control silent to task 43".into(), control));
 
+    for (word, sent) in [(1, 1), (2, 15)] {
+        let mut short = open();
+        short.push(sound(Step::Wait(509)));
+        gone(&mut short);
+        short.push(sound(Step::ShortLensEnd(word)));
+        short.push((Step::Message(0x13e7, vec![2, 0, 0]), vec![Effect::Send(50, LENS_END, vec![LENS_CALLBACK, sent, 0, 0])]));
+        all.push((format!("lens end with word {word}"), short));
+    }
+
+    let mut modes = Vec::new();
+    for number in 0..=44 {
+        modes.push(sound(Step::Mode(number)));
+        let left_out = [25, 26, 29, 30, 31, 32].contains(&number);
+        for code in [0x206, 0x207] {
+            let step = Step::Message(code, vec![0x87, 0x9f, 0x81, 0x262, 0, 1, 0x2383]);
+            modes.push(if left_out { (step, vec![notice(REFUSED, 0x2383)]) } else { sound(step) });
+        }
+        modes.push(sound(Step::Message(0x20a, vec![0, 0])));
+    }
+    all.push(("a press in every mode".into(), modes));
+
+    let mut early = open();
+    early.extend(events(&[0x1354, 0x135d]));
+    for state in 1..=18 {
+        let begins_the_next = [11, 12, 15, 17].contains(&state);
+        early.extend([sound(Step::Machine(20, state)), if begins_the_next { (press(0x2382), vec![notice(REFUSED, 0x2382)]) } else { sound(press(0x2382)) }]);
+    }
+    early.extend(events(&[0x13a4, 0x136a, 0xac27, 0x9334]));
+    early.extend([Step::Machine(20, 0), press(0x2383)].map(sound));
+    all.push(("a press in every state".into(), early));
+
     let mut late = open();
     late.extend(events(&[0x1354]));
     late.push(sound(Step::Wait(150)));
@@ -539,7 +579,7 @@ fn report() -> Result<bool> {
     let state = guest.state.get_mut();
     (report.instructions, report.stack) = (state.instructions, STACK - state.lowest);
     let executed = std::mem::take(&mut state.executed);
-    report.words = linked.iter().filter(|(address, _)| *address != guest.data.0 && *address != RESTART).map(|(_, bytes)| bytes.len() / 4).sum();
+    report.words = linked.iter().filter(|(address, _)| *address != guest.data.0 && *address != RESTART && !(TABLE.0..TABLE.1).contains(address)).map(|(_, bytes)| bytes.len() / 4).sum();
     report.executed = executed.len();
     report.passed = report.failures.is_empty();
     if report.passed {

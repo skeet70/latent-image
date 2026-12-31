@@ -2027,6 +2027,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "picture-machine-replay",
+    srcs = ["@lab_fujimod_replay//:bin/picture-machine-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "picture-watch-replay",
     srcs = ["@lab_fujimod_replay//:bin/picture-watch-replay"],
     visibility = ["//visibility:public"],

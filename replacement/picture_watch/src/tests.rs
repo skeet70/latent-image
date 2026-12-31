@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Mode, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -46,12 +46,13 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart> }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart> }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
     fn devices(&mut self) -> Devices { self.devices }
+    fn mode(&mut self) -> Mode { self.mode }
     fn shutter(&mut self) -> ShutterWord { ShutterWord::Clear }
     fn state(&mut self, machine: Machine) -> u16 {
         match machine { Machine::SinglePicture => self.single_picture, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
@@ -67,7 +68,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -183,6 +184,37 @@ fn after_a_fault_nothing_reaches_stock_and_no_press_is_taken() {
         assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, RequestId(0x22c1)), Sent::Notice(Notice::Refused, NEXT), Sent::Notice(Notice::Accepted, RequestId(0x2301)), Sent::Notice(Notice::Done, RequestId(0x2301))]);
         assert!(camera.watch.keeps_all());
         assert_eq!((camera.stop(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
+    }
+}
+
+#[test]
+fn a_press_in_a_mode_left_out_is_refused_and_the_next_mode_s_is_taken() {
+    let mut camera = Camera::new();
+    for number in [25, 26, 29, 30, 31, 32] {
+        camera.task.mode = Mode::from_settings(number);
+        assert_eq!((camera.half_press(), camera.press(PICTURE)), (Verdict::ToStock, Verdict::Kept));
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+    }
+    for number in [0, 1, 24, 27, 33, 36, 44] {
+        camera.task.mode = Mode::from_settings(number);
+        assert_eq!(camera.press(PICTURE), Verdict::ToStock);
+        camera.release();
+    }
+}
+
+#[test]
+fn a_press_that_stock_would_take_before_the_end_is_refused_and_the_picture_goes_on() {
+    for state in [11, 12, 15, 17] {
+        let mut camera = Camera::new();
+        camera.press(PICTURE);
+        camera.task.single_picture = 2;
+        for (code, payload) in [(0x1354, vec![0, 0, 0, 0, 0, PICTURE.0]), (0x135d, vec![PICTURE.0]), (0x13a4, vec![])] { camera.receive(code, &payload); }
+        camera.task.single_picture = state;
+        assert_eq!((camera.press(NEXT), camera.release()), (Verdict::Kept, Verdict::ToStock));
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT)]);
+        assert!(camera.stock_notices(Notice::Done, PICTURE));
+        camera.task.single_picture = 0;
+        assert_eq!(camera.press(NEXT), Verdict::ToStock);
     }
 }
 

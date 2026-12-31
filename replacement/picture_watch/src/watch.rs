@@ -5,7 +5,7 @@ use xm1_picture_sequence::{
 };
 
 use crate::closing::{Closing, ClosingLimits, Order, Shutter};
-use crate::message::{Meaning, Message, Press, REQUEST_NUMBERS};
+use crate::message::{Meaning, Message, PowerStep, Press, REQUEST_NUMBERS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -52,6 +52,7 @@ const IDLE: u16 = 0;
 pub trait Task {
     fn now(&mut self) -> Tick;
     fn devices(&mut self) -> Devices;
+    fn mode(&mut self) -> Mode;
     fn next_name(&mut self) -> NextName;
     fn shutter(&mut self) -> ShutterWord;
     fn state(&mut self, machine: Machine) -> u16;
@@ -109,6 +110,8 @@ pub struct Counts {
     /// Messages kept from stock after a picture was given up.
     pub withheld: u32,
     pub late_ends: u32,
+    pub unrecorded_power_steps: u32,
+    pub last_power_step: u32,
 }
 
 #[derive(Debug)]
@@ -124,9 +127,27 @@ pub struct Watch {
     counts: Counts,
 }
 
+/// The dial's position with the scene chosen there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Followed,
+    /// Adv., and two scenes. Stock's machines have branches for them that this unit leaves out.
+    LeftOut,
+}
+
+impl Mode {
+    /// From word 0 of the picture settings.
+    pub const fn from_settings(number: u32) -> Self {
+        if matches!(number, 25 | 26 | 29..=32) { Self::LeftOut } else { Self::Followed }
+    }
+}
+
+/// Machine 20's states before a picture's end in which stock begins the next one.
+const TAKES_A_PRESS_BEFORE_THE_END: [u16; 4] = [11, 12, 15, 17];
+
 impl Watch {
     pub const fn new(limits: WatchLimits) -> Self {
-        let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0 };
+        let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0, unrecorded_power_steps: 0, last_power_step: 0 };
         Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, counts }
     }
 
@@ -188,7 +209,8 @@ impl Watch {
             task.ask_for_restart(Restart::DeviceLost);
         }
         match meaning {
-            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if device_lost => return self.refuse(id, task),
+            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if device_lost || task.mode() == Mode::LeftOut => return self.refuse(id, task),
+            Meaning::Pressed(Press::Single, id) if TAKES_A_PRESS_BEFORE_THE_END.contains(&task.state(Machine::SinglePicture)) => return self.refuse(id, task),
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
                 if self.counts.last_press != RECORDED { self.counts.unrecorded_presses = self.counts.unrecorded_presses.saturating_add(1); }
@@ -212,7 +234,13 @@ impl Watch {
         match meaning {
             Meaning::Pressed(_, id) => return self.refuse(id, task),
             Meaning::Stop(number) => closing.stop(number, task),
-            Meaning::PowerPart => closing.power_part(),
+            Meaning::PowerPart(step) => {
+                if let PowerStep::Unrecorded(value) = step {
+                    self.counts.unrecorded_power_steps = self.counts.unrecorded_power_steps.saturating_add(1);
+                    self.counts.last_power_step = value;
+                }
+                closing.power_part();
+            }
             Meaning::Ended(part) => closing.ended(part),
             Meaning::Request(number) | Meaning::Released(Some(number)) => {
                 task.notify(Notice::Accepted, number);

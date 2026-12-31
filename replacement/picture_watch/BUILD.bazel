@@ -10,6 +10,7 @@ _MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
 _IMAGES = {
     "in-place": [],
     "desk": ["xm1_beside_stock_root"],
+    "desk-handlers": ["xm1_beside_stock_root", "xm1_own_handlers"],
 } | {
     "desk-control-lose-" + lost.replace("_", "-"): ["xm1_beside_stock_root", "xm1_lose_" + lost]
     for lost in ["raw", "sensor", "live_view", "file", "free_space", "end", "half_press_end", "stop_answer", "lens_answers"]
@@ -23,7 +24,10 @@ _IMAGES = {
         data = _MODULES,
         opt_level = "s",
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"] + [flag for cfg in cfgs for flag in ["--cfg", cfg]],
-        rlib_deps = {"xm1_picture_sequence": "//replacement/picture_sequence:arm"},
+        rlib_deps = {
+            "xm1_picture_machine": "//replacement/picture_machine:arm",
+            "xm1_picture_sequence": "//replacement/picture_sequence:arm",
+        },
     )
     for name, cfgs in _IMAGES.items()
 ]

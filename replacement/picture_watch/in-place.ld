@@ -10,10 +10,110 @@ xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
 /* Zero for good, until //replacement/device_reset is linked with it. */
 PROVIDE(xm1_lost_devices = 0xf9c724);
 
+xm1_stock_notify_with_display = 0xdd6a74;
+xm1_stock_request_number = 0xdce40c;
+xm1_stock_ask_machine_3 = 0xde9ed0;
+xm1_stock_mark_picture = 0xdd7a34;
+xm1_stock_take_mark = 0xdd7af0;
+xm1_stock_remember_saved = 0xdd8620;
+xm1_stock_correct_count = 0xdd7854;
+xm1_stock_ask_free_space = 0xdcceb8;
+xm1_stock_store_free_space = 0xde9bc4;
+xm1_stock_count_pictures_left = 0xdd01d4;
+xm1_stock_ask_machine_53 = 0xdd97a0;
+xm1_stock_ask_machine_48 = 0xdec664;
+xm1_stock_ask_machine_30 = 0xdf2378;
+xm1_stock_live_view_is_due = 0xdd95ec;
+xm1_stock_review_flag = 0xdccb58;
+xm1_stock_start_machine_0 = 0xde9504;
+xm1_stock_is_in_first_four = 0xdcce7c;
+xm1_stock_set_view_key = 0xdcce28;
+xm1_stock_remember_event_number = 0xdd7bd4;
+xm1_stock_choose_step = 0xdea390;
+xm1_stock_repeat_notice = 0xdcb730;
+xm1_stock_permit_development = 0xdd7bfc;
+xm1_stock_remember_ending = 0xdd8770;
+xm1_stock_outcome_of_waiting = 0xdd6e50;
+xm1_stock_notify_end = 0xdd6d7c;
+xm1_stock_close_series = 0xdd720c;
+xm1_stock_clear_pictures = 0xdd8600;
+xm1_stock_forget_request = 0xdce1f8;
+xm1_stock_post_notice = 0xdcb6c0;
+xm1_stock_forget_request_of = 0xdced58;
+xm1_stock_store_request = 0xdcde04;
+xm1_stock_reset_permission = 0xdd7254;
+xm1_stock_clear_development = 0xdd7bb4;
+xm1_stock_clear_events = 0xdd69b0;
+xm1_stock_dd78b8 = 0xdd78b8;
+xm1_stock_set_word_3d6c = 0xdcd4a8;
+xm1_stock_df6a24 = 0xdf6a24;
+xm1_stock_set_word_4e88 = 0xdd9694;
+xm1_stock_copy_picture_settings = 0xdd8ef8;
+xm1_stock_dcd314 = 0xdcd314;
+xm1_stock_ask_half_press = 0xdf6598;
+xm1_stock_count_picture = 0xdd7798;
+xm1_stock_dcccc4 = 0xdcccc4;
+xm1_stock_start_picture = 0xdd6e98;
+xm1_stock_dccbb0 = 0xdccbb0;
+xm1_stock_store_press_with_one = 0xdd6a40;
+xm1_stock_dcbafc = 0xdcbafc;
+xm1_stock_dd93a4 = 0xdd93a4;
+xm1_stock_dd8728 = 0xdd8728;
+xm1_stock_choose_permit_mode = 0xdd7c64;
+xm1_stock_dea0f0 = 0xdea0f0;
+xm1_stock_display_answer = 0xdeaafc;
+xm1_stock_ask_stabilizer = 0xdec9d4;
+xm1_stock_ask_display = 0xdeab48;
+xm1_stock_dd9534 = 0xdd9534;
+xm1_stock_df10a0 = 0xdf10a0;
+xm1_stock_select_display_mode = 0xdd0698;
+xm1_stock_set_display_timing = 0xde9d08;
+xm1_stock_ded4a0 = 0xded4a0;
+xm1_stock_dd721c = 0xdd721c;
+xm1_stock_dcfcc4 = 0xdcfcc4;
+xm1_stock_dea4e8 = 0xdea4e8;
+xm1_stock_dd94dc = 0xdd94dc;
+
+/* Stock's handler, in an image without ours. */
+PROVIDE(xm1_picture_machine_nothing = 0xe13524);
+PROVIDE(xm1_picture_machine_accepted = 0xe15314);
+PROVIDE(xm1_picture_machine_exposure_began = 0xe152e8);
+PROVIDE(xm1_picture_machine_can_be_shown = 0xe177e8);
+PROVIDE(xm1_picture_machine_developed = 0xe17b88);
+PROVIDE(xm1_picture_machine_step_19 = 0xe17af0);
+PROVIDE(xm1_picture_machine_saved = 0xe18358);
+PROVIDE(xm1_picture_machine_free_space = 0xe18538);
+PROVIDE(xm1_picture_machine_while_exposing = 0xe1a6ec);
+PROVIDE(xm1_picture_machine_raw_ended = 0xe17350);
+PROVIDE(xm1_picture_machine_next_development = 0xe16d34);
+PROVIDE(xm1_picture_machine_end = 0xe195a0);
+PROVIDE(xm1_picture_machine_requested = 0xe1357c);
+PROVIDE(xm1_picture_machine_raw_frame = 0xe1557c);
+PROVIDE(xm1_picture_machine_live_view = 0xe1b410);
+
 MEMORY
 {
   RECEIVE_CALL (rx) : ORIGIN = 0xe00aac, LENGTH = 4
   NOTICE_ENTRY (rx) : ORIGIN = 0xdcb6c0, LENGTH = 4
+  NOTHING (r) : ORIGIN = 0xe3bf34, LENGTH = 4
+  EXPOSURE_BEGAN (r) : ORIGIN = 0xe3bf8c, LENGTH = 4
+  ACCEPTED (r) : ORIGIN = 0xe3bf90, LENGTH = 4
+  CAN_BE_SHOWN (r) : ORIGIN = 0xe3bfec, LENGTH = 4
+  STEP_19 (r) : ORIGIN = 0xe3bffc, LENGTH = 4
+  DEVELOPED (r) : ORIGIN = 0xe3c004, LENGTH = 4
+  SAVED (r) : ORIGIN = 0xe3c024, LENGTH = 4
+  FREE_SPACE (r) : ORIGIN = 0xe3c02c, LENGTH = 4
+  NEXT_DEVELOPMENT (r) : ORIGIN = 0xe3bfd0, LENGTH = 4
+  RAW_ENDED (r) : ORIGIN = 0xe3bfdc, LENGTH = 4
+  END (r) : ORIGIN = 0xe3c058, LENGTH = 4
+  WHILE_EXPOSING (r) : ORIGIN = 0xe3c084, LENGTH = 4
+  REQUESTED (r) : ORIGIN = 0xe3bf44, LENGTH = 4
+  RAW_FRAME (r) : ORIGIN = 0xe3bfa8, LENGTH = 4
+  LIVE_VIEW (r) : ORIGIN = 0xe3c0a4, LENGTH = 4
+  /* Stock's handlers for the request, the raw frame and live view, which nothing enters any more in an image with ours. */
+  OLD_REQUESTED (rx) : ORIGIN = 0xe1357c, LENGTH = 0xe1399c - 0xe1357c
+  OLD_RAW_FRAME (rx) : ORIGIN = 0xe1557c, LENGTH = 0xe15a3c - 0xe1557c
+  OLD_LIVE_VIEW (rx) : ORIGIN = 0xe1b410, LENGTH = 0xe1bac4 - 0xe1b410
   PIECE (rwx) : ORIGIN = 0xf99ad0, LENGTH = 0xf9c720 - 0xf99ad0
   RESTART (rw) : ORIGIN = 0xf9c720, LENGTH = 0xf9c740 - 0xf9c720
 }
@@ -22,7 +122,25 @@ SECTIONS
 {
   .receive_call : { LONG(0xeb000000 | (((xm1_picture_watch_receive - 0xe00aac - 8) >> 2) & 0xffffff)) } > RECEIVE_CALL
   .notice_entry : { LONG(0xea000000 | (((xm1_picture_watch_notice - 0xdcb6c0 - 8) >> 2) & 0xffffff)) } > NOTICE_ENTRY
-  .text : { KEEP(*(.text.xm1_picture_watch_receive)) KEEP(*(.text.xm1_picture_watch_notice)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
+  .nothing : { LONG(xm1_picture_machine_nothing) } > NOTHING
+  .exposure_began : { LONG(xm1_picture_machine_exposure_began) } > EXPOSURE_BEGAN
+  .accepted : { LONG(xm1_picture_machine_accepted) } > ACCEPTED
+  .can_be_shown : { LONG(xm1_picture_machine_can_be_shown) } > CAN_BE_SHOWN
+  .step_19 : { LONG(xm1_picture_machine_step_19) } > STEP_19
+  .developed : { LONG(xm1_picture_machine_developed) } > DEVELOPED
+  .saved : { LONG(xm1_picture_machine_saved) } > SAVED
+  .free_space : { LONG(xm1_picture_machine_free_space) } > FREE_SPACE
+  .next_development : { LONG(xm1_picture_machine_next_development) } > NEXT_DEVELOPMENT
+  .raw_ended : { LONG(xm1_picture_machine_raw_ended) } > RAW_ENDED
+  .end : { LONG(xm1_picture_machine_end) } > END
+  .while_exposing : { LONG(xm1_picture_machine_while_exposing) } > WHILE_EXPOSING
+  .requested : { LONG(xm1_picture_machine_requested) } > REQUESTED
+  .raw_frame : { LONG(xm1_picture_machine_raw_frame) } > RAW_FRAME
+  .live_view : { LONG(xm1_picture_machine_live_view) } > LIVE_VIEW
+  .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) } > OLD_REQUESTED
+  .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) } > OLD_RAW_FRAME
+  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_next_development)) } > OLD_LIVE_VIEW
+  .text : { KEEP(*(.text.xm1_picture_watch_receive)) KEEP(*(.text.xm1_picture_watch_notice)) KEEP(*(.text.xm1_picture_machine_*)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
   .data : { *(.data .data.*) } > PIECE
   .restart : { FILL(0) . += 32; } > RESTART
   .forbidden : { *(.bss .bss.* COMMON .got .got.*) } > PIECE
