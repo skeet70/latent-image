@@ -127,7 +127,7 @@ impl<S: SensorTables, P: ProfileTables, C: ConfigurationBytes> Timing<S, P, C> {
             ProfileKind(2 | 3) => programmed() as u32,
             ProfileKind(4) => {
                 let selected = self.profiles.selected_threshold(mode) as u32 * 1000;
-                let lines = if selected >= frame.rate { frame.lines } else { tenth((frame.rate * frame.lines * 10 / selected) as u64) as u32 };
+                let lines = if selected >= frame.rate { frame.lines } else { tenth((frame.rate * frame.lines * 10).checked_div(selected).unwrap_or(u32::MAX) as u64) as u32 };
                 lines & !1
             }
             _ => return None,
@@ -175,7 +175,7 @@ impl<S: SensorTables, P: ProfileTables, C: ConfigurationBytes> Timing<S, P, C> {
     pub fn line_place(&self, mode: ProfileHandle, time: LineEighths) -> LinePlace {
         let clocks = self.frame(mode).line_clocks;
         let place = (clocks.wrapping_mul(time.0) >> 3).wrapping_sub(2);
-        LinePlace { line: place / clocks, clock: place % clocks }
+        LinePlace { line: place.checked_div(clocks).unwrap_or(u32::MAX), clock: place.checked_rem(clocks).unwrap_or(place) }
     }
 
     fn scan(&self, scan: ScanClock) -> [u32; 2] { self.tables.scan_words(scan).map(|offset| word(&self.configuration, offset) as u32) }
