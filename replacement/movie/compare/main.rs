@@ -9,7 +9,7 @@ use stock_compare::{Check, Fault, Random, Requests, Stock};
 use xm1_movie::clip::{BusAddress, Part};
 use xm1_movie::codec::{Level, Step, Steps};
 use xm1_movie::engine::{self, register, Bank, Banks, Coder, CodingStep, Decoder, DecodingStep, FinishStep, Port, Register, Source};
-use xm1_movie::file::{FileTime, Header, ParameterSets, StoredLength, HEADER_BYTES, MOST_SECONDS};
+use xm1_movie::file::{FileTime, Header, Indexes, ParameterSets, StoredLength, HEADER_BYTES, MOST_SECONDS};
 use xm1_movie::format::{Format, Rate, Size};
 use xm1_movie::sound::{self, Heard, Recording, Speed};
 
@@ -123,7 +123,7 @@ fn header_check(random: &mut Random, stock: &Stock) -> Case {
         1..=4 => random.within(1, 600),
         _ => random.within(1, 30),
     };
-    let extra = if random.one_in(2) { random.below(rate.pictures()) } else { 0 };
+    let extra = if seconds < MOST_SECONDS && random.one_in(2) { random.below(rate.pictures()) } else { 0 };
     let created = random.below(u32::MAX);
     let mut sets = ParameterSets { sequence: [0; 28], picture: [0; 4] };
     sets.sequence.iter_mut().chain(&mut sets.picture).for_each(|byte| *byte = random.below(256) as u8);
@@ -132,7 +132,7 @@ fn header_check(random: &mut Random, stock: &Stock) -> Case {
     let pictures: Vec<StoredLength> = (0..seconds * rate.pictures() + extra).map(|_| StoredLength::of(random.within(5, largest)).unwrap()).collect();
 
     let mut bytes = vec![0xa5; HEADER_BYTES];
-    let mut header = Header::new((&mut bytes[..]).try_into().unwrap(), format, u32::MAX);
+    let mut header = Header::new((&mut bytes[..]).try_into().unwrap(), format, u32::MAX, Indexes::None);
     for &picture in &pictures {
         header.picture(picture).unwrap();
     }

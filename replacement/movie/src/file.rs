@@ -1,6 +1,7 @@
 //! The clip's file: a header of fixed length, then one piece a second, each its sound and then its pictures.
 //!
-//! The header is byte for byte stock's (`0x11d60ac`, `0x11d7154`, `0x11cb4a0`).
+//! The header is byte for byte stock's (`0x11d60ac`, `0x11d7154`, `0x11cb4a0`). While the clip runs, a `free` box holds
+//! its place, and an index behind the data takes its part. [`LENGTH_SECTOR`] says which index counts.
 
 use core::ops::Range;
 
@@ -9,6 +10,11 @@ use crate::format::{Format, Size, SOUND_FRAME_BYTES, SOUND_RATE};
 /// With the start of `mdat`.
 pub const HEADER_BYTES: usize = 0xf_85c0;
 const MDAT: usize = HEADER_BYTES - 8;
+
+pub const SECTOR: usize = 512;
+/// The sector with the length of `mdat`. It ends with the first bytes of the data.
+pub const LENGTH_SECTOR: usize = MDAT / SECTOR * SECTOR;
+pub const FIRST_DATA_BYTES: usize = LENGTH_SECTOR + SECTOR - HEADER_BYTES;
 
 /// The tables have room for 7200 seconds. Stock's file is broken at 7199, where four bytes are left over.
 pub const MOST_SECONDS: u32 = 7198;
@@ -75,6 +81,23 @@ impl Piece {
     }
 }
 
+/// Which seconds have an index behind them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indexes {
+    /// As stock writes it.
+    None,
+    FirstAndEvery(u32),
+}
+
+impl Indexes {
+    pub const fn follows(self, seconds: u32) -> bool {
+        match self {
+            Self::None => false,
+            Self::FirstAndEvery(period) => seconds == 1 || seconds % period == 0,
+        }
+    }
+}
+
 /// The file ends with the second before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
@@ -84,6 +107,7 @@ pub struct Header<'a> {
     bytes: &'a mut [u8; HEADER_BYTES],
     format: Format,
     most_bytes: u32,
+    indexes: Indexes,
     seconds: u32,
     /// Pictures of the second that is not complete.
     open: u32,
@@ -92,8 +116,18 @@ pub struct Header<'a> {
 }
 
 impl<'a> Header<'a> {
-    pub fn new(bytes: &'a mut [u8; HEADER_BYTES], format: Format, most_bytes: u32) -> Self {
-        Self { bytes, format, most_bytes, seconds: 0, open: 0, open_bytes: 0, end: HEADER_BYTES as u32 }
+    /// `bytes` becomes the file's beginning while the clip runs.
+    pub fn new(bytes: &'a mut [u8; HEADER_BYTES], format: Format, most_bytes: u32, indexes: Indexes) -> Self {
+        let mut file = Atoms::at_the_front(bytes);
+        file.file_type();
+        file.fill(MDAT);
+        file.word(8);
+        file.put(b"mdat");
+        Self { bytes, format, most_bytes, indexes, seconds: 0, open: 0, open_bytes: 0, end: HEADER_BYTES as u32 }
+    }
+
+    pub fn bytes(&self) -> &[u8; HEADER_BYTES] {
+        self.bytes
     }
 
     pub const fn seconds(&self) -> u32 {
@@ -116,12 +150,16 @@ impl<'a> Header<'a> {
         let piece = Piece { at: self.end, sound: self.format.rate().sound_bytes(), pictures: self.open_bytes };
         (self.open, self.open_bytes) = (0, 0);
         let end = u64::from(piece.at) + u64::from(piece.sound) + u64::from(piece.pictures);
-        if end > self.most_bytes.into() {
+        let index = match self.indexes {
+            Indexes::None => 0,
+            Indexes::FirstAndEvery(_) => index_bytes(self.format, self.seconds + 1),
+        };
+        if end + u64::from(index) > self.most_bytes.into() {
             return Err(Full);
         }
         self.put(PICTURE_PIECES, self.seconds, piece.at + piece.sound);
         self.seconds += 1;
-        self.end = end as u32;
+        self.end = end as u32 + if self.indexes.follows(self.seconds) { index } else { 0 };
         Ok(Some(piece))
     }
 
@@ -133,76 +171,50 @@ impl<'a> Header<'a> {
         (self.open, self.open_bytes) = (0, 0);
     }
 
+    /// After [`Self::keep`]: the last second gets an index too, if it has none. Returns whether one has to be written.
+    pub fn close(&mut self) -> bool {
+        if self.indexes == Indexes::None || self.seconds == 0 || self.indexes.follows(self.seconds) {
+            return false;
+        }
+        self.end += index_bytes(self.format, self.seconds);
+        true
+    }
+
+    /// The index of the first `seconds` in `to`, which has room for [`index_bytes`].
+    pub fn index<'b>(&self, seconds: u32, created: FileTime, sets: &ParameterSets, to: &'b mut [u8]) -> &'b [u8] {
+        let length = index_bytes(self.format, seconds) as usize;
+        let mut file = Atoms { bytes: &mut to[..length], at: 0, tables: Tables::From(self.bytes) };
+        file.atom(b"moov", |file| {
+            file.tracks(self.format, created, sets, seconds);
+            file.pad(length);
+        });
+        &to[..length]
+    }
+
+    /// [`LENGTH_SECTOR`] when the index of the first `seconds` counts. `first` is the beginning of the data.
+    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES]) -> [u8; SECTOR] {
+        let index = index_bytes(self.format, seconds);
+        let end = if seconds < self.seconds { self.piece(seconds) } else { self.end };
+        self.bytes[MDAT..][..4].copy_from_slice(&(end - index - MDAT as u32).to_be_bytes());
+        let mut sector = [0; SECTOR];
+        let (front, data) = sector.split_at_mut(SECTOR - FIRST_DATA_BYTES);
+        front.copy_from_slice(&self.bytes[LENGTH_SECTOR..]);
+        data.copy_from_slice(first);
+        sector
+    }
+
     /// `None` if no second is complete. `tags` is the camera's Exif block.
     pub fn finish(&mut self, created: FileTime, sets: &ParameterSets, tags: &[u8]) -> Option<&[u8; HEADER_BYTES]> {
         if self.seconds == 0 || tags.len() > MOST_TAG_BYTES {
             return None;
         }
-        let (format, rate, seconds) = (self.format, self.format.rate(), self.seconds);
-        let pictures = seconds * rate.pictures();
-        let picture_time = pictures * rate.picture_time();
-        let sound_frames = seconds * rate.sound_frames();
+        let (format, seconds) = (self.format, self.seconds);
         let data = self.end - HEADER_BYTES as u32;
-        let mut file = Atoms { bytes: self.bytes, at: 0 };
+        let mut file = Atoms::at_the_front(self.bytes);
 
-        file.atom(b"ftyp", |file| {
-            file.put(b"qt  ");
-            file.word(0);
-            file.put(b"qt  ");
-        });
+        file.file_type();
         file.atom(b"moov", |file| {
-            file.atom(b"mvhd", |file| {
-                file.times(created);
-                file.words([rate.time_scale(), picture_time, 0x0001_0000]);
-                file.half(0x0100);
-                file.zeros(10);
-                file.matrix();
-                file.zeros(24);
-                file.word(3);
-            });
-            file.atom(b"trak", |file| {
-                file.track(created, 1, picture_time, false, format.size());
-                file.atom(b"mdia", |file| {
-                    file.media(created, rate.time_scale(), picture_time, b"vide");
-                    file.atom(b"minf", |file| {
-                        file.atom(b"vmhd", |file| file.words([1, 0, 0]));
-                        file.data_reference();
-                        file.atom(b"stbl", |file| {
-                            file.picture_description(format.size(), sets);
-                            file.even_times(pictures, rate.picture_time());
-                            file.even_pieces(rate.pictures());
-                            file.table(b"stsz", &[0], pictures, PICTURE_SIZES_END);
-                            file.table(b"stco", &[], seconds, PICTURE_PIECES_END);
-                            for second in 0..seconds {
-                                file.entry(0x10, second, second * rate.pictures() + 1);
-                            }
-                            file.table(b"stss", &[], seconds, KEY_PICTURES_END);
-                        });
-                    });
-                });
-            });
-            file.atom(b"trak", |file| {
-                file.track(created, 2, picture_time, true, format.size());
-                file.atom(b"mdia", |file| {
-                    file.media(created, SOUND_RATE, sound_frames, b"soun");
-                    file.atom(b"minf", |file| {
-                        file.atom(b"smhd", |file| file.zeros(8));
-                        file.data_reference();
-                        file.atom(b"stbl", |file| {
-                            file.sound_description();
-                            file.even_times(sound_frames, 1);
-                            file.even_pieces(rate.sound_frames());
-                            // Half a frame, as stock writes it.
-                            file.atom(b"stsz", |file| file.words([0, SOUND_FRAME_BYTES / 2, sound_frames]));
-                            for second in 0..seconds {
-                                let piece = file.word_at(PICTURE_PIECES + 4 * second as usize) - rate.sound_bytes();
-                                file.entry(0x10, second, piece);
-                            }
-                            file.table(b"stco", &[], seconds, SOUND_PIECES_END);
-                        });
-                    });
-                });
-            });
+            file.tracks(format, created, sets, seconds);
             file.atom(b"udta", |file| {
                 file.text(b"\xa9fmt", b"Digital Camera", 0x0e);
                 file.text(b"\xa9inf", b"FUJIFILM DIGITAL CAMERA X-M1", 0x38);
@@ -214,7 +226,7 @@ impl<'a> Header<'a> {
                         Size::Hd => 0x13,
                         Size::Vga => 2,
                     };
-                    file.put(&[size, rate.pictures() as u8, 6, megabytes(data)]);
+                    file.put(&[size, format.rate().pictures() as u8, 6, megabytes(data)]);
                 });
                 file.atom(b"MVTG", |file| {
                     file.words([0, 1]);
@@ -247,12 +259,99 @@ const fn megabytes(data: u32) -> u8 {
     if whole > 0xff { 0xff } else { whole as u8 }
 }
 
-struct Atoms<'a> {
-    bytes: &'a mut [u8; HEADER_BYTES],
-    at: usize,
+/// Bytes of [`Header::index`] for as many seconds.
+pub const fn index_bytes(format: Format, seconds: u32) -> u32 {
+    const BOXES: u32 = 1071;
+    const LEAST_PAD: u32 = 8;
+    (BOXES + 4 * seconds * (format.rate().pictures() + 3) + LEAST_PAD).next_multiple_of(64)
 }
 
-impl Atoms<'_> {
+/// Where the lengths of the pictures and the places of the pieces are.
+#[derive(Clone, Copy)]
+enum Tables<'a> {
+    InPlace,
+    From(&'a [u8; HEADER_BYTES]),
+}
+
+struct Atoms<'a> {
+    bytes: &'a mut [u8],
+    at: usize,
+    tables: Tables<'a>,
+}
+
+impl<'a> Atoms<'a> {
+    fn at_the_front(bytes: &'a mut [u8; HEADER_BYTES]) -> Self {
+        Self { bytes, at: 0, tables: Tables::InPlace }
+    }
+
+    fn file_type(&mut self) {
+        self.atom(b"ftyp", |file| {
+            file.put(b"qt  ");
+            file.word(0);
+            file.put(b"qt  ");
+        });
+    }
+
+    fn tracks(&mut self, format: Format, created: FileTime, sets: &ParameterSets, seconds: u32) {
+        let rate = format.rate();
+        let pictures = seconds * rate.pictures();
+        let picture_time = pictures * rate.picture_time();
+        let sound_frames = seconds * rate.sound_frames();
+
+        self.atom(b"mvhd", |file| {
+            file.times(created);
+            file.words([rate.time_scale(), picture_time, 0x0001_0000]);
+            file.half(0x0100);
+            file.zeros(10);
+            file.matrix();
+            file.zeros(24);
+            file.word(3);
+        });
+        self.atom(b"trak", |file| {
+            file.track(created, 1, picture_time, false, format.size());
+            file.atom(b"mdia", |file| {
+                file.media(created, rate.time_scale(), picture_time, b"vide");
+                file.atom(b"minf", |file| {
+                    file.atom(b"vmhd", |file| file.words([1, 0, 0]));
+                    file.data_reference();
+                    file.atom(b"stbl", |file| {
+                        file.picture_description(format.size(), sets);
+                        file.even_times(pictures, rate.picture_time());
+                        file.even_pieces(rate.pictures());
+                        file.table(b"stsz", &[0], Some(PICTURE_SIZES), pictures, PICTURE_SIZES_END);
+                        file.table(b"stco", &[], Some(PICTURE_PIECES), seconds, PICTURE_PIECES_END);
+                        for second in 0..seconds {
+                            file.entry(0x10, second, second * rate.pictures() + 1);
+                        }
+                        file.table(b"stss", &[], None, seconds, KEY_PICTURES_END);
+                    });
+                });
+            });
+        });
+        self.atom(b"trak", |file| {
+            file.track(created, 2, picture_time, true, format.size());
+            file.atom(b"mdia", |file| {
+                file.media(created, SOUND_RATE, sound_frames, b"soun");
+                file.atom(b"minf", |file| {
+                    file.atom(b"smhd", |file| file.zeros(8));
+                    file.data_reference();
+                    file.atom(b"stbl", |file| {
+                        file.sound_description();
+                        file.even_times(sound_frames, 1);
+                        file.even_pieces(rate.sound_frames());
+                        // Half a frame, as stock writes it.
+                        file.atom(b"stsz", |file| file.words([0, SOUND_FRAME_BYTES / 2, sound_frames]));
+                        for second in 0..seconds {
+                            let piece = file.collected(PICTURE_PIECES + 4 * second as usize) - rate.sound_bytes();
+                            file.entry(0x10, second, piece);
+                        }
+                        file.table(b"stco", &[], None, seconds, SOUND_PIECES_END);
+                    });
+                });
+            });
+        });
+    }
+
     fn atom(&mut self, tag: &[u8; 4], body: impl FnOnce(&mut Self)) {
         let start = self.at;
         self.at += 4;
@@ -292,8 +391,13 @@ impl Atoms<'_> {
         self.put(&value.to_be_bytes());
     }
 
-    fn word_at(&self, at: usize) -> u32 {
-        u32::from_be_bytes(self.bytes[at..][..4].try_into().unwrap())
+    /// A word of the tables that [`Header::picture`] filled.
+    fn collected(&self, at: usize) -> u32 {
+        let from: &[u8] = match self.tables {
+            Tables::InPlace => self.bytes,
+            Tables::From(tables) => tables,
+        };
+        u32::from_be_bytes(from[at..][..4].try_into().unwrap())
     }
 
     /// Version, flags, and created and changed.
@@ -391,15 +495,19 @@ impl Atoms<'_> {
         self.fill(self.at + 12);
     }
 
-    /// A table whose `count` entries are already in place, and filler up to `end`.
-    fn table(&mut self, tag: &[u8; 4], before: &[u32], count: u32, end: usize) {
+    /// A table with filler up to `end`. Its `count` entries are in place, or [`Header::picture`] put them at `collected`.
+    fn table(&mut self, tag: &[u8; 4], before: &[u32], collected: Option<usize>, count: u32, end: usize) {
         self.atom(tag, |file| {
             file.word(0);
             for &value in before {
                 file.word(value);
             }
             file.word(count);
-            file.at += 4 * count as usize;
+            let place = file.next(4 * count as usize);
+            if let (Tables::From(tables), Some(at)) = (file.tables, collected) {
+                let bytes = place.len();
+                file.bytes[place].copy_from_slice(&tables[at..][..bytes]);
+            }
         });
         self.fill(end);
     }
@@ -418,7 +526,15 @@ impl Atoms<'_> {
         });
     }
 
+    fn pad(&mut self, end: usize) {
+        self.atom(b"free", |file| file.zeros(end - file.at));
+    }
+
+    /// Filler keeps the tables at the front in their places. An index has none.
     fn fill(&mut self, end: usize) {
+        if let Tables::From(_) = self.tables {
+            return;
+        }
         self.atom(b"free", |file| {
             let place = file.next(end - file.at);
             for (index, byte) in file.bytes[place].iter_mut().enumerate() {

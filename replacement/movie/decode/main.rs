@@ -1,10 +1,12 @@
 //! `clip-decodes FFMPEG FFPROBE DIRECTORY`: clips of every format, with the owned header around pictures and sound that
-//! ffmpeg made, have to give the same pictures and the same sound back.
+//! ffmpeg made, have to give the same pictures and the same sound back. So has a clip whose power is cut, at every write
+//! after its first index.
 
 use std::path::Path;
 use std::process::Command;
 
-use xm1_movie::file::{FileTime, Header, ParameterSets, StoredLength, HEADER_BYTES};
+use xm1_movie::clip::{BusAddress, Clip, Coded, Command as Work, Part, Ring, Taken};
+use xm1_movie::file::{FileTime, Header, Indexes, ParameterSets, StoredLength, FIRST_DATA_BYTES, HEADER_BYTES, LENGTH_SECTOR, SECTOR};
 use xm1_movie::format::{Format, Rate, Size, SOUND_FRAME_BYTES, SOUND_RATE};
 
 const SECONDS: u32 = 2;
@@ -12,7 +14,8 @@ const SECONDS: u32 = 2;
 const X264: &str = "qp=26:ipratio=1:chroma-qp-offset=0:psy=0:cabac=0:bframes=0:scenecut=0:slices=1:threads=1:sliced-threads=0:weightp=0:ref=1:8x8dct=0";
 
 fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
-    let output = Command::new(program).args(arguments).output().unwrap_or_else(|error| panic!("{program}: {error}"));
+    let one_thread = ["-threads", "1"];
+    let output = Command::new(program).args(one_thread.iter().filter(|_| program.ends_with("ffmpeg"))).args(arguments).output().unwrap_or_else(|error| panic!("{program}: {error}"));
     let complaint = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success() && complaint.is_empty(), "{program} {arguments:?}\n{complaint}");
     output.stdout
@@ -37,7 +40,7 @@ fn units(stream: &[u8]) -> Vec<&[u8]> {
 fn clip(format: Format, stream: &[u8], sound: &[u8]) -> Vec<u8> {
     let mut sets = ParameterSets { sequence: [0; 28], picture: [0; 4] };
     let mut bytes = vec![0; HEADER_BYTES];
-    let mut header = Header::new((&mut bytes[..]).try_into().unwrap(), format, u32::MAX);
+    let mut header = Header::new((&mut bytes[..]).try_into().unwrap(), format, u32::MAX, Indexes::None);
     let (mut data, mut second) = (Vec::new(), Vec::new());
     let mut sound = sound.chunks(format.rate().sound_bytes() as usize);
     for unit in units(stream) {
@@ -100,6 +103,113 @@ fn check(ffmpeg: &str, ffprobe: &str, directory: &Path, size: Size, rate: Rate) 
     true
 }
 
+/// Records `stream` and `sound` through the clip's own order of work, and gives `cut` the file as a power cut after each
+/// write leaves it, and the seconds it has to have.
+fn record(format: Format, stream: &[u8], sound: &[u8], mut cut: impl FnMut(&[u8], u32)) {
+    const RING: Ring = Ring { at: BusAddress(0x5000_0000), slot_bytes: 0x8_0000 };
+    const ENGINE: BusAddress = BusAddress(0x4000_0000);
+    let (rate, sound_bytes) = (format.rate(), format.rate().sound_bytes() as usize);
+    let mut sets = ParameterSets { sequence: [0; 28], picture: [0; 4] };
+    let mut pictures = Vec::new();
+    for unit in units(stream) {
+        match unit[0] & 0x1f {
+            7 => sets.sequence[..unit.len()].copy_from_slice(unit),
+            8 => sets.picture[..unit.len()].copy_from_slice(unit),
+            1 | 5 => pictures.push([&[0, 0, 0, 1], unit].concat()),
+            _ => {}
+        }
+    }
+    let seconds = pictures.len() as u32 / rate.pictures();
+    let mut header = vec![0; HEADER_BYTES];
+    let mut clip = Clip::<4>::new((&mut header[..]).try_into().unwrap(), format, RING, seconds, u32::MAX);
+    let mut ring = vec![0u8; 4 * RING.slot_bytes as usize];
+    let place = |at: BusAddress| (at.0 - RING.at.0) as usize;
+    let (mut file, mut named, mut indexed): (Vec<u8>, usize, u32) = (Vec::new(), 0, 0);
+    let (mut asked, mut heard, mut taken, mut index) = (0, 0, 0, vec![0; 0x2_0000]);
+    let first: [u8; FIRST_DATA_BYTES] = sound[..FIRST_DATA_BYTES].try_into().unwrap();
+    while !clip.is_done() {
+        while let Some(work) = clip.next() {
+            match work {
+                Work::RecordSound { to, .. } => {
+                    ring[place(to)..][..sound_bytes].copy_from_slice(&sound[asked * sound_bytes..][..sound_bytes]);
+                    asked += 1;
+                    continue;
+                }
+                Work::Store { to, stored, .. } => {
+                    let (to, coded) = (&mut ring[place(to)..][..stored.bytes() as usize], &pictures[taken - 1]);
+                    to[..4].copy_from_slice(&stored.prefix());
+                    to[4..coded.len()].copy_from_slice(&coded[4..]);
+                    to[coded.len()..].fill(0);
+                    clip.stored();
+                    continue;
+                }
+                Work::StopDevices | Work::Close => continue,
+                Work::Drop => panic!("the clip is lost"),
+                Work::WriteHeaderSpace => file = clip.beginning().to_vec(),
+                Work::Write { from, piece } => file.extend_from_slice(&ring[place(from)..][..piece.bytes() as usize]),
+                Work::WriteIndex { seconds } => {
+                    file.extend_from_slice(clip.index(seconds, FileTime(0), &sets, &mut index));
+                    if named == 0 { indexed = seconds; }
+                }
+                Work::Commit => named = file.len(),
+                Work::WriteLength { seconds } => {
+                    file[LENGTH_SECTOR..][..SECTOR].copy_from_slice(&clip.length_sector(seconds, &first));
+                    indexed = seconds;
+                }
+                Work::WriteHeader => {
+                    let header = clip.header(FileTime(0), &sets, &[]).unwrap();
+                    file[SECTOR..LENGTH_SECTOR].copy_from_slice(&header[SECTOR..LENGTH_SECTOR]);
+                }
+                Work::WriteFirstSector => file[..SECTOR].copy_from_slice(&clip.beginning()[..SECTOR]),
+                Work::WriteLastLength => file[LENGTH_SECTOR..HEADER_BYTES].copy_from_slice(&clip.beginning()[LENGTH_SECTOR..]),
+            }
+            if named > 0 { cut(&file[..named], indexed); }
+            clip.written();
+        }
+        if clip.picture() == Taken::Code {
+            clip.coded(Coded { first: Part { at: ENGINE, bytes: pictures[taken].len() as u32 }, second: None });
+            taken += 1;
+        }
+        // A second of sound ends with the second's last picture.
+        if taken > 0 && taken % rate.pictures() as usize == 0 && taken / rate.pictures() as usize > heard {
+            heard += 1;
+            clip.sound_done();
+        }
+    }
+    assert_eq!(indexed, seconds);
+}
+
+fn check_cuts(ffmpeg: &str, directory: &Path) {
+    const SECONDS: u32 = 23;
+    let format = Format::new(Size::Vga, Rate::Thirty).unwrap();
+    let name = |suffix: &str| directory.join(format!("cut.{suffix}")).into_os_string().into_string().unwrap();
+    let (stream, sound, file) = (name("h264"), name("raw"), name("MOV"));
+    let (pictures, frames) = (SECONDS * format.rate().pictures(), SECONDS * format.rate().sound_frames());
+    let quiet = ["-v", "error", "-xerror", "-y"];
+    let source = format!("testsrc2=size=640x480:rate={}", picture_rate(format.rate()));
+    let options = format!("{X264}:keyint=30:min-keyint=30");
+    run(ffmpeg, &[&quiet[..], &["-f", "lavfi", "-i", &source, "-frames:v", &pictures.to_string(), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "main", "-x264-params", &options, &stream]].concat());
+    let tones = format!("aevalsrc=sin(2800*t)|sin(4100*t):s={SOUND_RATE}");
+    run(ffmpeg, &[&quiet[..], &["-f", "lavfi", "-i", &tones, "-af", &format!("atrim=end_sample={frames}"), "-f", "s16le", &sound]].concat());
+    let source_sound = std::fs::read(&sound).unwrap();
+    let decoded = |file: &str| -> Vec<String> {
+        let shown = run(ffmpeg, &["-v", "error", "-xerror", "-i", file, "-map", "0:v", "-fps_mode", "passthrough", "-f", "framemd5", "-"]);
+        String::from_utf8(shown).unwrap().lines().filter(|line| !line.starts_with('#')).map(|line| line.rsplit(',').next().unwrap().trim().to_owned()).collect()
+    };
+    let whole = decoded(&stream);
+    let mut lengths = Vec::new();
+    record(format, &std::fs::read(&stream).unwrap(), &source_sound, |bytes, seconds| {
+        std::fs::write(&file, bytes).unwrap();
+        assert!(decoded(&file) == whole[..(seconds * format.rate().pictures()) as usize], "pictures of a cut at {seconds} s");
+        let heard = run(ffmpeg, &["-v", "error", "-xerror", "-i", &file, "-map", "0:a", "-f", "s16le", "-"]);
+        assert!(heard == source_sound[..(seconds * format.rate().sound_bytes()) as usize], "sound of a cut at {seconds} s");
+        lengths.push(seconds);
+    });
+    println!("cuts after {} writes: files of {lengths:?} seconds", lengths.len());
+    lengths.dedup();
+    assert_eq!(lengths, [1, 10, 20, SECONDS]);
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [ffmpeg, ffprobe, directory] = &arguments[..] else { panic!("clip-decodes FFMPEG FFPROBE DIRECTORY") };
@@ -107,4 +217,5 @@ fn main() {
     let rates = [Rate::Sixty, Rate::Thirty, Rate::TwentyFour];
     let checked = sizes.iter().flat_map(|&size| rates.map(|rate| (size, rate))).filter(|&(size, rate)| check(ffmpeg, ffprobe, directory.as_ref(), size, rate)).count();
     assert!(checked > 0);
+    check_cuts(ffmpeg, directory.as_ref());
 }

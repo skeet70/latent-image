@@ -1115,13 +1115,13 @@ bazel-bin/replacement/calendar/calendar-image-compare-bin private-data/sessions/
 `replacement/movie` (crate `xm1_movie`) is the hardware-free part of recording and decoding clips (#235). No image links it yet.
 
 - `format.rs` has the sizes and rates of stock's table `0x11da460` that carry sound.
-- `file.rs` writes the MOV header, stock `0x11d60ac`, `0x11d6e40`, `0x11d7154` and `0x11cb4a0`. It has a fixed length and stands in front of the data. Each second is one piece: its sound, then its pictures. A clip consists of whole seconds.
+- `file.rs` writes the MOV header, stock `0x11d60ac`, `0x11d6e40`, `0x11d7154` and `0x11cb4a0`. It has a fixed length and stands in front of the data. Each second is one piece: its sound, then its pictures. A clip consists of whole seconds. While it runs, a `free` box holds the header's place, and an index behind the first and every tenth second takes its part, so that a file cut at any write opens with the seconds of its last index.
 - `clip.rs` says what comes next while a clip is recorded: sound, pictures, writes, the header, and what stays in the file after each reason to end.
 - `engine.rs` drives the H.264 engine at `0xfff60000`, stock `0xd9a420` to `0xd9b1b0`, for coding and decoding. A call in the wrong state does not compile. The caller sets the time limit.
 - `codec.rs` has what the chip's sound part gets for the camera's own microphones at 48 kHz, stock's lists `0x8291cc`, `0x7d1c90`, `0x7d1e80` and `0x7d1b34`: start, recording, rest and off. Levels come from configuration bytes.
 - `sound.rs` drives the serial sound unit at `0xfffa0000`, its clock and its transfer channel, stock `0x6e745c`, `0x6e75fc`, `0x6e5590`, `0x6e5298` and `0x665880`. The sound of the seconds follows without a gap, or the next buffer is refused. Every wait has a limit.
 
-`clip-decodes` builds a clip of every format around pictures and sound that ffmpeg made, and ffmpeg has to give the same pictures and the same sound back.
+`clip-decodes` builds a clip of every format around pictures and sound that ffmpeg made, and ffmpeg has to give the same pictures and the same sound back. For one clip it does so for the file that a power cut leaves after each write.
 
 `movie-compare` runs stock's functions in Unicorn and compares the whole header, the chip's sound registers with their waits, and every register write in its order. The arguments are those of `player-compare`. Three things differ from stock on purpose: file times leave out leap seconds, repeated parameter sets are not counted into a picture, and a clip ends at 7198 seconds, because stock's header is damaged at 7199.
 

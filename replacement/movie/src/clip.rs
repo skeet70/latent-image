@@ -2,7 +2,7 @@
 //!
 //! Each slot of the ring holds one second as it stands in the file.
 
-use crate::file::{FileTime, Full, Header, ParameterSets, Piece, StoredLength, HEADER_BYTES, MOST_SECONDS};
+use crate::file::{FileTime, Full, Header, Indexes, ParameterSets, Piece, StoredLength, FIRST_DATA_BYTES, HEADER_BYTES, MOST_SECONDS, SECTOR};
 use crate::format::Format;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,17 +40,31 @@ pub struct Part {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Any content.
+    /// Appends [`Clip::beginning`].
     WriteHeaderSpace,
     /// Follows the sound asked for before.
     RecordSound { to: BusAddress, bytes: u32 },
     /// `prefix` replaces the first four bytes, and zeros fill up to `stored`.
     Store { from: Coded, to: BusAddress, stored: StoredLength },
+    /// Appends the piece.
     Write { from: BusAddress, piece: Piece },
+    /// Appends [`Clip::index`].
+    WriteIndex { seconds: u32 },
+    /// The card gets the file's name and its present length.
+    Commit,
+    /// Writes [`Clip::length_sector`] in place.
+    WriteLength { seconds: u32 },
     StopDevices,
+    /// Writes the whole sectors of [`Clip::header`] in place, without the first and [`LENGTH_SECTOR`](crate::file::LENGTH_SECTOR).
     WriteHeader,
+    /// Writes the first sector of [`Clip::header`] in place.
+    WriteFirstSector,
+    /// Writes the header's part of [`LENGTH_SECTOR`](crate::file::LENGTH_SECTOR) in place.
+    WriteLastLength,
+    /// The file has its name.
     Close,
-    Delete,
+    /// The file has no name yet, and its space is given back.
+    Drop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +78,8 @@ pub enum Taken {
 /// Stock ends a clip after as many (`0xe72af0`).
 const MOST_LOST: u32 = 10;
 const SOUND_AHEAD: u32 = 2;
+/// A power cut costs no more than so many seconds and those in the ring.
+const INDEXES: Indexes = Indexes::FirstAndEvery(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ring {
@@ -74,8 +90,49 @@ pub struct Ring {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Card {
     Idle,
-    Writing,
+    Writing(Work),
     Gone,
+}
+
+/// What the card does, in the order of an index and of the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    HeaderSpace,
+    Piece,
+    Index { seconds: u32 },
+    Commit { seconds: u32 },
+    Length { seconds: u32 },
+    Header,
+    FirstSector,
+    LastLength,
+}
+
+impl Work {
+    /// The first index counts before the file has its name. A later one is behind the file's length until the name has it.
+    const fn next(self, is_first: bool) -> Option<Self> {
+        match self {
+            Self::Index { seconds } if is_first => Some(Self::Length { seconds }),
+            Self::Length { seconds } if is_first => Some(Self::Commit { seconds }),
+            Self::Index { seconds } => Some(Self::Commit { seconds }),
+            Self::Commit { seconds } if !is_first => Some(Self::Length { seconds }),
+            Self::Header => Some(Self::FirstSector),
+            Self::FirstSector => Some(Self::LastLength),
+            _ => None,
+        }
+    }
+
+    const fn command(self) -> Option<Command> {
+        match self {
+            Self::HeaderSpace => Some(Command::WriteHeaderSpace),
+            Self::Piece => None,
+            Self::Index { seconds } => Some(Command::WriteIndex { seconds }),
+            Self::Commit { .. } => Some(Command::Commit),
+            Self::Length { seconds } => Some(Command::WriteLength { seconds }),
+            Self::Header => Some(Command::WriteHeader),
+            Self::FirstSector => Some(Command::WriteFirstSector),
+            Self::LastLength => Some(Command::WriteLastLength),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +141,7 @@ enum Stage {
     Running,
     /// The devices have been told to stop.
     Emptying,
+    /// The last index and the header at the front.
     Closing,
     Done,
 }
@@ -103,6 +161,10 @@ pub struct Clip<'a, const SLOTS: usize> {
     pieces: [Option<Piece>; SLOTS],
     stage: Stage,
     card: Card,
+    /// Goes before the next piece.
+    due: Option<Work>,
+    /// The seconds of the index that counts.
+    indexed: u32,
     picture: Picture,
     /// Pictures given to the engine.
     taken: u32,
@@ -123,12 +185,14 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     pub fn new(header: &'a mut [u8; HEADER_BYTES], format: Format, ring: Ring, most_seconds: u32, most_bytes: u32) -> Self {
         const { assert!(SLOTS as u32 > SOUND_AHEAD) };
         Self {
-            header: Header::new(header, format, most_bytes),
+            header: Header::new(header, format, most_bytes, INDEXES),
             format,
             ring,
             pieces: [None; SLOTS],
             stage: Stage::Opening,
             card: Card::Idle,
+            due: None,
+            indexed: 0,
             picture: Picture::None,
             taken: 0,
             lost: 0,
@@ -156,18 +220,15 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     /// `None`: something has to finish first.
     pub fn next(&mut self) -> Option<Command> {
         match self.stage {
-            _ if self.card == Card::Writing && self.stage != Stage::Running => None,
+            _ if matches!(self.card, Card::Writing(_)) && self.stage != Stage::Running => None,
             Stage::Opening if self.length == 0 => self.leave(),
-            Stage::Opening => {
-                self.card = Card::Writing;
-                Some(Command::WriteHeaderSpace)
-            }
+            Stage::Opening => self.begin(Work::HeaderSpace),
             Stage::Running => self.run(),
             Stage::Emptying => self.empty(),
-            Stage::Closing => {
-                self.stage = Stage::Done;
-                Some(Command::Close)
-            }
+            Stage::Closing => match self.due.take() {
+                Some(work) => self.begin(work),
+                None => self.leave(),
+            },
             Stage::Done => None,
         }
     }
@@ -242,33 +303,36 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     }
 
     pub fn written(&mut self) {
-        if self.card != Card::Writing {
-            return;
-        }
+        let Card::Writing(work) = self.card else { return };
         self.card = Card::Idle;
-        match self.stage {
-            Stage::Opening => self.stage = Stage::Running,
-            Stage::Running | Stage::Emptying => {
+        self.due = work.next(self.indexed == 0);
+        match work {
+            Work::HeaderSpace => self.stage = Stage::Running,
+            Work::Piece => {
                 self.pieces[self.written as usize % SLOTS] = None;
                 self.written += 1;
                 self.length = self.length.max(self.written);
+                if INDEXES.follows(self.written) {
+                    self.due = Some(Work::Index { seconds: self.written });
+                }
             }
-            Stage::Closing | Stage::Done => {}
+            Work::Commit { seconds } | Work::Length { seconds } if self.due.is_none() => {
+                self.indexed = seconds;
+                if self.stage == Stage::Closing {
+                    self.due = Some(Work::Header);
+                }
+            }
+            _ => {}
         }
     }
 
+    /// The card takes nothing more. What the last index names stays.
     pub fn write_failed(&mut self) {
-        self.card = Card::Idle;
-        match self.stage {
-            Stage::Opening => self.cut(End::WriteFailed, 0),
-            Stage::Closing => self.end = End::WriteFailed,
-            _ => self.break_off(End::WriteFailed),
-        }
+        self.lose_card(End::WriteFailed);
     }
 
     pub fn card_out(&mut self) {
-        self.card = Card::Gone;
-        self.break_off(End::CardOut);
+        self.lose_card(End::CardOut);
     }
 
     /// The engine or the sound unit did not answer in time.
@@ -281,7 +345,21 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
         self.cut(end, self.taken.div_ceil(self.format.rate().pictures()));
     }
 
-    /// For [`Command::WriteHeader`].
+    pub fn beginning(&self) -> &[u8; HEADER_BYTES] {
+        self.header.bytes()
+    }
+
+    /// For [`Command::WriteIndex`]. `to` has room for [`index_bytes`](crate::file::index_bytes).
+    pub fn index<'b>(&self, seconds: u32, created: FileTime, sets: &ParameterSets, to: &'b mut [u8]) -> &'b [u8] {
+        self.header.index(seconds, created, sets, to)
+    }
+
+    /// For [`Command::WriteLength`]. `first` is the beginning of the first second's sound.
+    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES]) -> [u8; SECTOR] {
+        self.header.length_sector(seconds, first)
+    }
+
+    /// For [`Command::WriteHeader`] and what follows it.
     pub fn header(&mut self, created: FileTime, sets: &ParameterSets, tags: &[u8]) -> Option<&[u8; HEADER_BYTES]> {
         self.header.finish(created, sets, tags)
     }
@@ -299,6 +377,21 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
         }
         (self.end, self.length) = (end, self.written);
         self.picture = Picture::None;
+    }
+
+    fn lose_card(&mut self, end: End) {
+        self.card = Card::Gone;
+        self.due = None;
+        if self.stage == Stage::Closing {
+            self.end = end;
+        } else {
+            self.break_off(end);
+        }
+    }
+
+    fn begin(&mut self, work: Work) -> Option<Command> {
+        self.card = Card::Writing(work);
+        work.command()
     }
 
     fn slot(&self, second: u32) -> BusAddress {
@@ -335,29 +428,35 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     }
 
     fn write(&mut self) -> Option<Command> {
-        if self.card != Card::Idle || self.written >= self.sounds_done.min(self.length) {
+        if self.card != Card::Idle {
+            return None;
+        }
+        if let Some(work) = self.due.take() {
+            return self.begin(work);
+        }
+        if self.written >= self.sounds_done.min(self.length) {
             return None;
         }
         let piece = self.pieces[self.written as usize % SLOTS]?;
-        self.card = Card::Writing;
+        self.card = Card::Writing(Work::Piece);
         Some(Command::Write { from: self.slot(self.written), piece })
     }
 
     fn empty(&mut self) -> Option<Command> {
-        if self.written < self.length {
-            return self.write();
-        }
-        if self.length == 0 || self.card == Card::Gone {
+        if self.card == Card::Gone || self.length == 0 {
             return self.leave();
+        }
+        if self.due.is_some() || self.written < self.length {
+            return self.write();
         }
         self.header.keep(self.length);
         self.stage = Stage::Closing;
-        self.card = Card::Writing;
-        Some(Command::WriteHeader)
+        let work = if self.header.close() { Work::Index { seconds: self.length } } else { Work::Header };
+        self.begin(work)
     }
 
     fn leave(&mut self) -> Option<Command> {
         self.stage = Stage::Done;
-        Some(if self.card == Card::Gone { Command::Close } else { Command::Delete })
+        Some(if self.indexed == 0 { Command::Drop } else { Command::Close })
     }
 }

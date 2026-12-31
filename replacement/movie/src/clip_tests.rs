@@ -1,5 +1,5 @@
 use crate::clip::{BusAddress, Clip, Coded, Command, End, Part, Ring, Taken};
-use crate::file::{FileTime, ParameterSets, Piece, HEADER_BYTES};
+use crate::file::{FileTime, ParameterSets, FIRST_DATA_BYTES, HEADER_BYTES, LENGTH_SECTOR, SECTOR};
 use crate::format::{Format, Rate, Size};
 
 const SLOTS: usize = 4;
@@ -9,6 +9,49 @@ const SETS: ParameterSets = ParameterSets { sequence: [0x67; 28], picture: [0x68
 
 fn coded(bytes: u32) -> Coded {
     Coded { first: Part { at: BusAddress(0x4000_0000), bytes }, second: None }
+}
+
+/// The file on the card. A power cut leaves its first `length` bytes.
+#[derive(Default)]
+struct File {
+    bytes: Vec<u8>,
+    length: usize,
+}
+
+impl File {
+    fn put(&mut self, at: usize, bytes: &[u8]) {
+        assert_eq!((at % SECTOR, bytes.len() % SECTOR), (0, 0));
+        self.bytes[at..][..bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// What ordinary software finds after a cut: the seconds of the first index, all of whose pieces are there.
+    fn seconds(&self) -> u32 {
+        let file = &self.bytes[..self.length];
+        let word = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+        let (mut at, mut data) = (0, 0..0);
+        while at < file.len() {
+            let end = at + word(at) as usize;
+            match &file[at + 4..at + 8] {
+                b"moov" => {
+                    let table = |tag: &[u8; 4], from: usize| from + file[from..end].windows(4).position(|name| name == tag).unwrap();
+                    let lengths = table(b"stsz", at);
+                    let pieces = table(b"stco", lengths);
+                    let seconds = word(pieces + 8);
+                    assert_eq!(word(lengths + 12), seconds * PICTURES);
+                    let reach = |second: u32| word(pieces + 12 + 4 * second as usize) as usize;
+                    let last: u32 = (0..PICTURES).map(|picture| word(lengths + 16 + 4 * ((seconds - 1) * PICTURES + picture) as usize)).sum();
+                    assert!(reach(0) > HEADER_BYTES && reach(seconds - 1) + last as usize <= file.len());
+                    assert!((1..seconds).all(|second| reach(second) > reach(second - 1)));
+                    return seconds;
+                }
+                b"mdat" => data = at..end,
+                b"ftyp" | b"free" => {}
+                other => panic!("{other:?} at {at:#x} behind {data:?}"),
+            }
+            at = end;
+        }
+        panic!("no index")
+    }
 }
 
 /// Devices and a card around the clip. Each command is answered after its number of pictures.
@@ -26,8 +69,8 @@ struct Bench<'a> {
     coding: Option<u32>,
     sounds: Vec<(u32, BusAddress)>,
     writing: Option<u32>,
-    pieces: Vec<Piece>,
-    file: Option<Vec<u8>>,
+    pieces: u32,
+    file: File,
     stopped: bool,
     last: Option<Command>,
 }
@@ -48,8 +91,8 @@ impl<'a> Bench<'a> {
             coding: None,
             sounds: Vec::new(),
             writing: None,
-            pieces: Vec::new(),
-            file: None,
+            pieces: 0,
+            file: File::default(),
             stopped: false,
             last: None,
         }
@@ -59,7 +102,10 @@ impl<'a> Bench<'a> {
         while let Some(command) = self.clip.next() {
             assert!(self.last.is_none(), "{command:?} after {:?}", self.last);
             match command {
-                Command::WriteHeaderSpace => self.writing = Some(self.now + self.write_time),
+                Command::WriteHeaderSpace => {
+                    self.file.bytes = self.clip.beginning().to_vec();
+                    self.write();
+                }
                 Command::RecordSound { to, .. } => {
                     assert!(!self.stopped);
                     self.sounds_asked += 1;
@@ -76,9 +122,25 @@ impl<'a> Bench<'a> {
                 }
                 Command::Write { from, piece } => {
                     assert!(self.sounds.iter().all(|sound| sound.0 <= self.now || sound.1 != from), "written while it is filled");
-                    assert_eq!(piece.at, self.pieces.last().map_or(HEADER_BYTES as u32, |piece| piece.end()));
-                    self.pieces.push(piece);
+                    assert_eq!(piece.at as usize, self.file.bytes.len());
+                    self.file.bytes.resize(piece.end() as usize, 0);
+                    self.pieces += 1;
+                    self.write();
                     self.writing = Some(self.now + self.write_time);
+                }
+                Command::WriteIndex { seconds } => {
+                    let mut buffer = vec![0xa5; 0x2_0000];
+                    self.file.bytes.extend_from_slice(self.clip.index(seconds, FileTime(1), &SETS, &mut buffer));
+                    self.write();
+                }
+                Command::Commit => {
+                    self.file.length = self.file.bytes.len();
+                    self.write();
+                }
+                Command::WriteLength { seconds } => {
+                    let sector = self.clip.length_sector(seconds, &[0; FIRST_DATA_BYTES]);
+                    self.file.put(LENGTH_SECTOR, &sector);
+                    self.write();
                 }
                 Command::StopDevices => {
                     self.stopped = true;
@@ -86,11 +148,29 @@ impl<'a> Bench<'a> {
                     self.coding = None;
                 }
                 Command::WriteHeader => {
-                    self.file = self.clip.header(FileTime(1), &SETS, &[]).map(|file| file.to_vec());
-                    self.writing = Some(self.now + self.write_time);
+                    let header = self.clip.header(FileTime(1), &SETS, &[]).unwrap();
+                    self.file.put(SECTOR, &header[SECTOR..LENGTH_SECTOR]);
+                    self.write();
                 }
-                Command::Close | Command::Delete => self.last = Some(command),
+                Command::WriteFirstSector => {
+                    self.file.put(0, &self.clip.beginning()[..SECTOR]);
+                    self.write();
+                }
+                Command::WriteLastLength => {
+                    let mut sector = [0; SECTOR];
+                    sector[..SECTOR - FIRST_DATA_BYTES].copy_from_slice(&self.clip.beginning()[LENGTH_SECTOR..]);
+                    self.file.put(LENGTH_SECTOR, &sector);
+                    self.write();
+                }
+                Command::Close | Command::Drop => self.last = Some(command),
             }
+        }
+    }
+
+    fn write(&mut self) {
+        self.writing = Some(self.now + self.write_time.min(3));
+        if self.file.length > 0 {
+            self.file.seconds();
         }
     }
 
@@ -144,9 +224,7 @@ impl<'a> Bench<'a> {
     }
 
     fn seconds_in_file(&self) -> u32 {
-        let file = self.file.as_ref().unwrap();
-        let data = u32::from_be_bytes(file[HEADER_BYTES - 8..][..4].try_into().unwrap()) - 8;
-        data / (192_192 + 30 * 1024)
+        self.file.seconds()
     }
 }
 
@@ -165,8 +243,8 @@ fn a_clip_ends_with_its_second() {
         bench.clip.finish(End::Button);
         bench.run_out();
         assert_eq!((bench.last, bench.clip.end()), (Some(Command::Close), End::Button));
-        assert_eq!(bench.seconds_in_file(), bench.pieces.len() as u32);
-        assert!(bench.pieces.len() as u32 <= stop / PICTURES + 1);
+        assert_eq!(bench.seconds_in_file(), bench.pieces);
+        assert!(bench.pieces <= stop / PICTURES + 1);
         assert!(bench.stopped);
     }
 }
@@ -195,8 +273,8 @@ fn slow_card_ends_the_clip_and_loses_nothing() {
     bench.write_time = 45;
     bench.run_out();
     assert_eq!(bench.clip.end(), End::CardTooSlow);
-    assert_eq!(bench.seconds_in_file(), bench.pieces.len() as u32);
-    assert!(bench.pieces.len() > SLOTS);
+    assert_eq!(bench.seconds_in_file(), bench.pieces);
+    assert!(bench.pieces > SLOTS as u32);
 }
 
 #[test]
@@ -212,7 +290,7 @@ fn a_second_too_large_for_its_slot_keeps_the_ones_before_it() {
         bench.run_out();
         assert_eq!(bench.clip.end(), End::SecondTooLarge);
         match whole {
-            0 => assert_eq!(bench.last, Some(Command::Delete)),
+            0 => assert_eq!(bench.last, Some(Command::Drop)),
             _ => assert_eq!((bench.last, bench.seconds_in_file()), (Some(Command::Close), whole)),
         }
     }
@@ -237,18 +315,34 @@ fn slow_engine_ends_the_clip() {
 }
 
 #[test]
-fn every_failed_write_leaves_the_seconds_before_it() {
-    for failed in 1..=6 {
+fn every_failed_write_leaves_the_seconds_of_an_index() {
+    // Beginning, first second, its index, its length, its name, four seconds, index, length of the file, its length, and
+    // the header in three writes.
+    for failed in 1..=15 {
         let mut header = header();
         let mut bench = Bench::new(&mut header, 5, u32::MAX);
         bench.fail_write = Some(failed);
         bench.run_out();
         assert_eq!(bench.clip.end(), End::WriteFailed);
         match failed {
-            1 | 2 => assert_eq!(bench.last, Some(Command::Delete)),
-            _ => assert_eq!((bench.last, bench.seconds_in_file()), (Some(Command::Close), failed - 2)),
+            1..=5 => assert_eq!(bench.last, Some(Command::Drop)),
+            _ => assert_eq!((bench.last, bench.seconds_in_file()), (Some(Command::Close), if failed < 12 { 1 } else { 5 })),
         }
     }
+}
+
+#[test]
+fn a_long_clip_is_named_every_ten_seconds() {
+    let mut header = header();
+    let mut bench = Bench::new(&mut header, 35, u32::MAX);
+    let mut named = Vec::new();
+    while !bench.clip.is_done() {
+        bench.step();
+        if bench.file.length > 0 && named.last() != Some(&bench.seconds_in_file()) {
+            named.push(bench.seconds_in_file());
+        }
+    }
+    assert_eq!(named, [1, 10, 20, 30, 35]);
 }
 
 #[test]
@@ -256,12 +350,12 @@ fn a_card_that_is_out_gets_no_write() {
     let mut header = header();
     let mut bench = Bench::new(&mut header, 100, u32::MAX);
     bench.run(100);
-    let writes = bench.pieces.len();
+    let writes = bench.pieces;
     bench.clip.card_out();
     bench.writing = None;
     bench.run_out();
     assert_eq!((bench.last, bench.clip.end()), (Some(Command::Close), End::CardOut));
-    assert_eq!((bench.pieces.len(), bench.file.is_none()), (writes, true));
+    assert_eq!((bench.pieces, bench.seconds_in_file()), (writes, 1));
 }
 
 #[test]
@@ -274,8 +368,8 @@ fn silent_devices_keep_what_is_on_the_card() {
         bench.clip.silent();
         bench.run_out();
         assert_eq!(bench.clip.end(), End::EngineSilent);
-        match bench.pieces.len() as u32 {
-            0 => assert_eq!(bench.last, Some(Command::Delete)),
+        match bench.pieces {
+            0 => assert_eq!(bench.last, Some(Command::Drop)),
             pieces => assert_eq!(bench.seconds_in_file(), pieces),
         }
     }
@@ -288,5 +382,5 @@ fn stop_before_the_first_picture_leaves_no_file() {
     bench.work();
     bench.clip.finish(End::Button);
     bench.run_out();
-    assert_eq!((bench.last, bench.file.is_none()), (Some(Command::Delete), true));
+    assert_eq!((bench.last, bench.file.length), (Some(Command::Drop), 0));
 }
