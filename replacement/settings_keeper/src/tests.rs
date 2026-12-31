@@ -149,7 +149,7 @@ impl Body for Hands {
 struct Session<'a> {
     desk: Desk,
     raw: Raw<Reader<'a>>,
-    keeper: Keeper<146>,
+    keeper: Keeper<{ SETTINGS.len() }>,
     hands: Hands,
 }
 

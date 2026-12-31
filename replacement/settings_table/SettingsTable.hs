@@ -9,8 +9,8 @@
 -- case of stock's commit `0xd4fc74` that sets it, null where a dial or an arrow does; `live` is the cell the commit
 -- writes for the running camera. `kept` is false where stock resets the property at every start.
 --
--- White balance `custom` is unsaved until its gains are kept: twelve bytes at `0x134` of the settings image (`0xd1d368`),
--- which are no property. `0x1c6` has no row; it is only a companion.
+-- White balance `custom` is under `unsaved` because it is kept only with its gains: twelve bytes at `0x128` of the settings
+-- image (`0xd1d368`), which are no property. `0x1c6` has no row; it is only a companion.
 module SettingsTable
   ( Table (..), Setting (..), Field (..), Choice (..), Values (..), Companion (..)
   , parseTable, render, checkImage
@@ -118,7 +118,7 @@ parseTable bytes = do
       Range first end -> unless (first <= end && fits end) (bad "the range does not fit the field")
       Listed codes -> unless (not (null codes) && all (fits . choiceCode) codes) (bad "a code does not fit the field")
     unless (length (nub (map choiceCode named)) == length named) (bad "a code has two names")
-    unless (maybe True allowed (settingDefault s)) (bad "stock's default is not allowed")
+    unless (maybe True (\code -> allowed code || code `elem` map choiceCode (settingLeftOut s)) (settingDefault s)) (bad "stock's default is not known")
     unless (all (known . companionProperty) (settingCompanions s)) (bad "a companion has no row")
     when (isNothing (settingScreen s) && settingProperty s `notElem` concatMap (map companionProperty . settingCompanions) settings)
       (bad "neither a screen nor another setting sets it")
