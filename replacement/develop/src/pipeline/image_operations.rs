@@ -1,3 +1,4 @@
+use super::device_reset::Awaited;
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -477,7 +478,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_trace_end(operation: u32);
     fn xm1_pipeline_image_current_task() -> u32;
     fn xm1_pipeline_image_configure_task(task: u32, mode: u32) -> i32;
-    fn xm1_pipeline_image_wait_all(mask: u32, result: *mut u32, timeout: i32) -> i32;
     fn xm1_pipeline_image_send_notification(task: u32, bits: u32) -> i32;
 }
 
@@ -538,11 +538,10 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_operate(job: u32, operation: 
         xm1_pipeline_image_trace_begin(0x06023370);
         xm1_pipeline_image_trace(Address32(0x00e66710));
         Address32(0x0157bd08).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_geometry_begin();
+        if !Awaited::Strips.silent() { xm1_pipeline_image_geometry_begin(); }
     }
-    let mut result = 0;
+    let result = unsafe { Awaited::Strips.completion(0x10) };
     unsafe {
-        xm1_pipeline_image_wait_all(0x10, &mut result, -1);
         Address32(0x0157bd08).write_word(0);
         xm1_pipeline_image_geometry_wait();
         xm1_pipeline_image_trace(Address32(0x00e66718));
@@ -979,8 +978,8 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_fill_word(plane: *const Image
             request.offset(ByteOffset(16)).write_word(destination.0);
             image_dma_configure(channel, request.0 as *const DmaTransfer);
             Address32(0x0157bd0c).write_word(xm1_pipeline_image_current_task());
-            image_dma_begin(channel, 0x0157b9fc as *const DmaCompletion);
-            xm1_pipeline_image_wait_all(0x10, &mut result, -1);
+            if !Awaited::Dma.silent() { image_dma_begin(channel, 0x0157b9fc as *const DmaCompletion); }
+            result = Awaited::Dma.completion(0x10);
             Address32(0x0157bd0c).write_word(0);
         }
         success = u32::from(result & 0x20 == 0);

@@ -109,7 +109,7 @@ genrule(
 
 sh_test(
     name = "value-picker-tests",
-    size = "small",
+    size = "medium",  # one test goes over every 32-bit word
     srcs = ["tests/run.sh"],
     args = ["$(location :value-picker-tests-build)"],
     data = [":value-picker-tests-build"],
@@ -163,7 +163,7 @@ genrule(
 
 sh_test(
     name = "tree-list-tests",
-    size = "small",
+    size = "medium",  # one test goes over every 32-bit word
     srcs = ["tests/run.sh"],
     args = ["$(location :tree-list-tests-build)"],
     data = [":tree-list-tests-build"],

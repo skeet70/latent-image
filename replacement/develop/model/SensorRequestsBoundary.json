@@ -2,14 +2,7 @@
   "sourceRevision": "55436fc85c0560dd252b0410af6f2427fe198cd3",
   "sourceIndex": "55436fc85c0560dd252b0410af6f2427fe198cd3-a5daad359532.tsv",
   "ownership": "CPU sensor requests, settings, template projection, geometry, descriptor publication, capture and register field packing",
-  "loadingOwnership": {
-    "owner": "executable_loading",
-    "command": "Initialize (0x4c06)",
-    "client": "xm1_executable_loading::client::deadline_after(LOADING_INITIALIZE_TIMEOUT) followed by request_sync with the same absolute Deadline",
-    "retiredDevelopPublications": ["0x73b238", "0x73aca4", "0x73b728"],
-    "failurePropagation": "profile_geometry and prepare_processing return u32 success (1) or failure (0). The sole stock callsites are e57990 and e647b8. Their owned callers consume the result. Failed loading leaves the profile pointer zero, preserves feature0x20 and returns process_planes failure before sensor initialization, configuration or start.",
-    "candidateFailureScenarios": "SensorRequestsScenarios.sensorLoadingFailureScenarios requires a fresh unconfigured loading owner."
-  },
+  "loading": "0x73aca4(6) through the retained entry; it returns once the calibration data are loaded",
   "lowMemoryObservation": {
     "route": "ram-push-attach E8 hold-Q, FujiMod warm attach",
     "checkpointKey": "077ae1f82a750d5f8348c47911350b08cf807587febb329fe6795ad763052d0d",

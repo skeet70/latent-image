@@ -2340,6 +2340,7 @@ cc_binary(
 haskell_test(
     name = "recovery-bootstrap-audit-tests",
     size = "small",
+    timeout = "eternal",  # waits for a slot of the host
     srcs = ["RecoveryBootstrapAuditTests.hs"],
     args = ["$(rootpath :recovery-bootstrap-engine)"],
     data = [":recovery-bootstrap-engine"],

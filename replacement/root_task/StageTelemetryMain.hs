@@ -54,6 +54,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.PlaceWords as PlaceWords
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -4069,6 +4070,9 @@ writeColdStage parentBoot sys boot reports = do
   let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
       refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
   H.ensure (null refused) (unlines refused)
+  accepted <- checked . PlaceWords.parseRows =<< readFile "replacement/root_task/place-words.tsv"
+  let stray = PlaceWords.refusals accepted parent boot
+  H.ensure (null stray) (unlines stray)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
         (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
@@ -4412,6 +4416,13 @@ main = getArgs >>= \args -> case args of
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
+    elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
+    let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
+                 , at <- [E.sectionAddress s .&. complement 3, (E.sectionAddress s .&. complement 3) + 4 .. E.sectionAddress s + E.sectionSize s - 1] ]
+    stageChangesControl "card-reader-trial-control-sd.json"
+      (\boot -> Right [change | at <- words', Just new <- [E.wordAt elf at], let change = Guards.Change at (Guards.wordAt boot at) new, Guards.changeOld change /= new])
+      parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.AsLinked parentBoot parentSys prefix

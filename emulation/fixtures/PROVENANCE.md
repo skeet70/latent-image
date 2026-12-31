@@ -129,11 +129,12 @@ The `privileged-*` fixtures instead enter in SVC (`0x13`) or SYS (`0x1f`) with t
 
 ## VFP movement golden
 
-`vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it` in `fujimod-xm1/tests/native_case.rs` holds the line count (868,557) and SHA-256 (`2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a`) of a list LLVM derived, not the runner. The list is one sorted `WORD load|store|core WORDS` line for each condition-E word with bits 27:24 in `1100`-`1110` and bits 11:9 `101` (6,291,456 words) that LLVM 21.1.8 (`nixpkgs#llvmPackages_21.llvm`) decodes for `armv7r-none-eabi` with `+vfp3d16,-neon` as VFP data movement the profile admits. The filter keeps:
+`vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it` in `fujimod-xm1/tests/native_case.rs` holds the line count (869,837) and SHA-256 (`4cc798e24025aef021992f5b10974e5a2149fcf0ffefdb9ac4ef6e69e9f37034`) of a list LLVM derived, not the runner. The list is one sorted `WORD load|store|core WORDS` line for each condition-E word with bits 27:24 in `1100`-`1110` and bits 11:9 `101` (6,291,456 words) that LLVM 21.1.8 (`nixpkgs#llvmPackages_21.llvm`) decodes for `armv7r-none-eabi` with `+vfp3d16,-neon` as VFP data movement the profile admits. The filter keeps:
 
 - `vldr`/`vstr` with any base, counting two words for a D register and one for an S register;
 - `vldm*`/`vstm*`/`vpush`/`vpop` whose base is not PC, counting the printed register list. Lists where that count disagrees with the encoded word count in bits 7:0 are dropped: LLVM prints lists past S31 or D15, and zero counts, clamped;
-- `vmov` and `vmov.32` with at least one core and one S or D operand, no PC operand, and different core registers when moving two to core.
+- `vmov` and `vmov.32` with at least one core and one S or D operand, no PC operand, and different core registers when moving two to core;
+- `vmov.f32` and `vmov.f64` between two whole S or D registers.
 
 ```bash
 nix shell nixpkgs#llvmPackages_21.llvm nixpkgs#xxd nixpkgs#gawk -c bash -c '
@@ -168,6 +169,8 @@ NF >= 3 {
     if (n == 4 && core(ops[1]) && ops[1] == ops[2]) next
     if (n == 3 && core(ops[1]) && core(ops[2]) && ops[1] == ops[2]) next
     print w, "core", 0
+  } else if (m == "vmov.f32" || m == "vmov.f64") {
+    if (o ~ /^[sd][0-9]+, [sd][0-9]+$/) print w, "core", 0
   }
 }
 ```

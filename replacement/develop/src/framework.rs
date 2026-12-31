@@ -1,5 +1,7 @@
 use super::capture::StepPlan;
 use super::pipeline::debug_storage::{append, copy, xm1_pipeline_image_storage_decimal};
+use super::pipeline::device_reset::any_device_lost;
+use super::pipeline::picture_order_stock::operation_failed;
 use super::pipeline::shared::Address32;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -200,10 +202,13 @@ pub unsafe extern "C" fn xm1_develop_complete(context: *mut u8, plan: *const Ste
     let handle = Context(context);
     unsafe { xm1_pipeline_image_trace_end(plan_word(plan, 6));
         handle.objects(Operation(plan_word(plan, 0)), ObjectPhase::Close, plan_word(plan, 5)); }
-    if status == 1 {
+    // Not every step passes on that its device was given up.
+    if status == 1 && !any_device_lost() {
         unsafe { handle.store(State(plan_word(plan, 4)));
             handle.objects(Operation(plan_word(plan, 0)), ObjectPhase::Complete, plan_word(plan, 5));
             xm1_develop_callback(context, plan_word(plan, 2), 0, 0); }
+    } else {
+        unsafe { operation_failed(Address32(handle.state() as u32), word(context, 4)) };
     }
     let result = unsafe { xm1_develop_transition(context, plan_word(plan, 0)) };
     unsafe { xm1_pipeline_image_signal_current_zero(); xm1_develop_mark_task_active(handle.state());
