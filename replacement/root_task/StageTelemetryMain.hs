@@ -3873,13 +3873,13 @@ instance FromJSON ChangedSpans where
     ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
 -- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is the pinned Root link's.
-stageRootSoak :: FilePath -> FilePath -> FilePath -> IO ()
-stageRootSoak bootPath sysPath prefix = do
+stageRootSoak :: RootImage.SoakPace -> FilePath -> FilePath -> FilePath -> IO ()
+stageRootSoak pace bootPath sysPath prefix = do
   flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
   H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
   symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
   let symbol name = (\s -> (F.symbolAddress s, F.symbolSize s)) <$> F.lookupSymbol symbols name
-  stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart symbol flat) bootPath sysPath
+  stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart pace symbol flat) bootPath sysPath
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -4251,6 +4251,8 @@ main = getArgs >>= \args -> case args of
   ["cold-clear-delay-control", loops, parentBoot, parentSys] | [(turns, "")] <- reads loops -> stageColdClearDelayControl turns parentBoot parentSys
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-vectors", vectorsA, vectorsB, wait, oldElf, newElf, parentBoot, parentSys] -> stageColdVectors vectorsA vectorsB wait oldElf newElf parentBoot parentSys
+  ["cold-vectors-control", name, parentBoot, parentSys] | Just control <- lookup name Vectors.controls ->
+    stageChangesControl "cold-vectors-control-sd.json" (Vectors.controlChange control) parentBoot parentSys
   "cold-journal-area" : oldElf : newElf : parentBoot : parentSys : twin : groups -> stageColdJournalArea groups oldElf newElf parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
@@ -4305,7 +4307,8 @@ main = getArgs >>= \args -> case args of
     parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
-  ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak parentBoot parentSys prefix
+  ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.AsLinked parentBoot parentSys prefix
+  ["cold-root-soak-control", "past-a-tick", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.PastATick parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.TaskPanic parentBoot parentSys prefix
@@ -4406,6 +4409,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-vectors-control (exit-stale-it | core0-exit-hang | core1-exit-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-loader-start LOADER_A FAILURE_BIN OLD_VECTORS_A_ELF NEW_VECTORS_A_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF LOADER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-peer-start LOADER_B OLD_VECTORS_A_ELF OLD_VECTORS_B_ELF NEW_VECTORS_A_ELF NEW_VECTORS_B_ELF PEER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"

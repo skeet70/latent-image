@@ -14,7 +14,7 @@ SECTIONS {
      unit's counters at 0xaece00, the copy between the journal writer's storage and the persistence guard's unit at
      0xaef000. First, so that `.text` does not take them. */
   .text.card_area 0xaecac0 : {
-    *(.text.*xm1_settings_file* .text.*journal_area13is_generation*)
+    *(.text.*xm1_settings_file* .text.*journal_area13is_generation* .text.*AreaPort7mounted)
     . = ALIGN(4);
   } > OWNED_FIXED
   .text.journal_area 0xaee8c0 : {

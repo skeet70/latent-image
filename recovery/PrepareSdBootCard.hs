@@ -16,7 +16,7 @@ import Data.Word (Word16, Word32, Word64)
 import qualified FujiAF.Host as H
 import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupLayout (..), StartupSample (..), bindStartupLayout, playbackSeed, recoverJournal, startupSeed)
 import Replacement.FixedImage.Record (BuildId (..))
-import StartupJournal (AreaCopy (..), StartupGeneration (..), StartupRecovery (..), areaCopies, loadJournalSites, startupAreaJournal, startupJournal, startupRecoveryJson)
+import StartupJournal (AreaCopy (..), StartupGeneration (..), StartupRecovery (..), areaCopies, copyCheck, loadJournalSites, recordedCopies, startupAreaJournal, startupJournal, startupRecoveryJson)
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
@@ -239,12 +239,16 @@ withSource source recovery = case startupRecoveryJson recovery of
   Object fields -> Object (KM.insert "source" (toJSON source) fields)
   other -> other
 
--- | Each slot's copy in the area against the file's.
-copiesJson :: B.ByteString -> CardNumber -> StartupLayout -> Value
-copiesJson card number layout = toJSON (map name (areaCopies (slotOf first, slotOf (first + 8)) (journalRecords number card)))
+slotCopies :: B.ByteString -> CardNumber -> StartupLayout -> [AreaCopy]
+slotCopies card number layout = areaCopies (slotOf first, slotOf (first + 8)) (journalRecords number card)
   where
     first = startupFirstLba layout
     slotOf lba = B.take 4096 (B.drop (fromIntegral lba * 512) card)
+
+-- | Each slot's copy in the area against the file's.
+copiesJson :: B.ByteString -> CardNumber -> StartupLayout -> Value
+copiesJson card number layout = toJSON (map name (slotCopies card number layout))
+  where
     name copy = case copy of { CopyEqual -> "equal"; CopyMissing -> "missing"; CopyDiffers -> "differs"; CopyForeign -> "not ours" } :: String
 
 journalCompare :: [String] -> IO ()
@@ -282,8 +286,8 @@ journalCompare args = do
             Object fields -> Object (KM.fromList settings <> fields)
             other -> other))
       sites <- maybe (pure M.empty) loadJournalSites sitesPath
-      case newerRecovery sites readback <$> startupJournal sites readback of
-        Right (source, decoded)
+      case (\file -> (file, newerRecovery sites readback file)) <$> startupJournal sites readback of
+        Right (file, (source, decoded))
           | recoveryStatus decoded == "inconsistent" ->
               H.failH ("STOP journal slots are inconsistent: " ++ recoveryReason decoded)
           | otherwise -> do
@@ -291,7 +295,9 @@ journalCompare args = do
                 Just generation ->
                   unless (BuildId (generationBuild generation) == build) (H.failH "STOP receipt is from a different firmware build")
                 Nothing -> pure ()
-              report (withSource source decoded)
+              let checked = [ "copy_check" .= copyCheck record (recoveryGeneration decoded) file (startupAreaJournal sites (journalRecords number readback)) (slotCopies readback number layout)
+                            | Just number <- [area], Just record <- [recordedCopies =<< recoverySample decoded] ]
+              report (case withSource source decoded of { Object fields -> Object (KM.fromList checked <> fields); other -> other })
         Left _ -> do
           decoded <- either H.failH pure (recoverJournal readback)
           case decoded of

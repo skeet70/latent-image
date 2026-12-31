@@ -840,11 +840,17 @@ struct AreaPort { page: u32, expected: Volume }
 #[cfg(file_service_journal_startup_probe)]
 impl AreaPort {
     #[inline(never)]
+    fn mounted(&self) -> bool { volume() == Some(self.expected) }
+
+    #[inline(never)]
     fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, first: u32, count: Sectors) -> Result<(), RawStatus> {
-        if volume() != Some(self.expected) { return Err(RawStatus(0)); }
+        if !self.mounted() { return Err(RawStatus(0)); }
+        const TICK: u32 = 0x400c0800;
         write_word(ATTACH_STATE, u32::MAX);
+        let began = read_word(TICK);
         let raw = unsafe { service(DEVICE.0, first, count.0, self.page) };
-        if raw == 0 && volume() == Some(self.expected) { Ok(()) } else { Err(RawStatus(raw)) }
+        let raw = journal_area::timed(raw, read_word(TICK).wrapping_sub(began));
+        if raw == 0 && self.mounted() { Ok(()) } else { Err(RawStatus(raw)) }
     }
 }
 
