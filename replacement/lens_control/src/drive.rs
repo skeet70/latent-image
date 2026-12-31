@@ -83,6 +83,8 @@ pub(crate) struct Stop {
     pub(crate) kind: u32,
 }
 const TAKES_THE_PIN: u32 = 1;
+/// The setting by whose value a rate is shifted.
+pub(crate) const RATE_SHIFT: u32 = 0x3e_162f;
 
 /// What goes to the lens.
 #[derive(Clone, Copy)]

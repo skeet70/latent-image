@@ -60,9 +60,13 @@ xm1_lens_finish = 0x76d5e0;
 xm1_lens_keep_place = 0x768040;
 xm1_lens_aim = 0x766fc4;
 xm1_lens_same_lens = 0x744ce0;
-xm1_lens_distance_job = 0x95de10;
+xm1_lens_jobs = 0x95dc24;
 xm1_lens_along = 0x95b39c;
-xm1_lens_goes_alone = 0x767c10;
+xm1_lens_class_goes_alone = 0x767c10;
+xm1_lens_kind_goes_alone = 0x766e20;
+xm1_lens_note_aim = 0x768da0;
+xm1_lens_good_places = 0x74bd64;
+xm1_lens_way_in_limits = 0x74baf4;
 xm1_lens_move_aperture = 0x76d884;
 xm1_lens_end_request = 0x76736c;
 xm1_lens_forget_wait = 0x767200;
@@ -84,7 +88,15 @@ xm1_lens_kept_lens = 0x942bd0;
 MEMORY
 {
   BY_DISTANCE (rx) : ORIGIN = 0x75f078, LENGTH = 0x75f1e4 - 0x75f078
-  DISTANCE (rx) : ORIGIN = 0x762888, LENGTH = 0x76311c - 0x762888
+  INTO_LIMITS (rx) : ORIGIN = 0x75f1e4, LENGTH = 0x75f300 - 0x75f1e4
+  TO_SECOND (rx) : ORIGIN = 0x75f300, LENGTH = 0x75f3f4 - 0x75f300
+  TO_THIRD (rx) : ORIGIN = 0x75f3f4, LENGTH = 0x75f4ec - 0x75f3f4
+  AT_RATE (rx) : ORIGIN = 0x75f4ec, LENGTH = 0x75f680 - 0x75f4ec
+  TO_FIRST (rx) : ORIGIN = 0x75f7a8, LENGTH = 0x75f954 - 0x75f7a8
+  TO_SCALE (rx) : ORIGIN = 0x75fcd0, LENGTH = 0x75fdf0 - 0x75fcd0
+  FOCUS_REQUESTS (rx) : ORIGIN = 0x762888, LENGTH = 0x764720 - 0x762888
+  FIRST_ACTIONS (rx) : ORIGIN = 0x764a3c, LENGTH = 0x765544 - 0x764a3c
+  SCALE_ACTIONS (rx) : ORIGIN = 0x765bbc, LENGTH = 0x76610c - 0x765bbc
   ALONG_EVENT (rx) : ORIGIN = 0x766228, LENGTH = 0x76631c - 0x766228
   FORGET_ALONG (rx) : ORIGIN = 0x76631c, LENGTH = 0x766340 - 0x76631c
   ALONG (rx) : ORIGIN = 0x766340, LENGTH = 0x766494 - 0x766340
@@ -156,8 +168,14 @@ MEMORY
 
 SECTIONS
 {
-  .by_distance : { KEEP(*(.text.xm1_lens_by_distance)) *(.text._RN*13announce_drive*) } > BY_DISTANCE
-  .distance : { *(.text._RN*14distance_event*) *(.text._RN*9end_drive*) *(.text._RN*9end_along*) *(.text._RN*8distance*) *(.text._RN*4hold*) } > DISTANCE
+  .by_distance : { KEEP(*(.text.xm1_lens_by_distance)) } > BY_DISTANCE
+  .into_limits : { KEEP(*(.text.xm1_lens_into_limits)) } > INTO_LIMITS
+  .to_second : { KEEP(*(.text.xm1_lens_to_second)) } > TO_SECOND
+  .to_third : { KEEP(*(.text.xm1_lens_to_third)) } > TO_THIRD
+  .at_rate : { KEEP(*(.text.xm1_lens_at_rate)) } > AT_RATE
+  .to_first : { KEEP(*(.text.xm1_lens_to_first)) } > TO_FIRST
+  .to_scale : { KEEP(*(.text.xm1_lens_to_scale)) } > TO_SCALE
+  .focus_requests : { *(.text._RN*14focus_requests*) *(.text._RN*11focus_event*) } > FOCUS_REQUESTS
   .along_event : { KEEP(*(.text.xm1_lens_along_event)) } > ALONG_EVENT
   .forget_along : { KEEP(*(.text.xm1_lens_forget_along)) } > FORGET_ALONG
   .along : { *(.text._RN*11along_event*) } > ALONG
@@ -218,18 +236,25 @@ SECTIONS
   .in_a : { *(.text._RN*8Services5order*) *(.text._RN*5begin*) } > A
   .in_e : { *(.text._RN*4over*) *(.text._RN*8take_pin*) *(.text._RN*10await_turn*) } > E
   .in_g : { *(.text._RN*11clear_state*) *(.text._RN*8Services3ask*) *(.text._RN*11focus_moved*) } > G
-  .in_j : { *(.text._RN*5start*) *(.text._RN*7arrived*) } > J
+  .in_j : { *(.text._RN*5start*) } > J
   .in_d : { *(.text._RN*13read_switches*) *(.text._RN*13focus_settled*) *(.text._RN*5stock5place) *(.text._RN*8answered) } > D
   .in_f : { *(.text._RN*12take_unknown*) *(.text._RN*3one*) } > F
   .in_c : { *(.text._RN*7unknown*) *(.text._RN*8switches*) *(.text._RN*13take_aperture*) } > C
-  .in_n : { *(.text._RN*4holdB*) *(.text._RI*4keepKj2*) *(.text._RN*11focus_ended) *(.text._RN*13iris_answered) } > N
+  .in_n : { *(.text._RN*4holdB*) *(.text._RI*4keepKj2*) *(.text._RN*11focus_ended) } > N
   .in_o : { *(.text._RN*3mem6memset*) *(.text._RI*4keepKj3*) *(.text._RN*16aperture_at_rest) } > O
-  .rest : { *(.text .text.* .rodata .rodata.*) } > M
+  .scale_actions : { *(.text._RN*7arrived*) *(.text._RN*13iris_answered) } > SCALE_ACTIONS
+  .rest : { *(.text .text.* .rodata .rodata.*) } > FIRST_ACTIONS
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > M
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
 ASSERT(xm1_lens_by_distance == 0x75f078, "by_distance moved")
+ASSERT(xm1_lens_into_limits == 0x75f1e4, "into_limits moved")
+ASSERT(xm1_lens_to_second == 0x75f300, "to_second moved")
+ASSERT(xm1_lens_to_third == 0x75f3f4, "to_third moved")
+ASSERT(xm1_lens_at_rate == 0x75f4ec, "at_rate moved")
+ASSERT(xm1_lens_to_first == 0x75f7a8, "to_first moved")
+ASSERT(xm1_lens_to_scale == 0x75fcd0, "to_scale moved")
 ASSERT(xm1_lens_along_event == 0x766228, "along_event moved")
 ASSERT(xm1_lens_forget_along == 0x76631c, "forget_along moved")
 ASSERT(xm1_lens_start_new == 0x75f680, "start_new moved")

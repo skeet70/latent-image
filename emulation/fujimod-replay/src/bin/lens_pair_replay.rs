@@ -19,7 +19,7 @@ const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c
 const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
     (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
     (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
-const CONTROL: [(u32, u32); 8] = [(0x75f078, 0x75f1e4), (0x762888, 0x76311c), (0x766228, 0x766494), (0x75f680, 0x75f7a8), (0x764720, 0x764a24), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const CONTROL: [(u32, u32); 9] = [(0x75f078, 0x75f954), (0x75fcd0, 0x75fdf0), (0x762888, 0x764a24), (0x764a3c, 0x765544), (0x765bbc, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const OWNED: [&[(u32, u32)]; 5] = [&LINK, &WATCH, &LOAD, &REQUESTS, &CONTROL];
 /// Stock's lens service, whose functions take the lens's answers, up to the end of lens control's part.
 const ANSWERED: (u32, u32) = (0x743000, 0x76ceb4);
@@ -30,8 +30,17 @@ const MACHINES: u32 = 0x957060;
 const START_NEW: u32 = 0x75f680;
 const START_AGAIN: u32 = 0x75f728;
 /// The machine of request `0x420b`, and what the request gave: its asker, the distance, the approach and three words more.
-const BY_DISTANCE: u32 = 0x75f078;
-const DISTANCE_JOB: u32 = 0x95de10;
+/// A machine that drives the focus: its entry, its place among the 17, its request, its job's address, whether the wanted place comes with the request, the message at a drive's end, and its other events.
+struct Machine { entry: u32, slot: u32, request: u32, job: u32, wanted: bool, moved: u32, events: &'static [u32] }
+const FOCUS_MACHINES: [Machine; 7] = [
+    Machine { entry: 0x75f078, slot: 3, request: 0xb, job: 0x95de10, wanted: false, moved: 0x33, events: &[0x5c, 0x46, 0x39, 0x45] },
+    Machine { entry: 0x75f1e4, slot: 4, request: 0xf, job: 0x95dec0, wanted: false, moved: 0x35, events: &[0x45] },
+    Machine { entry: 0x75f300, slot: 5, request: 5, job: 0x95dd08, wanted: true, moved: 0x33, events: &[0x45] },
+    Machine { entry: 0x75f3f4, slot: 6, request: 6, job: 0x95dd34, wanted: true, moved: 0x33, events: &[0x45] },
+    Machine { entry: 0x75f4ec, slot: 7, request: 0xc, job: 0x95de3c, wanted: false, moved: 0x34, events: &[0x5c, 0xd, 0xe, 0x39, 0x45] },
+    Machine { entry: 0x75f7a8, slot: 10, request: 4, job: 0x95dcdc, wanted: true, moved: 0x33, events: &[0x2a, 0x45] },
+    Machine { entry: 0x75fcd0, slot: 16, request: 0x11, job: 0x95df18, wanted: false, moved: 0x37, events: &[0x12, 0x45] },
+];
 const JOBS: (u32, usize) = (0x95dc24, 0x5ac);
 const ALONG: u32 = 0x95b39c;
 const ANSWERS: u32 = 0x95b304;
@@ -717,7 +726,7 @@ impl Guest {
             }
             Event::Control { entry, arguments } => {
                 put(&*self.cpu, CONTROL_STACK, &arguments[4..])?;
-                if (*entry, arguments[0]) == (BY_DISTANCE, 0xb) { put(&*self.cpu, DISTANCE_JOB, &arguments[1..])?; }
+                if let Some(machine) = FOCUS_MACHINES.iter().find(|machine| (machine.entry, machine.request) == (*entry, arguments[0])) { put(&*self.cpu, machine.job, &arguments[if machine.wanted { 2..5 } else if machine.slot == 16 { 1..4 } else { 1..8 }])?; }
                 self.run(*entry, &arguments[..4], CONTROL_STACK, OTHER_TASK)?;
             }
             Event::Request { request, payload } => {
@@ -897,11 +906,23 @@ fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<
     let (side, class) = (random.below(3) as u32, random.below(0x18) as u32);
     let started = [stock.word(MACHINES + 16)? & 0xffff, stock.word(MACHINES + 16)? >> 16];
     let wanted = random.below(0x21) as u32;
-    let by_distance = stock.word(MACHINES + 4)? >> 16;
-    let (entry, arguments) = match random.below(26) {
-        22 | 23 if free && by_distance == 0 => (BY_DISTANCE, [0xb, asker, random.below(0x80) as u32, random.below(3) as u32, 1, side, class, random.below(4) as u32]),
-        24 if free && by_distance != 0 => (BY_DISTANCE, given(&[0x33])),
-        25 if by_distance != 0 => (BY_DISTANCE, given(&[random.pick(&[0x5c, 0x46, 0x39, 0x45])])),
+    let machine = &FOCUS_MACHINES[random.below(7) as usize];
+    let state = stock.word(MACHINES + 2 * (machine.slot & !1))? >> 16 * (machine.slot & 1) & 0xffff;
+    let (entry, arguments) = match random.below(30) {
+        22..=27 if free && state == 0 => {
+            let place = stock.word(RUNTIME + 0xd4)? & 0xffff;
+            let scale = random.below(0x1000) as u32;
+            let distance = random.below(0x80) as u32;
+            (machine.entry, match machine.request {
+                0xc => [0xc, asker, distance, random.below(0x8000) as u32, random.below(3) as u32, 0, side, class],
+                0xf => [0xf, asker, random.below(3) as u32, scale, 0, place.wrapping_sub(distance) & 0xffff | place.wrapping_add(random.below(0x40) as u32) << 16, side, class],
+                0x11 => given(&[0x11, asker, scale, class]),
+                request if machine.wanted => given(&[request, wanted, asker, 0, scale]),
+                request => [request, asker, distance, random.below(3) as u32, 1, side, class, random.below(4) as u32],
+            })
+        }
+        22..=26 if free => (machine.entry, given(&[machine.moved, wanted])),
+        27..=29 if state != 0 => (machine.entry, given(&[random.pick(machine.events), wanted])),
         16 | 17 if free && started == [0; 2] => if random.one_in(3) { (START_AGAIN, given(&[3, wanted])) } else { (START_NEW, given(&[2, wanted])) },
         18..=20 if free && started != [0; 2] => if started[0] != 0 { (START_NEW, given(&[if started[0] == 1 { 0x4c } else { 0x33 }, wanted])) } else { (START_AGAIN, given(&[0x4c, wanted])) },
         21 if free => (random.pick(&[START_NEW, START_AGAIN]), given(&[random.pick(&[2, 3, 0x4c, 0x33, 0x20]), wanted])),
@@ -1184,7 +1205,7 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: S
     let profile_like_the_capture = bytes(&*stock.cpu, BANK + PROFILE, pages)? == capture.profile()?[..pages];
     let prepared = scenario.steps.iter().flat_map(|(_, seen)| &seen.effects).filter_map(|effect| match effect { Effect::Call { entry: PREPARE, arguments } => Some(arguments[0]), _ => None }).collect();
     let driven = scenario.steps.iter().flat_map(|(_, seen)| &seen.effects).filter_map(|effect| match effect {
-        Effect::Post { request: request @ (0x7218 | 0x721d | 0x7222 | 0x424c | 0x4233), .. } => Some(u32::from(*request)),
+        Effect::Post { request: request @ (0x7218 | 0x721d | 0x7222 | 0x424c | 0x4233..=0x4235 | 0x4237), .. } => Some(u32::from(*request)),
         Effect::Callback { number: number @ MOVED.., .. } => Some(*number),
         _ => None,
     }).collect();
@@ -1301,7 +1322,7 @@ struct Report {
     states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize, loads: BTreeMap<String, usize>, control: BTreeMap<String, usize>,
     recorded: Vec<Recorded>, deadline: Vec<Deadline>, not_done: Vec<&'static str>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
 }
-const SCENARIOS: u64 = 640;
+const SCENARIOS: u64 = 960;
 const EVENTS: usize = 2500;
 
 fn report() -> Result<bool> {
@@ -1387,7 +1408,7 @@ fn report() -> Result<bool> {
         ("the captured lens starts, goes to its first place, moves its focus twice more and its aperture, and each end is reported", report.recorded.iter().any(|recorded| recorded.from == Source::Driven && recorded.driven == [0x7218, 0x424c, 0x424c, 0x721d, 0x4233, 0x721d, MOVED, 0x721d, MOVED, 0x7222, MOVED + 1])),
         ("random lenses start and move, and the ends come later", ["7218", "721d", "7222"].iter().all(|request| report.requests.get(*request).is_some_and(|sent| *sent >= 100)) && report.control.get("ended later").is_some_and(|ends| *ends >= 200) && report.control.get("started").is_some_and(|ends| *ends >= 100)),
         ("random lenses start by stock's machines", [START_NEW, START_AGAIN].iter().all(|start| report.control.get(&format!("{start:x}")).is_some_and(|asked| *asked >= 200))),
-        ("random lenses move their focus by a distance", report.control.get("75f078").is_some_and(|asked| *asked >= 200)),
+        ("random lenses are asked for each kind of focus drive", FOCUS_MACHINES.iter().all(|machine| report.control.get(&format!("{:x}", machine.entry)).is_some_and(|asked| *asked >= 200))),
         ("random lenses attach and are polled", report.attached >= 50 && report.states.get(&4).is_some_and(|events| *events > 1000)),
         ("random lenses get a profile from the store, from the lens and by default", loads("stored") >= 20 && loads("prepared 1") >= 20 && loads("default") >= 20),
     ];

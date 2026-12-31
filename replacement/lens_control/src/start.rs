@@ -1,4 +1,5 @@
 use crate::drive::{Focus, Lens, Rate, Services};
+use crate::focus_requests::{FocusRequest, Place};
 use crate::shared::{Callback, Shared};
 
 /// Requests `0x4202` and `0x4203`: a lens starts, and the same lens starts again before a shot.
@@ -20,7 +21,18 @@ pub(crate) enum Progress { Refused, Over, GoesOn, NotMine }
 pub(crate) struct Machines([Shared<u16>; 17]);
 impl Machines {
     pub(crate) fn of(&self, start: Start) -> &Shared<u16> { let [_, _, _, _, _, _, _, _, new, again, ..] = &self.0; match start { Start::New => new, Start::Again => again } }
-    pub(crate) fn by_distance(&self) -> &Shared<u16> { let [_, _, _, machine, ..] = &self.0; machine }
+    pub(crate) fn of_focus(&self, request: FocusRequest) -> &Shared<u16> {
+        let [_, _, _, distance, limits, second, third, rate, _, _, first, _, _, _, _, _, scale] = &self.0;
+        match request {
+            FocusRequest::Distance => distance,
+            FocusRequest::Rate => rate,
+            FocusRequest::Limits => limits,
+            FocusRequest::Scale => scale,
+            FocusRequest::Wanted(Place::First, _) => first,
+            FocusRequest::Wanted(Place::Second, _) => second,
+            FocusRequest::Wanted(Place::Third, _) => third,
+        }
+    }
 }
 
 /// What the other machine of the start hears, stock's events `0x51`, `0x52` and `0x54`.
@@ -34,7 +46,7 @@ pub(crate) enum Stage { Begun = 0x51, Started = 0x52, Over = 0x54 }
 pub(crate) enum Moving { Start, Focus, Aperture }
 
 /// What the calculations know of the wanted place, handed through to stock's tables.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct Wanted(pub(crate) u32);
 

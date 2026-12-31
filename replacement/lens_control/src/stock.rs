@@ -1,9 +1,9 @@
-use crate::drive::{Event, Focus, Lens, Mover, Order, Question, Rate, Services, Stop, Ticks, Travel};
+use crate::drive::{Event, Focus, Lens, Mover, Order, Question, Rate, Services, Stop, Ticks, Travel, RATE_SHIFT};
 use crate::memory::{Answers, FIRST_SIDE, Memory, Movement, Movements, REST, Runtime};
 use crate::reading::Failed;
 use crate::request::{Command, Commands, Number, Pair};
 use crate::shared::{Callback, Shared};
-use crate::distance::{Along, AlongEvent, DistanceEvent, DistanceJob, DistanceServices, Group};
+use crate::focus_requests::{Along, AlongEvent, FocusEvent, FocusRequest, FocusServices, Group, Jobs, LimitsJob, Place};
 use crate::start::{self, Kept, Machines, Moving, Stage, Start, StartServices, Wanted};
 use core::num::NonZeroU32;
 use core::ptr::{read_volatile, write_volatile};
@@ -228,7 +228,7 @@ extern "C" fn xm1_lens_focus_at_rate(done: Callback, distance: i32, approach: u3
     lens(&mut Camera).focus(&Focus { distance: distance as i16, rate: scaled(rate), approach, side, class, last: last == 1 }, done);
     0
 }
-fn scaled(rate: u32) -> Rate { Rate::scaled(rate, Camera.setting(0x3e_162f)) }
+fn scaled(rate: u32) -> Rate { Rate::scaled(rate, Camera.setting(RATE_SHIFT)) }
 #[no_mangle]
 extern "C" fn xm1_lens_change_rate(rate: u32) -> u32 { lens(&mut Camera).change_rate(scaled(rate)); 0 }
 #[no_mangle]
@@ -316,6 +316,8 @@ mod places {
         pub(super) fn xm1_lens_wanted_place(distance: u32, zoom: i32, switch: u32, zero: u32, iris: u32, one: u32) -> i32;
         pub(super) fn xm1_lens_far_place(zoom: i32, zero: u32, distance: u32, zero_too: u32, iris: u32, last: u32) -> i32;
         pub(super) fn xm1_lens_place_at_zoom(from: i32, from_table: u32, to: i32, to_table: u32, place: i32, zero_1: u32, zero_2: u32, zero_3: u32, zero_4: u32, one: u32, way: u32, distance: u32, zero: u32, has_distance: u32, width: u32, iris: u32, kind: u32, state: *mut u8) -> i32;
+        pub(super) fn xm1_lens_good_places(scale: i32, way: u32, width: u32, distance: u32, has_distance: u32, low: *mut i16, high: *mut i16, one: u32, zero: u32, iris: u32, kind: u32, zero_too: u32);
+        pub(super) fn xm1_lens_way_in_limits(scale: u32, width: u32, way: u32, place: i32, last_way: u32, toward: u32, iris: u32, approach: *mut u32) -> i32;
         pub(super) fn xm1_lens_range(kind: u32, end: u32, zoom: i32, way: u32, low: *mut i16, high: *mut i16, iris: u32, zero_1: u32, zero_2: u32, zero_3: u32);
     }
 }
@@ -392,51 +394,94 @@ extern "C" fn xm1_lens_start_new(event: u32, wanted: Wanted) -> u32 { start_even
 #[no_mangle]
 extern "C" fn xm1_lens_start_again(event: u32, wanted: Wanted) -> u32 { start_event(Start::Again, event, None, wanted) }
 
-/// Requests of lens control as the events of its machines, and as the numbers of its answers.
-const BY_DISTANCE: u32 = 0xb;
-const APERTURE_ALONG: u32 = 0x13;
 extern "C" {
-    static xm1_lens_distance_job: DistanceJob;
+    static xm1_lens_jobs: Jobs;
     static xm1_lens_along: Along;
-    fn xm1_lens_goes_alone(class: u32, groups: u32) -> u32;
+    fn xm1_lens_class_goes_alone(class: u32, groups: u32) -> u32;
+    fn xm1_lens_kind_goes_alone(kind: u32, groups: u32) -> u32;
     fn xm1_lens_move_aperture();
     fn xm1_lens_end_request(request: u32, goes_on: u32);
     fn xm1_lens_forget_wait(wait: u32);
+    fn xm1_lens_note_aim(place: Place, wanted: Wanted);
 }
-impl DistanceServices for Camera {
-    fn job(&self) -> &'static DistanceJob { unsafe { &xm1_lens_distance_job } }
+/// The groups a focus drive has to do with, for the tables of stock.
+const FOCUS_AND_APERTURE: u32 = 6;
+/// Any of these bits asks for where the focus was sent in the picture's data.
+const PICTURE_NOTES: (u32, u8) = (0x88ef, 0xe);
+/// The direction of the last movement as the tables of places have it.
+fn way() -> u32 { match runtime().switch_100.get() { 1 => 2, 2 => 1, _ => 0 } }
+impl FocusServices for Camera {
+    fn jobs(&self) -> &'static Jobs { unsafe { &xm1_lens_jobs } }
     fn along(&self) -> &'static Along { unsafe { &xm1_lens_along } }
     fn zoom(&self) -> Group { Group::of(group(runtime(), 0, &runtime().zoom_moves)) }
     fn focus(&self) -> Group { Group::of(group(runtime(), 1, &runtime().focus_moves)) }
     fn aperture(&self) -> Group { Group::of(group(runtime(), 2, &runtime().aperture_moves)) }
     fn focus_moved(&self) -> bool { moved(&runtime().focus_moves, &runtime().focus_side) != 0 }
     fn aperture_moved(&self) -> bool { moved(&runtime().aperture_moves, &runtime().aperture_side) != 0 }
-    fn goes_alone(&mut self, class: u32) -> bool { unsafe { xm1_lens_goes_alone(class, 6) == 1 } }
+    fn class_goes_alone(&mut self, class: u32) -> bool { unsafe { xm1_lens_class_goes_alone(class, FOCUS_AND_APERTURE) == 1 } }
+    fn kind_goes_alone(&mut self, kind: u32) -> bool { unsafe { xm1_lens_kind_goes_alone(kind, FOCUS_AND_APERTURE) == 1 } }
     fn move_aperture(&mut self) { unsafe { xm1_lens_move_aperture() }; }
-    fn end_distance(&mut self) { unsafe { xm1_lens_end_request(BY_DISTANCE, 0); xm1_lens_forget_wait(9); } }
-    fn end_along(&mut self) { unsafe { xm1_lens_end_request(APERTURE_ALONG, 0); xm1_lens_forget_wait(10); } }
+    fn end_request(&mut self, request: u32) { unsafe { xm1_lens_end_request(request, 0) }; }
+    fn forget_wait(&mut self, wait: u32) { unsafe { xm1_lens_forget_wait(wait) }; }
+    fn answer(&mut self, callback: Callback, words: [u32; 3]) {
+        let [first, second, third] = words;
+        // SAFETY: the asker gave the function with its request.
+        unsafe { core::mem::transmute::<usize, extern "C" fn(u32, u32, u32)>(callback.0 as usize)(first, second, third) };
+    }
+    fn note_aim(&mut self, place: Place, wanted: Wanted) { unsafe { xm1_lens_note_aim(place, wanted) }; }
+    fn picture_notes_aim(&mut self) -> bool { self.setting(PICTURE_NOTES.0) & PICTURE_NOTES.1 != 0 }
+    fn tell_aim(&mut self, request: u32) { unsafe { xm1_lens_aim(request) }; }
+    fn good_places(&mut self, scale: i32, wanted: Wanted) -> (i16, i16) {
+        let (mut low, mut high) = (0, 0);
+        unsafe {
+            places::xm1_lens_good_places(scale, way(), places::xm1_lens_distance_width(wanted.0), distance(wanted), places::xm1_lens_has_distance(wanted.0), &mut low, &mut high, 1, 0, runtime().iris.get(), places::xm1_lens_distance_kind(wanted.0), 0);
+        }
+        (low, high)
+    }
+    fn way_in_limits(&mut self, job: &LimitsJob, toward: u32) -> (i16, u32) {
+        let mut approach = 0;
+        let distance = unsafe { places::xm1_lens_way_in_limits(job.scale.get(), job.width.get(), way(), i32::from(runtime().place.get()), xm1_lens_way(), toward.min(2), runtime().iris.get(), &mut approach) };
+        (distance as i16, approach)
+    }
+}
+#[inline(never)]
+fn focus_event(request: FocusRequest, event: FocusEvent) -> u32 { lens(&mut Camera).focus_event(request, event) as u32 }
+/// The events that every one of the machines has.
+fn common(event: u32) -> FocusEvent {
+    match event { 0x13 => FocusEvent::ApertureAsked, 0x40 => FocusEvent::ApertureMoved, 0x45 => FocusEvent::Stops, _ => FocusEvent::Other }
 }
 #[no_mangle]
 extern "C" fn xm1_lens_by_distance(event: u32) -> u32 {
-    let event = match event {
-        0x5c => DistanceEvent::Asks,
-        BY_DISTANCE => DistanceEvent::Asked,
-        0x46 => DistanceEvent::Halts,
-        0x33 => DistanceEvent::Moved,
-        0x39 => DistanceEvent::Failed,
-        APERTURE_ALONG => DistanceEvent::ApertureAsked,
-        0x40 => DistanceEvent::ApertureMoved,
-        0x45 => DistanceEvent::Stops,
-        _ => return start::Progress::NotMine as u32,
-    };
-    lens(&mut Camera).distance_event(event) as u32
+    focus_event(FocusRequest::Distance, match event { 0xb => FocusEvent::Asked, 0x33 => FocusEvent::Moved, 0x39 => FocusEvent::Failed, 0x46 => FocusEvent::Halts, 0x5c => FocusEvent::Asks, _ => common(event) })
 }
+#[no_mangle]
+extern "C" fn xm1_lens_at_rate(event: u32) -> u32 {
+    focus_event(FocusRequest::Rate, match event { 0xc => FocusEvent::Asked, 0xd => FocusEvent::NewRate, 0xe => FocusEvent::Halts, 0x34 => FocusEvent::Moved, 0x39 => FocusEvent::Failed, 0x5c => FocusEvent::Asks, _ => common(event) })
+}
+#[no_mangle]
+extern "C" fn xm1_lens_into_limits(event: u32) -> u32 { focus_event(FocusRequest::Limits, match event { 0xf => FocusEvent::Asked, 0x33 | 0x35 => FocusEvent::Moved, _ => common(event) }) }
+#[no_mangle]
+extern "C" fn xm1_lens_to_scale(event: u32) -> u32 { focus_event(FocusRequest::Scale, match event { 0x11 => FocusEvent::Asked, 0x12 => FocusEvent::Halts, 0x37 => FocusEvent::Moved, _ => common(event) }) }
+#[no_mangle]
+extern "C" fn xm1_lens_to_first(event: u32, wanted: Wanted) -> u32 {
+    focus_event(FocusRequest::Wanted(Place::First, wanted), match event {
+        4 => if matches!(unsafe { places::xm1_lens_distance(wanted.0) }, 1 | 2) { FocusEvent::Asked } else { FocusEvent::AskedForNothing },
+        0x24 => FocusEvent::ApertureBefore,
+        0x2a => FocusEvent::ApertureSeen,
+        0x33 => FocusEvent::Moved,
+        _ => common(event),
+    })
+}
+#[no_mangle]
+extern "C" fn xm1_lens_to_second(event: u32, wanted: Wanted) -> u32 { focus_event(FocusRequest::Wanted(Place::Second, wanted), match event { 5 => FocusEvent::Asked, 0x33 => FocusEvent::Moved, _ => common(event) }) }
+#[no_mangle]
+extern "C" fn xm1_lens_to_third(event: u32, wanted: Wanted) -> u32 { focus_event(FocusRequest::Wanted(Place::Third, wanted), match event { 6 => FocusEvent::Asked, 0x33 => FocusEvent::Moved, _ => common(event) }) }
 #[no_mangle]
 extern "C" fn xm1_lens_along_event(event: u32) -> u32 {
     let event = match event {
         0x55 => AlongEvent::Asks,
         0x58 => AlongEvent::Begins,
-        APERTURE_ALONG => AlongEvent::Asked,
+        0x13 => AlongEvent::Asked,
         0x40 => AlongEvent::Moved,
         0x45 => AlongEvent::Stops,
         _ => return start::Progress::NotMine as u32,

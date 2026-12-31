@@ -13,7 +13,10 @@ pub(crate) struct Runtime {
     unused_08: [Shared<u32>; 5],
     pub(crate) zoom_read: Shared<u32>,
     pub(crate) zoom_table_read: Shared<u32>,
-    unused_24: [Shared<u32>; 3],
+    /// Where a drive to a wanted place goes.
+    pub(crate) aim: Shared<i16>,
+    unused_26: Shared<u16>,
+    unused_28: [Shared<u32>; 2],
     pub(crate) wants: Shared<u32>,
     unused_34: [Shared<u32>; 31],
     pub(crate) halted: Shared<u32>,
