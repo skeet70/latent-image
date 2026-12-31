@@ -1,4 +1,4 @@
--- | The `camera read-ram` windows read after PLAY, for each owned image that has a plan.
+-- | The `camera read-ram` windows read after PLAY: an owned image's plan by name, or those of a plan file.
 module Emulation.PlayPlan
   ( PlayPlan (..)
   , Browsing (..)
@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b | Listed [Window] deriving (Eq, Show)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -41,6 +41,7 @@ firstRefusal AnotherPhoto = 9
 
 -- | The windows in read order. @receipt@ is the 96-byte file receipt's cached address.
 playWindows :: PlayPlan -> Word32 -> [Window]
+playWindows (Listed windows) _ = windows
 playWindows plan receipt =
   [ Window 0x40aca400 32 "fixed boot header"
   , Window (alias + 12) 84 "PLAY terminal generations before snapshot"
