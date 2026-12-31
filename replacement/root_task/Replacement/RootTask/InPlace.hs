@@ -43,6 +43,7 @@ module Replacement.RootTask.InPlace
   , imagePage11
   , imageSensorClocks
   , imageSensorSupply
+  , windowConverter
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -432,6 +433,14 @@ imageSensorSupply = bare
   { unitCode = [(0x67c648, 0x67cd7c), (0x1002dbc, 0x10032cc)]
   , unitEntries = [0x1003020, 0x1003040, 0x100312c]
   , unitPointers = [(0xbdb108, 0x1002e00), (0xbdb128, 0x1002f00), (0xbdb148, 0x1003000), (0xbdb168, 0x1003100), (0xbdb188, 0x1003200), (0xbdba68, 0x1002e00), (0xbdba88, 0x1002f00), (0xbdbaa8, 0x1003000), (0xbdbac8, 0x1003100), (0xbdbae8, 0x1003200), (0xe40e14, 0x1003054), (0xe40e34, 0x1003014)] }
+
+-- | The converter that live view's scene recognition and the development share (`//replacement/window_converter:in-place-image`).
+-- The pointers are a word of packed data and a number in a table.
+windowConverter :: Unit
+windowConverter = bare
+  { unitCode = [(0x681478, 0x683824), (0xda5edc, 0xda61d8)]
+  , unitEntries = [0xda5edc, 0xda5f14, 0xda5f24, 0xda5f34, 0xda5f4c, 0xda5f5c, 0xda5f88, 0xda608c, 0xda6158, 0xda6184]
+  , unitPointers = [(0x12bde80, 0x68160c), (0x12d4e80, 0x681590)] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

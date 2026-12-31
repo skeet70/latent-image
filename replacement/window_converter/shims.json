@@ -1,0 +1,77 @@
+{
+  "unit": "window_converter",
+  "summary": "The converter at `0xfff42000` for its two stock users.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "window-converter-01",
+      "shim": "The `xm1_window_converter_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "live view's scaler at 0xeef848, 0xeef8e8, 0xef03b8, 0xef0470, 0xef0594 and 0xda61d8, development at 0xe5f104, 0xe5f45c and 0xda6208, in image 5",
+      "owned": "partly",
+      "removal": "the scaler and development are owned and use `converter`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/window_converter:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_window_converter_begin",
+            "xm1_window_converter_complete",
+            "xm1_window_converter_configure",
+            "xm1_window_converter_filter",
+            "xm1_window_converter_finish",
+            "xm1_window_converter_initialize",
+            "xm1_window_converter_prepare",
+            "xm1_window_converter_release",
+            "xm1_window_converter_submit",
+            "xm1_window_converter_sum"
+          ],
+          "contract": "replacement/window_converter/in-place.ld",
+          "requirement": "Every entry stock callers branch to or attach, with stock's arguments and records. Only `configure`, `submit` and `finish` answer."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "window-converter-02",
+      "shim": "The kernel's services, the clocks, stock's state and the critical section in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, semaphore 42 at 0x724b68 and 0x724c00, clock level 0x6499d0, gate 0x649c4c and 0x649ddc, interrupt 59 at 0x64e918 and 0x64eb20, cache 0x42634, state 0x14ce454 and 0x89f740",
+      "owned": "partly",
+      "removal": "the driver links the kernel and the clocks, and development keeps its own part of the state",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/window_converter:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_window_converter_attach",
+            "xm1_window_converter_close_gate",
+            "xm1_window_converter_detach",
+            "xm1_window_converter_enter_critical",
+            "xm1_window_converter_gate",
+            "xm1_window_converter_give_back",
+            "xm1_window_converter_leave_critical",
+            "xm1_window_converter_open_gate",
+            "xm1_window_converter_request_level",
+            "xm1_window_converter_state",
+            "xm1_window_converter_take",
+            "xm1_window_converter_write_back_cache"
+          ],
+          "contract": "replacement/window_converter/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there. The state keeps stock's 68 bytes, whose middle development writes."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -48,7 +48,7 @@ pub(super) const UNIT: Block = Block {
     without_result: &[SWITCH, SWITCH_IN_RESET],
     reports_and_goes_on: &[],
     routes: &[],
-    // Its own state says whether the sensor is on.
+    // The owned state says whether the sensor is on.
     reads_less: &[IS_ON],
     stops_halfway: &[],
     one_writer: |_| false,
@@ -74,7 +74,7 @@ fn scenarios() -> Vec<Vec<Step>> {
     let mut steps = vec![Step::Registers(0), services(0), asked()];
     for _ in 0..3 {
         // Whole switches, a request for what is so already, and what the callers see on the way.
-        steps.extend([off(), on(), Step::Nodes(1), asked(), Step::Nodes(ALL), asked(), on(), off(), asked(), Step::Nodes(ALL), asked()]);
+        steps.extend([off(), on(), Step::Nodes(1), asked(), Step::Nodes(ALL), asked(), on(), off(), Step::Nodes(ALL), asked()]);
         steps.extend([call(SWITCH, &[1, 0, END_ON]), Step::Nodes(ALL), call(SWITCH, &[0, 0, 0]), Step::Nodes(ALL)]);
         steps.extend([call(SWITCH_IN_RESET, &[1, BEGIN]), Step::Nodes(ALL), asked(), call(SWITCH_IN_RESET, &[0, END_OFF]), Step::Nodes(ALL), asked()]);
         steps.extend([call(SWITCH_IN_RESET, &[1, BEGIN]), Step::Nodes(ALL), off(), Step::Nodes(ALL)]);
@@ -118,6 +118,11 @@ fn different(guest: &mut Guest) -> Result<()> {
     let name = "off and on again in the middle of on";
     expect(guest, name, vec![on(), Step::Nodes(1), off(), on(), Step::Nodes(ALL), call(IS_ON, &[])],
         &[(0, [rest_on(), vec![Effect::Called(BEGIN), Effect::Called(END_ON)]].concat()), (1, vec![])], [0, 0])?;
+    let name = "what is asked on the way";
+    let asked = || call(IS_ON, &[]);
+    let seen = begun(guest, vec![on(), asked(), Step::Nodes(1), off(), asked(), on(), asked(), Step::Nodes(ALL), off(), asked(), Step::Nodes(1), asked(), on(), asked()])?;
+    let answers: Vec<u32> = [1, 4, 6, 9, 11, 13].map(|at: usize| seen[at].result).into();
+    if answers != [1, 0, 1, 0, 0, 1] { return Err(format!("{name}: {answers:?}")); }
     let name = "a supply pin that does not follow";
     expect(guest, name, vec![on(), Step::Nodes(ALL), Step::Registers(0), off(), Step::Nodes(ALL), Step::Registers(u32::MAX), on()], &[(0, vec![list()])], [0, 0])?;
     counted(guest, name, [1, 0, 0, 0, 1, 1])?;

@@ -16,9 +16,10 @@ mod parameters;
 mod sensor_clocks;
 mod sensor_supply;
 mod statistics;
+mod window_converter;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11|sensor_clocks|sensor_supply IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
+const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11|sensor_clocks|sensor_supply|window_converter IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
 const IMAGE4: u32 = 0x61c400;
 const IMAGE5: u32 = 0xbf1a00;
 const RETURN: u32 = 0xe12fff1e;
@@ -186,14 +187,6 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
                 set(cpu, arm::CORE[0], 0x600d)
             }
             LEAVE => { state.critical -= 1; if register(0)? == 0x600d { Ok(()) } else { Err("leaves the lock with another word".into()) } }
-            ATTACH => {
-                state.effects.push(Effect::Attach(register(0)?, register(1)?));
-                if !state.answers.attach { return set(cpu, arm::CORE[0], REFUSED); }
-                state.handles = if state.attached != 0 { state.attached } else { state.handles + 1 };
-                put(cpu, register(2)?, &[state.handles])?;
-                set(cpu, arm::CORE[0], 0)
-            }
-            DETACH => { state.effects.push(Effect::Detach(register(0)?)); set(cpu, arm::CORE[0], 0) }
             CLEAN => { state.effects.push(Effect::Cleaned(register(0)?, words(cpu, register(0)?, register(1)? as usize)?)); Ok(()) }
             CONFIGURE_PLANES => {
                 state.effects.push(Effect::PlanesConfigured(register(0)?, words(cpu, register(1)?, 96)?, register(2)?));
@@ -206,6 +199,14 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
                 state.effects.push(Effect::Entered(at, given));
                 set(cpu, arm::CORE[0], (state.block.reply)(cpu, at)?)
             }
+            ATTACH => {
+                state.effects.push(Effect::Attach(register(0)?, register(1)?));
+                if !state.answers.attach { return set(cpu, arm::CORE[0], REFUSED); }
+                state.handles = if state.attached != 0 { state.attached } else { state.handles + 1 };
+                put(cpu, register(2)?, &[state.handles])?;
+                set(cpu, arm::CORE[0], 0)
+            }
+            DETACH => { state.effects.push(Effect::Detach(register(0)?)); set(cpu, arm::CORE[0], 0) }
             at if at == REPORTS[1] || state.block.silent.contains(&at) => Ok(()),
             at if at == REPORTS[0] => { state.reported += u32::from(register(3)? == 1); Ok(()) }
             at if state.callbacks.contains(&at) => { state.effects.push(Effect::Called(at)); Ok(()) }
@@ -331,6 +332,8 @@ impl Guest {
             }
             Step::Call(entry, arguments) => {
                 let mut registers = [0x5c5c_0000, 0x5c5c_0001, 0x5c5c_0002, 0x5c5c_0003];
+                let passed: Vec<u32> = arguments.iter().skip(4).filter_map(|argument| if let Argument::Word(word) = argument { Some(*word) } else { None }).collect();
+                put(cpu, STACK, &passed)?;
                 for (register, argument) in registers.iter_mut().zip(arguments) {
                     *register = match argument {
                         Argument::Word(word) => *word,
@@ -520,6 +523,12 @@ fn expect(guest: &mut Guest, name: &str, steps: Vec<Step>, results: &[(u32, Vec<
     if [refused, lost] != counted || (lost > 0 && (counts < TIMER_RELOAD || polls < 10)) { return Err(format!("{name}: telemetry {:x?}", [refused, lost, counts, polls])); }
     Ok(())
 }
+/// Runs the owned unit alone from cleared registers.
+fn begun(guest: &mut Guest, steps: Vec<Step>) -> Result<Vec<Seen>> {
+    guest.reset()?;
+    guest.seed(0)?;
+    steps.iter().map(|step| guest.run(step)).collect()
+}
 fn stores(list: &[(u32, u32)]) -> Vec<Effect> { list.iter().map(|(at, value)| Effect::Store(*at, *value)).collect() }
 fn call(entry: u32, arguments: &[u32]) -> Step { Step::Call(entry, arguments.iter().map(|word| Argument::Word(*word)).collect()) }
 fn on_channel(entry: u32, channel: usize, more: &[u32]) -> Step { Step::Call(entry, [Argument::Handle(channel)].into_iter().chain(more.iter().map(|word| Argument::Word(*word))).collect()) }
@@ -543,7 +552,7 @@ fn over_shapes(shapes: Vec<Shape>, begun: impl Fn() -> Vec<Step>, dice: &mut Dic
 }
 
 #[derive(Default, Serialize)]
-struct Report { images: [String; 2], link: String, scenarios: usize, calls: usize, accepted: usize, recorded: usize, recorded_states: usize, recorded_stores: Vec<(u32, u32)>, registers: BTreeSet<u32>, leftovers: [Vec<u32>; 2], failures: Vec<String>, instructions: [usize; 2], stack: [u32; 2], unexecuted: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
+struct Report { images: [String; 2], link: String, scenarios: usize, calls: usize, accepted: usize, recorded: usize, recorded_states: usize, recorded_stores: Vec<(u32, u32)>, registers: BTreeSet<u32>, leftovers: [Vec<u32>; 2], failures: Vec<String>, instructions: [usize; 2], stack: [u32; 2], unexecuted: Vec<u32>, stock_unexecuted: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -552,7 +561,7 @@ fn report() -> Result<bool> {
         [block, image4, image5, link, output, recorded] => (block, [image4, image5], link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
-    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, "sensor_clocks" => &sensor_clocks::UNIT, "sensor_supply" => &sensor_supply::UNIT, _ => return Err(USAGE.into()) };
+    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, "sensor_clocks" => &sensor_clocks::UNIT, "sensor_supply" => &sensor_supply::UNIT, "window_converter" => &window_converter::UNIT, _ => return Err(USAGE.into()) };
     let stock: Stock = [(IMAGE4, read(&PathBuf::from(images[0]))?), (IMAGE5, read(&PathBuf::from(images[1]))?)];
     let link = read(&PathBuf::from(link))?;
     let state = block.state.iter().map(|(address, bytes)| (*address, address + *bytes as u32));
@@ -586,6 +595,9 @@ fn report() -> Result<bool> {
     }
     if report.leftovers[1] != block.leftovers.1 { report.failures.push(format!("owned stores {:x?} where stock leaves its stack", report.leftovers[1])); }
     let executed = std::mem::take(&mut guests[1].state.get_mut().executed);
+    // Of the replaced extents: what no call reached is not compared.
+    let reached = std::mem::take(&mut guests[0].state.get_mut().executed);
+    report.stock_unexecuted = block.unit.iter().flat_map(|(start, end)| (*start..*end).step_by(4)).filter(|address| !reached.contains(address)).collect();
     let code = || linked.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).zip((*base..).step_by(4)));
     report.unexecuted = code().map(|(_, address)| address).filter(|address| !executed.contains(address)).collect();
     report.passed = report.failures.is_empty();

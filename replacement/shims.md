@@ -97,6 +97,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/time_services:in-place-image` | Production | kernel, time_services | 13 | reported |
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
+| `//replacement/window_converter:in-place-image` | Production | window_converter | 2 | reported |
 | `//replacement/witness:idle-park` | Production | witness | 1 | reported |
 | `//replacement/witness:witness-check` | Production | witness | 7 | reported |
 | `//replacement/executable_loading:resident-task60` | Production | executable_loading | 6 | reported |
@@ -1855,6 +1856,17 @@ Classification: `linked`. [Declarations](vendor_protocol/shims.json).
 | `vendor_session_initialize`, `vendor_session_control`, `vendor_session_context_size`, `vendor_session_context_alignment`, `xm1_vendor_usb_task`, `xm1_vendor_usb_interrupt` exports | stock-ABI export | stock USB/session callers | no | every USB/session caller is owned or migrated | required | unestablished | reference-only: USB task and interrupt exports remain component declarations without an existing produced production ELF.; `//replacement/vendor_protocol:session-native` (RetainedEntry, 1 symbols, 0 definite references) |
 | `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services | trampoline into retained stock | stock wireless driver and supplicant tasks | no | the wireless subsystem is owned | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services |
 | filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) | guest-memory layout view | retained stock filesystem, media and metadata services | no | the owned file service and filesystem are qualified | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) |
+
+## window_converter
+
+The converter at `0xfff42000` for its two stock users.
+
+Classification: `linked`. [Declarations](window_converter/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_window_converter_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | live view's scaler at 0xeef848, 0xeef8e8, 0xef03b8, 0xef0470, 0xef0594 and 0xda61d8, development at 0xe5f104, 0xe5f45c and 0xda6208, in image 5 | partly | the scaler and development are owned and use `converter` | required | unestablished | `//replacement/window_converter:in-place-image` (Export, 10 symbols, 0 definite references) |
+| The kernel's services, the clocks, stock's state and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, semaphore 42 at 0x724b68 and 0x724c00, clock level 0x6499d0, gate 0x649c4c and 0x649ddc, interrupt 59 at 0x64e918 and 0x64eb20, cache 0x42634, state 0x14ce454 and 0x89f740 | partly | the driver links the kernel and the clocks, and development keeps its own part of the state | required | unestablished | `//replacement/window_converter:in-place-image` (Import, 12 symbols, 0 definite references) |
 
 ## witness
 

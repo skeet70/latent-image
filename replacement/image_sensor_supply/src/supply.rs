@@ -79,8 +79,11 @@ pub fn request(board: &mut impl Board, request: Request) {
     });
     advance(board);
 }
+/// Whether the sensor will be on when what runs and what waits has ended.
 #[inline(never)]
-pub fn is_on(board: &mut impl Board) -> bool { board.exclusively(|state| state.phase != Phase::Off) }
+pub fn is_on(board: &mut impl Board) -> bool {
+    board.exclusively(|state| state.waiting.map_or(matches!(state.phase, Phase::SwitchingOn | Phase::On), |request| request.wanted != Wanted::Off))
+}
 
 /// Begins what waits, unless a switch runs.
 #[inline(never)]

@@ -59,6 +59,7 @@ pub enum Unit {
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
+    WindowConverter = 0x2d,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,
