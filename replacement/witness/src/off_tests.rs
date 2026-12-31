@@ -365,21 +365,33 @@ fn stock_asks_no_part_before_a_picture_has_ended() {
 }
 
 #[test]
-fn a_file_task_that_is_still_busy_holds_the_hang_limit_back() {
+fn a_file_task_that_is_still_busy_has_a_minute() {
     let form = &forms::k::FORM;
     let mut machine = machine();
     machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
-    for tick in 0..9000 {
+    for tick in 0..6000 {
         machine.put(off::PARTS_DONE, if tick < 20 { off::ALL_PARTS } else { off::ALL_PARTS & !off::FILE_PART });
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
-    machine.put(off::PARTS_DONE, off::ALL_PARTS);
     let ticks = (1..3000).find(|_| {
         machine.advance_tick(false);
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
-    assert_eq!(ticks, Some(1501));
+    assert_eq!(ticks, Some(21), "from the change at its 21st tick on");
+}
+
+#[test]
+fn the_second_core_owns_the_lamp_it_blinks() {
+    let form = &forms::k::FORM;
+    let owner = form.core0 + page::core0::OWNER;
+    for (core, before, after) in [(1, 0, page::owner::CORE1), (1, page::owner::CORE0, page::owner::CORE0), (0, 0, 0)] {
+        let mut machine = machine();
+        machine.put(owner, before);
+        off::switch_off(&mut machine, core, Cause::Core0Stopped as u32, 0);
+        off::blink(&mut machine, form, core);
+        assert_eq!(machine.get(owner), after);
+    }
 }
 
 #[test]

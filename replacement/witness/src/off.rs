@@ -114,10 +114,12 @@ const fn pins(register: u32, mask: u32) -> u32 {
 
 /// Ticks before a camera that is still running blinks.
 const RELEASE_TICKS: u32 = 200;
-/// Ticks a switch-off may take from its last answer before it counts as hung, and from its begin until stock asks its parts to
-/// stop, which it does after the end of a picture. The frame parks core 0, so one that is only slow must end first.
+/// Ticks a switch-off may take from its last answer before it counts as hung, from its begin until stock asks its parts to stop,
+/// which it does after the end of a picture, and for the file task's answer. The frame parks core 0, so one that is only slow
+/// must end first.
 const HANG_TICKS: u32 = 1500;
 const UNASKED_TICKS: u32 = 6000;
+const FILE_TICKS: u32 = 6000;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
@@ -264,6 +266,8 @@ pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
     let mut first = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | UNIT << code::UNIT_SHIFT | armed(bus);
     if core != 0 {
         first |= code::CORE1;
+        // Task 9's lamp code leaves the lamp alone while it has an owner.
+        bus.claim(form.core0 + core0::OWNER, page::owner::CORE1);
     }
     let half = match bus.load32(form.core0 + core0::HALF_BIT) {
         0 => DEFAULT_HALF_BIT,
@@ -415,9 +419,9 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
 }
 
 /// Whether, with nothing armed and stock's switch-off begun, the camera still runs `RELEASE_TICKS` after the hold's release, or
-/// without one `HANG_TICKS` after the last part's answer, `UNASKED_TICKS` before any, and never while the file task is asked and
-/// silent. A hold that never read 1 in this boot does not count as released. Until the path is claimed `DETAIL` keeps the tick
-/// that state began.
+/// without one `HANG_TICKS` after the last part's answer, `UNASKED_TICKS` before any, or `FILE_TICKS` with the file task's open.
+/// A hold that never read 1 in this boot does not count as released. Until the path is claimed `DETAIL` keeps the tick that
+/// state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
@@ -458,13 +462,18 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         let parts = bus.load32(PARTS_DONE) & ALL_PARTS;
         let changed = seen >> state::PARTS_SHIFT & ALL_PARTS != parts;
         let asked = changed || seen & state::ASKED_BIT != 0;
-        if changed || asked && parts & (FILE_PART | BEFORE_FILE_PART) == BEFORE_FILE_PART {
+        if changed {
             let kept = seen & !(ALL_PARTS << state::PARTS_SHIFT);
             bus.store32(STATE + state::DETAIL, tick.max(1));
             bus.store32(STATE + state::SWITCH_OFF, kept | state::ASKED_BIT | parts << state::PARTS_SHIFT);
             return false;
         }
-        if tick.wrapping_sub(since) < if asked { HANG_TICKS } else { UNASKED_TICKS } {
+        let limit = match parts & (FILE_PART | BEFORE_FILE_PART) {
+            _ if !asked => UNASKED_TICKS,
+            BEFORE_FILE_PART => FILE_TICKS,
+            _ => HANG_TICKS,
+        };
+        if tick.wrapping_sub(since) < limit {
             return false;
         }
         // The frame ends the motors' own handlers.
