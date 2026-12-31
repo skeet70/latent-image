@@ -300,10 +300,11 @@ refusedBytes :: ShotTable -> ShotTable -> [Int]
 refusedBytes held sent =
   [at | (at, mine, theirs, varies) <- zip4 [0 ..] (tableRequest held) (tableRequest sent) (tableVaries held), mine /= theirs, varies == 0]
 
--- | Where an image for the camera and its twin with the emulator's shot differ, or what else differs.
-twinDifferences :: (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32)
+-- | Where an image for the camera and its twin with the emulator's shot differ, or what else differs. The first argument is
+-- the address of the images' record.
+twinDifferences :: Word32 -> (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32)
   -> B.ByteString -> B.ByteString -> Either String [(String, Word32, Word32)]
-twinDifferences body twin bodyBoot twinBoot = do
+twinDifferences imageRecord body twin bodyBoot twinBoot = do
   sources <- (,) <$> shotOf body <*> shotOf twin
   unless (sources == (CameraShot, EmulatorShot)) (Left ("the links take the shots of " ++ show sources))
   unless (B.length bodyBoot == B.length twinBoot) (Left "the images differ in length")
@@ -318,7 +319,6 @@ twinDifferences body twin bodyBoot twinBoot = do
     [] -> pure [(name, minimum found, maximum found + 1) | (name, _, _) <- allowed, let found = [at | at <- differing, name `elem` part at], not (null found)]
     others -> Left (show (length others) ++ " other bytes differ, the first at 0x" ++ showHex (minimum others) "")
   where
-    imageRecord = 0xbf1a00
     same name = do
       at <- snd body name
       other <- snd twin name

@@ -91,10 +91,14 @@ main = do
         ++ ["a link that takes a shot without the hold was admitted" | not (isLeft (shotOf (shotLink "camera " False)))]
         ++ ["a link that names no source was admitted" | not (isLeft (shotOf (shotLink "?" True)))]
         ++ ["a twin's differences were read as " ++ show found
-           | let found = twinDifferences bodyLink twinLink (twinImage bodyLink id) (twinImage twinLink id)
+           | let found = twinDifferences twinRecord bodyLink twinLink (twinImage bodyLink id) (twinImage twinLink id)
            , found /= Right [("shot table", imageStart + 8, imageStart + 9), ("shot marker", imageStart + 0x164 + 9, imageStart + 0x164 + 16)]]
-        ++ ["a twin with another byte changed was admitted" | not (isLeft (twinDifferences bodyLink twinLink (twinImage bodyLink id) (twinImage twinLink (B.map (+ 1)))))]
-        ++ ["two links for the camera were admitted as twins" | not (isLeft (twinDifferences bodyLink bodyLink (twinImage bodyLink id) (twinImage bodyLink id)))]
+        ++ ["a twin's record was not told from its table"
+           | let resealed = B.pack [if at >= twinRecord + 12 && at < twinRecord + 20 then 1 else byte | (at, byte) <- zip [0 ..] (B.unpack (twinImage twinLink id))]
+           , (map (\(name, _, _) -> name) <$> twinDifferences twinRecord bodyLink twinLink (twinImage bodyLink id) resealed)
+               /= Right ["shot table", "shot marker", "body checksum", "build id"]]
+        ++ ["a twin with another byte changed was admitted" | not (isLeft (twinDifferences twinRecord bodyLink twinLink (twinImage bodyLink id) (twinImage twinLink (B.map (+ 1)))))]
+        ++ ["two links for the camera were admitted as twins" | not (isLeft (twinDifferences twinRecord bodyLink bodyLink (twinImage bodyLink id) (twinImage bodyLink id)))]
         ++ ["the refused bytes are " ++ show refused | let refused = refusedBytes <$> shotTable bodyLink <*> shotTable twinLink, refused /= Right [0]]
         ++ ["an image with another link was updated" | not (isLeft (staged Owned newLink >>= rootUpdate oldLink newLink))]
       linkOf byte size shift =
@@ -108,6 +112,7 @@ main = do
       tableLink first name =
         ( B.concat [B.replicate 8 0, B.singleton first, B.replicate 347 0, B.pack (map (fromIntegral . fromEnum) ("XM1:shot=" ++ name)), B.pack [0xb0, 0x19, 0xbf, 0]]
         , \symbol -> maybe (Left symbol) Right (lookup symbol [("XM1_ROOT_SHOT_TABLE", imageStart + 8), ("XM1_ROOT_SHOT_SOURCE", imageStart + 0x164), ("XM1_ROOT_LIVE_VIEW_HOLDS", 0xbf19b0)]) )
+      twinRecord = imageStart - 0x20
       bodyLink = tableLink 5 "camera "
       twinLink = tableLink 6 "emulate"
       twinImage (link, _) change = B.replicate (fromIntegral imageStart) 0 <> link <> change (B.replicate 8 0)

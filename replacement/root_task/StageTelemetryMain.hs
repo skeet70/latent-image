@@ -3397,7 +3397,7 @@ compareShotTwin bodyPrefix twinPrefix bodyPath twinPath = do
   H.ensure (sha (fst body) == RootImage.linkDigest) "the body's link is not the pinned Root image"
   bodyBoot <- H.readRegular 0x2000000 bodyPath
   twinBoot <- H.readRegular 0x2000000 twinPath
-  parts <- checked (RootImage.twinDifferences body twin bodyBoot twinBoot)
+  parts <- checked (RootImage.twinDifferences Layout.imageBase body twin bodyBoot twinBoot)
   held <- checked (RootImage.shotTable body)
   sent <- checked (RootImage.shotTable twin)
   L.putStr (encode (object
