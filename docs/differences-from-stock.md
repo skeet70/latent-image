@@ -97,6 +97,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
 | Message `0x3c10` with configuration byte `0xa8` bit 7 set and an address in request word `0xd8` | writes a diagnostic record there (`0xfe1fac` to `0xfe3cac`, 7,408 B). Body B has 0 in the byte | has no code for it; the closing trace call stays | decided |
+| Messages `0x3c02` and `0x3c10`: a 32-bit division by 0 | stops the camera (`svc 0x1010` at `0x4360c`, then an endless loop) | goes on with the largest number, or with the ramp's start. Only made-up settings reach it | written |
+| Message `0x3c02`: another readout (`0xf66bec`) and the choice at `0xf79f10` | has code for both; no option gives readout 21, and `0xf7396c` always answers 0 | has no code for them | written |
+| A bracket of more than three shots (`0x3c02`, `0x3c10`) | would write past its three records | follows three | written |
 | Sensor's clocks: the AV clock is not ready | selects the divider and opens the sensor's gate all the same (`0xef3130`) | does neither; the start answers `0x86` | compared on the host |
 | Sensor's supply: a request in the middle of a switch | runs a second list beside the first, so the pins of both mix | waits until the switch has ended, then runs whole; the last request counts | host only, no image yet |
 | Sensor's supply: on or off for what is so already | decides by the read-back of pin 5.7; the cleaning's switch does not ask and drives all steps again | decides by its own state, drives nothing, and counts a pin that does not agree | host only, no image yet |
