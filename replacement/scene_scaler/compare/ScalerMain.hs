@@ -15,7 +15,7 @@ import System.FilePath (takeDirectory, (<.>))
 
 callsOut :: [(Word32, String)]
 callsOut =
-  [ (0xda5f34, "restart"), (0x1054784, "convert"), (0xda5f14, "sum"), (0xda5f24, "filter"), (0xda608c, "start"), (0xda61d8, "finish") ]
+  [ (0xda5f34, "restart"), (0x1054784, "convert"), (0xda5f14, "sum"), (0xda5f24, "filter"), (0xda608c, "start"), (0xda61d8, "finish"), (0xda5f4c, "stop") ]
 
 -- | ldr pc, [pc, #-4]; the recorder's address.
 jumpTo :: Word32 -> B.ByteString

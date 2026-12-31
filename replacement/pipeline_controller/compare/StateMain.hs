@@ -16,6 +16,7 @@ import Data.Aeson.Types (Parser, parseEither, parseJSON)
 import Data.Bits (shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, nub, nubBy, transpose)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -158,6 +159,11 @@ statusBytes = 200
 parameterBytes = 0x48
 parametersOffset = 0x169953c - stateAt
 statusOffset = 0x1699584 - stateAt
+
+-- | Stock's image task, whose words are listed when a trial reaches them.
+unitStart, unitEnd :: Word32
+unitStart = 0xed7588
+unitEnd = 0xef8e00
 
 -- | Stock code that the two entries reach, with its tables.
 stockCode :: [(String, Extent)]
@@ -418,6 +424,7 @@ main = getArgs >>= \arguments -> case arguments of
     boot <- B.readFile bootPath
     probeBytes <- B.readFile probePath
     probe <- either fail pure (E.parseElf probeBytes)
+    stockReached <- newIORef S.empty
     (samples, calls) <- eitherDecodeFileStrict recordingPath >>= either fail pure >>= either fail pure . recording
     [entry, reportAt, stateTop, delivery, rawDelivery, ended, endedPlain, displayed, facesFound, cancelled] <- mapM (symbol probe) ["xm1_compare", "XM1_REPORT", "probe_state_end", "xm1_record_delivery", "xm1_record_raw_delivery", "xm1_record_ended", "xm1_record_ended_plain", "xm1_record_display", "xm1_record_faces", "xm1_record_cancelled"]
     recorders <- forM (bytewise : outgoing) $ \(at, name) -> (,) at <$> symbol probe name
@@ -461,6 +468,7 @@ main = getArgs >>= \arguments -> case arguments of
           found <- mapM (evaluate . settled . finding) observed
           took <- forM some $ \trial -> if label == "fault" then pure S.empty else do
             passed <- eitherDecodeFileStrict (output </> label </> "owned" </> (trialName trial ++ "-owned.report.json")) >>= either fail pure >>= either fail pure . effective
+            modifyIORef' stockReached (\seen -> foldl' (flip S.insert) seen [at | at <- passed, at >= unitStart, at < unitEnd, at `S.notMember` seen])
             evaluate (S.fromDistinctAscList (S.toAscList (S.intersection owned (S.fromList passed))))
           removeDirectoryRecursive (output </> label)
           pure (zip found took)
@@ -695,6 +703,7 @@ main = getArgs >>= \arguments -> case arguments of
       unless noticed (putStrLn ("UNNOTICED fault at " ++ hex at))
       pure (at, noticed)
     writeFile (output </> "idle.txt") (unlines [hex at | at <- S.toAscList owned, at `M.notMember` reaching])
+    readIORef stockReached >>= writeFile (output </> "stock-reached.txt") . unlines . map hex . S.toAscList
     let passed = counted && and good && and natural && length faults == wanted
         steps = sum [toInteger (foundSteps found) | found@Found {} <- findings]
         calledOut = sum [toInteger (foundOutgoing found) | found@Found {} <- findings]

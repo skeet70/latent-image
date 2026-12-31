@@ -2,7 +2,7 @@
 #![no_std]
 
 use xm1_scene_scaler::{
-    conversion::{Converter, FilterSettings, Listener, Listeners, PictureIndex, Progress, SumSettings, Transfer},
+    conversion::{self, Converter, FilterSettings, Listener, Listeners, PictureIndex, Progress, Refused, SumSettings, Transfer},
     layout::{Level, ScalerState},
     BusAddress, SceneRequest, SettingOffset, Settings,
 };
@@ -17,6 +17,7 @@ const START_SUMS: usize = 0xef0470;
 const SUMS_ENDED: usize = 0xeef8a8;
 const START_FILTER: usize = 0xef0594;
 const FILTER_ENDED: usize = 0xeef868;
+const STOP: usize = 0xef03b8;
 
 const WORDS: usize = 219;
 type State = [u32; WORDS];
@@ -27,6 +28,10 @@ type SettingBytes = [u8; SETTINGS];
 
 /// Of the state the emulator left after the recorded SR+ call.
 const RECORDED_SUM: u32 = 0x64f9_eb65;
+
+/// After each of the recorded picture's four conversions, then after the start of the sums; without the listeners.
+const RECORDED_CHAIN: [u32; 5] = [0xcd5e_8db3, 0x7850_1ea3, 0x0b3a_3343, 0xa2f9_9cd3, 0xd06f_95d3];
+const LISTENERS: core::ops::RangeInclusive<usize> = 13..=15;
 
 const SEEDS: u32 = 40;
 const ROWS: u32 = 16;
@@ -118,7 +123,8 @@ pub struct Report {
     compared: u32,
     different: u32,
     seed: u32,
-    /// The first word that differs: of the state, from `LOG_DIFFERS` on of the calls out; `WORDS + 1` for the recorded sum.
+    /// The first word that differs: of the state, from `LOG_DIFFERS` on of the calls out; `WORDS + 1` for the recorded
+    /// preparation, `WORDS + 2` for the recorded chain.
     word: u32,
     stock: u32,
     owned: u32,
@@ -180,6 +186,11 @@ unsafe extern "C" fn xm1_record_start(to: *const u32, from: *const u32, stage: u
 #[no_mangle]
 unsafe extern "C" fn xm1_record_finish() { note(6, core::ptr::null(), 0) }
 
+#[no_mangle]
+unsafe extern "C" fn xm1_record_stop() { note(9, core::ptr::null(), 0) }
+
+fn answered(status: u32) -> Result<(), Refused> { if status == 0 { Ok(()) } else { Err(Refused) } }
+
 unsafe extern "C" fn heard_level(progress: u32, picture: u32) { note(7, [progress, picture].as_ptr(), 2) }
 
 unsafe extern "C" fn heard_results(status: u32, results: u32, windows: u32) { note(8, [status, results, windows].as_ptr(), 3) }
@@ -193,13 +204,15 @@ impl Converter for Recorder {
 
     fn filter(&mut self, settings: &FilterSettings) { unsafe { xm1_record_filter((&raw const *settings).cast()) } }
 
-    fn start_sums(&mut self, [to, from]: &[Transfer; 2]) {
-        unsafe { xm1_record_start((&raw const *to).cast(), (&raw const *from).cast(), 1, 2, SUMS_ENDED as u32) };
+    fn start_sums(&mut self, [to, from]: &[Transfer; 2]) -> Result<(), Refused> {
+        answered(unsafe { xm1_record_start((&raw const *to).cast(), (&raw const *from).cast(), 1, 2, SUMS_ENDED as u32) })
     }
 
-    fn start_filter(&mut self, [to, from]: &[Transfer; 2]) {
-        unsafe { xm1_record_start((&raw const *to).cast(), (&raw const *from).cast(), 2, 2, FILTER_ENDED as u32) };
+    fn start_filter(&mut self, [to, from]: &[Transfer; 2]) -> Result<(), Refused> {
+        answered(unsafe { xm1_record_start((&raw const *to).cast(), (&raw const *from).cast(), 2, 2, FILTER_ENDED as u32) })
     }
+
+    fn stop(&mut self) { unsafe { xm1_record_stop() } }
 
     fn finish(&mut self) { unsafe { xm1_record_finish() } }
 }
@@ -238,6 +251,7 @@ unsafe fn stock_conversions(seed: u32) {
     entry(SUMS_ENDED)(0, 0);
     entry(START_FILTER)(picture_of(seed, 0), results);
     entry(FILTER_ENDED)(0, 0);
+    entry(STOP)(0, 0);
 }
 
 #[no_mangle]
@@ -251,10 +265,13 @@ extern "C" fn xm1_owned_conversions(state: &mut ScalerState, seed: u32) {
         }
         state.level_ended(&mut Heard);
     }
-    state.start_sums(results, &mut Recorder);
-    state.sums_ended(&mut Recorder, &mut Heard);
-    state.start_filter(picture, results, &mut Recorder);
-    state.filter_ended(&mut Recorder, &mut Heard);
+    if state.start_sums(results, &mut Recorder).is_ok() {
+        state.sums_ended(&mut Recorder, &mut Heard);
+    }
+    if state.start_filter(picture, results, &mut Recorder).is_ok() {
+        state.filter_ended(&mut Recorder, &mut Heard);
+    }
+    conversion::stop(&mut Recorder);
 }
 
 const LOG_DIFFERS: u32 = 1000;
@@ -271,7 +288,36 @@ fn difference(stock: &State, owned: &State) -> Option<(u32, u32, u32)> {
     stock.iter().zip(owned).enumerate().find(|(_, (stock, owned))| stock != owned).map(|(index, (&stock, &owned))| (index as u32, stock, owned))
 }
 
-fn sum(state: &State) -> u32 { state.iter().fold(0x811c_9dc5, |sum, word| (sum ^ word).wrapping_mul(0x0100_0193)) }
+fn sum_of<'a>(words: impl Iterator<Item = &'a u32>) -> u32 { words.fold(0x811c_9dc5, |sum, word| (sum ^ word).wrapping_mul(0x0100_0193)) }
+
+fn sum(state: &State) -> u32 { sum_of(state.iter()) }
+
+fn sum_without_listeners(state: &State) -> u32 {
+    sum_of(state.iter().enumerate().filter(|(index, _)| !LISTENERS.contains(index)).map(|(_, word)| word))
+}
+
+/// The number of recorded steps after which either side's state differs from the recording.
+unsafe fn chain_differences(state: *mut ScalerState) -> u32 {
+    let entry = |at: usize| core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32) -> u32>(at);
+    let Some(picture) = PictureIndex::new(0) else { return 1 };
+    let mut different = 0;
+    for (step, recorded) in RECORDED_CHAIN.into_iter().enumerate() {
+        if step + 1 < RECORDED_CHAIN.len() {
+            entry(CONVERT_NEXT)(0, 0);
+            (*state).convert_next(picture, None, &mut Recorder, &mut Heard);
+        } else {
+            entry(START_SUMS)(0, 0);
+            different += (*state).start_sums(None, &mut Recorder).is_err() as u32;
+        }
+        let sums = [sum_without_listeners(&*STATE), sum_without_listeners(&*state.cast())];
+        different += (sums != [recorded; 2]) as u32;
+        if step + 1 < RECORDED_CHAIN.len() {
+            entry(LEVEL_ENDED)(0, 0);
+            (*state).level_ended(&mut Heard);
+        }
+    }
+    different
+}
 
 /// Returns the number of rows.
 #[no_mangle]
@@ -307,6 +353,19 @@ pub unsafe extern "C" fn xm1_compare(row: u32) -> u32 {
             report.different += 1;
         }
         report.compared += 1;
+    }
+    if row == 0 {
+        let (settings, request, owned) = (settings_of(0, 0), request_of(0, 0), &raw mut OWNED);
+        let block = (&raw mut SETTINGS_BLOCK).cast::<u8>();
+        *block.add(FIRST_SETTING as usize).cast::<SettingBytes>() = settings;
+        (*STATE, *owned) = ([0; WORDS], [0; WORDS]);
+        stock(&request);
+        xm1_owned(&mut *owned.cast(), &request, &settings);
+        let different = chain_differences(owned.cast());
+        if different != 0 {
+            (report.word, report.stock, report.owned) = (WORDS as u32 + 2, different, 0);
+            report.different += different;
+        }
     }
     ROWS
 }

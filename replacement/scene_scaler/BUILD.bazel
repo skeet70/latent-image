@@ -36,6 +36,7 @@ xm1_rust_elf(
         "filter",
         "start",
         "finish",
+        "stop",
     ]],
 )
 

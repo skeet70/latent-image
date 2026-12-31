@@ -45,7 +45,12 @@ impl Transfer {
     const fn both(windows: u32) -> [Self; 2] { [Self::TO_CONVERTER, Self::results(windows)] }
 }
 
-const TABLE_WORDS: usize = 64;
+const TABLE_WORDS: usize = 16;
+const UNREAD_WORDS: usize = 48;
+
+/// The converter did not start; no completion follows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Refused;
 
 /// The converter's settings for the window sums (0xda5f14).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,6 +74,7 @@ pub struct SumSettings {
     shift: u32,
     windows: u32,
     table: [u32; TABLE_WORDS],
+    unread: [u32; UNREAD_WORDS],
 }
 
 /// The converter's settings for the filter (0xda5f24).
@@ -96,6 +102,7 @@ pub struct FilterSettings {
     statistics_limits: [u32; 2],
     windows: u32,
     table: [u32; TABLE_WORDS],
+    unread: [u32; UNREAD_WORDS],
 }
 
 pub trait Converter {
@@ -104,11 +111,13 @@ pub trait Converter {
     fn sum(&mut self, settings: &SumSettings);
     fn filter(&mut self, settings: &FilterSettings);
     /// 0xda608c with stage 1; `ScalerState::sums_ended` follows.
-    fn start_sums(&mut self, transfers: &[Transfer; 2]);
+    fn start_sums(&mut self, transfers: &[Transfer; 2]) -> Result<(), Refused>;
     /// 0xda608c with stage 2; `ScalerState::filter_ended` follows.
-    fn start_filter(&mut self, transfers: &[Transfer; 2]);
+    fn start_filter(&mut self, transfers: &[Transfer; 2]) -> Result<(), Refused>;
     /// 0xda61d8.
     fn finish(&mut self);
+    /// 0xda5f4c.
+    fn stop(&mut self);
 }
 
 pub trait Listeners {
@@ -155,7 +164,7 @@ impl ScalerState {
     }
 
     /// 0xef0470.
-    pub fn start_sums(&mut self, listener: Option<Listener>, converter: &mut impl Converter) {
+    pub fn start_sums(&mut self, listener: Option<Listener>, converter: &mut impl Converter) -> Result<(), Refused> {
         self.sum_listener = listener.map_or(0, |listener| listener.0);
         let Windows { columns, rows, origin, width, height, steps, count } = self.windows;
         let Transform { flags, limits, offset, shifts, .. } = self.transform;
@@ -178,8 +187,9 @@ impl ScalerState {
             shift: self.statistics.shift,
             windows: count,
             table: [0; TABLE_WORDS],
+            unread: [0; UNREAD_WORDS],
         });
-        converter.start_sums(&Transfer::both(count));
+        converter.start_sums(&Transfer::both(count))
     }
 
     /// 0xeef8a8.
@@ -191,8 +201,8 @@ impl ScalerState {
     }
 
     /// Filters the first picture against `compared` (0xef0594, without its diagnostic dump).
-    pub fn start_filter(&mut self, compared: PictureIndex, listener: Option<Listener>, converter: &mut impl Converter) {
-        let Some(&compared) = self.slots.get(compared.0 as usize) else { return };
+    pub fn start_filter(&mut self, compared: PictureIndex, listener: Option<Listener>, converter: &mut impl Converter) -> Result<(), Refused> {
+        let &compared = self.slots.get(compared.0 as usize).ok_or(Refused)?;
         self.filter_listener = listener.map_or(0, |listener| listener.0);
         let Transform { flags, limits, offset, shifts, .. } = self.transform;
         let Statistics { kind, unused, gains, divisor, threshold, floor, ceiling, weights, limits: statistics_limits, .. } = self.statistics;
@@ -218,8 +228,9 @@ impl ScalerState {
             statistics_limits,
             windows: self.windows.count,
             table: [0; TABLE_WORDS],
+            unread: [0; UNREAD_WORDS],
         });
-        converter.start_filter(&Transfer::both(self.windows.count));
+        converter.start_filter(&Transfer::both(self.windows.count))
     }
 
     /// 0xeef868.
@@ -230,6 +241,9 @@ impl ScalerState {
         }
     }
 }
+
+/// 0xef03b8.
+pub fn stop(converter: &mut impl Converter) { converter.stop() }
 
 const _: () = {
     assert!(core::mem::size_of::<Transfer>() == 44);
