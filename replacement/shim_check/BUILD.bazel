@@ -160,6 +160,7 @@ filegroup(
         "//replacement/modal_runtime:shim-catalog-data",
         "//replacement/owned_menu:shim-catalog-data",
         "//replacement/loaded_areas:shim-catalog-data",
+        "//replacement/output_task:shim-catalog-data",
         "//replacement/panel_task:shim-catalog-data",
         "//replacement/persistence_check:shim-catalog-data",
         "//replacement/persistence_guard:shim-catalog-data",

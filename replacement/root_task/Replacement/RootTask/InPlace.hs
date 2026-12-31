@@ -25,7 +25,7 @@ module Replacement.RootTask.InPlace
   , kernelWrappers
   , startUp
   , flickerDetector
-  , panelTask
+  , outputTask, panelTask
   , loadedAreas
   , captureFloor
   , frameMeasurement
@@ -233,6 +233,18 @@ panelTask = bare
       , (0x7cf39c, 0x6d3954), (0x7cf3a8, 0x6d38e8), (0x7cf3b4, 0x6d4700), (0x7cf3c0, 0x6d38e8), (0x7cf3cc, 0x6d467c)
       , (0x7cf3d8, 0x6d38e8), (0x7cf3e4, 0x6d3c50), (0x7cf438, 0x6d399c), (0x7cf444, 0x6d3904), (0x7cf450, 0x6d37a4)
       , (0x7cf45c, 0x6d37b8), (0x7cf468, 0x6d3918), (0x7cf480, 0x6d39dc) ] }
+
+-- | Task 40, the output modes (`//replacement/output_task:in-place-image`). Stock's step tables stay and nothing reads them
+-- any more. The word at `0x1096814` is data that only reads as a branch.
+outputTask :: Unit
+outputTask = bare
+  { unitCode = [(0x6d1b3c, 0x6d28a8)]
+  , unitEntries = [0x6d202c, 0x6d2088, 0x6d20a4, 0x6d20dc, 0x6d20fc, 0x6d2230, 0x6d22b8, 0x6d22f0, 0x6d23bc, 0x6d23f0]
+  , unitPointers =
+      [ (0x7cf140, 0x6d2548), (0x7cf14c, 0x6d24b0), (0x7cf164, 0x6d260c), (0x7cf170, 0x6d25f0), (0x7cf17c, 0x6d25c8)
+      , (0x7cf188, 0x6d25a0), (0x7cf194, 0x6d2564), (0x7cf1a0, 0x6d2580), (0x7cf1ac, 0x6d24b0), (0x7cf1c4, 0x6d260c)
+      , (0x7cf1d0, 0x6d25f0), (0x7cf1dc, 0x6d25c8), (0x7cf1e8, 0x6d25a0), (0x7cf1f4, 0x6d2564), (0x7cf200, 0x6d2580)
+      , (0x7cf20c, 0x6d2548), (0x7cf218, 0x6d24b0), (0x7cf230, 0x6d2508), (0x7cf23c, 0x6d24e8), (0x7cf248, 0x6d24b0) ] }
 
 -- | Image 6's areas (`//replacement/loaded_areas:in-place-image`): Task 95 with its queue and calls, the two abort entries
 -- that let a task wait for an area, and the loader's step for image 6. The body of that step, `[0x6a9854, 0x6a9938)`, is the

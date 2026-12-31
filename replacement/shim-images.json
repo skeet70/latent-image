@@ -3483,6 +3483,14 @@
       "reason": "Not in a frozen image. A trial over KD5b."
     },
     {
+      "id": "//replacement/output_task:in-place-image",
+      "units": [
+        "output_task"
+      ],
+      "contract": "replacement/output_task/output.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
       "id": "//replacement/panel_task:in-place-image",
       "units": [
         "panel_task"

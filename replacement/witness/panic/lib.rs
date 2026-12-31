@@ -63,6 +63,7 @@ pub enum Unit {
     SerialPort = 0x30,
     /// Image 6's areas.
     LoadedAreas = 0x40,
+    OutputTask = 0x42,
 }
 
 pub const SECOND_PAGE: u32 = 0x40;

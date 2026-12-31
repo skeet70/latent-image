@@ -116,6 +116,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Image format 13 while the light is set | stops for good in the task (`0x6d3c20`) | leaves the light as it is (`panel_task`) | written |
 | The three colour bytes the panel's steps copy to the stack (`0x6d0ea0`) | are read and left | are not read (`panel_task`) | written |
 | `0x96bd94` in the panel's block | 0 | the state the running list leads to (`panel_task`) | written |
+| The word after the configuration in the message `0x3800` (`0x6d22f0`) | whatever was on the stack | 0 (`output_task`) | written |
 | Colour correction (`0xf55aec`, also called by `0x3d01`) for cells more than 2.5 stops above the scene's level | reads on behind its table of tones (`0xf5b220`, 4,096 entries) up to 4.1 stops: two other tables, then other data and code | keeps the last tone. The count of coloured cells it keeps can differ. The corrected level is the same as stock's on Body B's settings in all 6,309 pairs of a sweep over 0 to 7 stops | written |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
