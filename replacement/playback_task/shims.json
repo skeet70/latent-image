@@ -55,7 +55,7 @@
             "player_announce_protection",
             "player_announce_card",
             "player_announce_place",
-            "player_output_is",
+            "player_output_changes",
             "player_output_state",
             "player_output_mode",
             "player_output_preset",

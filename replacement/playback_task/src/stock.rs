@@ -58,7 +58,8 @@ unsafe extern "C" {
     fn player_announce_card(state: u32);
     fn player_announce_place(place: u32);
 
-    fn player_output_is(mode: *const PlaneMode) -> u32;
+    /// 1 when a change to `mode` would show on the output.
+    fn player_output_changes(mode: *const PlaneMode) -> u32;
     fn player_output_state(state: *mut u32);
     fn player_output_mode(mode: *const PlaneMode, done: Callback);
     fn player_output_preset(preset: u32, done: Callback);
@@ -178,7 +179,7 @@ const RETAINED_RECORDS: [(usize, usize); 5] =
 
 const CARD_WORDS: usize = 16;
 /// Both the state that is read and the preset that leads to it.
-const OUTPUT_OFF: u32 = 2;
+const VISIBLE: u32 = 2;
 
 /// Position in the plane's memory and size.
 #[derive(Clone, Copy)]
@@ -310,9 +311,10 @@ enum OwnCode {
     Chosen = 0x14e5,
     OutputLeft = 0x14e6,
     OutputCleared = 0x14e7,
+    OutputDark = 0x14e8,
 }
 
-const OWN_CODES: [OwnCode; 18] = [
+const OWN_CODES: [OwnCode; 19] = [
     OwnCode::Decoded,
     OwnCode::DecoderInputNeeded,
     OwnCode::DecoderLimit,
@@ -331,6 +333,7 @@ const OWN_CODES: [OwnCode; 18] = [
     OwnCode::Chosen,
     OwnCode::OutputLeft,
     OwnCode::OutputCleared,
+    OwnCode::OutputDark,
 ];
 
 const PLAYBACK: u8 = 4;
@@ -407,6 +410,10 @@ extern "C" fn output_changed() {
 
 extern "C" fn output_settled() {
     post(OwnCode::OutputSettled, [0; 2]);
+}
+
+extern "C" fn output_dark() {
+    post(OwnCode::OutputDark, [0; 2]);
 }
 
 extern "C" fn output_ready() {
@@ -526,15 +533,25 @@ impl Port for Services {
     }
 
     #[inline(never)]
-    fn prepare_output(&mut self) {
-        let mode = PlaneMode::of(self.output);
+    fn darken_output(&mut self) -> bool {
+        const DARK: u32 = 0;
         let mut current = 0;
         unsafe {
-            let same = player_output_is(&mode) != 0;
+            let changes = player_output_changes(&PlaneMode::of(self.output)) != 0;
             player_output_state(&mut current);
-            if same && current == OUTPUT_OFF {
-                return player_output_preset(0, output_ready);
+            let darken = changes && current == VISIBLE;
+            if darken {
+                player_plane_on(0);
+                player_output_preset(DARK, output_dark);
             }
+            darken
+        }
+    }
+
+    #[inline(never)]
+    fn set_output(&mut self) {
+        let mode = PlaneMode::of(self.output);
+        unsafe {
             player_planes_enable(1);
             if let Some(format) = self.output.external_format() {
                 player_external_format(format);
@@ -558,7 +575,7 @@ impl Port for Services {
         let mut current = 0;
         unsafe {
             player_output_state(&mut current);
-            if current == OUTPUT_OFF { output_ready() } else { player_output_preset(OUTPUT_OFF, output_ready) }
+            if current == VISIBLE { output_ready() } else { player_output_preset(VISIBLE, output_ready) }
         }
     }
 
@@ -994,6 +1011,7 @@ impl Received {
                 OwnCode::Found => Message::File(file_result(first, FileAnswer::Found)),
                 OwnCode::CatalogOpened => Message::CatalogOpened,
                 OwnCode::FilesListed => Message::FilesListed,
+                OwnCode::OutputDark => Message::OutputDark,
                 OwnCode::OutputSettled => Message::OutputSettled,
                 OwnCode::OutputReady => Message::OutputReady,
                 OwnCode::Chosen => Message::Chosen(file_result(first, FileAnswer::Found).map(|_| ())),
@@ -1012,7 +1030,10 @@ impl Received {
         let tag = Tag(second);
         let output = Output::named(self.words[CONNECTED], self.words[RESOLUTION], self.words[FILL]);
         match self.code {
-            0x0100 => Message::Enter(Entry { tag, numbering: Numbering(if self.words[NUMBERING] <= 3 { self.words[NUMBERING] } else { 0 }) }),
+            0x0100 => {
+                let numbering = Numbering(if self.words[NUMBERING] <= 3 { self.words[NUMBERING] } else { 0 });
+                Message::Enter(Entry { tag, numbering, output })
+            }
             0x0101 => Message::Leave(tag),
             // It has no tag, so nobody waits.
             0x0102 => Message::Unknown,

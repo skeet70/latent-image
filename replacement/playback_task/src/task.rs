@@ -72,6 +72,7 @@ pub enum Message {
     Enter(Entry),
     CatalogOpened,
     FilesListed,
+    OutputDark,
     /// The planes have their new output for two frames.
     OutputSettled,
     OutputReady,
@@ -101,6 +102,7 @@ pub enum Message {
 pub struct Entry {
     pub tag: Tag,
     pub numbering: Numbering,
+    pub output: Output,
 }
 
 /// The device whose file numbering `0x00711118` selects.
@@ -205,8 +207,10 @@ pub struct DecodeRequest {
 pub trait Port {
     /// Asks for `CatalogOpened`.
     fn open_catalog(&mut self);
-    /// Gives the planes to the output. Asks for `OutputSettled` or, when nothing changes, for `OutputReady`.
-    fn prepare_output(&mut self);
+    /// Asks for `OutputDark` when the change to the output would show; false when it would not.
+    fn darken_output(&mut self) -> bool;
+    /// Gives the planes to the output. Asks for `OutputSettled`.
+    fn set_output(&mut self);
     /// Asks for `OutputReady`.
     fn confirm_output(&mut self);
     /// Asks for `FilesListed`; false without a readable card.
@@ -378,6 +382,12 @@ fn reset_done(request: RequestNumber, device: Device, port: &impl Port) -> Event
     Event::Answer(request, Answer::Reset(if port.lost(device) { Err(Lost) } else { Ok(()) }))
 }
 
+fn prepare_output(port: &mut impl Port) {
+    if !port.darken_output() {
+        port.set_output();
+    }
+}
+
 impl Task {
     pub const fn new() -> Self {
         Self {
@@ -426,8 +436,11 @@ impl Task {
     fn take(&mut self, message: Message, port: &mut impl Port) {
         match (message, self.visit) {
             (Message::Enter(entry), Visit::Outside) => {
+                if let Some(display) = self.connect(entry.output, port) {
+                    self.display = display;
+                }
                 port.open_catalog();
-                port.prepare_output();
+                prepare_output(port);
                 port.notify(Notice::Entered);
                 self.visit = Visit::Entering { entry, files: false, output: false };
             }
@@ -437,6 +450,7 @@ impl Task {
                 }
             }
             (Message::FilesListed, Visit::Entering { .. }) => self.arrive(true, false, port),
+            (Message::OutputDark, Visit::Entering { .. } | Visit::Connecting(_)) => port.set_output(),
             (Message::OutputSettled, Visit::Entering { .. } | Visit::Connecting(_)) => port.confirm_output(),
             (Message::OutputReady, Visit::Entering { .. }) => self.arrive(false, true, port),
             (Message::Choose(tag, choice), Visit::Inside) => {
@@ -460,7 +474,7 @@ impl Task {
                 Some(display) => {
                     self.display = display;
                     self.visit = Visit::Connecting(tag);
-                    port.prepare_output();
+                    prepare_output(port);
                 }
                 None => port.notify(Notice::CannotDisplay(tag)),
             },

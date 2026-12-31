@@ -39,6 +39,9 @@ struct Devices {
     announced: Vec<u32>,
     found: Vec<(u32, bool)>,
     states: Vec<State>,
+    output: Output,
+    mode: Option<Output>,
+    visible: bool,
 }
 
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
@@ -74,11 +77,23 @@ impl Port for Devices {
         self.messages.push_back(Message::CatalogOpened);
     }
 
-    fn prepare_output(&mut self) {
+    fn darken_output(&mut self) -> bool {
+        let darken = self.visible && self.mode != Some(self.output);
+        if darken {
+            self.visible = false;
+            self.messages.push_back(Message::OutputDark);
+        }
+        darken
+    }
+
+    fn set_output(&mut self) {
+        assert!(!self.visible || self.mode == Some(self.output), "the change shows");
+        self.mode = Some(self.output);
         self.messages.push_back(Message::OutputSettled);
     }
 
     fn confirm_output(&mut self) {
+        self.visible = true;
         self.messages.push_back(Message::OutputReady);
     }
 
@@ -103,6 +118,7 @@ impl Port for Devices {
 
     fn leave_output(&mut self) {
         assert!(!self.file_open && !self.decoder && self.drawing.is_none(), "live view would share a device");
+        (self.mode, self.visible) = (None, false);
         self.messages.push_back(Message::OutputLeft);
     }
 
@@ -110,7 +126,9 @@ impl Port for Devices {
         self.messages.push_back(Message::OutputCleared);
     }
 
-    fn connect(&mut self, _: Output) {}
+    fn connect(&mut self, output: Output) {
+        self.output = output;
+    }
 
     fn on_display(&self) -> DisplayBuffer {
         match self.shown.last() {
@@ -247,6 +265,7 @@ impl Port for Devices {
     fn frame(&mut self, _: BusAddress, _: &Frame) {}
 
     fn show(&mut self, buffer: BusAddress, _: Display) {
+        assert!(self.visible && self.mode == Some(self.output), "the picture is on an output that is not set");
         assert_ne!(self.shown.last(), Some(&buffer));
         self.shown.push(buffer);
         self.messages.push_back(Message::FrameShown);
@@ -297,6 +316,9 @@ impl Camera {
             announced: vec![],
             found: vec![],
             states: vec![],
+            output: PANEL,
+            mode: None,
+            visible: false,
         };
         Self { task: Task::new(), port }
     }
@@ -354,7 +376,7 @@ impl Camera {
 
 const CHOICE: Tag = Tag(0x4081);
 const PANEL: Output = Output { row: 1, resolution: 0xd0, fill: false };
-const ENTER: fn(u32) -> Message = |tag| Message::Enter(Entry { tag: Tag(tag), numbering: Numbering(0) });
+const ENTER: fn(u32) -> Message = |tag| Message::Enter(Entry { tag: Tag(tag), numbering: Numbering(0), output: PANEL });
 const SHOW: fn(u32) -> Message = |tag| Message::Show(Tag(tag), PANEL, View::OnePicture);
 
 #[test]
@@ -699,7 +721,8 @@ fn a_television_that_comes_gets_what_is_shown_and_the_next_picture() {
     camera.port.shown.clear();
     camera.message(Message::Connect(Tag(5), TELEVISION));
     camera.settle();
-    assert!(camera.done(5));
+    assert!(camera.done(5) && camera.port.visible);
+    assert_eq!(camera.port.mode, Some(TELEVISION));
     assert!(!camera.port.shown.is_empty());
     camera.message(Message::Show(Tag(6), TELEVISION, View::OnePicture));
     camera.settle();
@@ -710,6 +733,18 @@ fn a_television_that_comes_gets_what_is_shown_and_the_next_picture() {
     camera.message(SHOW(8));
     camera.settle();
     assert!(camera.done(8));
+}
+
+#[test]
+fn playback_opens_on_a_television_that_is_already_there() {
+    let mut camera = Camera::outside();
+    camera.message(Message::Enter(Entry { tag: Tag(1), numbering: Numbering(0), output: TELEVISION }));
+    camera.settle();
+    assert_eq!(camera.port.mode, Some(TELEVISION));
+    camera.choose(2);
+    camera.message(Message::Show(Tag(3), TELEVISION, View::OnePicture));
+    camera.settle();
+    assert!(camera.done(3) && camera.port.visible);
 }
 
 #[test]
