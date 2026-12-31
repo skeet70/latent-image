@@ -6,6 +6,8 @@ xm1_stock_send = 0x72503c;
 xm1_stock_send_notice = 0x72b680;
 xm1_next_name_state = 0xf08f00;
 xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
+/* Zero for good, until //replacement/device_reset is linked with it. */
+PROVIDE(xm1_lost_devices = 0xf9c724);
 
 MEMORY
 {

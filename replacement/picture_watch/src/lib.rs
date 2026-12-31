@@ -9,4 +9,4 @@ mod tests;
 mod watch;
 
 pub use message::{Meaning, Message, Press};
-pub use watch::{Counts, Machine, Notice, Restart, Task, Verdict, Wait, Watch};
+pub use watch::{Counts, Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch};

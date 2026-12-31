@@ -4,7 +4,7 @@ use core::ptr::{read_volatile, write_volatile};
 use xm1_picture_sequence::{FaultPathLimits, Limits, NextName, RequestId, ShutterWord, Tick, Ticks};
 
 use crate::message::Message;
-use crate::watch::{Machine, Notice, Restart, Task, Verdict, Wait, Watch};
+use crate::watch::{Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch};
 
 const KERNEL_TICK: *const u32 = 0x400c_0800 as *const u32;
 const MACHINE_STATES: *const u16 = 0x0154_5850 as *const u16;
@@ -39,6 +39,8 @@ struct NoticeMessage {
 extern "C" {
     /// Uncached, in a cache line of its own.
     static mut xm1_picture_watch_restart_uncached: u32;
+    /// One byte for each driver, not zero when its device is lost. Read uncached.
+    static xm1_lost_devices: u32;
     fn xm1_stock_receive(queue: u32, message: *mut TaskMessage, timeout: u32) -> i32;
     fn xm1_stock_send(queue: u32, message: *const TaskMessage) -> i32;
     fn xm1_stock_send_notice(notice: *const NoticeMessage) -> i32;
@@ -72,6 +74,12 @@ struct RecordingTask;
 
 impl Task for RecordingTask {
     fn now(&mut self) -> Tick { Tick(unsafe { read_volatile(KERNEL_TICK) }) }
+
+    fn devices(&mut self) -> Devices {
+        const UNCACHED: usize = 0x4000_0000;
+        let word = (&raw const xm1_lost_devices).map_addr(|address| address | UNCACHED);
+        if unsafe { read_volatile(word) } == 0 { Devices::Ready } else { Devices::Lost }
+    }
 
     #[cfg(not(xm1_beside_stock_root))]
     fn next_name(&mut self) -> NextName { if unsafe { xm1_next_name_state() } == 1 { NextName::Free } else { NextName::NotFree } }

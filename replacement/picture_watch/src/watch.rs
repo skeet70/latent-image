@@ -14,13 +14,23 @@ pub enum Notice {
     Failed = 0x906,
 }
 
-/// What the interface tells the owner after a picture was given up. 0 stands for nothing.
+/// What the interface tells the owner when only a restart helps. 0 stands for nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Restart {
     ShutterFailed = 1,
     PictureLost = 2,
     PictureSaved = 3,
+    /// No picture was taken.
+    DeviceLost = 4,
+}
+
+/// The devices a picture needs besides sensor and shutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Devices {
+    Ready,
+    /// One did not come back from a reset. It stays so until the next start.
+    Lost,
 }
 
 /// Stock's state machines, by their index in the state table.
@@ -37,6 +47,7 @@ const IDLE: u16 = 0;
 
 pub trait Task {
     fn now(&mut self) -> Tick;
+    fn devices(&mut self) -> Devices;
     fn next_name(&mut self) -> NextName;
     fn shutter(&mut self) -> ShutterWord;
     fn state(&mut self, machine: Machine) -> u16;
@@ -132,6 +143,10 @@ impl Watch {
 
     fn while_sound(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
         match meaning {
+            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if self.sequence.admits().is_ok() && task.devices() == Devices::Lost => {
+                task.ask_for_restart(Restart::DeviceLost);
+                return self.refuse(id, task);
+            }
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
                 if self.counts.last_press != RECORDED { self.counts.unrecorded_presses = self.counts.unrecorded_presses.saturating_add(1); }

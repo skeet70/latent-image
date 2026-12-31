@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{Machine, Meaning, Message, Notice, Press, Restart, Task, Verdict, Wait, Watch};
+use crate::{Devices, Machine, Meaning, Message, Notice, Press, Restart, Task, Verdict, Wait, Watch};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -41,11 +41,12 @@ fn limits() -> Limits {
 enum Sent { Notice(Notice, RequestId), PowerPart }
 use Sent::PowerPart;
 
-struct Recording { now: Tick, next_name: NextName, single_picture: u16, sent: Vec<Sent>, restart: Option<Restart> }
+struct Recording { now: Tick, devices: Devices, next_name: NextName, single_picture: u16, sent: Vec<Sent>, restart: Option<Restart> }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
+    fn devices(&mut self) -> Devices { self.devices }
     fn shutter(&mut self) -> ShutterWord { ShutterWord::Clear }
     fn state(&mut self, machine: Machine) -> u16 {
         match machine { Machine::SinglePicture => self.single_picture, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
@@ -59,7 +60,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), next_name: NextName::Free, single_picture: 0, sent: vec![], restart: None };
+        let task = Recording { now: Tick(1000), devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, sent: vec![], restart: None };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -236,6 +237,30 @@ fn without_a_free_name_stock_hears_the_release_but_not_the_press() {
     camera.task.next_name = NextName::NotFree;
     assert_eq!((camera.half_press(), camera.press(PICTURE), camera.release()), (Verdict::ToStock, Verdict::Kept, Verdict::ToStock));
     assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+}
+
+#[test]
+fn with_a_lost_device_every_full_press_is_refused_and_the_rest_stays_with_stock() {
+    let mut camera = Camera::new();
+    camera.task.devices = Devices::Lost;
+    assert_eq!((camera.half_press(), camera.task.restart), (Verdict::ToStock, None));
+    for (code, key) in [(0x206, 0x87), (0x206, 0x9a), (0x207, 0x87)] {
+        assert_eq!(camera.receive(code, &[key, 0, 0, 0, 0, 0, NEXT.0]), Verdict::Kept);
+        assert_eq!((camera.sent(), camera.task.restart), (vec![Sent::Notice(Notice::Refused, NEXT)], Some(Restart::DeviceLost)));
+    }
+    assert_eq!((camera.release(), camera.stop(), camera.power_part()), (Verdict::ToStock, Verdict::ToStock, Verdict::ToStock));
+    assert_eq!(camera.sent(), []);
+}
+
+#[test]
+fn a_device_lost_during_a_picture_leaves_that_picture_alone() {
+    let mut camera = Camera::new();
+    camera.press(PICTURE);
+    camera.task.single_picture = 2;
+    camera.wait(1);
+    camera.task.devices = Devices::Lost;
+    assert_eq!((camera.receive(0x1354, &[0, 0, 0, 0, 0, PICTURE.0]), camera.press(NEXT)), (Verdict::ToStock, Verdict::ToStock));
+    assert_eq!((camera.sent(), camera.task.restart), (vec![], None));
 }
 
 #[test]
