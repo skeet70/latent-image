@@ -125,17 +125,17 @@ main = do
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
   check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
   check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
-  let entered = [0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
-      gates = [0x10327b8, 0x1032a98]
+  let entered = [0x10289ec, 0x1028a80, 0x1028c4c, 0x1029584, 0x1029d00, 0x102a058, 0x102d1d8, 0x102d4e8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c, 0x10324e8, 0x1033344, 0x103357c, 0x1033844, 0x1033b90, 0x1033e00, 0x1033e40, 0x1033ee8]
+      gates = [0x1032a98]
       reach kind to at = kind .|. (((to - at - 8) `shiftR` 2) .&. 0xffffff)
-      viewed words' = E.Elf 0 (section 1 6 0x13e1770 0 4 : [section 1 2 at offset 4 | ((at, _), offset) <- zip words' [4, 8 ..]]) [] [] (code (ret : map snd words'))
-      inside' = [(at, reach 0xea000000 0x13e1770 at) | at <- entered] ++ [(at, reach 0xeb000000 0x13e1770 at) | at <- gates]
+      viewed words' = E.Elf 0 (section 1 6 0x13c2000 0 4 : [section 1 2 at offset 4 | ((at, _), offset) <- zip words' [4, 8 ..]]) [] [] (code (ret : map snd words'))
+      inside' = [(at, reach 0xea000000 0x13c2000 at) | at <- entered] ++ [(at, reach 0xeb000000 0x13c2000 at) | at <- gates]
       views = liveViewPlaced (B.replicate 0x500000 0) . viewed
       without at = [word | word@(at', _) <- inside', at' /= at]
-  check "the live view takes its range, its entries and its two calls" (fmap (map placedStart) (views inside') == Right (0x13e1770 : entered ++ gates))
+  check "the live view takes its range, its entries and its call" (fmap (map placedStart) (views inside') == Right (0x13c2000 : entered ++ gates))
   check "a live view without one of its entries or calls is refused" (all (isLeft . views . without) (entered ++ gates))
   check "a live view whose readout starts outside its range is refused"
-    (all (\at -> isLeft (views ((at, reach 0xeb000000 0x102e2a4 at) : without at)) && isLeft (views ((at, reach 0xeb000000 0x13e2f70 at) : without at))) gates)
+    (all (\at -> isLeft (views ((at, reach 0xeb000000 0x102e2a4 at) : without at)) && isLeft (views ((at, reach 0xeb000000 0x13c8000 at) : without at))) gates)
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

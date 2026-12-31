@@ -107,6 +107,13 @@ pub struct Delayed {
 
 /// Stock's fields that this crate reads or writes.
 #[repr(C)]
+pub struct Rate {
+    pub rate: Shared<u16>,
+    pub at_2: Shared<u8>,
+    _3: u8,
+}
+
+#[repr(C)]
 pub struct State {
     _0: [u8; 0x8],
     /// First fields since the start.

@@ -8,4 +8,5 @@ mod shared;
 pub mod state;
 
 pub use live::{FaceSearch, LiveView, Unwritten};
+pub use metered::RateRequest;
 pub use shared::Shared;

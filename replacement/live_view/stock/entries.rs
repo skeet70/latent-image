@@ -50,6 +50,7 @@ extern "C" {
     fn xm1_stock_reduce_movie_frame();
     fn xm1_stock_search_faces(search: *const FaceSearch);
 
+    static xm1_stock_request_rate: RateRequest;
     static xm1_stock_live_state: State;
     static xm1_stock_live_callbacks: Callbacks;
     static xm1_stock_overlay_held: Shared<u32>;
@@ -167,5 +168,8 @@ pub extern "C" fn xm1_live_on_display() { LIVE_VIEW.on_display_signal(); }
 #[no_mangle]
 pub extern "C" fn xm1_live_on_shown() { LIVE_VIEW.on_reduced(); }
 
+/// Stock `0x102d1d8`.
+#[no_mangle]
+pub extern "C" fn xm1_live_on_rate() { LIVE_VIEW.change_rate(unsafe { &xm1_stock_request_rate }); }
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { unsafe { xm1_no_panic_is_reachable() } }

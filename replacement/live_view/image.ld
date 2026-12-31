@@ -36,6 +36,7 @@ xm1_stock_step_scaler = 0x1035f6c;
 xm1_stock_search_faces = 0x1030ed4;
 xm1_stock_place_movie_picture = 0x102cae4;
 xm1_stock_reduce_movie_frame = 0x1031664;
+xm1_stock_request_rate = 0x16fea38;
 xm1_stock_live_state = 0x16fec34;
 xm1_stock_live_callbacks = 0x16fe9bc;
 xm1_stock_overlay_held = 0x17037cc;
@@ -43,6 +44,7 @@ xm1_stock_face_search = 0x170332c;
 
 SECTIONS
 {
+  .entry.102d1d8 0x102d1d8 : { LONG(0xea000000 | (((xm1_live_on_rate - 0x102d1d8 - 8) >> 2) & 0xffffff)) }
   .entry.1031928 0x1031928 : { LONG(0xea000000 | (((xm1_live_on_shown - 0x1031928 - 8) >> 2) & 0xffffff)) }
   .entry.1031ad4 0x1031ad4 : { LONG(0xea000000 | (((xm1_live_first_field - 0x1031ad4 - 8) >> 2) & 0xffffff)) }
   .entry.1031b78 0x1031b78 : { LONG(0xea000000 | (((xm1_live_second_field - 0x1031b78 - 8) >> 2) & 0xffffff)) }
@@ -52,10 +54,11 @@ SECTIONS
   .entry.103243c 0x103243c : { LONG(0xea000000 | (((xm1_live_on_first_field - 0x103243c - 8) >> 2) & 0xffffff)) }
   .gate.10327b8 0x10327b8 : { LONG(0xeb000000 | (((xm1_live_start_readout - 0x10327b8 - 8) >> 2) & 0xffffff)) }
   .gate.1032a98 0x1032a98 : { LONG(0xeb000000 | (((xm1_live_start_readout - 0x1032a98 - 8) >> 2) & 0xffffff)) }
-  .text 0x13e1770 : { KEEP(*(.text.xm1_live_*)) *(.text .text.*) *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*) }
+  .text 0x13c2000 : { KEEP(*(.text.xm1_live_*)) *(.text .text.*) *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*) }
   .forbidden : { *(.data .data.* .bss .bss.* .got .got.* COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
 ASSERT(SIZEOF(.forbidden) == 0, "writable data")
 ASSERT(ADDR(.text) + SIZEOF(.text) <= 0x13e2f70, "the live view leaves its range")
+ASSERT(ADDR(.text) + SIZEOF(.text) <= 0x13c8000, "the live view leaves its range")

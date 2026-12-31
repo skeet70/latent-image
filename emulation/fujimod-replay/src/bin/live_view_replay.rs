@@ -27,9 +27,13 @@ const STACK_BYTES: u32 = 0x10000;
 const RED_ZONE: u32 = 0x400;
 const STATE: u32 = 0x16fec34;
 /// The task's received message, which a woken task fills before `Shown` returns.
-const MAILBOX: u32 = 0x16fea2c;
+const MAILBOX: Range<u32> = 0x16fea2c..0x16fea34;
 /// Where stock marks a leaving display buffer when none was shown: index `0xffff` of a pool of seven.
 const OUTSIDE_POOL: u32 = 0x187ed14;
+/// The controller's own state, which its services write.
+const CONTROLLER_STATE: Range<u32> = 0x1698a34..0x169cefc;
+/// Where stock notes the time.
+const CLOCKS: [u32; 1] = [0x170390c];
 const VARIATIONS: u64 = 200;
 /// The longest calls of each handler, each of another length.
 const INTERRUPTED_CASES: usize = 16;
@@ -42,11 +46,14 @@ const ENABLE_VFP: [u32; 5] = [0xe3a0060f, 0xee010f50, 0xe3a00101, 0xeee80a10, RE
 const INSTRUCTIONS: usize = 400_000;
 const START: u32 = 0x60000200;
 const TOKEN: u32 = 0x53;
+/// What the clock says. Its driver is not in the recording.
+const TICKS: u32 = 0xad8;
 /// The task that shows a frame.
 const SENDER: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Callback }
+enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, Ticks, Callback }
 impl Service {
     const ALL: [(u32, Self); 8] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
         (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (CALLBACK, Self::Callback)];
@@ -58,11 +65,27 @@ impl Service {
             Self::Send => &[ALL; 3],
             Self::ReduceFrame => &[ALL, HALF, 0, ALL, HALF, 0, ALL, HALF, 0, ALL, HALF, 0, ALL, HALF, 0, ALL, HALF],
             Self::ReducePlane => &[ALL, ALL, HALF, 0, ALL, HALF, ALL, 0xff_ffff],
+            Self::StartShotReadout => &[ALL, ALL, 0xff, ALL, ALL, ALL, ALL, ALL, ALL, ALL, ALL],
             _ => &[],
+        }
+    }
+    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs) }
+    fn described_by(self) -> usize { usize::from(self != Self::StartShotReadout) }
+    /// Of the controller. Its starts wait for the sensor, the display or the scaler, so nothing of them runs here.
+    fn is_controllers(self) -> bool { matches!(self, Self::StartReadout | Self::StartWideReadout | Self::StartShotReadout | Self::StartScaler | Self::StartDisplaySignals
+        | Self::StopReadout | Self::StopShotReadout | Self::StopDisplaySignals | Self::SetSelection) }
+    /// The argument that is a function of the caller's.
+    fn callback(self) -> Option<usize> {
+        match self {
+            Self::ReduceFrame | Self::StartDisplaySignals => Some(0),
+            Self::Attach | Self::StartShotReadout => Some(1),
+            Self::StartReadout | Self::StartWideReadout => Some(2),
+            _ => None,
         }
     }
     fn arguments(self) -> usize {
         match self { Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::Callback => 1, _ => 0 }
+        match self { Self::Attach | Self::StartReadout | Self::StartWideReadout | Self::StartScaler => 3, Self::StartShotReadout => 2, Self::Detach => 2, Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::SetSelection | Self::Callback => 1, _ => 0 }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -76,8 +99,18 @@ impl Entry {
     }
 }
 #[derive(Clone)]
-struct Event { entry: Entry, arguments: [u32; 2], aperture: u16, before: Vec<Vec<u8>>, after: Vec<Vec<u8>> }
+struct Event { entry: Entry, arguments: [u32; 2], aperture: u16,
+    /// Added to the configuration's focus limits, once more for each one.
+    limits: u8, before: Vec<Vec<u8>>, after: Vec<Vec<u8>> }
 struct Recording { digest: String, memory: Vec<(u32, Vec<u8>)>, pieces: Vec<(u32, usize)>, events: Vec<Event> }
+
+impl Recording {
+    fn byte(&self, address: u32) -> Result<u8> {
+        let address = address & !ALIAS;
+        self.memory.iter().find_map(|(start, bytes)| bytes.get(address.checked_sub(*start)? as usize).copied()).ok_or_else(|| format!("{address:#x} is not in the recording"))
+    }
+    fn word(&self, address: u32) -> Result<u32> { Ok(u32::from_le_bytes([self.byte(address)?, self.byte(address + 1)?, self.byte(address + 2)?, self.byte(address + 3)?])) }
+}
 
 fn number(value: &serde_json::Value) -> Result<u32> {
     let text = value.as_str().ok_or_else(|| format!("{value} is no number"))?;
@@ -116,7 +149,7 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
         let ends = rows[index + 1..].iter().take_while(|row| label(row) == format!("{name}-done")).last()
             .or_else(|| rows.get(index + 1).filter(|_| entry == Entry::Shown));
         let Some(end) = ends else { continue };
-        events.push(Event { entry, arguments: [number(&row[3])?, number(&row[4])?], aperture: 0, before: state(row)?, after: state(end)? });
+        events.push(Event { entry, arguments: [number(&row[3])?, number(&row[4])?], aperture: 0, limits: 0, before: state(row)?, after: state(end)? });
     }
     Ok(Recording { digest: sha256(&bytes), memory, pieces, events })
 }
@@ -217,6 +250,7 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     if event.entry == Entry::Shown { poke(STATE + MOVIE, &[0; 4]); }
     event.before = before;
     event.aperture = [0, 0x123, 0x7ff][dice.below(3)];
+    event.limits = dice.below(2) as u8;
     event
 }
 
@@ -278,16 +312,20 @@ unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
             Service::EnterCritical => { state.critical += 1; TOKEN }
             Service::LeaveCritical => { state.critical -= 1; 0 }
             Service::CurrentTask => SENDER,
+            Service::Ticks => { cpu.write_memory(u64::from(registers[0]), &TICKS.to_le_bytes())?; 0 }
             _ => 0,
         };
-        if service.arguments() > 0 {
-            let described = words(cpu, registers[1], 4 * service.described().len())?.into_iter().zip(service.described()).map(|(word, set)| word & set).collect();
+        if service.is_an_effect() {
+            let described = words(cpu, registers[service.described_by()], 4 * service.described().len())?.into_iter().zip(service.described()).map(|(word, set)| word & set).collect();
             let mut described: Vec<u32> = described;
             if *service == Service::Send && (STACK - STACK_BYTES..STACK).contains(&described[2]) {
                 // Only stock's own code sends one; it leaves some of the payload unset.
                 described[2] = STACK;
             }
-            state.effects.push(Effect::Service { service: *service, arguments: registers[..service.arguments()].to_vec(), described });
+            let mut arguments = registers[..service.arguments()].to_vec();
+            // A record on the caller's stack.
+            for argument in &mut arguments { if (STACK - STACK_BYTES..STACK).contains(argument) { *argument = STACK; } }
+            state.effects.push(Effect::Service { service: *service, arguments, described });
         }
         set(cpu, arm::CORE[0], result)
     };
@@ -343,6 +381,10 @@ impl<'a> Guest<'a> {
         for (address, word) in std::mem::take(&mut self.clean) { put(cpu, address, &[word])?; }
         for ((address, _), bytes) in self.inputs.recording.pieces.iter().zip(&event.before) { cpu.write_memory(u64::from(*address), bytes)?; }
         cpu.write_memory(u64::from(APERTURE), &event.aperture.to_le_bytes())?;
+        for (count, address) in (1..).zip(FOCUS_LIMITS.into_iter().flatten()) {
+            let address = self.inputs.recording.word(CONFIGURATION)? + address;
+            cpu.write_memory(u64::from(address), &[self.inputs.recording.byte(address)?.wrapping_add(event.limits.wrapping_mul(count))])?;
+        }
         let state = self.context.state.get_mut();
         *state = State { executed: std::mem::take(&mut state.executed), interrupt_at: interrupt.map(|(_, step)| step), unmasked: self.unmasked, lowest: matches!(event.entry, Entry::FirstField | Entry::SecondField | Entry::Display).then_some(STACK), ..State::default() };
         for index in 0..13 { set(cpu, arm::CORE[index], event.arguments.get(index).copied().unwrap_or(0))?; }
@@ -357,6 +399,8 @@ impl<'a> Guest<'a> {
             for register in arm::CORE.into_iter().chain([arm::CPSR]) { registers.push((register, get(cpu, register)?)); }
             set(cpu, arm::CORE[13], registers[13].1 - RED_ZONE)?;
             set(cpu, arm::CORE[14], END)?;
+            // The controller's result for the callback of a shot's second field: none of its errors.
+            set(cpu, arm::CORE[0], 0)?;
             ran = run(callback);
             if ran.is_ok() && get(cpu, arm::PC)? == END {
                 for (register, value) in &registers { set(cpu, *register, *value)?; }
@@ -419,7 +463,8 @@ struct Report {
     /// Pairs in which an interrupt inside our critical sections gives a result that stock never does.
     noticed_without_masking: usize,
     /// Bytes below each interrupt callback's first instruction, stock's and ours, with everything it calls.
-    stack: BTreeMap<String, [u32; 2]>, unexecuted: Vec<u32>, faults: usize, noticed_on_the_recording: usize, unnoticed: Vec<Mutation>, passed: bool,
+    stack: BTreeMap<String, [u32; 2]>, /// The instructions that stock's calls went through, as ranges.
+    stock_executed: Vec<[u32; 2]>, unexecuted: Vec<u32>, faults: usize, noticed_on_the_recording: usize, unnoticed: Vec<Mutation>, passed: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -429,6 +474,13 @@ struct Interrupted { pairs: usize, runs: usize, results: usize, differences: Vec
 
 /// A call from recorded or varied memory and what stock's code leaves after it.
 struct Case { seed: Option<u64>, index: usize, event: Event, stock: Left, steps: usize }
+
+fn own_stage(inputs: &Inputs) -> Option<u32> { inputs.link.as_ref()?.symbols.get("xm1_live_stage").copied() }
+/// A callback of ours by the address of stock's.
+fn stock_name(entries: &BTreeMap<u32, u32>, own_stage: Option<u32>, address: u32) -> u32 {
+    if Some(address) == own_stage || METERED_STAGE == address { return Entry::FieldStage.address(); }
+    entries.iter().find(|(_, owned)| **owned == address).map_or(address, |(stock, _)| *stock)
+}
 
 /// Each message handler, and the display's callback, with each interrupt that can come in between run before every one of its instructions. A result of ours that no
 /// place in stock's code gives is reported. `unmasked` lets the interrupt into our critical sections, which must show.
@@ -446,6 +498,7 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
         // The fields' lines have priority 10, the display's 11.
         FIELDS.into_iter().chain((case.event.entry != Entry::Display).then_some(DISPLAY)).map(|callback| (*case, callback))
     }).collect();
+    let own_stage = own_stage(inputs);
     let runs = on_threads(chosen.len(), |index| -> Result<(usize, usize, Option<Difference>, Vec<String>)> {
         let (Case { seed, index: event_index, event, stock: plain, .. }, callback) = &chosen[index];
         // `None`: the callback or the handler ends in stock's fatal stop.
@@ -471,11 +524,11 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
                     break;
                 }
                 for effect in &mut left.effects {
-                    if let Effect::Service { service: Service::ReduceFrame | Service::StartDisplaySignals, arguments, .. } = effect {
-                        if let Some((stock, _)) = entries.iter().find(|(_, owned)| **owned == arguments[0]) { arguments[0] = *stock; }
+                    if let Effect::Service { service, arguments, .. } = effect && let Some(index) = service.callback() {
+                        arguments[index] = stock_name(entries, own_stage, arguments[index]);
                     }
                 }
-                let changed = left.memory.into_iter().filter(|(address, value)| *address != OUTSIDE_POOL && guest.before(*address, event) != Some(*value)).collect();
+                let changed = left.memory.into_iter().filter(|(address, value)| *address != OUTSIDE_POOL && !SNAPSHOT.contains(address) && guest.before(*address, event) != Some(*value)).collect();
                 found.insert(Some((changed, left.effects)));
                 runs += 1;
             }
@@ -486,7 +539,7 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
             let Some((memory, effects)) = result else { return Difference { event: *event_index, seed: *seed, entry: event.entry, what: format!("{callback:#x}: only ours stops") } };
             let nearest = stock.iter().flatten().min_by_key(|(other, _)| memory.iter().filter(|word| !other.contains(word)).count() + other.iter().filter(|word| !memory.contains(word)).count());
             let words = nearest.map(|(other, _)| (memory.iter().filter(|word| !other.contains(word)).collect::<Vec<_>>(), other.iter().filter(|word| !memory.contains(word)).collect::<Vec<_>>()));
-            Difference { event: *event_index, seed: *seed, entry: event.entry, what: format!("{callback:#x}: {} results, stock {}; ours alone and stock's nearest {words:x?}, {} effects", owned.len(), stock.len(), effects.len()) }
+            Difference { event: *event_index, seed: *seed, entry: event.entry, what: format!("{callback:#x}: {} results, stock {}; ours alone and stock's nearest {words:x?}, effects {:x?} and {:x?}", owned.len(), stock.len(), effects, nearest.map(|(_, effects)| effects)) }
         });
         Ok((runs, owned.len(), extra, stops))
     });
@@ -540,6 +593,7 @@ fn report() -> Result<bool> {
         match guest.call(event, event.entry.address()) {
             Err(what) => report.stock_failures.push(Difference { event: index, seed: None, entry: event.entry, what }),
             Ok(left) => {
+                let started = left.effects.iter().any(|effect| matches!(effect, Effect::Service { service, .. } if service.is_controllers()));
                 for [address, ..] in guest.against_recording(event)? {
                     if event.entry != Entry::Shown || address != MAILBOX { *report.stock_differs.entry(format!("{:x?} {address:#x}", event.entry)).or_default() += 1; }
                 }
@@ -572,6 +626,12 @@ fn report() -> Result<bool> {
                 report.outside_pool += usize::from(left.memory.iter().any(|(address, _)| *address == OUTSIDE_POOL));
                 cases.push(Case { seed: Some(seed), index, event, stock: left, steps: guest.steps });
             }
+        }
+    }
+    for address in &guest.context.state.get_mut().executed {
+        match report.stock_executed.last_mut() {
+            Some([_, end]) if end == address => *end += 4,
+            _ => report.stock_executed.push([*address, address + 4]),
         }
     }
     if inputs.link.is_some() {

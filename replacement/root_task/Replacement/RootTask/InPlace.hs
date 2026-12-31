@@ -172,9 +172,9 @@ liveViewPlaced image5 elf = do
   forM_ [(at, 0xeb) | at <- gates] $ uncurry entersRange
   pure (code : [Placed at (B.take 4 (B.drop (fromIntegral (at - stockBase Image5)) image5)) (linked at 4) | at <- entries ++ gates])
   where
-    entries = [0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
-    range@(start, end) = (0x13e1770, 0x13e2f70)
-    gates = [0x10327b8, 0x1032a98]
+    entries = [0x10289ec, 0x1028a80, 0x1028c4c, 0x1029584, 0x1029d00, 0x102a058, 0x102d1d8, 0x102d4e8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c, 0x10324e8, 0x1033344, 0x103357c, 0x1033844, 0x1033b90, 0x1033e00, 0x1033e40, 0x1033ee8]
+    range@(start, end) = (0x13c2000, 0x13c8000)
+    gates = [0x1032a98]
     places = range : [(at, at + 4) | at <- entries ++ gates]
     entersRange at kind = case E.wordAt elf at of
       Just word | word `shiftR` 24 == kind, Just target <- E.directBranchTarget at word, target >= start, target < end -> Right ()
