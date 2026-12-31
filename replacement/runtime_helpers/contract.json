@@ -46,9 +46,9 @@
       "symbol": "xm1_rt_idiv",
       "extents": [["0x0089aa90", "0x0089abb8"]],
       "fallback": "stock",
-      "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch" }
+      "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch", "cpsr": "divide-flags" }
     },
-    { "symbol": "xm1_rt_idivmod", "extents": [["0x0089abb8", "0x0089abd8"]], "fallback": "stock" },
+    { "symbol": "xm1_rt_idivmod", "extents": [["0x0089abb8", "0x0089abd8"]], "fallback": "stock", "registers": { "cpsr": "divide-flags" } },
     {
       "symbol": "xm1_rt_ldivmod",
       "extents": [["0x0089be8c", "0x0089bed0"], ["0x0089bf94", "0x0089c484"]],
