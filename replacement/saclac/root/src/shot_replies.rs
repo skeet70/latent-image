@@ -29,7 +29,10 @@ impl<M: Machine + Clone + ProfileReplies, R: Memory, E: StockEntries, P: ImagePr
         let machine = self.services.borrow().machine.clone();
         match reply.command {
             CommandKind::HalfPress => {
-                crate::stock::publish_next_shot(reply.record.map(|record| measured(&self.services.borrow(), record)));
+                // The replies before the last one come before the exposure is in the record.
+                if reply.status == CompletionStatus(0) {
+                    crate::stock::publish_next_shot(reply.record.map(|record| measured(&self.services.borrow(), record)));
+                }
                 machine.half_press_reply(reply.record, reply.status, |record| {
                     let mut services = self.services.borrow_mut();
                     let mut geometry = self.geometry.borrow_mut();
