@@ -324,7 +324,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xedff0c.
-    fn fixed_windows(&mut self, framing: &Framing, request: Option<&FixedWindows>) -> Windows {
+    pub(crate) fn fixed_windows(&mut self, framing: &Framing, request: Option<&FixedWindows>) -> Windows {
         let mut windows = Windows::filled(1);
         if let Some(request) = request {
             let count = request.count.min(WINDOWS as u8) as usize;
@@ -348,7 +348,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The tracked windows and their row and column counts (0xedfa7c).
-    fn tracked_windows(&mut self, framing: &Framing, request: Option<&ExtendedRequest>) -> (Windows, [u8; 2]) {
+    pub(crate) fn tracked_windows(&mut self, framing: &Framing, request: Option<&ExtendedRequest>) -> (Windows, [u8; 2]) {
         let mut windows = Windows::filled(0);
         let mut counts = [1, 1];
         if let Some((tracking, gains)) = request.and_then(|request| Some((request.tracking?, [request.grid.first_gain, request.grid.second_gain]))) {

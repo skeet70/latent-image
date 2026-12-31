@@ -1,13 +1,17 @@
-load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
+
+_GHC = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
+
+_RUSTC = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"]
 
 xm1_rust_staticlib(
     name = "probe-rust",
     src = "probe.rs",
     crate_name = "xm1_pipeline_controller_probe",
-    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"],
+    rustc_flags = _RUSTC,
     rlib_deps = {"xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry"},
     rlib_search_deps = [
         "//replacement/saclac/shared",
@@ -23,20 +27,99 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
 )
 
-haskell_binary(
-    name = "compare",
-    srcs = ["CompareMain.hs"],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    main_file = "CompareMain.hs",
+xm1_rust_staticlib(
+    name = "state-probe-rust",
+    src = "state/probe.rs",
+    crate_name = "xm1_pipeline_controller_state_probe",
+    data = [
+        "state/channel.rs",
+        "state/ports.rs",
+        "state/record.rs",
+    ],
+    rustc_flags = _RUSTC,
+    rlib_deps = {
+        "xm1_saclac_interface": "//replacement/saclac_interface:saclac-interface",
+        "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry",
+    },
+    rlib_search_deps = ["//replacement/saclac/shared"],
+)
+
+_RECORDERS = [
+    "enable",
+    "disable",
+    "apply",
+    "configure",
+    "format",
+    "attach",
+    "restore",
+    "release",
+    "acquire",
+    "start",
+    "stop",
+    "filter_count",
+    "read_filter",
+    "write_filter",
+    "collect",
+    "take_hardware",
+    "enter_critical",
+    "leave_critical",
+    "delivery",
+    "point",
+    "point_mode",
+    "raw_delivery",
+]
+
+xm1_rust_elf(
+    name = "state-probe",
+    rust_staticlib = ":state-probe-rust",
+    entry = "xm1_compare",
+    link_script = "probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"] + ["-Wl,-u,xm1_adjust_bytewise"] + ["-Wl,-u,xm1_record_" + name for name in _RECORDERS],
+)
+
+haskell_library(
+    name = "probe-lib",
+    srcs = ["Probe.hs"],
+    ghcopts = _GHC,
+    src_strip_prefix = ".",
     deps = [
-        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
-        "//host:containers",
-        "//host:directory",
-        "//host:filepath",
+        "//host:text",
         "//host/firmware:bank-allowlist",
         "//replacement/file_service:native-lib",
     ],
+)
+
+_JUDGE_DEPS = [
+    ":probe-lib",
+    "//emulation:case-sha256",
+    "//host:aeson",
+    "//host:base",
+    "//host:bytestring",
+    "//host:containers",
+    "//host:directory",
+    "//host:filepath",
+    "//host/firmware:bank-allowlist",
+    "//replacement/file_service:native-lib",
+]
+
+haskell_binary(
+    name = "state-compare",
+    srcs = ["StateMain.hs"],
+    ghcopts = _GHC,
+    main_file = "StateMain.hs",
+    deps = _JUDGE_DEPS + [
+        "//host:text",
+        "//host:vector",
+    ],
+)
+
+haskell_binary(
+    name = "compare",
+    srcs = ["CompareMain.hs"],
+    ghcopts = _GHC,
+    main_file = "CompareMain.hs",
+    deps = _JUDGE_DEPS,
 )

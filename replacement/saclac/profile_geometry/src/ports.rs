@@ -614,3 +614,100 @@ impl<T> Ports for T where
         + DumpFiles
 {
 }
+
+/// A pixel scale the statistics channel reads the sensor with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairRatio {
+    One,
+    Two,
+    Four,
+    Eight,
+}
+
+/// The colour pattern's phase, row then column, and the scales of the channel's reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SensorAlignment {
+    pub phase: [u8; 2],
+    pub rows: PairRatio,
+    pub columns: PairRatio,
+}
+
+/// A scan object outside the controller's state; 0xd77abc clears its 580 bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScanObject(pub [u32; 145]);
+
+impl ScanObject {
+    pub const ZERO: Self = Self([0; 145]);
+}
+
+/// The settings of the scan that runs while no scan operation does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PolicySetting {
+    Shared(ScanSetting),
+    /// 0xd78f4c.
+    Tenths(u16),
+    /// 0xd78f68.
+    TenthsFraction(u8),
+    /// 0xd79194.
+    Defaults,
+    /// 0xd77a48 with 15 and 1.
+    Stages,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ThirdFrame {
+    pub buffer: StockData,
+    pub results: Option<Location>,
+    /// The pending bit beside the quad selection's.
+    pub quad_companion: bool,
+}
+
+/// What `Ports::enter_critical` returned, to be handed back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Critical(pub u32);
+
+pub trait ChannelPorts: Ports {
+    /// Takes `stages` on `channel`; false when the pipeline refuses (0xd9edac).
+    fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool;
+    /// 0xda027c on channel 2, alignment stage.
+    fn set_alignment(&mut self, alignment: &SensorAlignment);
+    /// 0xd9fce8.
+    fn read_filter(&mut self, channel: PipelineChannel, into: Location);
+    /// 0xd9fbc4.
+    fn write_filter(&mut self, channel: PipelineChannel, from: Location);
+    /// 0xda0320.
+    fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16);
+    /// Starts `stages` with the record at `record` (0xd9f0b0 with a zero last argument).
+    fn start_statistics(&mut self, channel: PipelineChannel, stages: Stages, record: Location);
+    /// The entry the pipeline calls after each frame of `operation`.
+    fn frame_completion(&self, operation: crate::controller::Operation) -> StockCode;
+    fn deliver_third_frame(&mut self, callback: StockCode, frame: &ThirdFrame);
+    /// 0x7235d8.
+    fn enter_critical(&mut self) -> Critical;
+    /// 0x7236b0.
+    fn leave_critical(&mut self, entered: Critical);
+    /// 0xef3434.
+    fn light_source_gains(&mut self, selector: u8, limit: i16) -> [u16; 3];
+    /// 0xd791b0.
+    fn default_scan_object(&mut self, scan: &mut ScanObject);
+    fn set_on(&mut self, scan: &mut ScanObject, setting: PolicySetting);
+    /// `kind` is the output kind. Compiling writes the stages to attach into `scan` (0xd5da2c,
+    /// 0xd5e240, 0xd5d244, 0xd5e1d4, 0xd5e1f4).
+    fn submit_scan_object(&mut self, scan: &mut ScanObject, kind: u8);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrimaryFrame {
+    pub buffer: StockData,
+    /// Lines, then samples per line.
+    pub size: Location,
+    /// The colour pattern's phase, two bytes.
+    pub phase: Location,
+    pub top_excess: u32,
+}
+
+pub trait PrimaryPorts: ChannelPorts {
+    /// Points the raw frame stage at the next buffer (0xda035c, then 0xda03fc).
+    fn point_raw_frame(&mut self, channel: PipelineChannel, buffer: StockData, bytes: u32, record: Location);
+    fn deliver_primary_frame(&mut self, callback: StockCode, frame: &PrimaryFrame);
+}

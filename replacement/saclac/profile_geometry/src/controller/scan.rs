@@ -33,8 +33,8 @@ const NO_CHANNEL: u8 = 0x80;
 
 /// The record processing kind and its companions (0xeeee20).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RecordProcessing {
-    kind: u32,
+pub(crate) struct RecordProcessing {
+    pub(crate) kind: u32,
     second: u32,
     third: u32,
 }
@@ -151,7 +151,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     fn status_word(&self, offset: u16) -> u32 { self.memory.read_u32(status::AREA.plus(offset)) }
 
     /// 0xeeee20.
-    fn record_processing(&self, profile: ProfileHandle, record_kind: u8) -> RecordProcessing {
+    pub(crate) fn record_processing(&self, profile: ProfileHandle, record_kind: u8) -> RecordProcessing {
         let entry = self.profiles.entry(profile);
         let plain = RecordProcessing { kind: 1, second: 0, third: 0 };
         match entry.kind.0 {

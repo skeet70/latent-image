@@ -4,12 +4,14 @@
 //! and the parameter refresh that keeps their pipeline configuration current.
 
 pub mod changes;
+pub mod channel;
 pub mod crop;
 pub mod dumps;
 pub mod frame;
 pub mod lifecycle;
 pub mod operations;
 pub mod payloads;
+pub mod primary;
 pub mod queries;
 pub mod rectangles;
 pub mod refresh;

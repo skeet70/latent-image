@@ -378,7 +378,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.memory.write_u16(at.plus(0xe), grid.column_gap);
     }
 
-    fn grid_request(&self, kind: GridKind) -> GridRequest {
+    pub(crate) fn grid_request(&self, kind: GridKind) -> GridRequest {
         let at = |offset: u16| kind.request().plus(offset);
         let half = |offset: u16| self.memory.read_u16(at(offset));
         let word = |offset: u16| self.memory.read_u32(at(offset));
@@ -554,7 +554,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GridKind {
+pub(crate) enum GridKind {
     Compact,
     Extended,
     Record,

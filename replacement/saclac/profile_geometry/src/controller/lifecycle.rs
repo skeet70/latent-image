@@ -10,7 +10,7 @@ use crate::ports::{ConfigurationHolder, HandlerUnit, PipelineChannel, Ports, Sta
 use crate::stock::layout::{self, cleared, controller as field, dump, policy, work};
 
 /// The pipeline channel the second, third and indexed operations and the stage releases name.
-const SHARED_CHANNEL: PipelineChannel = PipelineChannel(2);
+pub(crate) const SHARED_CHANNEL: PipelineChannel = PipelineChannel(2);
 
 /// What starting or stopping the controller reports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -233,7 +233,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xee3c48.
-    fn finish_channel(&mut self) -> Status {
+    pub(crate) fn finish_channel(&mut self) -> Status {
         if !self.operation(Operation::Channel).running() {
             return Err(Refusal::PipelineRefused);
         }
