@@ -261,7 +261,8 @@ impl Output {
             },
             _ => 1,
         };
-        Self { row, resolution, fill: matches!(filled, 0xda | 0xdb) }
+        const WHOLE: u32 = 0xda;
+        Self { row, resolution, fill: filled != WHOLE }
     }
 
     /// The argument that stock gives `0x006d1134`; none for the camera's own display.
