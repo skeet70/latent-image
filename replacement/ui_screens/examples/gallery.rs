@@ -12,12 +12,14 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
     let live = live_view(0);
     let ready = |focus| Readiness::Ready { frames: FramesLeft(412), film: FilmSimulation::Provia, focus };
     let locked = LiveView {
+        not_kept: None,
         shooting: Shooting::Dial(Exposure::AperturePriority { shutter: Some(speed("1/1000")), aperture: Aperture::named("F2.8"), compensation: stops(-4) }),
         gain: gain("200", DynamicRange::Dr100),
-        battery: Battery::OneThird,
+        battery: Battery::TwoThirds,
         readiness: ready(Focus::Auto { area: FocusArea::new(4, 2, AreaSize::Percent75).expect("a cell"), state: FocusState::Locked }),
     };
     let unmetered = LiveView {
+        not_kept: None,
         shooting: Shooting::Automatic { program: AutomaticProgram::SceneRecognition, shutter: None, aperture: None },
         gain: Gain::new(Sensitivity::Auto { picked: None }, DynamicRange::Auto).expect("an allowed range"),
         battery: Battery::Low,
@@ -48,7 +50,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
     };
     let card = CardStatus::Frames(FramesLeft(412));
-    let control = |settings, focus| Screen::Control(ControlScreen::new(settings, card, Battery::Full, focus).expect("a tile of the dial position"));
+    let control = |settings, focus| Screen::Control(ControlScreen::new(settings, card, Battery::Full, None, focus).expect("a tile of the dial position"));
     let at_custom = Settings {
         shooting: custom,
         gain: gain("800", DynamicRange::Dr200),
@@ -80,7 +82,9 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("control-screen-edit-film", control(settings, ControlFocus::Editor(Editor::Film(FilmSimulation::Velvia)))),
         ("control-screen-auto", control(automatic, ControlFocus::Tile(Tile::Film))),
         ("control-screen-bracket", control(bracket, ControlFocus::Tile(Tile::Flash))),
-        ("control-screen-custom-bank", Screen::Control(ControlScreen::opened(at_custom, card, Battery::TwoThirds, OpenTile::new(Tile::Film).expect("a tile of every position")))),
+        ("control-screen-not-saved", Screen::Control(ControlScreen::new(settings, card, Battery::Full, Some(NotKept::PartlyDamaged), ControlFocus::Tile(Tile::Film)).expect("a tile"))),
+        ("live-view-not-saved", Screen::LiveView(LiveView { not_kept: Some(NotKept::NoCard), ..live.clone() })),
+        ("control-screen-custom-bank", Screen::Control(ControlScreen::opened(at_custom, card, Battery::TwoThirds, None, OpenTile::new(Tile::Film).expect("a tile of every position")))),
         ("control-screen-edit-bank", control(at_custom, ControlFocus::Editor(Editor::Bank(bank.stepped(bank.current(), 1))))),
         ("control-screen-edit-auto-iso", control(settings, ControlFocus::Editor(Editor::Sensitivity(IsoChoice::Auto)))),
         ("focus-area", Screen::FocusArea(FocusArea::new(4, 2, AreaSize::Percent100).expect("a cell"))),

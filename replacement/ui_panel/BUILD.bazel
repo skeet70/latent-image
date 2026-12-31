@@ -1,0 +1,27 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "ui_panel",
+    out = "arm/libui_panel.rlib",
+    rlib_deps = {
+        "input": "//replacement/input:arm",
+        "ui_commit": "//replacement/ui_commit:arm",
+        "ui_drawing": "//replacement/ui_drawing:arm",
+    },
+    visibility = ["//visibility:public"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

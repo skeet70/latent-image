@@ -16,6 +16,8 @@ module Replacement.FileService.Native
   , Role (..)
   , Observation (..)
   , runRole
+  , Limits (..)
+  , runRoleWithin
   , compareRoles
   , controlDetections
   , word32le
@@ -282,8 +284,8 @@ preserved :: [(String, Word32)]
 preserved = [("r" ++ show index, 0x10101010 * fromIntegral index) | index <- [4 :: Int .. 11]]
 
 -- | One scenario's case; @body@ is the owned role's 'fixedBody'.
-caseDocument :: Code -> B.ByteString -> Role -> Maybe (Word32, B.ByteString) -> Scenario -> (Value, [(String, B.ByteString)])
-caseDocument code image role body scenario = (document, artifacts)
+caseDocument :: Limits -> Code -> B.ByteString -> Role -> Maybe (Word32, B.ByteString) -> Scenario -> (Value, [(String, B.ByteString)])
+caseDocument limits code image role body scenario = (document, artifacts)
   where
     driver = words32le (driverWords (scenarioCalls scenario))
     regions =
@@ -365,7 +367,7 @@ caseDocument code image role body scenario = (document, artifacts)
             | (address, size) <- functionsOf code role ++ codeRetainedFunctions code ++ [(driverBase, fromIntegral (B.length driver))]
             ]
         , "stubs" .= stubs
-        , "limits" .= object ["instructions" .= (2000000 :: Int), "wall_ms" .= (2000 :: Int)]
+        , "limits" .= object ["instructions" .= limitInstructions limits, "wall_ms" .= limitWallMs limits]
         ]
           ++ [ "ignored_memory" .= [object ["region" .= ("stack" :: String), "offset" .= (0 :: Int), "length" .= (fromIntegral (stackTop - stackBase) :: Int), "reason" .= ("private-frame" :: String)]]
              | Nothing <- [scenarioStop scenario]
@@ -424,7 +426,13 @@ observe compared report = forced `seq` observation
 
 -- | Writes each scenario's case for one role into its own directory and runs them as one batch.
 runRole :: FilePath -> FilePath -> Code -> B.ByteString -> Role -> [Scenario] -> IO [Observation]
-runRole runner directory code image role scenarios = do
+runRole = runRoleWithin (Limits 200000 2000)
+
+-- | What one case may take. The runner accepts up to 4,000,000 instructions and 10,000 ms.
+data Limits = Limits {limitInstructions, limitWallMs :: Int}
+
+runRoleWithin :: Limits -> FilePath -> FilePath -> Code -> B.ByteString -> Role -> [Scenario] -> IO [Observation]
+runRoleWithin limits runner directory code image role scenarios = do
   let batchDirectory = directory </> roleLabel role
       compared = nub (hexWord resultsBase : [hexWord (dataAddress region) | scenario <- scenarios, region <- scenarioData scenario])
   createDirectoryIfMissing True batchDirectory
@@ -432,7 +440,7 @@ runRole runner directory code image role scenarios = do
         Owned _ elf -> fixedBody elf
         Stock -> Nothing
   entries <- forM scenarios $ \scenario -> do
-    let (document, artifacts) = caseDocument code image role body scenario
+    let (document, artifacts) = caseDocument limits code image role body scenario
         ident = scenarioName scenario ++ "-" ++ roleTag role
     forM_ artifacts $ \(name, bytes) -> do
       written <- doesFileExist (batchDirectory </> name)

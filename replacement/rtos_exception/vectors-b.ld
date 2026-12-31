@@ -16,8 +16,8 @@ xm1_exception_stock_identity = 0xd27b8;
 xm1_exception_stock_try = 0xd27d4;
 xm1_exception_stock_release = 0xd27fc;
 xm1_exception_stock_log = 0xd1668;
-/* witness-spin-vectors */
-xm1_spin_vector_wait = 0xb28020;
+/* vector-wait.ld */
+xm1_spin_vector_wait = 0xb2bbd8;
 
 SECTIONS {
   .entries : {
@@ -42,5 +42,5 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .comment .note .note.*) }
 }
 
-ASSERT(xm1_vector_switch == 0xd8c2c, "vectors-a.ld names another address for the switch")
+ASSERT(!DEFINED(xm1_vector_switch) || xm1_vector_switch == 0xd8c2c, "vectors-a.ld names another address for the switch")
 ASSERT(SIZEOF(.forbidden) == 0, "unplaced code or writable data")

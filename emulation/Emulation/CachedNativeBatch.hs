@@ -858,7 +858,7 @@ uniqueDirectory base label = go (0 :: Int)
 
 nativeCacheBudget :: IO StorageBytes
 nativeCacheBudget = do
-  raw <- maybe "20G" id <$> lookupEnv "XM1_NATIVE_CACHE_MAX"
+  raw <- maybe "8G" id <$> lookupEnv "XM1_NATIVE_CACHE_MAX"
   either
     (\input -> failH ("XM1_NATIVE_CACHE_MAX is not a positive byte count: " ++ show input))
     pure

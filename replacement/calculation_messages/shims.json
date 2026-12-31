@@ -1,0 +1,49 @@
+{
+  "unit": "calculation_messages",
+  "summary": "The calculation messages `0x3c0c` (flicker) and `0x3c0e` (capture floor) at their stock entries.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "calculation_messages-01",
+      "shim": "The two message handlers at stock's addresses",
+      "kind": "stock-ABI export",
+      "other_side": "the message tables of stock's calculation tasks",
+      "owned": "no",
+      "removal": "the calculation tasks are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/calculation_messages/flicker.ld",
+          "requirement": "`flicker.ld` and `floor.ld` place each handler in stock's extent."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "calculation_messages-02",
+      "shim": "Division, scaling, scene offset, trace and cache cleaning",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's helpers",
+      "owned": "no",
+      "removal": "the helpers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/calculation_messages/flicker.ld",
+          "requirement": "The link scripts give the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

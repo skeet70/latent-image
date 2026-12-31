@@ -108,6 +108,16 @@ pub mod journal {
     /// The slot's CRC32 of every byte before it.
     pub const CRC_OFFSET: u32 = SLOT_BYTES - 4;
 
+    /// The copy in the card area: the same record without the summary's last `GAP_BYTES`, which only more rows than any
+    /// recorded run had would reach, with its own tag and CRC.
+    pub mod area {
+        pub const TAG: [u8; 16] = *b"XM1JNL01BOOTJ004";
+        pub const RECORD_BYTES: u32 = 4032;
+        pub const CRC_OFFSET: u32 = RECORD_BYTES - 4;
+        pub const GAP_BYTES: u32 = super::SLOT_BYTES - RECORD_BYTES;
+        pub const GAP_OFFSET: u32 = super::STACK_OFFSET - GAP_BYTES;
+    }
+
     /// The startup-state block, read-only samples taken as each generation is encoded, from `STATE_OFFSET` to the
     /// CRC. Offsets are from `STATE_OFFSET`; every field is a little-endian word.
     pub mod state {
@@ -171,6 +181,10 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        /// From KD5a on the interrupt stack takes in the FIQ and SYS stacks, and the loader paints it before the first
+        /// interrupt. The third word is then `PAINTED_AT_START`, the fourth 0.
+        pub const STARTED_IRQ_PAINTED: (u32, u32) = (0x7000_0c00, 0x7000_1ffc);
+        pub const PAINTED_AT_START: u32 = u32::MAX;
         /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
         /// and acknowledged sequences, owned frames, wait failures, drain.
         pub const FRAME_RECORD: u32 = 0x300;
@@ -306,19 +320,27 @@ pub mod journal_rows {
     /// `core1_regions`' settled record `[DONE, SAMPLED)`, written by core 1 through the uncached alias.
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
-    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
-    /// three single words, the core-1 settled record's head, the backup guard's request count and the start-up status.
-    pub const WINDOWS: [[u32; 2]; 10] = [
+    /// The counter pages of domain B's owned kernel families.
+    pub const DOMAIN_B_PAGES: [u32; 2] = [ALIAS | 0xb2_4600, ALIAS | 0xb2_5000];
+    /// Domain B's kernel cells: two lock words, the reschedule word, then running, dispatch enabled and selected.
+    pub const B_KERNEL: [[u32; 2]; 3] = [[0x400e_4580, 0x400e_4588], [0x400e_4698, 0x400e_469c], [0x400e_4720, 0x400e_472c]];
+    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page to the end of K9's and the pages after it. Then the
+    /// three single words, the core-1 settled record's head, the backup guard's request count, the start-up status and domain B's.
+    pub const WINDOWS: [[u32; 2]; 14] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
-        [ALIAS | super::helper_progress::BASE, ALIAS | (super::scheduler_progress::BASE + super::scheduler_progress::BYTES)],
+        [ALIAS | super::helper_progress::BASE, ALIAS | 0xb2_1000],
         [VFP_OWNER_A, VFP_OWNER_A + 4],
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
         [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
         [ALIAS | super::guard_progress::BACKUP_REQUESTS, (ALIAS | super::guard_progress::BACKUP_REQUESTS) + 4],
         [ALIAS | super::guard_progress::START_STATUS, (ALIAS | super::guard_progress::START_STATUS) + 4],
+        DOMAIN_B_PAGES,
+        B_KERNEL[0],
+        B_KERNEL[1],
+        B_KERNEL[2],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;
@@ -397,6 +419,42 @@ pub mod card_reads {
             assert_eq!(refused(never_ready(reported(silent(0), 1))), 0x1104_1001);
         }
     }
+}
+
+/// The journal's copies in the card area, written by Task 28 through the uncached alias.
+pub mod journal_area_progress {
+    pub const BASE: u32 = 0xb2_0c00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Bit n: the write of generation n's copy returned success in time. The camera does not read it back.
+    pub const COPIES: u32 = BASE;
+    /// `failure` of the one failure that ended the copies.
+    pub const FAILURE: u32 = BASE + 4;
+    pub const BYTES: u32 = 8;
+    /// In the raw status of a transfer that took too long. A try had failed, and a write that returned success may not be on
+    /// the card.
+    pub const TOO_SLOW: u32 = 0x4000;
+
+    /// The `Step`, the generation from bit 8 and, for a failed transfer, bit 31 with the low 15 bits of its raw status
+    /// from bit 16. Status 0 is a volume that changed. Stock's driver reports a read whose four tries failed as good, so such a
+    /// read is contents that are not as expected.
+    pub const fn failure(generation: u32, step: Step, transfer: Option<u32>) -> u32 {
+        generation << 8 | step as u32 | match transfer { Some(raw) => 1 << 31 | (raw & 0x7fff) << 16, None => 0 }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Step {
+        /// Sector 0: a partition starts in the area.
+        Table = 1,
+        /// The marker is not whole.
+        Marker = 2,
+        /// The slot to be written holds a sector that is not ours.
+        Target = 3,
+        /// The record just written to the file is another one.
+        Source = 4,
+        Write = 5,
+    }
+    const _: () = assert!(BASE >= super::scheduler_progress::BASE + super::scheduler_progress::BYTES);
 }
 
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
@@ -925,7 +983,14 @@ pub mod witness_progress {
     pub const MAGIC_WORD: u32 = BASE;
     /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
     pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_STORES: u32 = BASE + 0x1c;
+    pub const HALF_BIT: u32 = BASE + 0x08;
+    pub const CORE1_FAULT_STEP: u32 = CORE1 + 0x30;
+    /// Core 1's fault count, in the low half.
+    pub const FAULTS_B: u32 = BASE + 0x4c;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
+    /// The owner word while code of core 0 other than its tick leaf stores to the lamp.
+    pub const LAMP_OWNER_CORE0: u32 = 2;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;

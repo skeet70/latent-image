@@ -80,6 +80,7 @@ let
       ./fujimod-video-starts.patch
       ./fujimod-sound-duplex.patch
       ./fujimod-irq-first-line.patch
+      ./fujimod-run-faults.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's

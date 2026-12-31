@@ -133,7 +133,7 @@ run binary = do
     (invalidReserveCode == ExitFailure 75 && not invalidReserveRan)
 
   memoryCases <- forM
-    [ ("default-memory", [], "12884901888", "8589934592")
+    [ ("default-memory", [], "4294967296", "8589934592")
     , ("override-memory", [("XM1_HOST_BUILD_MEMORY_MAX", "10G"), ("XM1_HOST_BUILD_SWAP_MAX", "4G")], "10737418240", "4294967296")
     , ("zero-swap", [("XM1_HOST_BUILD_MEMORY_MAX", "8G"), ("XM1_HOST_BUILD_SWAP_MAX", "0")], "8589934592", "0")
     , ("maximum-swap", [("XM1_HOST_BUILD_MEMORY_MAX", "2G"), ("XM1_HOST_BUILD_SWAP_MAX", "32G"), ("XM1_HOST_MEMORY_BUDGET", "4G")], "2147483648", "34359738368")
@@ -222,7 +222,7 @@ run binary = do
   let orderInfo = root </> "meminfo-order"
       orderBudget = [("XM1_HOST_MEMINFO", orderInfo), ("XM1_HOST_MEMORY_BUDGET", "4G"), ("XM1_HOST_BUILD_SWAP_MAX", "0")]
   appendFile (home </> ".cache" </> "xm1-host-memory" </> "history")
-    (unlines [show gib ++ "\thost-build build //order:small", show (3 * gib) ++ "\thost-build build //order:large"])
+    (unlines [show gib ++ "\tbuild-own build //order:small", show (3 * gib) ++ "\tbuild-own build //order:large"])
   writeMeminfo orderInfo (64 * gib) (3 * gib)
   writeFile (release "order-large") ""
   large <- startTargets "order-large" (("XM1_HOST_BUILD_MEMORY_MAX", "4G") : orderBudget) ["//order:large"]
@@ -243,7 +243,7 @@ run binary = do
       agingBudget = [("XM1_HOST_MEMINFO", agingInfo), ("XM1_HOST_MEMORY_BUDGET", "4G"), ("XM1_HOST_BUILD_SWAP_MAX", "0"),
         ("XM1_HOST_ADMISSION_AGING_SECONDS", "1")]
   appendFile (home </> ".cache" </> "xm1-host-memory" </> "history")
-    (unlines [show gib ++ "\thost-build build //aging:holder", show gib ++ "\thost-build build //aging:small", show (3 * gib) ++ "\thost-build build //aging:large"])
+    (unlines [show gib ++ "\tbuild-own build //aging:holder", show gib ++ "\tbuild-own build //aging:small", show (3 * gib) ++ "\tbuild-own build //aging:large"])
   writeMeminfo agingInfo (64 * gib) (64 * gib)
   agingHolder <- startTargets "aging-holder" (("XM1_HOST_BUILD_MEMORY_MAX", "2G") : agingBudget) ["//aging:holder"]
   agingHolderStarted <- waitFor (started "aging-holder")
@@ -278,7 +278,7 @@ run binary = do
               counter "memory.swap.current" swap
             _ -> pure ()
   appendFile (memoryRecords </> "history")
-    (unlines [show (2 * gib) ++ "\thost-build build //outstanding:held", show (2 * gib) ++ "\thost-build build //outstanding:new"])
+    (unlines [show (2 * gib) ++ "\tbuild-own build //outstanding:held", show (2 * gib) ++ "\tbuild-own build //outstanding:new"])
   writeMeminfo outstandingInfo (64 * gib) (5 * gib)
   outstandingHeld <- startTargets "outstanding-held" outstandingBudget ["//outstanding:held"]
   heldStarted <- waitFor (started "outstanding-held")

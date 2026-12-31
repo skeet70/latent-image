@@ -306,9 +306,14 @@ bounded :: Session -> String -> (Int -> IO a) -> IO a
 bounded = boundedWithin transferTimeoutMs
 
 boundedWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
-boundedWithin budget s label action = stageWithin budget s label (\ms -> providerCall s label ms (action ms))
+boundedWithin budget s label action = stageWithin budget s label $ \ms -> do
+  value <- providerCall s label ms (action ms)
+  returned <- nowNS (sessionClock s)
+  pure (returned,value)
 
-stageWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
+-- The action gives the tick at which its provider call returned. The budget
+-- ends there; journal writes after it count towards the session's deadline.
+stageWithin :: Int -> Session -> String -> (Int -> IO (Word64,a)) -> IO a
 stageWithin budget s label action = do
   unless (budget >= 1 && budget <= transferCeilingMs) (P.reject (label++" budget outside the transfer ceiling"))
   providerAvailable s
@@ -316,9 +321,8 @@ stageWithin budget s label action = do
   note s "stage-intent" label
   before <- nowNS (sessionClock s)
   ms <- remaining (sessionClock s) (sessionDeadline s)
-  value <- action (min ms budget)
-  after <- nowNS (sessionClock s)
-  when (after >= sessionDeadline s || after >= before + fromIntegral budget*1000000) (P.reject (label++" deadline exceeded"))
+  (returned,value) <- action (min ms budget)
+  when (returned >= sessionDeadline s || returned >= before + fromIntegral budget*1000000) (P.reject (label++" deadline exceeded"))
   note s "stage-complete" label
   pure value
 
@@ -329,10 +333,15 @@ tx = txWithin transferTimeoutMs
 -- the bound on the provider call and the native-outcome and provider-trace
 -- lines live here, not in a provider.
 dispatchTransfer :: Session -> P.Transfer -> Int -> IO (Int,[Word8])
-dispatchTransfer s packet ms = do
+dispatchTransfer s packet ms = snd <$> dispatchTimed s packet ms
+
+-- dispatchTransfer with the tick at which the provider returned.
+dispatchTimed :: Session -> P.Transfer -> Int -> IO (Word64,(Int,[Word8]))
+dispatchTimed s packet ms = do
   unless (supportedTransfer packet) (P.reject "unsupported native transfer")
   let label = "dispatch "++show packet
   outcome <- try (providerCall s label ms (usbTransfer (sessionApi s) packet ms))
+  returned <- nowNS (sessionClock s)
   case outcome of
     Left (ProviderFailure result count bytes trace) -> do
       -- Before any journal write, which can fail at the cap: the request may
@@ -349,7 +358,7 @@ dispatchTransfer s packet ms = do
         else P.reject ("native transfer status "++show result++"; partial count="++show count++"; no retry")
     Right (count,bytes) -> do
       when (sessionOutcomes s == EveryOutcome || count /= transferLength packet) (record 0 count bytes)
-      pure (count,bytes)
+      pure (returned,(count,bytes))
   where record result count bytes = note s "native-outcome" (nativeOutcomeFor packet result count bytes)
 
 -- A bulk IN above transferCeilingBytes is a read-bulk chunk, which calls
@@ -364,9 +373,9 @@ txWithin budget s packet count = do
       P.reject ("bulk IN of "++show n++" bytes above "++show transferCeilingBytes++" outside the read-bulk chunk path")
     _ -> pure ()
   (n,bytes) <- stageWithin budget s ("dispatch "++show packet) $ \ms -> do
-    outcome <- dispatchTransfer s packet ms
-    note s "reply-before-deadline-check" (show (fst outcome,P.hexBytes (snd outcome)))
-    pure outcome
+    timed@(_,(received,reply)) <- dispatchTimed s packet ms
+    note s "reply-before-deadline-check" (show (received,P.hexBytes reply))
+    pure timed
   unless (n == count) (P.reject "short/partial/oversized transfer; no retry")
   case packet of
     P.BulkIn _ _ -> unless (length bytes == count) (P.reject "read count/bytes mismatch")

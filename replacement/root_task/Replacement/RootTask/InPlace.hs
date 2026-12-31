@@ -2,6 +2,10 @@
 module Replacement.RootTask.InPlace
   ( Placed (..)
   , placeOver
+  , trapsOver
+  , linkedInto
+  , trapRuns
+  , closedStart
   , numberingPlaced
   , playbackPlaced
   , cardReadExtents
@@ -13,15 +17,27 @@ module Replacement.RootTask.InPlace
   , settingsExtents
   , keepsStock
   , stockSpans
+  , StockImage (..)
   , Unit (..)
   , timeServices
   , taskCreation
   , serialPort
   , kernelWrappers
   , startUp
+  , flickerDetector
+  , captureFloor
+  , frameMeasurement
+  , frameEvaluation
+  , frameBalance
+  , loaderHooks
+  , loaderServicesA
+  , loaderServicesB
+  , loaderStart
+  , peerStart
   , Stock (..)
   , startStock
   , unitPlaced
+  , unitRelinked
   , unitHeldStock
   , strayBranches
   , strayPointers
@@ -72,6 +88,55 @@ keepsStock held boot = forM_ held $ \(start, stock) -> do
   unless (found == stock) $ Left $ "the image is not stock at "
     ++ maybe (hex start) (\at -> hex (start + fromIntegral at)) (find (\at -> B.indexMaybe found at /= B.indexMaybe stock at) [0 .. B.length stock - 1])
 
+-- | Traps over the pieces of a list of `START END` lines. Each of @images@ is a base and stock's bytes there. Refused: a
+-- list that is not ascending, disjoint and 4-aligned, and a piece that no image holds whole.
+trapsOver :: [(Word32, B.ByteString)] -> String -> Either String [Placed]
+trapsOver images text = do
+  pieces <- mapM piece [row | row <- map words (lines text), not (null row), take 1 (concat row) /= "#"]
+  unless (not (null pieces) && and (zipWith (\(_, end) (start, _) -> end <= start) pieces (drop 1 pieces))) (Left "the pieces are not ascending and disjoint")
+  mapM trap pieces
+  where
+    piece row = case [value | field <- row, (value, "") <- reads field] of
+      [start, end] | length row == 2, start < end, (start .|. end) .&. 3 == 0 -> Right (start, end)
+      _ -> Left ("not a piece: " ++ unwords row)
+    trap (start, end) = case [B.take size (B.drop at bytes) | (base, bytes) <- images, start >= base, let at = fromIntegral (start - base); size = fromIntegral (end - start), at + size <= B.length bytes] of
+      [stock] -> Right (Placed start stock (B.pack [byteOf bothTrap at | at <- [start .. end - 1]]))
+      _ -> Left ("no single image holds the piece at " ++ hex start)
+
+-- | The link's bytes over the pieces. Refused: a section that does not lie in one piece.
+linkedInto :: E.Elf -> [Placed] -> Either String [Placed]
+linkedInto elf placed = do
+  forM_ sections $ \s -> unless (any (holds s) placed) (Left ("section " ++ E.sectionName s ++ " leaves the pieces"))
+  pure [if any (`holds` p) sections then p {placedOwned = B.pack [fromMaybe byte (E.byteAt elf at) | (at, byte) <- zip [placedStart p ..] (B.unpack (placedOwned p))]} else p | p <- placed]
+  where
+    sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+    holds s p = E.sectionAddress s >= placedStart p && E.sectionAddress s + E.sectionSize s <= placedStart p + fromIntegral (B.length (placedOwned p))
+
+-- | The stretches of trap words in the pieces.
+trapRuns :: [Placed] -> [(Word32, Word32)]
+trapRuns = concatMap (\p -> go (placedStart p) (placedOwned p))
+  where
+    go at bytes
+      | B.length bytes < 4 = []
+      | traps > 0 = (at, at + traps) : go (at + traps) (B.drop (fromIntegral traps) bytes)
+      | otherwise = let kept = 4 * stretch (/= bothTrap) in go (at + kept) (B.drop (fromIntegral kept) bytes)
+      where
+        traps = 4 * stretch (== bothTrap)
+        stretch wanted = fromIntegral (length (takeWhile (wanted . wordAt bytes) [0, 4 .. fromIntegral (B.length bytes) - 4]))
+
+-- | Overlay 47's constructors without those of the search, `wificont`, `netdrvsub` and `netdrv` tasks, and the loader's
+-- total and overlay 47's length cut to the end of what stays.
+-- @plain@ is stock's plain image.
+closedStart :: B.ByteString -> Either String [Change]
+closedStart plain = do
+  unless (all (`elem` constructors) closed && length constructors == 14) (Left "stock's constructor list differs")
+  pure ([Change at old new | (at, old, new) <- zip3 [constructorList, constructorList + 4 ..] constructors (filter (`notElem` closed) constructors ++ replicate (length closed) 0), old /= new]
+    ++ [Change 0x61c1ac 0x360000 0x190000, Change 0x61c1e8 0x26a5e0 0xb0000])
+  where
+    constructorList = 0x11e0000
+    constructors = takeWhile (/= 0) [wordAt plain (at - Plain.plainBase) | at <- [constructorList, constructorList + 4 ..]]
+    closed = [0x125f16c, 0x1274628, 0x13e4d98, 0x13ed5c0]
+
 -- | The numbering unit (`//replacement/dcf_numbering`) over image 4, with a trap in every extent byte its ELF leaves
 -- undefined.
 numberingPlaced :: B.ByteString -> E.Elf -> B.ByteString -> Either String [Placed]
@@ -112,30 +177,40 @@ cardReadPlaced image4 elf = do
        , sections )
   where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 
--- | A linked unit's stock code extents in image 4, the stock RAM its state takes, its entries that other code calls, and
--- the words of its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@.
--- @unitPointers@ are the words that name its code past its entries and stay: site and value.
-data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)]}
+-- | The stock image a unit replaces code in.
+data StockImage = LoaderA | LoaderB | Image4 | Image5 deriving (Eq, Show)
+
+stockBase :: StockImage -> Word32
+stockBase LoaderA = 0x40000
+stockBase LoaderB = 0xd0000
+stockBase Image4 = image4Base
+stockBase Image5 = 0xbf1a00
+
+-- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
+-- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
+-- are the words that name its code past its entries and stay: site and value.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)]}
+
+bare :: Unit
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
-timeServices = Unit
+timeServices = bare
   { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
-  , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628]
-  , unitGuarded = [], unitReliesOn = [], unitPointers = [] }
+  , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
-taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+taskCreation = bare {unitCode = [(0x725dd8, 0x72612c)], unitEntries = [0x725dd8, 0x726098]}
 
 -- | The SPI ports but for their DMA part (`//replacement/serial_port:in-place-image`), over the seven functions nothing
 -- calls too. The guard is KD1's branch at the FIFO acknowledge; its way back, its row in the address list and its site row
 -- stay. Stock keeps the DMA part, which shares the port table, and reads the descriptor table the unit has a copy of.
 serialPort :: Unit
-serialPort = Unit
+serialPort = bare
   { unitCode = [(0x64a614, 0x64c61c), (0x64d1f0, 0x64dc00)]
-  , unitState = []
   , unitEntries = [0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c]
   , unitGuarded = [Change 0x64c5e0 0xe1833001 0xea128bd3]
   , unitReliesOn = [(0x64c61c, 0x64d1f0), (0x7c884c, 0x7c8a44)]
@@ -143,20 +218,79 @@ serialPort = Unit
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
-kernelWrappers = Unit
-  { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
-  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318] }
+kernelWrappers = bare
+  { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)]
+  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318]
+  , unitPointers = [(0xdad714, 0x657270)] -- the text "pre"
+  }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
 -- wrappers leave free.
 startUp :: Unit
-startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8]}
+startUp = bare {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitEntries = [0x69cdf8]}
+
+-- | Message 0x3c0c (`//replacement/calculation_messages:flicker-image`).
+flickerDetector :: Unit
+flickerDetector = bare {unitImage = Image5, unitCode = [(0xf7e624, 0xf7fb04)], unitEntries = [0xf7f104, 0xf7f114]}
+
+-- | Message 0x3d00 (`//replacement/frame_measurement:measurement-image`).
+frameMeasurement :: Unit
+frameMeasurement = bare {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitEntries = [0xf7448c]}
+
+-- | Message 0x3d01 (`//replacement/frame_measurement:evaluation-image`).
+frameEvaluation :: Unit
+frameEvaluation = bare {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], unitEntries = [0xf7aa88]}
+
+-- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
+frameBalance :: Unit
+frameBalance = bare {unitImage = Image5, unitCode = [(0xfe6cdc, 0xfe7300)], unitEntries = [0xfe6cdc]}
+
+-- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
+captureFloor :: Unit
+captureFloor = bare {unitImage = Image5, unitCode = [(0xf4977c, 0xf497d0), (0xfb1ee4, 0xfb236c)], unitEntries = [0xf4977c]}
+
+-- | Each loader's kernel log and mailbox services (`//replacement/loader_services`).
+loaderServicesA, loaderServicesB :: Unit
+loaderServicesA = bare
+  { unitImage = LoaderA, unitCode = [(0x41320, 0x42420), (0x4aa44, 0x4b38c), (0x4d5bc, 0x4d6c4)]
+  , unitEntries = [ 0x41354, 0x41548, 0x415a0, 0x41668, 0x41a34, 0x41c8c, 0x41f70, 0x4208c, 0x42188, 0x422d8, 0x423d4, 0x423f4
+                  , 0x4aa44, 0x4ad48, 0x4af9c, 0x4b0e4, 0x4d5bc, 0x4d654 ] }
+loaderServicesB = bare
+  { unitImage = LoaderB, unitCode = [(0xd1320, 0xd2420), (0xdaa04, 0xdb34c), (0xdd580, 0xdd688)]
+  , unitEntries = [0xd1354, 0xd15a0, 0xd1668, 0xdaa04, 0xdad08, 0xdaf5c, 0xdb0a4, 0xdd580, 0xdd618] }
+
+-- | Loader A's start, tick and fault entries (`//replacement/loader_start:loader-a`).
+loaderStart :: Unit
+loaderStart = bare
+  { unitImage = LoaderA
+  , unitCode =
+      [ (0x40000, 0x40100), (0x40128, 0x40168), (0x40368, 0x40b00), (0x40b24, 0x40c8c), (0x40cac, 0x40de4), (0x424f8, 0x4252c)
+      , (0x42574, 0x42588), (0x4259c, 0x425c8), (0x427b8, 0x427d4), (0x42830, 0x42a98), (0x42b00, 0x42eb0), (0x434f0, 0x43550)
+      , (0x43810, 0x439d8), (0x43a3c, 0x43c48), (0x43e18, 0x43f70), (0x43f9c, 0x44018), (0x47580, 0x47604), (0x48044, 0x480cc)
+      , (0x48e38, 0x48edc), (0x4a9bc, 0x4aa44), (0x4b38c, 0x4b41c), (0x4ccbc, 0x4cd24), (0x4ce38, 0x4d094), (0x4daa0, 0x4dae0) ]
+  , unitEntries = [0x40020, 0x40b24, 0x40cac, 0x42574, 0x4257c, 0x427b8, 0x42840] }
+
+-- | Loader B's start, tick and fault entries (`//replacement/loader_start:loader-b`). Its task reset keeps its address.
+peerStart :: Unit
+peerStart = bare
+  { unitImage = LoaderB
+  , unitCode =
+      [ (0xd0000, 0xd0100), (0xd0128, 0xd0168), (0xd0368, 0xd0b00), (0xd0b24, 0xd0c8c), (0xd0cac, 0xd0de4), (0xd24f8, 0xd252c)
+      , (0xd2574, 0xd2588), (0xd259c, 0xd25c8), (0xd27b8, 0xd27d4), (0xd2830, 0xd2a98), (0xd2b00, 0xd2eb0), (0xd34f0, 0xd3550)
+      , (0xd3810, 0xd398c), (0xd39f0, 0xd3c04), (0xd3d8c, 0xd3f2c), (0xd3f58, 0xd3fd4), (0xd7540, 0xd75c4), (0xd8004, 0xd808c)
+      , (0xd8df8, 0xd8e9c), (0xda97c, 0xdaa04), (0xdb34c, 0xdb3dc), (0xdbdfc, 0xdbe44), (0xdcc7c, 0xdcce4), (0xdcdf8, 0xdd054)
+      , (0xdda64, 0xddaa0) ]
+  , unitEntries = [0xd0020, 0xd0b24, 0xd0cac, 0xd2574, 0xd257c, 0xd27b8, 0xd2840, 0xd3d8c] }
+
+-- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
+loaderHooks :: [(Word32, Word32)]
+loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
 
--- | Image 4 as a unit's parent and its twin hold it.
-data Stock = Stock {parentImage4, twinImage4 :: B.ByteString}
+-- | The unit's stock image as its parent and its twin hold it.
+data Stock = Stock {parentStock, twinStock :: B.ByteString}
 
 -- | Image 4 under `startUp`: both images' clear ends at the bank, and `kernelWrappers` left traps in the parent.
 -- Refused: a link whose clear ends elsewhere.
@@ -171,28 +305,34 @@ startStock elf image4 = do
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
 unitPlaced :: Unit -> B.ByteString -> E.Elf -> Either String [Placed]
-unitPlaced unit image4 elf = do
+unitPlaced unit stockImage elf = do
   forM_ [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0] $ \s -> do
     let inside = any (\(from, to) -> E.sectionAddress s >= from && E.sectionAddress s + E.sectionSize s <= to)
         room = if E.sectionType s == 8 then unitState unit else unitCode unit
     unless (inside room) (Left ("section " ++ E.sectionName s ++ " leaves the unit's extents"))
   forM_ (unitEntries unit) $ \at -> unless (all (\i -> E.byteAt elf (at + i) /= Nothing) [0 .. 3]) (Left ("the link has no entry at " ++ hex at))
-  held <- unitStock unit image4
+  held <- unitStock unit stockImage
   pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
        | ((from, to), (_, stock)) <- zip (unitCode unit) held, to > from ]
 
 -- | The unit's code as the parent holds it: stock with the guard's words.
 unitStock :: Unit -> B.ByteString -> Either String [(Word32, B.ByteString)]
-unitStock unit image4 = do
-  forM_ (unitGuarded unit) $ \(Change at old _) -> unless (wordAt image4 (at - image4Base) == old) (Left ("stock has another word at " ++ hex at))
-  let guarded = applyChanges image4 [Change (at - image4Base) old new | Change at old new <- unitGuarded unit]
-  pure [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) guarded)) | (from, to) <- unitCode unit]
+unitStock unit stockImage = do
+  forM_ (unitGuarded unit) $ \(Change at old _) -> unless (wordAt stockImage (at - base) == old) (Left ("stock has another word at " ++ hex at))
+  let guarded = applyChanges stockImage [Change (at - base) old new | Change at old new <- unitGuarded unit]
+  pure [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - base)) guarded)) | (from, to) <- unitCode unit]
+  where base = stockBase (unitImage unit)
+
+-- | The unit's second link over an image that holds its first one.
+unitRelinked :: Unit -> B.ByteString -> E.Elf -> E.Elf -> Either String [Placed]
+unitRelinked unit image4 old new = zipWith over <$> unitPlaced unit image4 old <*> unitPlaced unit image4 new
+  where over before after = after {placedStock = placedOwned before}
 
 -- | Refused: an image that is not stock in the unit's code, but for the guard's words, and where the unit relies on it.
 unitHeldStock :: Unit -> B.ByteString -> B.ByteString -> Either String ()
-unitHeldStock unit image4 boot = do
-  code <- unitStock unit image4
-  keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitReliesOn unit]) boot
+unitHeldStock unit stockImage boot = do
+  code <- unitStock unit stockImage
+  keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - stockBase (unitImage unit))) stockImage)) | (from, to) <- unitReliesOn unit]) boot
 
 -- | The A32 branches in `censusImages`, outside the unit, to a word of its code that is not an entry: site and target.
 strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
@@ -203,12 +343,12 @@ strayBranches unit boot =
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
--- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold an address in its code past its
--- entries: site and value.
+-- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold the address of an instruction in its
+-- code past its entries: site and value.
 strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, word) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
+  , word .&. 3 == 0, inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
   where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its

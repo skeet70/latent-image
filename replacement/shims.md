@@ -67,6 +67,9 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
+| `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
+| `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
 | `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 | reported |
 | `//replacement/runtime_helpers:image4-integer` | Production | runtime_helpers | 1 | reported |
@@ -98,6 +101,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_timer:timer-k1-b` | Production | rtos_timer | 2 | enforced |
 | `//replacement/saclac:render-s2` | Production | menu_engine, modal_runtime, owned_menu, render_adapter, settings_storage, record_store, render_commands | 22 | enforced |
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
+| `//replacement/loader_services:loader-a` | Production | loader_services | 2 | reported |
+| `//replacement/loader_services:loader-b` | Production | loader_services | 2 | reported |
 
 ## Nonlinked and frozen references
 
@@ -108,7 +113,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-high` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
-| `//replacement/ui_test_screen:ui-test-screen` | ui_test_screen | Emulator-only test screen. Its staged image is refused as a parent. |
+| `//replacement/ui_interface:ui-interface` | ui_interface | The owned interface, staged for the emulator only. Its image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
@@ -117,8 +122,6 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_cyclic:cyclic-b` | rtos_cyclic | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_fixed_pool:fixed-pool-a` | rtos_fixed_pool | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_fixed_pool:fixed-pool-b` | rtos_fixed_pool | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
-| `//replacement/rtos_objects:objects-family-stage-a` | rtos_objects | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
-| `//replacement/rtos_objects:objects-family-stage-b` | rtos_objects | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_global_lock:global-lock-a` | rtos_global_lock | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_global_lock:global-lock-b` | rtos_global_lock | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_semaphore:semaphore-a` | rtos_semaphore | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
@@ -158,6 +161,16 @@ The range rule (every stock code address an image references is a verified stock
 | `//host/firmware:engine-elf-modal75-menu-engine` | bank, capture, kernel, menu_engine, modal_runtime, owned_menu, property_service, recipe_ui, record_store, service, settings_storage | Not in a camera image. Today's bytes not qualified by a run. Last qualified commit: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150). An image that takes this link qualifies it. |
 | `//host/firmware:engine-elf-modal75-menu-engine-render` | bank, capture, kernel, menu_engine, menu_widgets, modal_runtime, owned_menu, property_service, recipe_ui, record_store, render_adapter, render_commands, service, settings_storage | Not in a camera image. Today's bytes not qualified by a run. Last qualified commit of its engine: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150); that matrix does not compare the render part. An image that takes this link qualifies it. |
 | `//replacement/settings_storage:settings-storage-image` | kernel, property_service, record_store, settings_storage | Not in a camera image. Today's bytes not qualified by a run, and no run of this link is recorded; its last pin is from ee6647ce4, ELF ba0665e6c984. custom-settings-image has the same core and its own runs (E-SETTINGS-STORAGE-COMPOSED-NATIVE-150). An image that takes this link qualifies it. |
+| `//replacement/loader_start:loader-a` | loader_start | Not in a frozen image. KD5a, in trial. |
+| `//replacement/loader_start:loader-b` | loader_start | Not in a frozen image. KD5b, in trial. |
+| `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
+| `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
+| `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:balance-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:evaluation-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 
 ## Owned on both sides
 
@@ -175,6 +188,7 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | develop | `rb_capture_*` externs in `src/pipeline` and `develop/src` | required | unestablished |
 | display_scanout | `xm1_scanout_*` and `xm1_power_lcd_operation_action` exports (31 families in `src/abi.rs`, panel and formatter modules) | required | unestablished |
 | lens_transport | `xm1_power_current_task`, `xm1_power_interrupt_lock`, `xm1_power_interrupt_unlock`, `xm1_power_service_post`, `xm1_power_set_task_flags`, `xm1_power_resource_route_request` externs | required | unestablished |
+| loader_start | Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | required | unestablished |
 | modal_runtime | `rb_modal_dispatch` export | required | unestablished |
 | power_lifecycle | `xm1_app_nand_*`, `record_store_*`, `xm1_calibration_*`, `xm1_property_*`, `xm1_getter_owned`, `xm1_setter_owned`, `xm1_storage_initialize`, `xm1_pipeline_image_*`, `xm1_task_submit/release`, `rb_modal_dispatch`, `xm1_scanout_*` externs | required | unestablished |
 | power_lifecycle | Power leaf C-ABI services: OSAL, resource routing, serial, timer, semaphore and audio service exports | required | unestablished |
@@ -261,6 +275,17 @@ Classification: `module`. [Declarations](bank/shims.json).
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 0 symbols, 91 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 0 symbols, 91 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 0 symbols, 92 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 0 symbols, 92 definite references); reference-only: The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. Targets that were only words of data objects linked into executable sections (xm1_property_service::property_table::PROPERTIES and SPECIALS) decoded as conditional branches are not references and are not declared. |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 18 symbols, 0 definite references); reference-only: The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting. |
 
+## calculation_messages
+
+The calculation messages `0x3c0c` (flicker) and `0x3c0e` (capture floor) at their stock entries.
+
+Classification: `reference-only`. [Declarations](calculation_messages/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The two message handlers at stock's addresses | stock-ABI export | the message tables of stock's calculation tasks | no | the calculation tasks are owned | required | unestablished | reference-only: `flicker.ld` and `floor.ld` place each handler in stock's extent. |
+| Division, scaling, scene offset, trace and cache cleaning | trampoline into retained stock | stock's helpers | no | the helpers are owned | required | unestablished | reference-only: The link scripts give the addresses. |
+
 ## calibration_core
 
 A crate root that re-exports `develop/src/calibration_core` for power_lifecycle and vendor_protocol. It presents no stock shape of its own; the compatibility rows live in `develop`.
@@ -329,6 +354,18 @@ Classification: `module`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## closed_requests
+
+Stock's requests into Wi-Fi and the search database, refused at their stock entries.
+
+Classification: `linked`. [Declarations](closed_requests/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One entry per refused request at its stock address, by `entries.S` and `closed-requests.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | no owned task makes the requests and their stock callers are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Export, 4 symbols, 0 definite references) |
+| `closed_service_result` at 0xdba464 by `closed-requests.ld` | trampoline into retained stock | stock's store of a service's result | partly | the refused services have no stock caller | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Import, 1 symbols, 0 definite references) |
+| `xm1_refused`, six counts at 0x13eb3f8 by `closed-requests.ld` | guest-memory layout view | the read over USB that checks which refusals ran | no | the refusals are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Layout, 1 symbols, 0 definite references) |
 
 ## completion_delay
 
@@ -496,6 +533,18 @@ Classification: `linked`. [Declarations](fixed_image/shims.json).
 | Linked publication and qualification metadata | guest-memory layout view | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Layout, 3 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Publication, 4 symbols, 0 definite references) |
 
+## frame_measurement
+
+The calculation messages `0x3d00` (measurement), `0x3d01` (evaluation) and `0x3d02` (white balance) at their stock entries.
+
+Classification: `reference-only`. [Declarations](frame_measurement/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The three message handlers at stock's addresses | stock-ABI export | the message tables of stock's calculation tasks on both cores | no | the calculation tasks are owned | required | unestablished | reference-only: Each link script places its handler in stock's extent. |
+| The measuring, correcting and searching functions the handlers call | trampoline into retained stock | stock's calculation functions | no | those functions are owned | required | unestablished | reference-only: The link scripts give the addresses. |
+| The messages' state, areas, planes and records | guest-memory layout view | stock's other calculation messages and the focus code | no | every reader and writer is owned | required | unestablished | reference-only: The shared-state tables name each range and its other users. |
+
 ## general_heap
 
 The owned general heap, with stock allocator entries, retained lock and memory-copy services, and charged arena metadata. The recipe and fixed-image variants preserve the same boundary.
@@ -651,6 +700,29 @@ Classification: `linked`. [Declarations](loader_prefix/shims.json).
 | `xm1_loader_prefix_entry`, `xm1_loader_prefix_exit`, `xm1_loader_prefix_install`, `xm1_loader_prefix_clear` and the fault variants in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock loader-B entry and the record-2 handoff | no | loader-B startup is owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (Publication, 4 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (Publication, 4 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Publication, 4 symbols, 0 definite references); `//replacement/critical_pair:critical-pair-image` (Export, 1 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (Export, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Export, 1 symbols, 0 definite references) |
 | `xm1_loader_prefix_clear` retained service | trampoline into retained stock | the stock workspace-clear helper | no | the clear is owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Import, 52 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/loader_prefix:loader-prefix-image` (Publication, 5 symbols, 0 definite references) |
+
+## loader_services
+
+Both loaders' kernel log and mailbox services at their stock entries.
+
+Classification: `linked`. [Declarations](loader_services/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The log's and the mailboxes' entries at stock's addresses in both loaders | stock-ABI export | every stock caller of the log and of mailboxes, through the loaders' interface tables or by address | no | every caller is owned and links the services | required | unestablished | `//replacement/loader_services:loader-a` (Export, 18 symbols, 0 definite references); `//replacement/loader_services:loader-b` (Export, 9 symbols, 0 definite references) |
+| The number of the current task | trampoline into retained stock | the loaders' task query at `0x4118c` and `0xd118c` | no | the scheduler of both loaders is owned | required | unestablished | `//replacement/loader_services:loader-a` (Import, 1 symbols, 0 definite references); `//replacement/loader_services:loader-b` (Import, 1 symbols, 0 definite references) |
+
+## loader_start
+
+Both loaders' starts, from the boot record's hand-over to the first dispatch.
+
+Classification: `reference-only`. [Declarations](loader_start/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The loader's entry, vectors' bodies, tick, fault dispatcher, interrupt mask pair and settings at stock's addresses | veneer or carrier at a stock address | the boot records, the vectors and every caller of the mask pair | no | the boot records and every caller are owned | required | unestablished | reference-only: `loader-a.ld` and `loader-b.ld` assert each address. |
+| The log, the POWER switch query, the halt and the first dispatch | trampoline into retained stock | both loaders' stock services | no | the log is linked from `loader_services`, and the switch query and the dispatch are owned | required | unestablished | reference-only: The link scripts give the addresses. |
+| Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | C-ABI bridge between two owned units | record_failure | no | the routine and the start are one link | required | unestablished | reference-only: The entry words stand behind those of `entry.S`. |
 
 ## media_permit
 
@@ -1324,6 +1396,15 @@ Classification: `module`. [Declarations](settings_file/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## settings_keeper
+
+The two tasks' parts in keeping the settings: what is noted, applied and asked for in the settings task, and the card's turn in the media task. It presents no stock shape.
+
+Classification: `module`. [Declarations](settings_keeper/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## settings_storage
 
 The owned settings storage, bank projections, custom record lifecycle and header mirror.
@@ -1350,6 +1431,15 @@ Classification: `module`. [Declarations](settings_table/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## settings_unit
+
+The owner's settings on the card, hooked into the owned application task's receive at `0xc23214`, stock's setter at `0x61c924`, its commits, resets and restores, and the media task's idle call. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](settings_unit/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## shot_sequence
 
 The task 43 half-press and live preparation and capture pipeline behind the saclac child contract. Its steps reach peers, records and replies through one `Ports` trait and narrow layer traits that its composition root binds; the crate itself links no stock symbol.
@@ -1372,6 +1462,21 @@ Classification: `linked`. [Declarations](startup_dispatch/shims.json).
 | `xm1_startup_dispatch` and `xm1_startup_dispatch_entry` in `entry.S`/`src.rs`, placed by `startup-dispatch.ld` | veneer or carrier at a stock address | the stock phase entry at `0x69cdf8` | no | the phase entry is owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_startup_clear`, `xm1_startup_install`, `xm1_startup_mode`, `xm1_startup_submit` retained services | trampoline into retained stock | stock startup clear/install/mode/submit services | no | those services are owned | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Import, 4 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/startup_dispatch:startup-dispatch-image` (Publication, 2 symbols, 0 definite references) |
+
+## startup_services
+
+Image 4's start-up phases, the kernel install and the message, handle and delay wrappers, in the stock extents they replace.
+
+Classification: `linked`. [Declarations](startup_services/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The six wrapper entries, each at its stock address by `wrappers.ld` | stock-ABI export | stock's callers in images 4 and 5 | partly | every caller uses the kernel's typed interface | required | unestablished | `//replacement/startup_services:wrappers-image` (Export, 6 symbols, 0 definite references) |
+| Copy, error and log services in `src/stock.rs` | trampoline into retained stock | copy 0x722054, error report 0x723398, loader A's log 0x41a34 | partly | the wrappers link the owned copy, error and log crates | required | unestablished | `//replacement/startup_services:wrappers-image` (Import, 3 symbols, 0 definite references) |
+| `xm1_start_phase` at 0x69cdf8 by `start.ld` | stock-ABI export | loader A's call into image 4 | no | the loader links the start-up phases | required | unestablished | `//replacement/startup_services:start-image` (Export, 1 symbols, 0 definite references) |
+| Task bodies, creation, fill and cache services in `src/stock.rs` | trampoline into retained stock | Root 0x69d160, idle 0x69cbf0, standby 0x69cd58, exception report 0x69cc6c, preload 0x657184, fill 0x7221a0, creation 0x725dd8, cache 0x42634 | partly | the start-up phases link the task and kernel crates | required | unestablished | `//replacement/startup_services:start-image` (Import, 8 symbols, 0 definite references) |
+| `xm1_start_clear_end`, the end of the start-up clear, at 0x69cf80 by `start.ld` | guest-memory layout view | the memory bank that begins at 0xaca400 | partly | the start-up phases link the bank and take its base from it | required | unestablished | `//replacement/startup_services:start-image` (Layout, 1 symbols, 0 definite references) |
+| `__aeabi_uidiv` at 0x4d978 by `wrappers.ld` | retained stock seam in assembly | loader A's unsigned division | partly | the wrappers link the owned division | required | unestablished | `//replacement/startup_services:wrappers-image` (RetainedEntry, 0 symbols, 1 definite references) |
 
 ## stock_compare
 
@@ -1458,6 +1563,15 @@ Classification: `module`. [Declarations](trace/shims.json).
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
 
+## ui_commit
+
+Decides which of the display's two buffers is drawn, when it is shown and when the old one is free. Portable; the display, the frame lock and the frame interrupt come in through a trait.
+
+Classification: `module`. [Declarations](ui_commit/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_control
 
 The owned interface's screen changes: which screen is up and what a key, a dial or the shutter button does there. It presents no stock shape and names no stock address.
@@ -1476,6 +1590,33 @@ Classification: `module`. [Declarations](ui_drawing/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## ui_interface
+
+The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](ui_interface/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_measure
+
+Task 84, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+
+Classification: `module`. [Declarations](ui_measure/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_panel
+
+The camera's side of `ui_commit`: stock's frame lock, front byte, display hand-off and commit callbacks, the driver's register, and the answer to stock's frame requests while the owned screens are up.
+
+Classification: `module`. [Declarations](ui_panel/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_screens
 
 State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.
@@ -1485,11 +1626,11 @@ Classification: `module`. [Declarations](ui_screens/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-## ui_test_screen
+## ui_session
 
-An emulator-only screen hooked into stock's frame step `0x6d7920` and key event entry `0x6a1c50`. The stager refuses its image as a parent, so no composition carries these hooks.
+The owned interface between its input, its screens and the display: when it takes the display from stock, what it shows and what it asks of stock's application task. It presents no stock shape and names no stock address.
 
-Classification: `module`. [Declarations](ui_test_screen/shims.json).
+Classification: `module`. [Declarations](ui_session/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |

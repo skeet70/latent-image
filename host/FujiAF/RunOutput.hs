@@ -24,6 +24,8 @@ module FujiAF.RunOutput
   , closeRun
   , makeRunLockInheritable
   , keepInput
+  , Cleared (..)
+  , clearWork
   , describeRefusal
   , runEnvironment
   , awaitWithinWorkBudget
@@ -478,6 +480,34 @@ removeOldestFailedWork task target = do
                     removePathForcibly work
                     go rest (remaining - bytes) (removed + bytes)
           _ -> go rest remaining removed
+
+data Cleared
+  = Cleared FilePath StorageBytes
+  | StillOpen FilePath
+
+-- | Removes @work/@ of the task's closed runs whose label starts with the given one.
+clearWork :: Task -> Label -> IO [Cleared]
+clearWork task prefix = do
+  directories <- runDirectories task
+  concat <$> forM directories clear
+ where
+  clear directory = do
+    record <- readRunJson directory
+    present <- entryExists (directory </> "work")
+    let labelled = (record >>= (`objectText` "label") >>= stripPrefix (labelText prefix)) /= Nothing
+    if not (labelled && present)
+      then pure []
+      else do
+        state <- probeLock (directory </> "lock")
+        if lockHeld state
+          then pure [StillOpen directory]
+          else
+            ( do
+                bytes <- measureAllocated (directory </> "work")
+                removePathForcibly (directory </> "work")
+                pure [Cleared directory (StorageBytes bytes)]
+            )
+              `finally` releaseLock state
 
 largestChildren :: [(FilePath, Integer)] -> [(FilePath, StorageBytes)]
 largestChildren children = take 5 [(name, StorageBytes bytes) | (name, bytes) <- sortOn (negate . snd) children]

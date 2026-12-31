@@ -1,17 +1,18 @@
 //! Moving a value through its choices, and what a new value does to the others.
 
 use crate::state::*;
+use crate::stored::{offered, Stored};
 use crate::values::*;
 
 /// `steps` choices on from `value`, ending at the first and the last.
-fn stepped<T: Copy + PartialEq>(choices: impl ExactSizeIterator<Item = T> + Clone, value: T, steps: i8) -> T {
-    let last = choices.len().saturating_sub(1);
+fn stepped<T: Copy + PartialEq>(choices: impl Iterator<Item = T> + Clone, value: T, steps: i8) -> T {
+    let last = choices.clone().count().saturating_sub(1);
     let from = choices.clone().position(|choice| choice == value).unwrap_or(0);
-    choices.clone().nth(from.saturating_add_signed(steps.into()).min(last)).unwrap_or(value)
+    choices.skip(from.saturating_add_signed(steps.into()).min(last)).next().unwrap_or(value)
 }
 
-fn choice<T: Choice>(value: T, steps: i8) -> T {
-    stepped(T::ALL.iter().copied(), value, steps)
+fn choice<T: Stored>(value: T, steps: i8) -> T {
+    stepped(offered(), value, steps)
 }
 
 impl Bank {
@@ -22,8 +23,8 @@ impl Bank {
 
 impl IsoChoice {
     /// L100 to H25600, then AUTO.
-    pub(crate) fn all() -> impl ExactSizeIterator<Item = Self> + Clone {
-        (0..Iso::ALL.len() + 1).map(|index| Iso::ALL.get(index).map_or(Self::Auto, |iso| Self::Fixed(*iso)))
+    pub(crate) fn all() -> impl Iterator<Item = Self> + Clone {
+        offered().map(Self::Fixed).chain(core::iter::once(Self::Auto))
     }
 }
 
