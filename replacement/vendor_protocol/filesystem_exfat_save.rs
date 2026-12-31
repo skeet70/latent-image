@@ -53,7 +53,14 @@ pub(crate) fn set_bits(index: u32, runs: &[Run], to: Use, page: &mut Page) -> bo
     changed
 }
 
-/// Writes the chain through `runs` into the table's sector `index`. The entries of clusters without a chain can hold anything.
+/// Clears the entries of `runs` in the table's sector `index`. Stock follows an entry that is not 0, whatever the entry set
+/// says, and its erase frees what the entry leads to.
+pub(crate) fn clear_links(index: u32, runs: &[Run], page: &mut Page) {
+    let from = index * LINKS;
+    for cluster in runs.iter().flat_map(|run| run.within(from, from + LINKS)) { page[(cluster - from) as usize * 4..][..4].fill(0); }
+}
+
+/// Writes the chain through `runs` into the table's sector `index`.
 pub(crate) fn chain_links(index: u32, runs: &[Run], page: &mut Page) {
     let from = index * LINKS;
     for (piece, run) in runs.iter().enumerate() {
@@ -61,6 +68,13 @@ pub(crate) fn chain_links(index: u32, runs: &[Run], page: &mut Page) {
             page[(cluster - from) as usize * 4..][..4].copy_from_slice(&link(runs, piece, cluster).to_le_bytes());
         }
     }
+}
+
+pub(crate) fn holds_links(index: u32, runs: &[Run], chained: bool, page: &Page) -> bool {
+    let from = index * LINKS;
+    runs.iter().enumerate().all(|(piece, run)| run.within(from, from + LINKS).all(|cluster| {
+        page[(cluster - from) as usize * 4..][..4] == if chained { link(runs, piece, cluster) } else { 0 }.to_le_bytes()
+    }))
 }
 
 /// Each sector once. A sector says something of `per` clusters.
@@ -146,6 +160,17 @@ impl FreeBits {
             if count == wanted { (free.next, free.start) = (first, first); return Ok(free); }
         }
         (free.next, free.passed_end) = (2, false);
+        Ok(free)
+    }
+    /// Begins at the longest free stretch, for a file whose length nobody knows yet.
+    pub(crate) fn widest(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages) -> Result<Self, CatalogError> {
+        let mut free = Self { bitmap, next: 2, start: 2, passed_end: false, held: None };
+        let (mut first, mut count, mut widest) = (2, 0, (2, 0));
+        while let Some(cluster) = free.next(io, layout, pages)? {
+            if cluster.0 == first + count { count += 1; } else { (first, count) = (cluster.0, 1); }
+            if count > widest.1 { widest = (first, count); }
+        }
+        (free.next, free.start, free.passed_end) = (widest.0, widest.0, false);
         Ok(free)
     }
     pub(crate) fn bitmap(&self) -> ExfatAllocation { self.bitmap }
@@ -292,15 +317,15 @@ impl Folder {
         Ok(Self { first: entry.first_cluster, clusters, last, chained: !entry.contiguous, beyond, set: Some(entry.location) })
     }
 
-    pub(crate) fn new(cluster: Cluster, set: EntryLocation) -> Self { Self { first: cluster, clusters: 1, last: cluster, chained: false, beyond: None, set: Some(set) } }
+    pub(crate) fn new(cluster: Cluster, set: EntryLocation) -> Self { Self { first: cluster, clusters: 1, last: cluster, chained: true, beyond: None, set: Some(set) } }
 
     /// For a folder without a chain.
     pub(crate) fn run(&self) -> Run { Run { first: self.first, count: self.clusters } }
 
-    /// What the folder's entry set says once `cluster` has joined. The root has no length.
-    pub(crate) fn grown(&self, layout: &Layout, cluster: Cluster) -> Option<(EntryLocation, Extent)> {
+    /// What the folder's entry set says once a cluster has joined. The root has no length.
+    pub(crate) fn grown(&self, layout: &Layout) -> Option<(EntryLocation, Extent)> {
         let bytes = (u64::from(self.clusters) + 1) * u64::from(layout.cluster_sectors) * SECTOR as u64;
-        Some((self.set?, Extent { first: self.first, bytes, chained: self.chained || cluster.0 != self.last.0 + 1 }))
+        Some((self.set?, Extent { first: self.first, bytes, chained: true }))
     }
 
     /// Whether the folder's length can be changed in one write.
@@ -451,8 +476,12 @@ pub(crate) fn check(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAlloca
             0 => depth -= 1,
             0x81 | 0x82 => if !card.owned(extent_in(&entry, true))? { return Ok(false); },
             FILE => {
+                let before = open[depth - 1];
                 let Some(stream) = card.next(&mut open[depth - 1])? else { continue };
-                if stream[0] != STREAM { continue; }
+                if stream[0] != STREAM {
+                    open[depth - 1] = before;
+                    continue;
+                }
                 let extent = extent_in(&stream, stream[1] & NO_CHAIN == 0);
                 if extent.first.0 != 0 && !card.owned(extent)? { return Ok(false); }
                 if entry[4] & FOLDER as u8 != 0 && extent.first.0 != 0 {

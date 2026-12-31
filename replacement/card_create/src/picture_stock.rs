@@ -48,6 +48,40 @@ extern "C" {
     fn picture_stock_folder(path: *const OpenPath, entry: *mut u8, flags: u32) -> u32;
 }
 
+/// Stock's page of the exFAT bitmap, beside its two caches.
+mod bitmap_page {
+    #[cfg(card_exfat)]
+    extern "C" {
+        /// 0x70a5b4. Writes the page if it was changed.
+        fn picture_write_bitmap(volume: u32) -> u32;
+    }
+    /// Holds the address of the page's sector, a word that says it was changed, and its bytes.
+    #[cfg(card_exfat)]
+    const PAGE: u32 = 0x8f_c884;
+
+    #[cfg(card_exfat)]
+    pub fn write() -> bool {
+        // SAFETY: Task 28, with no stock write open.
+        unsafe { picture_write_bitmap(0) == 0 }
+    }
+    /// As stock's start leaves it, 0x700d80.
+    #[cfg(card_exfat)]
+    pub fn drop() {
+        let page = super::load(PAGE);
+        super::store(page, u32::MAX);
+        super::store(page + 4, 0);
+    }
+    #[cfg(card_exfat)]
+    pub fn changed() -> bool { super::load(super::load(PAGE) + 4) != 0 }
+
+    #[cfg(not(card_exfat))]
+    pub fn write() -> bool { true }
+    #[cfg(not(card_exfat))]
+    pub fn drop() {}
+    #[cfg(not(card_exfat))]
+    pub fn changed() -> bool { false }
+}
+
 /// Holds the address of stock's volume records.
 const VOLUMES: u32 = 0x8f_c87c;
 const VOLUME_BYTES: u32 = 0xa4;
@@ -388,6 +422,8 @@ fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Re
 fn settle(volume: Volume, writer: &mut PictureWriter) {
     let taken = writer.take_count();
     if taken == 0 {
+        // A write that failed may have changed the bitmap.
+        bitmap_page::drop();
         return;
     }
     let free = volume.record() + FREE_CLUSTERS;
@@ -399,7 +435,7 @@ fn settle(volume: Volume, writer: &mut PictureWriter) {
 /// # Safety
 /// On Task 28.
 unsafe fn write_caches() -> Result<(), Raw> {
-    if unsafe { picture_write_cache(1) != 0 || picture_write_cache(0) != 0 } { Err(Raw::CachesNotWritten) } else { Ok(()) }
+    if unsafe { !bitmap_page::write() || picture_write_cache(1) != 0 || picture_write_cache(0) != 0 } { Err(Raw::CachesNotWritten) } else { Ok(()) }
 }
 fn drop_caches() {
     // SAFETY: stock wrote its changed pages before the first write of ours, and no stock write is open.
@@ -407,6 +443,7 @@ fn drop_caches() {
         picture_drop_cache(0);
         picture_drop_cache(1);
     }
+    bitmap_page::drop();
 }
 
 /// Asked by the entries of stock's erase and format, which then answer 3.
@@ -554,6 +591,10 @@ fn check(volume: Volume, picture: Picture<'_>) -> Raw {
     let (writer, mut card) = unsafe { parts(volume) };
     if stock_writes() {
         return Raw::TooManyOpen;
+    }
+    // SAFETY: Task 28, with no stock write open.
+    if bitmap_page::changed() && unsafe { write_caches() }.is_err() {
+        return Raw::CachesNotWritten;
     }
     match mounted(&mut card) {
         Ok((insertions, layout)) => answer(writer.check(&mut card, insertions, layout, picture.folder_path, picture.name)),

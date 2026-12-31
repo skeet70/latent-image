@@ -12,7 +12,7 @@ const WRITTEN: FatTimestamp = FatTimestamp(0x5d9f_5a21);
 const BITMAP: u32 = 5;
 
 /// The fixture without its damaged entry set, which a save refuses.
-fn card() -> (Vec<u8>, Layout) {
+pub(super) fn card() -> (Vec<u8>, Layout) {
     let Card { bytes: mut whole, .. } = { let mut card = Card::new(CardKind::ExFat, 128); card.forget_damaged(); card };
     let (bytes, layout) = fixture(CardKind::ExFat);
     whole.resize(bytes.len(), 0);
@@ -29,11 +29,11 @@ fn create(io: &mut Medium<'_>, layout: Layout) -> Result<(), SaveError> { Pictur
 
 fn number(bytes: &[u8]) -> u64 { bytes.iter().rev().fold(0, |value, byte| value << 8 | u64::from(*byte)) }
 fn sum16(sum: u16, byte: u8) -> u16 { sum.rotate_right(1).wrapping_add(u16::from(byte)) }
-fn at(layout: &Layout, cluster: u32) -> usize { cluster_sector(layout, Cluster(cluster)).unwrap().0 as usize * SECTOR }
+pub(super) fn at(layout: &Layout, cluster: u32) -> usize { cluster_sector(layout, Cluster(cluster)).unwrap().0 as usize * SECTOR }
 fn cluster_bytes(layout: &Layout) -> usize { usize::from(layout.cluster_sectors) * SECTOR }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Item { clusters: Vec<u32>, data: Vec<u8>, chained: bool }
+pub(super) struct Item { clusters: Vec<u32>, pub(super) data: Vec<u8>, chained: bool }
 
 /// Reads the volume by the exFAT specification alone.
 struct Reader<'a> { card: &'a [u8], layout: &'a Layout, items: BTreeMap<String, Item>, owners: BTreeSet<u32> }
@@ -79,7 +79,7 @@ impl Reader<'_> {
         Ok(())
     }
 }
-fn items(card: &[u8], layout: &Layout) -> Result<BTreeMap<String, Item>, String> {
+pub(super) fn items(card: &[u8], layout: &Layout) -> Result<BTreeMap<String, Item>, String> {
     let mut reader = Reader { card, layout, items: BTreeMap::new(), owners: BTreeSet::new() };
     let root = reader.clusters("the root", layout.root.0, None, true)?;
     reader.folder("A:", &reader.bytes(&root))?;
@@ -173,7 +173,7 @@ fn a_name_before_its_clusters_is_noticed() {
     assert!(!losses.is_empty());
 }
 
-/// The new folder gets cluster 3. It grows into 4 without a chain, into 13 with a new one, and into 15 with an old one.
+/// The new folder gets cluster 3. Stock looks for a folder's next cluster in the table alone, so each has a chain.
 #[test]
 fn a_folder_that_grows_keeps_every_picture_through_every_fault() {
     let (mut card, layout) = card();
@@ -193,7 +193,57 @@ fn a_folder_that_grows_keeps_every_picture_through_every_fault() {
         card = next;
         if grown.len() == 3 { break; }
     }
-    assert_eq!(grown, [(vec![3, 4], false), (vec![3, 4, 13], true), (vec![3, 4, 13, 15], true)]);
+    assert_eq!(grown, [(vec![3, 4], true), (vec![3, 4, 13], true), (vec![3, 4, 13, 15], true)]);
+}
+
+/// 100_FUJI of the fixture has no chain, as a computer makes it.
+#[test]
+fn a_folder_without_a_chain_gets_one_when_it_grows() {
+    let (mut card, layout) = card();
+    let name = |number| format!("DSCF{number:04}.JPG");
+    let folder = |card: &[u8]| items(card, &layout).unwrap().remove(FOLDER).unwrap();
+    for number in 300.. {
+        let mut next = card.clone();
+        save(&mut Medium::new(&mut next, None), layout, &name(number), &[]).unwrap();
+        assert!(!folder(&card).chained);
+        if folder(&next).clusters.len() > 1 {
+            let losses = losses(&card, layout, &format!("{FOLDER}/{}", name(number)), &[], |io| save(io, layout, &name(number), &[]));
+            assert!(losses.is_empty(), "{losses:#?}");
+            assert!(folder(&next).chained);
+            break;
+        }
+        card = next;
+    }
+}
+
+fn link_of(card: &[u8], layout: &Layout, cluster: u32) -> u32 { number(&card[layout.fat_start.0 as usize * SECTOR + cluster as usize * 4..][..4]) as u32 }
+
+/// Stock's erase follows the table whatever the entry set says.
+#[test]
+fn a_picture_in_one_piece_leaves_no_old_chain_in_the_table() {
+    let (mut card, layout) = card();
+    let (old, neighbour) = (3, 4);
+    let entry = layout.fat_start.0 as usize * SECTOR + old * 4;
+    card[entry..entry + 4].copy_from_slice(&(neighbour as u32).to_le_bytes());
+    save(&mut Medium::new(&mut card, None), layout, "DSCF0102.JPG", &[1]).unwrap();
+    let item = items(&card, &layout).unwrap().remove("A:/DCIM/100_FUJI/DSCF0102.JPG").unwrap();
+    assert_eq!((item.clusters, link_of(&card, &layout, old as u32)), (vec![old as u32], 0));
+}
+
+#[test]
+fn a_damaged_folder_set_gets_no_second_folder_beside_it() {
+    for (cluster, name) in [(8, "DCIM"), (6, "100_FUJI")] {
+        let (mut card, layout) = card();
+        let area = at(&layout, cluster);
+        let set = (area..area + cluster_bytes(&layout)).step_by(ENTRY).find(|at| card[*at] == 0x85 && card[*at + ENTRY] == 0xc0 && usize::from(card[*at + ENTRY + 3]) == name.len()).unwrap();
+        card[set + 2] ^= 0xff;
+        let before = card.clone();
+        let mut io = Medium::new(&mut card, None);
+        assert_eq!(save(&mut io, layout, "DSCF0102.JPG", &[1]), Err(SaveError::NeedsCheck), "{name}");
+        assert_eq!(PictureWriter::new().check(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG"), Err(SaveError::NeedsCheck), "{name}");
+        assert_eq!(create(&mut io, layout), Err(SaveError::NeedsCheck), "{name}");
+        assert!(card == before, "{name}");
+    }
 }
 
 /// `root_full` leaves no free entry in the root, which then grows.
@@ -297,9 +347,9 @@ fn the_clusters_of_a_picture_can_be_given_back_exactly_once() {
         let count = runs_of(&mut io, &layout, &bitmap, &entry, &mut runs).unwrap().unwrap();
         assert_eq!(runs[..count].iter().map(|run| run.count as usize).sum::<usize>(), bytes.div_ceil(cluster_bytes(&layout)));
         assert_eq!(runs_of(&mut io, &layout, &bitmap, &entry, &mut runs[..count - 1]).unwrap(), None);
-        let mut give_back = |io: &mut Medium<'_>| mark_clusters(io, &layout, CARD, &bitmap, &runs[..count], Use::Free, &mut [0; SECTOR], &mut Compared::new());
-        give_back(&mut io).unwrap();
-        assert!(give_back(&mut io).is_err());
+        let mut release = |io: &mut Medium<'_>| give_back(io, &layout, CARD, &bitmap, &runs[..count], &mut [0; SECTOR], &mut Compared::new());
+        release(&mut io).unwrap();
+        assert!(release(&mut io).is_err());
         assert!(runs_of(&mut io, &layout, &bitmap, &entry, &mut [Run { first: Cluster(0), count: 0 }; 8]).is_err());
         let map = at(&layout, BITMAP);
         assert_eq!(card[map..map + 625], start[map..map + 625]);

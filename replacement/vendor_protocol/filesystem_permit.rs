@@ -2,7 +2,7 @@
 //! it may change.
 
 use crate::filesystem_catalog::{cluster_sector, EntryLocation, EXFAT};
-use crate::filesystem_exfat_save::{chain_links, change_extent, pass_end, put_set, set_bits, Extent, Run, Use, SET};
+use crate::filesystem_exfat_save::{chain_links, change_extent, clear_links, pass_end, put_set, set_bits, Extent, Run, Use, SET};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::TableEdit;
@@ -66,10 +66,12 @@ pub enum Permit<'a> {
     Table(&'a [TableEdit]),
     /// The bits of these clusters in the bitmap, none of which has the new value. `sector` is the bitmap's sector `index`.
     Bits { sector: Sector, index: u32, runs: &'a [Run], to: Use },
-    /// The entries of these clusters in exFAT's table.
-    Links(&'a [Run]),
+    /// The entries of these clusters in exFAT's table: the chain through them, or 0.
+    Links { runs: &'a [Run], chained: bool },
     /// This entry set, in three places that are free.
     Set { at: EntryLocation, set: &'a [u8; SET] },
+    /// A file's entry or entry set in place of its last one.
+    Replace { at: EntryLocation, from: &'a [u8], to: &'a [u8] },
     /// The length and the clusters in the entry set of a folder.
     Extent { at: EntryLocation, extent: Extent },
     /// The entries from here to the end of the sector, all behind the folder's end, to unused ones.
@@ -107,10 +109,16 @@ impl Permit<'_> {
                 edits.iter().all(|edit| edit.apply(layout, within % layout.fat_sectors.0, page))
             }
             Self::Bits { sector: named, index, runs, to } if EXFAT && named == sector => set_bits(index, runs, to, page),
-            Self::Links(runs) if EXFAT => {
+            Self::Links { runs, chained } if EXFAT => {
                 let within = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < tables(layout) * layout.fat_sectors.0);
-                if let Some(index) = within { chain_links(index, runs, page); }
+                if let Some(index) = within { if chained { chain_links(index, runs, page) } else { clear_links(index, runs, page) } }
                 within.is_some() && layout.kind == FatKind::ExFat
+            }
+            Self::Replace { at, from, to } if at.sector == sector && from.len() == to.len() => {
+                let Some(place) = page.get_mut(usize::from(at.offset)..usize::from(at.offset) + to.len()) else { return false };
+                let same = *place == *from;
+                place.copy_from_slice(to);
+                same
             }
             Self::Set { at, set } if EXFAT && at.sector == sector => put_set(page, at.offset, set),
             Self::Extent { at, extent } if EXFAT && at.sector == sector => change_extent(page, at.offset, extent),

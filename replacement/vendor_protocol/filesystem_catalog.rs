@@ -238,6 +238,8 @@ fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut
 
 /// The camera's first photo writer takes FAT cards alone.
 pub(crate) const EXFAT:bool=!cfg!(card_writer)||cfg!(card_exfat);
+/// The camera's photo writer takes no clip.
+pub(crate) const CLIPS:bool=!cfg!(card_writer)||cfg!(card_clips);
 /// What a search does with an exFAT entry set that contradicts itself.
 enum Damaged<'a> {
     /// The set still owns its clusters and may hold the name.

@@ -27,7 +27,7 @@ _VARIANTS = {
 
 _FILE_CODE = [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["card", "catalog", "exfat", "exfat_save", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
+    for name in ["card", "catalog", "clip", "exfat", "exfat_save", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
 ]
 
 # The create with the owned writer below it for pictures on FAT cards.
