@@ -642,7 +642,8 @@ main = getArgs >>= \arguments -> case arguments of
           | state <- take 1 (concatMap unstarted (take 1 starts)), which <- [1, 2, 3 :: Word32], refused <- [1 .. 16] ]
         readoutClosed = [Trial ("readout-closed-" ++ show at ++ "-" ++ show value) (putAt (at - stateAt) (word value) state) [live ReadoutPicture 0 0 [0, 0], live StopReadoutPair 0 0 [0, 0], live StartReadoutPair 0 1 (pictureBuffers 3 1), live ReadoutPicture 0 0 [0, 0]]
           | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x1698a50, 2), (0x169953c, 36), (0x1698a50 + 0xabc, 1), (0x1698a50 + 0x300, 1), (0x1698a50 + 0x300, 3), (0x1698a50 + 0x300, 4)]]
-        -- FAULTS may name prefixes after a colon, with commas between them; then only the trials of those names run.
+        -- FAULTS is a number, or @ and the addresses of the words in hex with + between them. It may name prefixes after a
+        -- colon, with commas between them; then only the trials of those names run.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
         prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
         trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
@@ -674,8 +675,13 @@ main = getArgs >>= \arguments -> case arguments of
         spread = concat (transpose (chunks 23 (reverse (zip [0 :: Int ..] (map snd results)))))
         reaching = foldl' (\seen (index, took) -> foldl' (\known at -> M.insertWith (\_ others -> if length others < 120 then index : others else others) at [index] known) seen (S.toList took)) M.empty spread
         places = filter ((`M.member` reaching) . fst) (ownedWords probe)
-        wanted = read faultCount :: Int
-        chosen = [places !! (index * length places `div` wanted) | and good, index <- [0 .. wanted - 1], not (null places)]
+        aimed = case faultCount of
+          '@' : addresses -> Just [read ("0x" ++ address) :: Word32 | address <- words (map (\letter -> if letter == '+' then ' ' else letter) addresses)]
+          _ -> Nothing
+        wanted = maybe (read faultCount) length aimed :: Int
+        chosen = case aimed of
+          Just addresses -> filter ((`elem` addresses) . fst) places
+          Nothing -> [places !! (index * length places `div` wanted) | and good, index <- [0 .. wanted - 1], not (null places)]
         noticing _ [] = pure False
         noticing run' (some : more) = do
           seen <- run' some
