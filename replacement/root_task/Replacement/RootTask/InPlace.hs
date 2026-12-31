@@ -31,6 +31,7 @@ module Replacement.RootTask.InPlace
   , imageLevels
   , imageOutputs
   , imageParameters
+  , imagePage11
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -330,6 +331,17 @@ imageParameters = Unit
   , unitPointers = [(0x10896d4, 0x692f14), (0x13ffad0, 0x694004)]
   , unitExcludes = []
   , unitStack = [StackLimit (unitEntries imageParameters) 638] }
+
+-- | The block at @0xfff11000@ (`//replacement/image_page_11:in-place-image`), with stock's setters that only its bodies call.
+imagePage11 :: Unit
+imagePage11 = Unit
+  { unitCode = [(0x6707a0, 0x670810), (0x670860, 0x671118), (0x671204, 0x671300), (0x671450, 0x6717d0), (0x671934, 0x671994), (0x6719e0, 0x671aa8), (0xee8e88, 0xee92e4)]
+  , unitState = [(0x169b3b4, 0x169b3f4)]
+  , unitEntries = [0xee8e88, 0xee8eb8, 0xee9248, 0xee9280, 0xee92d0]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = []
+  , unitExcludes = []
+  , unitStack = [StackLimit (unitEntries imagePage11) 638] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

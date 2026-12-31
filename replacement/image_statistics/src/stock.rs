@@ -248,8 +248,11 @@ extern "C" fn xm1_image_statistics_stop_channel(handle: Handle) -> i32 { answer(
 
 #[no_mangle]
 extern "C" fn xm1_image_statistics_interrupt() {
-    for callback in channels::serve(&mut camera()).into_iter().flatten() {
+    let tell = |callback: Option<Callback>| if let Some(callback) = callback {
         // SAFETY: a caller of `xm1_image_statistics_start_channel` gave the address of its function.
         unsafe { transmute::<usize, extern "C" fn()>(callback.get() as usize)() };
-    }
+    };
+    let [first, second] = channels::serve(&mut camera());
+    tell(first);
+    tell(second);
 }

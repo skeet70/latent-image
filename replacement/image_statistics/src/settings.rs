@@ -102,10 +102,10 @@ impl ColourMatrix {
     pub(crate) fn write(&self, isp: &mut impl Isp) -> Result<(), Error> {
         let rows = [self.first.words()?, self.second.words()?, self.third.words()?, self.fourth.words()?];
         // Stock's order: the levels of the switched rows before the plain row's.
-        for row in [0, 2, 3, 1] { write(isp, ROWS[row], rows[row][0]); }
-        for pair in [1, 2] {
-            for (row, words) in ROWS.into_iter().zip(&rows) { write(isp, row + 4 * pair as u16, words[pair]); }
-        }
+        let [first, second, third, fourth] = ROWS;
+        for (row, words) in [(first, &rows[0]), (third, &rows[2]), (fourth, &rows[3]), (second, &rows[1])] { write(isp, row, words[0]); }
+        for (row, [_, terms, _]) in ROWS.into_iter().zip(&rows) { write(isp, row + 4, *terms); }
+        for (row, [_, _, terms]) in ROWS.into_iter().zip(&rows) { write(isp, row + 8, *terms); }
         Ok(())
     }
     pub(crate) fn read(isp: &mut impl Isp) -> Self {

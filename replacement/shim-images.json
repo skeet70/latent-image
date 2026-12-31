@@ -926,6 +926,20 @@
       "expected_sha256": "101b84c0abaa5f54df88d4948163e11cb31b35b992e6d83fd1491071a3a65ded"
     },
     {
+      "id": "//replacement/image_page_11:in-place-image",
+      "elf": "replacement/image_page_11/in-place-image.elf",
+      "units": [
+        "image_page_11"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_page_11/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "7ee5f1da08058ef2544dd8522cba315a285f8d525d455e57b0d00a59150a2c3a"
+    },
+    {
       "id": "//replacement/image_parameters:in-place-image",
       "elf": "replacement/image_parameters/in-place-image.elf",
       "units": [
@@ -984,7 +998,7 @@
         "xm1_image_statistics_enter_critical",
         "xm1_image_statistics_leave_critical"
       ],
-      "expected_sha256": "45705cd52387a638894aba07d6e8efbb58c199674f453596f4b17756e42c25c4"
+      "expected_sha256": "862eaf60c71cea7c5e96c264f5e90fe0e18ecd92a15a8eecea55474c098e92b8"
     },
     {
       "id": "//replacement/input_driver:in-place-image",

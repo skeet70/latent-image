@@ -64,6 +64,7 @@ MEMORY
 
 SECTIONS
 {
+  .panics : { *(.text.*panicking*) } > SHARED
   .start_up : { KEEP(*(.text.xm1_image_statistics_start_up)) } > START_UP
   .acquire : { KEEP(*(.text.xm1_image_statistics_acquire)) } > ACQUIRE
   .release : { KEEP(*(.text.xm1_image_statistics_release)) } > RELEASE
@@ -168,4 +169,5 @@ ASSERT(xm1_image_statistics_close_channel == 0x67b800, "close_channel moved")
 ASSERT(xm1_image_statistics_start_channel == 0x67b878, "start_channel moved")
 ASSERT(xm1_image_statistics_stop_channel == 0x67ba44, "stop_channel moved")
 ASSERT(xm1_image_statistics_interrupt == 0x67bfdc, "interrupt moved")
+ASSERT(SIZEOF(.panics) == 0, "a panic path")
 ASSERT(SIZEOF(.forbidden) == 0, "initialized writable data")

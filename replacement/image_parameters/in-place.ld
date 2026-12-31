@@ -75,6 +75,7 @@ MEMORY
 
 SECTIONS
 {
+  .panics : { *(.text.*panicking*) } > SHARED
   .pack_0 : { KEEP(*(.text.xm1_image_parameters_pack_0)) } > PACK_0
   .pack_1 : { KEEP(*(.text.xm1_image_parameters_pack_1)) } > PACK_1
   .pack_2 : { KEEP(*(.text.xm1_image_parameters_pack_2)) } > PACK_2
@@ -158,4 +159,5 @@ ASSERT(xm1_image_parameters_mark_28 == 0xd5e474, "mark_28 moved")
 ASSERT(xm1_image_parameters_mark_29 == 0xd5e4a0, "mark_29 moved")
 ASSERT(xm1_image_parameters_mark_30 == 0xd5e50c, "mark_30 moved")
 ASSERT(xm1_image_parameters_mark_last_30 == 0xd5e538, "mark_last_30 moved")
+ASSERT(SIZEOF(.panics) == 0, "a panic path")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data")

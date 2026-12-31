@@ -47,6 +47,7 @@ MEMORY
 
 SECTIONS
 {
+  .panics : { *(.text.*panicking*) } > WRITE_SECONDARY_GEOMETRY
   .acquire : { KEEP(*(.text.xm1_image_outputs_acquire)) } > ACQUIRE
   .release : { KEEP(*(.text.xm1_image_outputs_release)) } > RELEASE
   .reset_all : { KEEP(*(.text.xm1_image_outputs_reset_all)) } > RESET_ALL
@@ -117,4 +118,5 @@ ASSERT(xm1_image_outputs_stop_channel == 0x673db8, "stop_channel moved")
 ASSERT(xm1_image_outputs_reset == 0x673f1c, "reset moved")
 ASSERT(xm1_image_outputs_first_interrupt == 0x674254, "first_interrupt moved")
 ASSERT(xm1_image_outputs_second_interrupt == 0x674290, "second_interrupt moved")
+ASSERT(SIZEOF(.panics) == 0, "a panic path")
 ASSERT(SIZEOF(.forbidden) == 0, "initialized writable data")

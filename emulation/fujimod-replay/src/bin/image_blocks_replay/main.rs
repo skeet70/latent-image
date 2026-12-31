@@ -11,11 +11,12 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 mod input;
 mod levels;
 mod outputs;
+mod page_11;
 mod parameters;
 mod statistics;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
+const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11 IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
 const IMAGE4: u32 = 0x61c400;
 const IMAGE5: u32 = 0xbf1a00;
 const RETURN: u32 = 0xe12fff1e;
@@ -522,7 +523,7 @@ fn report() -> Result<bool> {
         [block, image4, image5, link, output, recorded] => (block, [image4, image5], link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
-    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, _ => return Err(USAGE.into()) };
+    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, _ => return Err(USAGE.into()) };
     let stock: Stock = [(IMAGE4, read(&PathBuf::from(images[0]))?), (IMAGE5, read(&PathBuf::from(images[1]))?)];
     let link = read(&PathBuf::from(link))?;
     let state = block.state.iter().map(|(address, bytes)| (*address, address + *bytes as u32));

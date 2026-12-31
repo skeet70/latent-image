@@ -83,6 +83,7 @@ MEMORY
 
 SECTIONS
 {
+  .panics : { *(.text.*panicking*) } > SHARED
   .acquire : { KEEP(*(.text.xm1_image_input_acquire)) } > ACQUIRE
   .release : { KEEP(*(.text.xm1_image_input_release)) } > RELEASE
   .stop_all : { KEEP(*(.text.xm1_image_input_stop_all)) } > STOP_ALL
@@ -216,4 +217,5 @@ ASSERT(xm1_image_routes_write_sync == 0xef1e68, "routes: write_sync moved")
 ASSERT(xm1_image_routes_write_sensor_format == 0xef1f94, "routes: write_sensor_format moved")
 ASSERT(xm1_image_routes_set_format_bit4 == 0xef20b4, "routes: set_format_bit4 moved")
 ASSERT(xm1_image_routes_set_line_length == 0xef2114, "routes: set_line_length moved")
+ASSERT(SIZEOF(.panics) == 0, "a panic path")
 ASSERT(SIZEOF(.forbidden) == 0, "initialized writable data")

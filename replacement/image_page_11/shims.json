@@ -1,0 +1,36 @@
+{
+  "unit": "image_page_11",
+  "summary": "The block at 0xfff11000 over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-page-11-01",
+      "shim": "The `xm1_image_page_11_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's readout control at 0x1003ad0, 0x1003c5c, 0x100937c and 0x100965c in image 5",
+      "owned": "partly",
+      "removal": "the readout control is owned and uses `block`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_page_11:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_page_11_configure",
+            "xm1_image_page_11_prepare",
+            "xm1_image_page_11_reset",
+            "xm1_image_page_11_start",
+            "xm1_image_page_11_stop"
+          ],
+          "contract": "replacement/image_page_11/in-place.ld",
+          "requirement": "Every entry stock callers branch to. No caller has a use for a result."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

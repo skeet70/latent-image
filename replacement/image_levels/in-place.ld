@@ -45,6 +45,7 @@ MEMORY
 
 SECTIONS
 {
+  .panics : { *(.text.*panicking*) } > LOAD_CURVES
   .acquire : { KEEP(*(.text.xm1_image_levels_acquire)) } > ACQUIRE
   .release : { KEEP(*(.text.xm1_image_levels_release)) } > RELEASE
   .reset : { KEEP(*(.text.xm1_image_levels_reset)) } > RESET
@@ -117,4 +118,5 @@ ASSERT(xm1_image_levels_write_second_extent == 0x6882f4, "write_second_extent mo
 ASSERT(xm1_image_levels_load_rotated == 0x688730, "load_rotated moved")
 ASSERT(xm1_image_levels_load_first_tables == 0x6889f0, "load_first_tables moved")
 ASSERT(xm1_image_levels_load_second_tables == 0x688c44, "load_second_tables moved")
+ASSERT(SIZEOF(.panics) == 0, "a panic path")
 ASSERT(SIZEOF(.forbidden) == 0, "initialized writable data")

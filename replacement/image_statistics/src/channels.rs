@@ -136,7 +136,9 @@ pub(crate) fn stop(board: &mut impl Board, handle: Handle) -> Result<(), Error> 
     rested
 }
 
-/// Takes the interrupt of both channels, and gives the callers to tell.
+/// Takes the interrupt of both channels, and gives the callers to tell. Inlined, its registers would
+/// lie on the interrupt stack under the callers.
+#[inline(never)]
 pub(crate) fn serve(board: &mut impl Board) -> [Option<Callback>; Channel::COUNT] {
     let callbacks = Channel::ALL.map(|channel| board.callback(channel));
     for channel in Channel::ALL {
