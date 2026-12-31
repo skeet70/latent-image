@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn uc_open(architecture: c_int, mode: c_int, engine: *mut *mut c_void) -> c_int;
     fn uc_close(engine: *mut c_void) -> c_int;
     fn uc_mem_map(engine: *mut c_void, address: u64, size: usize, permissions: u32) -> c_int;
+    fn uc_mem_map_ptr(engine: *mut c_void, address: u64, size: usize, permissions: u32, memory: *mut c_void) -> c_int;
     fn uc_mmio_map(
         engine: *mut c_void,
         address: u64,
@@ -45,6 +46,7 @@ const STACK: u32 = 0x701f_0000;
 const MOST_INSTRUCTIONS: usize = 40_000_000;
 
 const PAGE: u32 = 0x1000;
+const UNCACHED: u32 = 0x4000_0000;
 
 #[derive(Debug)]
 pub struct Fault(pub String);
@@ -59,6 +61,10 @@ pub struct DeviceWrite {
 #[derive(Default)]
 struct Devices {
     registers: BTreeMap<u32, u32>,
+    /// Bits that read as set whatever was written.
+    always: BTreeMap<u32, u32>,
+    /// Goes on by one with each reading.
+    counter: Option<u32>,
     writes: Vec<DeviceWrite>,
 }
 
@@ -100,11 +106,16 @@ impl Coverage {
     }
 }
 
+/// Unicorn maps memory from page borders on.
+#[repr(align(4096))]
+struct Page([u8; PAGE as usize]);
+
 pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
     callees: Vec<Box<Callee>>,
+    memory: Vec<Box<[Page]>>,
     pub(crate) coverage: Rc<RefCell<Coverage>>,
 }
 
@@ -122,7 +133,13 @@ unsafe extern "C" fn cover(_: *mut c_void, address: u64, _: u32, coverage: *mut 
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
     let page = unsafe { &*page.cast::<DevicePage>() };
-    page.devices.borrow().registers.get(&(page.base + offset as u32)).copied().unwrap_or(0).into()
+    let address = page.base + offset as u32;
+    let mut devices = page.devices.borrow_mut();
+    if devices.counter == Some(address) {
+        *devices.registers.entry(address).or_insert(0) += 1;
+    }
+    let value = devices.registers.get(&address).copied().unwrap_or(0);
+    (value | devices.always.get(&address).copied().unwrap_or(0)).into()
 }
 
 unsafe extern "C" fn write_device(_: *mut c_void, offset: u64, _: c_uint, value: u64, page: *mut c_void) {
@@ -141,7 +158,7 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), callees: Vec::new(), coverage: Rc::default() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), callees: Vec::new(), memory: Vec::new(), coverage: Rc::default() };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
@@ -168,6 +185,23 @@ impl Stock {
         self.pages.push(page);
     }
 
+    pub fn hold_bits(&self, address: u32, bits: u32) {
+        self.devices.borrow_mut().always.insert(address, bits);
+    }
+
+    pub fn count_readings(&self, address: u32) {
+        self.devices.borrow_mut().counter = Some(address);
+    }
+
+    /// Beside the memory that [`Self::new`] gives, zeroed, and the same through both views. In whole pages.
+    pub fn add_memory(&mut self, base: u32, bytes: usize) {
+        let mut memory = unsafe { Box::<[Page]>::new_zeroed_slice(bytes / PAGE as usize).assume_init() };
+        for view in [0, UNCACHED] {
+            sound(unsafe { uc_mem_map_ptr(self.engine, (view + base).into(), bytes, 7, memory.as_mut_ptr().cast()) });
+        }
+        self.memory.push(memory);
+    }
+
     pub fn set_register(&self, address: u32, value: u32) {
         self.devices.borrow_mut().registers.insert(address, value);
     }
@@ -183,7 +217,7 @@ impl Stock {
     /// The function then is `result`, and leaves nothing else in the registers that a call may change.
     pub fn stand_in(&mut self, function: u32, result: fn(&Stock) -> u32) {
         self.write_words(function, &[0xe12f_ff1e]);
-        let machine = Stock { engine: self.engine, devices: self.devices.clone(), pages: Vec::new(), callees: Vec::new(), coverage: self.coverage.clone() };
+        let machine = Stock { engine: self.engine, devices: self.devices.clone(), pages: Vec::new(), callees: Vec::new(), memory: Vec::new(), coverage: self.coverage.clone() };
         let callee = Box::new(Callee { machine: ManuallyDrop::new(machine), result });
         self.hook(function, function, enter_callee as *const c_void, (&raw const *callee).cast_mut().cast());
         self.callees.push(callee);

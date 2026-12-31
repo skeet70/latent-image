@@ -1,0 +1,12 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Stock's functions and the memory it shares with the task."},
+    {"path": "src/messages.rs", "reason": "The writer's C entries, the machine's messages, and the task's one place in memory."},
+    {"path": "src/devices.rs", "reason": "Registers, interrupts, and stock's serial, copy and cache functions."},
+    {"path": "src/card.rs", "reason": "Stock's file service."},
+    {"path": "src/tags.rs", "reason": "Stock's thumbnail and header code, and the header it writes."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

@@ -13,6 +13,7 @@ struct Chip {
     registers: RefCell<BTreeMap<u32, u32>>,
     memory: RefCell<BTreeMap<u32, u8>>,
     cleaned: Cell<bool>,
+    commands: RefCell<Vec<u32>>,
 }
 
 impl Chip {
@@ -34,6 +35,9 @@ impl Port for &Chip {
         const PICTURE: u32 = 0b11 << 14;
         if register == register::COMMAND && value & PICTURE != 0 {
             assert!(self.cleaned.take(), "the engine gets what memory held before");
+        }
+        if register == register::COMMAND {
+            self.commands.borrow_mut().push(value);
         }
         self.set(register, value);
     }
@@ -122,4 +126,41 @@ fn a_silent_engine_is_reset() {
     let FinishStep::Busy(finishing) = coder.finish().interrupt() else { panic!("no notice came") };
     finishing.abandon();
     assert_eq!(chip.get(register::COMMAND), RESET);
+}
+
+#[test]
+fn the_end_starts_the_last_picture_again() {
+    const PICTURES: [Register; 3] = [Register(0xfff6_0400), Register(0xfff6_0404), Register(0xfff6_0408)];
+    let source = Source([BusAddress(0x10), BusAddress(0x20), BusAddress(0x30)]);
+    let chip = Chip::default();
+    let (coder, ..) = code(&chip, 0, &stream(&FIRST));
+    chip.set(register::OFFSET, 0);
+    let CodingStep::Done { coder, .. } = coder.code(source).interrupt() else { panic!("the picture is ready") };
+    for register in PICTURES {
+        chip.set(register, 0);
+    }
+    chip.commands.borrow_mut().clear();
+    chip.set(register::NOTICES, 0);
+    coder.finish();
+    assert_eq!(*chip.commands.borrow(), [1 << 13, 1 << 15]);
+    assert_eq!(PICTURES.map(|register| chip.get(register)), [0x10, 0x20, 0x30]);
+}
+
+#[test]
+fn an_engine_that_has_finished_is_not_started_again() {
+    let chip = Chip::default();
+    let (coder, ..) = code(&chip, 0, &stream(&FIRST));
+    chip.commands.borrow_mut().clear();
+    chip.set(register::NOTICES, 1 << 15);
+    coder.finish();
+    assert_eq!(*chip.commands.borrow(), [1 << 13]);
+}
+
+#[test]
+fn an_end_without_a_picture_starts_none() {
+    let chip = Chip::default();
+    let coder = Coder::start(&chip, Format::new(Size::Vga, Rate::Thirty).unwrap(), 2979, BANKS);
+    chip.commands.borrow_mut().clear();
+    coder.finish();
+    assert_eq!(*chip.commands.borrow(), [1 << 13]);
 }

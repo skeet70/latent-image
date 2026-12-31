@@ -40,6 +40,9 @@ const FINISH: u32 = 1 << 13;
 const DECODE: u32 = 1 << 14;
 const CODE: u32 = 1 << 15;
 
+/// In [`NOTICES`].
+const FINISHED: u32 = 0b101 << 13;
+
 const BANKS_ON: u32 = 0b111 << 2;
 const IN_USE: u32 = 1 << 5;
 
@@ -236,6 +239,7 @@ pub struct Coder<P> {
     format: Format,
     banks: Banks,
     sets: Option<ParameterSets>,
+    last: Option<Source>,
 }
 
 pub struct Coding<P> {
@@ -273,18 +277,23 @@ impl<P: Port> Coder<P> {
         port.write(Register(0xfff6_0440), 0);
         port.write(BANKS, BANKS_ON);
         port.write(NOTICES, 0xffd6);
-        Self { port, format, banks, sets: None }
+        Self { port, format, banks, sets: None, last: None }
     }
 
     pub fn code(mut self, source: Source) -> Coding<P> {
+        self.set_picture(source);
+        self.last = Some(source);
+        let (bank, offset) = position(&mut self.port);
+        command(&mut self.port, CODE);
+        Coding { coder: self, bank, offset, crossed: false }
+    }
+
+    fn set_picture(&mut self, source: Source) {
         let kept = self.port.read(BLOCKS) & !0xfffe;
         self.port.write(BLOCKS, kept | blocks(self.format) << 1);
         for (index, address) in source.0.into_iter().enumerate() {
             self.port.write(Register(PICTURES + 4 * index as u32), address.0);
         }
-        let (bank, offset) = position(&mut self.port);
-        command(&mut self.port, CODE);
-        Coding { coder: self, bank, offset, crossed: false }
     }
 
     pub fn release(&mut self, bank: Bank) {
@@ -297,6 +306,13 @@ impl<P: Port> Coder<P> {
 
     pub fn finish(mut self) -> Finishing<P> {
         self.port.write(COMMAND, FINISH);
+        // Stock's order: the clip does not get this picture, and an engine that has finished is not started again.
+        if let Some(source) = self.last {
+            self.set_picture(source);
+            if self.port.read(NOTICES) & FINISHED == 0 {
+                command(&mut self.port, CODE);
+            }
+        }
         Finishing(self.port)
     }
 

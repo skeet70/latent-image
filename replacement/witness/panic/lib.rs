@@ -61,6 +61,7 @@ pub enum Unit {
     PanelTask = 0x2a,
     SilentSound = 0x2b,
     FaceSearch = 0x2c,
+    MovieTask = 0x2f,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,

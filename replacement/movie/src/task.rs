@@ -199,6 +199,16 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         self.clip.end()
     }
 
+    /// A notice or [`Event::EngineLate`] has to follow.
+    pub const fn waits_for_engine(&self) -> bool {
+        matches!(self.engine, Engine::Coding(_) | Engine::Finishing(_))
+    }
+
+    /// A piece or [`Event::SoundLate`] has to follow.
+    pub const fn waits_for_sound(&self) -> bool {
+        self.sound.is_some()
+    }
+
     pub fn event(&mut self, event: Event) {
         match event {
             Event::Start => self.devices.make_thumbnail(),
