@@ -55,7 +55,8 @@ pub struct Readout {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Exposure {
-    _0: [u32; 3],
+    pub mode: SensorMode,
+    _0: [u32; 2],
     pub aperture_index: u32,
     _1: [u32; 3],
     pub aperture_position: u16,
@@ -145,6 +146,8 @@ pub trait Services {
     fn sensor_mode(&self) -> SensorMode;
     /// Whether `mode` is one of the seven that the extra stages cannot use.
     fn mode_is_extended(&self, mode: SensorMode) -> bool;
+    /// Whether a frame begins before the last one has ended.
+    fn mode_overlaps(&self, mode: SensorMode) -> bool;
     fn frame_time(&self, mode: SensorMode) -> Option<u32>;
     fn readout(&self) -> Readout;
     fn set_readout(&self, readout: &Readout);

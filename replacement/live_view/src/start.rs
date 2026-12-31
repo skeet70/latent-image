@@ -105,12 +105,13 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     /// Message `0x4004`: the view while the shutter button is half pressed. Its readout starts with the first field.
     ///
-    /// Refused for the dial position Sport, whose frames overlap in sensor mode 21: `metered` is not called, and live view runs on.
+    /// Refused for the dial position Sport, whose frames may overlap in sensor mode 21: live view runs on, and `metered` is told so. The
+    /// sender waits for that before it takes a release.
     pub fn start_metered(&self, request: &MeteredRequest) {
         let (state, services) = (self.state, &self.services);
         if request.configuration.channel.overlapped.get() != 0 {
             self.count_refusal();
-            return self.resume();
+            return self.resume(request.metered.get());
         }
         self.take(&request.configuration);
         state.at_4f0c.iter().for_each(|word| word.set(0));
@@ -145,9 +146,14 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         count.set(count.get().saturating_add(1));
     }
 
-    /// Live view again as it was before the last stop, with what the controller was told meanwhile. Nobody is told that it runs.
-    fn resume(&self) {
+    /// Live view again as it was before the last stop, with what the controller was told meanwhile.
+    fn resume(&self, started: Callback) {
         let state = self.state;
+        let mut exposure = self.services.exposure();
+        if self.services.mode_overlaps(exposure.mode) {
+            exposure.mode = SensorMode::METERED;
+            self.services.set_exposure(&exposure);
+        }
         let readout = self.services.readout();
         state.channel.processing_option.set(readout.processing_option);
         state.channel.scan_limit.set(readout.scan_limit);
@@ -157,7 +163,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         for (kind, told) in state.settings.record_kinds.iter().zip(readout.record_kinds) { kind.set(told); }
         state.view.record_kind.set(readout.record_kind);
         self.begin(&Beginning {
-            at_462c: state.saved_462c.get(), at_4634: state.saved_4634.get(), at_58: state.saved_callback_58.get(), started: Callback(0),
+            at_462c: state.saved_462c.get(), at_4634: state.saved_4634.get(), at_58: state.saved_callback_58.get(), started,
             second_output: state.second_output.get(), scaler_busy: state.scaler_busy.get(),
         });
     }

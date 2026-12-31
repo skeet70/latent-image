@@ -79,7 +79,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
                 self.report_stopped();
             }
             Phase::STARTING => {
-                self.report_started(CUT_OFF);
+                services.call(self.callbacks.started.get(), CUT_OFF);
                 self.end_view();
             }
             Phase::RUNNING | Phase::METERED_RUNNING => self.end_view(),
@@ -143,11 +143,6 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         });
         state.shown.set(NO_BUFFER);
         state.phase.set(Phase::IDLE);
-    }
-
-    pub(crate) fn report_started(&self, result: i32) {
-        let started = self.callbacks.started.get();
-        if started != Callback(0) { self.services.call(started, result); }
     }
 
     fn report_stopped(&self) {

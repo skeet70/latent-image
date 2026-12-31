@@ -7,6 +7,7 @@ xm1_stock_current_task = 0x723cb8;
 xm1_stock_send = 0x72503c;
 xm1_stock_sensor_mode = 0xedb590;
 xm1_stock_mode_is_extended = 0xef6884;
+xm1_stock_mode_overlaps = 0xef663c;
 xm1_stock_get_readout = 0xed8b10;
 xm1_stock_set_readout = 0xed8b6c;
 xm1_stock_stamp_readout = 0xedb51c;

@@ -19,6 +19,7 @@ extern "C" {
 
     fn xm1_stock_sensor_mode() -> SensorMode;
     fn xm1_stock_mode_is_extended(mode: SensorMode) -> u32;
+    fn xm1_stock_mode_overlaps(mode: SensorMode) -> u32;
     fn xm1_stock_get_readout(readout: *mut Readout);
     fn xm1_stock_set_readout(readout: *const Readout) -> i32;
     fn xm1_stock_stamp_readout(readout: *mut Readout, scene: u32);
@@ -153,6 +154,7 @@ impl Services for Stock {
 
     fn sensor_mode(&self) -> SensorMode { unsafe { xm1_stock_sensor_mode() } }
     fn mode_is_extended(&self, mode: SensorMode) -> bool { unsafe { xm1_stock_mode_is_extended(mode) != 0 } }
+    fn mode_overlaps(&self, mode: SensorMode) -> bool { unsafe { xm1_stock_mode_overlaps(mode) != 0 } }
     fn frame_time(&self, mode: SensorMode) -> Option<u32> {
         xm1_exposure::stock::timing().frame_time(ProfileHandle(mode.0), xm1_exposure::stock::programmed_lines)
     }

@@ -233,9 +233,12 @@ const REDUCTION_STATES: [u32; 4] = [0, 13, 21, 23];
 /// The byte in the message of a start that asks for overlapping frames, and where ours counts the half presses refused for it.
 const OVERLAPPED: u32 = 0x9d;
 const REFUSED: u32 = STATE + 0x44bd;
+/// The function to be told, in the message of a half press and of a start.
+const METERED_ANSWER: u32 = 0xcc;
+const STARTED_ANSWER: u32 = 0xc4;
 /// Where each part of a start's message lies in the state after a stop, with its bytes, and then in the controller's readout.
-const HELD_CONFIGURATION: [(u32, u32, usize); 12] = [(0x0, STATE + 0x4468, 0x10), (0x10, STATE + 0x44a0, 0x18), (0x28, STATE + 0x44c0, 0x10), (0x38, STATE + 0x44d8, 0x10), (0x48, STATE + 0x44ec, 0x38), (0x80, STATE + 0x4528, 0x38),
-    (0xb8, STATE + 0x4c50, 4), (0xbc, STATE + 0x4c58, 4), (0xc0, STATE + 0x4c60, 4), (0xc8, STATE + 0x4630, 4), (0xcc, STATE + 0x4668, 4), (0xc4, 0x16fe9bc, 4)];
+const HELD_CONFIGURATION: [(u32, u32, usize); 11] = [(0x0, STATE + 0x4468, 0x10), (0x10, STATE + 0x44a0, 0x18), (0x28, STATE + 0x44c0, 0x10), (0x38, STATE + 0x44d8, 0x10), (0x48, STATE + 0x44ec, 0x38), (0x80, STATE + 0x4528, 0x38),
+    (0xb8, STATE + 0x4c50, 4), (0xbc, STATE + 0x4c58, 4), (0xc0, STATE + 0x4c60, 4), (0xc8, STATE + 0x4630, 4), (0xcc, STATE + 0x4668, 4)];
 const TOLD: [(u32, u32, usize); 7] = [(0x80, 0x10, 4), (0xb4, 0xc4, 2), (0x48, 0x14, 4), (0x54, 0x5c, 4), (0x5c, 0x64, 4), (0x60, 0x68, 8), (0x24, 0x9c, 4)];
 const READOUT: u32 = 0x1699584;
 
@@ -251,9 +254,13 @@ fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) 
     let mut press = varied(event, pieces, seed);
     held(&mut press.before, pieces, PAYLOAD + OVERLAPPED, 1)[0] = 1;
     held(&mut press.before, pieces, REFUSED, 1)[0] = [0, 7, u8::MAX][seed as usize % 3];
-    // Nobody is told that live view runs again.
-    held(&mut press.before, pieces, 0x16fe9bc, 4).fill(0);
+    let metered = [0x44, 0x03, 0x00, 0x60];
+    held(&mut press.before, pieces, PAYLOAD + METERED_ANSWER, 4).copy_from_slice(&metered);
+    let overlapping = seed % 4 == 0;
+    if overlapping { held(&mut press.before, pieces, MODE, 4).copy_from_slice(&21u32.to_le_bytes()); }
     let mut start = press.clone();
+    if overlapping { held(&mut start.before, pieces, MODE, 4).copy_from_slice(&20u32.to_le_bytes()); }
+    held(&mut start.before, pieces, PAYLOAD + STARTED_ANSWER, 4).copy_from_slice(&metered);
     start.entry = Entry::Message(START);
     for (part, from, count) in HELD_CONFIGURATION.into_iter().chain(TOLD.map(|(part, from, count)| (part, READOUT + from, count))) {
         let bytes = held(&mut start.before, pieces, from, count).to_vec();

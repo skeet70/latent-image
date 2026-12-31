@@ -75,7 +75,10 @@ codes! {
     ScalerState(u32) { READY = 1, REFILLING = 3, }
 }
 codes! {
-    SensorMode(u32) {}
+    SensorMode(u32) {
+        /// Of the half press.
+        METERED = 20,
+    }
 }
 codes! {
     /// What the display shows after a stop.
