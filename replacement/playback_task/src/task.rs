@@ -377,6 +377,7 @@ pub struct Task {
     file: Option<File>,
     erase: Erase,
     numbering: Numbering,
+    listing: Listing,
     /// Stock's way out or another output, until the erase has ended.
     later: Option<Message>,
     decoding: Option<(RequestNumber, Start)>,
@@ -393,6 +394,25 @@ pub struct Task {
 
 /// Marks the number of a picture that the owned interface chose by its place.
 const OWN: u32 = 1 << 31;
+
+/// How often the card was listed. A place holds another picture after each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Listing(u8);
+impl Listing {
+    const PLACE_BITS: u32 = 24;
+
+    fn next(self) -> Self {
+        Self((self.0 + 1) % 128)
+    }
+    fn picture(self, place: u32) -> PictureId {
+        PictureId(OWN | u32::from(self.0) << Self::PLACE_BITS | place)
+    }
+}
+
+/// `None` for a picture that stock chose.
+fn place_of(PictureId(picture): PictureId) -> Option<u32> {
+    (picture & OWN != 0).then_some(picture & ((1 << Listing::PLACE_BITS) - 1))
+}
 
 fn reset_done(request: RequestNumber, device: Device, port: &impl Port) -> Event {
     Event::Answer(request, Answer::Reset(if port.lost(device) { Err(Lost) } else { Ok(()) }))
@@ -424,6 +444,7 @@ impl Task {
             file: None,
             erase: Erase::new(),
             numbering: Numbering(0),
+            listing: Listing(0),
             later: None,
             decoding: None,
             decoder_held: false,
@@ -636,13 +657,14 @@ impl Task {
     }
 
     fn listed_anew(&mut self, port: &mut impl Port) {
+        self.listing = self.listing.next();
         self.erase.listed();
         self.state.pictures = port.pictures();
         match (self.state.pictures.checked_sub(1), self.grid) {
             (None, _) => {
                 self.grid = None;
                 self.state = State { command: self.state.command, screen: Screen::Loading, ..State::NOTHING };
-                let empty = Page { grid: Grid::Nine, first: PictureId(OWN), pictures: 0 };
+                let empty = Page { grid: Grid::Nine, first: self.listing.picture(0), pictures: 0 };
                 self.run(Event::Command(Command::ShowPage(empty)), port);
             }
             (Some(last), None) => self.single(self.state.place.min(last), port),
@@ -715,7 +737,7 @@ impl Task {
     fn single(&mut self, place: u32, port: &mut impl Port) {
         self.grid = None;
         self.state.place = place;
-        self.picture = PictureId(OWN | place);
+        self.picture = self.listing.picture(place);
         self.run(Event::Command(Command::Show(self.picture)), port);
     }
 
@@ -729,7 +751,7 @@ impl Task {
             self.state.load();
             (self.state.cells, self.state.first) = (cells, first);
             let pictures = (self.state.pictures - first).min(cells) as u8;
-            self.run(Event::Command(Command::ShowPage(Page { grid, first: PictureId(OWN | first), pictures })), port);
+            self.run(Event::Command(Command::ShowPage(Page { grid, first: self.listing.picture(first), pictures })), port);
         }
         self.state.name = self.names[(place - first) as usize];
     }
@@ -793,10 +815,10 @@ impl Task {
 
     fn start(&mut self, action: Action, port: &mut impl Port) -> Option<Event> {
         match action {
-            Action::Read(request, PictureId(picture)) if picture & OWN != 0 => {
+            Action::Read(request, picture) if place_of(picture).is_some() => {
                 (self.photo, self.shown) = (None, None);
                 self.file = Some(File { request, part: Part::Head, step: Reading::Finding });
-                port.find(picture & !OWN, self.grid.is_none());
+                port.find(place_of(picture)?, self.grid.is_none());
                 None
             }
             Action::Read(request, _) => {
@@ -883,8 +905,8 @@ impl Task {
                 self.mark_zoom(None, port);
                 self.answer_stock(Notice::CannotDisplay, port);
             }
-            Report::CellFailed(PictureId(picture), failure) => {
-                let cell = (picture & !OWN) - self.state.first;
+            Report::CellFailed(picture, failure) => {
+                let Some(cell) = place_of(picture).and_then(|place| place.checked_sub(self.state.first)) else { return };
                 self.state.failed[cell as usize / 32] |= 1 << (cell % 32);
                 self.state.reason = failure.into();
             }

@@ -880,7 +880,9 @@ fn only_the_answer_to_its_own_question_erases_the_picture_on_the_display() {
     assert_eq!(camera.port.files.len(), 25);
 
     erase(&mut camera, 5, THIS);
+    let decoded = camera.port.decoded.len();
     let end = erase(&mut camera, 6, YES(5));
+    assert!(camera.port.decoded.len() > decoded, "the erased picture stays on the display");
     assert_eq!((stage(end), end.pictures, end.erased), ((Stage::Done, Why::None), 1, 1));
     assert!(camera.port.files.len() == 24 && !camera.port.files.contains(&8));
     let state = camera.state();
