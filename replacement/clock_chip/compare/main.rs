@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use stock_compare::{Check, DeviceWrite, Random, Requests, Stock};
 use xm1_clock_chip::calendar::{Counter, DateTime, Difference};
-use xm1_clock_chip::chip::{Chip, Status, Switch};
+use xm1_clock_chip::chip::{Chip, SoundRegister, Status, Switch};
 use xm1_clock_chip::requests::PowerSwitch;
 use xm1_clock_chip::start::{start, BootPins, Start};
 
@@ -14,7 +14,7 @@ use link::{Bench, LOG};
 
 type Case = stock_compare::Case<String>;
 
-const CHECKS: [Check<String>; 9] = [
+const CHECKS: [Check<String>; 10] = [
     ("date", date_check, 40_000),
     ("counter", counter_check, 20_000),
     ("local", local_check, 20_000),
@@ -24,6 +24,7 @@ const CHECKS: [Check<String>; 9] = [
     ("set", set_check, 500),
     ("acknowledge", acknowledge_check, 500),
     ("off", off_check, 500),
+    ("sound", sound_check, 500),
 ];
 
 const FIELD_WRITE: u32 = LOG + 8;
@@ -230,6 +231,12 @@ fn acknowledge_check(random: &mut Random, stock: &Stock) -> Case {
 
 fn off_check(random: &mut Random, stock: &Stock) -> Case {
     trace(random, stock, |chip| chip.announce_power_off().unwrap(), || stock.call(WRITE_FIELD, &[POWER_FIELD, 0xf0, WHOLE]).map(drop))
+}
+
+fn sound_check(random: &mut Random, stock: &Stock) -> Case {
+    let (address, value) = (random.below(0x30) as u8, random.below(256) as u8);
+    let register = SoundRegister::new(address).unwrap();
+    trace(random, stock, |chip| chip.write_sound(register, value).unwrap(), || stock.call(0x006e_7858, &[0x8000 | u32::from(address) << 8 | u32::from(value)]).map(drop))
 }
 
 fn main() -> ExitCode {

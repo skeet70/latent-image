@@ -1,7 +1,7 @@
 //! The serial driver's entries as a link to a chip kept in memory, in the machine and for the owned side.
 
 use stock_compare::{DeviceWrite, Stock};
-use xm1_clock_chip::chip::{Link, Silent};
+use xm1_clock_chip::chip::{Link, Part, Silent};
 
 /// No device of the camera: what the link is asked for is stored here.
 pub const LOG: u32 = 0xfff7_0000;
@@ -17,8 +17,6 @@ const RECEIVED: u32 = 0x7001_2080;
 const ANSWERS: u32 = 0x7001_2084;
 
 const HANDLE: u32 = 1;
-const DESCRIPTOR: u32 = 9;
-const MODE: u32 = 2;
 const DELAY: u32 = 1;
 
 const RETURN: u32 = 0xe12f_ff1e;
@@ -45,8 +43,8 @@ pub fn prepare(stock: &mut Stock) {
     );
     // ldr r3, [pc, #12]; ldr r3, [r3]; strh r3, [r1]
     stock.write_words(0x0064_d1f0, &[0xe59f_300c, 0xe593_3000, 0xe1c1_30b0, NO_ERROR, RETURN, RECEIVED]);
-    // ldr r3, [pc, #16]; ldr r3, [r3]; str r3, [r1, #4]; str r3, [r1, #12]
-    stock.write_words(0x0064_d29c, &[0xe59f_3010, 0xe593_3000, 0xe581_3004, 0xe581_300c, NO_ERROR, RETURN, ANSWERS]);
+    // ldr r3, [pc, #20]; ldr r3, [r3]; str r3, [r1]; str r3, [r1, #4]; str r3, [r1, #12]
+    stock.write_words(0x0064_d29c, &[0xe59f_3014, 0xe593_3000, 0xe581_3000, 0xe581_3004, 0xe581_300c, NO_ERROR, RETURN, ANSWERS]);
     answer(stock, true);
 }
 
@@ -75,9 +73,13 @@ impl Bench {
 }
 
 impl Link for Bench {
-    fn open(&mut self) -> Result<(), Silent> {
-        self.note(OPENED, DESCRIPTOR);
-        self.note(OPENED + 4, MODE);
+    fn open(&mut self, part: Part) -> Result<(), Silent> {
+        let (descriptor, mode) = match part {
+            Part::Clock => (9, 2),
+            Part::Sound => (0, 0),
+        };
+        self.note(OPENED, descriptor);
+        self.note(OPENED + 4, mode);
         Ok(())
     }
 

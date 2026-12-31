@@ -3,12 +3,10 @@ use core::arch::global_asm;
 use core::mem::MaybeUninit;
 use core::ptr::{read_volatile, write_volatile};
 use xm1_clock_chip::calendar::{Counter, DateTime, LAST_YEAR};
-use xm1_clock_chip::chip::{Chip, Field, Link, PowerWrite, Silent, Status};
+use xm1_clock_chip::chip::{Chip, Field, Link, Part, PowerWrite, Silent, Status};
 use xm1_clock_chip::ports::{configure, release, Board};
 use xm1_clock_chip::start::{start, BootPins, Start};
 
-const DESCRIPTOR: u32 = 9;
-const MODE: u32 = 2;
 const SELECT_MICROSECONDS: u32 = 1;
 /// Of ten milliseconds, for sixteen bits.
 const TRANSFER_TICKS: u32 = 2;
@@ -77,8 +75,12 @@ impl Serial {
     }
 }
 impl Link for Serial {
-    fn open(&mut self) -> Result<(), Silent> {
-        if unsafe { xm1_clock_chip_serial_open(DESCRIPTOR, MODE, &mut self.handle) } == 0 { Ok(()) } else { Err(Silent) }
+    fn open(&mut self, part: Part) -> Result<(), Silent> {
+        let (descriptor, mode) = match part {
+            Part::Clock => (9, 2),
+            Part::Sound => (0, 0),
+        };
+        if unsafe { xm1_clock_chip_serial_open(descriptor, mode, &mut self.handle) } == 0 { Ok(()) } else { Err(Silent) }
     }
     #[inline(never)]
     fn transfer(&mut self, command: u16) -> Result<u8, Silent> {

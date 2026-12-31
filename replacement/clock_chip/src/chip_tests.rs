@@ -1,5 +1,5 @@
 use crate::calendar::Counter;
-use crate::chip::{Chip, ClockFault, Field, Link, PowerWrite, Silent, Status};
+use crate::chip::{Chip, ClockFault, Field, Link, Part, PowerWrite, Silent, Status};
 
 struct Bench {
     registers: [u8; 128],
@@ -30,7 +30,7 @@ impl Bench {
 }
 
 impl Link for Bench {
-    fn open(&mut self) -> Result<(), Silent> {
+    fn open(&mut self, _: Part) -> Result<(), Silent> {
         assert!(!self.open, "opened twice");
         self.open = true;
         Ok(())

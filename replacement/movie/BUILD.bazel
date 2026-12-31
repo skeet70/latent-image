@@ -47,5 +47,6 @@ stock_compare(
     crate = "src/lib.rs",
     crate_name = "xm1_movie",
     crate_sources = _SOURCES,
+    extern_crates = {"xm1_clock_chip": "//replacement/clock_chip:host"},
     main = "compare/main.rs",
 )

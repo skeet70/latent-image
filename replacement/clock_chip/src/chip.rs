@@ -1,10 +1,17 @@
-//! The companion chip with the clock, the settings header and the power state, on serial descriptor 9.
+//! The companion chip with the clock, the settings header and the power state, and the converter of the camera's sound.
 
 use crate::calendar::Counter;
 
-/// The link to the chip. The sound unit's codec and the panel use the same serial unit, so an open link keeps them out.
+/// The chip's two parts take their words with different timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Clock,
+    Sound,
+}
+
+/// The link to the chip. Its parts and the panel use the same serial unit, so an open link keeps the others out.
 pub trait Link {
-    fn open(&mut self) -> Result<(), Silent>;
+    fn open(&mut self, part: Part) -> Result<(), Silent>;
     /// Sixteen bits both ways, with the chip selected for them alone.
     fn transfer(&mut self, command: u16) -> Result<u8, Silent>;
     fn close(&mut self);
@@ -59,6 +66,16 @@ enum Address {
     /// Stock writes 0 after it has set the clock and never reads it.
     AfterSetting = 0x46,
     Power = 0x60,
+}
+
+/// A register of the chip's sound part. `xm1_movie` has the order of the writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundRegister(u8);
+
+impl SoundRegister {
+    pub const fn new(address: u8) -> Option<Self> {
+        if address < 0x30 { Some(Self(address)) } else { None }
+    }
 }
 
 const SECONDS: [Address; 4] = [Address::Seconds0, Address::Seconds1, Address::Seconds2, Address::Seconds3];
@@ -172,7 +189,7 @@ impl<L: Link> Chip<L> {
     /// Clears the start's mark, bit 2. Stock `0x6a5b30`.
     pub fn acknowledge_start(&mut self) -> Result<(), Silent> {
         const MARK: u8 = 1 << 2;
-        self.session(|link| {
+        self.session(Part::Clock, |link| {
             let status = link.transfer(read_command(Address::Power as u8))?;
             link.transfer(write_command(Address::Power as u8, status & !MARK)).map(drop)
         })
@@ -213,6 +230,11 @@ impl<L: Link> Chip<L> {
         writes.into_iter().try_for_each(|(address, value)| self.write(address as u8, value))
     }
 
+    /// Stock `0x6e7858`.
+    pub fn write_sound(&mut self, register: SoundRegister, value: u8) -> Result<(), Silent> {
+        self.session(Part::Sound, |link| link.transfer(write_command(register.0, value)).map(drop))
+    }
+
     /// One reading, which a tick between two of its bytes spoils.
     pub fn seconds(&mut self) -> Result<u32, Silent> {
         let mut bytes = [0; 4];
@@ -223,15 +245,15 @@ impl<L: Link> Chip<L> {
     }
 
     fn read(&mut self, address: u8) -> Result<u8, Silent> {
-        self.session(|link| link.transfer(read_command(address)))
+        self.session(Part::Clock, |link| link.transfer(read_command(address)))
     }
 
     fn write(&mut self, address: u8, value: u8) -> Result<(), Silent> {
-        self.session(|link| link.transfer(write_command(address, value)).map(drop))
+        self.session(Part::Clock, |link| link.transfer(write_command(address, value)).map(drop))
     }
 
-    fn session<T>(&mut self, work: impl FnOnce(&mut L) -> Result<T, Silent>) -> Result<T, Silent> {
-        self.0.open()?;
+    fn session<T>(&mut self, part: Part, work: impl FnOnce(&mut L) -> Result<T, Silent>) -> Result<T, Silent> {
+        self.0.open(part)?;
         let done = work(&mut self.0);
         self.0.close();
         done

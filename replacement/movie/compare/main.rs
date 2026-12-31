@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use stock_compare::{Check, Fault, Random, Requests, Stock};
+use xm1_clock_chip::chip::{self, Chip, Link, SoundRegister};
 use xm1_movie::clip::{BusAddress, Part};
 use xm1_movie::codec::{Level, Step, Steps};
 use xm1_movie::engine::{self, register, Bank, Banks, Coder, CodingStep, Decoder, DecodingStep, FinishStep, Port, Register, Source};
@@ -541,6 +542,23 @@ fn run_list(stock: &Stock, list: u32, speed: Speed) -> Result<Requests, Fault> {
     }
 }
 
+/// The words that the chip's driver sends.
+struct Words(Vec<u16>);
+
+impl Link for Words {
+    fn open(&mut self, part: chip::Part) -> Result<(), chip::Silent> {
+        assert_eq!(part, chip::Part::Sound);
+        Ok(())
+    }
+
+    fn transfer(&mut self, word: u16) -> Result<u8, chip::Silent> {
+        self.0.push(word);
+        Ok(0)
+    }
+
+    fn close(&mut self) {}
+}
+
 fn converter_check(random: &mut Random, stock: &Stock) -> Case {
     const CACHE: u32 = 0x0082_916c;
     /// Stock's image, registers 0 to 47.
@@ -559,7 +577,12 @@ fn converter_check(random: &mut Random, stock: &Stock) -> Case {
 
     let requests = |steps: &mut dyn Iterator<Item = Step>| -> Requests {
         let request = |step| match step {
-            Step::Write { to, value } => vec![LOG, 0x8000 | u32::from(to.0) << 8 | u32::from(value)],
+            Step::Write { to, value } => {
+                let mut chip = Chip(Words(Vec::new()));
+                chip.write_sound(SoundRegister::new(to.0).unwrap(), value).unwrap();
+                let [word] = chip.0 .0[..] else { panic!("{} words", chip.0 .0.len()) };
+                vec![LOG, word.into()]
+            }
             Step::SetClock(speed) => vec![LOG_CLOCK, speed_number(speed)],
             Step::Wait(time) => vec![LOG_WAIT, time.as_micros() as u32],
         };
