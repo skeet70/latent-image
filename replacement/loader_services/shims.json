@@ -1,0 +1,100 @@
+{
+  "unit": "loader_services",
+  "summary": "Both loaders' kernel log and mailbox services at their stock entries.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "loader_services-01",
+      "shim": "The log's and the mailboxes' entries at stock's addresses in both loaders",
+      "kind": "stock-ABI export",
+      "other_side": "every stock caller of the log and of mailboxes, through the loaders' interface tables or by address",
+      "owned": "no",
+      "removal": "every caller is owned and links the services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/loader_services:loader-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_log_copy",
+            "xm1_log_enable",
+            "xm1_log_exception",
+            "xm1_log_name",
+            "xm1_log_note",
+            "xm1_log_other_pair",
+            "xm1_log_pair",
+            "xm1_log_report",
+            "xm1_log_set_hook",
+            "xm1_log_start",
+            "xm1_log_text",
+            "xm1_log_trace",
+            "xm1_mailbox_create",
+            "xm1_mailbox_delete",
+            "xm1_mailbox_poll",
+            "xm1_mailbox_receive",
+            "xm1_mailbox_send",
+            "xm1_mailbox_timed_receive"
+          ],
+          "contract": "replacement/loader_services/loader-a.ld",
+          "requirement": "The link script holds every entry at its stock address."
+        },
+        {
+          "image": "//replacement/loader_services:loader-b",
+          "kind": "export",
+          "symbols": [
+            "xm1_log_exception",
+            "xm1_log_note",
+            "xm1_log_start",
+            "xm1_mailbox_create",
+            "xm1_mailbox_delete",
+            "xm1_mailbox_poll",
+            "xm1_mailbox_receive",
+            "xm1_mailbox_send",
+            "xm1_mailbox_timed_receive"
+          ],
+          "contract": "replacement/loader_services/loader-b.ld",
+          "requirement": "The link script holds every entry at its stock address."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "loader_services-02",
+      "shim": "The number of the current task",
+      "kind": "trampoline into retained stock",
+      "other_side": "the loaders' task query at `0x4118c` and `0xd118c`",
+      "owned": "no",
+      "removal": "the scheduler of both loaders is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/loader_services:loader-a",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_current_task"
+          ],
+          "contract": "replacement/loader_services/loader-a.ld",
+          "requirement": "The link script gives the address."
+        },
+        {
+          "image": "//replacement/loader_services:loader-b",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_current_task"
+          ],
+          "contract": "replacement/loader_services/loader-b.ld",
+          "requirement": "The link script gives the address."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

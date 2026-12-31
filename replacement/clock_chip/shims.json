@@ -84,7 +84,7 @@
       "id": "clock_chip-03",
       "shim": "The configuration, interrupt mask, yield and guarded write in `image/stock.rs`",
       "kind": "trampoline into retained stock",
-      "other_side": "configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8",
+      "other_side": "configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8, the driver's state 0x89f814",
       "owned": "partly",
       "removal": "the settings and kernel crates are linked, and the guard's rows are the crate's own `PowerWrite`",
       "state": "required",
@@ -96,6 +96,7 @@
             "xm1_clock_chip_configuration",
             "xm1_clock_chip_guarded_write",
             "xm1_clock_chip_mask",
+            "xm1_clock_chip_state",
             "xm1_clock_chip_unmask",
             "xm1_clock_chip_yield"
           ],

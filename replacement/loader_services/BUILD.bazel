@@ -34,3 +34,9 @@ rust_source_boundary_test(
     srcs = glob(["src/**/*.rs"]),
     declaration = "unsafe-boundary.json",
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

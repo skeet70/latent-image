@@ -35,7 +35,7 @@
       "id": "lamps-02",
       "shim": "The timer, output, configuration, task, mask and log calls in `src/stock.rs`",
       "kind": "trampoline into retained stock",
-      "other_side": "timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74, interrupt mask 0x42574, 0x4257c",
+      "other_side": "timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74, interrupt mask 0x42574, 0x4257c, the front light's state 0x89f780",
       "owned": "partly",
       "removal": "the driver links the time crate and an owned timer output",
       "state": "required",
@@ -46,6 +46,7 @@
           "symbols": [
             "xm1_lamps_configuration",
             "xm1_lamps_current_task",
+            "xm1_lamps_front",
             "xm1_lamps_log",
             "xm1_lamps_mask",
             "xm1_lamps_output_allocate",

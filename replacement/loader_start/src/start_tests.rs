@@ -1,4 +1,4 @@
-use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing, OPEN, PEER_HERE, PEER_LIMIT, RELEASED};
+use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing};
 use crate::page::WAIT_BEGAN;
 use crate::startup::layout::GuestAddress;
 use crate::startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine};
@@ -9,6 +9,10 @@ const START: u32 = 0xffff_ff00;
 const SECOND: u32 = 187_500;
 /// What stock writes at `0x43898` and `0x439c0` and waits for at `0xd38a8` and `0xd3974`.
 const KEY: u32 = 0x8765_4321;
+/// Stock's meeting words: `0x439c0`, `0x438b8` and, by core 1, `0xd3948`.
+const RELEASED: GuestAddress = GuestAddress(0x400c_0808);
+const OPEN: GuestAddress = GuestAddress(0x400c_080c);
+const PEER_HERE: GuestAddress = GuestAddress(0x400c_0814);
 
 /// Timer 0 moves by `pace` counts with each read.
 struct Board {
@@ -84,7 +88,7 @@ impl Lamp for Board {
 
 #[test]
 fn core_1_goes_on_once_both_are_there() {
-    for arrives in [0, SECOND, PEER_LIMIT - SECOND] {
+    for arrives in [0, SECOND, 9 * SECOND] {
         let board = Board::new(Some(arrives));
         open(&board);
         assert_eq!((board.word(OPEN), board.word(shared::CORE1_RELEASE), board.word(RELEASED)), (KEY, 1, 0));
