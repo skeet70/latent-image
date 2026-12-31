@@ -141,5 +141,5 @@ extern "C" fn tick() {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {}
+    unsafe { core::arch::asm!("udf #0", options(noreturn)) }
 }
