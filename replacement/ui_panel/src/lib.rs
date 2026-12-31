@@ -28,6 +28,8 @@ unsafe extern "C" {
     fn xm1_stock_hand_off(geometry: u32, address: u32, mode: u32, result: u32);
     /// Fills the empty ones of six slots, which the next commit interrupt clears and calls after it wrote the registers.
     fn xm1_stock_queue_presentation(callbacks: *const CommitCallbacks);
+    /// Calls back after frames. The count of all waiting requests goes on only while new ones come in.
+    fn xm1_stock_after_frames(request: *const AfterFrames, handle: *mut u32) -> i32;
     fn xm1_stock_switch_rectangle(plane: u32, slot: u32, on: u32);
     fn xm1_stock_sleep(milliseconds: u32);
 }
@@ -56,10 +58,33 @@ extern "C" fn count_commit() {
     COMMITS.store(COMMITS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
 }
 
+/// Stock's request to its display scheduler, as its own presentation makes it.
+#[repr(C)]
+struct AfterFrames {
+    done: extern "C" fn(),
+    unused: u32,
+    frames: u32,
+    repeats: u32,
+}
+
+static KEEP_COUNTING: CommitCallbacks = CommitCallbacks([Some(keep_counting), None, None, None, None, None]);
+
+/// Runs in the commit interrupt, where stock's presentation asks the scheduler too. Without it a callback that somebody
+/// else waits for does not come.
+extern "C" fn keep_counting() {
+    extern "C" fn nothing() {}
+    let mut handle = 0;
+    // SAFETY: the scheduler copies the request.
+    unsafe { xm1_stock_after_frames(&AfterFrames { done: nothing, unused: 0, frames: 2, repeats: 0 }, &mut handle) };
+}
+
 /// Written under the frame lock.
 static OWNED: AtomicBool = AtomicBool::new(false);
 /// Task 73 is on its way into stock's frame step, which takes the frame lock itself.
 static STOCK_STEP: AtomicBool = AtomicBool::new(false);
+
+/// A taken display had a frame of stock's.
+static DRAWN_OVER: AtomicBool = AtomicBool::new(false);
 
 /// The camera's display. Its user is one task on core 0.
 pub struct Panel(());
@@ -135,14 +160,29 @@ impl Display for Panel {
         let scanned = word(SCANNED) & !ALIAS;
         [BufferIndex::First, BufferIndex::Second].into_iter().find(|buffer| address(*buffer) & !ALIAS == scanned)
     }
+    fn take_drawn_over(&mut self) -> bool {
+        // Tasks of one core: a store between the two halves is seen by the next call.
+        DRAWN_OVER.load(Ordering::Relaxed) && {
+            DRAWN_OVER.store(false, Ordering::Relaxed);
+            true
+        }
+    }
 }
 
-/// Stock's frame step, in Task 73. While the owned screens are up it runs the request's callbacks and draws nothing.
+/// Stock's frame step, in Task 73. While the owned screens are up it hands over their buffer once more, runs the request's
+/// callbacks and draws nothing, except where the request changes the display's mode: only stock's step does that.
 /// False leaves the frame to stock's step, after which `stock_frame_done` is due.
 pub fn answer_frame_request() -> bool {
     unsafe { xm1_stock_frame_lock() };
     let owned = OWNED.load(Ordering::Relaxed);
-    if owned {
+    let answers = owned && word(REQUESTED_MODE) == word(CURRENT_MODE);
+    if answers {
+        let shown = if word(FRONT) as u8 == 0 { BufferIndex::First } else { BufferIndex::Second };
+        // SAFETY: the frame lock is held, and the buffer is the one on show.
+        unsafe {
+            xm1_stock_hand_off(GEOMETRY, address(shown), 0, word(RENDER_RESULT) & 0xff);
+            xm1_stock_queue_presentation(&KEEP_COUNTING);
+        }
         for slot in (0..6).map(|index| FRAME_CALLBACKS + 4 * index) {
             let callback = word(slot);
             if callback != 0 {
@@ -153,11 +193,12 @@ pub fn answer_frame_request() -> bool {
         }
         set_word(STATUS, 0);
     }
-    STOCK_STEP.store(!owned, Ordering::Relaxed);
+    STOCK_STEP.store(!answers, Ordering::Relaxed);
     unsafe { xm1_stock_frame_unlock() };
-    owned
+    answers
 }
 
 pub fn stock_frame_done() {
+    DRAWN_OVER.store(OWNED.load(Ordering::Relaxed), Ordering::Relaxed);
     STOCK_STEP.store(false, Ordering::Relaxed);
 }

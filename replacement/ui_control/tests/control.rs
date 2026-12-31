@@ -54,9 +54,9 @@ impl Bench {
         Self::new(Shooting::Dial(aperture_priority()), QUIET)
     }
     fn send(&mut self, kind: InputKind) -> Outcome {
-        let blocked = self.fault || !self.controller.shoots();
+        let path = if self.fault || !self.controller.shoots() { ShutterPath::Held } else { ShutterPath::FromHalf };
         let shutter = match kind {
-            InputKind::Shutter(event) => self.relay.event(event, blocked),
+            InputKind::Shutter(event) => self.relay.event(event, path),
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };

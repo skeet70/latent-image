@@ -1,12 +1,12 @@
 use input::{InputKind, Key, KeyChange, KeySet};
-use ui_control::ShutterRelay;
+use ui_control::{ShutterPath, ShutterRelay};
 
 /// Whose screen is on the display, as stock's application task has to know it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Screens {
     #[default]
     Stock,
-    /// The owned shooting screens. `shoots` says whether a half press may begin.
+    /// The owned shooting screens. `shoots` says whether a press may begin or go further.
     Ours { shoots: bool },
     /// The owned marks over the player's pictures. Stock leaves playback on PLAY and on a half press.
     Playback,
@@ -58,10 +58,12 @@ impl Gate {
     pub fn route(&mut self, input: InputKind, screens: Screens) -> Route {
         match input {
             InputKind::Shutter(shutter) => {
-                let blocked = matches!(screens, Screens::Ours { shoots: false } | Screens::Locked);
-                let told = self.shutter.event(shutter, blocked) != [None, None];
-                let ours = matches!(screens, Screens::Ours { .. } | Screens::Locked);
-                Route { stock: told || !ours, interface: ours }
+                let path = match screens {
+                    Screens::Stock | Screens::Playback => ShutterPath::Open,
+                    Screens::Ours { shoots: true } => ShutterPath::FromHalf,
+                    Screens::Ours { shoots: false } | Screens::Locked => ShutterPath::Held,
+                };
+                Route { stock: self.shutter.event(shutter, path) != [None, None], interface: path != ShutterPath::Open }
             }
             InputKind::Key(key, change) => self.key(key, change, screens),
             InputKind::Turn { .. } => Route { stock: screens == Screens::Stock, interface: screens != Screens::Stock },

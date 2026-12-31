@@ -9,7 +9,7 @@ mod shutter;
 
 pub use hold::HOLD_TICKS;
 pub use playback::{PlaybackControls, PlayerCommand, Toward};
-pub use shutter::{ShutterCommands, ShutterRelay};
+pub use shutter::{ShutterCommands, ShutterPath, ShutterRelay};
 
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};

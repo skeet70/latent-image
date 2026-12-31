@@ -5,6 +5,7 @@ xm1_stock_frame_lock = 0x6d9478;
 xm1_stock_frame_unlock = 0x6d9494;
 xm1_stock_hand_off = 0x6d76ec;
 xm1_stock_queue_presentation = 0x6cfc68;
+xm1_stock_after_frames = 0x6c7318;
 xm1_stock_switch_rectangle = 0x6d0d78;
 xm1_stock_send = 0x72503c;
 xm1_stock_receive = 0x725318;

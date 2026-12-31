@@ -106,6 +106,8 @@ pub struct Session {
     marks: LiveMarks,
     /// Since when the taken display has been stopped.
     unready: Option<Tick>,
+    /// Since when stock has shown nothing.
+    changing: Option<Tick>,
 }
 
 /// The way through stock's screens to the measurement of a white balance.
@@ -290,7 +292,7 @@ fn shutter(body: &impl Body) -> ShutterRelease {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None, marks: LiveMarks::Values, unready: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None, marks: LiveMarks::Values, unready: None, changing: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -401,10 +403,15 @@ impl Session {
         self.playback = None;
         let taken = self.held;
         let stock = body.stock_screen();
+        if stock != StockScreen::Changing {
+            self.changing = None;
+        }
         match stock {
             StockScreen::Changing if taken => {
+                /// Longer than a photo with a short exposure takes. After it the owner is not to see an old live view.
+                const LONGEST: u32 = 300;
                 self.leave_controls(body);
-                return Some(());
+                return (now.since(*self.changing.get_or_insert(now)) < LONGEST).then_some(());
             }
             StockScreen::Waiting if taken => return Some(self.lay_over(body, now, stock, &Screen::Waiting)),
             StockScreen::Storing if taken => return Some(self.lay_over(body, now, stock, &Screen::Storing)),

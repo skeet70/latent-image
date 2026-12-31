@@ -154,6 +154,9 @@ impl Display for Camera {
     fn frames(&self) -> FrameCount {
         FrameCount(self.frames)
     }
+    fn take_drawn_over(&mut self) -> bool {
+        false
+    }
     fn scanned(&self) -> Option<BufferIndex> {
         Some(self.on_show)
     }
@@ -351,12 +354,15 @@ fn an_image_that_takes_no_pictures_holds_the_shutter_and_says_so() {
 
 #[test]
 fn a_display_that_stays_away_goes_back_to_stock() {
-    let mut bench = Bench::new(ModePosition::Program);
-    bench.camera.ready = false;
-    for _ in 0..100 {
-        bench.settle();
+    for (stock, ready) in [(StockScreen::Shooting, false), (StockScreen::Changing, true)] {
+        let mut bench = Bench::new(ModePosition::Program);
+        bench.camera.stock = stock;
+        bench.camera.ready = ready;
+        for _ in 0..100 {
+            bench.settle();
+        }
+        assert_eq!(bench.camera.stock_draws, 1, "{stock:?}");
     }
-    assert_eq!(bench.camera.stock_draws, 1);
 }
 
 #[test]
@@ -871,6 +877,8 @@ fn a_picture_needs_a_position_that_shoots() {
     assert_eq!(press.map(|code| told(code, OURS)), [true; 4]);
     assert_eq!(press.map(|code| told(code, NOTICE)), [false; 4]);
     assert_eq!(press.map(|code| told(code, STOCK)), [true; 4]);
+    assert_eq!([(0x07, OURS), (0x08, NOTICE), (0x88, NOTICE), (0x87, NOTICE)].map(|(code, screens)| told(code, screens)), [true, false, false, true], "a fault between half and full");
+    assert_eq!([(0x07, Screens::Locked), (0x08, Screens::Playback), (0x88, OURS), (0x87, OURS)].map(|(code, screens)| told(code, screens)), [false, true, true, true], "the end of a press that stock got");
     assert_eq!([(0x07, NOTICE), (0x08, OURS), (0x88, OURS), (0x87, OURS)].map(|(code, screens)| told(code, screens)), [false; 4]);
     assert_eq!([(0x07, OURS), (0x08, OURS), (0x88, NOTICE), (0x87, NOTICE)].map(|(code, screens)| told(code, screens)), [true; 4]);
 }

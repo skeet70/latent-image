@@ -71,43 +71,87 @@ steps! {
         "6400", "H12800", "H25600"]
 }
 
-/// The decimal number in `text`, times 100, without its other characters.
-fn hundredths(text: &str) -> u32 {
-    let mut places = None;
+/// The decimal number in `label` from byte `at` on, times 100, without its other characters.
+const fn hundredths(label: &str, mut at: usize) -> u32 {
+    let text = label.as_bytes();
     let mut value = 0;
-    for byte in text.bytes() {
-        match (byte, places) {
-            (b'.', _) => places = Some(0),
-            (b'0'..=b'9', _) => {
-                value = 10 * value + u32::from(byte - b'0');
-                places = places.map(|count| count + 1);
+    let mut factor = 100;
+    let mut fraction = false;
+    while at < text.len() {
+        match text[at] {
+            b'.' => fraction = true,
+            digit @ b'0'..=b'9' => {
+                value = 10 * value + (digit - b'0') as u32;
+                if fraction {
+                    factor /= 10;
+                }
             }
             _ => {}
         }
+        at += 1;
     }
-    value * 10_u32.pow(2 - places.unwrap_or(0))
+    value * factor
 }
 
-impl ShutterSpeed {
-    /// As stock keeps it: 6000 is 1/60 and -250 is 2.5 seconds.
-    pub(crate) fn hundredths(self) -> i32 {
-        let label = Self::LABELS[usize::from(self.0)];
-        match label.strip_prefix("1/") {
-            Some(rate) => hundredths(rate) as i32,
-            None => -(hundredths(label) as i32),
+/// `hundredths` of every step's label.
+macro_rules! numbers {
+    ($name:ident) => {
+        impl $name {
+            const NUMBERS: [u32; Self::LABELS.len()] = {
+                let mut numbers = [0; Self::LABELS.len()];
+                let mut index = 0;
+                while index < numbers.len() {
+                    numbers[index] = hundredths(Self::LABELS[index], Self::number_from(Self::LABELS[index]));
+                    index += 1;
+                }
+                numbers
+            };
         }
+    };
+}
+numbers!(Aperture);
+numbers!(ShutterSpeed);
+numbers!(Iso);
+
+impl ShutterSpeed {
+    const fn is_fraction(label: &str) -> bool {
+        let text = label.as_bytes();
+        text.len() > 2 && text[0] == b'1' && text[1] == b'/'
+    }
+    const fn number_from(label: &str) -> usize {
+        if Self::is_fraction(label) { 2 } else { 0 }
+    }
+    /// As stock keeps it: 6000 is 1/60 and -250 is 2.5 seconds.
+    pub(crate) const fn hundredths(self) -> i32 {
+        let number = Self::NUMBERS[self.0 as usize] as i32;
+        if Self::is_fraction(Self::LABELS[self.0 as usize]) { number } else { -number }
     }
 }
 
 impl Aperture {
-    pub(crate) fn hundredths(self) -> u32 {
-        hundredths(Self::LABELS[usize::from(self.0)])
+    const fn number_from(_: &str) -> usize {
+        0
+    }
+    pub(crate) const fn hundredths(self) -> u32 {
+        Self::NUMBERS[self.0 as usize]
     }
 }
 
 impl Iso {
-    pub(crate) fn number(self) -> u32 {
-        hundredths(Self::LABELS[usize::from(self.0)]) / 100
+    const fn number_from(_: &str) -> usize {
+        0
+    }
+    const WHOLE: [u32; Self::NUMBERS.len()] = {
+        let mut whole = Self::NUMBERS;
+        let mut index = 0;
+        while index < whole.len() {
+            whole[index] /= 100;
+            index += 1;
+        }
+        whole
+    };
+    pub(crate) const fn number(self) -> u32 {
+        Self::WHOLE[self.0 as usize]
     }
     /// The step at `index` from L100.
     pub(crate) const fn at(index: u8) -> Self {
