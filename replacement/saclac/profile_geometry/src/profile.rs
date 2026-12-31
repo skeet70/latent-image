@@ -264,6 +264,20 @@ impl<T: ProfileTables> Profiles<T> {
         }
     }
 
+    /// `selection_multiplier` as a power of two.
+    pub fn selection_shift(&self, profile: ProfileHandle) -> u32 {
+        match self.class_of(profile).scale_selection {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        }
+    }
+
+    /// `first_multiplier` as a power of two.
+    pub fn first_shift(&self, profile: ProfileHandle) -> u32 {
+        if self.class_of(profile).first_flag != 0 { 1 } else { self.selection_shift(profile) }
+    }
+
     /// 0xef5a8c.
     pub fn first_multiplier(&self, profile: ProfileHandle) -> u32 {
         if self.class_of(profile).first_flag != 0 { 2 } else { self.selection_multiplier(profile) }

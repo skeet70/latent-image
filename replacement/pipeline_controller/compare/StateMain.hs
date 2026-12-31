@@ -264,7 +264,7 @@ taken (Recorded _ before after)
 variants :: B.ByteString -> [(String, B.ByteString)]
 variants state =
   [ (label ++ "-" ++ show index, foldl' (\bytes (at, new) -> putAt (at - stateAt) new bytes) state patches)
-  | (label, choices) <- [("primary", primary), ("scanning", scanning), ("alternative", alternative), ("radial", radial), ("holding", holding)], (index, patches) <- zip [0 :: Int ..] choices ]
+  | (label, choices) <- [("primary", primary), ("scanning", scanning), ("alternative", alternative), ("radial", radial), ("holding", holding), ("callbacks", callbacks)], (index, patches) <- zip [0 :: Int ..] choices ]
   where
     controller = 0x1698a50
     flag at bits = (at, B.map (.|. bits) (slice (at - stateAt) 1 state))
@@ -283,6 +283,8 @@ variants state =
     holding =
       [ scans 1 3 ++ [(stateAt + 0xc, B.pack [claims, 0x07]), (stateAt + 0x2, B.pack [0xfe, 0x03]), (stateAt + 0x14, B.pack [held]), (stateAt + 0x18, B.pack [released]), (0x169964c, words32le [1, 1])]
       | (claims, held, released) <- [(0x21, 0, 0), (0x42, 0, 0), (0x7f, 0x01, 0), (0x7f, 0x02, 0), (0x7f, 0x08, 0), (0x7f, 0x10, 0), (0x7f, 0x20, 0x20), (0x7f, 0x20, 0)] ]
+    -- The selection record applied to every scan (0xeef444).
+    callbacks = [(0x169b950, word 1) : (0x1699cf8, B.concat (map half (take 63 (draws seed)))) : scans running 3 | (seed, running) <- [(71, 1), (1009, 3)]]
     alternative = [(controller + 0xad4, word 1) : more | more <- [scans 1 3, scans 2 1, [(controller + 0x4, word 1), blocks, flag stateAt 0x06]]]
     radial =
       [ scans 1 claimed ++ [(0x169953c + 0x38, word mode), (0x1699584 + 0xc0, word option), (0x1699688, words32le [tracking, option]), (0x1699584 + 0x90, word (option + 2))]

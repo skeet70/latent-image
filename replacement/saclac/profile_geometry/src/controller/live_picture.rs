@@ -3,6 +3,8 @@
 //! The live picture's place on the display's video plane, left pending for
 //! `apply_display_configuration`.
 
+use core::num::{NonZeroU32, NonZeroU8};
+
 use super::{ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::{Location, Memory};
 use crate::ports::{DisplayPorts, DisplayWatch, Ports, StockCode, StockData};
@@ -14,7 +16,7 @@ const DISPLAY_SAMPLES: u32 = 1920;
 const DISPLAY_LINES: u32 = 1080;
 /// The format value that fits the whole picture into the display.
 const FITTED: u32 = 3;
-const FITTED_LINES: i32 = 960;
+const FITTED_LINES: u32 = 960;
 const BYTES_PER_SAMPLE: u32 = 2;
 const FIRST_BANK_END: u32 = 0x5fff_ffff;
 
@@ -38,6 +40,26 @@ pub struct LivePicture {
     pub first_line: u16,
 }
 
+/// The scale layout of a picture fitted into the display.
+struct FittedPicture([u32; 6]);
+
+impl FittedPicture {
+    /// 0xeeb9e0. `None` when the hidden lines leave nothing of the picture.
+    fn of(picture: &LivePicture, enlargement: NonZeroU32) -> Option<Self> {
+        let cut = (picture.hidden_lines[0] as u32 * 2) / enlargement;
+        let lines = picture.lines.wrapping_sub(cut) as u16;
+        let scale = (FITTED_LINES / NonZeroU32::new(lines as u32)?) as u8 as u32;
+        let shown_lines = (lines as u32 * scale) as u16;
+        let mut shown_samples = (picture.samples as u16 as u32 * scale) as u16;
+        if shown_samples as u32 > DISPLAY_SAMPLES {
+            shown_samples >>= 1;
+        }
+        let column = (DISPLAY_SAMPLES as i32 - shown_samples as i32) >> 1 & !1;
+        let row = (DISPLAY_LINES as i32 - shown_lines as i32) >> 1 & !1;
+        Some(Self([column as u32, row as u32, picture.samples, lines as u32, shown_samples as u32, shown_lines as u32]))
+    }
+}
+
 impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     fn write_halves<const N: usize>(&mut self, at: Location, values: [u32; N]) {
         for (index, value) in values.into_iter().enumerate() {
@@ -49,10 +71,15 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     pub fn place_live_picture(&mut self, picture: &LivePicture) -> Status {
         let hidden = |[before, after]: [u16; 2]| before as u32 + after as u32;
         let (hidden_samples, hidden_lines) = (hidden(picture.hidden_samples), hidden(picture.hidden_lines));
-        if hidden_samples > picture.shown_samples || hidden_lines > picture.shown_lines || picture.lines == 0 {
+        if hidden_samples > picture.shown_samples || hidden_lines > picture.shown_lines {
             return Err(Refusal::BadArgument);
         }
-        let enlargement = ((picture.shown_lines / picture.lines) as u8).max(1) as u32;
+        let lines = NonZeroU32::new(picture.lines).ok_or(Refusal::BadArgument)?;
+        let enlargement = NonZeroU32::from(NonZeroU8::new((picture.shown_lines / lines) as u8).unwrap_or(NonZeroU8::MIN));
+        let fitted = match self.memory.read_u32(status::PICTURE_FORMAT) {
+            FITTED => Some(FittedPicture::of(picture, enlargement).ok_or(Refusal::BadArgument)?),
+            _ => None,
+        };
         let line_bytes = picture.samples.wrapping_mul(BYTES_PER_SAMPLE);
         let [column, row] = picture.origin;
         let from_line = |line: u16| (line as u32 / enlargement).wrapping_mul(line_bytes).wrapping_add(picture.buffer.0);
@@ -74,9 +101,10 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
                 picture.shown_lines - hidden_lines,
             ],
         );
-        if self.memory.read_u32(status::PICTURE_FORMAT) == FITTED {
+        if let Some(fitted) = fitted {
             buffer = from_line(picture.hidden_lines[0]);
-            self.fit_live_picture(picture, enlargement);
+            self.write_halves(display::SCALE_LAYOUT, fitted.0);
+            self.write_halves(display::QUAD.plus(2), [0, DISPLAY_SAMPLES, DISPLAY_LINES]);
         }
         self.memory.write_u32(display::CONFIGURATION_BITS, buffer);
         self.memory.write_u32(display::CHANNEL, (buffer > FIRST_BANK_END) as u32);
@@ -85,22 +113,6 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.memory.write_u32(display::GRAPHIC, picture.graphic as u32);
         self.memory.set_bits_u32(display::PENDING, PART_LAYOUT);
         Ok(())
-    }
-
-    /// 0xeeb9e0.
-    fn fit_live_picture(&mut self, picture: &LivePicture, enlargement: u32) {
-        let cut = (picture.hidden_lines[0] as u32 * 2) / enlargement;
-        let lines = picture.lines.wrapping_sub(cut) as u16;
-        let scale = FITTED_LINES.checked_div(lines as i32).unwrap_or(0) as u8 as u32;
-        let shown_lines = (lines as u32 * scale) as u16;
-        let mut shown_samples = (picture.samples as u16 as u32 * scale) as u16;
-        if shown_samples as u32 > DISPLAY_SAMPLES {
-            shown_samples >>= 1;
-        }
-        let column = (DISPLAY_SAMPLES as i32 - shown_samples as i32) >> 1 & !1;
-        let row = (DISPLAY_LINES as i32 - shown_lines as i32) >> 1 & !1;
-        self.write_halves(display::SCALE_LAYOUT, [column as u32, row as u32, picture.samples, lines as u32, shown_samples as u32, shown_lines as u32]);
-        self.write_halves(display::QUAD.plus(2), [0, DISPLAY_SAMPLES, DISPLAY_LINES]);
     }
 
     /// 0xeeb75c.

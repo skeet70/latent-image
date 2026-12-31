@@ -484,7 +484,7 @@ pub fn on_port(action: Action, request: &Request) {
             Ok(())
         }
         Action::LineLength => {
-            answered(controller.line_length(request.parts));
+            answered(controller.line_length(request.parts).unwrap_or_else(|| record::unexpected()));
             Ok(())
         }
         Action::HoldOutput => controller.hold_output_stage(),

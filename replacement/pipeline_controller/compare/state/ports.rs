@@ -2,6 +2,11 @@
 
 use core::mem::transmute;
 
+use xm1_saclac_config::{
+    compiled::{store_four, store_nine, CompiledScan},
+    scan::{self, Part},
+    stock::{StockCompiledScan, StockMemory, StockScanBlocks, StockScanLibrary},
+};
 use xm1_saclac_interface::{pipeline::FormatPayload, stock::pipeline::format_block};
 use xm1_saclac_profile_geometry::{
     controller::{display::Picture, Operation},
@@ -39,6 +44,8 @@ fn call<const N: usize>(entry: usize, given: [u32; N]) -> u32 {
 }
 
 fn at(location: Location) -> u32 { layout::address(location) as u32 }
+
+fn halves<const N: usize>(from: Location) -> [u16; N] { core::array::from_fn(|index| Ram.read_u16(from.plus(2 * index as u16))) }
 
 fn to<T>(value: &mut T) -> u32 { value as *mut T as u32 }
 
@@ -150,21 +157,49 @@ impl StagePayloads for StockPorts {
 struct Aligned<T>(T);
 
 const SCAN_TO_CONFIGURATION: u32 = 0x1260;
-const COMPILE_BEFORE_OUTPUT: [usize; 2] = [0xd5e208, 0xd5e258];
-const COMPILE_AFTER_OUTPUT: [usize; 14] = [
-    0xd5e284, 0xd5e2d4, 0xd5e310, 0xd5e33c, 0xd5e368, 0xd5e394, 0xd5e3c0, 0xd5e3ec, 0xd5e418, 0xd5e444, 0xd5e474, 0xd5e4a0, 0xd5e50c, 0xd5e538,
+const COMPILED_BEFORE_OUTPUT: [Part; 2] = [Part::Geometry, Part::Second];
+const COMPILED_AFTER_OUTPUT: [Part; 14] = [
+    Part::Window,
+    Part::Fourth,
+    Part::Fifth,
+    Part::Sixth,
+    Part::Eighth,
+    Part::Ninth,
+    Part::Tenth,
+    Part::Eleventh,
+    Part::Twelfth,
+    Part::Pair,
+    Part::Sixteenth,
+    Part::Seventeenth,
+    Part::Eighteenth,
+    Part::Nineteenth,
 ];
 
+fn scan_block(scan: u32) -> StockScanBlocks { StockScanBlocks { configuration: scan, request: scan + SCAN_TO_CONFIGURATION, memory: StockMemory } }
+
+/// The compiled scan of the pipeline configuration at `configuration`.
+fn compiled(configuration: u32) -> StockCompiledScan { StockCompiledScan { address: configuration, memory: StockMemory } }
+
+/// The settings the port writes itself; the others are stock's setters.
 fn set_scan(scan: u32, setting: ScanSetting) {
     use ScanSetting::*;
+    let mut block = scan_block(scan);
+    match setting {
+        RateCompanion(v) => return block.set_ec(v),
+        RecordProcessing(v) => return block.set_140(v),
+        RecordProcessingSecond(v) => return block.set_144(v != 0),
+        Channel(v) => return block.set_11a(v as u8),
+        ChannelCode(v) => return block.set_13c(v),
+        Dimensions(v) => return block.set_148(v),
+        WhiteBalance(v) => return scan::set_window(&mut block, v),
+        RecordProcessingThird(v) => return block.set_1dc(v),
+        _ => {}
+    }
         let (entry, value) = match setting {
             ProcessingOption(v) => (0xd783ec, v),
             OutputMode(v) => (0xd7910c, v),
             ScanOption(v) => (0xd7912c, v as u32),
             GeometryKind(v) => (0xd78af0, v),
-            RecordProcessing(v) => (0xd784ac, v),
-            RecordProcessingThird(v) => (0xd79364, v),
-            RecordProcessingSecond(v) => (0xd784cc, v),
             Toggle(v) => (0xd785e0, v),
             QueryKind(v) => (0xd78a6c, v),
             Format(v) => (0xd78a80, v),
@@ -172,7 +207,6 @@ fn set_scan(scan: u32, setting: ScanSetting) {
             QueryMode(v) => (0xd77f7c, v),
             PrimaryRecordKind(v) => (0xd77fec, v),
             SecondaryRecordKind(v) => (0xd7805c, v),
-            Channel(v) => (0xd78674, v),
             GeometryEnabled(v) => (0xd78508, v),
             FormatCompanion(v) => (0xd78538, v),
             OffsetSum(v) => (0xd78070, v),
@@ -185,48 +219,43 @@ fn set_scan(scan: u32, setting: ScanSetting) {
                 call(0xd787b8, [scan, 0, v as u32]);
                 return;
             }
-            Dimensions(v) => (0xd789f0, v),
             Fixed(v) => (0xd785a8, v),
             LimitTenths(v) => (0xd78f80, v as u32),
             Rate(v) => (0xd78f9c, v as u32),
-            RateCompanion(v) => (0xd78400, v),
             Byte70(v) => (0xd78eec, v as u32),
             ProcessingLevel(v) => (0xd790f8, v),
             AreaPresent(v) => (0xd79344, v as u32),
             FirstOf(v) => (0xd792e4, v),
             Split(v) => (0xd79324, v),
             Multiple(v) => (0xd79304, v as u32),
-            WhiteBalance([a, b, c]) => {
-                call(0xd7914c, [scan, a as u32, b as u32, c as u32]);
-                return;
-            }
             OutputLevel(v) => (0xd78fb8, v),
-            ChannelCode(v) => (0xd7868c, v),
+            _ => unexpected(),
         };
         call(entry, [scan, value]);
 }
 
 impl ScanConfiguration for StockPorts {
     fn set(&mut self, scan: Location, setting: ScanSetting) { set_scan(at(scan), setting) }
-    fn clear_scan(&mut self, scan: Location) { call(0xd77abc, [at(scan)]); }
-    fn default_scan(&mut self, scan: Location) { call(0xd791b0, [at(scan)]); }
+    fn clear_scan(&mut self, scan: Location) { scan::clear(&mut scan_block(at(scan))) }
+    fn default_scan(&mut self, scan: Location) { scan_block(at(scan)).set_defaults(&mut StockScanLibrary) }
     fn channel_code(&mut self, channel: u32, codes: &'static [u16; 10]) -> u16 { call(0xd5dce8, [channel, codes.as_ptr() as u32]) as u16 }
     fn export_scan(&mut self, _: Location, _: ScanExport, _: StockData) { unexpected() }
     fn compile_scan_configuration(&mut self, output_kind: u8) {
-        let scan = at(layout::policy::SCAN);
-        let configuration = scan + SCAN_TO_CONFIGURATION;
-        for entry in COMPILE_BEFORE_OUTPUT {
-            call(entry, [scan, configuration]);
+        let mut block = scan_block(at(layout::policy::SCAN));
+        for part in COMPILED_BEFORE_OUTPUT {
+            scan::apply(part, &mut block, &mut StockScanLibrary);
         }
-        call(0xd5e240, [output_kind as u32, configuration]);
-        for entry in COMPILE_AFTER_OUTPUT {
-            call(entry, [scan, configuration]);
+        compiled(at(layout::policy::CONFIGURATION)).set_output_kind(output_kind);
+        for part in COMPILED_AFTER_OUTPUT {
+            scan::apply(part, &mut block, &mut StockScanLibrary);
         }
     }
     fn apply_selection(&mut self, selection: Location, configuration: Location) {
-        for (entry, offset) in [(0xd5e0f8, 0), (0xd5dfd4, 56), (0xd5e05c, 100), (0xd5e168, 118)] {
-            call(entry, [at(selection) + offset, at(configuration)]);
-        }
+        let mut scan = compiled(at(configuration));
+        scan.set_wide_table(&halves(selection));
+        scan.set_long_table(&halves(selection.plus(56)));
+        store_nine(&mut scan, halves(selection.plus(100)));
+        store_four(&mut scan, halves(selection.plus(118)));
     }
     fn attach_scan_configuration(&mut self, configuration: Location, stages: Stages) { call(0xd5e1d4, [at(configuration), stages.0]); }
     fn rate_code(&mut self, offset_sum: u32) -> u32 { call(0x772ff8, [offset_sum]) }
@@ -249,7 +278,7 @@ const fn unit_number(unit: HandlerUnit) -> u32 {
 impl DisplayPorts for StockPorts {
     fn choose_scan_stages(&mut self, scan: Location, first: u32) { call(0xd77a48, [at(scan), first, 1]); }
     fn compile_scan(&mut self, scan: Location, configuration: Location) { call(0xd5da2c, [at(configuration), at(scan)]); }
-    fn set_output_kind(&mut self, configuration: Location, kind: u8) { call(0xd5e240, [kind as u32, at(configuration) + 0x101c]); }
+    fn set_output_kind(&mut self, configuration: Location, kind: u8) { compiled(at(configuration)).set_output_kind(kind) }
     fn take_scan_hardware(&mut self, holder: ConfigurationHolder) { call(0xd5d244, [holder.0]); }
     fn watch_display(&mut self, handler: StockCode) -> Option<DisplayWatch> {
         let mut handle = 0;
@@ -324,7 +353,7 @@ impl ChannelPorts for StockPorts {
         call(0xef3434, [selector as u32, limit as u32, to(&mut gains)]);
         gains.0
     }
-    fn default_scan_object(&mut self, scan: &mut ScanObject) { call(0xd791b0, [to(scan)]); }
+    fn default_scan_object(&mut self, scan: &mut ScanObject) { scan_block(to(scan)).set_defaults(&mut StockScanLibrary) }
     fn set_on(&mut self, scan: &mut ScanObject, setting: PolicySetting) {
         let scan = to(scan);
         match setting {
@@ -339,7 +368,7 @@ impl ChannelPorts for StockPorts {
         let configuration = at(layout::policy::CONFIGURATION);
         call(0xd5da2c, [configuration, to(scan)]);
         let [holder, stages] = [0xd8, 0x14c].map(|offset| unsafe { scan.0.as_ptr().add(offset / 4).read_volatile() });
-        call(0xd5e240, [kind as u32, configuration + 0x101c]);
+        compiled(configuration).set_output_kind(kind);
         call(0xd5d244, [holder]);
         call(0xd5e1d4, [configuration, stages]);
         call(0xd5e1f4, [configuration, stages]);

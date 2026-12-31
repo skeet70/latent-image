@@ -3,6 +3,8 @@
 //! What the capture asks of the controller besides its outputs: a hold on the output stage, and
 //! numbers that follow from the sensor mode and the configuration.
 
+use core::num::NonZeroU32;
+
 use super::changes::Subscription;
 use super::{ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::Memory;
@@ -33,13 +35,6 @@ const AREA_SHARE: ConfigOffset = ConfigOffset(0x254);
 
 const fn whole_sixes(value: u32) -> u32 { value / 6 * 6 }
 
-const fn quotient(value: u32, divisor: u32) -> u32 {
-    match value.checked_div(divisor) {
-        Some(quotient) => quotient,
-        None => 0,
-    }
-}
-
 impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     /// 0xedb140.
     pub fn aspect_sum(&self, profile: ProfileHandle, first: i16, second: i16) -> i16 {
@@ -68,21 +63,22 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         }
     }
 
-    /// 0xef68bc with 0xee8240; 0 for more than six steps.
-    pub fn line_length(&mut self, steps: u32) -> u32 {
+    /// 0xef68bc with 0xee8240; 0 for more than six steps, `None` when the sensor mode has no
+    /// scale.
+    pub fn line_length(&mut self, steps: u32) -> Option<u32> {
         let [length, width] = LINE_LENGTHS.map(|offset| self.ports.halfword(offset) as u32);
         if steps > MOST_LINE_STEPS {
-            return 0;
+            return Some(0);
         }
-        let first = self.profiles.scaled_first(LINE_PROFILE, false) as u32;
-        let second = self.profiles.scaled_second(LINE_PROFILE, false) as u32;
+        let first = NonZeroU32::new(self.profiles.scaled_first(LINE_PROFILE, false) as u32)?;
+        let second = NonZeroU32::new(self.profiles.scaled_second(LINE_PROFILE, false) as u32)?;
         let share = self.memory.read_u32(parameters::AREA).wrapping_mul(self.ports.byte(AREA_SHARE) as u32);
-        let shortened = length.wrapping_sub(quotient(share, first)).wrapping_mul(2) / 3;
-        let part = whole_sixes(quotient(shortened, second) >> 2);
+        let shortened = length.wrapping_sub(share / first).wrapping_mul(2) / 3;
+        let part = whole_sixes((shortened / second) >> 2);
         let rest = width.wrapping_sub(part.wrapping_mul(4)) >> 1;
         let middle = whole_sixes((steps.wrapping_mul(part).wrapping_add(part) >> 1).wrapping_add(rest));
         let whole = whole_sixes(MOST_LINE_STEPS.wrapping_sub(210).wrapping_add(middle));
-        whole_sixes(whole.wrapping_add(3)).wrapping_add(24)
+        Some(whole_sixes(whole.wrapping_add(3)).wrapping_add(24))
     }
 }
 

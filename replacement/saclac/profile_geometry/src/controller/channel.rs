@@ -3,6 +3,8 @@
 //! The third operation: rectangle statistics of every frame through the pipeline's shared
 //! channel. Its starter, its update, its two stops and the completion each frame enters.
 
+use core::num::NonZeroU32;
+
 use super::changes::{Mask, Stage, Subscription, Work};
 use super::frame::{Bank, STAGE_REGIONS};
 use super::queries::{ExtendedRequest, FixedWindow, FixedWindows, TrackDirection, Tracking};
@@ -355,11 +357,11 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         }
         let profile = self.current_profile();
         let rectangle = self.ports.configured_rectangle(profile);
-        let multiplier = self.profiles.first_multiplier(profile);
+        let shift = self.profiles.first_shift(profile);
         let width = (rectangle.width as u16).wrapping_add(self.profiles.class_limit(profile) as u16);
         let limits = [
-            (rectangle.top as u16 as u32 / multiplier) as u16,
-            (rectangle.height as u16 as u32 / multiplier) as u16,
+            rectangle.top as u16 >> shift,
+            rectangle.height as u16 >> shift,
             rectangle.left as u16,
             width,
         ];
@@ -522,6 +524,7 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The colour pattern's phase and the scales the channel reads the sensor with (0xee2f1c).
+    /// False also when no scale gives the phase, because the pattern's pair has no columns.
     fn send_alignment(&mut self) -> bool {
         if !self.requested(Work::FourthCompanion) {
             return true;
@@ -530,7 +533,7 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         if self.subscribed(Subscription::Fourth) {
             let profile = self.current_profile();
             let phase = self.advanced_alignment(profile);
-            let rows = match self.profiles.first_pair_scale(profile) / self.profiles.selection_multiplier(profile) {
+            let rows = match self.profiles.first_pair_scale(profile) >> self.profiles.selection_shift(profile) {
                 1 => PairRatio::One,
                 2 => PairRatio::Two,
                 4 => PairRatio::Four,
@@ -541,7 +544,10 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
                 2 => PairRatio::Two,
                 4 => PairRatio::Four,
                 8 => PairRatio::Eight,
-                _ => self.matching_ratio(profile, phase[1]),
+                _ => match self.matching_ratio(profile, phase[1]) {
+                    Some(ratio) => ratio,
+                    None => return false,
+                },
             };
             self.memory.write_u32(third::ALIGNMENT_LEVEL, 0x80);
             accepted = self.ports.set_alignment(&SensorAlignment { phase, rows, columns });
@@ -551,19 +557,20 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The largest ratio that reads the columns in the phase `wanted`.
-    fn matching_ratio(&mut self, profile: ProfileHandle, wanted: u8) -> PairRatio {
+    fn matching_ratio(&mut self, profile: ProfileHandle, wanted: u8) -> Option<PairRatio> {
+        let columns = NonZeroU32::new(self.profiles.tables().default_pair().first)?;
         let candidates = [(PairRatio::Eight, 8), (PairRatio::Four, 4), (PairRatio::Two, 2)];
-        candidates.into_iter().find(|&(_, scale)| self.advanced_column_phase(profile, scale) == wanted).map_or(PairRatio::Eight, |(ratio, _)| ratio)
+        let found = candidates.into_iter().find(|&(_, scale)| self.advanced_column_phase(profile, columns, scale) == wanted);
+        Some(found.map_or(PairRatio::Eight, |(ratio, _)| ratio))
     }
 
     /// 0xef5c00 mode 2.
-    fn advanced_column_phase(&mut self, profile: ProfileHandle, scale: u32) -> u8 {
+    fn advanced_column_phase(&mut self, profile: ProfileHandle, columns: NonZeroU32, scale: u32) -> u8 {
         let class = self.profiles.class_of(profile);
-        let columns = self.profiles.tables().default_pair().first;
         let left = self.ports.configured_rectangle(profile).left;
         let shifted = left.wrapping_mul(scale).wrapping_add(class.attributes[1] as u32).wrapping_add((class.second_flag == 2) as u32);
-        let phase = shifted % columns;
-        (phase.wrapping_add((scale / columns) * columns + columns).wrapping_sub(scale) % columns) as u8
+        let whole = (scale / columns).wrapping_mul(columns.get()).wrapping_add(columns.get());
+        ((shifted % columns).wrapping_add(whole).wrapping_sub(scale) % columns) as u8
     }
 
     /// 0xee3258.

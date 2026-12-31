@@ -31,8 +31,8 @@ impl RawRequest {
     const RECORD_KIND: usize = 48;
 
     fn word(&self, index: usize) -> u32 {
-        let [a, b, c, d] = [0, 1, 2, 3].map(|byte| self.0[4 * index + byte]);
-        u32::from_le_bytes([a, b, c, d])
+        let (words, _) = self.0.as_chunks::<4>();
+        words.get(index).map_or(0, |bytes| u32::from_le_bytes(*bytes))
     }
 
     fn buffers(&self) -> [u32; 2] { [self.word(0), self.word(1)] }
