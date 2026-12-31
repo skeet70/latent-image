@@ -43,8 +43,11 @@ unsafe extern "C" {
     fn xm1_stock_convert(property: u32, value: u32, from_column: u32, to_column: u32) -> u32;
     static xm1_stock_convert_failed: AtomicU32;
     fn xm1_stock_commit(property: u32, row: u32);
-    /// Changes the setting to its other value and tells live view, which `xm1_stock_commit` leaves out for this one.
+    /// Changes the setting to its other value and live view's record with it, which `xm1_stock_commit` leaves out for
+    /// this one.
     fn xm1_stock_toggle_sunlight();
+    /// Sends live view its record if that differs from the last one sent.
+    fn xm1_stock_send_live_record();
     /// Copies the live cells to the task that takes the pictures. A photo has the values last published.
     fn xm1_stock_publish_settings() -> i32;
     /// Not 0 from a publication to its answer `0x837`, which only the receive at the start of a round of stock's loop
@@ -74,10 +77,11 @@ unsafe extern "C" {
 
 fn commit(change: Change) {
     if change.property == sunlight_mode::ID {
-        // SAFETY: stock's held Q makes this call in this task.
+        // SAFETY: stock's held Q makes these calls in this task.
         unsafe {
             if xm1_stock_property(change.property.0.into(), 0) != u32::from(change.code.0) {
                 xm1_stock_toggle_sunlight();
+                xm1_stock_send_live_record();
             }
         }
         return;

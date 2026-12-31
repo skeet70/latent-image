@@ -25,6 +25,8 @@ pub enum Screen {
     Restart(RestartReason),
     /// The mode dial is on a position this version does not shoot with.
     NotInThisVersion(ExcludedPosition),
+    /// The mode dial is on C, and nothing is kept there or nothing keeps it.
+    NoSettingsAtC,
     /// The mode dial's position is still not known one second after start.
     DialUnknown,
 }

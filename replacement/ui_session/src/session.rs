@@ -225,6 +225,10 @@ fn metered(settings: Settings, stock: StockScreen) -> Settings {
     }
 }
 
+fn bank_with_settings(body: &impl Body) -> Option<Bank> {
+    body.bank().filter(|bank| !bank.is_empty())
+}
+
 fn shown_fault(body: &impl Body) -> Option<Fault> {
     body.battery().level().is_none().then_some(Fault::BatteryExhausted).or_else(|| body.fault())
 }
@@ -430,6 +434,15 @@ impl Session {
             }
             _ => return None,
         }
+        if body.mode() == Some(ModePosition::Custom) && bank_with_settings(body).is_none() {
+            self.leave_controls(body);
+            body.switch_focus_rectangle(false);
+            self.stock = stock;
+            Screen::NoSettingsAtC.lay_out(&mut self.list);
+            self.put_up(body, now);
+            body.set_screens(Screens::Ours { shoots: false });
+            return Some(());
+        }
         let mut settings = self.settings(body)?;
         let controller = self.controller.get_or_insert_with(|| Controller::with_marks(now, snapshot(body.mode()), self.marks));
         let command = controller.poll(now);
@@ -524,7 +537,7 @@ impl Session {
             let read = match program {
                 Program::Dial(mode) => Settings::read(mode, body.live(), get),
                 Program::Automatic(program) => Settings::read_automatic(program, body.live(), get),
-                Program::Custom => Settings::read_custom(body.bank().filter(|bank| !bank.is_empty())?, body.live(), get)?,
+                Program::Custom => Settings::read_custom(bank_with_settings(body)?, body.live(), get)?,
             };
             match read {
                 Ok(settings) => {

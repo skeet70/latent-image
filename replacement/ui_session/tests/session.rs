@@ -402,12 +402,15 @@ fn auto_shows_the_chosen_exposure_only_while_the_button_is_held() {
 }
 
 #[test]
-fn c_belongs_to_the_interface_once_the_bank_has_an_entry() {
+fn c_takes_no_picture_and_says_so_until_the_bank_has_an_entry() {
     let mut bench = Bench::new(ModePosition::Custom);
-    assert_eq!(bench.camera.screens, Screens::default());
+    let notice = picture(&Screen::NoSettingsAtC);
+    assert!(bench.camera.panel() == &notice);
+    assert_eq!(bench.camera.screens, NOTICE);
     bench.camera.bank = Some(Bank::new([None; Bank::CAPACITY], None, None));
     bench.settle();
-    assert_eq!(bench.camera.screens, Screens::default());
+    assert!(bench.camera.panel() == &notice);
+    assert_eq!(bench.camera.screens, NOTICE);
     bench.camera.bank = Some(bank(BankSlot::new(0).expect("a place")));
     bench.settle();
     assert_eq!(bench.camera.screens, OURS);
@@ -834,7 +837,7 @@ fn a_stock_value_that_0_1_leaves_out_is_replaced_or_stock_keeps_the_display() {
 }
 
 #[test]
-fn the_dial_decides_between_the_screens_the_notice_and_stock() {
+fn the_dial_decides_between_the_screens_and_the_notices() {
     let mut bench = Bench::new(ModePosition::Program);
     let turn_to = |bench: &mut Bench, mode| {
         bench.camera.mode = mode;
@@ -844,8 +847,9 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     assert!(bench.camera.panel() == &picture(&Screen::NotInThisVersion(ExcludedPosition::Sport)));
     assert_eq!(bench.camera.screens, Screens::Ours { shoots: false });
     turn_to(&mut bench, ModePosition::Custom);
-    assert_eq!(bench.camera.screens, Screens::default());
-    assert!(bench.camera.focus_rectangle);
+    assert!(bench.camera.panel() == &picture(&Screen::NoSettingsAtC));
+    assert_eq!(bench.camera.screens, NOTICE);
+    assert!(!bench.camera.focus_rectangle);
     turn_to(&mut bench, ModePosition::Program);
     assert!(bench.camera.panel() == &bench.camera.live_view());
 }

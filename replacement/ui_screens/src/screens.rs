@@ -27,6 +27,7 @@ impl Screen {
             Self::Countdown(left) => countdown(list, *left),
             Self::WhiteBalance(step) => white_balance(list, *step),
             Self::NotInThisVersion(position) => excluded(list, *position),
+            Self::NoSettingsAtC => position_notice(list, "C", "No settings at C yet"),
             Self::Waiting => {}
             Self::Storing => {
                 list.fill(Rect::new(610, 6, 104, 32), Radius::new(6), BACKGROUND);
@@ -789,8 +790,12 @@ fn excluded(list: &mut DisplayList, position: ExcludedPosition) {
         ExcludedPosition::Scene => "SP",
         ExcludedPosition::Advanced => "Adv.",
     };
-    notice(list, "Not in this version", "Turn the mode dial to another position.");
-    list.text(at(360, 200), Align::Middle, ITEM, TEXT, name);
+    position_notice(list, name, "Not in this version");
+}
+
+fn position_notice(list: &mut DisplayList, position: &'static str, line: &'static str) {
+    notice(list, line, "Turn the mode dial to another position.");
+    list.text(at(360, 200), Align::Middle, ITEM, TEXT, position);
 }
 
 fn countdown(list: &mut DisplayList, SecondsLeft(seconds): SecondsLeft) {

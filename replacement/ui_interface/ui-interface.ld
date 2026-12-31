@@ -18,6 +18,7 @@ xm1_stock_convert = 0x61d514;
 xm1_stock_convert_failed = 0x89edc8;
 xm1_stock_commit = 0xd4fc74;
 xm1_stock_toggle_sunlight = 0xd13d60;
+xm1_stock_send_live_record = 0xd466c8;
 xm1_stock_publish_settings = 0xd15938;
 xm1_stock_holds_keys = 0x949dd4;
 xm1_stock_set_focus_column = 0x633fec;
