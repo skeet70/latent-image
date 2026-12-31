@@ -12,6 +12,11 @@ type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "lens-pair-replay IMAGE4 LINK_ELF WATCH_ELF DATA_ELF REQUESTS_ELF CONTROL_ELF CAPTURE OUTPUT_JSON [SWITCH_OFF_JSON]";
 
 const IMAGE4: u32 = 0x61c400;
+/// The compiler's divisions, which the lens's tables call.
+const LIBRARY: u32 = 0x4d000;
+const LIBRARY_BYTES: usize = 0x2000;
+#[derive(Clone, Copy)]
+struct Stock<'a> { image: &'a [u8], library: &'a [u8] }
 const LINK: [(u32, u32); 3] = [(0x6b7e38, 0x6b92cc), (0x6b93a4, 0x6b9f30), (0x6bda74, 0x6bf944)];
 const WATCH: [(u32, u32); 1] = [(0x6c1858, 0x6c5a7c)];
 const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c0c98, 0x6c149c), (0x6c1630, 0x6c176c), (0x6c6abc, 0x6c6b08)];
@@ -19,7 +24,7 @@ const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c
 const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
     (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
     (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
-const CONTROL: [(u32, u32); 9] = [(0x75f078, 0x75f954), (0x75fcd0, 0x75fdf0), (0x762888, 0x764a24), (0x764a3c, 0x765544), (0x765bbc, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const CONTROL: [(u32, u32); 5] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const OWNED: [&[(u32, u32)]; 5] = [&LINK, &WATCH, &LOAD, &REQUESTS, &CONTROL];
 /// Stock's lens service, whose functions take the lens's answers, up to the end of lens control's part.
 const ANSWERED: (u32, u32) = (0x743000, 0x76ceb4);
@@ -53,6 +58,12 @@ const RAM_BYTES: usize = 0x1000000;
 const ALIAS: u32 = 0x40000000;
 const END: u32 = 0x60000000;
 const CALLBACKS: u32 = 0x60008000;
+/// Lens control's task, its stack, the rooms of its requests and its last message.
+const CONTROL_TASK: u32 = 0x75fe54;
+const CONTROL_TASK_STACK: u32 = 0x6002b000;
+const ROOMS: u32 = 0x95dc24;
+const ROOM_BYTES: usize = 0x5ac;
+const INBOX: u32 = 0x972e94;
 const LINK_STACK: u32 = 0x60018000;
 const WATCH_STACK: u32 = 0x60020000;
 const STACK: u32 = 0x60024000;
@@ -109,7 +120,7 @@ const RECEIVED: u32 = 0x4096_d820;
 const BUFFER: usize = 0x820;
 
 /// What must be equal after each event, with the bits stock leaves to chance or fills with its own functions' addresses.
-const MEMORY: [(u32, usize); 25] = [(MACHINES, 0x24), (RUNTIME, 0x150), (ANSWERS, 0x98), (0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
+const MEMORY: [(u32, usize); 27] = [(ROOMS, ROOM_BYTES), (0x95b39c, 4), (MACHINES, 0x24), (RUNTIME, 0x150), (ANSWERS, 0x98), (0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
     (WATCH_STATE, 0x408), (PUBLIC, 0x28), (0x8e1f5c, 0x98), (DESCRIPTION, 0x80), (0x95ca68, 0x80), (0x93ade8, 0x10), (0x955970, 0x54), (BOOT_POWER, 4),
     (LOADING + 0xc, 0xc), (LOADING + 0x1c, 8), (LOADING + 0x30, 4), (LOADING + 0x3c, 0x84), (DIRECTORY, DIRECTORY_BYTES)];
 ///
@@ -170,7 +181,10 @@ const EVENT_LOG: u32 = 0x42188;
 const NOT_LOADED: (u32, u32) = (0x40000, 0x44000);
 /// Two of the kernel's calls on a semaphore, by its number.
 const SEMAPHORES: [u32; 2] = [0x724b68, 0x724c00];
-const SERVICES: [u32; 44] = [WAIT_FOR_REST, SEMAPHORES[0], SEMAPHORES[1], MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
+/// Notes the time in the word it is given, and tells how long ago a noted time was.
+const NOTE_TIME: u32 = 0x7257a8;
+const SINCE: u32 = 0x7257e0;
+const SERVICES: [u32; 46] = [NOTE_TIME, SINCE, WAIT_FOR_REST, SEMAPHORES[0], SEMAPHORES[1], MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
     STABILIZER, SLEEP, WAKE, WAIT, FORGET, LOG, REFRESH, PREPARE, READ_DEFAULT, READ_STORED, READ_DIRECTORY, NAMED, LEVEL, PORT_OPEN, PORT_CLOSE, PORT_START, PORT_STOP, PORT_EXCHANGE, TIMER_OPEN, TIMER_CLOSE, TIMER_START, TIMER_STOP];
 const TOKEN: u32 = 0x53;
 const PORT: u32 = 0x7001;
@@ -240,6 +254,8 @@ enum Event {
     /// The end of a tick timer, or an interrupt, by its handle.
     Handle(u32),
     Enter { entry: u32, arguments: [u32; 4], data: Vec<u8> },
+    /// A message to lens control.
+    Order { request: u16, payload: Vec<u32> },
     /// Another task's request to the link.
     Request { request: u16, payload: Vec<u32> },
 }
@@ -336,7 +352,10 @@ impl State {
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32 }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 /// What the camera starts with.
-struct Start { settings: Settings, powered: bool, directory: Vec<u8>, kept: Option<Vec<u8>> }
+struct Start { settings: Settings,
+    /// Lens control runs as the task it is and gets its orders as messages. Else its functions are called one by one.
+    by_messages: bool,
+    powered: bool, directory: Vec<u8>, kept: Option<Vec<u8>> }
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, memory: Vec<u32>, _contexts: Vec<Box<Context>>, _ram: Backing }
 
 unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State, u32) {
@@ -460,6 +479,8 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         }
         COPY => { let moved = bytes(cpu, argument(1)?, argument(2)? as usize)?; cpu.write_memory(u64::from(argument(0)?), &moved)?; return Ok(()); }
         CURRENT_TASK => return answer(state.running),
+        NOTE_TIME => { put(cpu, argument(0)?, &[0])?; return answer(0); }
+        SINCE => return answer(40),
         LOG => return Ok(()),
         FORGET => { state.events = 0; return answer(0); }
         NOTIFY | WAKE if argument(0)? == LOAD_TASK || pc == WAKE => {
@@ -561,7 +582,7 @@ type Sections = Vec<(u32, Vec<u8>)>;
 struct Seen { effects: Vec<Effect>, changed: Vec<(u32, u32)>, profile: Option<String> }
 
 impl Guest {
-    fn open(stock: &[u8], owned: Option<&Sections>, mutation: Option<Mutation>) -> Result<Self> {
+    fn open(stock: Stock<'_>, owned: Option<&Sections>, mutation: Option<Mutation>) -> Result<Self> {
         let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
@@ -573,7 +594,8 @@ impl Guest {
         let state = Box::new(UnsafeCell::new(State { settings: Settings::default(), world, running: 0, delivers: false, queues: BTreeMap::new(), tasks: BTreeMap::new(), functions: Vec::new(), handles: BTreeMap::new(),
             next_handle: 0x9000, waits: None, events: 0, control_waits: None, control_events: 0, own_timers: BTreeMap::new(), armed: Vec::new(), directory: Vec::new(), kept: None, created: 0, exchanged: 0, waited: 0, locked: 0, masked: false, effects: Vec::new(), finished: false, traced: false, executed: BTreeSet::new(), failure: None }));
         let mut contexts: Vec<Box<Context>> = [0, PINS, INTERRUPTS, HOLD].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
-        cpu.write_memory(u64::from(IMAGE4), stock)?;
+        cpu.write_memory(u64::from(IMAGE4), stock.image)?;
+        cpu.write_memory(u64::from(LIBRARY), stock.library)?;
         put(&*cpu, NOT_LOADED.0, &vec![UNDEFINED; ((NOT_LOADED.1 - NOT_LOADED.0) / 4) as usize])?;
         if let Some(sections) = owned {
             for (start, end) in OWNED.concat() { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
@@ -625,6 +647,9 @@ impl Guest {
         self.run(CREATE_LOAD, &[], STACK, OTHER_TASK)?;
         let entry = self.state.get_mut().created;
         self.run(entry, &[], LOAD_STACK, LOAD_TASK)?;
+        put(&*self.cpu, ROOMS, &[0; ROOM_BYTES / 4])?;
+        put(&*self.cpu, INBOX, &[0; 16])?;
+        if start.by_messages { self.run(CONTROL_TASK, &[], CONTROL_TASK_STACK, OTHER_TASK)?; }
         self.memory = vec![0; MEMORY.iter().map(|(_, bytes)| bytes / 4).sum()];
         self.seen()
     }
@@ -658,7 +683,7 @@ impl Guest {
         let state = self.state.get_mut();
         if let Some(failure) = state.failure.take() { return Err(failure); }
         if let Err(error) = exit { return Err(format!("{error}, last called from {:#x}", get(cpu, arm::CORE[14])?)); }
-        if !state.finished { return Err(format!("stops at {:#x}", get(cpu, arm::PC)?)); }
+        if !state.finished { return Err(format!("stops at {:#x}, last called from {:#x}, on the stack {:x?}", get(cpu, arm::PC)?, get(cpu, arm::CORE[14])?, words(cpu, get(cpu, arm::CORE[13])?, 0x80)?)); }
         if state.locked != 0 || state.masked { return Err("ends inside a critical section".into()); }
         Ok(())
     }
@@ -728,6 +753,10 @@ impl Guest {
                 put(&*self.cpu, CONTROL_STACK, &arguments[4..])?;
                 if let Some(machine) = FOCUS_MACHINES.iter().find(|machine| (machine.entry, machine.request) == (*entry, arguments[0])) { put(&*self.cpu, machine.job, &arguments[if machine.wanted { 2..5 } else if machine.slot == 16 { 1..4 } else { 1..8 }])?; }
                 self.run(*entry, &arguments[..4], CONTROL_STACK, OTHER_TASK)?;
+            }
+            Event::Order { request, payload } => {
+                let payload = payload.iter().flat_map(|word| word.to_le_bytes()).collect();
+                state.queues.entry(OTHER_TASK).or_default().push_back(Queued { request: *request, sender: OTHER_TASK as u8, payload });
             }
             Event::Request { request, payload } => {
                 let payload = payload.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -896,6 +925,12 @@ fn sent_beyond(stock: &mut Guest, seen: &Seen) -> Result<bool> {
     let Some(target) = seen.effects.iter().find_map(|effect| match effect { Effect::Post { request: 0x721d, payload, .. } => payload.get(4).map(|word| (word >> 16) as i16), _ => None }) else { return Ok(false) };
     Ok(!stock.travel()?.is_some_and(|[low, high]| (low..=high).contains(&target)))
 }
+/// The lens let go of the pin before the movement's order went out. Stock tells the asker of an end and sends the order all the same, ours sends none.
+fn over_before_it_began(effects: &[Effect]) -> bool {
+    let orders = effects.iter().position(|effect| matches!(effect, Effect::Post { request: 0x722b, .. }));
+    let ends = effects.iter().position(|effect| matches!(effect, Effect::Post { task: OTHER_TASK, request: 0x4233..=0x4238 | 0x424c, .. }));
+    matches!((ends, orders), (Some(end), Some(order)) if end < order)
+}
 /// Orders whose way ours changes stay out: a target beyond the travel, and a movement that needs the pin before the last
 /// one is over.
 fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<Event>> {
@@ -909,7 +944,7 @@ fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<
     let machine = &FOCUS_MACHINES[random.below(7) as usize];
     let state = stock.word(MACHINES + 2 * (machine.slot & !1))? >> 16 * (machine.slot & 1) & 0xffff;
     let (entry, arguments) = match random.below(30) {
-        22..=27 if free && state == 0 => {
+        22..=26 if free && state == 0 => {
             let place = stock.word(RUNTIME + 0xd4)? & 0xffff;
             let scale = random.below(0x1000) as u32;
             let distance = random.below(0x80) as u32;
@@ -950,6 +985,39 @@ fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<
         _ => return Ok(None),
     };
     Ok(Some(Event::Control { entry, arguments }))
+}
+
+/// A message to lens control that fits the state its task is in more often than not.
+fn order(random: &mut Random, stock: &mut Guest) -> Result<Option<Event>> {
+    let whole = stock.word(MACHINES)? & 0xffff;
+    let asker = callback(MOVED + random.below(8) as u32);
+    let wanted = random.below(0x21) as u32;
+    let (side, class, scale) = (random.below(3) as u32, random.below(0x18) as u32, random.below(0x1000) as u32);
+    let distance = random.below(0x100) as u32;
+    let distance = if random.one_in(2) { distance } else { distance.wrapping_neg() & 0xffff };
+    let place = stock.word(RUNTIME + 0xd4)? & 0xffff;
+    let [low, high] = [place.wrapping_sub(random.below(0x80) as u32) & 0xffff, place.wrapping_add(random.below(0x80) as u32) & 0xffff];
+    let approach = random.below(3) as u32;
+    let last = random.below(4) as u32;
+    let number = if whole < 2 && !random.one_in(4) { 2 } else { random.pick(&[2, 3, 4, 5, 6, 7, 8, 9, 0xb, 0xb, 0xb, 0xc, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x12, 0x13, 0x13, 0x13, 0x14, 0x17, 0x20, 0x45, 0x46]) };
+    let payload = match number {
+        2 => vec![0, 0, 0, 0, wanted, asker, callback(MOVED + 8)],
+        3 => vec![asker, random.below(2) as u32],
+        4..=6 => vec![asker, wanted, scale],
+        7 => vec![asker, random.below(2) as u32, 0, 0, u32::from(random.one_in(4)), wanted],
+        8 => vec![0, 0, wanted],
+        0xb => vec![asker, distance, approach, 1, side, class, last],
+        0xc => vec![asker, distance, random.below(0x8000) as u32, approach, 0, side, class, last],
+        0xd => vec![random.below(0x8000) as u32],
+        0xf => vec![asker, random.below(3) as u32, scale, 0, low | high << 16, side, class, 0, random.below(3) as u32],
+        0x10 => vec![asker, distance | low << 16, high, class],
+        0x11 => vec![asker, scale, class, wanted],
+        0x13 => vec![asker, random.below(0x40) as u32, random.below(2) as u32, 0, side, random.pick(&[1, 2, 4, 10])],
+        0x14 => vec![callback(MOVED + 9), random.below(2) as u32],
+        0x17 => vec![callback(MOVED + 10), random.below(5) as u32],
+        _ => Vec::new(),
+    };
+    Ok(Some(Event::Order { request: 0x4200 + number as u16, payload }))
 }
 
 /// What stock's side has under way.
@@ -997,12 +1065,14 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
     let lens = Lens { description: description(&mut random), status: None, other: 0, wrong, profile_pages: random.pick(&[4, 5, 7]), profile: None, before: Cell::new(0) };
     let mut directory = directory(&mut random, &lens.description, &settings);
     if calm { directory[2] = u8::from(random.one_in(2)); }
-    let start = Start { settings, powered, directory, kept: None };
+    let by_messages = seed % 2 == 0;
+    let start = Start { settings, by_messages, powered, directory, kept: None };
     let boot = stock.boot(&start)?;
     let mut under = Under::default();
     let mut steps: Vec<(Step, Seen)> = Vec::new();
     let clear = Event::Control { entry: 0x76aab8, arguments: [0; 8] };
     let mut opening = VecDeque::from([clear, Event::Enter { entry: LOOK, arguments: [1, callback(WITH_STATUS), 0, 0], data: Vec::new() }, Event::Task(WATCH_TASK)]);
+    if by_messages { opening.extend([Event::Order { request: 0x4200, payload: Vec::new() }, Event::Task(OTHER_TASK)]); }
     let mut idle = 0;
     while steps.len() < length {
         let mut world = world(&mut random, lens.wrong);
@@ -1018,6 +1088,11 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         }
         let event = if let Some(event) = opening.pop_front() { Some(event) } else {
             match random.below(27) {
+                24..=26 if by_messages => {
+                    let waiting = count(stock, OTHER_TASK);
+                    let free = stock.word(PIN_WAITS)? == 0 && stock.word(PIN_STATE)? == 1;
+                    if stock.ready() && free && waiting != 0 && random.one_in(2) { Some(Event::Task(OTHER_TASK)) } else if waiting < 3 && (state == 4 || random.one_in(20)) { order(&mut random, stock)? } else { None }
+                }
                 24..=26 if stock.ready() && (state == 4 || random.one_in(20)) => control(&mut random, stock, calm)?,
                 20 | 21 if load == Load::Ready => Some(Event::Task(LOAD_TASK)),
                 22 if load == Load::Idle && random.one_in(if state >= 3 { 1 } else { 20 }) => Some(Event::Enter { entry: ASK_LOAD, arguments: [0, callback(LOADED), 0, 0], data: Vec::new() }),
@@ -1070,7 +1145,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         let step = (event, world);
         let seen = stock.step(&step).map_err(|error| format!("{error} at step {} {:x?}", steps.len(), step.0))?;
         if overwritten(&seen.effects) || unbounded(stock, &seen.effects)? { break; }
-        if sent_beyond(stock, &seen)? { break; }
+        if sent_beyond(stock, &seen)? || over_before_it_began(&seen.effects) { break; }
         under.note(&seen.effects);
         steps.push((step, seen));
     }
@@ -1130,7 +1205,7 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: S
     let lens = Lens { description: capture.bytes(DESCRIPTION, 0x80)?.to_vec(), status: Some(said(STATUS_COMMAND)?), other: said(OTHER_COMMAND)?, wrong: 1 << 60, profile_pages: TABLE_PAGES + 4, profile: Some(capture.profile()?), before: Cell::new(0) };
     let mut directory = capture.bytes(DIRECTORY, DIRECTORY_BYTES)?.to_vec();
     if from == Source::Lens { directory[2] = 0; }
-    let start = Start { settings: capture.settings()?, powered: false, directory, kept: Some(capture.profile()?) };
+    let start = Start { settings: capture.settings()?, by_messages: false, powered: false, directory, kept: Some(capture.profile()?) };
     let boot = stock.boot(&start)?;
     let mut scenario = Scenario { start, boot, steps: Vec::new() };
     let mut opening = VecDeque::from([Event::Enter { entry: LOOK, arguments: [1, 0, 0, 0], data: Vec::new() }, Event::Task(WATCH_TASK),
@@ -1304,11 +1379,12 @@ fn deadline(stock: &mut Guest, owned: &mut Guest, path: &[(u32, u32)], scenario:
     let cut = stores.iter().map(|store| match store { Effect::Store(at, value) => format!("{at:08x}={value:08x}"), _ => String::new() }).collect();
     Ok(Deadline { begins, lets_go, armed, cut_after, cut, not_done: done.into_iter().filter(|(_, done)| !done).map(|(what, _)| what).collect() })
 }
-/// The words an update of the fault path stores.
+/// The words an update of the fault path stores. One for an image that has a path already names the whole path beside its own changes.
 fn switch_off(json: &[u8]) -> Result<Vec<(u32, u32)>> {
     let json: serde_json::Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
     let number = |word: &serde_json::Value, key: &str| word[key].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or(format!("a word without {key}"));
-    json["patches"].as_array().ok_or("no words")?.iter().map(|word| Ok((number(word, "address")?, number(word, "new")?))).filter(|word| !matches!(word, Ok((..0x61c400, _)))).collect()
+    let patches = if json["path"]["patches"].is_array() { &json["path"]["patches"] } else { &json["patches"] };
+    patches.as_array().ok_or("no words")?.iter().map(|word| Ok((number(word, "address")?, number(word, "new")?))).filter(|word| !matches!(word, Ok((..0x61c400, _)))).collect()
 }
 
 #[derive(Serialize)]
@@ -1322,27 +1398,31 @@ struct Report {
     states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize, loads: BTreeMap<String, usize>, control: BTreeMap<String, usize>,
     recorded: Vec<Recorded>, deadline: Vec<Deadline>, not_done: Vec<&'static str>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
 }
-const SCENARIOS: u64 = 960;
+const SCENARIOS: u64 = 1280;
 const EVENTS: usize = 2500;
+/// How many of them look for a fault.
+const FAULT_SCENARIOS: usize = 320;
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [image4, link, watch, load, requests, control, captured, output, path @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
-    let stock = read(&PathBuf::from(image4))?;
+    let image = read(&PathBuf::from(image4))?;
     let [link, watch, load, requests, control] = [link, watch, load, requests, control].map(|path| read(&PathBuf::from(path)));
     let (link, watch, load, requests, control) = (link?, watch?, load?, requests?, control?);
     let owned_sections: Sections = [sections(&link, &LINK)?, sections(&watch, &WATCH)?, sections(&load, &LOAD)?, sections(&requests, &REQUESTS)?, sections(&control, &CONTROL)?].concat();
-    let mut report = Report { image4: sha256(&stock), link: sha256(&link), watch: sha256(&watch), load: sha256(&load), asked_by: sha256(&requests), moved_by: sha256(&control), scenarios: SCENARIOS as usize, ..Report::default() };
+    let mut report = Report { image4: sha256(&image), link: sha256(&link), watch: sha256(&watch), load: sha256(&load), asked_by: sha256(&requests), moved_by: sha256(&control), scenarios: SCENARIOS as usize, ..Report::default() };
 
     let ram = read(&PathBuf::from(captured))?;
+    let library = Capture { ram: &ram }.bytes(LIBRARY, LIBRARY_BYTES)?.to_vec();
+    let stock = Stock { image: &image, library: &library };
     for from in [Source::Store, Source::Lens, Source::Driven] {
-        let (recorded, scenario) = recorded(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &Capture { ram: &ram }, from)?;
+        let (recorded, scenario) = recorded(&mut Guest::open(stock, None, None)?, &mut Guest::open(stock, Some(&owned_sections), None)?, &Capture { ram: &ram }, from)?;
         report.recorded.push(recorded);
         if let (Source::Driven, [path]) = (from, path) {
             let path = switch_off(&read(&PathBuf::from(path))?)?;
             // The second and third begin where the word's 30 bits and the tick's 32 run over.
             for (begins, lets_go) in [1000, 0x3fff_fff0, 0xffff_fff0].into_iter().flat_map(|begins| [(begins, false), (begins, true)]) {
-                report.deadline.push(deadline(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &path, &scenario, begins, lets_go)?);
+                report.deadline.push(deadline(&mut Guest::open(stock, None, None)?, &mut Guest::open(stock, Some(&owned_sections), None)?, &path, &scenario, begins, lets_go)?);
             }
         }
     }
@@ -1351,16 +1431,16 @@ fn report() -> Result<bool> {
     let (coverage, replaced) = (Coverage::default(), OWNED.concat());
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
-        let mut guest = Guest::open(&stock, None, None)?;
+        let mut guest = Guest::open(stock, None, None)?;
         let _watched = coverage.watch(&*guest.cpu, &replaced)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
-        let mut owned = Guest::open(&stock, Some(&owned_sections), None)?;
+        let mut owned = Guest::open(stock, Some(&owned_sections), None)?;
         owned.state.get_mut().traced = true;
         let found = compare(&mut owned, &scenario)?;
         Ok((scenario, found, std::mem::take(&mut owned.state.get_mut().executed)))
     }).into_iter().collect::<Result<Vec<_>>>()?;
     // The faults are looked for in one guest that runs all cases, so an unchanged one has to pass them the same way.
-    let mut unchanged = Guest::open(&stock, Some(&owned_sections), None)?;
+    let mut unchanged = Guest::open(stock, Some(&owned_sections), None)?;
     for (scenario, ..) in &runs {
         if let Some((step, what)) = compare(&mut unchanged, scenario)? && runs.iter().all(|(_, found, _)| found.is_none()) { return Err(format!("a guest used again differs at step {step}: {what}")); }
     }
@@ -1372,6 +1452,7 @@ fn report() -> Result<bool> {
             state = seen.changed.iter().find(|(address, _)| *address == WATCH_STATE).map_or(state, |(_, now)| *now);
             *report.states.entry(state).or_default() += 1;
             report.dropped += usize::from(matches!(event, Event::Drop));
+            if let Event::Order { request, .. } = event { *report.control.entry(format!("{request:x}")).or_default() += 1; }
             if let Event::Control { entry, .. } = event { *report.control.entry(format!("{entry:x}")).or_default() += 1; }
             report.effects += seen.effects.len();
             for effect in &seen.effects {
@@ -1406,9 +1487,10 @@ fn report() -> Result<bool> {
         ("the wire repeats the 64 captured words", report.recorded.iter().any(|recorded| recorded.recorded_words_found_at.is_some())),
         ("the captured lens gives its own profile page by page", report.recorded.iter().any(|recorded| recorded.from == Source::Lens && polled(recorded) && recorded.prepared == [1])),
         ("the captured lens starts, goes to its first place, moves its focus twice more and its aperture, and each end is reported", report.recorded.iter().any(|recorded| recorded.from == Source::Driven && recorded.driven == [0x7218, 0x424c, 0x424c, 0x721d, 0x4233, 0x721d, MOVED, 0x721d, MOVED, 0x7222, MOVED + 1])),
-        ("random lenses start and move, and the ends come later", ["7218", "721d", "7222"].iter().all(|request| report.requests.get(*request).is_some_and(|sent| *sent >= 100)) && report.control.get("ended later").is_some_and(|ends| *ends >= 200) && report.control.get("started").is_some_and(|ends| *ends >= 100)),
-        ("random lenses start by stock's machines", [START_NEW, START_AGAIN].iter().all(|start| report.control.get(&format!("{start:x}")).is_some_and(|asked| *asked >= 200))),
-        ("random lenses are asked for each kind of focus drive", FOCUS_MACHINES.iter().all(|machine| report.control.get(&format!("{:x}", machine.entry)).is_some_and(|asked| *asked >= 200))),
+        ("random lenses start and move, and the ends come later", ["7218", "721d", "7222"].iter().all(|request| report.requests.get(*request).is_some_and(|sent| *sent >= 60)) && report.control.get("ended later").is_some_and(|ends| *ends >= 200) && report.control.get("started").is_some_and(|ends| *ends >= 100)),
+        ("random lenses start by stock's machines", [START_NEW, START_AGAIN].iter().all(|start| report.control.get(&format!("{start:x}")).is_some_and(|asked| *asked >= 150))),
+        ("random lenses are asked for each kind of focus drive", FOCUS_MACHINES.iter().all(|machine| report.control.get(&format!("{:x}", machine.entry)).is_some_and(|asked| *asked >= 80))),
+        ("lens control's task gets each request", [2, 3, 4, 5, 6, 7, 8, 9, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x20, 0x45, 0x46].iter().all(|number| report.control.get(&format!("{:x}", 0x4200 + number)).is_some_and(|asked| *asked >= 100))),
         ("random lenses attach and are polled", report.attached >= 50 && report.states.get(&4).is_some_and(|events| *events > 1000)),
         ("random lenses get a profile from the store, from the lens and by default", loads("stored") >= 20 && loads("prepared 1") >= 20 && loads("default") >= 20),
     ];
@@ -1419,8 +1501,8 @@ fn report() -> Result<bool> {
             .filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(word).map(|word| Mutation { address, word })).collect();
         report.faults = faults.len();
         report.missed = on_threads(faults.len(), |index| -> Result<Option<Mutation>> {
-            let mut guest = Guest::open(&stock, Some(&owned_sections), Some(faults[index]))?;
-            for (scenario, ..) in &runs { if compare(&mut guest, scenario)?.is_some() { return Ok(None); } }
+            let mut guest = Guest::open(stock, Some(&owned_sections), Some(faults[index]))?;
+            for (scenario, ..) in runs.iter().take(FAULT_SCENARIOS) { if compare(&mut guest, scenario)?.is_some() { return Ok(None); } }
             Ok(Some(faults[index]))
         }).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     }

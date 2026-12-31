@@ -16,3 +16,4 @@ mod shared;
 
 #[cfg(target_arch = "arm")]
 mod stock;
+mod task;

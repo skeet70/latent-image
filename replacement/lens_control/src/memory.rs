@@ -16,11 +16,20 @@ pub(crate) struct Runtime {
     /// Where a drive to a wanted place goes.
     pub(crate) aim: Shared<i16>,
     unused_26: Shared<u16>,
-    unused_28: [Shared<u32>; 2],
+    unused_28: Shared<u32>,
+    /// 1 once a place has been worked out.
+    pub(crate) aimed: Shared<u32>,
     pub(crate) wants: Shared<u32>,
     unused_34: [Shared<u32>; 31],
     pub(crate) halted: Shared<u32>,
-    unused_b4: [Shared<u32>; 8],
+    unused_b4: [Shared<u32>; 2],
+    /// The request whose wanted place the messages without a request of their own go with.
+    pub(crate) current: Shared<u32>,
+    unused_c0: Shared<u32>,
+    pub(crate) values_watcher: Shared<Callback>,
+    pub(crate) place_watcher: Shared<Callback>,
+    pub(crate) place_watched: Shared<u32>,
+    unused_d0: Shared<u32>,
     pub(crate) place: Shared<i16>,
     unused_d6: Shared<u16>,
     pub(crate) aperture: Shared<u32>,
