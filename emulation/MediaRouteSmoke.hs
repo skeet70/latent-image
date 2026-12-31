@@ -5,7 +5,7 @@ module Main (main) where
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), force)
-import Control.Exception (IOException, SomeException, displayException, evaluate, try)
+import Control.Exception (IOException, SomeException, displayException, evaluate, finally, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
@@ -213,7 +213,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--play-plan" : v : rest)
       | Just plan <- parsePlan v = go s h out r o { optPlayPlan = plan } rest
     go s h out r o ("--browse" : v : rest)
-      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait", "left-frames", "right-frames"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
     go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
@@ -2060,7 +2060,7 @@ fileBoundaryCalls ledger hits service = do
 
 checkFileServiceGuest :: Bridge -> Journal -> Maybe StartupJournalPlan -> FS.ColdFileService -> IO ()
 checkFileServiceGuest bridge journal plan service = do
-  let spans = FS.coldBody service : FS.coldRetired service
+  let spans = FS.coldBody service : FS.coldAreaCode service ++ FS.coldRetired service
       layout = FS.journalPlanAddress =<< FS.coldJournalProbe service
   forM_ spans $ \(FS.Span address expected) -> do
     actual <- readGuest bridge address (B.length expected)
@@ -2084,7 +2084,8 @@ checkFileServiceGuest bridge journal plan service = do
     , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
 
 -- | Each key `browsePause` seconds after the last. The frame and the witness's trigger words are taken before the first key and
--- `pictureDelay` kernel ticks after the tick each press began in.
+-- `pictureDelay` kernel ticks after the tick each press began in. A key with "-frames" keeps the frame of each of the next
+-- `browseFrames` ticks: a key's reply can come between two drawings of one picture.
 browse :: Recorder -> Bridge -> [T.Text] -> IO [Value]
 browse _ _ [] = pure []
 browse recorder bridge names = do
@@ -2092,16 +2093,30 @@ browse recorder bridge names = do
   (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
     seconds <- replicateM (if index == 1 then browsePause else browsePause - pictureDelay `div` 100)
       (idleSecond recorder bridge >> wakeRecord bridge)
-    begun <- kernelTick bridge
-    pressed <- if name == "wait" then pure KM.empty else key bridge name
-    idleUntil recorder bridge (begun + fromIntegral pictureDelay)
-    record <- stepRecord bridge (T.pack ("photo-" ++ show index))
-    pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
+    let label = T.pack ("photo-" ++ show index)
+    case T.stripSuffix "-frames" name of
+     Just plain -> do
+      before <- wakeRecord bridge
+      pressed <- call bridge (command "key" ["key" .= plain, "settle_instructions" .= (1 :: Int)])
+      first' <- stepRecord bridge (label <> "-tick-0")
+      frames <- forM [1 .. browseFrames] (\tick -> do
+        _ <- call bridge (command "idle-ticks" ["ticks" .= (120000 :: Int)])
+        stepRecord bridge (label <> "-tick-" <> T.pack (show (tick :: Int))))
+      pure (object ["key" .= plain, "reply" .= Object pressed, "seconds" .= seconds, "before" .= before, "frames" .= (first' : frames)])
+     Nothing -> do
+      begun <- kernelTick bridge
+      pressed <- if name == "wait" then pure KM.empty else key bridge name
+      idleUntil recorder bridge (begun + fromIntegral pictureDelay)
+      record <- stepRecord bridge label
+      pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
 -- | In seconds and in kernel ticks.
 browsePause, pictureDelay :: Int
 browsePause = 5
 pictureDelay = 100
+
+browseFrames :: Int
+browseFrames = 60
 
 kernelTick :: Bridge -> IO Word32
 kernelTick bridge = (`littleWord` 0) <$> readMemory bridge 0x400c0800 4
@@ -2950,30 +2965,32 @@ main = do
       Right () -> do
         snapshot TraceDone
         records <- newIORef []
-        let recorder = if optTickRecords options then EachTick records else Unrecorded
-        when (optToTerminal options) $ quietTrace bridge
-        browseSteps <- browse recorder bridge (optBrowse options)
-        when (optPlug options && fmap gateCable gateSpec == Just CableOut) $ do
-          plugged <- plugIn bridge
-          writeJson (directory </> "plug-in.json") plugged
-          note journal "plug-in" plugged
-        unless (null (optServiceCommands options)) $ do
-          answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
-          writeJson (directory </> "service-commands.json") (toJSON answers)
-          note journal "service-commands" (toJSON answers)
-        when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
-          (label, result) <- case playReceipt of
-            Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
-            Nothing -> (,) "play-files-usb" <$> readPlayFiles (idleTick recorder bridge) (optPlayPlan options)
-              (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
-          writeJson (directory </> label ++ ".json") result
-          note journal (T.pack label) result
-        noPhotoStep "after-read" 60
-        terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
-        when (optTickRecords options) $ readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
-        unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
-        finished <- call bridge (command "finish" [])
-        note journal "finish" (Object finished)
+        let writeRecords = when (optTickRecords options) $
+              readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
+        flip finally writeRecords $ do
+          let recorder = if optTickRecords options then EachTick records else Unrecorded
+          when (optToTerminal options) $ quietTrace bridge
+          browseSteps <- browse recorder bridge (optBrowse options)
+          when (optPlug options && fmap gateCable gateSpec == Just CableOut) $ do
+            plugged <- plugIn bridge
+            writeJson (directory </> "plug-in.json") plugged
+            note journal "plug-in" plugged
+          unless (null (optServiceCommands options)) $ do
+            answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
+            writeJson (directory </> "service-commands.json") (toJSON answers)
+            note journal "service-commands" (toJSON answers)
+          when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+            (label, result) <- case playReceipt of
+              Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
+              Nothing -> (,) "play-files-usb" <$> readPlayFiles (idleTick recorder bridge) (optPlayPlan options)
+                (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
+            writeJson (directory </> label ++ ".json") result
+            note journal (T.pack label) result
+          noPhotoStep "after-read" 60
+          terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
+          unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
+          finished <- call bridge (command "finish" [])
+          note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)
   when jpegActive $ do
     tailResult <- try (jpegBatch directory bridge journal observed owned False)

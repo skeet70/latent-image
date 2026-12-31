@@ -14,11 +14,7 @@ let
       IMAGE_BASE = "imageBase"; IMAGE_LIMIT = "imageLimit"; RECORD_FLASH = "recordFlash";
       RECORD_BLOCKS = "recordBlocks"; BLOCK_BYTES = "blockBytes"; HEADER_BYTES = "headerBytes"; RECORD_MAGIC = "recordMagic";
     }));
-  craneSource = builtins.fetchTarball {
-    url = "https://github.com/ipetkov/crane/archive/32daa78aa882b7a43c508d1d5a5ad18a7968d731.tar.gz";
-    sha256 = "06y3dvs9ms4c70r2ia50k77650yrihc09jibqbqrzly23dn42s4m";
-  };
-  craneLib = (import craneSource { inherit pkgs; }).overrideToolchain fujimod.passthru.toolchain;
+  craneLib = import ./crane.nix { inherit pkgs; inherit (fujimod.passthru) toolchain; };
   # `builtins.path` hashes this tree at evaluation, so an edited crate gets a new store path and
   # the derivation rebuilds. A caller-supplied `sha256` would be skipped while its store path
   # exists; the recorded identity is the path Nix computes.

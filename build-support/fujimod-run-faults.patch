@@ -273,18 +273,209 @@ index 60d268b..0d2e4fd 100644
          let (mut d, pins) = model(Arbitration::ActiveBitmap);
          for (line, priority) in [(3, 7), (5, 7), (1, 2)] {
 diff --git a/crates/emulator-exr2-codecs/src/jpeg/decoder.rs b/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
-index 272861d..f171735 100644
+index 272861d..d1271b1 100644
 --- a/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
 +++ b/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
-@@ -139,7 +139,7 @@ impl Decoder {
+@@ -2,6 +2,8 @@
+ //! zune-jpeg with SIMD features disabled and unsafe code disabled in options.
+ //! RGB box downsampling and full-range packed422 conversion are declared;
+ //! Playback output follows these register-selected decoding steps.
++//! A damaged stream ends after the normal time with status bit 0 and the rows decoded before the damage;
++//! too much output ends with bit 17 and writes nothing. Which bit the device sets for damage is a choice.
+ use fujimod_emulator_imaging::exr2_isp::{Irq, dma::{Raster, Transfer, physical}, due, word};
+ use fujimod_emulator_devices::{Cx, Device};
+ use serde::{Deserialize, Serialize};
+@@ -42,7 +44,11 @@ enum Pending {
+     Reset(u64),
+     Clear(u64),
+     Decode(DestinationCursor),
++    Refused { at: u64, status: u32 },
+ }
++const COMPLETE: u32 = 1 << 4;
++const DAMAGED: u32 = 1;
++const OUTPUT_LIMIT: u32 = 1 << 17;
+ pub struct Decoder {
+     r: Vec<u32>,
+     options: Options,
+@@ -126,9 +132,14 @@ impl Decoder {
+             {
+                 Arc::get_mut(&mut self.source).unwrap()[..2].copy_from_slice(&[255, 0xd8]);
+             } else {
+-                return Err("JPEG decode input has no supported stream header".into());
++                return self.refuse(cx, DAMAGED);
+             }
+         }
++        // Stock starts at a multiple of 32 below the stream, with the start marker there and zeros up to the
++        // first segment.
++        if let Some(gap) = self.source[2..].iter().position(|byte| *byte != 0).filter(|gap| *gap != 0) {
++            self.source = [&self.source[..2], &self.source[2 + gap..]].concat().into();
++        }
+         let options = DecoderOptions::new_safe()
+             .set_use_unsafe(false)
+             .set_strict_mode(true)
+@@ -137,25 +148,26 @@ impl Decoder {
+             .jpeg_set_out_colorspace(ColorSpace::RGB);
+         let mut decoder =
              zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(self.source.as_ref()), options);
-         decoder
-             .decode_headers()
+-        decoder
+-            .decode_headers()
 -            .map_err(|e| format!("invalid JPEG header: {e:?}"))?;
-+            .map_err(|e| format!("invalid JPEG header in {count} bytes at {src:#x}: {e:?}"))?;
-         let info = decoder.info().ok_or("JPEG has no frame")?;
+-        let info = decoder.info().ok_or("JPEG has no frame")?;
++        let headers = decoder.decode_headers().is_ok();
++        let Some(info) = decoder.info().filter(|_| headers) else {
++            return self.refuse(cx, DAMAGED);
++        };
          let (sw, sh) = (info.width as usize, info.height as usize);
          let shift = r[0xa0 / 4] as usize;
+         let (w, h) = (sw >> shift, sh >> shift);
+         if sw * sh > 32_000_000 || w < 2 || w % 2 != 0 || h == 0 {
+-            return Err("JPEG decode dimensions are unsupported".into());
++            return self.refuse(cx, DAMAGED);
+         }
+         let pitch = (w + 15) & !15;
+         let rows = (h + 7) & !7;
+         let row_bytes = pitch * 2;
+         let written = row_bytes * rows;
+-        let Some(extent) = Extent::within(written, r[0x104 / 4])
+-            .filter(|_| src >= dst + written as u64 || dst >= src + count as u64)
+-        else {
+-            return Err("JPEG output exceeds allocation or overlaps input".into());
++        let Some(extent) = Extent::within(written, r[0x104 / 4]) else {
++            return self.refuse(cx, OUTPUT_LIMIT);
+         };
++        if src < dst + written as u64 && dst < src + count as u64 {
++            return Err("JPEG output overlaps input".into());
++        }
+         let cursor = DestinationCursor::after(destination, extent);
+         let size = decoder
+             .output_buffer_size()
+@@ -174,7 +186,7 @@ impl Decoder {
+         let source = self.source.clone();
+         self.dma.pixels.defer_fallible(move |mut pixels| {
+             pixels.resize(written, 0);
+-            let result = (|| {
++            let result: Result<(), String> = (|| {
+                 let options = DecoderOptions::new_safe()
+                     .set_use_unsafe(false)
+                     .set_strict_mode(true)
+@@ -186,9 +198,7 @@ impl Decoder {
+                     options,
+                 );
+                 let mut rgb = vec![0; size];
+-                decoder
+-                    .decode_into(&mut rgb)
+-                    .map_err(|e| format!("invalid JPEG image: {e:?}"))?;
++                let decoded = decoder.decode_into(&mut rgb);
+                 let factor = 1usize << shift;
+                 for y in 0..rows {
+                     if y >= h {
+@@ -206,19 +216,17 @@ impl Decoder {
+                         ]);
+                     }
+                 }
+-                Ok(())
++                decoded.map_err(|e| format!("invalid JPEG image: {e:?}"))
+             })();
+             (pixels, result)
+         });
+-        if fujimod_emulator_devices::work::worker_count() == 0
+-            && let Err(error) = self.dma.check_result()
+-        {
+-            self.dma.cancel();
+-            return Err(error);
+-        }
+         self.pending = Some(Pending::Decode(cursor));
+         Ok(())
+     }
++    fn refuse(&mut self, cx: &Cx<'_>, status: u32) -> Result<(), String> {
++        self.pending = Some(Pending::Refused { at: due(cx.now(), self.options.completion_ticks)?, status });
++        Ok(())
++    }
+     fn store(&mut self, cx: &Cx<'_>, o: usize, v: u32) -> Result<(), String> {
+         if [4, 0x10, 0x14].contains(&o) {
+             self.r[o / 4] &= !v;
+@@ -280,7 +288,7 @@ impl Device for Decoder {
+     }
+     fn next_deadline(&self, _: u64) -> Option<u64> {
+         match self.pending {
+-            Some(Pending::Reset(t) | Pending::Clear(t)) => Some(t),
++            Some(Pending::Reset(t) | Pending::Clear(t) | Pending::Refused { at: t, .. }) => Some(t),
+             Some(Pending::Decode(_)) => self.dma.deadline(),
+             None => None,
+         }
+@@ -295,7 +303,12 @@ impl Device for Decoder {
+                 self.r[0x118 / 4] = 0;
+             }
+             Pending::Clear(_) => self.r[0] = 0,
++            Pending::Refused { status, .. } => {
++                self.r[1] |= status;
++                Transfer::interrupt(cx, self.irq);
++            }
+             Pending::Decode(cursor) => {
++                let damaged = self.dma.accept_failure().is_some();
+                 match self.dma.write(cx) {
+                     Ok(true) => {}
+                     Ok(false) => return,
+@@ -305,7 +318,7 @@ impl Device for Decoder {
+                     }
+                 }
+                 self.r[0x108 / 4] = cursor.endpoint;
+-                self.r[1] |= 0x10;
++                self.r[1] |= if damaged { DAMAGED } else { COMPLETE };
+                 Transfer::interrupt(cx, self.irq);
+             }
+         }
+diff --git a/crates/emulator-exr2-codecs/src/jpeg/tests.rs b/crates/emulator-exr2-codecs/src/jpeg/tests.rs
+index 9d98b4a..8c8e74a 100644
+--- a/crates/emulator-exr2-codecs/src/jpeg/tests.rs
++++ b/crates/emulator-exr2-codecs/src/jpeg/tests.rs
+@@ -541,3 +541,46 @@ fn deferred_entropy_overflow_survives_checkpoint_and_completes_without_ready_or_
+     assert_eq!(e.next_deadline(10), None);
+     fujimod_emulator_devices::work::configure(0).unwrap();
+ }
++
++/// The status and the output bytes of one decode of `stream`.
++fn decoded(stream: &[u8], capacity: u32) -> (u64, Vec<u8>) {
++    let mut h = TestHost::new();
++    h.ram[JPEG_SOURCE as usize..][..stream.len()].copy_from_slice(stream);
++    let mut d = jpeg_decoder();
++    for (o, v) in [
++        (8, 0xfd0020),
++        (0x100, 0xa000),
++        (0x104, capacity),
++        (0x10c, JPEG_SOURCE as u32),
++        (0x110, stream.len() as u32),
++        (0, 1),
++    ] {
++        write(&mut d, &mut h, 0xfff63000 + o, v);
++    }
++    advance(&mut d, &mut h, 4);
++    assert!(h.irqs.is_empty());
++    advance_from_checkpoint(&mut d, &mut h, 5);
++    assert_eq!(h.irqs, [(0, 76)]);
++    (read(&mut d, &mut h, 0xfff63004), h.ram[0xa000..0xb000].to_vec())
++}
++
++#[test]
++fn zeros_after_the_start_marker_change_nothing() {
++    let whole = decoded(JPEG_36X22, 0x1800);
++    assert_eq!(whole.0, 0x10);
++    for zeros in [1, 20, 31] {
++        let moved = [&JPEG_36X22[..2], &vec![0; zeros], &JPEG_36X22[2..]].concat();
++        assert_eq!(decoded(&moved, 0x1800), whole);
++    }
++}
++
++#[test]
++fn damage_and_too_much_output_end_with_a_status_instead_of_the_machine() {
++    let whole = decoded(JPEG_36X22, 0x1800).1;
++    let empty = vec![0; whole.len()];
++    let mut header = JPEG_36X22.to_vec();
++    header[2..40].fill(0);
++    assert_eq!(decoded(&header, 0x1800), (1, empty.clone()));
++    assert_eq!(decoded(&JPEG_36X22[..JPEG_36X22.len() / 2], 0x1800).0, 1);
++    assert_eq!(decoded(JPEG_36X22, 0x100), (1 << 17, empty));
++}
 diff --git a/crates/emulator-exr2-io/src/usb/device.rs b/crates/emulator-exr2-io/src/usb/device.rs
 index 5e3bf30..5533669 100644
 --- a/crates/emulator-exr2-io/src/usb/device.rs
@@ -484,6 +675,23 @@ index 3999b21..5c71386 100644
  #[test]
  fn switching_from_sensor_statistics_restores_the_external_span_layout() {
      use fujimod_emulator_imaging::exposure::{Calibration, ExposedFrame, Exposure};
+diff --git a/crates/emulator-imaging/src/exr2_isp/dma.rs b/crates/emulator-imaging/src/exr2_isp/dma.rs
+index c851caa..b9ab874 100644
+--- a/crates/emulator-imaging/src/exr2_isp/dma.rs
++++ b/crates/emulator-imaging/src/exr2_isp/dma.rs
+@@ -277,6 +277,12 @@ impl Transfer {
+     pub fn check_result(&self) -> Result<(), String> {
+         self.pixels.check()
+     }
++    /// Joins the work and keeps what it produced before it failed, which it returns.
++    pub fn accept_failure(&mut self) -> Option<String> {
++        let failure = self.pixels.failure()?.to_owned();
++        self.pixels = fujimod_emulator_devices::work::Buffer::restored(self.pixels.to_vec(), None);
++        Some(failure)
++    }
+     pub fn cancel(&mut self) {
+         self.deadline = None;
+         self.raster = None;
 diff --git a/crates/emulator-imaging/src/resample.rs b/crates/emulator-imaging/src/resample.rs
 index d6eb6f3..86e9836 100644
 --- a/crates/emulator-imaging/src/resample.rs

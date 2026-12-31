@@ -1,0 +1,18 @@
+[package]
+name = "fujimod-replay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "AGPL-3.0-only"
+
+# Every file in src/bin is a program; build-support/fujimod-replay.nix installs it with hyphens.
+# That file places the two processor crates at ../fujimod.
+[dependencies]
+fujimod-emulator-cpu = { path = "../fujimod/crates/emulator-cpu" }
+fujimod-emulator-cpu-unicorn = { path = "../fujimod/crates/emulator-cpu-unicorn" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+
+[workspace]
