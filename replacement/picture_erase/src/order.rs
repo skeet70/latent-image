@@ -44,13 +44,15 @@ pub enum Answer {
     Unsupported = 17,
     /// No two chains cross.
     CardSound = 18,
+    /// The RAW or the JPEG of the same picture lies beside it.
+    Pair = 19,
 }
 impl Answer {
     pub fn from_word(word: u32) -> Option<Self> {
         use Answer::*;
         [
             Identified, Erased, ErasedSpaceKept, ErasedCardClosed, Protected, WriteProtected, SupplyLow, FileOpen, CardClosed, Changed,
-            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound,
+            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound, Pair,
         ]
         .into_iter()
         .find(|answer| *answer as u32 == word)
