@@ -4,6 +4,10 @@ use crate::settings::Settings;
 pub const CELLS: usize = 256;
 pub type Grid = [i16; CELLS];
 
+/// `amount / 100`. At this crate's size setting the compiler calls the division routine for a constant divisor, some 60
+/// instructions a cell.
+pub const fn hundredth(amount: u32) -> u32 { ((amount as u64 * 0x51eb_851f) >> 37) as u32 }
+
 /// A table in stock's image, by its address.
 #[derive(Clone, Copy)]
 #[repr(transparent)]

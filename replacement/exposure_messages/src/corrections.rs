@@ -1,6 +1,6 @@
 //! What stock adds to a scene's level before it exposes for it: for the picture's contrast, for coloured cells, for an area
 //! against its surroundings, for cells about to be full, for the program, and what bright cells take back.
-use crate::{levels::{highest, Grid, Scale, Sum, Table, CELLS}, settings::{between, ramp, Setting, Settings}};
+use crate::{levels::{highest, hundredth, Grid, Scale, Sum, Table, CELLS}, settings::{between, ramp, Setting, Settings}};
 
 /// The corrections and what they came from.
 #[derive(Clone, Copy, Default)]
@@ -90,7 +90,7 @@ fn measure_contrast(level: i16, grid: &Grid, one_target: bool, live: bool, again
         let mut found = 0;
         while rounds != most {
             let sum: u32 = grid.iter().map(|cell| {
-                let amount = factor.wrapping_mul(scale.amount(cell.wrapping_sub(start))) / 100;
+                let amount = hundredth(factor.wrapping_mul(scale.amount(cell.wrapping_sub(start))));
                 u32::from(scale.byte(look.tone, amount.min(LAST_TONE)))
             }).sum();
             found = (sum >> 8) as i16;
@@ -139,13 +139,17 @@ impl Within {
     fn holds(self, value: i32) -> bool { self.above < value && value <= self.to }
 }
 
+/// `share * 100 / 255`; like `hundredth`, without the division routine.
+const fn percent(share: u8) -> i32 { ((share as u32 * 100 * 0x8081) >> 23) as i32 }
+const _: () = { let mut share = 0; while share < 256 { assert!(percent(share as u8) == share * 100 / 255); share += 1; } };
+
 /// A colour in degrees and percent.
 struct Hue { hue: i32, saturation: i32, value: i32 }
 
 impl Hue {
     /// `0xf55928`.
     fn of([red, green, blue]: [u8; 3]) -> Self {
-        let [red, green, blue] = [red, green, blue].map(|share| i32::from(share) * 100 / 255);
+        let [red, green, blue] = [red, green, blue].map(percent);
         let most = red.max(green).max(blue);
         let span = most - red.min(green).min(blue);
         let part = |difference: i32| (difference * 60).checked_div(span).unwrap_or(0);
@@ -174,7 +178,7 @@ pub fn colour(level: i16, planes: [&Grid; 3], live: bool, corrections: &mut Corr
     let mut cells = [0u16; 3];
     for cell in 0..CELLS {
         let Hue { hue, saturation, value } = Hue::of(planes.map(|plane| {
-            let amount = factor.wrapping_mul(scale.amount(plane[cell].wrapping_sub(level))) / 100;
+            let amount = hundredth(factor.wrapping_mul(scale.amount(plane[cell].wrapping_sub(level))));
             scale.byte(TONE, amount.min(LAST_TONE))
         }));
         let kind = if first[1].holds(saturation) && first[0].holds(value) {

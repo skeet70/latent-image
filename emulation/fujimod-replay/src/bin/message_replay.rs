@@ -10,7 +10,7 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...\n       message-replay edge PARENT_FFBOOT CONFIGURATION CORRECTION_ELF RECORDING";
+const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...\n       message-replay edge PARENT_FFBOOT CONFIGURATION CORRECTION_ELF RECORDING\n       message-replay cost 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT CONFIGURATION UNIT_ELF RECORDING...";
 
 const IMAGE5: u32 = 0xbf1a00;
 const RAM_BYTES: usize = 0x2000000;
@@ -352,6 +352,16 @@ unsafe fn store(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
 /// Stock's colour correction, and what follows its table of tones.
 const COLOUR: (u32, u32) = (0xf5_5aec, 0xf5_5e98);
 const PAST_TONES: u32 = 0xf5_c220;
+/// Its three loads of a tone, `ldrb rN, [r8, r3, lsr #5]`, and the register each fills.
+const TONE_LOADS: [(u32, u32); 3] = [(0xf5_5bfc, 10), (0xf5_5c20, 9), (0xf5_5c44, 1)];
+/// Within reach of a branch from the loads.
+const TONE_STUBS: u32 = 0x1ff_f000;
+/// The load with the last tone for every place past the table. The call before it leaves ip and lr free.
+fn held_tone(register: u32) -> [u32; 6] {
+    // `lsr ip, r3, #5; cmp ip, #4096; movwcs ip, #4095; ldrb rN, [r8, ip]; bx lr`
+    [0xe1a0c2a3, 0xe35c0a01, 0x2300cfff, 0xe7d8000c | register << 12, 0xe12fff1e, 0xe1a00000]
+}
+fn call_to(from: u32, to: u32) -> u32 { 0xeb00_0000 | (to.wrapping_sub(from + 8) >> 2 & 0xff_ffff) }
 /// Where the task's planes begin; past here a read is a plane's.
 const ALLOCATED: u32 = 0x146_0000;
 unsafe fn past_tones(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
@@ -398,7 +408,7 @@ fn keeper(bytes: u8) -> Vec<u32> {
 
 struct Images<'a> { message: &'static Message, parent: &'a [u8], configuration: &'a [u8], unit: &'a Elf, stop: u32 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { Stock, Owned }
+enum Role { Stock, Lengthened, Owned }
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Mutation { address: u32, word: u32 }
 
@@ -414,7 +424,7 @@ impl Guest {
         cpu.map_zeroed(u64::from(CHIP_RAM.0), CHIP_RAM.1, 3)?;
         cpu.map_zeroed(u64::from(STUBS), 0x10000, 7)?;
         let context = Box::new(Context { cpu: &raw const *cpu, seen: UnsafeCell::new(Seen { lowest: STACK, ..Seen::default() }) });
-        let guest = Self { cpu, context, _ram: ram, stop: if role == Role::Stock { images.stop } else { END } };
+        let guest = Self { cpu, context, _ram: ram, stop: if role == Role::Owned { END } else { images.stop } };
         guest.bytes(0, images.parent)?;
         guest.put(BANK_WORD, &[BANK | ALIAS])?;
         if role == Role::Owned {
@@ -422,6 +432,12 @@ impl Guest {
             for (address, bytes) in &images.unit.sections { guest.bytes(*address, bytes)?; }
         } else {
             if let Some(dropped) = images.message.dropped { guest.put(dropped, &[0xe12fff1e])?; }
+        }
+        if role == Role::Lengthened {
+            for ((load, register), stub) in TONE_LOADS.into_iter().zip((TONE_STUBS..).step_by(0x20)) {
+                guest.put(stub, &held_tone(register))?;
+                guest.put(load, &[call_to(load, stub)])?;
+            }
         }
         if let Some(mutation) = mutation { guest.put(mutation.address, &[mutation.word])?; }
         if images.message.answer == 0 { guest.put(CALLBACK, &recorder(CALLBACK))?; } else { guest.put(CALLBACK, &keeper(images.message.answer))?; }
@@ -1056,10 +1072,42 @@ fn edge(arguments: &[PathBuf]) -> Result<bool> {
     Ok(true)
 }
 
+unsafe fn count(address: u64, _: u32, data: *mut c_void) {
+    *unsafe { &mut *data.cast::<UnsafeCell<BTreeMap<u32, u64>>>() }.get_mut().entry(address as u32).or_default() += 1;
+}
+
+/// Prints how often each instruction runs over the recorded calls, stock's and then the owned one's.
+fn cost(arguments: &[PathBuf]) -> Result<bool> {
+    let [name, parent, configuration, unit, recordings @ ..] = arguments else { return Err(USAGE.into()) };
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &WHITE_BALANCE, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
+    let (parent, configuration, unit) = (read(parent)?, read(configuration)?, Elf::parse(&read(unit)?)?);
+    let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit, stop: END };
+    let calls = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
+    if calls.is_empty() { return Err("no recorded call with its whole input".into()); }
+    for (role, title) in [(Role::Stock, "stock"), (Role::Owned, "owned")] {
+        let mut counts = Box::new(UnsafeCell::new(BTreeMap::<u32, u64>::new()));
+        let guest = Guest::open(&images, role, None, false)?;
+        let data: *mut c_void = (&raw mut *counts).cast();
+        unsafe { guest.cpu.install_hooks(&[Hook::Instruction { callback: count, data, range: HookRange::All }])? };
+        guest.bytes(BANK, &configuration)?;
+        for call in &calls {
+            guest.load(message, call)?;
+            guest.put(message.callback, &[CALLBACK])?;
+            if let Some(record) = message.diagnostic { guest.put(record, &[0])?; }
+            if !guest.call(message)?.returned { return Err(format!("{title}: no return")); }
+        }
+        drop(guest);
+        println!("{title} {} calls", calls.len());
+        for (address, times) in counts.get_mut() { println!("{address:x} {times}"); }
+    }
+    Ok(true)
+}
+
 fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if arguments.first().is_some_and(|verb| verb == "inputs") { return inputs(&arguments[1..]); }
     if arguments.first().is_some_and(|verb| verb == "edge") { return edge(&arguments[1..]); }
+    if arguments.first().is_some_and(|verb| verb == "cost") { return cost(&arguments[1..]); }
     let [name, parent, image5, configuration, unit, output, recordings @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
     let name = name.to_str().ok_or(USAGE)?;
     // At STOP stock's part of the message ends; the owned one returns there.
@@ -1078,18 +1126,30 @@ fn report() -> Result<bool> {
     let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit, stop };
     let mut stock = Vec::new();
     let guests = [Guest::open(&images, Role::Stock, None, true)?, Guest::open(&images, Role::Owned, None, true)?];
-    let (mut uncompared, mut past) = (Vec::new(), None::<String>);
+    let (mut lengthened, mut past) = (Vec::new(), None::<String>);
     cases(&guests[0], &images, &recorded, &mut |name, left| {
         // Later calls of a stream go on from this one's results.
         let stream = name.split(", ").next().unwrap_or_default();
         if unsafe { (*guests[0].context.seen.get()).past_tones } { past = Some(stream.into()); }
-        uncompared.push(past.as_deref() == Some(stream));
+        lengthened.push(past.as_deref() == Some(stream));
         stock.push(left);
         true
     })?;
     let (mut differences, mut index) = (Vec::new(), 0);
+    if message.tones {
+        // Where stock stays within its table, the longer one must change nothing.
+        let guest = Guest::open(&images, Role::Lengthened, None, false)?;
+        let mut unlike = None;
+        cases(&guest, &images, &recorded, &mut |name, left| {
+            if lengthened[index] { stock[index] = left; } else if stock[index] != left { unlike = Some(name); }
+            index += 1;
+            unlike.is_none()
+        })?;
+        if let Some(name) = unlike { return Err(format!("{name}: the longer table changes stock within its own")); }
+        index = 0;
+    }
     cases(&guests[1], &images, &recorded, &mut |name, left| {
-        if !uncompared[index] { if let Some(difference) = difference(message, name, &stock[index], &left) { differences.push(difference); } }
+        if let Some(difference) = difference(message, name, &stock[index], &left) { differences.push(difference); }
         index += 1;
         differences.len() < 20
     })?;
@@ -1103,7 +1163,7 @@ fn report() -> Result<bool> {
     let survives = |mutation| -> Result<bool> {
         let guest = Guest::open(&images, Role::Owned, Some(mutation), false)?;
         let (mut index, mut same) = (0, true);
-        cases(&guest, &images, &recorded, &mut |_, left| { same = uncompared[index] || stock[index] == left; index += 1; same })?;
+        cases(&guest, &images, &recorded, &mut |_, left| { same = stock[index] == left; index += 1; same })?;
         Ok(same)
     };
     let trials = if differences.is_empty() { trials } else { Vec::new() };
@@ -1120,7 +1180,7 @@ fn report() -> Result<bool> {
     let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
     let stopped = stock.iter().filter(|left| !left.returned).count();
     let passed = differences.is_empty() && index == stock.len() && strays[0] == strays[1];
-    let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, past_tones: uncompared.iter().filter(|past| **past).count(), stopped, stock_stops: seen[0].stops.clone(), differences, strays,
+    let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, past_tones: lengthened.iter().filter(|past| **past).count(), stopped, stock_stops: seen[0].stops.clone(), differences, strays,
         stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
