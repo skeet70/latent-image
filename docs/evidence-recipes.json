@@ -12587,75 +12587,6 @@
     ]
   },
   {
-    "id": "E-XM1-ROOT-REGISTRATION-SD-150",
-    "claim": "The stock-first Root104 registration probe matches the unmodified stock call result in native FujiMod: retained status {{status}} and immediate token {{token}}. The probe records entry and return at core-0 tick {{entry_tick}} and {{return_tick}}, restores the original caller stack, and reaches unchanged detached shooting. Its exact header and 32-byte result match across one vendor pass with {{vendor_windows}} reads and unchanged modeled SD and NAND.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact synthetic FFBOOT {{ffboot}}, stock records, kernels, Root caller and callback service. The fixed image contains only a one-call observer with a {{owned_stack}}-byte owned stack bound and the existing bank reservation. A second bridge observes all {{owned_writes}} core-0 record stores, with no header writes, Intent before retained entry and Returned before the first observed modeled charger entry. The isolated controls preserve a create-refused result of {{create_failure}} with token {{create_token}}, a start-refused result of {{start_failure}} with token {{start_token}}, and an intent-only stop with no reported return. The two-window plan separately passes offline rehearsal.",
-    "notes": "A token alone does not prove cyclic start or callback delivery. A stopped or refused registration is not retried. The isolated control supplies retained call results; it is not a natural startup failure observation. No silicon timing, charger or lens clearance, retained stack closure, SD-writer admission or new approval for Body B.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043138Z-root-registration-stock-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/root-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/card.log",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/two-window-plan.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/transport.log",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/application.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/replay.sh"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"entry_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","entered_tick"],"expected":0},
-      {"name":"return_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","returned_tick"],"expected":0},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"pre_charge","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["registration_before_first_modeled_charge"],"expected":true},
-      {"name":"owned_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["owned_record_writes"],"expected":6},
-      {"name":"owned_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json","pointer":["entries","xm1_record_root_registration","owned_stack_bytes"],"expected":24},
-      {"name":"create_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_status"],"expected":-41},
-      {"name":"create_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_token"],"expected":-1},
-      {"name":"start_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_status"],"expected":-5},
-      {"name":"start_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_token"],"expected":30001},
-      {"name":"intent","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["retained_in_flight","state"],"expected":"intent"},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
-    "id": "E-XM1-ROOT-OWNED-REGISTRATION-SD-150",
-    "claim": "The stock-first native SD image with the owned app callback unit gives Root104 the same registration status {{status}} and immediate token {{token}} as stock. It calls the retained cyclic allocator and starter for ID {{cyclic_id}}. After Root returns, {{deliveries}} owned slot-64 dispatch entries pair with the retained guard callback on the same core and IRQ frame.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}} and exact synthetic FFBOOT {{ffboot}} using callback artifact {{app_callback}}. Only the app callback carriers change beyond the earlier registration probe and reservation. The six probe stores, two record aliases and exact linked carrier bytes are verified with one {{vendor_windows}}-window USB pass. Detached shooting matches stock and neither medium changes. The standalone linked app oracle passes {{cases}} cases including create and start refusal, token reuse and wrap, and unregister boundaries. The delivery comparator refuses omitted callbacks and wrong return addresses.",
-    "notes": "Cyclic service, timer delivery, guard callback, charger and lens behavior remain stock. The natural route does not qualify all registry users or indefinite callback lifetime. The standalone controls supply synthetic service outcomes. Not a physical admission or a replacement for Body B's reviewed telemetry image.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T045715Z-stage-owned-root-registration/result/owned-root-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"f30e36f5106082246873031f91110b5fff2de48bc42b3d8649ee5df20befd35f"},
-      {"name":"app_callback","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["inputs","owned_bin_sha256"],"expected":"c815915b8e5107ba42da76206806cce81c0655a7cb1c68e3af1fc09bc540b0c6"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"cyclic_id","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["retained_cyclic_id"],"expected":"0x10040"},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["paired_deliveries"],"expected":173},
-      {"name":"missing_callback_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["shortened_trace_refused"],"expected":true},
-      {"name":"wrong_lr_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["wrong_lr_refused"],"expected":true},
-      {"name":"cases","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["cases"],"operation":"length","expected":13},
-      {"name":"native_failures","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["failures"],"expected":0},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
     "id": "E-XM1-ROOT-GUARDED-REGISTRATION-SD-150",
     "claim": "The guarded owned-registration SD image completes the same normal shooting and {{vendor_windows}}-window vendor read in FujiMod. The CPU trace records {{refusals}} calls returning zero through the preloaded charger leaf, {{latch_low_writes}} charger latch deassertion writes, and no observed slot-3 program or enable attempts. Registration returns {{status}} with token {{token}}.",
     "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact FFBOOT {{ffboot}}, guarded stock base identity {{guarded_stock_ffboot}}. Compared with the unguarded owned-registration image, only the two charger leaf words and four-byte bank build ID differ; the {{callers}} known direct call sites are unchanged. The ROM loads the guard before application execution, the memory observer sees it unchanged through Finish, and the vendor pass reads back the exact leaf. Stock status-check and charger-stop paths are retained. The separate CPU peripheral-store census covers the modeled GPIO and slot-3 destinations; SD and NAND are unchanged.",
@@ -12684,36 +12615,6 @@
       {"name":"slot3_program","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_program_attempts"],"expected":0},
       {"name":"slot3_enable","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_enable_attempts"],"expected":0},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
-    "id": "E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150",
-    "claim": "The guarded stock-first native SD image replaces registration for the Root104 caller alone. The fixed-bank Rust registration returns status {{status}} and token {{token}}, and the retained cyclic service receives ID {{cyclic_id}}. The retained dispatcher pairs {{deliveries}} slot-64 invocations with the stock Root guard callback, and {{stock_calls}} later calls to the stock registration entry still occur.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact FFBOOT {{ffboot}}. All stock registration, unregister and dispatch entry bytes are unchanged. The {{bank_bytes}}-byte fixed bank publishes the observed lane with {{owned_writes}} attributed stores. The mixed owned-to-stock registry, five creation words, later stock slot selection, detached shooting and {{vendor_windows}} readback windows pass. The same preloaded charger guard returns zero to {{charger_refusals}} requests, with no observed slot-3 program or enable attempt. Neither modeled medium changes. The two-window candidate plan separately passes offline rehearsal.",
-    "notes": "Scopes are one cold emulator route and synthetic linked app boundary comparisons, not a full callback cohort or a physical operation. No new unregister or IRQ-side implementation executes on this route. The modeled tick is not physical timing. Reset pad, electrical exclusion and independent approval for a new Body B image remain open.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T051946Z-stage-root-only-owned-registration/result/root-only-owned-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/charger-verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052318Z-root-only-unchanged-callbacks/result/unchanged.txt",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052357Z-root-owned-transport-rehearsal/result/two-window-plan.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052357Z-root-owned-transport-rehearsal/result/transport.log"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"d7dc00b8b3a25db90cc0457da0f7a8e27dd12dea1eed0d31820c8b2f54aa495e"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"cyclic_id","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["retained_cyclic_id"],"expected":"0x10040"},
-      {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["paired_stock_dispatches"],"expected":173},
-      {"name":"stock_calls","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["later_stock_registration_entries"],"expected":5},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"owned_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["owned_record_writes"],"expected":6},
-      {"name":"bank_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T051946Z-stage-root-only-owned-registration/result/root-only-owned-registration-sd.json","pointer":["bank_bytes"],"expected":928},
-      {"name":"charger_refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/charger-verdict.json","pointer":["core0_leaf_returns"],"expected":2},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
   },
   {
@@ -13248,25 +13149,6 @@
       {"name":"seek","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["seek_offset"],"expected":102400},
       {"name":"stack_used","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["stack_used"],"expected":2096},
       {"name":"stack_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["stack_bytes"],"expected":3072}
-    ]
-  },
-  {
-    "id": "E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150",
-    "claim": "A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.",
-    "scope": "FujiMod on emulator-only FFBOOT {{firmware_sha256}}. Ordinary PLAY on Task4 posts the two page requests; the Rust worker on Task28 uses the mounted removable device. The observed SD commands read {{slot_sectors}} sectors each at LBAs {{slot_a}} and {{slot_b}}. Preparation verifies both FAT copies and exclusive cluster ownership of a fixed-length root file. The same PLAY photograph matches stock. The ordinary file-service image regenerates byte for byte without the probe.",
-    "notes": "The exact X-M1 1.50 stock poster checks readiness and can report a synchronous failure before enqueue. The two observed requests reach the owned worker and return only after the complete distinct markers reach their owned buffers. The stock device-kind branch comes from X-M1 bytes corresponding to x70view 55436fc85c0560dd252b0410af6f2427fe198cd3. These reads do not establish a writable lease across media changes, confinement of the retained writer's preflush, interruption recovery, physical durability or Body B admission.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T214524Z-journal-card-layout-verification/result/journal-layout.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/run-play-dispatch-census.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/PlayDispatchCensus.hs",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/cold-journal-read-probe-sd.json","pointer":["ffboot_sha256"],"expected":"cb6fe9f620c6fbe15278f5c7b1e42a279bfc5f8842a2ea6694328c522c533380"},
-      {"name":"slot_sectors","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","0","sectors"],"expected":8},
-      {"name":"slot_a","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","0","first_lba"],"expected":65776},
-      {"name":"slot_b","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","1","first_lba"],"expected":65784}
     ]
   },
   {
