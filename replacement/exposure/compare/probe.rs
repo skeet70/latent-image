@@ -20,12 +20,17 @@ enum Function {
     LinePlace = 0x100398c,
     ScanRatio = 0x1007d94,
     ScanRate = 0x1007ce0,
+    FrameTime = 0x1005f60,
+    GainCode = 0x1006360,
+    ReachedGain = 0x10065fc,
+    OutputLevel = 0x1004618,
 }
 
-const COHORT: [(Function, u32); 10] = [
+const COHORT: [(Function, u32); 14] = [
     (Function::ResetMode, MODES), (Function::HighestRate, MODES), (Function::NearestLine, 2000), (Function::FrameLength, 20 * MODES),
     (Function::ShutterPlace, 2000), (Function::FrameSpan, 40 * MODES), (Function::ExposureLength, 24 * MODES), (Function::LinePlace, 40 * MODES),
-    (Function::ScanRatio, 12 * SCANS), (Function::ScanRate, 12 * SCANS),
+    (Function::ScanRatio, 12 * SCANS), (Function::ScanRate, 12 * SCANS), (Function::FrameTime, 20 * MODES),
+    (Function::GainCode, 5 * MODES), (Function::ReachedGain, 4 * MODES), (Function::OutputLevel, 40),
 ];
 
 const MODES: u32 = 36;
@@ -57,6 +62,13 @@ unsafe fn stage(function: Function, index: u32) {
         // Stock traps on a rate over 0; the ratio takes 0 for 1.
         put(at, if function == Function::ScanRatio && index % 11 == 0 { 0 } else { word | 1 });
     }
+    if matches!(function, Function::GainCode | Function::ReachedGain) {
+        put(0x1900, 400 + draw(index) as u16 % 500);
+        put(0x1a7b, (draw(!index) as u16 % 200).wrapping_sub(100));
+        put(0x2a81, if index % 3 == 0 { draw(index ^ 0x77) as u16 } else { draw(index ^ 0x77) as u16 % 0x800 });
+        (0x16f_8558 as *mut u32).write_volatile(index % MODES);
+    }
+    (0x16f_8654 as *mut u32).write_volatile(draw(index));
     (0x96_ca50 as *mut u32).write_volatile(&raw const CONFIGURATION as u32);
     (0x16f_8f26 as *mut u16).write_volatile(draw(index ^ 0x1234) as u16);
     (0x16f_8658 as *mut u32).write_volatile(index % SCANS / 6);
@@ -75,6 +87,8 @@ fn arguments(function: Function, index: u32) -> [u32; 4] {
         }
         Function::LinePlace => [mode, draw(index) >> (index % 32), draw(!index) & 0xffff, index % 8],
         Function::ScanRatio => [index % SCANS / 6, index % 6, 0, 0],
+        // Below a 65,536th of the base stock takes the logarithm of 0 from its stack.
+        Function::GainCode | Function::ReachedGain => [(draw(index ^ 0x99) as i32 % 1000 + 700) as u32, mode, 0, 0],
         _ => [mode, 0, 0, 0],
     }
 }
@@ -92,7 +106,19 @@ unsafe fn stock(function: Function, [a, b, c, d]: [u32; 4]) -> Results {
             let entry: unsafe extern "C" fn(u32, u32) -> u32 = core::mem::transmute(at);
             [entry(a, b), 0, 0, 0]
         }
-        Function::ScanRate => {
+        Function::GainCode => {
+            let entry: unsafe extern "C" fn(i32, *mut u16, *mut u8) = core::mem::transmute(at);
+            let (mut code, mut flag) = (0u16, 0xffu8);
+            entry(a as i32, &mut code, &mut flag);
+            [code as u32, flag as u32, 0, 0]
+        }
+        Function::ReachedGain => {
+            let entry: unsafe extern "C" fn(i32, *mut u16) = core::mem::transmute(at);
+            let mut gain = [0xffffu16; 2];
+            entry(a as i32, gain.as_mut_ptr());
+            [gain[0] as u32, gain[1] as u32 & 0xff, 0, 0]
+        }
+        Function::ScanRate | Function::OutputLevel => {
             let entry: unsafe extern "C" fn() -> u32 = core::mem::transmute(at);
             [entry(), 0, 0, 0]
         }
@@ -102,7 +128,7 @@ unsafe fn stock(function: Function, [a, b, c, d]: [u32; 4]) -> Results {
             entry(0, first);
             [out[0], 0, 0, 0]
         }
-        Function::FrameLength => {
+        Function::FrameLength | Function::FrameTime => {
             let entry: unsafe extern "C" fn(u32, *mut u32) -> u32 = core::mem::transmute(at);
             let status = entry(a, first);
             [status, out[0], 0, 0]
@@ -152,6 +178,10 @@ extern "C" fn xm1_owned(function: Function, &[a, b, c, d]: &[u32; 4], out: &mut 
         }
         Function::ScanRatio => [exposure.scan_ratio(ScanClock { row: a, column: b }), 0, 0, 0],
         Function::ScanRate => [exposure.scan_rate(stock::current_scan()), 0, 0, 0],
+        Function::FrameTime => exposure.frame_time(mode, stock::programmed_lines).map_or([0x85, UNTOUCHED, 0, 0], |time| [0, time, 0, 0]),
+        Function::GainCode => [exposure.gain_code(stock::current_mode(), Stops(a as i16)).0 as u32, 0, 0, 0],
+        Function::ReachedGain => [exposure.reached_gain(stock::current_mode(), Stops(a as i16)) as u32, 0, 0, 0],
+        Function::OutputLevel => [stock::output_level(), 0, 0, 0],
     };
 }
 

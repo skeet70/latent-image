@@ -3,6 +3,7 @@
 
 //! The sensor's frame and exposure arithmetic that tasks 47 and 48 and the pipeline controller share.
 
+pub mod gain;
 #[allow(unsafe_code)]
 pub mod stock;
 pub mod timing;

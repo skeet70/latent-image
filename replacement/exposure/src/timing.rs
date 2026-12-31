@@ -31,7 +31,7 @@ pub struct ModeTiming {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameTiming {
     pub lines: u32,
-    /// Pixel clocks of 27 MHz.
+    /// Pixel clocks of 54 MHz.
     pub line_clocks: u32,
     /// Thousandths of a frame per second at `lines`.
     pub rate: u32,
@@ -43,6 +43,10 @@ pub trait SensorTables {
     /// Millionths of 2^(index / 100 - 1), for 1 to 199.
     fn power_of_two(&self, index: usize) -> u32;
     fn scan_words(&self, scan: ScanClock) -> [ConfigOffset; 2];
+    /// Ten-thousandths of log2(1 + index / 10,000), below 10,000.
+    fn binary_logarithm(&self, index: usize) -> u16;
+    /// 10,000 times 10^(index / 10,000 - 1), below 20,000.
+    fn power_of_ten(&self, index: usize) -> u32;
 }
 
 pub trait ConfigurationBytes {
@@ -50,7 +54,7 @@ pub trait ConfigurationBytes {
     fn byte(&self, offset: ConfigOffset) -> u8;
 }
 
-fn word(configuration: &impl ConfigurationBytes, low: ConfigOffset) -> u16 {
+pub(crate) fn word(configuration: &impl ConfigurationBytes, low: ConfigOffset) -> u16 {
     u16::from_le_bytes([configuration.byte(low), configuration.byte(ConfigOffset(low.0.wrapping_add(1)))])
 }
 
@@ -79,18 +83,19 @@ pub struct ShutterPlace {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LinePlace { pub line: u32, pub clock: u32 }
 
+const LINE_CLOCK_MHZ: u32 = 54;
 const SHUTTER_START: ConfigOffset = ConfigOffset(0x1acc);
 const SHUTTER_OFFSET: ConfigOffset = ConfigOffset(0x1af2);
 const SHUTTER_MARGIN: ConfigOffset = ConfigOffset(0x1bb9);
 
 /// `value / 10`, rounded to the nearest, a half up.
-const fn tenth(value: u64) -> u64 { value / 10 + (value % 10 > 4) as u64 }
+pub(crate) const fn tenth(value: u64) -> u64 { value / 10 + (value % 10 > 4) as u64 }
 
 /// 0x1003518.
 pub const fn nearest_line(time: LineEighths) -> LineEighths { LineEighths((time.0 & !7).wrapping_add(if time.0 & 7 > 3 { 8 } else { 0 })) }
 
 /// Millionths of 2^(stops / 100) (0x1003544).
-fn power(tables: &impl SensorTables, stops: Stops) -> u64 {
+pub(crate) fn power(tables: &impl SensorTables, stops: Stops) -> u64 {
     let (whole, rest) = (stops.0 / 100, stops.0 % 100 + 100);
     let fraction = tables.power_of_two(rest as usize) as u64;
     if whole < 0 {
@@ -100,7 +105,7 @@ fn power(tables: &impl SensorTables, stops: Stops) -> u64 {
     }
 }
 
-pub struct Timing<S, P, C> { tables: S, profiles: Profiles<P>, configuration: C }
+pub struct Timing<S, P, C> { pub(crate) tables: S, pub(crate) profiles: Profiles<P>, pub(crate) configuration: C }
 
 impl<S: SensorTables, P: ProfileTables, C: ConfigurationBytes> Timing<S, P, C> {
     pub const fn new(tables: S, profiles: P, configuration: C) -> Self { Self { tables, profiles: Profiles::new(profiles), configuration } }
@@ -174,6 +179,13 @@ impl<S: SensorTables, P: ProfileTables, C: ConfigurationBytes> Timing<S, P, C> {
     }
 
     fn scan(&self, scan: ScanClock) -> [u32; 2] { self.tables.scan_words(scan).map(|offset| word(&self.configuration, offset) as u32) }
+
+    /// A frame's time in microseconds in the modes that time their exposure by the reset alone (0x1005f60).
+    pub fn frame_time(&self, mode: ProfileHandle, programmed: impl FnOnce() -> u16) -> Option<u32> {
+        if !matches!(self.profiles.entry(mode).kind, ProfileKind(2 | 3 | 5)) { return None; }
+        let frame = self.frame_length(mode, programmed)?;
+        Some((frame.0 >> 3).wrapping_mul(self.frame(mode).line_clocks) / LINE_CLOCK_MHZ)
+    }
 
     /// 1,000,000 times the first word over the second (0x1007d94).
     pub fn scan_ratio(&self, scan: ScanClock) -> u32 {

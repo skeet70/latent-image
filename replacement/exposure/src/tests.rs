@@ -10,6 +10,8 @@ impl SensorTables for Sensor {
     fn mode(&self, _: ProfileHandle) -> ModeTiming { ModeTiming { row: 0, flags: self.flags } }
     fn frame(&self, _: u32) -> FrameTiming { FrameTiming { lines: 1500, line_clocks: 1200, rate: 30_000 } }
     fn power_of_two(&self, index: usize) -> u32 { (2f64.powf(index as f64 / 100.0 - 1.0) * 1e6).round() as u32 }
+    fn binary_logarithm(&self, index: usize) -> u16 { ((1.0 + index as f64 / 1e4).log2() * 1e4) as u16 }
+    fn power_of_ten(&self, index: usize) -> u32 { (10f64.powf(index as f64 / 1e4 - 1.0) * 1e4).round() as u32 }
     fn scan_words(&self, scan: ScanClock) -> [ConfigOffset; 2] { [ConfigOffset(scan.row), ConfigOffset(scan.column)] }
 }
 
@@ -74,4 +76,17 @@ fn the_shutters_place_counts_from_half_of_its_word() {
     assert_eq!(place(40, 0x8000 + 13), (41, 5));
     assert_eq!(place(40, 0x8000 - 13), (38, 3));
     assert_eq!(place(0, 0x8000 - 3), (1, -3));
+}
+
+#[test]
+fn a_stop_of_speed_doubles_the_gain() {
+    let words = [(0x1900, 600)];
+    let gain = |speed| timing(1, 0, &words).reached_gain(LIVE, Stops(speed));
+    for (speed, wanted) in [(600, 100), (700, 200), (800, 400)] { assert!(gain(speed).abs_diff(wanted) <= 2, "{speed}: {}", gain(speed)); }
+}
+
+#[test]
+fn a_frame_lasts_its_lines_and_clocks() {
+    assert_eq!(timing(5, 0, &[]).frame_time(LIVE, || 0), Some(33_333));
+    assert_eq!(timing(1, 0, &[]).frame_time(LIVE, || 0), None);
 }

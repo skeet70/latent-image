@@ -2,7 +2,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
 
 package(default_visibility = ["//visibility:public"])
 
-_MODULES = ["src/stock.rs", "src/tests.rs", "src/timing.rs"]
+_MODULES = ["src/gain.rs", "src/stock.rs", "src/tests.rs", "src/timing.rs"]
 
 xm1_rust_rlib(
     name = "exposure",
