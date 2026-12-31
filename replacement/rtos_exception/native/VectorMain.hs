@@ -322,7 +322,7 @@ mutants :: [(String, String, (Word32, Word32), (Word32, Word32), String)]
 mutants =
   [ ("wrong-tag", "open", (0x03004011, 0xe3a04012), (0x03004012, 0xe3a04011), "open-free")
   , same "claim-unnoted" "open" 0xe3870002 0xe3870001 "open-free"
-  , ("wait-skipped", "open", (0xeb2b7d1f, 0xeb293d33), (nop, nop), "open-held-kept")
+  , ("wait-skipped", "open", (0xeb2b7e85, 0xeb293e99), (nop, nop), "open-held-kept")
   , same "nesting-kept" "close" 0xe2500001 0xe2500000 "close-Nested-later"
   , same "reschedule-lost" "close" 0x13a00001 0x13a00002 "close-Dispatch-later"
   , ("reschedule-kept", "close", (0x15880134, 0x15840134), (nop, nop), "close-Dispatch-later")
@@ -485,7 +485,7 @@ main = do
   bank <- B.readFile bankPath
   application <- B.readFile fourth
   bankTable <- table' bankSymbols
-  unless (fmap fst (M.lookup "xm1_spin_vector_wait" bankTable) == Just 0xb28020) (die "the wait is not at the address the vectors call")
+  unless (fmap fst (M.lookup "xm1_spin_vector_wait" bankTable) == Just 0xb285b8) (die "the wait is not at the address the vectors call")
   let images = Images (M.fromList (zip ["A", "B"] pinned)) (M.fromList (zip ["A", "B"] links)) bank application
       cases = [(d, name, row) | d <- [A, B], (name, row) <- rows d]
       tag d name = map toLower name ++ "-" ++ (if d == A then "a" else "b")
