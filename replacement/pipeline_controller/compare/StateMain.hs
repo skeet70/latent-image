@@ -410,7 +410,7 @@ encodeStep step = words32le [entryOf (stepSettings step), stepRefused step] <> B
 
 main :: IO ()
 main = getArgs >>= \arguments -> case arguments of
-  [runner, bootPath, probePath, recordingPath, faultText, output] -> do
+  [runner, bootPath, probePath, recordingPath, faultArgument, output] -> do
     exists <- doesPathExist output
     unless (not exists) (fail "output exists")
     createDirectoryIfMissing True output
@@ -424,8 +424,11 @@ main = getArgs >>= \arguments -> case arguments of
     (ramAt, ram) <- maybe (fail "no RAM in the sample full") pure (M.lookup ("full", 0) samples)
     (configurationAt, configured) <- maybe (fail "no configuration in the sample live") pure (M.lookup ("live", 0) samples)
     unless (configurationAt == configuration) (fail "the configuration lies elsewhere")
-    let stock = B.take 0xff0000 (B.drop (fromIntegral base) boot)
-        withConfiguration = stock <> B.replicate (fromIntegral (configuration - base) - B.length stock) 0 <> configured
+    let (faultText, varied) = (filter (/= '!') faultArgument, '!' `elem` faultArgument)
+        -- The five level curves of this body hold the same factors.
+        curves = B.concat [half (90 + 9 * curve + 3 * knot) | curve <- [0 .. 4], knot <- [0 .. 17]]
+        stock = B.take 0xff0000 (B.drop (fromIntegral base) boot)
+        withConfiguration = stock <> B.replicate (fromIntegral (configuration - base) - B.length stock) 0 <> (if varied then putAt 0x21b0 curves configured else configured)
         image = foldl' (\bytes (at, to) -> putAt (at - base) (words32le [0xe51ff004, to]) bytes) withConfiguration recorders
         small = [("record-" ++ hex at, Extent at (at + 8)) | (at, _) <- bytewise : outgoing, and [at < low || at >= high | (_, Extent low high) <- stockCode]]
         code elf = Code
@@ -643,7 +646,7 @@ main = getArgs >>= \arguments -> case arguments of
         readoutClosed = [Trial ("readout-closed-" ++ show at ++ "-" ++ show value) (putAt (at - stateAt) (word value) state) [live ReadoutPicture 0 0 [0, 0], live StopReadoutPair 0 0 [0, 0], live StartReadoutPair 0 1 (pictureBuffers 3 1), live ReadoutPicture 0 0 [0, 0]]
           | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x1698a50, 2), (0x169953c, 36), (0x1698a50 + 0xabc, 1), (0x1698a50 + 0x300, 1), (0x1698a50 + 0x300, 3), (0x1698a50 + 0x300, 4)]]
         -- FAULTS is a number, or @ and the addresses of the words in hex with + between them. It may name prefixes after a
-        -- colon, with commas between them; then only the trials of those names run.
+        -- colon, with commas between them; then only the trials of those names run. With ! the level curves differ.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
         prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
         trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)

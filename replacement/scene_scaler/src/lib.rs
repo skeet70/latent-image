@@ -1,9 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! The scaler that makes the smaller pictures the scene recognition reads: its preparation for
-//! one live picture (0xeef8e8).
+//! The scaler that makes the smaller pictures the scene recognition reads.
 
+pub mod conversion;
 pub mod layout;
 
 use layout::{Filter, Level, Levels, Limit, ScalerState, Slot, Transform, Windows, PICTURES};
@@ -207,7 +207,7 @@ impl layout::Statistics {
 impl ScalerState {
     const HALVES: u32 = 2;
 
-    /// The converter has to be started anew before the first conversion (0xda5f34).
+    /// 0xeef8e8. The converter has to be started anew before the first conversion (0xda5f34).
     pub fn prepare(&mut self, request: &SceneRequest, settings: &impl Settings) {
         self.request = *request;
         self.pictures = request.pictures.map(BusAddress::for_converter);

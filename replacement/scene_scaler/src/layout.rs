@@ -1,5 +1,4 @@
-//! The scaler's state at 0x169bb98 in X-M1 1.50. Stock's conversion entries 0xef03cc, 0xef0470
-//! and 0xef0594 read it.
+//! The scaler's state at 0x169bb98 in X-M1 1.50.
 
 use super::{BusAddress, SceneRequest};
 
@@ -113,8 +112,11 @@ pub struct Statistics {
 #[repr(C)]
 pub struct ScalerState {
     pub(crate) request: SceneRequest,
-    /// The picture being converted and the entries told when a conversion ends.
-    conversion: [u32; 4],
+    pub(crate) converted: u32,
+    /// Entries of live view, as below; 0 for none.
+    pub(crate) level_listener: u32,
+    pub(crate) sum_listener: u32,
+    pub(crate) filter_listener: u32,
     pub(crate) pictures: [BusAddress; PICTURES],
     pub(crate) lines: u32,
     pub(crate) samples: u32,
