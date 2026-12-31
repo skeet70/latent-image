@@ -99,16 +99,12 @@ unsafe impl Sync for Driver {}
 const RESET: u32 = 1 << 16;
 
 impl Driver {
-    unsafe fn begin_reset(&self) {
-        unsafe { write_volatile(self.control, read_volatile(self.control) & !RESET) };
-    }
-
-    /// With interrupts enabled: the wait can take the whole limit.
+    /// Runs on the task with interrupts enabled: the wait can take the whole limit.
     unsafe fn reset(&self) -> Reset {
         if self.resets.lost() {
             return Reset::Lost;
         }
-        unsafe { self.begin_reset() };
+        unsafe { write_volatile(self.control, read_volatile(self.control) & !RESET) };
         self.resets.wait(|| !control_lost(self.line) && unsafe { read_volatile(self.control) } & RESET != 0)
     }
 
@@ -147,14 +143,13 @@ impl Driver {
     }
 
     /// The device can still answer until its interrupt is gone.
-    unsafe fn abort(&self) -> Reset {
+    unsafe fn abort(&self) {
         unsafe {
             let token = player_critical_enter();
             self.take_completion();
             player_critical_leave(token);
-            let reset = self.reset();
+            let _ = self.reset();
             self.drop_interrupt();
-            reset
         }
     }
 }
@@ -169,7 +164,6 @@ fn control_lost(line: InterruptLine) -> bool {
 extern "C" fn scaler_interrupt() {
     unsafe {
         let token = player_critical_enter();
-        SCALER.begin_reset();
         player_scaler_disable_interrupts();
         SCALER.drop_interrupt();
         let completed = SCALER.take_completion();
@@ -187,7 +181,6 @@ extern "C" fn copy_interrupt() {
         player_copy_read_status(&mut status);
         write_volatile(TURN_STATUS, status);
         player_copy_acknowledge(&status);
-        COPY_ENGINE.begin_reset();
         player_copy_disable_interrupts();
         COPY_ENGINE.drop_interrupt();
         let completed = COPY_ENGINE.take_completion();
@@ -232,10 +225,12 @@ pub mod scaler {
     }
 
     pub fn abort() {
-        let _ = unsafe { SCALER.abort() };
+        unsafe { SCALER.abort() };
     }
 
+    /// Stock resets in the interrupt.
     pub fn give_back() {
+        let _ = unsafe { SCALER.reset() };
         unsafe { player_scaler_give_back() };
     }
 }
@@ -292,12 +287,14 @@ pub mod copy_engine {
 
     pub fn abort() {
         unsafe {
-            let _ = COPY_ENGINE.abort();
+            COPY_ENGINE.abort();
             player_copy_clear_interrupts();
         }
     }
 
+    /// Stock resets in the interrupt.
     pub fn give_back() {
+        let _ = unsafe { COPY_ENGINE.reset() };
         unsafe { player_copy_give_back() };
     }
 }
