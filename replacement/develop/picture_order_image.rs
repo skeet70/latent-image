@@ -1,8 +1,9 @@
-//! The order of a picture's operations alone, linked over stock's `0xe85378`.
+//! The order of a picture's operations alone, for its suite.
 #![no_std]
 
 #[path = "src/pipeline/picture_order.rs"]
 mod picture_order;
+#[allow(dead_code)]
 #[path = "src/pipeline/picture_order_stock.rs"]
 mod picture_order_stock;
 #[allow(dead_code)]

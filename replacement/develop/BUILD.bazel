@@ -71,7 +71,6 @@ xm1_rust_staticlib(
     rlib_deps = {
         "xm1_callback_core": "//replacement/callback_core:arm",
         "xm1_kernel": "//replacement/kernel:arm",
-        "xm1_executable_loading": "//replacement/executable_loading:arm",
         "xm1_application_nand": "//replacement/application_nand:arm",
         "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
     },
@@ -244,6 +243,7 @@ filegroup(
 [xm1_rust_elf(
     name = "picture-order-image" + suffix,
     rust_staticlib = ":picture-order-rust" + suffix,
+    asm_srcs = ["order/entry.S"],
     entry = "xm1_pipeline_image_order_picture",
     link_script = "picture-order.ld",
     extra_ldflags = ["-Wl,--gc-sections"],

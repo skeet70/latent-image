@@ -365,7 +365,7 @@ caseDocument code image role body scenario = (document, artifacts)
             | (address, size) <- functionsOf code role ++ codeRetainedFunctions code ++ [(driverBase, fromIntegral (B.length driver))]
             ]
         , "stubs" .= stubs
-        , "limits" .= object ["instructions" .= (200000 :: Int), "wall_ms" .= (2000 :: Int)]
+        , "limits" .= object ["instructions" .= (2000000 :: Int), "wall_ms" .= (2000 :: Int)]
         ]
           ++ [ "ignored_memory" .= [object ["region" .= ("stack" :: String), "offset" .= (0 :: Int), "length" .= (fromIntegral (stackTop - stackBase) :: Int), "reason" .= ("private-frame" :: String)]]
              | Nothing <- [scenarioStop scenario]

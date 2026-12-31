@@ -8,7 +8,7 @@ use super::shared::Address32;
 const POLL_LIMIT: u32 = 1_000_000;
 
 #[derive(Clone, Copy)]
-pub(super) enum ResetLine { StillSecondary, StillPrimary, Warp, Resample }
+pub(super) enum ResetLine { StillSecondary, StillPrimary, Warp, Resample, Copy }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -59,7 +59,7 @@ impl ResetRecord {
 
 /// Indexed by `ResetLine`; read from the camera after a session.
 #[unsafe(no_mangle)]
-static xm1_develop_reset_records: [ResetRecord; 4] = [const { ResetRecord::new() }; 4];
+static xm1_develop_reset_records: [ResetRecord; 5] = [const { ResetRecord::new() }; 5];
 
 impl ResetLine {
     fn control(self) -> (Address32, u32) {
@@ -68,6 +68,7 @@ impl ResetLine {
             Self::StillPrimary => (Address32(0xfff40000), 1),
             Self::Warp => (Address32(0xfff65000), 1 << 16),
             Self::Resample => (Address32(0xfff20000), 1),
+            Self::Copy => (Address32(0xfff6f000), 1 << 16),
         }
     }
 

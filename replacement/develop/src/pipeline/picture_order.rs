@@ -48,6 +48,9 @@ pub(crate) enum Mark {
 pub(crate) trait Picture {
     fn holds(&self, condition: Condition) -> bool;
     fn reached(&self, event: Event) -> bool;
+    /// Whether an operation of the picture has failed.
+    fn failed(&self) -> bool;
+    /// Whether `event` came from a failed operation or waited for one.
     fn lost(&self, event: Event) -> bool;
     /// Whether the picture is dropped: what has not started counts as reached.
     fn dropped(&self) -> bool;
@@ -56,6 +59,8 @@ pub(crate) trait Picture {
     /// Counts `event` as reached although its operation never ran.
     fn pass_over(&mut self, event: Event);
     fn lose(&mut self, event: Event);
+    /// Loses the end of the operation that `start` would start, and what it reports on its way.
+    fn lose_operation(&mut self, start: Event);
     fn start(&mut self, event: Event);
 }
 
@@ -73,10 +78,14 @@ struct Order<'a, S, P> {
     picture: &'a mut P,
 }
 
-/// Decides every event of the picture once and starts those whose earlier events are reached.
+/// Decides every event of the picture once and starts those whose earlier events are reached. After a failure, an operation that
+/// needs what failed never starts. A mark does not wait for it: marks free buffers and send reports. An operation behind such a
+/// mark is lost all the same.
 pub(crate) fn advance<S: Source, P: Picture>(source: &S, tables: Tables, picture: &mut P) {
     let mut order = Order { source, tables, picture };
-    while order.pass(Pass::SpreadLosses) {}
+    if order.picture.failed() {
+        while order.pass(Pass::SpreadLosses) {}
+    }
     order.pass(Pass::Decide);
 }
 
@@ -171,7 +180,7 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
     }
 
     #[inline(never)]
-    fn needs(&self, rule: Place) -> Verdict {
+    fn needs(&self, rule: Place, lost: Verdict) -> Verdict {
         if !self.applies(rule) {
             return Verdict::Ready;
         }
@@ -180,7 +189,7 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
         while let Some(event) = self.event(need) {
             verdict = verdict.max(match event {
                 NEVER => Verdict::Foreign,
-                event if self.picture.lost(event) => Verdict::Lost,
+                event if self.picture.lost(event) => lost,
                 event if self.picture.reached(event) => Verdict::Ready,
                 _ => Verdict::Wait,
             });
@@ -189,20 +198,21 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
         verdict
     }
 
-    /// The verdict of the rules for `event` that stand together from `rule` on, and of those in every other list by feature.
+    /// The verdict of the rules for `event` that stand together from `rule` on, and of those in every other list by feature. A lost
+    /// need counts as `lost`.
     #[inline(never)]
-    fn verdict(&self, event: Event, rule: Place, own: Option<Place>) -> Verdict {
+    fn verdict(&self, event: Event, rule: Place, own: Option<Place>, lost: Verdict) -> Verdict {
         let mut verdict = Verdict::Ready;
         let mut current = rule;
         while self.event(current) == Some(event) {
-            verdict = verdict.max(self.needs(current));
+            verdict = verdict.max(self.needs(current, lost));
             current = after(current, RULE_BYTES);
         }
         let mut list = self.tables.features;
         while let Some(rules) = self.list(list) {
             let mut other = rules.filter(|_| own != Some(list));
             while let Some(place) = other.and_then(|rules| self.rule_for(event, rules)) {
-                verdict = verdict.max(self.needs(place));
+                verdict = verdict.max(self.needs(place, lost));
                 other = Some(after(place, RULE_BYTES));
             }
             list = after(list, LIST_BYTES);
@@ -237,7 +247,11 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
         if own.is_some() && !cfg!(order_control_kind_ignored) && self.kind_decides(event) {
             return;
         }
-        match self.verdict(event, rule, own) {
+        let mut verdict = self.verdict(event, rule, own, Verdict::Lost);
+        if verdict == Verdict::Lost && !self.is_operation(event) {
+            verdict = self.verdict(event, rule, own, Verdict::Ready);
+        }
+        match verdict {
             Verdict::Ready => self.picture.start(event),
             Verdict::Wait => self.picture.mark(Mark::Waiting, event),
             Verdict::Lost | Verdict::Foreign => self.picture.unmark(Mark::Expected, event),
@@ -274,12 +288,15 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
         let mut spread = false;
         let mut rule = rules;
         while let Some(event) = self.event(rule) {
-            if !self.picture.reached(event) && !self.picture.lost(event) && self.verdict(event, rule, own) == Verdict::Lost {
-                self.picture.lose(event);
-                if self.is_operation(event) && event.0 % 2 == 0 {
-                    self.picture.lose(Event(event.0 + 1));
+            if !self.picture.lost(event) && self.verdict(event, rule, own, Verdict::Lost) == Verdict::Lost {
+                let operation = self.is_operation(event);
+                if !operation || !self.picture.reached(event) {
+                    self.picture.lose(event);
+                    if operation {
+                        self.picture.lose_operation(event);
+                    }
+                    spread = true;
                 }
-                spread = true;
             }
             rule = after(rule, RULE_BYTES);
         }

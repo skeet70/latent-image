@@ -1,9 +1,10 @@
 -- | Stock's order of a picture's operations against ours. The model below states the rules; stock's own run has to meet it
 -- before ours is compared.
-module PictureOrderCases (code, scenarios, stockScenario, scratchName) where
+module PictureOrderCases (code, scenarios, stockScenario, ownedScenario, failureScenarios, scratchName) where
 
 import Data.Bits (clearBit, popCount, setBit, shiftR, testBit, xor, (.&.))
 import qualified Data.ByteString as B
+import Data.List (nub)
 import Data.Word (Word32)
 import Replacement.FileService.Native
 
@@ -89,7 +90,7 @@ classesAt image address = case wordIn image address of
 
 -- Model ---------------------------------------------------------------------------------
 
-data Input = Input {inputName :: String, inputIndex :: Word32, inputStep :: Word32, inputConditions :: Members, inputReached :: Members, inputStartsReach :: Bool}
+data Input = Input {inputName :: String, inputIndex :: Word32, inputStep :: Word32, inputConditions :: Members, inputReached :: Members, inputStartsReach :: Bool, inputFailed :: [Word32]} -- failed operations, by the event of their start
 
 data Run = Run
   { runExpected, runWaiting, runReached :: Members
@@ -110,6 +111,12 @@ order image input = maybe id (flip (decide Nothing)) kind (foldl' (\run (index, 
     passOver run event = run {runReached = insert (runReached run) event, runWaiting = delete (runWaiting run) event}
     operation event = lookup event [pair | pair@(_, value) <- classesAt image classes, value /= maxBound] == Just 0xf0000000
     applies = maybe True (\conditions -> not (null conditions) && all holds conditions) . ruleGuard
+    -- The ends of failed operations whose start is reached, and whatever waits for them. A mark hands the loss on even when it is reached.
+    lost = grow (concat [start + 1 : marksOf start | start <- inputFailed input, member (inputReached input) start])
+    grow found = let more = [event | (event, needs) <- waits, event `notElem` found, any (`elem` found) needs, not (operation event && member (inputReached input) event)]
+                  in if null more then found else grow (found ++ concat [event : concat [event + 1 : marksOf event | operation event] | event <- more])
+    waits = [(ruleEvent rule, concat [ruleNeeds other | other <- every, ruleEvent other == ruleEvent rule, applies other]) | not (null (inputFailed input)), rule <- every]
+    every = concatMap snd active ++ maybe [] id kind
     decide own run rules = case rules of
       [] -> run
       rule : _ ->
@@ -122,7 +129,8 @@ order image input = maybe id (flip (decide Nothing)) kind (foldl' (\run (index, 
       | inputStep input == 2 && event /= 210 = foldl' passOver run (event : [event + 1 | operation event])
       | Just _ <- own, byKind event = run
       | 215 `elem` needs = looked {runExpected = delete (runExpected run) event}
-      | all (member (runReached run)) needs =
+      | operation event, any (`elem` lost) needs = looked {runExpected = delete (runExpected run) event}
+      | all (\need -> member (runReached run) need || need `elem` lost) needs =
           let reached = if inputStartsReach input then insert (runReached run) event else runReached run
            in looked {runReached = reached, runStarts = runStarts run ++ [(event, reached)]}
       | otherwise = looked {runWaiting = insert (runWaiting run) event}
@@ -166,6 +174,62 @@ stockScenario (current, run) = current {scenarioData = scenarioData current ++ [
   where
     list = maybe (B.replicate 0x84 0) (\items -> words32le (fromIntegral (length items) : take 32 (items ++ repeat maxBound)))
 
+-- | What the operations of a still report on their way, from two recorded pictures; 120 from the steps' table.
+marksOf :: Word32 -> [Word32]
+marksOf start = case start of 50 -> [120]; 56 -> [121]; 58 -> [122]; 60 -> [123]; 62 -> [124]; 66 -> [126]; _ -> []
+
+failureBase, pictureCount :: Word32
+failureBase = 0x139e000
+pictureCount = 201
+
+-- | Ours also keeps the failed operations of each picture. Those of an earlier picture go.
+ownedScenario :: (Scenario, Run) -> Scenario
+ownedScenario (current, _) = current {scenarioData = scenarioData current ++ [failedOperations [] []]}
+
+-- | The steps of the operations and what each reports.
+steps :: B.ByteString -> DataRegion
+steps image = DataRegion "steps" low bytes bytes
+  where
+    (low, high) = (0xea2b00, 0xea8300)
+    bytes = B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low - imageBase)) image)
+
+failedOperations :: [Word32] -> [Word32] -> DataRegion
+failedOperations before kept = DataRegion "failures" failureBase (table before) (table kept)
+  where table starts = setWords 4 (members (map (`div` 2) starts)) <> B.replicate (fromIntegral pictureCount * 16 - 16) 0
+
+-- | Whole pictures in which one operation fails, for each that starts: the order when its end arrives, and each one after it.
+-- 'Left' is a picture that would never end. The events that come from outside and the marks of each operation are those of two
+-- recorded pictures.
+failureScenarios :: B.ByteString -> [Either String Scenario]
+failureScenarios image =
+  [ result
+  | (name, conditions) <- [("jpeg", [0, 7, 8, 12, 13, 16, 19, 21, 24, 27, 28, 31, 50]), ("raw-and-jpeg", [0, 7, 8, 12, 13, 15, 16, 19, 21, 24, 27, 28, 31, 50])]
+  , victim <- starting (members conditions) (members outside) []
+  , result <- run name (members conditions) victim (0 :: Int) (members outside) [] False
+  ]
+  where
+    outside = [0, 1, 6, 7, 10, 12, 13, 14, 171, 181, 186, 190, 197, 212]
+    operation event = lookup event [pair | pair@(_, value) <- classesAt image classes, value /= maxBound] == Just 0xf0000000
+    startsOf conditions reached failed = nub (map fst (runStarts (order image (Input "" 0 0 conditions reached False failed))))
+    ends starts = [start + 1 : marksOf start | start <- starts, operation start]
+    starting conditions reached running
+      | null starts && null running = []
+      | otherwise = filter operation starts ++ starting conditions (foldl' insert reached (starts ++ concat (take 1 running))) (drop 1 running ++ ends starts)
+      where starts = startsOf conditions reached []
+    run name conditions victim turn reached running before
+      | null starts && null running = [if all (member (runReached decided)) [event | event <- [0 .. 216], member (runExpected decided) event] then Right current else Left (label ++ " waits for an event that does not come")]
+      | otherwise = [Right current | failed] ++ run name conditions victim (turn + 1) (foldl' insert reached (starts ++ concat (take 1 running))) (drop 1 running ++ ends starts) failed
+      where
+        label = "failure-" ++ name ++ "-" ++ show victim ++ "-" ++ show turn
+        failed = before || member reached (victim + 1)
+        input = Input label 0 0 conditions reached False [victim | failed]
+        decided = order image input
+        starts = nub (map fst (runStarts decided))
+        base = scenario image input decided
+        stale = 100
+        lock = [Service 0x7235d8 [] [("r0", 0x13)] [] [], Service 0x7236b0 [("r0", 0x13)] [("r0", 0)] [] []]
+        current = base {scenarioServices = take 2 (scenarioServices base) ++ lock ++ drop 2 (scenarioServices base), scenarioData = scenarioData base ++ [steps image, failedOperations (stale : [victim | failed]) [victim | failed]]}
+
 -- | The conditions a picture of each kind can hold together with one feature, everything by chance, and whole pictures.
 scenarios :: B.ByteString -> [(Scenario, Run)]
 scenarios image = [(scenario image input run, run) | input <- inputs, let run = order image input, runLongest run <= 32]
@@ -174,11 +238,11 @@ scenarios image = [(scenario image input run, run) | input <- inputs, let run = 
     named index input = input {inputName = "order-" ++ show index ++ "-" ++ inputName input}
     events = [0 .. 216] :: [Word32]
     singles =
-      [ Input ("feature-" ++ show feature ++ "-kind-" ++ show kind) 1 0 (members [kind, feature]) (members []) False
+      [ Input ("feature-" ++ show feature ++ "-kind-" ++ show kind) 1 0 (members [kind, feature]) (members []) False []
       | (feature, _) <- tableAt image features, (kind, _) <- tableAt image kinds
       ]
     chances =
-      [ Input ("chance-" ++ show seed) (seed `mod` 3) (seed `mod` 4 `mod` 3) (pick (seed * 7 + 1) 3 [0 .. 50]) (pick (seed * 11 + 5) 2 events) (odd seed)
+      [ Input ("chance-" ++ show seed) (seed `mod` 3) (seed `mod` 4 `mod` 3) (pick (seed * 7 + 1) 3 [0 .. 50]) (pick (seed * 11 + 5) 2 events) (odd seed) []
       | seed <- [1 .. 160]
       ]
     pick seed share items = members [item | item <- items, popCount (mix (seed * 0x9e3779b9 + item)) `mod` share == 0]
@@ -197,6 +261,6 @@ scenarios image = [(scenario image input run, run) | input <- inputs, let run = 
           | null starts && null running = [input]
           | otherwise = input : go (turn + 1) (foldl' insert (foldl' insert reached starts) ended) (filter (`notElem` ended) (running ++ map (+ 1) (filter even starts)))
           where
-            input = Input (name ++ "-" ++ show turn) 0 0 conditions reached False
+            input = Input (name ++ "-" ++ show turn) 0 0 conditions reached False []
             starts = map fst (runStarts (order image input))
             ended = case running of [] -> []; _ -> [if highest then maximum running else minimum running]

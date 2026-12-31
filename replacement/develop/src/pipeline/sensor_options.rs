@@ -157,10 +157,8 @@ impl ProfileGeometryFamily {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xm1_pipeline_sensor_profile_geometry(stage: SensorStage, _source: ImagePlane, selection: CaptureSelection, output: Address32) -> u32 {
-    let kind = xm1_executable_loading::protocol::CommandKind::Initialize;
-    let Ok(deadline) = xm1_executable_loading::client::deadline_after(super::LOADING_INITIALIZE_TIMEOUT) else { return 0 };
-    if xm1_executable_loading::client::request_sync(kind, deadline).is_err() { return 0; }
+pub unsafe extern "C" fn xm1_pipeline_sensor_profile_geometry(stage: SensorStage, _source: ImagePlane, selection: CaptureSelection, output: Address32) {
+    super::wait_for_calibration();
     let feature = unsafe { xm1_pipeline_sensor_profile_feature(ProfileId(word(stage.0, 0x2260))) };
     unsafe { store(output, 0, if configuration_byte(ConfigurationKey(0xc9)) & 2 != 0 { 2 } else { 1 }); }
     let family = ProfileGeometryFamily::parse(feature);
@@ -188,5 +186,4 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_profile_geometry(stage: SensorStage
         let value = unsafe { xm1_pipeline_sensor_configuration_word(ConfigurationKey(0x2601 + index * 2)) };
         unsafe { store(output, 16 + index * 4, value); }
     }
-    1
 }
