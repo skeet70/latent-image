@@ -3121,9 +3121,9 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
     UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
     UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
 
--- | The third composition's top.
+-- | The rung below in the fourth composition, `Devices/rungs/keys1`.
 uiMeasureParent :: String
-uiMeasureParent = "15a8269eb4428530d1f5d70b17b7ddf9ff1dbb9715678a33bfc205e112c2516c"
+uiMeasureParent = "50126ffa1664fafda4f3013880d0d59d762e725288f55a3a8258fcad741678b6"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.

@@ -28,8 +28,9 @@ unsafe extern "C" {
     fn xm1_stock_hand_off(geometry: u32, address: u32, mode: u32, result: u32);
     /// Fills the empty ones of six slots, which the next commit interrupt clears and calls after it wrote the registers.
     fn xm1_stock_queue_presentation(callbacks: *const CommitCallbacks);
-    /// Calls back after frames. The count of all waiting requests goes on only while new ones come in.
-    fn xm1_stock_after_frames(request: *const AfterFrames, handle: *mut u32) -> i32;
+    fn xm1_stock_presented();
+    /// Waits for notifications to the calling task.
+    fn xm1_stock_wait_notified(mask: u32, notified: *mut u32, timeout: u32) -> i32;
     fn xm1_stock_switch_rectangle(plane: u32, slot: u32, on: u32);
     fn xm1_stock_sleep(milliseconds: u32);
 }
@@ -58,24 +59,13 @@ extern "C" fn count_commit() {
     COMMITS.store(COMMITS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
 }
 
-/// Stock's request to its display scheduler, as its own presentation makes it.
-#[repr(C)]
-struct AfterFrames {
-    done: extern "C" fn(),
-    unused: u32,
-    frames: u32,
-    repeats: u32,
-}
+/// Asks the display's scheduler to notify task 73 two frames after the commit. The scheduler goes on counting everybody's
+/// frames only while such requests come in.
+static STOCK_PRESENTED: CommitCallbacks = CommitCallbacks([Some(presented), None, None, None, None, None]);
 
-static KEEP_COUNTING: CommitCallbacks = CommitCallbacks([Some(keep_counting), None, None, None, None, None]);
-
-/// Runs in the commit interrupt, where stock's presentation asks the scheduler too. Without it a callback that somebody
-/// else waits for does not come.
-extern "C" fn keep_counting() {
-    extern "C" fn nothing() {}
-    let mut handle = 0;
-    // SAFETY: the scheduler copies the request.
-    unsafe { xm1_stock_after_frames(&AfterFrames { done: nothing, unused: 0, frames: 2, repeats: 0 }, &mut handle) };
+extern "C" fn presented() {
+    // SAFETY: stock's own presentation has it called from the same interrupt.
+    unsafe { xm1_stock_presented() }
 }
 
 /// Written under the frame lock.
@@ -169,10 +159,14 @@ impl Display for Panel {
     }
 }
 
-/// Stock's frame step, in Task 73. While the owned screens are up it hands over their buffer once more, runs the request's
-/// callbacks and draws nothing, except where the request changes the display's mode: only stock's step does that.
+/// Stock's frame step, in Task 73. While the owned screens are up it hands over their buffer once more, waits for the
+/// frame, runs the request's callbacks and draws nothing, except where the request changes the display's mode: only stock's step does that.
 /// False leaves the frame to stock's step, after which `stock_frame_done` is due.
 pub fn answer_frame_request() -> bool {
+    // As the end of stock's step: it waits with the lock held and goes on whether the frame came or not. A notification that
+    // comes too late ends the next wait at once, there and here.
+    const PRESENTED: u32 = 0xfefe;
+    const LONGEST_WAIT: u32 = 100;
     unsafe { xm1_stock_frame_lock() };
     let owned = OWNED.load(Ordering::Relaxed);
     let answers = owned && word(REQUESTED_MODE) == word(CURRENT_MODE);
@@ -181,7 +175,9 @@ pub fn answer_frame_request() -> bool {
         // SAFETY: the frame lock is held, and the buffer is the one on show.
         unsafe {
             xm1_stock_hand_off(GEOMETRY, address(shown), 0, word(RENDER_RESULT) & 0xff);
-            xm1_stock_queue_presentation(&KEEP_COUNTING);
+            xm1_stock_queue_presentation(&STOCK_PRESENTED);
+            let mut notified = 0;
+            xm1_stock_wait_notified(PRESENTED, &mut notified, LONGEST_WAIT);
         }
         for slot in (0..6).map(|index| FRAME_CALLBACKS + 4 * index) {
             let callback = word(slot);
