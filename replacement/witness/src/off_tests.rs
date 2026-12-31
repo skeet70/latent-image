@@ -528,6 +528,7 @@ fn a_core_sends_nothing_while_the_other_owns_the_lamp() {
 fn each_ended_picture_gives_the_switch_off_its_time_again_until_the_parts_are_asked() {
     let form = &forms::k::FORM;
     let ended = state::ALIAS | state::PICTURE_ENDED;
+    let count = state::ALIAS | state::PICTURES_ENDED;
     let ticks = |machine: &mut Machine| {
         (1..7000).find(|_| {
             machine.advance_tick(false);
@@ -536,6 +537,8 @@ fn each_ended_picture_gives_the_switch_off_its_time_again_until_the_parts_are_as
     };
     for asked in [false, true] {
         let mut machine = machine();
+        machine.put(ended, 1);
+        machine.put(count, 9);
         machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
         for _ in 0..6 {
             for _ in 0..5000 {
@@ -548,6 +551,7 @@ fn each_ended_picture_gives_the_switch_off_its_time_again_until_the_parts_are_as
             machine.put(off::PARTS_DONE, 0);
         }
         assert_eq!(ticks(&mut machine), Some(if asked { 1501 } else { 6001 }));
+        assert_eq!(machine.get(count), if asked { 5 } else { 6 });
     }
 }
 

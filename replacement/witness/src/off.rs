@@ -512,6 +512,8 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     }
     let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
     if begun != (seen & state::BEGUN_BIT != 0) {
+        bus.store32(state::ALIAS | state::PICTURE_ENDED, 0);
+        bus.store32(state::ALIAS | state::PICTURES_ENDED, 0);
         seen &= !(state::BEGUN_BIT | state::ASKED_BIT | ALL_PARTS << state::PARTS_SHIFT | 0xffff);
         if begun {
             let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
@@ -549,6 +551,8 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         let ended = state::ALIAS | state::PICTURE_ENDED;
         if !asked && bus.load32(ended) != 0 {
             bus.store32(ended, 0);
+            let count = bus.load32(state::ALIAS | state::PICTURES_ENDED);
+            bus.store32(state::ALIAS | state::PICTURES_ENDED, count + 1);
             bus.store32(STATE + state::DETAIL, tick.max(1));
             return false;
         }
