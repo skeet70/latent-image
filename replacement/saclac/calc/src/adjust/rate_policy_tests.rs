@@ -159,7 +159,7 @@ fn an_unlocked_snapshot_of_kinds_eight_to_ten_rotates() {
     let mut snapshot: [u8; 20] = core::array::from_fn(|index| index as u8 + 1);
     snapshot[16..].copy_from_slice(&[0; 4]);
     world.set_shared(&group_22::AT_0180, snapshot);
-    world.set(&group_00::AT_0034, 9);
+    world.set(&group_00::FILES, 9);
     rotate_snapshot(&mut world, handle());
     let rotated: [u8; 20] = world.records.read_shared(handle(), &group_22::AT_0180).unwrap();
     assert_eq!(&rotated[..12], &[7, 8, 9, 10, 11, 12, 7, 8, 9, 10, 11, 12]);
@@ -179,7 +179,7 @@ fn other_kinds_leave_the_snapshot() {
     snapshot[16..].copy_from_slice(&[0; 4]);
     snapshot[0] = 9;
     world.set_shared(&group_22::AT_0180, snapshot);
-    world.set(&group_00::AT_0034, 11);
+    world.set(&group_00::FILES, 11);
     rotate_snapshot(&mut world, handle());
     assert_eq!(world.records.read_shared(handle(), &group_22::AT_0180).unwrap(), snapshot);
 }

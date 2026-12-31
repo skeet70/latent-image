@@ -116,6 +116,7 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",
     "//emulation:fujimod-replay/src/bin/loader_start_oracle.rs",
     "//emulation:fujimod-replay/src/bin/message_replay.rs",
+    "//emulation:fujimod-replay/src/bin/panel_replay.rs",
     "//emulation:fujimod-replay/src/bin/serial_replay.rs",
     "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
     "//emulation:fujimod-replay/src/bin/time_oracle.rs",

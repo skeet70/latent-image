@@ -84,9 +84,12 @@ const STACK_USED: u32 = 0x460;
 const LAMP_LEVEL: u32 = 0xb20618;
 /// The core's own memory, which holds the exception stacks, and the words the interrupt stack takes from it.
 const FAST: (u32, usize) = (0x7000_0000, 0x2000);
-const INTERRUPT_STACK: (u32, u32) = (0x7000_0c00, 0x7000_1ffc);
+/// The fault stacks and the interrupt stack above them.
+const PAINTED: (u32, u32) = (0x7000_0000, 0x7000_1ffc);
 const PAINT: u32 = 0x5051_5249;
 const SYS: u32 = 0x1f;
+const ABT: u32 = 0x17;
+const UND: u32 = 0x1b;
 /// From the loader's data.
 const TASK_DEFINITIONS: u32 = 0xe3cc;
 const TASK_DEFINITION_BYTES: u32 = 40;
@@ -330,6 +333,10 @@ impl Suite<'_> {
             let fast = words(&*self.guest.cpu, FAST.0, FAST.1 / 4)?;
             set(&*self.guest.cpu, arm::CPSR, SYS | 0xc0)?;
             let system_stack = get(&*self.guest.cpu, arm::CORE[13])?;
+            set(&*self.guest.cpu, arm::CPSR, ABT | 0xc0)?;
+            let abort_stack = get(&*self.guest.cpu, arm::CORE[13])?;
+            set(&*self.guest.cpu, arm::CPSR, UND | 0xc0)?;
+            let undefined_stack = get(&*self.guest.cpu, arm::CORE[13])?;
             let slots = words(&*self.guest.cpu, loader.vectors + SLOTS, 7)?;
             let lamp = words(&*self.guest.cpu, LAMP_LEVEL, 2)?;
             let page = words(&*self.guest.cpu, PAGE, 5)?;
@@ -340,8 +347,9 @@ impl Suite<'_> {
             if self.role == Role::Owned {
                 let state = self.guest.state();
                 let first = if cleared { 1 } else { 2 };
-                checks.push(("the interrupt stack is painted and nothing beside it", fast.iter().zip((FAST.0..).step_by(4)).all(|(word, at)| *word == if (INTERRUPT_STACK.0..INTERRUPT_STACK.1).contains(&at) { PAINT } else { residue })));
+                checks.push(("the stacks are painted and nothing beside them", fast.iter().zip((FAST.0..).step_by(4)).all(|(word, at)| *word == if (PAINTED.0..PAINTED.1).contains(&at) { PAINT } else { residue })));
                 checks.push(("SYS mode's stack faults", system_stack == 0xc000_0002));
+                checks.push(("the fault stacks lie below the interrupt stack", (abort_stack, undefined_stack) == (0x7000_0800, 0x7000_0400)));
                 if loader.core == 1 {
                     let steps = [1, 0x10, 2, 3, 0x11, 6, 7, 8, 9, 10, 11, 12];
                     checks.push(("steps", state.steps == steps[first - 1..]));

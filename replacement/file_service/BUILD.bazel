@@ -31,7 +31,7 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     # KD4c: each written generation takes the vector switch's next step.
     ("-journal-startup-vectors", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch"]),
     # KD5a: the interrupt stack reaches down over the FIQ stack.
-    ("-journal-startup-started", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_started"]),
+    ("-journal-startup-started", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_started", "--cfg", "file_service_state_clean"]),
     # The journal cleans the data cache before it reads the state block through the alias.
     ("-journal-startup-vectors-clean", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_state_clean"]),
     # The attach-retry control: the first attach's transaction refuses after its seed read.

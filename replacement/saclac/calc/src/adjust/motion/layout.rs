@@ -253,7 +253,7 @@ impl MotionState {
         let limits = ports.lens_limits(&LimitQuery { channel: 0, lens: readings.lens, step: second.lens_step, reference: readings.reference, with_margins: true, lens_state: 0 });
         let weights = profile_weights(ports, second.profile);
         let curve = self.default_curve(ports);
-        let deltas = [ports.profile().read(readings.record, &group_00::AT_0049), ports.profile().read(readings.record, &group_00::AT_004A)];
+        let deltas = [ports.profile().read(readings.record, &group_00::WHITE_BALANCE_SHIFT_RED), ports.profile().read(readings.record, &group_00::WHITE_BALANCE_SHIFT_BLUE)];
         let selector = ports.profile().read(readings.record, &group_00::AT_003E);
         let curve_points = ports.with_profile_factors(curve.gains, deltas, selector);
         let exposure_ratio = exposure_ratio(ports, &readings, &second);
@@ -375,8 +375,8 @@ impl MotionState {
         let record = readings.record;
         let request = GainRequest {
             mode: u32::from(readings.scene),
-            variant: u32::from(ports.profile().read(record, &group_00::AT_0048)),
-            custom_source: u32::from(ports.profile().read(record, &group_00::AT_002A)),
+            variant: u32::from(ports.profile().read(record, &group_00::WHITE_BALANCE)),
+            custom_source: u32::from(ports.profile().read(record, &group_00::COLOR_TEMPERATURE)),
             bank: u32::from(readings.channel),
             fixed: gains::fixed_gains(ports, record),
             temperature: readings.levels[0] as u16,

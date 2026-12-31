@@ -13,7 +13,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
             Setting::ContextMode => u32::from(xm1_saclac_calc::profile::selection_code(services.entries.measurement_selection(self.record))),
             Setting::LensPolicy => u32::from(services.entries.header_byte(self.record, SharedHeaderByte::At47)),
             Setting::PrimarySubjects => u32::from(services.entries.header_byte(self.record, SharedHeaderByte::At61)),
-            Setting::SecondarySubjects => u32::from(services.field(self.record, &r::group_00::AT_005D)),
+            Setting::SecondarySubjects => u32::from(services.field(self.record, &r::group_00::FACE_DETECTION)),
             Setting::SelectionStyle => services.field(self.record, &r::group_13::AT_20B0_4),
             Setting::SelectionConfirmed => u32::from(services.field(self.record, &r::group_00::AT_0066)),
             Setting::SelectionKind => u32::from(services.field(self.record, &r::group_00::AT_004F)),
@@ -24,8 +24,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
             Setting::SubjectQueryB => services.field(self.record, &r::group_04::AT_0168),
             Setting::DumpArgument => u32::from(services.field(self.record, &r::group_00::INTERVAL_TRACKING).0),
             Setting::ExposureSource => u32::from(services.field(self.record, &r::group_00::AT_0044)),
-            Setting::StatisticsOption => u32::from(services.field(self.record, &r::group_00::AT_0036)),
-            Setting::CorrectionExport => u32::from(services.field(self.record, &r::group_00::AT_0043)),
+            Setting::StatisticsOption => u32::from(services.field(self.record, &r::group_00::COLOR)),
+            Setting::CorrectionExport => u32::from(services.field(self.record, &r::group_00::METERING)),
         }
     }
     fn lens_snapshot(&mut self) -> LensSnapshot { shot::lens_snapshot(&self.services.borrow().shared_bytes(self.record, &s::group_17::LENS_SNAPSHOT)) }

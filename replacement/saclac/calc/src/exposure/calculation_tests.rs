@@ -51,7 +51,7 @@ fn the_metered_level_follows_the_record_style_and_is_relative_to_the_lens() {
     world.set(&group_01::AT_0094, 400);
     world.set(&group_01::AT_00A8, 240);
     for (style, level) in [(1u8, 400i16), (2, 200), (0, 240), (3, 240)] {
-        world.set(&group_00::AT_0043, style);
+        world.set(&group_00::METERING, style);
         let mut context = context();
         let input = built(&mut world, &mut context);
         assert_eq!((context.metered_level, input.metering_level), (level - 30, level as u16 + 90), "style {style}");
