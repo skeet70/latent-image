@@ -141,6 +141,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The green or red light is switched while the witness has the status lamp | stores into the running frame | leaves them alone and counts the change. Stock's green-off at each start, which falls into the frames, is left out (`lamps`) | written |
 | A television's capability block has a wrong checksum or length | is used | adds nothing (`cold-television`) | written |
 | The date turns over while it is read, or names a day that does not exist | is taken | is read again; such a day is no date (`cold-calendar`) | written |
+| A print order file holds a text that is no date | takes the digits it can read, and leftover memory for the rest | takes the start of 1990 (`cold-calendar`) | written |
 | The date is set | writes a line to the text log | writes none (`cold-calendar`) | written |
 | The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
 | A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |

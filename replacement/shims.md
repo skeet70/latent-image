@@ -298,7 +298,7 @@ Classification: `linked`. [Declarations](calendar/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, UI, capture and file code | partly | every caller uses the clock's typed interface | required | unestablished | `//replacement/calendar:in-place-image` (Export, 10 symbols, 0 definite references) |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, UI, capture, file, movie and print-order code | partly | every caller uses the clock's typed interface | required | unestablished | `//replacement/calendar:in-place-image` (Export, 27 symbols, 0 definite references) |
 | The kernel, timer, chip and settings calls in `image/stock.rs` | trampoline into retained stock | queue 0x724cdc, 0x724f08, task 0x725dd8, 0x72612c, 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, timer 0x69b328, 0x69b7a4, chip 0x6a5ce8, 0x6a5ed0, settings 0x6a7854, 0x6a7878 | partly | the clock links the kernel's, the time, the chip's and the settings' crates | required | unestablished | `//replacement/calendar:in-place-image` (Import, 15 symbols, 0 definite references) |
 
 ## calibration_core
@@ -369,7 +369,7 @@ Classification: `linked`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, calendar, settings, sleep, lamp and flash code, the owned key driver, and the persistence guard's return | partly | every caller uses the crate's typed interface | required | unestablished | `//replacement/clock_chip:in-place-image` (Export, 14 symbols, 0 definite references) |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, calendar, settings, sleep, lamp and flash code, the owned key driver, and the persistence guard's return | partly | every caller uses the crate's typed interface | required | unestablished | `//replacement/clock_chip:in-place-image` (Export, 22 symbols, 0 definite references) |
 | The serial entries in `image/stock.rs` | trampoline into retained stock | serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c | partly | the driver links the serial port's crate | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 7 symbols, 0 definite references) |
 | The configuration, interrupt mask, yield and guarded write in `image/stock.rs` | trampoline into retained stock | configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8 | partly | the settings and kernel crates are linked, and the guard's rows are the crate's own `PowerWrite` | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 5 symbols, 0 definite references) |
 
@@ -585,7 +585,7 @@ Classification: `linked`. [Declarations](hdmi/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The forwarders in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output and sound code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/hdmi:in-place-image` (Export, 6 symbols, 0 definite references) |
+| The forwarders in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output and sound code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/hdmi:in-place-image` (Export, 12 symbols, 0 definite references) |
 | The kernel, timer, interrupt, clock gate, configuration, wait and UI calls in `image/stock.rs` | trampoline into retained stock | queue 0x724cdc, task 0x725dd8, message 0x72503c, 0x725318, UI 0x72b680, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4, clock gate 0x649c4c, configuration 0x69f8fc, waits 0x723ffc, 0x69b9c4, 0x723ce8 | partly | the driver links the kernel's, the time and the clock crates | required | unestablished | `//replacement/hdmi:in-place-image` (Import, 14 symbols, 0 definite references) |
 
 ## heap_replay
@@ -652,7 +652,7 @@ Classification: `linked`. [Declarations](input_driver/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The `xm1_input_entry_*` branches in `entries.S`, each at its stock address by `in-place.ld` | stock-ABI export | stock's interface, system, standby, strobe and start-up callers, its timer service and its interrupt attach | partly | the interface takes `Controls` events and the start is owned | required | unestablished | `//replacement/input_driver:in-place-image` (Export, 18 symbols, 0 definite references) |
+| The `xm1_input_entry_*` branches in `entries.S`, each at its stock address by `in-place.ld` | stock-ABI export | stock's interface, system, standby, strobe and start-up callers, its timer service and its interrupt attach | partly | the interface takes `Controls` events and the start is owned | required | unestablished | `//replacement/input_driver:in-place-image` (Export, 32 symbols, 0 definite references) |
 | Services in `src/stock.rs` | trampoline into retained stock | post 0x6a1b40, card 0x71f68c and 0x6fae5c, performance request 0x64982c, interrupt attach 0x64e918 and detach 0x64eb20, ADC 0x6a03a8 and 0x6495b8, power word 0x6a5920 and 0x6a0108, configuration 0x69f8fc, early codes 0x73acb4, starts 0x6a01d4, 0x6a02ac and 0x6b795c, dispatcher 0x723efc and 0x723f7c, lens callbacks 0x6c5b54, 0x6a3f1c and 0x6a3ab0 | partly | the driver links the time, serial port, ADC, settings and kernel crates, and the lens unit registers its own callbacks | required | unestablished | `//replacement/input_driver:in-place-image` (Import, 20 symbols, 0 definite references) |
 | `Shared` in `src/driver.rs` over the key table and the words beside it | guest-memory layout view | stock's held-key query, power interrupt and query, timer stop, post and ADC refresh | partly | their stock readers and writers are owned | required | unestablished | `//replacement/input_driver:in-place-image` (Import, 12 symbols, 0 definite references) |
 
