@@ -425,11 +425,12 @@ stateJson block = object (
   , "scanout_control_0xfff6e000" .= if at 0x150 .&. 0xff /= 0 then toJSON (hex (at 0x180)) else toJSON ("not sampled" :: String)
   , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
   , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e8), "0x955b20" .= hex (at 0x2ec)]
-  , "stacks" .= object
+  , "stacks" .= object (
       [ "core" .= at 0x2f0
-      , "irq_lowest_touched_since_paint" .= hex (at 0x2f4)
-      , "painted_tick" .= at 0x2f8
-      , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc) ]
+      , "irq_lowest_touched_since_paint" .= hex (at 0x2f4) ]
+      ++ if at 0x2f8 == maxBound
+        then ["painted" .= ("at the start" :: String), "overflow" .= (at 0x2f4 == 0x70000c00)]
+        else ["painted_tick" .= at 0x2f8, "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc)])
   , "frame_record" .= object
       [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]

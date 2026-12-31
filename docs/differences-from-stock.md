@@ -19,7 +19,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A write to the card fails four times, and the card then answers ready | counts as good | an error, which the caller learns | image |
 | The card reports an error only after the data of a write | not noticed: the answer to the command comes before the data | the card is asked once more after the data, and an error repeats the write | image |
 | A write to the card makes no progress | up to four tries of 20 s each | two tries, each ends after 2 s without progress and at the latest after 20 s | image |
-| An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
+| An operation fails while a shot is developed (`0xe93d0c`, a status other than 1) | withholds the step's mark, and what waits for it waits forever | the operation counts as failed, and what needs it is passed over, so the picture ends. A file that does not depend on it is still saved; a save that cannot run counts as begun and ended (record `+0x3a8`, `+0x3a9`). A cancelled operation and the end notice `0xac27` are as in stock (`develop`, DEV1) | written |
+| The card needs a check when a developed picture is to be saved (client status 15) | has no such status | reports `0x173`, returns -5 and sets the status word `0x154d970` to 3 (`develop`, DEV1) | written |
 | The red-eye search, its correction or its JPEG fails | keeps the corrected picture's route whatever its steps gave (conditions `0x0d`, `0x0e`, set at `0xe804c0`) | takes the plain picture's route: the picture is saved without the correction (`develop_settings`) | written |
 | The exposure or the dark frame of a series fails | waits for its end mark (conditions `0x1c`, `0x1d`, `0x32`, marks `0xd4` to `0xd6`) | a failed one counts as over, and what follows the series still runs (`develop_settings`) | written |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
@@ -59,11 +60,22 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Live view in P, S, A and M | stock's overlay, which DISP/BACK changes | our overlay, one layout (`ui_interface`) | image |
 | Q is pressed | stock's Quick Menu | our Control Screen | image |
 | An arrow key is pressed in live view | opens one of stock's menus (white balance, drive and others) | does what the owner's list says | image |
-| MENU/OK is pressed briefly in live view | opens the menu | does nothing. Held for 2 s it opens stock's menu | image |
-| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. AUTO, SR+ and C keep stock's screens for now | image |
+| MENU/OK in live view | opens the menu | UI1: a short press does nothing. Later: eight groups with lists (`ui_interface`). In both, holding it opens stock's menu, until formatting is ours | image |
+| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. In UI1, AUTO, SR+ and C keep stock's screens | image |
 | A burst drive or another value that 0.1 leaves out is stored | uses it | the default takes its place when live view opens | image |
 | The aperture without a lens | F0 or F--- | a dash | image |
 | White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
+| A fault or a warning in live view | small signs and texts | one banner that says what is wrong and what to do (`ui_interface`) | image |
+| The camera needs a restart | has no such screen | every control but the power switch is locked, and the screen asks for it (`ui_interface`) | written |
+| The self-timer runs | shows a large number | its own countdown, and BACK stops it (`ui_interface`) | image |
+| AUTO and SR+ | a sign for the recognized scene | no such sign (`ui_interface`) | image |
+| The mode dial stands on C | one set of settings | up to seven, chosen with the main dial (`ui_interface`) | written |
+| Fn | does what the owner has assigned | opens ISO (`ui_interface`) | image |
+| Custom white balance | stock's pages, and the result is kept | own pages with stock's measurement. The result is gone after switching off (`ui_interface`) | image |
+| Manual focus | the distance bar | its own bar and frame. Seen only without a lens (`ui_interface`) | image |
+| The magnifier in live view | ends with a push of the sub-dial | ends with any key too (`ui_interface`) | image |
+| Playback | stock's marks and layout | own marks, 1, 9 or 100 pictures. Only with the owned player (`ui_interface`) | written |
+| A picture is erased | stock's menu | a question with KEEP chosen first (`ui_interface`) | written |
 | A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
 | A television never ends the read of a capability block | waits until the cable is out | gives it up after 100 polls, 1.2 s (`cold-television`) | written |
 | The television is connected | gets picture and sound | gets no sound (`cold-television`) | written |
@@ -124,6 +136,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The statistics block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request in its telemetry; writes nothing for a foreign session, which both let pass (`image_statistics`) | written |
 | The level block `0xfff28000` does not take a reset (`0x685100`) | waits forever for bit 28 of its control register | after 100 ms the reset returns -255 and counts the lost wait (`image_levels`) | written |
 | An output channel (`0xfff12000`, `0xfff13000`) does not come to rest after a reset (`0x673f1c`, `0x671cc0`) | waits forever for bit 0 of its control register | after 100 ms the reset goes on as stock does after its wait, returns -255 and counts the lost wait (`image_outputs`) | written |
+| The copy engine of development needs a reset | waits for its end in the interrupt | the interrupt masks and drops the line and begins the reset; the next user waits for the end, on its task (`develop`, DEV1) | written |
+| Which operations of a picture failed | not kept | one bit per picture and operation in `xm1_pipeline_order_failed`, 201 times 4 words, written under the kernel's lock (`develop`, DEV1) | written |
 | The interrupt of an output channel cannot be attached at its start | the channel stays marked as started and keeps its caller | the channel is free again and has no caller; the result is stock's -255 (`image_outputs`) | written |
 | A request names an output channel other than 0 or 1 | stores in the page of that number, outside the block | is refused with -30, and nothing is written (`image_outputs`) | written |
 | The last operation in the session records of the statistics, level and output blocks (`0x820f44`, `0x820f8c`, `0x820f34`) | every request writes its number there | only taking and giving back a session write it. Only stock's log reads it | written |
@@ -137,6 +151,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
 | The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
 | The lens link's log lines | written | never written (`lens_link`) | written |
+| The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
+| A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
+| A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
+| The restricted use of a lens older than the camera (`0x6c4860`, answer `0x1a`) | has the code; byte 3 is 0 in all 15 rows of its table `0x7cafb0`, so it never gets there | the code is left out (`lens_watch`) | written |
 | The acknowledgement flags at the start of a DMA exchange on a serial port | carry the bits of a stack word that was never set | hold the flags alone (`serial_port`) | written |
 | The green or red light is switched while the witness has the status lamp | stores into the running frame | leaves them alone and counts the change. Stock's green-off at each start, which falls into the frames, is left out (`lamps`) | written |
 | A television's capability block has a wrong checksum or length | is used | adds nothing (`cold-television`) | written |
@@ -153,6 +171,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The frame length is worked out during the load test (`0x10058ec`, `0x742054`) | has a branch for it | the branch is left out (`exposure`). The load test is a service mode | written |
 | The scan rate is worked out while the first configuration word is 0 (`0x1007ce0`) | the division stops the task | gives 0 (`exposure`). No table read so far holds a 0 there | written |
 | The gain is worked out for a speed about 17 stops below the base (`0x1006360`) | takes the logarithm of a value from its stack | takes a defined value (`exposure`). No setting asks for that speed | written |
+| Diagnostic values of the exposure calculation (`0x3c01`, `0x3c10`, `0x3c11`) in the block of `0xed800` bytes at `0x5fec35c0` | writes every intermediate value there. The picture output appends the block to the file when configuration byte `0xa8` has bit 7 (`0xe726e4`) | does not write them (`exposure`). Body B has 0 at `0xa8`, so its files never hold the block | written |
+| No display buffer has been shown yet (`0x103fd88`) | marks index `0xffff` of a pool of seven, which writes a 6 to `0x187ed14` | writes nothing (`live_view`) | written |
+| A sensor mode without a frame time (`0x1005f60` answers `0x85` and stores nothing) | keeps a stack word as the display buffer's frame time | keeps the last frame time (`live_view`) | written |
+| The small copies of the live frame, in stills (`0x1031664`) | makes none while the movie size at state `+0x44b4` is 8 to 10, a word nobody sets in stills | looks at that word in movie mode only (`live_view`). The code has no movie mode yet | written |
+| Live view's callback `0x1031a88` and its query `0xed95b4` | calls both; the first has no effect, the result of the second is discarded | calls neither (`live_view`) | written |
 | The coefficient record of a still picture, words `+0x178` to `+0x188` | keep the values of an earlier picture made from several frames | are 0 (`develop_settings`). Stock reads them only for record kind `0x35`, so not for a still in P, S, A or M | written |
 | The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
