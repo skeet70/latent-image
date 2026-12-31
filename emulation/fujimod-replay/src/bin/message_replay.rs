@@ -295,7 +295,7 @@ impl Guest {
         unsafe { (*self.context.seen.get()).instructions = 0; }
         self.cpu.write_register(arm::CPSR, &0x13u32.to_le_bytes())?;
         for (register, value) in [(13, STACK), (14, END)] { self.cpu.write_register(arm::CORE[register], &value.to_le_bytes())?; }
-        let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(self.stop)), watchdog_us: 60_000_000, instructions: Some(LIMIT) });
+        let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(self.stop)), watchdog_us: 0, instructions: Some(LIMIT) });
         let seen = unsafe { &mut *self.context.seen.get() };
         seen.longest = seen.longest.max(seen.instructions);
         let mut pc = [0; 4];

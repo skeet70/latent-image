@@ -163,7 +163,7 @@ impl Guest {
         for (index, register) in arm::CORE.iter().enumerate().take(13) { set(&*self.cpu, *register, arguments.get(index).copied().unwrap_or(0x1111_1111 * index as u32))?; }
         set(&*self.cpu, arm::CORE[13], STACK)?;
         set(&*self.cpu, arm::CORE[14], END)?;
-        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 60_000_000, instructions: Some(3_000_000) });
+        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(3_000_000) });
         if let Some(failure) = self.state().failure.take() { return Err(failure); }
         if let Err(error) = exit { return Err(format!("{error} at {:#x}", get(&*self.cpu, arm::PC)?)); }
         let state = self.state();
