@@ -240,6 +240,22 @@
       "expected_sha256": "f4c071e4ccae5bc2d046500b5f46b1bf136ad51d2ad783be4b506613e24fc8d8"
     },
     {
+      "id": "//replacement/adc:in-place-image",
+      "elf": "replacement/adc/in-place-image.elf",
+      "units": [
+        "adc"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/adc/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_adc_delay"
+      ],
+      "expected_sha256": "fc8dc635f12b8db5e8b276a2fb78314ee83d0cb03634120227478c3000e5b060"
+    },
+    {
       "id": "//replacement/af_result:af-result",
       "elf": "replacement/af_result/af-result.elf",
       "units": [
@@ -276,6 +292,36 @@
       "expected_sha256": "58ef9a6c7102739b80d494ce97322e51c5ca12f318d841f08d7198b9b35d031a"
     },
     {
+      "id": "//replacement/calendar:in-place-image",
+      "elf": "replacement/calendar/in-place-image.elf",
+      "units": [
+        "calendar"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/calendar/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_calendar_chip_read",
+        "xm1_calendar_chip_write",
+        "xm1_calendar_current_task",
+        "xm1_calendar_difference",
+        "xm1_calendar_enter_critical",
+        "xm1_calendar_leave_critical",
+        "xm1_calendar_post",
+        "xm1_calendar_queue_create",
+        "xm1_calendar_queue_delete",
+        "xm1_calendar_receive",
+        "xm1_calendar_shows_local",
+        "xm1_calendar_task_create",
+        "xm1_calendar_task_delete",
+        "xm1_calendar_timer_cancel",
+        "xm1_calendar_timer_start"
+      ],
+      "expected_sha256": "d942f2efccfb4e4b28675f359bf2f689bf8b6006688427dc24028dc54041945a"
+    },
+    {
       "id": "//replacement/calibration_liveview:calibration-liveview",
       "elf": "replacement/calibration_liveview/calibration-liveview.elf",
       "units": [
@@ -302,6 +348,81 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "c06e506aae164257692e98e4687177eb976ce6711714c28162b475d97bcdafc4"
+    },
+    {
+      "id": "//replacement/clock_chip:in-place-image",
+      "elf": "replacement/clock_chip/in-place-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_state",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
+    },
+    {
+      "id": "//replacement/clock_chip:in-place-sets-clock-image",
+      "elf": "replacement/clock_chip/in-place-sets-clock-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_state",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "2abd067820affa2205bf5d8bbe700c92573cbf484c01a09e2e67f226b26d2551"
+    },
+    {
+      "id": "//replacement/clocks:in-place-image",
+      "elf": "replacement/clocks/in-place-image.elf",
+      "units": [
+        "clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clocks_allocate_handle",
+        "xm1_clocks_enter_critical",
+        "xm1_clocks_keep_gates_open",
+        "xm1_clocks_leave_critical"
+      ],
+      "expected_sha256": "f0c516cd17fdfc21f30e43e7cdb1b611d1171071cfefc30acbfe6d73ca4467d9"
     },
     {
       "id": "//replacement/card_host:card-read-image",
@@ -715,6 +836,35 @@
       "expected_sha256": "0609b36f164aa9bca9d585cb6d4f6c220d17aee6542d8daa7275feee89655ef1"
     },
     {
+      "id": "//replacement/hdmi:in-place-image",
+      "elf": "replacement/hdmi/in-place-image.elf",
+      "units": [
+        "hdmi"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/hdmi/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_television_attach",
+        "xm1_television_configuration",
+        "xm1_television_detach",
+        "xm1_television_hold",
+        "xm1_television_notify",
+        "xm1_television_open_gate",
+        "xm1_television_post",
+        "xm1_television_queue_create",
+        "xm1_television_receive",
+        "xm1_television_sleep",
+        "xm1_television_sleep_ticks",
+        "xm1_television_task_create",
+        "xm1_television_timer_cancel",
+        "xm1_television_timer_start"
+      ],
+      "expected_sha256": "7f90931bde85c9b33d380f154d2b4f0ae15d71e5f8af1bb667434a36a29c1dbf"
+    },
+    {
       "id": "//replacement/idle_task:idle-task-image",
       "elf": "replacement/idle_task/idle-task-image.elf",
       "units": [
@@ -823,6 +973,53 @@
       "expected_sha256": "c6d69197bdc28e89c8e448b88c75e7d1693e33282d33048e8667cfee078c410e"
     },
     {
+      "id": "//replacement/input_driver:in-place-image",
+      "elf": "replacement/input_driver/in-place-image.elf",
+      "units": [
+        "input_driver"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/input_driver/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_input_attach",
+        "xm1_input_card_abort",
+        "xm1_input_card_clear",
+        "xm1_input_configuration",
+        "xm1_input_detach",
+        "xm1_input_dispatch_off",
+        "xm1_input_dispatch_on",
+        "xm1_input_early_posts",
+        "xm1_input_handlers",
+        "xm1_input_lens_callback",
+        "xm1_input_lens_position_moved",
+        "xm1_input_lens_ring_moved",
+        "xm1_input_pads",
+        "xm1_input_post",
+        "xm1_input_power_countdown",
+        "xm1_input_power_word",
+        "xm1_input_read_power",
+        "xm1_input_read_voltage",
+        "xm1_input_refresh_voltages",
+        "xm1_input_remote",
+        "xm1_input_request_level",
+        "xm1_input_rows",
+        "xm1_input_scan_timer",
+        "xm1_input_slots",
+        "xm1_input_start_callback",
+        "xm1_input_start_devices",
+        "xm1_input_start_power",
+        "xm1_input_start_scan_timer",
+        "xm1_input_start_timer",
+        "xm1_input_supply_sample",
+        "xm1_input_ticks",
+        "xm1_input_voltages"
+      ],
+      "expected_sha256": "522498509e9d7b0d44a464c4bde0695e84961e9434410bcb313b6fb37e279a22"
+    },
+    {
       "id": "//replacement/interface_initializer:interface-initializer-image",
       "elf": "replacement/interface_initializer/interface-initializer-image.elf",
       "units": [
@@ -907,6 +1104,47 @@
         "xm1_kernel_cache"
       ],
       "expected_sha256": "de6da2ed2024f77acbe97221d9bb47a0625f16fa901e2b093325b47853317dfb"
+    },
+    {
+      "id": "//replacement/key_sounds:in-place-image",
+      "elf": "replacement/key_sounds/in-place-image.elf",
+      "units": [
+        "key_sounds"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/key_sounds/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "999e0128a3183d95e8996ff456622c87d6bff28a85af25b5a0899bbe4786ca5a"
+    },
+    {
+      "id": "//replacement/lamps:in-place-image",
+      "elf": "replacement/lamps/in-place-image.elf",
+      "units": [
+        "lamps"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lamps/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lamps_configuration",
+        "xm1_lamps_current_task",
+        "xm1_lamps_front",
+        "xm1_lamps_log",
+        "xm1_lamps_mask",
+        "xm1_lamps_output_allocate",
+        "xm1_lamps_output_release",
+        "xm1_lamps_output_start",
+        "xm1_lamps_output_stop",
+        "xm1_lamps_timer_cancel",
+        "xm1_lamps_timer_start",
+        "xm1_lamps_unmask"
+      ],
+      "expected_sha256": "1968d59a6a90ed4121cf73602955fa4bd28c3073d2f4c11cc9eaa7fb6b0e47a7"
     },
     {
       "id": "//replacement/lens_transport:actor",
@@ -2427,7 +2665,7 @@
       "units": [
         "file_service"
       ],
-      "classification": "production",
+      "classification": "qualification",
       "contracts": [
         "replacement/file_service/cold-file-service.ld"
       ],
@@ -2531,7 +2769,7 @@
         "file_service_wake",
         "file_service_write_pages"
       ],
-      "expected_sha256": "6e598945810df7422d9c0da7c2f4f5900c14005c4b414b22d2484113ee6530da",
+      "expected_sha256": "66a57e8027d24cc337ddc18751db3ef49f47fd23fa5424496ebf65edfb218ec0",
       "range_rule": "enforced"
     },
     {

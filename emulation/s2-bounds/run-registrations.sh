@@ -77,7 +77,7 @@ cyclic=$(awk '$1 == "site" && $2 == "0x723390" { $1 = ""; $2 = ""; print }' "$r/
 awk 1 "$r/sites.txt" "$s/nest-sites-enabled.txt" > "$w/sites-enabled.txt"
 { awk 1 "$s/nest-entries.txt" "$s/vfp-census-entries.txt"; awk '$1 ~ /^root_/' "$r/roots.txt"; } | awk '!seen[$1]++' > "$r/entries.txt"
 { awk 1 "$r/kd1-ranges.txt"; printf 'gate %s\n' 0x43640 0x43688 0xd3640 0xd3688; } > "$r/census-units.txt"
-ghc -XGHC2021 -Wall -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+ghc -XGHC2021 -Wall -O1 -ibazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
   -outputdir "$w/build" -o "$w/nest-walk" "$s/NestWalk.hs" > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 applied "$w/application-carriers.json" x | awk '{ printf "{\"start\":%d,\"bytes\":%d}\n", strtonum($2), strtonum($3) - strtonum($2) }' > "$w/walk-carriers.jsonl"
 applied "$w/playback-carriers.json" x | awk '{ printf "{\"start\":%d,\"bytes\":%d}\n", strtonum($2), strtonum($3) - strtonum($2) }' >> "$w/walk-carriers.jsonl"

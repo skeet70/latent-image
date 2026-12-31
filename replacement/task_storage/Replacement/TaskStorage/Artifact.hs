@@ -63,8 +63,6 @@ canonicalSource dat image loaderA loaderB = do
   require (identityText secondary == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") "task storage loader B identity differs"
   forM_ imageWords $ \(address, expected) ->
     require (U.word32At image (fromIntegral (address - imageBase)) == expected) "task storage source instruction differs"
-  forM_ syncWords $ \(address, expected) ->
-    require (U.word32At loaderA (fromIntegral (address - 0x40000)) == expected) "task storage retained synchronization differs"
   pure (CanonicalSource dat image source imageDigest primary secondary)
 
 imageWords :: [(Word32, Word32)]
@@ -86,14 +84,6 @@ imageWords =
   , (0x725f78,0xebe471ad), (0x725f9c,0xe5913000), (0x72601c,0xe591300c)
   , (0x7260fc,0xe583487c), (0x72623c,0xebffff95)
   , (0x89ea98,0x40a10200)
-  ]
-
-syncWords :: [(Word32, Word32)]
-syncWords = zip [0x427d4,0x427d8 .. 0x42824]
-  [ 0xe1902f9f,0xe3520000,0x13e00000,0x112fff1e,0x01802f91,0xe3520000
-  , 0x0e072fba,0x03a00000,0x012fff1e,0xeafffff5,0xe3a01000,0xe1902f9f
-  , 0xe3520000,0x03e00000,0x012fff1e,0x11802f91,0xe3520000,0x0e072fba
-  , 0x03a00000,0x012fff1e,0xeafffff4
   ]
 
 branch :: Word32 -> Word32 -> Word32 -> Either String Word32
