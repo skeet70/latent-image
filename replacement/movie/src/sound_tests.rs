@@ -26,6 +26,7 @@ struct Unit {
     frames: u32,
     memory: BTreeMap<u32, u32>,
     dead: bool,
+    cleaned: bool,
     now: Duration,
 }
 
@@ -78,6 +79,7 @@ impl Port for Wires<'_> {
         let mut unit = self.0.borrow_mut();
         unit.registers.insert(register.0, value);
         if register == register::CONTROL {
+            assert!(value != 1 || core::mem::take(&mut unit.cleaned), "old lines of the cache cover the sound");
             unit.running = (value == 1 && !unit.dead).then(|| (unit.get(register::TO), unit.get(register::BYTES)));
         }
     }
@@ -85,6 +87,10 @@ impl Port for Wires<'_> {
     fn change(&mut self, register: Register, clear: u32, set: u32) {
         let value = self.read(register);
         self.write(register, value & !clear | set);
+    }
+
+    fn clean_cache(&mut self) {
+        self.0.borrow_mut().cleaned = true;
     }
 
     fn now(&mut self) -> Duration {

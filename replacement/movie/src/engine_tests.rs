@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::clip::{BusAddress, Coded, Part};
@@ -12,6 +12,7 @@ const RESET: u32 = 0x800;
 struct Chip {
     registers: RefCell<BTreeMap<u32, u32>>,
     memory: RefCell<BTreeMap<u32, u8>>,
+    cleaned: Cell<bool>,
 }
 
 impl Chip {
@@ -30,7 +31,15 @@ impl Port for &Chip {
     }
 
     fn write(&mut self, register: Register, value: u32) {
+        const PICTURE: u32 = 0b11 << 14;
+        if register == register::COMMAND && value & PICTURE != 0 {
+            assert!(self.cleaned.take(), "the engine gets what memory held before");
+        }
         self.set(register, value);
+    }
+
+    fn clean_cache(&mut self) {
+        self.cleaned.set(true);
     }
 
     fn fetch(&mut self, from: BusAddress, to: &mut [u8]) {

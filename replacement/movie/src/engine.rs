@@ -54,6 +54,8 @@ pub trait Port {
     fn write(&mut self, register: Register, value: u32);
     /// From memory, past the cache.
     fn fetch(&mut self, from: BusAddress, to: &mut [u8]);
+    /// Writes this core's whole data cache back to memory. The engine reads memory alone.
+    fn clean_cache(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +125,14 @@ fn wait<P: Port>(port: &mut P, reads: u32) {
 fn reset<P: Port>(port: &mut P) {
     port.write(COMMAND, RESET);
     wait(port, RESET_READS);
+}
+
+/// For a picture, which the engine takes from memory.
+fn command<P: Port>(port: &mut P, picture: u32) {
+    if !cfg!(movie_control_no_clean) {
+        port.clean_cache();
+    }
+    port.write(COMMAND, picture);
 }
 
 fn set_banks<P: Port>(port: &mut P, banks: &Banks) {
@@ -273,7 +283,7 @@ impl<P: Port> Coder<P> {
             self.port.write(Register(PICTURES + 4 * index as u32), address.0);
         }
         let (bank, offset) = position(&mut self.port);
-        self.port.write(COMMAND, CODE);
+        command(&mut self.port, CODE);
         Coding { coder: self, bank, offset, crossed: false }
     }
 
@@ -414,7 +424,7 @@ impl<P: Port> Decoder<P> {
 
     pub fn decode(mut self) -> Decoding<P> {
         position(&mut self.0);
-        self.0.write(COMMAND, DECODE);
+        command(&mut self.0, DECODE);
         Decoding(self.0)
     }
 

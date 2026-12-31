@@ -29,10 +29,11 @@ const CHECKS: [Check<String>; 9] = [
 
 const ENGINE_PAGE: u32 = 0xfff6_0000;
 const SOUND_PAGES: [u32; 4] = [0xfffa_0000, 0xfff8_8000, 0xfff9_8000, 0xfff0_2000];
-/// No device of the camera: what the converter gets, waits in microseconds, and which clock was set.
+/// No device of the camera: what the converter gets, waits in microseconds, which clock was set, and cleans of the cache.
 const LOG: u32 = 0xfff7_0000;
 const LOG_WAIT: u32 = LOG + 4;
 const LOG_CLOCK: u32 = LOG + 8;
+const LOG_CACHE: u32 = LOG + 12;
 /// Free memory.
 const BUFFER: u32 = 0x4010_0000;
 const PARAMETERS: u32 = 0x7001_0000;
@@ -58,8 +59,8 @@ const INDEX: u32 = 0x014d_e088;
 
 fn prepare(stock: &mut Stock) {
     stock.add_devices(ENGINE_PAGE);
-    // Clock and semaphore of the engine, two locks, a cache clean, the interrupt.
-    for call in [0x0066_9a8c, 0x0066_9b18, 0x0072_35d8, 0x0072_36b0, 0x0004_2634, 0x0064_e918, 0x0064_eb20] {
+    // Clock and semaphore of the engine, two locks, the interrupt.
+    for call in [0x0066_9a8c, 0x0066_9b18, 0x0072_35d8, 0x0072_36b0, 0x0064_e918, 0x0064_eb20] {
         stock.answer(call, 0);
     }
     // Lengths of the Exif parts.
@@ -75,6 +76,7 @@ fn prepare_sound(stock: &mut Stock) {
         stock.add_devices(page);
     }
     stock.log_calls(0x006e_7858, LOG);
+    stock.log_calls(0x0004_2634, LOG_CACHE);
     stock.log_calls(0x0072_3ffc, LOG_WAIT);
     // Semaphores, locks, handles taken and given back, what the writer's start sends to the sound task.
     for call in [0x0072_4b68, 0x0072_4c00, 0x0004_2574, 0x0004_257c, 0x0065_722c, 0x0065_744c, 0x006e_c570] {
@@ -206,6 +208,10 @@ impl Port for Wires<'_> {
 
     fn fetch(&mut self, from: BusAddress, to: &mut [u8]) {
         to.copy_from_slice(&self.0.stock.bytes(from.0, to.len()));
+    }
+
+    fn clean_cache(&mut self) {
+        self.0.note(vec![LOG_CACHE, 0]);
     }
 }
 
@@ -483,6 +489,10 @@ impl sound::Port for Wires<'_> {
     fn change(&mut self, register: Register, clear: u32, set: u32) {
         let value = Port::read(self, register);
         Port::write(self, register, value & !clear | set);
+    }
+
+    fn clean_cache(&mut self) {
+        Port::clean_cache(self);
     }
 
     fn now(&mut self) -> Duration {

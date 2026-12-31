@@ -82,6 +82,8 @@ pub trait Port {
     fn change(&mut self, register: Register, clear: u32, set: u32);
     /// Time since the clock's start.
     fn now(&mut self) -> Duration;
+    /// Writes this core's whole data cache back to memory. A line that is written back later would cover the sound.
+    fn clean_cache(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +208,9 @@ impl<P: Port> Recording<P> {
         let mut recording = Self { port, spill, first, running, next: None, rest, after: None, ending: Ending::No };
         recording.describe(REPEAT);
         recording.port.write(CONTROL, RESET);
+        if !cfg!(movie_control_no_clean) {
+            recording.port.clean_cache();
+        }
         recording.port.write(CONTROL, START);
         if let Err(silent) = wait(&mut recording.port, |port| port.read(STATUS) & ENABLED != 0) {
             return Err((recording.break_off(), silent));
