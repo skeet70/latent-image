@@ -7613,7 +7613,7 @@
     "id": "E-BODY-B-STOCK-STACKS-150",
     "claim": "On body B, all {{tasks}} sampled stock task stacks decoded after card-backed AF, capture, save and playback. Task 43 touched at least {{task43_depth}} of {{task43_arena}} bytes.",
     "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
-    "notes": "Touched depths are changed-memory lower bounds, not SP minima or guaranteed headroom.",
+    "notes": "Touched depths are changed-memory lower bounds, not SP minima or guaranteed headroom. Task 62's 188 B are a lower bound without a measured error: it runs on core 1, and the read ran on core 0, which does not see core 1's cache.",
     "artifacts": [
       "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
       "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/observe-stacks.json",
