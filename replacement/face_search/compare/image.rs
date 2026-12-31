@@ -32,6 +32,11 @@ const LOAD: u32 = 0x0106_63e0;
 /// Behind `TIMER`, which is not 0 if timers fail.
 const TIMER_ENDED: u32 = TIMER + 8;
 const INTERRUPT: u32 = TIMER + 12;
+/// The loader's answer.
+const LOADED: u32 = TIMER + 16;
+/// Which classifiers the loader is asked for.
+const ASKED: u32 = ANSWERS + 4;
+const REFUSED: u32 = 0xffff_ff01;
 
 /// The task's, and that of the calls beside it.
 const STACKS: [u32; 2] = [0x701f_0000, 0x7017_0000];
@@ -54,6 +59,8 @@ fn prepare_tasks(stock: &mut Stock) {
     stock.write_words(0x0069_b328, &[0xe59f_c010, 0xe59c_0000, 0xe350_0000, 0x058c_2008, 0x0583_c000, BACK, TIMER]);
     stock.write_words(0x0069_b7a4, &[0xe59f_c008, 0xe3a0_0000, 0xe58c_0008, BACK, TIMER]);
     stock.write_words(0x0064_e918, &[0xe59f_c00c, 0xe58c_100c, 0xe3a0_0000, 0xe582_c000, BACK, TIMER]);
+    // ldr r1, [pc, #12]; str r0, [r1]; ldr r1, [pc, #8]; ldr r0, [r1]
+    stock.write_words(0x006a_a838, &[0xe59f_100c, 0xe581_0000, 0xe59f_1008, 0xe591_0000, BACK, ASKED, LOADED]);
     stock.write_words(0x0064_eb20, &[0xe59f_c008, 0xe3a0_0000, 0xe58c_000c, BACK, TIMER]);
 }
 
@@ -82,6 +89,7 @@ impl Camera<'_> {
         for write in self.task.take_posts(self.machine.take_writes()) {
             match write.address {
                 ANSWERS => self.seen.extend([ANSWERS, if self.without_result { 0 } else { write.value }]),
+                ASKED => self.seen.extend([ASKED, write.value]),
                 address if address & 0xffff_f000 == BLOCK => {
                     let at = (address - BLOCK) as u16;
                     self.registers.insert(at, write.value);
@@ -113,6 +121,7 @@ impl Camera<'_> {
                 vec![]
             }
             Step::Start { classifiers, front_only } => {
+                self.machine.write_words(LOADED, &[if *now % 7 == 0 { REFUSED } else { 0 }]);
                 let loaded = if classifiers % 2 == 0 { self.call(LOAD, &[*classifiers, COMPLETION])? } else { 0 };
                 self.machine.write_words(SPACE, &[u32::from(*front_only), 0, *classifiers]);
                 vec![loaded, self.call(START, &[SPACE, COMPLETION])?]
@@ -173,7 +182,22 @@ fn run(side: usize, machine: &Stock, steps: &[Step], configuration: &[u8], score
     let mut now = 50_000;
     machine.write_words(NOW, &[now, u32::from(timer_fails), 0, 0]);
     let mut camera = Camera { machine, task: Task::new(machine, CREATE, &[])?, registers: BTreeMap::new(), seen: Vec::new(), without_result: false };
-    let mut answers = steps.iter().map(|step| camera.step(step, &mut now, score)).collect::<Result<Vec<_>, _>>()?;
+    let mut answers = Vec::new();
+    // Stock calls itself started when its start has failed. Its callers close it then, and ours needs no closing.
+    let mut failed = false;
+    for step in steps {
+        if failed && !matches!(step, Step::Start { .. } | Step::Held(_) | Step::Later(_)) {
+            answers.push(vec![]);
+            continue;
+        }
+        let answer = camera.step(step, &mut now, score)?;
+        failed = matches!(step, Step::Start { .. }) && answer.windows(2).any(|pair| pair == [ANSWERS, REFUSED]) || failed && !matches!(step, Step::Start { .. });
+        if failed && matches!(step, Step::Start { .. }) {
+            camera.call(CLOSE, &[])?;
+            camera.seen.clear();
+        }
+        answers.push(answer);
+    }
     answers.push(vec![camera.call(FIND_NAMES, &[SPACE, 0])?]);
     USED.with(|used| {
         for (used, stack) in used[side].iter().zip(STACKS) {

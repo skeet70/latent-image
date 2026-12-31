@@ -759,7 +759,7 @@
         "xm1_faces_timer_cancel",
         "xm1_faces_timer_start"
       ],
-      "expected_sha256": "f2af5476eea667308d0466b73d6941b61bd105bf90c0e14fe257f0b4601e1eaf"
+      "expected_sha256": "e82f95c2c8ed4bec354d10caf4a65c6509173181f6227f525c59596d6fe339ed"
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",

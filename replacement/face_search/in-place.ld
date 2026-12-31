@@ -34,7 +34,7 @@ MEMORY
   TASK (rx) : ORIGIN = 0x106ceec, LENGTH = 0x106cef0 - 0x106ceec
   ROOT_RESET (rx) : ORIGIN = 0x106d02c, LENGTH = 0x106d030 - 0x106d02c
   LIST (rx) : ORIGIN = 0x106d030, LENGTH = 0x106f3e8 - 0x106d030
-  STATE (rw) : ORIGIN = 0x14d85f0, LENGTH = 0x14daa44 - 0x14d85f0
+  STATE (rw) : ORIGIN = 0x14d85f0, LENGTH = 0x14daa48 - 0x14d85f0
 }
 
 SECTIONS
@@ -43,7 +43,7 @@ SECTIONS
   .task : { KEEP(*(.text.task)) } > TASK
   .list : { KEEP(*(.text.xm1_faces_list .text.xm1_faces_search)) *(.text.*steady*) } > LIST
   .constants : { *(.rodata .rodata.*) } > LIST
-  .search : { KEEP(*(.text.xm1_faces_task)) } > SEARCH
+  .search : { KEEP(*(.text.xm1_faces_task)) *(.text.*stock*collect*) } > SEARCH
   .root_list : { KEEP(*(.text.root_list)) } > ROOT_LIST
   .root_reset : { KEEP(*(.text.root_reset)) } > ROOT_RESET
   .rest : { KEEP(*(.text.xm1_faces_*)) *(.text .text.*) } > REST

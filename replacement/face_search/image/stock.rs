@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use xm1_face_search::aim::{Held, Quiet};
 use xm1_face_search::areas::{Purpose, Query, Rectangle};
@@ -74,7 +74,6 @@ type Completion = Option<extern "C" fn(i32)>;
 struct Shared {
     session: Session,
     completion: Completion,
-    started: u32,
     interrupt: u32,
     gate: u32,
     timer: u32,
@@ -102,6 +101,11 @@ struct Cells {
     taken: AtomicBool,
     finished: AtomicBool,
     quiet: AtomicBool,
+    searching: AtomicBool,
+    /// A search has begun since the start or the last reset: from then on stock has a list, or says that it collects.
+    begun: AtomicBool,
+    /// The ticks at the last search's start.
+    started: AtomicU32,
 }
 // SAFETY: core 0 alone. `Guard` gives `shared` to one task at a time; the handlers use the marks.
 unsafe impl Sync for Cells {}
@@ -112,6 +116,9 @@ static STATE: Cells = Cells {
     taken: AtomicBool::new(false),
     finished: AtomicBool::new(false),
     quiet: AtomicBool::new(false),
+    searching: AtomicBool::new(false),
+    begun: AtomicBool::new(false),
+    started: AtomicU32::new(0),
 };
 
 /// The one user of `shared`.
@@ -197,6 +204,8 @@ fn ticks() -> u32 {
     unsafe { xm1_faces_ticks(&mut now) };
     now
 }
+
+fn searched_for() -> u32 { ticks().wrapping_sub(STATE.started.load(Ordering::Relaxed)) }
 
 impl Camera for Machine<'_> {
     fn ticks(&mut self) -> u32 { ticks() }
@@ -315,8 +324,10 @@ fn classifiers(set: u32) -> Option<Classifiers> {
 extern "C" fn xm1_faces_task(_: *const c_void) -> ! {
     let mut guard = Guard;
     // SAFETY: nobody else takes `shared` before `ready`. All of it may be zero: every enumeration has a first variant, and
-    // nothing in it is a reference.
+    // nothing in it is a reference. Zero need not be `None`.
     unsafe { STATE.shared.get().write_bytes(0, 1) };
+    let Shared { completion, interrupt, gate, timer, loaded, assets, .. } = guard.shared();
+    (*completion, *interrupt, *gate, *timer, *loaded, *assets) = (None, 0, 0, 0, None, false);
     let (session, mut machine) = guard.split();
     session.begin(&|Item(item)| unsafe { xm1_faces_configuration(item.into()) } as u8, &mut machine);
     drop(guard);
@@ -325,24 +336,23 @@ extern "C" fn xm1_faces_task(_: *const c_void) -> ! {
         let mut body = [0; 4];
         let mut message = Received { code: 0, from: 0, to: 0, bytes: 0, body: &mut body };
         if unsafe { xm1_faces_receive(TASK, &mut message, patience()) } == 0 { handle(message.code, &body); }
+        // The queue was full when the search ended.
+        else if STATE.finished.load(Ordering::Acquire) { collect(); }
         give_up_late();
     }
 }
 
 /// Until the search has taken too long.
 fn patience() -> i32 {
-    let mut guard = Guard::wait();
-    let shared = guard.shared();
-    if shared.session.state != State::Searching { return FOREVER; }
-    LONGEST_SEARCH.saturating_sub(ticks().wrapping_sub(shared.started)).max(1) as i32
+    if STATE.searching.load(Ordering::Acquire) { LONGEST_SEARCH.saturating_sub(searched_for()).max(1) as i32 } else { FOREVER }
 }
 
 fn give_up_late() {
+    if !STATE.searching.load(Ordering::Acquire) || searched_for() < LONGEST_SEARCH || STATE.finished.load(Ordering::Acquire) { return; }
     let mut guard = Guard::wait();
-    let late = guard.shared().session.state == State::Searching && ticks().wrapping_sub(guard.shared().started) >= LONGEST_SEARCH;
-    if !late || STATE.finished.load(Ordering::Acquire) { return; }
     let (session, mut machine) = guard.split();
     session.cancel(&mut machine);
+    STATE.searching.store(false, Ordering::Release);
     let completion = guard.shared().completion;
     drop(guard);
     unsafe { (*STATE.telemetry.get()).given_up += 1 };
@@ -359,6 +369,7 @@ fn handle(code_word: u16, body: &Body) {
             let mut guard = Guard::wait();
             let (session, mut machine) = guard.split();
             session.cancel(&mut machine);
+            STATE.searching.store(false, Ordering::Release);
             drop(guard);
             complete(completion, DONE);
         }
@@ -387,12 +398,13 @@ fn collect() {
     if !STATE.finished.swap(false, Ordering::AcqRel) { return; }
     let mut guard = Guard::wait();
     if guard.shared().session.state != State::Searching { return; }
-    let took = ticks().wrapping_sub(guard.shared().started);
+    let took = searched_for();
     let longest = unsafe { &raw mut (*STATE.telemetry.get()).longest_search };
     unsafe { longest.write(longest.read().max(took)) };
     let (session, mut machine) = guard.split();
     if STATE.quiet.swap(false, Ordering::AcqRel) { session.quiet(); }
     session.collect(&mut machine);
+    STATE.searching.store(false, Ordering::Release);
     let completion = guard.shared().completion;
     drop(guard);
     complete(completion, DONE);
@@ -436,10 +448,14 @@ unsafe extern "C" fn xm1_faces_search(request: *const StockRequest, picture: *co
     let shared = guard.shared();
     if !matches!(shared.session.state, State::Ready | State::Done) { return REFUSED; }
     shared.completion = completion;
-    shared.started = ticks();
+    STATE.started.store(ticks(), Ordering::Relaxed);
     STATE.finished.store(false, Ordering::Release);
     let (session, mut machine) = guard.split();
     let result = session.search(&mut machine, request);
+    if result.is_ok() {
+        STATE.begun.store(true, Ordering::Release);
+        STATE.searching.store(true, Ordering::Release);
+    }
     drop(guard);
     if result.is_err() { return REFUSED; }
     unsafe { (*STATE.telemetry.get()).searches += 1 };
@@ -451,14 +467,18 @@ unsafe extern "C" fn xm1_faces_search(request: *const StockRequest, picture: *co
 extern "C" fn xm1_faces_reset() -> i32 {
     let Some(mut guard) = Guard::take() else { return REFUSED };
     let (session, mut machine) = guard.split();
-    code(session.reset(&mut machine))
+    let result = session.reset(&mut machine);
+    if result.is_ok() { STATE.begun.store(false, Ordering::Release); }
+    code(result)
 }
 
 #[no_mangle]
 extern "C" fn xm1_faces_close() -> i32 {
     let Some(mut guard) = Guard::take() else { return REFUSED };
     let (session, mut machine) = guard.split();
-    code(session.close(&mut machine))
+    let result = session.close(&mut machine);
+    if result.is_ok() { STATE.begun.store(false, Ordering::Release); }
+    code(result)
 }
 
 /// # Safety
@@ -466,7 +486,7 @@ extern "C" fn xm1_faces_close() -> i32 {
 /// `query` and `answer` are as stock's callers make them.
 #[no_mangle]
 unsafe extern "C" fn xm1_faces_list(purpose: u32, query: *const [u16; 12], answer: *mut [u8; answer::BYTES]) -> i32 {
-    let Some(mut guard) = Guard::take() else { return COLLECTING };
+    let Some(mut guard) = Guard::take() else { return if STATE.begun.load(Ordering::Acquire) { COLLECTING } else { NOTHING_YET } };
     let Some(purpose) = Purpose::new(purpose) else { return REFUSED };
     let [x, y, width, height, all, down, left, top, wide, high, cut, cut_down] = unsafe { query.read_unaligned() };
     let part = |x, y, width, height| Rectangle { corner: Pair { x, y }, extent: Pair { x: width, y: height } };
