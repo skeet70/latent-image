@@ -194,7 +194,7 @@ fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut
         let position=*cursor;
         let Some((raw,location))=cursor.raw(io,layout)? else {return Ok(false)};
         if raw[0]==0 {cursor.ended=true;return Ok(false);}
-        if layout.kind==FatKind::ExFat {
+        if EXFAT && layout.kind==FatKind::ExFat {
             if raw[0]!=0x85 {continue;}
             let count=raw[1]; if count<2 {return Err(CatalogError::CorruptEntry);}
             let (stream,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
@@ -234,6 +234,8 @@ fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut
     }
 }
 
+/// The camera's photo writer takes FAT cards alone, and its task's stack is small.
+const EXFAT:bool=!cfg!(card_writer);
 /// What a search does with an exFAT entry set that contradicts itself.
 enum Damaged<'a> {
     /// The set still owns its clusters and may hold the name.
@@ -244,7 +246,7 @@ fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&m
     loop {
         let before=*cursor;
         match (read_entry(io,layout,cursor,entry),&mut *damaged) {
-            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) if layout.kind==FatKind::ExFat => {
+            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) if EXFAT && layout.kind==FatKind::ExFat => {
                 **count+=1;
                 // A damaged count may reach into the next set.
                 *cursor=before;

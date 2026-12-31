@@ -4,7 +4,7 @@
 use crate::filesystem_catalog::{cluster_sector, Catalog, CatalogError, Drive, EntryLocation, EntryName, FatTimestamp, MediaPath, NameSearch};
 use crate::filesystem_file_cpu::FileError;
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
-use crate::filesystem_permit::{forget_free_count, Card, Cause, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
+use crate::filesystem_permit::{forget_free_count, Card, Cause, Compared, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
 use crate::filesystem_sector::{Holds as Reads, SectorIo, WriteFault};
 use crate::filesystem_tables::{agreed_chain, edit_tables, end_of_chain, entry_in_both, FreeClusters, TableEdit, TableError, TablePages};
 #[cfg(test)]
@@ -112,6 +112,7 @@ struct Found {
 /// Too large for a task's stack.
 pub struct PictureWriter {
     open: Option<Open>,
+    taken: u32,
     folder: MediaPath,
     dcim: MediaPath,
     wanted: EntryName,
@@ -120,7 +121,7 @@ pub struct PictureWriter {
     runs: [Run; MAX_RUNS],
     /// The picture's last `size % SECTOR` bytes.
     tail: Page,
-    old: Page,
+    compared: Compared,
     batch: [TableEdit; BATCH],
 }
 impl Default for PictureWriter { fn default() -> Self { Self::new() } }
@@ -128,12 +129,18 @@ impl Default for PictureWriter { fn default() -> Self { Self::new() } }
 impl PictureWriter {
     pub const fn new() -> Self {
         Self {
-            open: None, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
-            tail: [0; SECTOR], old: [0; SECTOR], batch: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; BATCH],
+            open: None, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
+            tail: [0; SECTOR], compared: Compared::new(), batch: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; BATCH],
         }
     }
 
     pub fn is_open(&self) -> bool { self.open.is_some() }
+
+    /// Of the open picture.
+    pub fn size(&self) -> Option<u32> { self.open.as_ref().map(|file| file.size as u32) }
+
+    /// Clusters that left the card's free space since the last call.
+    pub fn take_count(&mut self) -> u32 { core::mem::take(&mut self.taken) }
 
     /// `insertions` was read before the mount that gave `layout`. `folder` is one of `DCIM` and has to exist. `partner` may exist:
     /// the file of the same picture that was saved before.
@@ -220,14 +227,14 @@ impl PictureWriter {
         self.fill(card, layout, insertions, cluster, &dots)?;
         self.edit(card, layout, insertions, &[TableEdit { cluster, from: 0, value: end_of_chain(layout) }])?;
         self.publish(card, layout, insertions, place, &record(name, cluster, 0, stamp))?;
-        let _ = forget_free_count(card, layout, insertions, &mut self.old, &mut self.tail);
+        let _ = forget_free_count(card, layout, insertions, &mut self.compared, &mut self.tail);
         Ok(cluster)
     }
 
     /// Fills a free cluster with `entries` and zeros.
     fn fill(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, cluster: Cluster, entries: &[[u8; ENTRY]]) -> Result<Sector, SaveError> {
         let first = cluster_sector(layout, cluster).map_err(|error| catalog_error(card, insertions, error))?;
-        let mut permitted = Permitted::new(card, layout, Permit::Cluster(cluster), insertions, &mut self.old);
+        let mut permitted = Permitted::new(card, layout, Permit::Cluster(cluster), insertions, &mut self.compared);
         for sector in 0..u32::from(layout.cluster_sectors) {
             self.tail.fill(0);
             if sector == 0 { for (place, entry) in self.tail.chunks_exact_mut(ENTRY).zip(entries) { place.copy_from_slice(entry); } }
@@ -251,8 +258,10 @@ impl PictureWriter {
     }
 
     fn edit(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, edits: &[TableEdit]) -> Result<(), SaveError> {
-        let mut permitted = Permitted::new(card, layout, Permit::Table(edits), insertions, &mut self.old);
-        edit_tables(&mut permitted, layout, edits, &mut self.pages).map_err(|error| table_error(card, insertions, error))
+        let mut permitted = Permitted::new(card, layout, Permit::Table(edits), insertions, &mut self.compared);
+        edit_tables(&mut permitted, layout, edits, &mut self.pages).map_err(|error| table_error(card, insertions, error))?;
+        self.taken += edits.iter().filter(|edit| edit.from == 0).count() as u32;
+        Ok(())
     }
 
     /// Appends. After an error the picture can only be given up.
@@ -274,14 +283,14 @@ impl PictureWriter {
                 self.tail[held..held + count].copy_from_slice(&input[..count]);
                 input = &input[count..];
                 if held + count == SECTOR {
-                    put(file, &mut self.runs, card, &mut self.pages, &mut self.old, file.size - held as u64, &self.tail)?;
+                    put(file, &mut self.runs, card, &mut self.pages, &mut self.compared, file.size - held as u64, &self.tail)?;
                 }
                 file.size += count as u64;
                 continue;
             }
             let room = (cluster_bytes - file.size % cluster_bytes) as usize;
             let count = (input.len() / SECTOR * SECTOR).min(room).min(MAX_SECTORS * SECTOR);
-            put(file, &mut self.runs, card, &mut self.pages, &mut self.old, file.size, &input[..count])?;
+            put(file, &mut self.runs, card, &mut self.pages, &mut self.compared, file.size, &input[..count])?;
             input = &input[count..];
             file.size += count as u64;
         }
@@ -303,7 +312,7 @@ impl PictureWriter {
         if held != 0 {
             let last = file.size - held as u64;
             self.tail[held..].fill(0);
-            put(&mut file, &mut self.runs, card, &mut self.pages, &mut self.old, last, &self.tail)?;
+            put(&mut file, &mut self.runs, card, &mut self.pages, &mut self.compared, last, &self.tail)?;
         }
         if let Some(limit) = file.limit.map(u64::from).filter(|limit| *limit < file.size) { shorten(&mut file, &mut self.runs, limit); }
         let first = if file.runs == 0 { Cluster(0) } else { self.runs[0].first };
@@ -313,7 +322,7 @@ impl PictureWriter {
         self.link(card, &file)?;
         self.publish(card, &file.layout, file.insertions, file.place, &record)?;
         // The picture is safe already. A damaged count stops the card for the next one.
-        let _ = forget_free_count(card, &file.layout, file.insertions, &mut self.old, &mut self.tail);
+        let _ = forget_free_count(card, &file.layout, file.insertions, &mut self.compared, &mut self.tail);
         Ok(())
     }
 
@@ -342,15 +351,17 @@ impl PictureWriter {
 
     fn edit_batch(&mut self, card: &mut impl Card, file: &Open, held: usize) -> Result<(), SaveError> {
         let edits = &self.batch[..held];
-        let mut permitted = Permitted::new(card, &file.layout, Permit::Table(edits), file.insertions, &mut self.old);
-        edit_tables(&mut permitted, &file.layout, edits, &mut self.pages).map_err(|error| table_error(card, file.insertions, error))
+        let mut permitted = Permitted::new(card, &file.layout, Permit::Table(edits), file.insertions, &mut self.compared);
+        edit_tables(&mut permitted, &file.layout, edits, &mut self.pages).map_err(|error| table_error(card, file.insertions, error))?;
+        self.taken += held as u32;
+        Ok(())
     }
 
     fn publish(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, place: EntryLocation, record: &[u8; ENTRY]) -> Result<(), SaveError> {
         let page = &mut self.tail;
         if card.read(place.sector, page).is_err() { return Err(SaveError::Read); }
         page[usize::from(place.offset)..][..ENTRY].copy_from_slice(record);
-        let mut permitted = Permitted::new(card, layout, Permit::Entry { at: place, record }, insertions, &mut self.old);
+        let mut permitted = Permitted::new(card, layout, Permit::Entry { at: place, record }, insertions, &mut self.compared);
         // What the sector holds afterwards decides.
         let reported = permitted.write(place.sector, page);
         #[cfg(test)]
@@ -440,7 +451,7 @@ fn next_free(card: &mut impl Card, layout: &Layout, insertions: Insertions, free
 }
 
 /// Writes whole sectors at the picture's byte `at`, into its last cluster or into the next free one.
-fn put(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages: &mut TablePages, old: &mut Page, at: u64, bytes: &[u8]) -> Result<(), SaveError> {
+fn put(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages: &mut TablePages, compared: &mut Compared, at: u64, bytes: &[u8]) -> Result<(), SaveError> {
     let cluster_bytes = u64::from(file.layout.cluster_sectors) * SECTOR as u64;
     if at % cluster_bytes == 0 {
         let cluster = next_free(card, &file.layout, file.insertions, &mut file.free, pages)?;
@@ -456,7 +467,7 @@ fn put(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages:
     let cluster = Cluster(run.first.0 + run.count - 1);
     let first = cluster_sector(&file.layout, cluster).map_err(|error| catalog_error(card, file.insertions, error))?;
     let sector = Sector(first.0 + (at % cluster_bytes / SECTOR as u64) as u32);
-    let written = Permitted::new(card, &file.layout, Permit::Cluster(cluster), file.insertions, old).write(sector, bytes);
+    let written = Permitted::new(card, &file.layout, Permit::Cluster(cluster), file.insertions, compared).write(sector, bytes);
     written.map_err(|_| write_error(card, file.insertions))
 }
 

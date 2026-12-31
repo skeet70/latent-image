@@ -1,0 +1,411 @@
+//! Stock's side of the owned writer: the filesystem calls of the file service, all on Task 28.
+
+use crate::filesystem_card::{CardSectors, CardTransfer, Page};
+use crate::filesystem_catalog::FatTimestamp;
+use crate::filesystem_format::{FormatControl, FormatError, Layout, Sector, SectorCount};
+use crate::filesystem_mount::mount;
+use crate::filesystem_permit::{Card, CardStop, Insertions};
+use crate::filesystem_sector::SectorIo;
+use crate::filesystem_writer::{PictureWriter, SaveError, Stamp};
+use crate::picture::{answer, OpenPath, Picture, Raw};
+use crate::{creates, stock, Stem};
+use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+
+extern "C" {
+    /// 0x700cd8
+    fn picture_volume_read(volume: u32, first: u32, count: u32, buffer: *mut u8) -> u32;
+    /// 0x700d20
+    fn picture_volume_write(volume: u32, first: u32, count: u32, buffer: *const u8) -> u32;
+    /// 0x7021b0. All ones for a letter without a volume.
+    fn picture_volume_of(letter: u32) -> u32;
+    /// 0x705688
+    fn picture_volume_state(volume: u32) -> u32;
+    /// 0x720db8. Writes stock's changed table and folder pages.
+    fn picture_write_caches() -> u32;
+    /// 0x720064
+    fn picture_drop_cache(which: u32);
+    /// 0x7022ec. Returns whether the second is odd.
+    fn picture_now(time: *mut FatTimestamp) -> u32;
+    /// 0x70220c, from `YYYY:MM:DD HH:MM:SS`.
+    fn picture_time_of(time: *mut FatTimestamp, text: *const u8) -> u32;
+    /// Stock's functions past the branches to the entries below.
+    fn picture_stock_write(index: u32, source: *const u8, length: u32, raw: *mut u32) -> u32;
+    fn picture_stock_seek(index: u32, pad: u32, low: u32, high: u32, whence: u32) -> u32;
+    fn picture_stock_close(index: u32) -> u32;
+    fn picture_stock_close_named(index: u32, limit: u32, time: *const u8) -> u32;
+    fn picture_stock_close_entry(index: u32, attributes: u32, created: *const u8, modified: *const u8) -> u32;
+    fn picture_stock_release(index: u32) -> u32;
+}
+
+/// Holds the address of stock's volume records.
+const VOLUMES: u32 = 0x8f_c87c;
+const VOLUME_BYTES: u32 = 0xa4;
+const CAPACITY: u32 = 4;
+const FREE_CLUSTERS: u32 = 0x40;
+const KIND: u32 = 0x4b;
+const FLAGS: u32 = 0x78;
+const EXFAT: u8 = 3;
+const PROTECTED: u8 = 0x10;
+/// Holds the address of stock's open files.
+const FILES: u32 = 0x8f_c880;
+const FILE_COUNT: u32 = 0x94_4468;
+const OPEN_COUNT: u32 = 0x93_a914;
+const FILE_BYTES: u32 = 0xe00;
+const FILE_STATE: usize = 0x188;
+const FILE_MODE: u32 = 0x84;
+const FREE: u32 = u32::MAX;
+
+#[link_section = ".state.writer"]
+static mut WRITER: PictureWriter = PictureWriter::new();
+#[link_section = ".state.page"]
+static mut PAGE: Page = Page::new();
+/// The screen reads it: 0, 1 for the folder, 2 for a table or the free count.
+#[link_section = ".state.stop"]
+#[export_name = "picture_card_stop"]
+static mut STOP: CardStop = CardStop::new();
+/// Starts of a card. One that was put in anew takes no command before its start.
+#[link_section = ".state.cards"]
+static mut CARDS: u32 = 0;
+/// Stock's index of the file that is ours, or 0.
+#[link_section = ".state.index"]
+static mut INDEX: u32 = 0;
+
+fn load(address: u32) -> u32 {
+    // SAFETY: stock's words, which exist from its start-up on.
+    unsafe { read_volatile(address as *const u32) }
+}
+fn byte(address: u32) -> u8 {
+    // SAFETY: as for `load`.
+    unsafe { read_volatile(address as *const u8) }
+}
+fn store(address: u32, value: u32) {
+    // SAFETY: as for `load`. Only Task 28 changes these words.
+    unsafe { write_volatile(address as *mut u32, value) }
+}
+
+#[derive(Clone, Copy)]
+struct Volume(u32);
+impl Volume {
+    fn record(self) -> u32 {
+        load(VOLUMES) + self.0 * VOLUME_BYTES
+    }
+}
+impl CardTransfer for Volume {
+    fn transfer(&mut self, first: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        // SAFETY: the read stores whole sectors, no more than `output` holds.
+        match unsafe { picture_volume_read(self.0, first.0, (output.len() / 512) as u32, output.as_mut_ptr()) } {
+            0 => Ok(()),
+            status => Err(FormatError::Device(status)),
+        }
+    }
+    fn store(&mut self, first: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        // SAFETY: the write reads whole sectors, no more than `bytes` holds.
+        match unsafe { picture_volume_write(self.0, first.0, (bytes.len() / 512) as u32, bytes.as_ptr()) } {
+            0 => Ok(()),
+            status => Err(FormatError::Device(status)),
+        }
+    }
+}
+
+struct CameraCard {
+    sectors: CardSectors<'static, Volume>,
+    stop: &'static mut CardStop,
+}
+impl SectorIo for CameraCard {
+    fn sector_bytes(&self) -> u16 {
+        self.sectors.sector_bytes()
+    }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.sectors.read(sector, output)
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        self.sectors.write(sector, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        Ok(())
+    }
+    fn read_bytes(&mut self, sector: Sector, offset: usize, output: &mut [u8]) -> Result<(), FormatError> {
+        self.sectors.read_bytes(sector, offset, output)
+    }
+    fn read_run(&mut self, first: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.sectors.read_run(first, output)
+    }
+}
+impl Card for CameraCard {
+    fn insertions(&self) -> Insertions {
+        cards()
+    }
+    fn stop(&mut self) -> &mut CardStop {
+        self.stop
+    }
+}
+
+fn cards() -> Insertions {
+    // SAFETY: Task 28's own word.
+    Insertions(unsafe { read_volatile(addr_of!(CARDS)) })
+}
+
+/// The writer and the card of `volume`.
+///
+/// # Safety
+/// On Task 28, once per entry.
+unsafe fn parts(volume: Volume) -> (&'static mut PictureWriter, CameraCard) {
+    // SAFETY: the entries do not nest, so each static is borrowed once.
+    unsafe {
+        let sectors = CardSectors::new(volume, SectorCount(load(volume.record() + CAPACITY)), &mut *addr_of_mut!(PAGE));
+        (&mut *addr_of_mut!(WRITER), CameraCard { sectors, stop: &mut *addr_of_mut!(STOP) })
+    }
+}
+
+fn file(index: u32) -> u32 {
+    load(FILES) + (index - 1) * FILE_BYTES
+}
+
+fn stock_writes() -> bool {
+    (1..=load(FILE_COUNT)).map(file).any(|file| load(file) != FREE && byte(file + FILE_MODE) != b'r')
+}
+
+/// The volume of a picture that the owned writer can take, or what stock's open answers first.
+fn volume_for(path: &OpenPath) -> Result<Option<Volume>, u32> {
+    // SAFETY: both functions read stock's words.
+    let volume = unsafe { picture_volume_of(path[0].to_ascii_uppercase().into()) };
+    if volume == u32::MAX {
+        return Ok(None);
+    }
+    match unsafe { picture_volume_state(volume) } {
+        0 => {}
+        state => return Err(state),
+    }
+    let volume = Volume(volume);
+    Ok((byte(volume.record() + KIND) != EXFAT).then_some(volume))
+}
+
+fn mounted(card: &mut CameraCard) -> Result<(Insertions, Layout), Raw> {
+    let insertions = cards();
+    let capacity = card.sectors.capacity();
+    Ok((insertions, mount(card, capacity, &FormatControl::new())?.layout))
+}
+
+fn now() -> Stamp {
+    let mut time = FatTimestamp(0);
+    // SAFETY: it stores four bytes.
+    let odd = unsafe { picture_now(&mut time) } != 0;
+    Stamp { odd_second: odd, ..time.into() }
+}
+/// # Safety
+/// `text` is a time as `picture_time_of` takes it, or begins with 0 or 0xff for now.
+unsafe fn time_at(text: *const u8) -> Stamp {
+    // SAFETY: the caller's text.
+    unsafe {
+        if matches!(text.read(), 0 | 0xff) {
+            return now();
+        }
+        let mut time = FatTimestamp(0);
+        let odd = picture_time_of(&mut time, text) != 0;
+        Stamp { odd_second: odd, ..time.into() }
+    }
+}
+
+/// Entered at 0x701634.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u32, word: u32) -> u32 {
+    // SAFETY: the service's copy of the path, which outlives the call.
+    let bytes = unsafe { &*path };
+    let stock = || unsafe { stock::xm1_create_open(path.cast(), mode, index, word) };
+    let Some(picture) = Picture::of(bytes).filter(|_| creates(mode as u8)) else { return stock() };
+    let volume = match volume_for(bytes) {
+        Ok(Some(volume)) => volume,
+        Ok(None) => return stock(),
+        Err(state) => return state,
+    };
+    open(volume, bytes, picture, index).map_or_else(|raw| raw as u32, |()| Raw::Done as u32)
+}
+
+#[inline(never)]
+fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Result<(), Raw> {
+    if byte(volume.record() + FLAGS) & PROTECTED != 0 {
+        return Err(Raw::WriteProtected);
+    }
+    // SAFETY: Task 28.
+    let (writer, mut card) = unsafe { parts(volume) };
+    if writer.is_open() || stock_writes() {
+        return Err(Raw::TooManyOpen);
+    }
+    // SAFETY: no stock write is open.
+    if unsafe { picture_write_caches() } != 0 {
+        return Err(Raw::CachesNotWritten);
+    }
+    let (insertions, layout) = mounted(&mut card)?;
+    let stem = Stem::of(path.iter().copied());
+    let partner = picture.partner();
+    let partner = (stem.is_some() && stem == stock::last_created()).then(|| partner.as_str());
+    let mut opened = writer.open(&mut card, insertions, layout, picture.folder_path, picture.name, partner);
+    if opened == Err(SaveError::NoFolder) {
+        opened = writer.create_folder(&mut card, insertions, layout, picture.folder, now().created)
+            .and_then(|()| writer.open(&mut card, insertions, layout, picture.folder_path, picture.name, partner));
+    }
+    settle(volume, writer);
+    opened?;
+    if let Some(stem) = stem {
+        stock::set_last_created(stem);
+    }
+    let file = file(index);
+    // SAFETY: the service claimed this record of stock's for the open. A zeroed one with its index and mode is an open writer.
+    unsafe {
+        core::ptr::write_bytes(file as *mut u8, 0, FILE_STATE);
+        write_volatile((file + FILE_MODE) as *mut u8, b'w');
+        write_volatile(addr_of_mut!(INDEX), index);
+    }
+    store(file, index);
+    store(OPEN_COUNT, load(OPEN_COUNT) + 1);
+    Ok(())
+}
+
+/// Lets stock see what the writer changed.
+fn settle(volume: Volume, writer: &mut PictureWriter) {
+    let taken = writer.take_count();
+    if taken == 0 {
+        return;
+    }
+    let free = volume.record() + FREE_CLUSTERS;
+    store(free, load(free).saturating_sub(taken));
+    drop_caches();
+}
+fn drop_caches() {
+    // SAFETY: stock wrote its changed pages before the first write of ours, and no stock write is open.
+    unsafe {
+        picture_drop_cache(0);
+        picture_drop_cache(1);
+    }
+}
+
+fn ours(index: u32) -> bool {
+    // SAFETY: Task 28's own word.
+    index != 0 && index == unsafe { read_volatile(addr_of!(INDEX)) }
+}
+
+/// Entered at 0x6ff000. Returns the count written.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u32, raw: *mut u32) -> u32 {
+    if !ours(index) {
+        return unsafe { picture_stock_write(index, source, length, raw) };
+    }
+    let (result, count) = if length == 0 {
+        (Raw::NothingToWrite, 0)
+    } else {
+        // SAFETY: the client's buffer of `length` bytes. The volume cannot change without a start of a card.
+        let (writer, mut card) = unsafe { parts(Volume(0)) };
+        match writer.write(&mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
+            Ok(()) => (Raw::Done, length),
+            Err(error) => (error.into(), 0),
+        }
+    };
+    unsafe { raw.write(result as u32) };
+    count
+}
+
+/// Entered at 0x6ff138. The writer only appends.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_seek(index: u32, pad: u32, low: u32, high: u32, whence: u32) -> u32 {
+    if !ours(index) {
+        return unsafe { picture_stock_seek(index, pad, low, high, whence) };
+    }
+    let size = unsafe { (*addr_of!(WRITER)).size() };
+    let stays = high == 0 && match whence {
+        0 => Some(low) == size,
+        1 | 2 => low == 0,
+        _ => false,
+    };
+    if stays { Raw::Done as u32 } else { Raw::BadSeek as u32 }
+}
+
+#[inline(never)]
+fn finish(index: u32, limit: Option<u32>, stamp: Stamp) -> u32 {
+    // SAFETY: Task 28.
+    let (writer, mut card) = unsafe { parts(Volume(0)) };
+    let result = limit.map_or(Ok(()), |bytes| writer.cut(bytes)).and_then(|()| writer.close(&mut card, stamp));
+    settle(Volume(0), writer);
+    // The name lies in no table.
+    drop_caches();
+    forget(index);
+    result.map_or_else(|error| Raw::from(error) as u32, |()| Raw::Done as u32)
+}
+fn forget(index: u32) {
+    // SAFETY: stock's release frees the record that the open marked.
+    unsafe {
+        write_volatile(addr_of_mut!(INDEX), 0);
+        picture_stock_release(index);
+    }
+}
+
+/// Entered at 0x6ffff4.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_close(index: u32) -> u32 {
+    if ours(index) { finish(index, None, now()) } else { unsafe { picture_stock_close(index) } }
+}
+
+/// Entered at 0x6ffdcc.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_close_named(index: u32, limit: u32, time: *const u8) -> u32 {
+    if !ours(index) {
+        return unsafe { picture_stock_close_named(index, limit, time) };
+    }
+    finish(index, (limit != 0).then_some(limit), unsafe { time_at(time) })
+}
+
+/// Entered at 0x6ffb10.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_close_entry(index: u32, attributes: u32, created: *const u8, modified: *const u8) -> u32 {
+    if !ours(index) {
+        return unsafe { picture_stock_close_entry(index, attributes, created, modified) };
+    }
+    let (created, modified) = unsafe { (time_at(created), time_at(modified)) };
+    finish(index, None, Stamp { attributes: attributes as u8, modified: modified.created, ..created })
+}
+
+/// Entered at 0x703f94. The picture gets no name.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_release(index: u32) -> u32 {
+    if !ours(index) {
+        return unsafe { picture_stock_release(index) };
+    }
+    unsafe { (*addr_of_mut!(WRITER)).release() };
+    forget(index);
+    Raw::Done as u32
+}
+
+/// Entered at 0x6faa38, before stock starts a card.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_card_starts() {
+    unsafe {
+        write_volatile(addr_of_mut!(CARDS), cards().0.wrapping_add(1));
+        (*addr_of_mut!(WRITER)).release();
+    }
+}
+
+/// Whether a picture could be saved as `path`: 0, 21, 40, 41 or stock's error. Nothing is written.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_card_name_free(path: *const u8) -> u32 {
+    let bytes = unsafe { &*path.cast::<OpenPath>() };
+    let stock = || unsafe { stock::name_free(path) };
+    let Some(picture) = Picture::of(bytes) else { return stock() };
+    let volume = match volume_for(bytes) {
+        Ok(Some(volume)) => volume,
+        Ok(None) => return stock(),
+        Err(state) => return state,
+    };
+    check(volume, picture) as u32
+}
+
+#[inline(never)]
+fn check(volume: Volume, picture: Picture<'_>) -> Raw {
+    // SAFETY: Task 28.
+    let (writer, mut card) = unsafe { parts(volume) };
+    if stock_writes() {
+        return Raw::TooManyOpen;
+    }
+    match mounted(&mut card) {
+        Ok((insertions, layout)) => answer(writer.check(&mut card, insertions, layout, picture.folder_path, picture.name)),
+        Err(raw) => raw,
+    }
+}

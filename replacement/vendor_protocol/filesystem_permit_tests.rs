@@ -12,7 +12,7 @@ fn lets(card: &[u8], layout: &Layout, permit: Permit<'_>, sector: Sector, change
     let mut page = [0; SECTOR];
     io.read(sector, &mut page).unwrap();
     change(&mut page);
-    let result = Permitted::new(&mut io, layout, permit, CARD, &mut [0; SECTOR]).write(sector, &page);
+    let result = Permitted::new(&mut io, layout, permit, CARD, &mut Compared::new()).write(sector, &page);
     if result.is_err() { assert!(after == card); }
     result.is_ok()
 }
@@ -55,7 +55,7 @@ fn nothing_is_written_after_a_stop_with_another_card_or_outside_the_volume() {
     let cluster = Cluster(free_clusters(&card, &layout)[0]);
     let data = cluster_sector(&layout, cluster).unwrap();
     let mut io = Medium::new(&mut card, None);
-    let mut write = |io: &mut Medium<'_>, layout: &Layout, permit, sector| Permitted::new(io, layout, permit, CARD, &mut [0; SECTOR]).write(sector, &[1; SECTOR]).is_ok();
+    let mut write = |io: &mut Medium<'_>, layout: &Layout, permit, sector| Permitted::new(io, layout, permit, CARD, &mut Compared::new()).write(sector, &[1; SECTOR]).is_ok();
     assert!(write(&mut io, &layout, Permit::Cluster(cluster), data));
     let low = Layout { data_start: Sector(100), ..layout };
     assert!(!write(&mut io, &low, Permit::Cluster(Cluster(2)), Sector(100)));

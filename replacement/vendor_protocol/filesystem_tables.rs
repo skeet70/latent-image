@@ -25,11 +25,13 @@ pub enum TableError {
     Changed,
 }
 
+/// Cards have sectors of 512 bytes, and the camera's memory is short.
+const LARGEST_SECTOR: usize = if cfg!(card_writer) { 512 } else { 2048 };
 /// Three sectors of the largest size.
 #[repr(C, align(32))]
-pub struct TablePages([[u8; 2048]; 3]);
+pub struct TablePages([[u8; LARGEST_SECTOR]; 3]);
 impl TablePages {
-    pub const fn new() -> Self { Self([[0; 2048]; 3]) }
+    pub const fn new() -> Self { Self([[0; LARGEST_SECTOR]; 3]) }
 }
 impl Default for TablePages { fn default() -> Self { Self::new() } }
 

@@ -1,0 +1,43 @@
+ENTRY(xm1_picture_open)
+create_stock_open_rest = 0x701638;
+create_search_fat = 0x7044f4;
+create_search_exfat = 0x707644;
+create_folder_page = 0x709390;
+create_next_cluster = 0x708554;
+create_cluster_used = 0x70a4dc;
+create_cluster_sector = 0x702444;
+picture_volume_read = 0x700cd8;
+picture_volume_write = 0x700d20;
+picture_volume_of = 0x7021b0;
+picture_volume_state = 0x705688;
+picture_write_caches = 0x720db8;
+picture_drop_cache = 0x720064;
+picture_now = 0x7022ec;
+picture_time_of = 0x70220c;
+SECTIONS {
+  .at_6faa38 0x6faa38 : { KEEP(*(.entry.6faa38)) }
+  .at_6ff000 0x6ff000 : { KEEP(*(.entry.6ff000)) }
+  .at_6ff138 0x6ff138 : { KEEP(*(.entry.6ff138)) }
+  .at_6ffb10 0x6ffb10 : { KEEP(*(.entry.6ffb10)) }
+  .at_6ffdcc 0x6ffdcc : { KEEP(*(.entry.6ffdcc)) }
+  .at_6ffff4 0x6ffff4 : { KEEP(*(.entry.6ffff4)) }
+  .at_701634 0x701634 : { KEEP(*(.entry.701634)) }
+  .search_fat 0x7018ec : { KEEP(*(.text.create_search_calls)) }
+  .search_exfat 0x7018fc : { KEEP(*(.text.create_search_calls_exfat)) }
+  .at_703f94 0x703f94 : { KEEP(*(.entry.703f94)) }
+  /* Pieces of Root's old code. */
+  .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
+  .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.*)) }
+  .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*picture_stock7mounted*) *(.text.*17filesystem_tables*) }
+  .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text.*17filesystem_permit*) }
+  .body 0xf9ed44 : { *(.text*) *(.rodata*) }
+  .data : { *(.data*) *(.got*) }
+  .bss : { *(.bss*) *(COMMON) }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
+}
+ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08f00, "the entries leave the create's piece")
+ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
+ASSERT(ADDR(.catalog) + SIZEOF(.catalog) <= 0xf37854, "the catalog leaves its piece")
+ASSERT(ADDR(.writer) + SIZEOF(.writer) <= 0xf6c8fc, "the writer leaves its piece")
+ASSERT(ADDR(.body) + SIZEOF(.body) <= 0xfa2e58, "the code leaves its piece")
+ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "the unit has other writable statics")

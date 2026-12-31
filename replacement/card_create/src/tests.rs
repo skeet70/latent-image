@@ -115,3 +115,31 @@ fn one_pictures_two_files_have_the_same_stem() {
     assert_eq!(stem("A:\\DCIM\\100_FUJI"), None);
     assert_eq!(stem("A:\\DCIM\\100_FUJI\\A_NAME_PAST_32_BYTES.JPG"), None);
 }
+
+fn path(text: &str) -> picture::OpenPath {
+    let mut path = [0; 48];
+    path[..text.len()].copy_from_slice(text.as_bytes());
+    path
+}
+
+#[test]
+fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
+    let taken = path("A:\\DCIM\\100_FUJI\\DSCF0001.JPG");
+    let picture = picture::Picture::of(&taken).unwrap();
+    assert_eq!((picture.folder_path, picture.folder, picture.name), ("A:\\DCIM\\100_FUJI", "100_FUJI", "DSCF0001.JPG"));
+    assert_eq!(picture.partner().as_str(), "DSCF0001.RAF");
+    for other in ["A:\\DCIM\\100_FUJI\\DSCF0001.MOV", "A:\\DCIM\\DSCF0001.JPG", "A:\\DCIM\\100_FUJI\\X\\DSCF0001.JPG", "A:\\MISC\\100_FUJI\\DSCF0001.JPG", "A:\\DCIM", ""] {
+        assert_eq!(picture::Picture::of(&path(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn a_folder_that_needs_a_check_leaves_the_picture_to_another_folder_and_a_stopped_card_does_not() {
+    use filesystem_writer::SaveError;
+    use picture::{answer, Raw};
+    assert_eq!(answer(Ok(())), Raw::Done);
+    assert_eq!(answer(Err(SaveError::NoFolder)), Raw::Done);
+    assert_eq!(answer(Err(SaveError::NeedsCheck)), Raw::FolderUnusable);
+    assert_eq!(answer(Err(SaveError::FolderFull)), Raw::FolderUnusable);
+    assert_eq!(answer(Err(SaveError::Stopped)), Raw::CardNeedsCheck);
+}

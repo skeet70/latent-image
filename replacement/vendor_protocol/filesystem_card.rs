@@ -39,6 +39,10 @@ impl<'page, T: CardTransfer> CardSectors<'page, T> {
         Self { card, capacity, page, held: None }
     }
 
+    pub fn capacity(&self) -> SectorCount {
+        self.capacity
+    }
+
     fn within(&self, first: Sector, bytes: usize) -> Result<(), FormatError> {
         if bytes == 0 || bytes % CARD_SECTOR_BYTES != 0 {
             return Err(FormatError::InvalidGeometry);
