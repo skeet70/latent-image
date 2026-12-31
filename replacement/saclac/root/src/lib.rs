@@ -41,7 +41,7 @@ pub mod exposure_memory;
 pub mod exposure_services;
 pub mod shot_services;
 pub mod shot_native;
-#[cfg(xm1_root_placed)]
+#[cfg(any(xm1_root_placed, test))]
 pub mod measured_shot;
 mod shot_replies;
 mod shot_lens;

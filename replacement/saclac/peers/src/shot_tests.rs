@@ -16,6 +16,7 @@ const SHOT: MeasuredShot = MeasuredShot {
     frame_us: 20_000,
     exposure_us: 20_000,
     movement_us: 200_001,
+    drive_us: 30_000,
     reserve_percent: 150,
     following: &[Request4e, Request43, Request26],
 };
@@ -266,11 +267,20 @@ fn a_table_that_cannot_be_right_is_refused() {
     assert_eq!(with(|shot| shot.exposure_us = 20_001), Err(TableError::LongerThanFrame));
     assert_eq!(with(|shot| shot.exposure_us = 0), Err(TableError::Time));
     assert_eq!(with(|shot| shot.movement_us = shot.exposure_us), Err(TableError::Time));
-    assert_eq!(with(|shot| shot.reserve_percent = 99), Err(TableError::Time));
+    assert_eq!(with(|shot| shot.reserve_percent = 149), Err(TableError::Time));
     assert_eq!(with(|shot| (shot.movement_us, shot.reserve_percent) = (u32::MAX, u32::MAX)), Err(TableError::Time));
+    assert_eq!(with(|shot| shot.drive_us = 0), Err(TableError::Time));
+    assert_eq!(with(|shot| shot.drive_us = shot.movement_us + 1), Err(TableError::Time));
+    assert_eq!(with(|shot| shot.following = &[Request26; 9]), Err(TableError::Following));
     for operation in [Request18, Request49, Request4a, Request4f] {
         let mut shot = SHOT;
         shot.following = match operation { Request18 => &[Request18], Request49 => &[Request49], Request4a => &[Request4a], _ => &[Request4f] };
         assert_eq!(ShotLimits::new(shot).err(), Some(TableError::Following), "{operation:?}");
     }
+}
+
+#[test]
+fn a_drive_limit_keeps_half_of_the_longest_run_in_reserve() {
+    let limits = ShotLimits::new(SHOT).unwrap();
+    assert_eq!([4, 5].map(|ticks| limits.allows_drive_limit(ticks)), [false, true]);
 }

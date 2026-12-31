@@ -19,8 +19,7 @@ impl<B: Backend> xm1_saclac_peers::Poster for Poster<B> {
     #[cfg(all(target_arch = "arm", xm1_root_placed))]
     fn send_image(&self, operation: xm1_saclac_interface::ImgDcOperation, payload: &[u8], post: impl FnOnce() -> Result<(), PostError>)
         -> Result<(), xm1_saclac_peers::PeerError> {
-        const LIMITS: Option<&xm1_saclac_peers::shot::ShotLimits> = crate::measured_shot::LIMITS.as_ref();
-        xm1_saclac_peers::shot::send(LIMITS, &crate::stock::Shutter, operation, payload, post)
+        xm1_saclac_peers::shot::send(crate::measured_shot::limits(), &crate::stock::Shutter, operation, payload, post)
     }
     fn post(&self, queue: MessageQueue, header: Header, payload: &[u8]) -> Result<(), PostError> {
         crate::stock::before_post(header.operation);

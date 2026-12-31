@@ -3367,25 +3367,49 @@ stageColdRootTestStart prefix bootPath sysPath = do
 -- | Replaces the Root link an image holds by the pinned one. The twin is the parent.
 stageColdRootUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
-  let link prefix = do
-        bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
-        symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
-        pure (bytes, \name -> F.symbolAddress <$> F.lookupSymbol symbols name)
-  old <- link oldPrefix
-  new <- link newPrefix
+  old <- rootLink oldPrefix
+  new <- rootLink newPrefix
   parent <- H.readRegular 0x2000000 bootPath
   H.ensure (sha (fst new) == RootImage.linkDigest) "the link is not the pinned Root image"
   H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
   constants <- checked (snd new "__root_constants_end")
   shot <- checked (RootImage.shotOf new)
+  limits <- if shot == RootImage.NoShot then pure [] else (\table -> ["shot_limits" .= shotLimits table]) <$> checked (RootImage.shotTable new)
   let start = RootImage.imageStart
       loaded = B.take (fromIntegral (constants - start)) (fst new)
   stageColdChanges "cold-root-update-sd.json" TwinKeepsParent
-    [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
+    (limits ++ [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
     , "shot" .= (case shot of RootImage.NoShot -> "none"; RootImage.CameraShot -> "camera"; RootImage.EmulatorShot -> "emulator" :: String)
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
-    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ]
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ])
     (\boot -> (,) [] <$> RootImage.rootUpdate old new boot) bootPath sysPath bootPath
+
+shotLimits :: RootImage.ShotTable -> Value
+shotLimits table = object
+  [ "deadline_us" .= (10000 * RootImage.tableTicks table), "movement_us" .= RootImage.tableMovement table, "longest_drive_us" .= RootImage.tableDrive table
+  , "exposure_us" .= RootImage.tableExposure table, "frame_us" .= RootImage.tableFrame table, "following" .= RootImage.tableFollowing table ]
+
+-- | Prints where the image for the camera and its twin with the emulator's shot differ, and refuses any other difference.
+compareShotTwin :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+compareShotTwin bodyPrefix twinPrefix bodyPath twinPath = do
+  body <- rootLink bodyPrefix
+  twin <- rootLink twinPrefix
+  H.ensure (sha (fst body) == RootImage.linkDigest) "the body's link is not the pinned Root image"
+  bodyBoot <- H.readRegular 0x2000000 bodyPath
+  twinBoot <- H.readRegular 0x2000000 twinPath
+  parts <- checked (RootImage.twinDifferences body twin bodyBoot twinBoot)
+  held <- checked (RootImage.shotTable body)
+  sent <- checked (RootImage.shotTable twin)
+  L.putStr (encode (object
+    [ "body_ffboot_sha256" .= sha bodyBoot, "twin_ffboot_sha256" .= sha twinBoot
+    , "differences" .= [object ["part" .= name, "start" .= start, "end" .= end] | (name, start, end) <- parts]
+    , "refused_request_bytes" .= RootImage.refusedBytes held sent, "body_limits" .= shotLimits held, "twin_limits" .= shotLimits sent ]) <> "\n")
+
+rootLink :: FilePath -> IO (B.ByteString, String -> Either String Word32)
+rootLink prefix = do
+  bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  pure (bytes, \name -> F.symbolAddress <$> F.lookupSymbol symbols name)
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -3830,6 +3854,7 @@ main = getArgs >>= \args -> case args of
   ["cold-idle-park-control", "last-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.LastStoreFault) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock-armed", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLockArmed) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
+  ["compare-shot-twin", bodyPrefix, twinPrefix, bodyBoot, twinBoot] -> compareShotTwin bodyPrefix twinPrefix bodyBoot twinBoot
   ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
   ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
   ["cold-root-test-start", prefix, parentBoot, parentSys] -> stageColdRootTestStart prefix parentBoot parentSys
@@ -3910,6 +3935,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
       ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry compare-shot-twin BODY_LINK_PREFIX TWIN_LINK_PREFIX BODY_FFBOOT TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
        ,"       stage-root-telemetry cold-switch-off-control FFBOOT FFSYS"

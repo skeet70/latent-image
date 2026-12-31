@@ -1,7 +1,7 @@
 //! The one still the separate Root image may take: the shot stock was measured to take on the body.
 
 use xm1_kernel::PostError;
-use xm1_saclac_interface::{still_sequence, ImgDcOperation, PeerOperation};
+use xm1_saclac_interface::{still_sequence, stock::img_dc_operation, ImgDcOperation, PeerOperation};
 
 use super::PeerError;
 
@@ -9,7 +9,10 @@ pub const CALLBACKS: usize = 6;
 pub const REQUEST_BYTES: usize = 152;
 /// 0xfffca0 fires no flash while the request's byte here is 0 (0x016f82fc + 0xab after 0x1000860's copy).
 pub const FLASH_BYTE: usize = 0x93;
-const TICK_US: u64 = 10_000;
+pub const TICK_US: u64 = 10_000;
+/// A limit is at least this much of the longest time stock was measured to take.
+pub const RESERVE_PERCENT: u32 = 150;
+const FOLLOWING: usize = 8;
 /// `xm1_trace_wire::switch_off_progress` compares ticks within half of 30 bits.
 const TICK_LIMIT: u64 = 1 << 29;
 
@@ -34,6 +37,8 @@ pub struct MeasuredShot {
     pub exposure_us: u32,
     /// From the send of 0x3f49 to the last motor pin off, in the slowest shot.
     pub movement_us: u32,
+    /// The longest run of one drive.
+    pub drive_us: u32,
     /// 100 is the measured time itself.
     pub reserve_percent: u32,
     /// What Task 43 sent the image task after 0x3f49, in order, up to the end of the shot.
@@ -52,45 +57,94 @@ pub enum TableError {
     Following,
 }
 
+/// The table as the link holds it. `Replacement.RootTask.RootImage` reads this layout.
+#[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct ShotLimits { shot: MeasuredShot, ticks: u32 }
+pub struct ShotLimits {
+    request: [u8; REQUEST_BYTES],
+    /// 1 for a byte that differed between shots with the same settings.
+    varies: [u8; REQUEST_BYTES],
+    callbacks: [u8; 8],
+    /// Message numbers, then zeros.
+    following: [u16; FOLLOWING],
+    ticks: u32,
+    movement_us: u32,
+    drive_us: u32,
+    exposure_us: u32,
+    frame_us: u32,
+}
 
 impl ShotLimits {
+    /// The block of an image that takes no shot.
+    pub const NONE: Self = Self {
+        request: [0; REQUEST_BYTES], varies: [0; REQUEST_BYTES], callbacks: [0; 8], following: [0; FOLLOWING],
+        ticks: 0, movement_us: 0, drive_us: 0, exposure_us: 0, frame_us: 0,
+    };
+
     pub const fn new(shot: MeasuredShot) -> Result<Self, TableError> {
         use ImgDcOperation::{Request18, Request49, Request4a, Request4f};
+        let mut limits = Self::NONE;
         if shot.request[FLASH_BYTE] != 0 { return Err(TableError::FlashFires); }
+        limits.request = shot.request;
         let mut at = 0;
         while at < shot.varies.len() {
             let (start, end) = shot.varies[at];
             if start >= end || end > REQUEST_BYTES || (start <= FLASH_BYTE && FLASH_BYTE < end) { return Err(TableError::Varies); }
+            let mut byte = start;
+            while byte < end {
+                limits.varies[byte] = 1;
+                byte += 1;
+            }
             at += 1;
         }
-        if shot.exposure_us == 0 || shot.movement_us <= shot.exposure_us || shot.reserve_percent < 100 { return Err(TableError::Time); }
+        let mut at = 0;
+        while at < CALLBACKS {
+            limits.callbacks[at] = shot.callbacks[at] as u8;
+            at += 1;
+        }
+        if shot.exposure_us == 0 || shot.movement_us <= shot.exposure_us || shot.reserve_percent < RESERVE_PERCENT { return Err(TableError::Time); }
+        if shot.drive_us == 0 || shot.drive_us > shot.movement_us { return Err(TableError::Time); }
         if shot.exposure_us > shot.frame_us { return Err(TableError::LongerThanFrame); }
         // The tick that is running when the word is armed is a partial one.
         let ticks = (shot.movement_us as u64 * shot.reserve_percent as u64).div_ceil(100 * TICK_US) + 1;
         if ticks >= TICK_LIMIT { return Err(TableError::Time); }
+        (limits.ticks, limits.movement_us, limits.drive_us) = (ticks as u32, shot.movement_us, shot.drive_us);
+        (limits.exposure_us, limits.frame_us) = (shot.exposure_us, shot.frame_us);
+        if shot.following.len() > FOLLOWING { return Err(TableError::Following); }
         let mut at = 0;
         while at < shot.following.len() {
             if matches!(shot.following[at], Request18 | Request49 | Request4a | Request4f) { return Err(TableError::Following); }
+            limits.following[at] = img_dc_operation(shot.following[at]);
             at += 1;
         }
-        Ok(Self { shot, ticks: ticks as u32 })
+        Ok(limits)
     }
-
-    pub const fn source(&self) -> ShotSource { self.shot.source }
 
     /// Ticks of 10 ms from the send to the time by which every output must be off.
     pub const fn ticks(&self) -> u32 { self.ticks }
 
-    fn check(&self, payload: &[u8]) -> Result<(), ShotRefusal> {
+    /// Whether `ticks` for one run of a drive keep `RESERVE_PERCENT` of the longest one.
+    pub const fn allows_drive_limit(&self, ticks: u32) -> bool {
+        self.drive_us as u64 * RESERVE_PERCENT as u64 <= ticks as u64 * TICK_US * 100
+    }
+
+    /// The payload the table was taken from, with 1 for every callback it had.
+    pub fn payload(&self) -> [u8; 4 * CALLBACKS + REQUEST_BYTES] {
+        let mut bytes = [0; 4 * CALLBACKS + REQUEST_BYTES];
+        for (at, present) in self.callbacks[..CALLBACKS].iter().enumerate() { bytes[4 * at] = *present; }
+        bytes[4 * CALLBACKS..].copy_from_slice(&self.request);
+        bytes
+    }
+
+    pub fn varies(&self, at: usize) -> bool { self.varies[at] != 0 }
+
+    pub fn check(&self, payload: &[u8]) -> Result<(), ShotRefusal> {
         let Some((callbacks, request)) = payload.split_at_checked(4 * CALLBACKS) else { return Err(ShotRefusal::Length); };
         if request.len() != REQUEST_BYTES { return Err(ShotRefusal::Length); }
-        if callbacks.chunks_exact(4).zip(self.shot.callbacks).any(|(word, present)| (word != [0; 4]) != present) {
+        if callbacks.chunks_exact(4).zip(self.callbacks).any(|(word, present)| (word != [0; 4]) != (present != 0)) {
             return Err(ShotRefusal::Callbacks);
         }
-        let varies = |at: usize| self.shot.varies.iter().any(|&(start, end)| (start..end).contains(&at));
-        match request.iter().zip(&self.shot.request).enumerate().position(|(at, (byte, measured))| byte != measured && !varies(at)) {
+        match request.iter().zip(&self.request).enumerate().position(|(at, (byte, measured))| byte != measured && !self.varies(at)) {
             Some(at) => Err(ShotRefusal::Request(at)),
             None => Ok(()),
         }
@@ -173,7 +227,7 @@ pub fn send(limits: Option<&ShotLimits>, state: &impl ShotState, operation: ImgD
         };
     }
     if let Some(sent) = state.sent() {
-        if limits.shot.following.get(sent) == Some(&operation) {
+        if limits.following.get(sent) == Some(&img_dc_operation(operation)) {
             post().map_err(PeerError::Refused)?;
             state.set_sent(sent + 1);
             return Ok(());

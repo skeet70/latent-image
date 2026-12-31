@@ -16,13 +16,17 @@ module Replacement.RootTask.RootImage
   , rootUpdate
   , Shot (..)
   , shotOf
+  , ShotTable (..)
+  , shotTable
+  , refusedBytes
+  , twinDifferences
   ) where
 
 import Control.Monad (forM, unless)
 import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.List (sortOn)
-import Data.Word (Word32)
+import Data.List (sortOn, zip4)
+import Data.Word (Word16, Word32, Word8)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, trapFill)
@@ -267,3 +271,57 @@ rootChanges step form symbol boot = do
       | word .&. 0xff000000 == 0xea000000 = Right (at + 8 + 4 * (word .&. 0xffffff) - (if testBit word 23 then 0x4000000 else 0))
       | otherwise = Left ("0x" ++ showHex at " is not a branch")
     bytes = B.concat . map (\word -> B.pack [fromIntegral (word `shiftR` place) | place <- [0, 8, 16, 24]])
+
+-- | `ShotLimits` of `replacement/saclac/peers/src/shot.rs` in the link.
+data ShotTable = ShotTable
+  { tableRequest, tableVaries :: [Word8]
+  , tableCallbacks :: [Word8]
+  , tableFollowing :: [Word16]
+  , tableTicks, tableMovement, tableDrive, tableExposure, tableFrame :: Word32
+  } deriving (Eq, Show)
+
+tableBytes :: Word32
+tableBytes = 348
+
+shotTable :: (B.ByteString, String -> Either String Word32) -> Either String ShotTable
+shotTable (link, symbol) = do
+  at <- subtract imageStart <$> symbol "XM1_ROOT_SHOT_TABLE"
+  let table = B.take (fromIntegral tableBytes) (B.drop (fromIntegral at) link)
+      bytes from count = B.unpack (B.take count (B.drop from table))
+  unless (B.length table == fromIntegral tableBytes) (Left "the shot table is not in the link")
+  pure ShotTable
+    { tableRequest = bytes 0 152, tableVaries = bytes 152 152, tableCallbacks = bytes 304 6
+    , tableFollowing = takeWhile (/= 0) [fromIntegral (wordAt table (312 + (n .&. complement 1) * 2) `shiftR` (16 * fromIntegral (n .&. 1))) | n <- [0 .. 7]]
+    , tableTicks = wordAt table 328, tableMovement = wordAt table 332, tableDrive = wordAt table 336
+    , tableExposure = wordAt table 340, tableFrame = wordAt table 344 }
+
+-- | The bytes of the second table's request that a Root with the first one refuses. It names the first of them.
+refusedBytes :: ShotTable -> ShotTable -> [Int]
+refusedBytes held sent =
+  [at | (at, mine, theirs, varies) <- zip4 [0 ..] (tableRequest held) (tableRequest sent) (tableVaries held), mine /= theirs, varies == 0]
+
+-- | Where an image for the camera and its twin with the emulator's shot differ, or what else differs.
+twinDifferences :: (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32)
+  -> B.ByteString -> B.ByteString -> Either String [(String, Word32, Word32)]
+twinDifferences body twin bodyBoot twinBoot = do
+  sources <- (,) <$> shotOf body <*> shotOf twin
+  unless (sources == (CameraShot, EmulatorShot)) (Left ("the links take the shots of " ++ show sources))
+  unless (B.length bodyBoot == B.length twinBoot) (Left "the images differ in length")
+  table <- same "XM1_ROOT_SHOT_TABLE"
+  marker <- same "XM1_ROOT_SHOT_SOURCE"
+  let allowed = [("shot table", table, tableBytes), ("shot marker", marker, 16), ("body checksum", imageRecord + 12, 4), ("build id", imageRecord + 16, 4)]
+      part at = [name | (name, start, size) <- allowed, at >= start && at < start + size]
+      differing = [fromIntegral at | (at, a, b) <- zip3 [0 :: Int ..] (B.unpack bodyBoot) (B.unpack twinBoot), a /= b] :: [Word32]
+  unless (all (holds bodyBoot body) [(table, tableBytes), (marker, 16)] && all (holds twinBoot twin) [(table, tableBytes), (marker, 16)])
+    (Left "an image does not hold its link's table and marker")
+  case [at | at <- differing, null (part at)] of
+    [] -> pure [(name, minimum found, maximum found + 1) | (name, _, _) <- allowed, let found = [at | at <- differing, name `elem` part at], not (null found)]
+    others -> Left (show (length others) ++ " other bytes differ, the first at 0x" ++ showHex (minimum others) "")
+  where
+    imageRecord = 0xbf1a00
+    same name = do
+      at <- snd body name
+      other <- snd twin name
+      if at == other then pure at else Left (name ++ " lies at two places")
+    holds boot (link, _) (at, size) =
+      B.take (fromIntegral size) (B.drop (fromIntegral at) boot) == B.take (fromIntegral size) (B.drop (fromIntegral (at - imageStart)) link)

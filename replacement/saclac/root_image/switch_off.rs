@@ -1,7 +1,7 @@
 //! Root's side of the path that switches outputs off (`xm1_trace_wire::switch_off_progress`,
 //! `replacement/witness/src/off.rs`). An image with this Root needs that path staged over it.
 
-use xm1_saclac_root::measured_shot::{ShotSource, LIMITS};
+use xm1_saclac_root::measured_shot::{allows_drive_limit, ShotSource, SOURCE};
 use xm1_trace_wire::switch_off_progress as state;
 
 /// The stage tool and the card tool refuse an image that holds this without the path (`recovery/SdBootCard.hs`).
@@ -12,13 +12,13 @@ static XM1_ROOT_NEEDS_SWITCH_OFF: [u8; 16] = *b"XM1:needs b28608";
 /// Whose shot this Root takes. The card tool writes no image with the emulator's to a card.
 #[used]
 #[no_mangle]
-static XM1_ROOT_SHOT_SOURCE: [u8; 16] = match LIMITS {
+static XM1_ROOT_SHOT_SOURCE: [u8; 16] = match SOURCE {
     None => *b"XM1:shot=none   ",
-    Some(limits) => match limits.source() {
-        ShotSource::Camera => *b"XM1:shot=camera ",
-        ShotSource::Emulator => *b"XM1:shot=emulate",
-    },
+    Some(ShotSource::Camera) => *b"XM1:shot=camera ",
+    Some(ShotSource::Emulator) => *b"XM1:shot=emulate",
 };
+
+const _: () = assert!(allows_drive_limit(state::SHOT_DRIVE_TICKS));
 
 /// Stock's image task may run the shutter's motors on either.
 const VIEW_START: u16 = 0x3f26;
