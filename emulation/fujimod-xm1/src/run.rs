@@ -14,6 +14,7 @@ use fujimod_emulator::{
     session::{Session, preparation},
 };
 use fujimod_emulator_cpu::arm::Coprocessor;
+use fujimod_emulator_devices::parts::pins::Pin;
 use crate::adapters::Xm1Adapters;
 use crate::sd_host;
 use crate::second_filter::{self, OwnedSites, Scenario};
@@ -164,6 +165,10 @@ pub fn nand_base(document:&RunDocument,update:&ValidatedUpdate)->Result<NandBase
 /// (E-BOOTROM-DISCRIMINATOR-150, E-STRAP-READ-150). The end is the last observed read rounded up
 /// to the period; beyond it is unmeasured.
 pub const BOOT_ROM_DECODE_BYTES: u64 = 0x10_4000;
+
+const SENSOR_SUPPLY: Pin = Pin { port: 5, pin: 7 };
+/// Page of the H.264 engine's registers.
+const VIDEO_ENGINE: u64 = 0xfff6_0000;
 
 /// CP14 identities of cores 0 and 1 in each model a receipt can come from: the catalog's, and the
 /// camera's (`E-RAM-PUSH-INSTALL-150`), which `open` configures.
@@ -319,6 +324,10 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
+    // The catalog's peripheral list for this chip lacks the page.
+    if nodes.contains_key("video_encoder") {
+        for core in 0..2 { board.map_mmio(core, VIDEO_ENGINE, 0x1000, VIDEO_ENGINE)?; }
+    }
     if document.image_turn_ticks.is_some() {
         for core in 0..2 { board.map_mmio(core, crate::image_turn::BASE, crate::image_turn::PAGE, crate::image_turn::BASE)?; }
     }
@@ -350,6 +359,9 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         let old = cpu.coprocessor(register, None)?;
         cpu.coprocessor(register, Some(old | write.set_bits))?;
     }
+    // Stock reads the pin's input at 0x1003020 to learn whether the sensor has its supply. That it follows the driven level is
+    // an assumption from this use; no camera has shown it.
+    built.resources.pads(&document.gpio.0)?.feed_back(SENSOR_SUPPLY)?;
     Ok(Session {
         definition: serde_json::Value::Null,
         board,
@@ -399,6 +411,18 @@ mod tests {
             assert!(session.board.read_memory(core, end, &mut [0; 4]).is_err(), "core {core}");
         }
         assert!(session.board.read_physical(end, &mut [0; 4]).is_err());
+    }
+
+    #[test]
+    fn the_sensor_supply_reads_back_as_it_is_driven() {
+        const PORT: u64 = 0xfff8_9140;
+        let mut session = session(&[0; 0x4000]);
+        for (written, read) in [(0x0080_0080u32, 0x80), (0x0080_0000, 0)] {
+            session.board.write_memory(0, PORT, &written.to_le_bytes()).unwrap();
+            let mut input = [0; 4];
+            session.board.read_memory(0, PORT + 0x14, &mut input).unwrap();
+            assert_eq!(u32::from_le_bytes(input) & 0x80, read);
+        }
     }
 
     #[test]
