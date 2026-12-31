@@ -58,12 +58,12 @@ const TICKS: u32 = 0xad8;
 const SENDER: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, Ticks, Callback }
+enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, StopScalerJob, ClearOverlayCounts, FinishPressStop, FinishMovieStop, Ticks, Callback }
 impl Service {
-    const ALL: [(u32, Self); 21] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
+    const ALL: [(u32, Self); 25] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
         (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (0x7411c4, Self::Attach), (0x74140c, Self::Detach),
         (0xed9040, Self::StartReadout), (0xed95cc, Self::StartWideReadout), (0xed9af0, Self::StartShotReadout), (0xeed7e4, Self::StartScaler), (0x1042c38, Self::ClearFrameMemory),
-        (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
+        (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x105182c, Self::StopScalerJob), (0x10393b4, Self::ClearOverlayCounts), (0x10332ac, Self::FinishPressStop), (0x10301a4, Self::FinishMovieStop), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
     /// The words behind the pointer in one of the arguments, with the bits the caller sets.
     fn described(self) -> &'static [u32] {
         const ALL: u32 = u32::MAX;
@@ -76,7 +76,7 @@ impl Service {
             _ => &[],
         }
     }
-    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs) }
+    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs | Self::StopScalerJob | Self::ClearOverlayCounts | Self::FinishPressStop | Self::FinishMovieStop) }
     fn described_by(self) -> usize { usize::from(self != Self::StartShotReadout) }
     /// Of the controller. Its starts wait for the sensor, the display or the scaler, so nothing of them runs here.
     fn is_controllers(self) -> bool { matches!(self, Self::StartReadout | Self::StartWideReadout | Self::StartShotReadout | Self::StartScaler | Self::StartDisplaySignals
@@ -186,19 +186,19 @@ const WORDS: [(u32, &[u32]); 71] = [
     (0x445c, &[0, 1]), (0x4560, &[0, 1]), (0x4564, &[0, 1]), (0x456c, &[0, 1]), (0x45f8, &[0, 0, 1]), (0x4624, &[0, 0x4310_0000]), (0x4654, &[0, 1]), (0x465c, &[0, 1]), (0x4694, &[0, 0, 1]),
     (0x46f8, &[0, 1]), (0x4b80, &[0, 1]), (0x4b84, &[0, 1]), (0x4b88, &[0, 1]), (0x4b98, &[0, 1, 2]), (0x4ba0, &[0, 1]), (0x4ba4, &[0, 1]), (0x4ba8, &[0, 1]), (0x4ef8, &[0, 1]), (0x4568, &[0, 1]),
 ];
-const BYTES: [(u32, &[u8]); 7] = [(0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1]), (0x46f4, &[0, 1])];
+const BYTES: [(u32, &[u8]); 8] = [(0x4ecc, &[0, 1, 2]), (0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1]), (0x46f4, &[0, 1])];
 /// Words that a start, a shot or a stop resets, with their count. They are mostly 0 already in the recordings.
-const RESET: [(u32, u32); 23] = [(0x14, 1), (0x443c, 1), (0x4484, 1), (0x4498, 1), (0x45f4, 1), (0x4638, 1), (0x464c, 1), (0x4658, 1), (0x4660, 1), (0x4664, 1), (0x4684, 1), (0x468c, 2), (0x46a0, 2), (0x4700, 1), (0x4704, 146),
+const RESET: [(u32, u32); 25] = [(0x4488, 1), (0x4ee4, 2), (0x14, 1), (0x443c, 1), (0x4484, 1), (0x4498, 1), (0x45f4, 1), (0x4638, 1), (0x464c, 1), (0x4658, 1), (0x4660, 1), (0x4664, 1), (0x4684, 1), (0x468c, 2), (0x46a0, 2), (0x4700, 1), (0x4704, 146),
     (0x4bac, 1), (0x4c64, 1), (0x4ccc, 2), (0x4ce0, 1), (0x4e9c, 1), (0x4434, 1), (0x4f0c, 261), (0x4478, 2)];
 /// Where the settings lie in the payload of a start.
 const SETTINGS: u32 = 0x48;
 /// The settings' last fields, by offset in them, with values that differ from one another.
 const LAST_SETTINGS: [(u32, &[u8]); 4] = [(0x2a, &[0, 16, 200]), (0x2e, &[0, 50, 100]), (0x34, &[0, 1]), (0x36, &[0, 1])];
 /// Bytes of a shot's message, by offset in the payload.
-const SHOT_PAYLOAD: [(u32, &[u8]); 24] = [(0x0, &[0, 1]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0xc, &[0, 4]), (0x10, &[0, 5]), (0x14, &[2, 9]), (0x18, &[0, 6]), (0x24, &[0, 0, 1]), (0x28, &[0, 8]), (0x2c, &[0, 9]), (0x30, &[0, 11]), (0x3c, &[1, 2]),
+const SHOT_PAYLOAD: [(u32, &[u8]); 28] = [(0x38, &[0, 1]), (0x3d, &[0, 2]), (0x40, &[0, 3]), (0x44, &[0, 4]), (0x0, &[0, 1]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0xc, &[0, 4]), (0x10, &[0, 5]), (0x14, &[2, 9]), (0x18, &[0, 6]), (0x24, &[0, 0, 1]), (0x28, &[0, 8]), (0x2c, &[0, 9]), (0x30, &[0, 11]), (0x3c, &[1, 2]),
     (0x48, &[0, 1, 3]), (0x4c, &[0, 1, 2, 3]), (0x50, &[0, 1]), (0x58, &[0, 1]), (0x5c, &[0, 2]), (0x60, &[0, 3]), (0x64, &[0, 1]), (0x68, &[0, 1]), (0x6c, &[0, 2]), (0x78, &[0, 1]), (0x7c, &[10, 40]), (0x8d, &[0, 0, 4])];
 /// Bytes of the messages that start a view, by offset in the payload: the picture's size, the overlay and the words behind the configuration.
-const START_PAYLOAD: [(u32, &[u8]); 33] = [(0x0, &[0, 2, 5]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0x6c, &[10, 40]), (0x6e, &[20, 50]), (0x70, &[30, 60]), (0x88, &[0, 1]), (0xa1, &[0, 1]), (0xb4, &[0, 9]),
+const START_PAYLOAD: [(u32, &[u8]); 37] = [(0x28, &[0, 1]), (0x2c, &[0, 2]), (0x30, &[0, 3]), (0x34, &[0, 4]), (0x0, &[0, 2, 5]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0x6c, &[10, 40]), (0x6e, &[20, 50]), (0x70, &[30, 60]), (0x88, &[0, 1]), (0xa1, &[0, 1]), (0xb4, &[0, 9]),
     (SETTINGS, &[0, 1]), (SETTINGS + 0x4, &[0, 2]), (SETTINGS + 0x8, &[0, 3]), (SETTINGS + 0xc, &[0, 1]), (SETTINGS + 0x10, &[0, 1]), (SETTINGS + 0x14, &[0, 2]), (SETTINGS + 0x18, &[2, 3]), (SETTINGS + 0x1c, &[2, 1]), (SETTINGS + 0x20, &[0, 1]),
     (0x84, &[0, 0, 1]), (0x24, &[3, 4, 6, 8, 9]), (0x20, &[0, 2, 3, 4]), (0x3c, &[0, 1, 2, 3]), (0x9f, &[0, 1]), (0x80, &[0, 45, 0x33, 0x34]), (0xb8, &[0, 1]), (0xbc, &[0, 1]), (0xc0, &[0, 1]), (0xc4, &[1]), (0xc8, &[0, 1]), (0xcc, &[0, 1]),
     (0x9d, &[0, 1]), (0x7d, &[0, 0, 0, 6]), (0x90, &[0, 9])];
@@ -285,6 +285,7 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
         Entry::Message(handler @ (START | START_METERED)) => {
             for (offset, choices) in START_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
             for (offset, choices) in LAST_SETTINGS { poke(PAYLOAD + SETTINGS + offset, &[choices[dice.below(choices.len())]]); }
+            if handler == START { poke(CALLBACKS[0], &[0; 4]); }
             poke(PAYLOAD + if handler == START { 0xc4 } else { 0xcc }, &CALLBACK.to_le_bytes());
         }
         Entry::Message(SHOT) => {
@@ -298,7 +299,10 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
             }
             poke(PAYLOAD + 0x90, &dice.of(&[0, CALLBACK]).to_le_bytes());
         }
-        Entry::Message(STOP) => for (offset, choices) in [(0, [0, 1]), (4, [0, 1]), (8, [0, CALLBACK])] { poke(PAYLOAD + offset, &dice.of(&choices).to_le_bytes()); },
+        Entry::Message(STOP) => {
+            for (offset, choices) in [(0, [0, 1]), (4, [0, 1]), (8, [0, CALLBACK])] { poke(PAYLOAD + offset, &dice.of(&choices).to_le_bytes()); }
+            if dice.below(4) == 0 { poke(STATE + 0x18, &dice.of(&[5, 6, 11, 13]).to_le_bytes()); }
+        }
         Entry::Message(RATE) => {
             poke(PAYLOAD, &dice.of(&[0x10_0000, 0x64_0010, 0x32_ffc8]).to_le_bytes());
             for (offset, choices) in [(0x4ece, [0, 2, 4]), (0x4ecf, [0, 3, 5])] { poke(STATE + offset, &[dice.of(&choices) as u8]); }
