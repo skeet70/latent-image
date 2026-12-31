@@ -219,12 +219,19 @@ fn a_photo_that_cannot_be_read_after_its_preview_is_reported_and_the_next_one_wo
 }
 
 #[test]
+fn an_output_that_stays_the_same_draws_nothing() {
+    let mut camera = Camera::shown(PictureId(1));
+    camera.command(Command::Output(Display::Letterbox));
+    assert_eq!(camera.request, None);
+}
+
+#[test]
 fn playback_opens_again_after_it_was_left() {
     let mut camera = Camera::shown(PictureId(1));
     camera.command(Command::Leave);
     camera.settle();
     assert_eq!(camera.last(), Report::Left);
-    camera.player.enter(Display::Letterbox);
+    camera.player.enter(Display::Letterbox, DisplayBuffer::First);
     camera.command(Command::Show(PictureId(2)));
     camera.settle();
     assert!(camera.shows(PictureId(2)));

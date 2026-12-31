@@ -7,7 +7,7 @@ use xm1_player::border::Frame;
 use xm1_player::photo_file::Sampling;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::{EdgeCompletion, FilterTable, Turn};
-use xm1_player::session::{DecodeFailure, Device, ReadFailure};
+use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
 use xm1_player::view::Display;
 use xm1_player::{BusAddress, ScaleRequest};
 
@@ -101,6 +101,9 @@ const DECODER: *mut DecoderRecord = 0x014e_ae2c as *mut DecoderRecord;
 const CHOSEN_PATH: *const Path = 0x014e_a9c0 as *const Path;
 const OUTPUT_ROW: *const u32 = 0x014e_a6d8 as *const u32;
 const OUTPUT_FILL: *const u8 = 0x014e_a6dc as *const u8;
+
+/// `player_swap_buffers` changes it.
+const BUFFER_ON_DISPLAY: *const u8 = 0x014e_a68b as *const u8;
 
 const LIMIT_MILLISECONDS: u32 = 3000;
 
@@ -240,6 +243,10 @@ impl Port for Services {
             7 => Some(Display::Vga),
             _ => None,
         }
+    }
+
+    fn on_display(&self) -> DisplayBuffer {
+        if unsafe { read_volatile(BUFFER_ON_DISPLAY) } == 0 { DisplayBuffer::First } else { DisplayBuffer::Second }
     }
 
     fn keep_chosen_path(&mut self) {

@@ -10,6 +10,12 @@ use crate::{BusAddress, Orientation, Refusal, Size};
 /// Stock's two picture buffers. It draws into the second one first.
 const DISPLAY_BUFFERS: [BusAddress; 2] = [BusAddress(0x42e4_0000), BusAddress(0x4323_c000)];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayBuffer {
+    First,
+    Second,
+}
+
 /// A buffer leaves the display after the second frame interrupt: the first can fall between two of the plane's
 /// register writes.
 const INTERRUPTS_TO_CHANGE: u8 = 2;
@@ -281,9 +287,10 @@ impl Player {
         }
     }
 
-    /// Starts again after `Report::Left`. Lost devices stay lost.
-    pub fn enter(&mut self, display: Display) {
+    /// Starts again after `Report::Left`. Lost devices stay lost. `on_display` is the buffer the display reads now.
+    pub fn enter(&mut self, display: Display, on_display: DisplayBuffer) {
         self.display = display;
+        self.back = 1 - on_display as usize;
         self.wanted = Wanted::Nothing;
         self.subject = Subject::Nothing;
         self.work = Work::Idle;
@@ -324,6 +331,7 @@ impl Player {
             }
             Command::Leave => self.wanted = Wanted::Leave,
             Command::Details(details) => self.details = details,
+            Command::Output(display) if display == self.display => {}
             Command::Output(display) => {
                 self.display = display;
                 self.wanted = match (self.wanted, self.subject) {

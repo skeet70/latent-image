@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use xm1_player::border::Frame;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::EdgeCompletion;
-use xm1_player::session::{DecodeFailure, Device, ReadFailure};
+use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
 use xm1_player::view::Display;
 use xm1_player::{BusAddress, ScaleRequest};
 
@@ -60,6 +60,13 @@ fn photo() -> Vec<u8> {
 impl Port for Devices {
     fn display(&self) -> Option<Display> {
         Some(Display::Standard)
+    }
+
+    fn on_display(&self) -> DisplayBuffer {
+        match self.shown.last() {
+            Some(BusAddress(0x4323_c000)) => DisplayBuffer::Second,
+            _ => DisplayBuffer::First,
+        }
     }
 
     fn keep_chosen_path(&mut self) {
@@ -277,6 +284,13 @@ fn stock_gets_its_next_view_and_the_exit_only_with_every_device_free() {
             camera.message(message);
             camera.settle();
             assert_eq!(camera.stock.last(), Some(&message), "{steps}");
+            if let Message::Show(..) = message {
+                let other = match camera.port.on_display() {
+                    DisplayBuffer::First => BusAddress(0x4323_c000),
+                    DisplayBuffer::Second => BusAddress(0x42e4_0000),
+                };
+                camera.port.shown.push(other);
+            }
             camera.choose(2);
             camera.message(SHOW(3));
             camera.settle();

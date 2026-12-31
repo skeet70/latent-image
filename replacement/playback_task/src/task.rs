@@ -4,7 +4,7 @@ use xm1_player::border::Frame;
 use xm1_player::photo_file::{PhotoFile, Sampling, HEAD_BYTES};
 use xm1_player::pieces::{Piece, PieceKind};
 use xm1_player::request::EdgeCompletion;
-use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, Event, Image, PictureId, Player, ReadFailure, Report, RequestNumber};
+use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, PictureId, Player, ReadFailure, Report, RequestNumber};
 use xm1_player::view::{Display, Step};
 use xm1_player::{BusAddress, ScaleRequest, Size};
 
@@ -85,6 +85,7 @@ pub struct DecodeRequest {
 pub trait Port {
     /// `None` for an output the player does not know.
     fn display(&self) -> Option<Display>;
+    fn on_display(&self) -> DisplayBuffer;
     /// Keeps the path of the picture that stock has chosen.
     fn keep_chosen_path(&mut self);
     /// Makes the kept path the one that `open` uses.
@@ -237,7 +238,7 @@ impl Task {
         self.tag = tag;
         self.picture = PictureId(self.picture.0.wrapping_add(1));
         if self.seat == Seat::Stock {
-            self.player.enter(display);
+            self.player.enter(display, port.on_display());
             self.seat = Seat::Ours;
         } else {
             self.run(Event::Command(Command::Output(display)), port);
