@@ -17,7 +17,7 @@ use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 use xm1_trace_wire::witness_progress::{ALIAS, LAMP_LEVEL};
 #[cfg(feature = "domain-a")]
-use xm1_trace_wire::witness_progress::{CORE1_FAULT_STEP, HALF_BIT, LAMP_OWNER, LAMP_STORES};
+use xm1_trace_wire::witness_progress::{CORE1_FAULT_STEP, HALF_BIT, LAMP_OWNER, LAMP_OWNER_CORE0, LAMP_STORES};
 
 #[cfg(feature = "domain-a")]
 const PRIMARY: bool = true;
@@ -48,8 +48,6 @@ const LAMP_PAD: u32 = 0xfff8_93c0;
 const LAMP_LIT: u32 = 0x0004_0000;
 #[cfg(feature = "domain-a")]
 const LAMP_DARK: u32 = 0x0004_0004;
-#[cfg(feature = "domain-a")]
-const OWNER_CORE0: u32 = 1;
 
 extern "C" {
     fn xm1_loader_clear(start: u32, bytes: u32);
@@ -231,7 +229,7 @@ impl Lamp for Cpu {
                 "3:",
                 held = out(reg) held,
                 owner = in(reg) LAMP_OWNER | ALIAS,
-                own = in(reg) OWNER_CORE0,
+                own = in(reg) LAMP_OWNER_CORE0,
                 options(nostack),
             )
         };
