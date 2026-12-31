@@ -27,7 +27,7 @@ _VARIANTS = {
 
 _FILE_CODE = [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
+    for name in ["card", "catalog", "exfat", "exfat_save", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
 ]
 
 # The create with the owned writer below it for pictures on FAT cards.
@@ -46,6 +46,25 @@ xm1_rust_elf(
     entry = "xm1_picture_open",
     link_script = "card-writer.ld",
     link_includes = ["card-writer-entries.ld", "card-writer-pieces.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+# The same, and pictures on exFAT cards too.
+xm1_rust_staticlib(
+    name = "card-writer-exfat-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = ["src/picture.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat"],
+)
+
+xm1_rust_elf(
+    name = "card-writer-exfat-image",
+    rust_staticlib = ":card-writer-exfat-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer-exfat.ld",
+    link_includes = ["card-writer-entries.ld", "card-writer-exfat-pieces.ld"],
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 

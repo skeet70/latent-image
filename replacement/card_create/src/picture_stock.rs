@@ -213,7 +213,7 @@ fn volume_for(path: &OpenPath) -> Result<Option<Volume>, u32> {
         state => return Err(state),
     }
     let volume = Volume(volume);
-    Ok((byte(volume.record() + KIND) != EXFAT).then_some(volume))
+    Ok((crate::filesystem_catalog::EXFAT || byte(volume.record() + KIND) != EXFAT).then_some(volume))
 }
 
 fn mounted(card: &mut CameraCard) -> Result<(Insertions, Layout), Raw> {

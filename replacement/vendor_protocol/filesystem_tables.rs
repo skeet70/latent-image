@@ -1,7 +1,7 @@
 //! Writes to the file allocation tables. A sector whose two copies differ is damaged or half written, and one of the copies
 //! may be the last good one, so nothing here writes to it.
 
-use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
+use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::{write_checked, SectorIo, WriteFault};
 pub use crate::filesystem_sector::Holds;
 
@@ -36,6 +36,28 @@ pub struct TablePages {
 }
 impl TablePages {
     pub const fn new() -> Self { Self { pages: [[0; LARGEST_SECTOR]; 3], loads: 0 } }
+    pub(crate) fn loads(&self) -> u32 { self.loads }
+    /// The sector in `slot`, read only if `held` names another one there.
+    pub(crate) fn cached(&mut self, io: &mut impl SectorIo, slot: usize, sector: Sector, held: &mut [Option<Sector>; 3]) -> Result<&[u8], FormatError> {
+        if held[slot] != Some(sector) {
+            held[slot] = None;
+            self.loads = self.loads.wrapping_add(1);
+            io.read(sector, &mut self.pages[slot][..512])?;
+            held[slot] = Some(sector);
+        }
+        Ok(&self.pages[slot][..512])
+    }
+    /// Whole sectors of zeros.
+    pub(crate) fn zeros(&mut self) -> &[u8] {
+        self.loads = self.loads.wrapping_add(1);
+        self.pages.as_flattened_mut().fill(0);
+        self.pages.as_flattened()
+    }
+    pub(crate) fn first(&self) -> &[u8] { &self.pages[0][..512] }
+    pub(crate) fn load(&mut self, io: &mut impl SectorIo, sector: Sector) -> Result<(), FormatError> {
+        self.loads = self.loads.wrapping_add(1);
+        io.read(sector, &mut self.pages[0][..512])
+    }
 }
 impl Default for TablePages { fn default() -> Self { Self::new() } }
 

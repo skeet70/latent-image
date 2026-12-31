@@ -9,6 +9,8 @@ pub mod filesystem_catalog;
 #[allow(unsafe_code)]
 #[path = "../../vendor_protocol/filesystem_exfat.rs"]
 pub mod filesystem_exfat;
+#[path = "../../vendor_protocol/filesystem_exfat_save.rs"]
+pub mod filesystem_exfat_save;
 #[path = "../../vendor_protocol/filesystem_file_cpu.rs"]
 pub mod filesystem_file_cpu;
 #[allow(unsafe_code)]

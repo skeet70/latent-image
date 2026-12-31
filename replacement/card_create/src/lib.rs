@@ -21,6 +21,9 @@ pub mod filesystem_catalog;
 #[path = "../../vendor_protocol/filesystem_exfat.rs"]
 pub mod filesystem_exfat;
 #[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_exfat_save.rs"]
+pub mod filesystem_exfat_save;
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_file_cpu.rs"]
 pub mod filesystem_file_cpu;
 #[cfg(card_writer)]

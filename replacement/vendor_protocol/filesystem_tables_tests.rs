@@ -95,7 +95,7 @@ impl SectorIo for Medium<'_> {
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
         if self.dead { return Err(FormatError::Device(1)); }
         let at = sector.0 as usize * SECTOR;
-        let target = &mut self.bytes[at..at + bytes.len()];
+        let target = self.bytes.get_mut(at..at + bytes.len()).ok_or(FormatError::Device(2))?;
         let fault = self.fault.filter(|(number, _)| *number == self.writes).map(|(_, fault)| fault);
         self.writes += 1;
         match fault {

@@ -1,7 +1,8 @@
 //! The camera's card for the parts that write FAT volumes. Each write goes through a [`Permit`], which names the only bytes
 //! it may change.
 
-use crate::filesystem_catalog::{cluster_sector, EntryLocation};
+use crate::filesystem_catalog::{cluster_sector, EntryLocation, EXFAT};
+use crate::filesystem_exfat_save::{chain_links, change_extent, pass_end, put_set, take_bits, Extent, Run, SET};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::TableEdit;
@@ -63,13 +64,27 @@ pub enum Permit<'a> {
     Hint { sector: Sector },
     /// These entries in both tables, from their old values.
     Table(&'a [TableEdit]),
+    /// The bits of these clusters in the bitmap, all of them free. `sector` is the bitmap's sector `index`.
+    Bits { sector: Sector, index: u32, runs: &'a [Run] },
+    /// The entries of these clusters in exFAT's table.
+    Links(&'a [Run]),
+    /// This entry set, in three places that are free.
+    Set { at: EntryLocation, set: &'a [u8; SET] },
+    /// The length and the clusters in the entry set of a folder.
+    Extent { at: EntryLocation, extent: Extent },
+    /// The entries from here to the end of the sector, all behind the folder's end, to unused ones.
+    PassEnd(EntryLocation),
     /// Anything in the sectors of clusters in a row that no file owns.
     Clusters { first: Cluster, count: u32 },
 }
 
+fn tables(layout: &Layout) -> u32 {
+    if layout.kind == FatKind::ExFat { 1 } else { 2 }
+}
+
 impl Permit<'_> {
     /// Turns the sector's content into the only one that may be written.
-    fn apply(&self, layout: &Layout, sector: Sector, page: &mut Page) -> bool {
+    pub(crate) fn apply(&self, layout: &Layout, sector: Sector, page: &mut Page) -> bool {
         match *self {
             Self::Names { sector: named, entries } if named == sector => {
                 for entry in (0..SECTOR / ENTRY).filter(|entry| entries >> entry & 1 != 0) {
@@ -88,9 +103,18 @@ impl Permit<'_> {
                 true
             }
             Self::Table(edits) => {
-                let Some(within) = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < 2 * layout.fat_sectors.0) else { return false };
+                let Some(within) = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < tables(layout) * layout.fat_sectors.0) else { return false };
                 edits.iter().all(|edit| edit.apply(layout, within % layout.fat_sectors.0, page))
             }
+            Self::Bits { sector: named, index, runs } if EXFAT && named == sector => take_bits(index, runs, page),
+            Self::Links(runs) if EXFAT => {
+                let within = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < tables(layout) * layout.fat_sectors.0);
+                if let Some(index) = within { chain_links(index, runs, page); }
+                within.is_some() && layout.kind == FatKind::ExFat
+            }
+            Self::Set { at, set } if EXFAT && at.sector == sector => put_set(page, at.offset, set),
+            Self::Extent { at, extent } if EXFAT && at.sector == sector => change_extent(page, at.offset, extent),
+            Self::PassEnd(at) if EXFAT && at.sector == sector => pass_end(page, at.offset),
             _ => false,
         }
     }
@@ -160,11 +184,10 @@ impl<'a, C: Card> Permitted<'a, C> {
         if read.is_err() {
             return Holds::Other;
         }
-        if *page == self.pages.old {
-            return Holds::Old;
-        }
+        // A stale chain in exFAT's table can hold the new values already.
         match (*page == self.pages.allowed, self.failed) {
             (true, false) => Holds::New,
+            _ if *page == self.pages.old => Holds::Old,
             (true, true) => Holds::NewUnconfirmed,
             (false, _) => Holds::Other,
         }

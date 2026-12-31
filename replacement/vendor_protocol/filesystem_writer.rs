@@ -1,8 +1,10 @@
-//! Writes one picture to a FAT card. Its name goes on the card last: data, then the chain from its end to its start in both
-//! tables, then the finished folder entry. Until then every cluster it took is free on the card.
+//! Writes one picture to a card. Its name goes on the card last: data, then the chain from its end to its start in both
+//! tables, then the finished folder entry. On exFAT the bitmap's bits stand for the chain, which only a picture in pieces
+//! has. Until then every cluster it took is free on the card.
 
-use crate::filesystem_catalog::{cluster_sector, Catalog, CatalogError, Drive, EntryLocation, EntryName, FatTimestamp, MediaPath, NameSearch};
-use crate::filesystem_file_cpu::FileError;
+use crate::filesystem_catalog::{cluster_sector, Catalog, CatalogError, Drive, EntryLocation, EntryName, FatTimestamp, MediaPath, NameSearch, EXFAT};
+use crate::filesystem_exfat_save::{bitmap_of, bitmap_sector, bitmap_sectors, check, room, set, table_sectors, Extent, Folder, FreeBits, Room, Run, Times};
+use crate::filesystem_file_cpu::{ExfatAllocation, FileError};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_permit::{forget_free_count, Card, Cause, Compared, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
 use crate::filesystem_sector::{Holds as Reads, SectorIo, WriteFault};
@@ -20,7 +22,7 @@ pub enum SaveError {
     NoFolder,
     /// The folder has no free place and cannot grow. Another folder can take the picture.
     FolderFull,
-    /// Not a plain 8.3 name in capitals in a folder of `DCIM`, or a card that is not FAT.
+    /// Not a plain 8.3 name in capitals in a folder of `DCIM`, or a card this writer does not take.
     Unsupported,
     Full,
     /// The free space lies in more than [`MAX_RUNS`] pieces.
@@ -77,13 +79,12 @@ impl From<FatTimestamp> for Stamp {
     fn from(time: FatTimestamp) -> Self { Self { attributes: ARCHIVE, created: time, odd_second: false, modified: time } }
 }
 
-#[derive(Clone, Copy)]
-struct Run { first: Cluster, count: u32 }
-
 /// Pieces of free space one picture can use.
 pub const MAX_RUNS: usize = 512;
 /// Entries of one table sector on FAT32.
 const BATCH: usize = 128;
+/// More than a picture needs.
+const ROOM_BYTES: u32 = 32 << 20;
 /// Between two transfers the card's stop and removal are looked at. The camera's driver splits at the same length.
 const MAX_SECTORS: usize = 2048;
 /// FAT's limit for a folder.
@@ -94,7 +95,9 @@ struct Open {
     insertions: Insertions,
     name: [u8; 11],
     place: EntryLocation,
-    free: FreeClusters,
+    /// See [`Room::pass`].
+    pass: Option<EntryLocation>,
+    free: Free,
     runs: usize,
     /// Bytes of the clusters in the runs.
     room: u64,
@@ -106,14 +109,23 @@ struct Open {
 
 struct Found {
     name: [u8; 11],
-    /// The folder's last cluster, if it can take another one.
-    last: Option<Cluster>,
-    place: Option<EntryLocation>,
+    place: Place,
+    free: Free,
 }
+enum Place {
+    /// The entry, or the folder's last cluster if it can take another one.
+    Fat(Result<EntryLocation, Option<Cluster>>),
+    ExFat { folder: Folder, room: Room },
+}
+
+/// What the volume has left, by both tables or by the bitmap.
+enum Free { Tables(FreeClusters), Bits(FreeBits) }
 
 /// Too large for a task's stack.
 pub struct PictureWriter {
     open: Option<Open>,
+    /// The card whose exFAT bitmap was checked against its files.
+    checked: Option<Insertions>,
     taken: u32,
     folder: MediaPath,
     dcim: MediaPath,
@@ -131,7 +143,7 @@ impl Default for PictureWriter { fn default() -> Self { Self::new() } }
 impl PictureWriter {
     pub const fn new() -> Self {
         Self {
-            open: None, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
+            open: None, checked: None, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
             tail: [0; SECTOR], compared: Compared::new(), batch: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; BATCH],
         }
     }
@@ -148,30 +160,35 @@ impl PictureWriter {
     /// the file of the same picture that was saved before.
     pub fn open(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
         let found = self.look(card, insertions, &layout, folder, name, partner)?;
-        let mut free = FreeClusters::new();
-        let place = match found.place {
-            Some(place) => place,
-            None => self.grow(card, &layout, insertions, found.last.ok_or(SaveError::FolderFull)?, &mut free)?,
+        let Found { name, place, mut free } = found;
+        let (place, pass) = match place {
+            Place::Fat(Ok(place)) => (place, None),
+            Place::Fat(Err(last)) => (self.grow(card, &layout, insertions, last.ok_or(SaveError::FolderFull)?, &mut free)?, None),
+            Place::ExFat { folder, room } => (self.set_place(card, &layout, insertions, &folder, room, &mut free)?, room.pass),
         };
-        self.open = Some(Open { layout, insertions, name: found.name, place, free, runs: 0, room: 0, size: 0, limit: None, failed: None });
+        self.open = Some(Open { layout, insertions, name, place, pass, free, runs: 0, room: 0, size: 0, limit: None, failed: None });
         Ok(())
     }
 
     /// Whether [`Self::open`] would find the name free and room for it in the folder. Writes nothing.
     pub fn check(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str) -> Result<(), SaveError> {
-        let found = self.look(card, insertions, &layout, folder, name, None)?;
-        if found.place.is_some() { return Ok(()); }
-        match entry_in_both(card, &layout, found.last.ok_or(SaveError::FolderFull)?, &mut self.pages) {
-            Err(TableError::CopiesDiffer) => return Err(SaveError::FolderFull),
-            end => end.map_err(|error| table_error(card, insertions, error))?,
-        };
-        next_free(card, &layout, insertions, &mut FreeClusters::new(), &mut self.pages).map(|_| ())
+        let mut found = self.look(card, insertions, &layout, folder, name, None)?;
+        match found.place {
+            Place::Fat(Ok(_)) | Place::ExFat { room: Room { at: Some(_), .. }, .. } => return Ok(()),
+            Place::Fat(Err(last)) => match entry_in_both(card, &layout, last.ok_or(SaveError::FolderFull)?, &mut self.pages) {
+                Err(TableError::CopiesDiffer) => return Err(SaveError::FolderFull),
+                end => { end.map_err(|error| table_error(card, insertions, error))?; }
+            },
+            Place::ExFat { .. } if !EXFAT => return Err(SaveError::Unsupported),
+            Place::ExFat { folder, .. } => if !folder.can_grow(card, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))? { return Err(SaveError::FolderFull); },
+        }
+        next_free(card, &layout, insertions, &mut found.free, &mut self.pages).map(|_| ())
     }
 
     fn admit(&self, card: &mut impl Card, insertions: Insertions, layout: &Layout) -> Result<(), SaveError> {
         if card.stop().stopped() { return Err(SaveError::Stopped); }
         if self.open.is_some() { return Err(SaveError::Busy); }
-        if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR { return Err(SaveError::Unsupported); }
+        if !EXFAT && layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR { return Err(SaveError::Unsupported); }
         if card.insertions() != insertions { return Err(SaveError::CardChanged); }
         Ok(())
     }
@@ -183,14 +200,20 @@ impl PictureWriter {
         dcim.set(DCIM).map_err(|error| catalog_error(card, insertions, error))?;
         wanted.set(name).map_err(|error| catalog_error(card, insertions, error))?;
         let name = wanted.plain_short().ok_or(SaveError::Unsupported)?;
-        let last = own_folder(card, layout, insertions, path, dcim, search)?;
+        let exfat = if EXFAT && layout.kind == FatKind::ExFat { Some(exfat_folder(card, layout, insertions, path, dcim, search)?) } else { None };
+        let last = if exfat.is_none() { own_folder(card, layout, insertions, path, dcim, search)? } else { None };
         if taken(card, layout, insertions, path, wanted, search)? { return Err(SaveError::NameTaken); }
         if let Some(other) = other_file(&name).filter(|other| partner != Some(other.as_str())) {
             wanted.set(other.as_str()).map_err(|error| catalog_error(card, insertions, error))?;
             if taken(card, layout, insertions, path, wanted, search)? { return Err(SaveError::NameTaken); }
         }
+        if let Some((bitmap, folder)) = exfat {
+            let room = room(card, layout, &folder, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))?;
+            return Ok(Found { name, place: Place::ExFat { folder, room }, free: self.free_bits(card, layout, insertions, bitmap)? });
+        }
         let place = Catalog::new(card, *layout, path.drive()).and_then(|mut catalog| catalog.free_entry(path, search.entry()));
-        Ok(Found { name, last, place: place.map_err(|error| catalog_error(card, insertions, error))? })
+        let place = place.map_err(|error| catalog_error(card, insertions, error))?;
+        Ok(Found { name, place: Place::Fat(place.ok_or(last)), free: Free::Tables(FreeClusters::new()) })
     }
 
     /// Makes the picture folder, and `DCIM` before it on a card that has none.
@@ -199,6 +222,7 @@ impl PictureWriter {
         self.dcim.set(DCIM).map_err(|error| catalog_error(card, insertions, error))?;
         self.wanted.set(name).map_err(|error| catalog_error(card, insertions, error))?;
         let short = self.wanted.plain_short().ok_or(SaveError::Unsupported)?;
+        if EXFAT && layout.kind == FatKind::ExFat { return self.create_exfat_folder(card, insertions, &layout, &short, now); }
         if layout.kind == FatKind::Fat32 { chain(card, &layout, insertions, layout.root)?; }
         let dcim = match resolve(card, &layout, insertions, &self.dcim, &mut self.search) {
             Err(SaveError::NoFolder) => self.add_folder(card, &layout, insertions, None, b"DCIM       ", now)?,
@@ -217,7 +241,7 @@ impl PictureWriter {
         };
         let Self { folder, wanted, search, .. } = self;
         if parent.is_some() && taken(card, layout, insertions, folder, wanted, search)? { return Err(SaveError::NameTaken); }
-        let mut free = FreeClusters::new();
+        let mut free = Free::Tables(FreeClusters::new());
         let place = Catalog::new(card, *layout, folder.drive()).and_then(|mut catalog| catalog.free_entry(folder, search.entry()));
         let place = match place.map_err(|error| catalog_error(card, insertions, error))? {
             Some(place) => place,
@@ -246,7 +270,7 @@ impl PictureWriter {
     }
 
     /// Adds an empty cluster to a folder that ends in `last`.
-    fn grow(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, last: Cluster, free: &mut FreeClusters) -> Result<EntryLocation, SaveError> {
+    fn grow(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, last: Cluster, free: &mut Free) -> Result<EntryLocation, SaveError> {
         let end = match entry_in_both(card, layout, last, &mut self.pages) {
             Err(TableError::CopiesDiffer) => return Err(SaveError::FolderFull),
             end => end.map_err(|error| table_error(card, insertions, error))?,
@@ -316,6 +340,7 @@ impl PictureWriter {
         }
         if let Some(limit) = file.limit.map(u64::from).filter(|limit| *limit < file.size) { shorten(&mut file, &mut self.runs, limit); }
         let first = if file.runs == 0 { Cluster(0) } else { self.runs[0].first };
+        if EXFAT && file.layout.kind == FatKind::ExFat { return self.close_exfat(card, &file, first, stamp.into()); }
         let record = record(&file.name, first, file.size as u32, stamp.into());
         #[cfg(test)]
         if control() == Control::NameFirst { self.publish(card, &file.layout, file.insertions, file.place, &record)?; return self.link(card, &file); }
@@ -379,6 +404,144 @@ impl PictureWriter {
     }
 }
 
+impl PictureWriter {
+    /// Changes one sector as `permit` allows, and nothing else in it.
+    fn change(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, sector: Sector, permit: Permit<'_>, cause: Cause) -> Result<(), SaveError> {
+        change(card, layout, insertions, sector, permit, cause, &mut self.tail, &mut self.compared)
+    }
+
+    /// The bitmap is checked once for each card that is put in.
+    fn free_bits(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<Free, SaveError> {
+        let failed = |card: &mut _, error| catalog_error(card, insertions, error);
+        if self.checked != Some(insertions) {
+            if !check(card, layout, bitmap, &mut self.pages).map_err(|error| failed(card, error))? { return Err(SaveError::NeedsCheck); }
+            self.checked = Some(insertions);
+        }
+        let wanted = ROOM_BYTES.div_ceil(u32::from(layout.cluster_sectors) * SECTOR as u32);
+        FreeBits::new(card, layout, bitmap, wanted, &mut self.pages).map(Free::Bits).map_err(|error| failed(card, error))
+    }
+
+    /// `room` says where, or the folder grows.
+    fn set_place(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &Folder, room: Room, free: &mut Free) -> Result<EntryLocation, SaveError> {
+        if !EXFAT { return Err(SaveError::Unsupported); }
+        if let Some(at) = room.at { return Ok(at); }
+        let failed = |card: &mut _, error| catalog_error(card, insertions, error);
+        if !folder.can_grow(card, &mut self.tail).map_err(|error| failed(card, error))? { return Err(SaveError::FolderFull); }
+        let Free::Bits(bits) = &*free else { return Err(SaveError::Unsupported) };
+        let bitmap = bits.bitmap();
+        let cluster = match folder.beyond {
+            Some(cluster) => cluster,
+            None => next_free(card, layout, insertions, free, &mut self.pages)?,
+        };
+        let first = cluster_sector(layout, cluster).map_err(|error| failed(card, error))?;
+        if folder.beyond.is_none() {
+            self.clear(card, layout, insertions, cluster)?;
+            let joined = [folder.run(), Run { first: cluster, count: 1 }];
+            take_clusters(card, layout, insertions, &bitmap, &joined[1..], &mut self.tail, &mut self.compared)?;
+            self.taken += 1;
+            if folder.chained {
+                write_links(card, layout, insertions, &joined[1..], &mut self.tail, &mut self.compared)?;
+                let from = entry_in_both(card, layout, folder.last, &mut self.pages).map_err(|error| table_error(card, insertions, error))?;
+                self.edit(card, layout, insertions, &[TableEdit { cluster: folder.last, from, value: cluster.0 }])?;
+            } else if cluster.0 != folder.last.0 + 1 {
+                write_links(card, layout, insertions, &joined, &mut self.tail, &mut self.compared)?;
+            }
+        }
+        if let Some((at, extent)) = folder.grown(layout, cluster) { self.change(card, layout, insertions, at.sector, Permit::Extent { at, extent }, Cause::Folder)?; }
+        Ok(EntryLocation { sector: first, offset: 0 })
+    }
+
+    /// Fills a free cluster with zeros.
+    fn clear(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, cluster: Cluster) -> Result<(), SaveError> {
+        let first = cluster_sector(layout, cluster).map_err(|error| catalog_error(card, insertions, error))?;
+        let zeros = self.pages.zeros();
+        let mut permitted = Permitted::new(card, layout, Permit::Clusters { first: cluster, count: 1 }, insertions, &mut self.compared);
+        let mut sector = 0;
+        while sector < u32::from(layout.cluster_sectors) {
+            let count = (zeros.len() / SECTOR).min((u32::from(layout.cluster_sectors) - sector) as usize);
+            if permitted.write(Sector(first.0 + sector), &zeros[..count * SECTOR]).is_err() { return Err(write_error(card, insertions)); }
+            sector += count as u32;
+        }
+        Ok(())
+    }
+
+    fn create_exfat_folder(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, name: &[u8; 11], now: FatTimestamp) -> Result<(), SaveError> {
+        let failed = |card: &mut _, error| catalog_error(card, insertions, error);
+        let bitmap = bitmap_of(card, layout).map_err(|error| failed(card, error))?;
+        let root = Folder::root(card, layout, &bitmap).map_err(|error| failed(card, error))?;
+        let mut free = self.free_bits(card, layout, insertions, bitmap)?;
+        let dcim = match resolve(card, layout, insertions, &self.dcim, &mut self.search) {
+            Err(SaveError::NoFolder) => self.add_exfat_folder(card, layout, insertions, &root, b"DCIM       ", now, &mut free)?,
+            found => { found?; Folder::of(card, layout, &bitmap, self.search.entry()).map_err(|error| failed(card, error))? }
+        };
+        if taken(card, layout, insertions, &self.dcim, &self.wanted, &mut self.search)? { return Err(SaveError::NameTaken); }
+        self.add_exfat_folder(card, layout, insertions, &dcim, name, now, &mut free).map(|_| ())
+    }
+
+    fn add_exfat_folder(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, parent: &Folder, name: &[u8; 11], now: FatTimestamp, free: &mut Free) -> Result<Folder, SaveError> {
+        let room = room(card, layout, parent, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))?;
+        let at = self.set_place(card, layout, insertions, parent, room, free)?;
+        let cluster = next_free(card, layout, insertions, free, &mut self.pages)?;
+        self.clear(card, layout, insertions, cluster)?;
+        let Free::Bits(bits) = &*free else { return Err(SaveError::Unsupported) };
+        take_clusters(card, layout, insertions, &bits.bitmap(), &[Run { first: cluster, count: 1 }], &mut self.tail, &mut self.compared)?;
+        self.taken += 1;
+        let extent = Extent { first: cluster, bytes: u64::from(layout.cluster_sectors) * SECTOR as u64, chained: false };
+        self.publish_set(card, layout, insertions, at, room.pass, name, extent, Stamp { attributes: FOLDER, ..now.into() })?;
+        Ok(Folder::new(cluster, at))
+    }
+
+    fn publish_set(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, at: EntryLocation, pass: Option<EntryLocation>, name: &[u8; 11], extent: Extent, stamp: Stamp) -> Result<(), SaveError> {
+        if let Some(end) = pass { self.change(card, layout, insertions, end.sector, Permit::PassEnd(end), Cause::Folder)?; }
+        let times = Times { created: stamp.created.0, created_hundredths: if stamp.odd_second { 100 } else { 0 }, modified: stamp.modified.0, modified_hundredths: 0 };
+        let set = set(spelled(&name[..8], &name[8..]).as_str(), stamp.attributes, extent, times);
+        self.change(card, layout, insertions, at.sector, Permit::Set { at, set: &set }, Cause::Folder)
+    }
+
+    fn close_exfat(&mut self, card: &mut impl Card, file: &Open, first: Cluster, stamp: Stamp) -> Result<(), SaveError> {
+        let runs = &self.runs[..file.runs];
+        let extent = Extent { first, bytes: file.size, chained: runs.len() > 1 };
+        let Free::Bits(bits) = &file.free else { return Err(SaveError::Unsupported) };
+        if extent.chained { write_links(card, &file.layout, file.insertions, runs, &mut self.tail, &mut self.compared)?; }
+        #[cfg(test)]
+        if control() == Control::NameFirst { self.publish_set(card, &file.layout, file.insertions, file.place, file.pass, &file.name, extent, stamp)?; return take_clusters(card, &file.layout, file.insertions, &bits.bitmap(), &self.runs[..file.runs], &mut self.tail, &mut self.compared); }
+        take_clusters(card, &file.layout, file.insertions, &bits.bitmap(), runs, &mut self.tail, &mut self.compared)?;
+        self.taken += runs.iter().map(|run| run.count).sum::<u32>();
+        self.publish_set(card, &file.layout, file.insertions, file.place, file.pass, &file.name, extent, stamp)
+    }
+}
+
+fn change(card: &mut impl Card, layout: &Layout, insertions: Insertions, sector: Sector, permit: Permit<'_>, cause: Cause, page: &mut Page, compared: &mut Compared) -> Result<(), SaveError> {
+    if card.read(sector, page).is_err() { return Err(if card.insertions() == insertions { SaveError::Read } else { SaveError::CardChanged }); }
+    if !permit.apply(layout, sector, page) { return Err(write_error(card, insertions)); }
+    let mut permitted = Permitted::new(card, layout, permit, insertions, compared);
+    // What the sector holds afterwards decides.
+    let reported = permitted.write(sector, page);
+    #[cfg(test)]
+    if control() == Control::NameUnread && reported.is_ok() { return Ok(()); }
+    let _ = reported;
+    match permitted.holds(page) {
+        Holds::New => Ok(()),
+        Holds::NewUnconfirmed | Holds::Old => Err(SaveError::Write),
+        Holds::Gone => Err(SaveError::CardChanged),
+        Holds::Other => {
+            card.stop().set(cause);
+            Err(SaveError::Write)
+        }
+    }
+}
+fn take_clusters(card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: &ExfatAllocation, runs: &[Run], page: &mut Page, compared: &mut Compared) -> Result<(), SaveError> {
+    for index in bitmap_sectors(runs) {
+        let sector = bitmap_sector(card, layout, bitmap, index).map_err(|error| catalog_error(card, insertions, error))?;
+        change(card, layout, insertions, sector, Permit::Bits { sector, index, runs }, Cause::Table, page, compared)?;
+    }
+    Ok(())
+}
+fn write_links(card: &mut impl Card, layout: &Layout, insertions: Insertions, runs: &[Run], page: &mut Page, compared: &mut Compared) -> Result<(), SaveError> {
+    for index in table_sectors(runs) { change(card, layout, insertions, Sector(layout.fat_start.0 + index), Permit::Links(runs), Cause::Table, page, compared)?; }
+    Ok(())
+}
+
 fn record(name: &[u8; 11], first: Cluster, size: u32, stamp: Stamp) -> [u8; ENTRY] {
     let (created, modified, cluster) = (stamp.created.0.to_le_bytes(), stamp.modified.0.to_le_bytes(), first.0.to_le_bytes());
     let mut record = [0; ENTRY];
@@ -432,6 +595,18 @@ fn own_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, fol
     Ok(last)
 }
 
+/// The volume's bitmap and the picture folder, with every cluster on the way to it in use.
+fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, dcim: &MediaPath, search: &mut NameSearch) -> Result<(ExfatAllocation, Folder), SaveError> {
+    let checked = |card: &mut _, error| catalog_error(card, insertions, error);
+    let bitmap = bitmap_of(card, layout).map_err(|error| checked(card, error))?;
+    Folder::root(card, layout, &bitmap).map_err(|error| checked(card, error))?;
+    resolve(card, layout, insertions, dcim, search)?;
+    Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;
+    resolve(card, layout, insertions, folder, search)?;
+    let folder = Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;
+    Ok((bitmap, folder))
+}
+
 fn shorten(file: &mut Open, runs: &mut [Run; MAX_RUNS], bytes: u64) {
     let mut clusters = bytes.div_ceil(u64::from(file.layout.cluster_sectors) * SECTOR as u64) as u32;
     let mut kept = 0;
@@ -443,7 +618,12 @@ fn shorten(file: &mut Open, runs: &mut [Run; MAX_RUNS], bytes: u64) {
     (file.runs, file.size) = (kept, bytes);
 }
 
-fn next_free(card: &mut impl Card, layout: &Layout, insertions: Insertions, free: &mut FreeClusters, pages: &mut TablePages) -> Result<Cluster, SaveError> {
+fn next_free(card: &mut impl Card, layout: &Layout, insertions: Insertions, free: &mut Free, pages: &mut TablePages) -> Result<Cluster, SaveError> {
+    let free = match free {
+        Free::Tables(free) => free,
+        Free::Bits(_) if !EXFAT => return Err(SaveError::Unsupported),
+        Free::Bits(free) => return free.next(card, layout, pages).map_err(|error| catalog_error(card, insertions, error))?.ok_or(SaveError::Full),
+    };
     match free.next(card, layout, pages).map_err(|error| table_error(card, insertions, error))? {
         Some(cluster) => Ok(cluster),
         None => Err(free.closed().map_or(SaveError::Full, |error| table_error(card, insertions, error))),
@@ -493,15 +673,22 @@ impl Name {
     fn as_str(&self) -> &str { core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("") }
 }
 fn other_file(padded: &[u8; 11]) -> Option<Name> {
-    let extension: &[u8; 3] = match &padded[8..] { b"JPG" => b"RAF", b"RAF" => b"JPG", _ => return None };
-    let stem = padded[..8].iter().position(|byte| *byte == b' ').unwrap_or(8);
-    let mut bytes = [0; 12];
-    bytes[..stem].copy_from_slice(&padded[..stem]);
-    bytes[stem] = b'.';
-    bytes[stem + 1..stem + 4].copy_from_slice(extension);
-    Some(Name { bytes, length: stem + 4 })
+    let extension = match &padded[8..] { b"JPG" => b"RAF", b"RAF" => b"JPG", _ => return None };
+    Some(spelled(&padded[..8], extension))
+}
+fn spelled(stem: &[u8], extension: &[u8]) -> Name {
+    let mut name = Name { bytes: [0; 12], length: 0 };
+    let dot: &[u8] = if extension[0] == b' ' { b"" } else { b"." };
+    for byte in stem.iter().chain(dot).chain(extension).filter(|byte| **byte != b' ') {
+        name.bytes[name.length] = *byte;
+        name.length += 1;
+    }
+    name
 }
 
 #[cfg(test)]
 #[path = "filesystem_writer_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "filesystem_writer_exfat_tests.rs"]
+mod exfat_tests;

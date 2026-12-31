@@ -14,7 +14,7 @@ const PICTURE: u32 = 32;
 const DCIM: u32 = 6;
 const FOLDER_CLUSTER: u32 = 7;
 
-fn picture(bytes: usize) -> Vec<u8> { (0..bytes).map(|at| (at / 7 + at % 251) as u8).collect() }
+pub(super) fn picture(bytes: usize) -> Vec<u8> { (0..bytes).map(|at| (at / 7 + at % 251) as u8).collect() }
 
 fn save(io: &mut Medium<'_>, layout: Layout, name: &str, data: &[u8], piece: usize) -> Result<(), SaveError> {
     let mut writer = PictureWriter::new();
@@ -23,12 +23,12 @@ fn save(io: &mut Medium<'_>, layout: Layout, name: &str, data: &[u8], piece: usi
     writer.close(io, WRITTEN)
 }
 
-fn found(card: &[u8], layout: Layout, name: &str) -> Option<Entry> {
+pub(super) fn found(card: &[u8], layout: Layout, name: &str) -> Option<Entry> {
     let mut copy = card.to_vec();
     Catalog::new(&mut Medium::new(&mut copy, None), layout, Drive::A).unwrap().resolve(&MediaPath::parse(&format!("{FOLDER}/{name}")).unwrap()).ok()
 }
 /// The bytes a reader gets.
-fn content(card: &[u8], layout: Layout, entry: &Entry) -> Vec<u8> {
+pub(super) fn content(card: &[u8], layout: Layout, entry: &Entry) -> Vec<u8> {
     let mut copy = card.to_vec();
     let mut io = Medium::new(&mut copy, None);
     let (mut reader, mut data) = (FileReader::new(), vec![0; entry.size.0 as usize]);

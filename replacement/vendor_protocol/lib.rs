@@ -50,6 +50,7 @@ pub mod extra_configuration;
 pub mod filesystem_capacity;
 pub mod filesystem_catalog;
 pub mod filesystem_exfat;
+pub mod filesystem_exfat_save;
 pub mod filesystem_file_cpu;
 pub mod filesystem_card;
 #[cfg(test)]
