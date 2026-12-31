@@ -4,7 +4,7 @@
 module Replacement.RootTask.PowerOffDelay (powerOffDelayChanges) where
 
 import Control.Monad (forM_, unless)
-import Data.Bits (rotateR, shiftL, shiftR, testBit, xor, (.&.), (.|.))
+import Data.Bits (complement, rotateR, shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
@@ -17,9 +17,13 @@ powerOffDelayChanges :: B.ByteString -> Either String ([(Word32, Word32)], [Chan
 powerOffDelayChanges boot = do
   forM_ (choosers <> [(at, old) | Change at old _ <- changes]) $ \(at, old) ->
     unless (wordAt boot at == old) (Left ("0x" ++ showHex at " is not stock's word"))
-  noSleep (\at -> fromMaybe (wordAt boot at) (lookup at [(changed, new) | Change changed _ new <- changes])) (fromIntegral (B.length boot))
+  noSleep changed size
   pure ([], changes)
   where
+    size = fromIntegral (B.length boot .&. complement 3)
+    changed at
+      | at >= size = 0
+      | otherwise = fromMaybe (wordAt boot at) (lookup at [(place, new) | Change place _ new <- changes])
     choosers =
       [ (0x6332ec, 0xebffff43), (0x6332f0, 0xe3500000) -- bl 0x633000; cmp r0, #0
       , (0xd354ec, 0xebe3f6c3), (0xd354f0, 0xe3500000)
@@ -30,8 +34,9 @@ powerOffDelayChanges boot = do
       , Change 0xd356d8 0x1a000005 0xe320f000 ]
 
 -- | The stores that may put 12 into the next screen state (`0x9500f8`) or the current one (`0x9500ec`) are the known ones, and
--- stock's three of 12 and its two uncalled setters lie in code that nothing enters. Blind to block copies, to `stm`, and to
--- values further back than 24 instructions.
+-- stock's three of 12 and its two uncalled setters lie in code that nothing enters. Blind to block copies, `stm`,
+-- Thumb code, an address handed to another function, a value that comes in by a branch into the 24 instructions read, and one
+-- set before them.
 noSleep :: (Word32 -> Word32) -> Word32 -> Either String ()
 noSleep at size = do
   let found = filter (stateStore at) [0x100, 0x104 .. size - 4]
@@ -57,7 +62,7 @@ stateStore at pc = store && (byRegister || byAddress) && any (`elem` [Nothing, J
     condition = word `shiftR` 28
     values shift = constants at condition pc (word `shiftR` shift .&. 15)
     store = condition /= 15 && word .&. 0x00100000 == 0
-    byRegister = (word .&. 0x0e000ff0 == 0x06000000 || word .&. 0x0e400ff0 == 0x000000b0) && any (`elem` [Just 0xbb6c, Just 0xbb78]) (values 0)
+    byRegister = (word .&. 0x0e000ff0 == 0x06000000 || word .&. 0x0e400ff0 == 0x000000b0) && any (`elem` [Just 0xbb6c, Just 0xbb78]) (values 0 <> values 16)
     byAddress
       | word .&. 0x0e000000 == 0x04000000 = named (word .&. 0xfff)
       | word .&. 0x0e4000f0 == 0x004000b0 = named (word `shiftR` 4 .&. 0xf0 .|. word .&. 15)
@@ -94,6 +99,8 @@ constants at reader = go (24 :: Int) []
             | target == register, operation `notElem` [8 .. 11] -> Just [Nothing]
           0 | multiply, register `elem` [target, word `shiftR` 16 .&. 15] -> Just [Nothing]
             | not multiply, target == register, operation `notElem` [8 .. 11] -> Just [Nothing]
+          2 | word .&. 0x0f7f0000 == 0x051f0000, target == register ->
+                Just [Just (at (if testBit word 23 then before + 8 + word .&. 0xfff else before + 8 - word .&. 0xfff))]
           kind
             | kind `elem` [2, 3], testBit word 20, target == register -> Just [Nothing]
             | kind == 4, testBit word 20, testBit word (fromIntegral register) -> Just [Nothing]
