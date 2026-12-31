@@ -71,12 +71,14 @@ impl Memory for StockMemory {
 
     fn read_u16(&self, at: Location<u16>) -> u16 { unsafe { core::ptr::read_volatile(address(at) as *const u16) } }
 
+    #[inline(always)]
     fn read_u32(&self, at: Location<u32>) -> u32 { unsafe { core::ptr::read_volatile(address(at) as *const u32) } }
 
     fn write_u8(&mut self, at: Location<u8>, value: u8) { unsafe { core::ptr::write_volatile(address(at) as *mut u8, value) } }
 
     fn write_u16(&mut self, at: Location<u16>, value: u16) { unsafe { core::ptr::write_volatile(address(at) as *mut u16, value) } }
 
+    #[inline(always)]
     fn write_u32(&mut self, at: Location<u32>, value: u32) { unsafe { core::ptr::write_volatile(address(at) as *mut u32, value) } }
 }
 

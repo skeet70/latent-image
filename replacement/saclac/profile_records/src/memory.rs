@@ -4,8 +4,6 @@
 
 use core::marker::PhantomData;
 
-use xm1_saclac_interface::bytes::put;
-
 use crate::field::Value;
 use crate::stock::layout::{RECORD_BYTES, REGISTRY_BYTES, SHARED_BYTES};
 
@@ -70,26 +68,8 @@ impl<T> Location<T> {
     pub(crate) const fn offset(&self) -> u16 { self.offset }
 }
 
-/// One access of a block copy.
-enum Unit {
-    Byte,
-    Half,
-    Word,
-}
-
-/// The widest access the offset's alignment and the bytes left allow.
-const fn unit(offset: usize, left: usize) -> Unit {
-    if offset % 4 == 0 && left >= 4 {
-        Unit::Word
-    } else if offset % 2 == 0 && left >= 2 {
-        Unit::Half
-    } else {
-        Unit::Byte
-    }
-}
-
 /// Scalar accesses are single loads and stores of their width. Byte blocks are copied in
-/// ascending order, each access the widest `unit` allows.
+/// ascending order, each access the widest the offset's alignment and the bytes left allow.
 pub trait Memory {
     fn read_u8(&self, at: Location<u8>) -> u8;
     fn read_u16(&self, at: Location<u16>) -> u16;
@@ -107,49 +87,76 @@ pub trait Memory {
     fn write_bytes<const N: usize>(&mut self, at: Location<[u8; N]>, bytes: [u8; N]) { write_span(self, at.block, at.offset, &bytes); }
 }
 
-/// The place of one `unit` of a checked span.
+/// A place inside a checked span, at `T`'s alignment.
+#[inline(always)]
 const fn part<T>(block: Block, offset: usize) -> Location<T> { Location { block, offset: offset as u16, value: PhantomData } }
+
+/// How many of `length` bytes lie before the first word boundary.
+const fn before_words(offset: usize, length: usize) -> usize {
+    let head = offset.wrapping_neg() % 4;
+    if head < length { head } else { length }
+}
 
 #[inline(never)]
 fn read_span<M: Memory + ?Sized>(memory: &M, block: Block, offset: u16, into: &mut [u8]) {
+    let mut at = offset as usize;
+    let (head, rest) = into.split_at_mut(before_words(at, into.len()));
+    let (words, tail) = rest.as_chunks_mut::<4>();
+    at = read_short(memory, block, at, head);
+    for word in words {
+        *word = memory.read_u32(part(block, at)).to_le_bytes();
+        at += 4;
+    }
+    read_short(memory, block, at, tail);
+}
+
+/// Fewer than four bytes that cross no word boundary; returns the offset after them.
+fn read_short<M: Memory + ?Sized>(memory: &M, block: Block, start: usize, into: &mut [u8]) -> usize {
     let mut index = 0;
-    while index < into.len() {
-        let at = offset as usize + index;
-        match unit(at, into.len() - index) {
-            Unit::Word => {
-                put(into, index, memory.read_u32(part(block, at)).to_le_bytes());
-                index += 4;
-            }
-            Unit::Half => {
-                put(into, index, memory.read_u16(part(block, at)).to_le_bytes());
+    loop {
+        let at = start + index;
+        match &mut into[index..] {
+            [first, second, ..] if at % 2 == 0 => {
+                [*first, *second] = memory.read_u16(part(block, at)).to_le_bytes();
                 index += 2;
             }
-            Unit::Byte => {
-                put(into, index, [memory.read_u8(part(block, at))]);
+            [first, ..] => {
+                *first = memory.read_u8(part(block, at));
                 index += 1;
             }
+            [] => return at,
         }
     }
 }
 
 #[inline(never)]
 fn write_span<M: Memory + ?Sized>(memory: &mut M, block: Block, offset: u16, bytes: &[u8]) {
+    let mut at = offset as usize;
+    let (head, rest) = bytes.split_at(before_words(at, bytes.len()));
+    let (words, tail) = rest.as_chunks::<4>();
+    at = write_short(memory, block, at, head);
+    for word in words {
+        memory.write_u32(part(block, at), u32::from_le_bytes(*word));
+        at += 4;
+    }
+    write_short(memory, block, at, tail);
+}
+
+/// As `read_short`.
+fn write_short<M: Memory + ?Sized>(memory: &mut M, block: Block, start: usize, bytes: &[u8]) -> usize {
     let mut index = 0;
-    while index < bytes.len() {
-        let at = offset as usize + index;
-        match unit(at, bytes.len() - index) {
-            Unit::Word => {
-                memory.write_u32(part(block, at), u32::from_le_bytes([bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3]]));
-                index += 4;
-            }
-            Unit::Half => {
-                memory.write_u16(part(block, at), u16::from_le_bytes([bytes[index], bytes[index + 1]]));
+    loop {
+        let at = start + index;
+        match &bytes[index..] {
+            [first, second, ..] if at % 2 == 0 => {
+                memory.write_u16(part(block, at), u16::from_le_bytes([*first, *second]));
                 index += 2;
             }
-            Unit::Byte => {
-                memory.write_u8(part(block, at), bytes[index]);
+            [first, ..] => {
+                memory.write_u8(part(block, at), *first);
                 index += 1;
             }
+            [] => return at,
         }
     }
 }
