@@ -1,4 +1,4 @@
-use crate::layers::{Block, Change, CommandParameters, DriveProgress, Field, LensControl, LensDriveReplies, LensProbe, ProfileRecord};
+use crate::layers::{AppliedProfile, Block, Change, CommandParameters, DriveProgress, Field, LensControl, LensDriveReplies, LensProbe, ProfileRecord};
 use crate::live::Profile;
 use crate::live_replies::*;
 use crate::replies::{Replies, ReplyCommand as R, Values};
@@ -33,7 +33,7 @@ impl ProfileRecord for Fake {
     fn changed(&mut self, _: RecordHandle, _: Change) -> bool { panic!("the router's replies read no change") }
     fn read_block(&mut self, _: RecordHandle, _: Block, _: &mut [u32]) { panic!("the router's replies read no block") }
     fn write_block(&mut self, _: RecordHandle, _: Block, _: &[u32]) { panic!("the router's replies write no block") }
-    fn clear_selection(&mut self, _: RecordHandle) { panic!("the router's replies clear no selection") }
+    fn mark_applied(&mut self, _: RecordHandle, _: AppliedProfile) { panic!("the router's replies clear no selection") }
     fn select_descriptor(&mut self, _: RecordHandle, _: u32) { panic!("the router's replies select no descriptor") }
     fn set_descriptor_pair(&mut self, _: RecordHandle, _: u32, _: u32) { panic!("the router's replies set no pair") }
     fn notify_selection_owner(&mut self, _: RecordHandle) { panic!("the router's replies notify no owner") }

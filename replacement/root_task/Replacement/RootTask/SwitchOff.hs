@@ -2,6 +2,8 @@
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
   ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, Armed (..), armedFaultChanges, armedTerminalChanges
+  , FullStack (..), fullStackFaultChanges
+  , hasSwitchOff
   ) where
 
 import Control.Monad (forM_, unless)
@@ -57,6 +59,14 @@ tickTail = 0xb287fc
 faultCall, tickCall :: Word32
 faultCall = 0xb25028
 tickCall = 0xb25008
+
+-- | Whether core 0's fault call and its tick enter the path, and its panic entry, body and tick part hold code. The tick enters at the
+-- bank's call, or at the exit when core 1 has its own witness.
+hasSwitchOff :: B.ByteString -> Bool
+hasSwitchOff boot = B.length boot >= 0x1040000
+  && fmap (.&. 0xffffff) (jump faultCall faultEntry) == Right (wordAt boot faultCall .&. 0xffffff)
+  && (fmap (.&. 0xffffff) (jump tickCall tickEntry) == Right (wordAt boot tickCall .&. 0xffffff) || jump tickExit watchedTick == Right (wordAt boot tickExit))
+  && wordAt boot (runStart Entries + 8) `shiftR` 24 == 0xea && wordAt boot (runStart Body) /= 0 && wordAt boot (runStart Ticks) /= 0
 
 -- | Core 1's fault park, core 0's tick exit, and the compares of core 1's leaf and of the shared wait loop.
 core1Park, tickExit, leafCompare, waitCompare :: Word32
@@ -202,6 +212,41 @@ armedFaultChanges armed boot = do
   where
     motorTimeout = 0xff3b3c
     code = 0xb35be0
+
+-- | Whether the full-stack fault finds the shutter's word armed: the switch-off, or the lamp's frame.
+data FullStack = Armed | Unarmed deriving (Eq, Show)
+
+-- | A control over an image of `RootImage.shotChanges`: in place of the timeout handler of motor A, the interrupt stack is
+-- filled down to `0x70000b00`, `sp` stands there, and a load from a no-access region aborts. Region 7 is off once the plain
+-- image is loaded, so stock's setter `0x61c700` puts 4 KiB of it at `0x01450000`.
+fullStackFaultChanges :: FullStack -> B.ByteString -> Either String [Change]
+fullStackFaultChanges armed boot = do
+  toFault <- jump motorTimeout code
+  setRegion <- jump (code + 4 * 5) 0x61c700
+  let arming =
+        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
+        , 0xe5810000, 0xf57ff04f ] -- str r0, [r1]; dsb
+      region =
+        [ 0xe3a00007, 0xe3a02000 .|. 11 -- region 7, 4 KiB
+        , 0xe3001000, 0xe3401145 -- r1 = 0x01450000
+        , 0xe3a03000 -- r3 = 0: no access
+        , setRegion .&. 0xffffff .|. 0xeb000000 -- bl
+        , 0xf57ff04f, 0xf57ff06f ] -- dsb; isb
+      placed = zip [code, code + 4 ..] (region ++ 0xf10c0080 -- cpsid i
+        : [word | armed == Armed, word <- arming] ++
+        [ 0xe1a0000d -- mov r0, sp
+        , 0xe3001b00, 0xe3471000 -- r1 = 0x70000b00
+        , 0xe5201004, 0xe1500001, 0x8afffffc -- str r1, [r0, #-4]!; cmp r0, r1; bhi the store
+        , 0xe1a0d001 -- mov sp, r1
+        , 0xe3a02000, 0xe3402145, 0xe5922000 ]) -- r2 = 0x01450000; ldr r2, [r2]
+  unless (wordAt boot motorTimeout == 0xe92d4800 && wordAt boot faultEntry /= 0) (Left "the image lacks the path or the motor's handler")
+  unless (wordAt boot 0x1964 == 0xe2477c03 && wordAt boot 0x1978 == 0xe2477c01) (Left "abort mode's stack does not start at 0x70000b00")
+  unless (all ((== filler) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+  pure (Change motorTimeout 0xe92d4800 toFault : [Change at filler word | (at, word) <- placed])
+  where
+    motorTimeout = 0xff3b3c
+    code = 0xb35b00
 
 -- | Over an image of `overIdleParkChanges`: the witness's test terminal arms the charger's class before its `svc`. Refused in an
 -- image with charger code, which would act on that word.

@@ -254,8 +254,9 @@ fn the_separate_root_image_admits_a_recorded_half_press_and_refuses_the_capture(
     use crate::{still_sequence, ImgDcOperation as Op, PeerOperation::ImgDc};
     let half_press = [(Op::Request27, 0x3f27), (Op::Request1a, 0x3f1a), (Op::Request1b, 0x3f1b), (Op::Request42, 0x3f42)];
     let full_press = [(Op::Request43, 0x3f43), (Op::Request49, 0x3f49)];
-    for (operation, code) in half_press.into_iter().chain(full_press) {
+    let cleaning = [(Op::Request18, 0x3f18)];
+    for (operation, code) in half_press.into_iter().chain(full_press).chain(cleaning) {
         assert_eq!(stock::peers::operation_code(ImgDc(operation)), code);
-        assert_eq!(still_sequence(ImgDc(operation)), code == 0x3f49, "{code:#x}");
+        assert_eq!(still_sequence(ImgDc(operation)), matches!(code, 0x3f49 | 0x3f18), "{code:#x}");
     }
 }

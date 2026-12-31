@@ -3808,7 +3808,8 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
-  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
+  H.ensure (sha flat == RootImage.rootOneLinkDigest) "the link is not ROOT1's"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"
   H.ensure (("root_record", recordAt, 0x44) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
@@ -3915,14 +3916,96 @@ instance FromJSON ChangedSpans where
     rows <- o .: "changed_spans"
     ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
--- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is the pinned Root link's.
+-- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is ROOT1's link's.
 stageRootSoak :: RootImage.SoakPace -> FilePath -> FilePath -> FilePath -> IO ()
 stageRootSoak pace bootPath sysPath prefix = do
   flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
-  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (sha flat == RootImage.rootOneLinkDigest) "the link is not ROOT1's"
   symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
   let symbol name = (\s -> (F.symbolAddress s, F.symbolSize s)) <$> F.lookupSymbol symbols name
   stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart pace symbol flat) bootPath sysPath
+
+-- | Clears the test terminal's flag in the witness's block, so the image runs until the switch. The twin is the parent.
+stageColdTerminalOff :: FilePath -> FilePath -> IO ()
+stageColdTerminalOff bootPath sysPath =
+  stageColdChanges "cold-terminal-off-sd.json" TwinKeepsParent [] (\boot -> do
+    let at = witnessBlock + 0x0c
+        flags = U.word32At boot (fromIntegral at)
+    unless (flags .&. 4 /= 0) (Left "the image has no test terminal armed")
+    pure ([], [Guards.Change at flags (flags .&. complement 4)])) bootPath sysPath bootPath
+
+-- | An image whose start ends in the fault path's test entry (`RootImage.testStart`). The twin is the parent.
+stageColdRootTestStart :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootTestStart prefix bootPath sysPath = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path the test start enters"
+  stageColdChanges "cold-root-test-start-sd.json" TwinKeepsParent ["link_sha256" .= sha flat]
+    (\boot -> (,) [] <$> RootImage.testStart (flat, \name -> F.symbolAddress <$> F.lookupSymbol symbols name) boot) bootPath sysPath bootPath
+
+-- | Replaces the Root link an image holds by the pinned one. The twin is the parent.
+stageColdRootUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
+  old <- rootLink oldPrefix
+  new <- rootLink newPrefix
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha (fst new) == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
+  constants <- checked (snd new "__root_constants_end")
+  shot <- checked (RootImage.shotOf new)
+  limits <- if shot == RootImage.NoShot then pure [] else (\table -> ["shot_limits" .= shotLimits table]) <$> checked (RootImage.shotTable new)
+  let start = RootImage.imageStart
+      loaded = B.take (fromIntegral (constants - start)) (fst new)
+  stageColdChanges "cold-root-update-sd.json" TwinKeepsParent
+    (limits ++ [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
+    , "shot" .= (case shot of RootImage.NoShot -> "none"; RootImage.CameraShot -> "camera"; RootImage.EmulatorShot -> "emulator" :: String)
+    , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ])
+    (\boot -> (\update stock -> ([], update ++ stock)) <$> RootImage.rootUpdate old new boot <*> RootImage.shotChanges shot boot) bootPath sysPath bootPath
+
+shotLimits :: RootImage.ShotTable -> Value
+shotLimits table = object
+  [ "deadline_us" .= (10000 * RootImage.tableTicks table), "movement_us" .= RootImage.tableMovement table, "longest_drive_us" .= RootImage.tableDrive table
+  , "exposure_us" .= RootImage.tableExposure table, "frame_us" .= RootImage.tableFrame table, "following" .= RootImage.tableFollowing table ]
+
+-- | Prints where the image for the camera and its twin with the emulator's shot differ, and refuses any other difference.
+compareShotTwin :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+compareShotTwin bodyPrefix twinPrefix bodyPath twinPath = do
+  body <- rootLink bodyPrefix
+  twin <- rootLink twinPrefix
+  H.ensure (sha (fst body) == RootImage.linkDigest) "the body's link is not the pinned Root image"
+  bodyBoot <- H.readRegular 0x2000000 bodyPath
+  twinBoot <- H.readRegular 0x2000000 twinPath
+  parts <- checked (RootImage.twinDifferences Layout.imageBase body twin bodyBoot twinBoot)
+  held <- checked (RootImage.shotTable body)
+  sent <- checked (RootImage.shotTable twin)
+  L.putStr (encode (object
+    [ "body_ffboot_sha256" .= sha bodyBoot, "twin_ffboot_sha256" .= sha twinBoot
+    , "differences" .= [object ["part" .= name, "start" .= start, "end" .= end] | (name, start, end) <- parts]
+    , "refused_request_bytes" .= RootImage.refusedBytes held sent, "body_limits" .= shotLimits held, "twin_limits" .= shotLimits sent ]) <> "\n")
+
+-- | Prints the words in which start B, the image with the armed test terminal, differs from its image, and refuses a start B
+-- that is not that image with `SwitchOff.armedTerminalChanges`.
+compareTerminalStart :: FilePath -> FilePath -> IO ()
+compareTerminalStart imagePath terminalPath = do
+  image <- H.readRegular 0x2000000 imagePath
+  terminal <- H.readRegular 0x2000000 terminalPath
+  expected <- terminalChanges image >>= applyGuardChanges image
+  let words' = [at | at <- [0, 4 .. fromIntegral (B.length image) - 4], atOffset image at 4 /= atOffset terminal at 4]
+      others = length [() | (a, b) <- B.zip expected terminal, a /= b]
+  H.ensure (B.length image == B.length terminal && others == 0) (show others ++ " bytes of start B are not the image's with the armed terminal")
+  L.putStr (encode (object
+    [ "ffboot_sha256" .= sha image, "terminal_ffboot_sha256" .= sha terminal
+    , "differences" .= [object ["address" .= at, "image" .= U.word32At image (fromIntegral at), "terminal" .= U.word32At terminal (fromIntegral at)] | at <- words'] ]) <> "\n")
+  where terminalChanges image = withControlMarker image <$> checked (SwitchOff.armedTerminalChanges image)
+
+rootLink :: FilePath -> IO (B.ByteString, String -> Either String Word32)
+rootLink prefix = do
+  bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  pure (bytes, \name -> F.symbolAddress <$> F.lookupSymbol symbols name)
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -4030,12 +4113,15 @@ stageColdNandGuardsControl control = stageChangesControl "cold-nand-guards-contr
 stageColdHelperCheckControl :: Check.Control -> FilePath -> FilePath -> IO ()
 stageColdHelperCheckControl control = stageChangesControl "cold-helper-check-control-sd.json" (Check.controlChanges control)
 
+withControlMarker :: B.ByteString -> [Guards.Change] -> [Guards.Change]
+withControlMarker parent = (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0])
+
 stageChangesControl :: FilePath -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> IO ()
 stageChangesControl reportName changesOf bootPath sysPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  changes <- (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0]) <$> checked (changesOf parent)
+  changes <- withControlMarker parent <$> checked (changesOf parent)
   boot <- applyGuardChanges parent changes
   writeColdStage bootPath sys boot [(reportName, object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
@@ -4439,6 +4525,8 @@ main = getArgs >>= \args -> case args of
   ["cold-switch-off-control", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" (SwitchOff.armedFaultChanges SwitchOff.Shutter) parentBoot parentSys
   ["cold-switch-off-control", "reset", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" (SwitchOff.armedFaultChanges SwitchOff.MotorReset) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock-reset", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLockReset) parentBoot parentSys
+  ["cold-full-stack-control", "armed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Armed) boot sys
+  ["cold-full-stack-control", "unarmed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Unarmed) boot sys
   ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
   ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
@@ -4452,6 +4540,11 @@ main = getArgs >>= \args -> case args of
   ["cold-idle-park-control", "last-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.LastStoreFault) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock-armed", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLockArmed) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
+  ["compare-shot-twin", bodyPrefix, twinPrefix, bodyBoot, twinBoot] -> compareShotTwin bodyPrefix twinPrefix bodyBoot twinBoot
+  ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
+  ["compare-terminal-start", boot, terminalBoot] -> compareTerminalStart boot terminalBoot
+  ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
+  ["cold-root-test-start", prefix, parentBoot, parentSys] -> stageColdRootTestStart prefix parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -4541,6 +4634,12 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
        ,"       stage-root-telemetry cold-switch-off-control [reset] FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry compare-shot-twin BODY_LINK_PREFIX TWIN_LINK_PREFIX BODY_FFBOOT TWIN_FFBOOT"
+      ,"       stage-root-telemetry compare-terminal-start FFBOOT TERMINAL_FFBOOT"
+      ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-full-stack-control (armed | unarmed) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
       ,"       stage-root-telemetry idle-park-check STAGED_FFBOOT FFBOOT"
