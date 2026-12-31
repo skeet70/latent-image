@@ -330,11 +330,13 @@ fn erasing(list: &mut DisplayList, erase: Erase, dialog: PlaybackDialog, file: P
                 PlaybackAction::ErasePicture => Short::default().text("Erase ").text(file.name().as_str()).text("?").into(),
                 PlaybackAction::EraseAll => "Erase all pictures?".into(),
             });
-            line(list, 84, ROW, SECONDARY, match (action, erase.protected) {
-                (PlaybackAction::ErasePicture, _) => file.kind().into(),
-                (PlaybackAction::EraseAll, 0) => counted(erase.wanted, "pictures").into(),
-                (PlaybackAction::EraseAll, _) => Short::default().number(erase.wanted).text(", ").number(erase.protected).text(" stay").into(),
+            line(list, 84, ROW, SECONDARY, match action {
+                PlaybackAction::ErasePicture => file.kind().into(),
+                PlaybackAction::EraseAll => counted(erase.wanted, "pictures").into(),
             });
+            if action == PlaybackAction::EraseAll && erase.protected != 0 {
+                line(list, 108, CAPTION, SECONDARY, counted(erase.protected, "protected").into());
+            }
             button(list, 20, !yes, TEXT, "KEEP");
             button(list, 260, yes, FAULT, "ERASE");
         }

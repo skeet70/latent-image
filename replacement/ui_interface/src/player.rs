@@ -153,9 +153,10 @@ fn histogram(details: u32) -> Option<Samples> {
     if details == 0 {
         return None;
     }
-    // SAFETY: the player keeps the details at this place, four bytes to a count.
-    let counts = unsafe { read_volatile(details as *const [u32; LEVELS]) };
-    let sums: [u32; Samples::COUNT] = core::array::from_fn(|index| counts[index * EACH..][..EACH].iter().fold(0, |sum: u32, count| sum.saturating_add(*count)));
+    let counts = details as *const u32;
+    // SAFETY: the player keeps the 256 counts at this place.
+    let count = |level: usize| unsafe { read_volatile(counts.add(level)) };
+    let sums: [u32; Samples::COUNT] = core::array::from_fn(|index| (index * EACH..(index + 1) * EACH).fold(0, |sum: u32, level| sum.saturating_add(count(level))));
     let most = sums.iter().copied().max().unwrap_or(0).max(1);
     Some(Samples(sums.map(|sum| (u64::from(sum) * 255 / u64::from(most)) as u8)))
 }

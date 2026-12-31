@@ -42,6 +42,13 @@ unsafe extern "C" {
     fn xm1_stock_convert(property: u32, value: u32, from_column: u32, to_column: u32) -> u32;
     static xm1_stock_convert_failed: AtomicU32;
     fn xm1_stock_commit(property: u32, row: u32);
+    /// Copies the live cells to the task that takes the pictures. A photo has the values last published.
+    fn xm1_stock_publish_settings() -> i32;
+    /// Not 0 from a publication to its answer `0x837`, which only the receive at the start of a round of stock's loop
+    /// takes as the end.
+    static xm1_stock_holds_keys: AtomicU8;
+    /// The time to the automatic switch-off begins again.
+    fn xm1_stock_restart_power_off();
     /// Fills the cells from which the setters below take their value.
     fn xm1_stock_set_event(event: u32, value: u32, second: u32, third: u32, trigger: u32);
     fn xm1_stock_may_set_shutter(trigger: u32) -> u32;
@@ -75,6 +82,7 @@ fn commit(change: Change) {
         let row = xm1_stock_convert(property.0.into(), code, 1, 0);
         if xm1_stock_convert_failed.load(Ordering::Relaxed) == 0 {
             xm1_stock_commit(property.0.into(), row);
+            xm1_stock_publish_settings();
         } else {
             count_refusal();
         }
@@ -85,8 +93,11 @@ fn set_picture_shape(size: ImageSize, aspect: Aspect) {
     /// Stock's table `0x7a00cc` holds four aspects for each size, and the first is not in its menu.
     const ASPECTS: u32 = 4;
     let row = u32::from(size.code().0) * ASPECTS + u32::from(aspect.code().0);
-    // SAFETY: stock's menu makes this call in this task.
-    unsafe { xm1_stock_commit(image_size::ID.0.into(), row) };
+    // SAFETY: stock's menu makes these calls in this task.
+    unsafe {
+        xm1_stock_commit(image_size::ID.0.into(), row);
+        xm1_stock_publish_settings();
+    }
 }
 
 pub fn count_refusal() {
@@ -159,6 +170,7 @@ fn set_focus_area(area: FocusArea) {
         xm1_stock_set_focus_column(from_centre(column.code));
         xm1_stock_set_focus_row(from_centre(row.code));
         xm1_stock_set_focus_size(xm1_stock_convert(focus_area_size::ID.0.into(), size.code.0.into(), 1, 3));
+        xm1_stock_publish_settings();
     }
 }
 
@@ -179,6 +191,11 @@ fn set_clock(time: DateTime) {
     }
 }
 
+fn holds_keys() -> bool {
+    // SAFETY: a byte that stock changes in this task.
+    unsafe { xm1_stock_holds_keys.load(Ordering::Relaxed) != 0 }
+}
+
 struct Application {
     gate: Gate,
     /// Codes stock is to get as if a key had posted them.
@@ -192,6 +209,9 @@ impl Application {
     /// Carries out the interface's requests up to the next code for stock.
     fn next_code(&mut self) -> Option<StockCode> {
         loop {
+            if holds_keys() {
+                return None;
+            }
             if let Some(code) = self.due.iter_mut().find_map(Option::take) {
                 return Some(code);
             }
@@ -225,11 +245,16 @@ pub unsafe extern "C" fn xm1_ui_application_receive(request: *const ReceiveReque
     const TAKEN: i32 = -1;
     let application = &mut *(&raw mut APPLICATION);
     let words = &*request;
-    if let Some(StockCode(code)) = application.next_code() {
-        *words.code = code;
-        *words.argument = 0;
-        *words.more = [0; 17];
-        return 0;
+    if !holds_keys() {
+        if let Some(StockCode(code)) = application.next_code() {
+            *words.code = code;
+            *words.argument = 0;
+            *words.more = [0; 17];
+            return 0;
+        }
+        if holds_keys() {
+            return TAKEN;
+        }
     }
     let result = xm1_parent_application_receive(request);
     if result != 0 {
@@ -246,5 +271,9 @@ pub unsafe extern "C" fn xm1_ui_application_receive(request: *const ReceiveReque
         EVENTS.push([code, at]);
         wake_interface();
     }
-    if route.stock { 0 } else { TAKEN }
+    if route.stock {
+        return 0;
+    }
+    xm1_stock_restart_power_off();
+    TAKEN
 }

@@ -27,6 +27,8 @@ interfaceChanges elf parent = do
   parentReceiveWord <- symbolAddress elf "xm1_ui_parent_receive"
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
+  heldReceive <- maybe (Left "the parent's application task has no receive for held keys") Right (branchTarget applicationHeldReceive (wordAt parent applicationHeldReceive))
+  unless (heldReceive == stockApplicationReceive) (Left "the parent's application task does not call stock's receive for held keys")
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
   unless (wordAt parent saclacDispatch == 0xe92d4ff0 || takesShots) (Left "the parent's Root takes the full press and has no capture")
   let hooks = [frame, frame + 4 .. frame + 12]
@@ -39,8 +41,10 @@ interfaceChanges elf parent = do
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application
+  heldCall <- call applicationHeldReceive application
   pure (placed ++ [ Change at (wordAt parent at) word
-                  | (at, word) <- [(frameStep, frameBranch), (interfaceReceive, receiveCall), (applicationReceive, applicationCall)] ])
+                  | (at, word) <- [(frameStep, frameBranch), (interfaceReceive, receiveCall), (applicationReceive, applicationCall)
+                                , (applicationHeldReceive, heldCall)] ])
   where
     inPlace s = E.sectionAddress s >= placeStart && E.sectionAddress s + E.sectionSize s <= placeEnd
     placeStart = 0x12a0000
@@ -49,6 +53,9 @@ interfaceChanges elf parent = do
     interfaceReceive = 0x11090bc
     receiveWord = 0xebd87095 -- bl 0x725318
     applicationReceive = 0xc23214
+    -- The loop's other receive, while stock holds keys back for the tasks that take the pictures.
+    applicationHeldReceive = 0xc22fe0
+    stockApplicationReceive = 0xdb5124
     saclacDispatch = 0xefca6c
     -- Root's image names its capture in 16 characters.
     takesShots = any (\text -> not (B.null (snd (B.breakSubstring text parent)))) ["XM1:shot=camera ", "XM1:shot=emulate"]

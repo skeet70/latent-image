@@ -270,8 +270,8 @@ impl Session {
         if body.restart_needed().is_some() {
             return;
         }
-        if let (Some(controls), Some(playing)) = (&mut self.playback, body.playing()) {
-            if let Some(command) = controls.handle(event.kind, &playing) {
+        if let Some(controls) = &mut self.playback {
+            if let Some(command) = body.playing().and_then(|playing| controls.handle(event.kind, &playing)) {
                 body.request(Request::Player(command));
             }
             return;
@@ -307,6 +307,8 @@ impl Session {
     }
 
     /// `None` while stock is not in playback or no player is there to be told.
+    // Apart from the shooting screen's: the task's stack holds one of the two frames at a time.
+    #[inline(never)]
     fn show_playback(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
         if body.stock_screen() != StockScreen::Playback {
             return None;
@@ -330,6 +332,7 @@ impl Session {
     }
 
     /// `None` where stock's screen belongs on the display.
+    #[inline(never)]
     fn show(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
         self.playback = None;
         let taken = self.held;

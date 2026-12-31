@@ -1,7 +1,7 @@
 .syntax unified
 .arm
 
-@ Published at the frame step 0x6d7920 and at the application task's receive 0xc23214. The memory protection closes the
+@ Published at the frame step 0x6d7920 and at the application task's receives 0xc23214 and 0xc22fe0. The memory protection closes the
 @ unit's place until stock has loaded its images, and both may run before that.
 .macro hook name, target
 .global \name
