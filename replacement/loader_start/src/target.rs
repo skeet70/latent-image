@@ -15,6 +15,7 @@ use crate::{Board, Loader};
 use crate::PrimaryBoard;
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
+use xm1_trace_wire::journal::state::{PAINT, STARTED_IRQ_PAINTED};
 use xm1_trace_wire::witness_progress::{ALIAS, LAMP_LEVEL};
 #[cfg(feature = "domain-a")]
 use xm1_trace_wire::witness_progress::{CORE1_FAULT_STEP, HALF_BIT, LAMP_OWNER, LAMP_OWNER_CORE0, LAMP_STORES};
@@ -44,6 +45,8 @@ const LOADER: Loader = Loader {
     step: if PRIMARY { PRIMARY_STEP } else { PEER_STEP },
 };
 const STARTUP: Startup = LOADER.startup;
+/// Not word-aligned and in device memory, where the R4 faults on every unaligned access (DDI 0363E, "Memory attributes").
+const SYSTEM_STACK: u32 = 0xc000_0002;
 const LAMP_PAD: u32 = 0xfff8_93c0;
 const LAMP_LIT: u32 = 0x0004_0000;
 #[cfg(feature = "domain-a")]
@@ -262,6 +265,13 @@ impl Board for Cpu {
                 options(nostack),
             )
         };
+    }
+
+    #[inline(always)]
+    fn claim_interrupt_stack(&self) {
+        let (low, high) = STARTED_IRQ_PAINTED;
+        for at in (low..high).step_by(4) { store(at, PAINT); }
+        unsafe { asm!("cps #0x1f", "mov sp, {stack}", "cps #0x13", stack = in(reg) SYSTEM_STACK, options(nostack)) };
     }
 
     #[inline(always)]

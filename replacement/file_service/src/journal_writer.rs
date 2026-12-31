@@ -1061,19 +1061,19 @@ fn heap_high() -> u32 {
 }
 
 /// The lowest nonzero word of `[low, high)`, or 0.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
 /// `state::STACKS`. The first generation encoded on a core paints its `state::IRQ_PAINTED`; later ones read it.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn stack_readings() -> [u32; 4] {
     let mut words = [0; 4];
     masked(|| {
         let core = current_core();
         let ticks = &XM1_JOURNAL_WRITER_RECEIPT.irq_paint_tick[core as usize];
-        let (low, high) = STACK_RANGES[0];
+        let (low, high) = state::IRQ_PAINTED;
         let painted = ticks.load(Relaxed);
         let mark = if painted == 0 {
             for at in (low..high).step_by(4) { write_word(at, state::PAINT); }
@@ -1082,7 +1082,7 @@ fn stack_readings() -> [u32; 4] {
         } else {
             (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high)
         };
-        words = [core, mark, ticks.load(Relaxed), lowest_nonzero(STACK_RANGES[1].0, STACK_RANGES[1].1)];
+        words = [core, mark, ticks.load(Relaxed), lowest_nonzero(state::FIQ_SYS_SCANNED.0, state::FIQ_SYS_SCANNED.1)];
     });
     words
 }
@@ -1304,8 +1304,9 @@ fn on_card(generation: u32) { unsafe { xm1_vector_after_write(generation) } }
 #[cfg(not(file_service_vector_switch))]
 fn on_card(_: u32) {}
 
-/// The painted interrupt stack and the scanned rest.
-#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
-const STACK_RANGES: [(u32, u32); 2] = [state::IRQ_PAINTED, state::FIQ_SYS_SCANNED];
+/// `state::STACKS` of an image whose loader paints the stack.
 #[cfg(all(file_service_journal_startup_probe, file_service_started))]
-const STACK_RANGES: [(u32, u32); 2] = [state::STARTED_IRQ_PAINTED, state::STARTED_SYS_SCANNED];
+fn stack_readings() -> [u32; 4] {
+    let (low, high) = state::STARTED_IRQ_PAINTED;
+    [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
+}

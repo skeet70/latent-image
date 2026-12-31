@@ -181,9 +181,10 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
-        /// The same from KD5a on, whose interrupt stack takes in the FIQ stack.
-        pub const STARTED_IRQ_PAINTED: (u32, u32) = (0x7000_0e00, 0x7000_1ffc);
-        pub const STARTED_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_0e00);
+        /// From KD5a on the interrupt stack takes in the FIQ and SYS stacks, and the loader paints it before the first
+        /// interrupt. The third word is then `PAINTED_AT_START`, the fourth 0.
+        pub const STARTED_IRQ_PAINTED: (u32, u32) = (0x7000_0c00, 0x7000_1ffc);
+        pub const PAINTED_AT_START: u32 = u32::MAX;
         /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
         /// and acknowledged sequences, owned frames, wait failures, drain.
         pub const FRAME_RECORD: u32 = 0x300;
