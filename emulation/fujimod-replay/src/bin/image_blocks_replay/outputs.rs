@@ -21,6 +21,7 @@ pub(super) const UNIT: Block = Block {
     record: Some(0x82_0f30),
     calls: &[],
     reply: entered,
+    counts: None,
     silent: &[],
     memory: &[],
     // The session, and stock's two channels, which are the owned unit's too.

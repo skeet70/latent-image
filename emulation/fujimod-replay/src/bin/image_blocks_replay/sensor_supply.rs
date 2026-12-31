@@ -39,6 +39,7 @@ pub(super) const UNIT: Block = Block {
     record: None,
     calls: &[(RUN_LIST, 0), (START_CLOCK, 0), (STOP_CLOCK, 0)],
     reply,
+    counts: None,
     silent: &[],
     memory: &[],
     held: &[],

@@ -24,6 +24,7 @@ pub(super) const UNIT: Block = Block {
     record: Some(0x82_0f88),
     calls: &[],
     reply: entered,
+    counts: None,
     silent: &[],
     memory: &[],
     held: &[(0x82_0f88, &[6, 0x5b, 0xffff, 1])],

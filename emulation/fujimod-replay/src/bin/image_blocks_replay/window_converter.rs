@@ -49,6 +49,7 @@ pub(super) const UNIT: Block = Block {
     record: None,
     calls: &[(TAKE, 1), (GIVE_BACK, 1), (LEVEL, 3), (OPEN_GATE, 1), (CLOSE_GATE, 1), (WRITE_BACK, 2), (ATTACH, 2), (DETACH, 1)],
     reply,
+    counts: None,
     silent: &[],
     // Of stock's gate record the second word, whether it is open, has no reader.
     memory: &[(0x14c_e454, 68), (0x89_f740, 4)],

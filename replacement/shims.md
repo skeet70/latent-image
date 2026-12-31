@@ -98,6 +98,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
 | `//replacement/development_drivers:in-place-image` | Production | development_drivers | 1 | reported |
+| `//replacement/timer_channels:in-place-image` | Production | timer_channels | 2 | reported |
 | `//replacement/window_converter:in-place-image` | Production | window_converter | 2 | reported |
 | `//replacement/witness:idle-park` | Production | witness | 1 | reported |
 | `//replacement/witness:witness-check` | Production | witness | 7 | reported |
@@ -1791,6 +1792,17 @@ Classification: `linked`. [Declarations](time_services/shims.json).
 | Diagnostic and callback words in `time_services/src/stock.rs` | trampoline into retained stock | diagnostic 0x726c74 and callbacks supplied by retained consumers | partly | every supplying consumer and the diagnostic service are owned in the linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 1 definite references) |
 | Stock memory in `time_services/src/stock.rs` | guest-memory layout view | interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c | partly | no retained code reads these words and the retained allocator no longer holds the handle tables | required | unestablished | `//replacement/time_services:in-place-image` (Layout, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 0 symbols, 13 definite references) |
+
+## timer_channels
+
+The pulse unit at `0xfffa9000` and the periodic timers at `0xfff91000`.
+
+Classification: `linked`. [Declarations](timer_channels/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_timer_channels_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's flash driver, lens waits and pulse services in image 4, NAND's wait 0x6f1440, `replacement/lamps` and `replacement/time_services` | partly | the owners of the channels link the driver | required | unestablished | `//replacement/timer_channels:in-place-image` (Export, 14 symbols, 0 definite references) |
+| The critical section, the handle allocator and the interrupt attachment in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20 | partly | the driver links the kernel and the time services | required | unestablished | `//replacement/timer_channels:in-place-image` (Import, 5 symbols, 0 definite references) |
 
 ## trace
 

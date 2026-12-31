@@ -30,6 +30,7 @@ pub(super) const BLOCK: Block = Block {
     record: Some(0x82_0f40),
     calls: &[],
     reply: entered,
+    counts: None,
     silent: &[],
     memory: &[],
     held: &[(0x82_0f40, &[6, 0x5b, 0xffff, 1])],

@@ -1,0 +1,74 @@
+{
+  "unit": "timer_channels",
+  "summary": "The pulse unit at `0xfffa9000` and the periodic timers at `0xfff91000`.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "timer-channels-01",
+      "shim": "The `xm1_timer_channels_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's flash driver, lens waits and pulse services in image 4, NAND's wait 0x6f1440, `replacement/lamps` and `replacement/time_services`",
+      "owned": "partly",
+      "removal": "the owners of the channels link the driver",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/timer_channels:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_timer_channels_acquire_periodic",
+            "xm1_timer_channels_acquire_pulse",
+            "xm1_timer_channels_interrupt_0",
+            "xm1_timer_channels_interrupt_1",
+            "xm1_timer_channels_interrupt_2",
+            "xm1_timer_channels_interrupt_3",
+            "xm1_timer_channels_release_periodic",
+            "xm1_timer_channels_release_pulse",
+            "xm1_timer_channels_start_interval",
+            "xm1_timer_channels_start_periodic",
+            "xm1_timer_channels_start_train",
+            "xm1_timer_channels_start_wave",
+            "xm1_timer_channels_stop_periodic",
+            "xm1_timer_channels_stop_pulse"
+          ],
+          "contract": "replacement/timer_channels/in-place.ld",
+          "requirement": "Every entry callers branch to, with stock's arguments, results and error codes; -30 for an inverted output, a group of channels and a wave of another form than stock's one caller builds."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "timer-channels-02",
+      "shim": "The critical section, the handle allocator and the interrupt attachment in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20",
+      "owned": "partly",
+      "removal": "the driver links the kernel and the time services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/timer_channels:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_timer_channels_allocate_handle",
+            "xm1_timer_channels_attach_interrupt",
+            "xm1_timer_channels_detach_interrupt",
+            "xm1_timer_channels_enter_critical",
+            "xm1_timer_channels_leave_critical"
+          ],
+          "contract": "replacement/timer_channels/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
