@@ -4254,6 +4254,7 @@ haskell_binary(
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
         "//replacement/modal_runtime:task-records-lib",
+        "//replacement/root_task:read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
