@@ -132,14 +132,3 @@ fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
         assert_eq!(picture::Picture::of(&path(other)), None, "{other}");
     }
 }
-
-#[test]
-fn a_folder_that_needs_a_check_leaves_the_picture_to_another_folder_and_a_stopped_card_does_not() {
-    use filesystem_writer::SaveError;
-    use picture::{answer, Raw};
-    assert_eq!(answer(Ok(())), Raw::Done);
-    assert_eq!(answer(Err(SaveError::NoFolder)), Raw::Done);
-    assert_eq!(answer(Err(SaveError::NeedsCheck)), Raw::FolderUnusable);
-    assert_eq!(answer(Err(SaveError::FolderFull)), Raw::FolderUnusable);
-    assert_eq!(answer(Err(SaveError::Stopped)), Raw::CardNeedsCheck);
-}

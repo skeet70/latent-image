@@ -84,8 +84,8 @@ struct Run { first: Cluster, count: u32 }
 pub const MAX_RUNS: usize = 512;
 /// Entries of one table sector on FAT32.
 const BATCH: usize = 128;
-/// Bounds one transfer.
-const MAX_SECTORS: usize = 128;
+/// Between two transfers the card's stop and removal are looked at. The camera's driver splits at the same length.
+const MAX_SECTORS: usize = 2048;
 /// FAT's limit for a folder.
 const MAX_FOLDER_BYTES: u64 = 65536 * ENTRY as u64;
 
@@ -96,6 +96,8 @@ struct Open {
     place: EntryLocation,
     free: FreeClusters,
     runs: usize,
+    /// Bytes of the clusters in the runs.
+    room: u64,
     size: u64,
     limit: Option<u32>,
     /// The first error. The picture then gets no name.
@@ -151,7 +153,7 @@ impl PictureWriter {
             Some(place) => place,
             None => self.grow(card, &layout, insertions, found.last.ok_or(SaveError::FolderFull)?, &mut free)?,
         };
-        self.open = Some(Open { layout, insertions, name: found.name, place, free, runs: 0, size: 0, limit: None, failed: None });
+        self.open = Some(Open { layout, insertions, name: found.name, place, free, runs: 0, room: 0, size: 0, limit: None, failed: None });
         Ok(())
     }
 
@@ -234,7 +236,7 @@ impl PictureWriter {
     /// Fills a free cluster with `entries` and zeros.
     fn fill(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, cluster: Cluster, entries: &[[u8; ENTRY]]) -> Result<Sector, SaveError> {
         let first = cluster_sector(layout, cluster).map_err(|error| catalog_error(card, insertions, error))?;
-        let mut permitted = Permitted::new(card, layout, Permit::Cluster(cluster), insertions, &mut self.compared);
+        let mut permitted = Permitted::new(card, layout, Permit::Clusters { first: cluster, count: 1 }, insertions, &mut self.compared);
         for sector in 0..u32::from(layout.cluster_sectors) {
             self.tail.fill(0);
             if sector == 0 { for (place, entry) in self.tail.chunks_exact_mut(ENTRY).zip(entries) { place.copy_from_slice(entry); } }
@@ -275,7 +277,6 @@ impl PictureWriter {
     fn append(&mut self, card: &mut impl Card, mut input: &[u8]) -> Result<(), SaveError> {
         let file = self.open.as_mut().ok_or(SaveError::NotOpen)?;
         if file.size + input.len() as u64 > u64::from(u32::MAX) { return Err(SaveError::Full); }
-        let cluster_bytes = u64::from(file.layout.cluster_sectors) * SECTOR as u64;
         while !input.is_empty() {
             let held = (file.size % SECTOR as u64) as usize;
             if held != 0 || input.len() < SECTOR {
@@ -288,9 +289,8 @@ impl PictureWriter {
                 file.size += count as u64;
                 continue;
             }
-            let room = (cluster_bytes - file.size % cluster_bytes) as usize;
-            let count = (input.len() / SECTOR * SECTOR).min(room).min(MAX_SECTORS * SECTOR);
-            put(file, &mut self.runs, card, &mut self.pages, &mut self.compared, file.size, &input[..count])?;
+            let whole = (input.len() / SECTOR).min(MAX_SECTORS) * SECTOR;
+            let count = put(file, &mut self.runs, card, &mut self.pages, &mut self.compared, file.size, &input[..whole])?;
             input = &input[count..];
             file.size += count as u64;
         }
@@ -450,25 +450,41 @@ fn next_free(card: &mut impl Card, layout: &Layout, insertions: Insertions, free
     }
 }
 
-/// Writes whole sectors at the picture's byte `at`, into its last cluster or into the next free one.
-fn put(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages: &mut TablePages, compared: &mut Compared, at: u64, bytes: &[u8]) -> Result<(), SaveError> {
+/// Writes whole sectors at the picture's byte `at`, as many as lie in one piece on the card, and says how many bytes went.
+fn put(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages: &mut TablePages, compared: &mut Compared, at: u64, bytes: &[u8]) -> Result<usize, SaveError> {
     let cluster_bytes = u64::from(file.layout.cluster_sectors) * SECTOR as u64;
-    if at % cluster_bytes == 0 {
-        let cluster = next_free(card, &file.layout, file.insertions, &mut file.free, pages)?;
-        match file.runs.checked_sub(1).map(|last| &mut runs[last]) {
-            Some(run) if run.first.0 + run.count == cluster.0 => run.count += 1,
-            _ => {
-                *runs.get_mut(file.runs).ok_or(SaveError::Fragmented)? = Run { first: cluster, count: 1 };
-                file.runs += 1;
-            }
+    if at == file.room { take(file, runs, card, pages)?; }
+    let run = file.runs - 1;
+    let start = file.room - u64::from(runs[run].count) * cluster_bytes;
+    let wanted = at + bytes.len() as u64;
+    let mut end = file.room;
+    while end < wanted {
+        take(file, runs, card, pages)?;
+        // The new cluster lies elsewhere and is the next call's.
+        if file.runs - 1 != run { break; }
+        end = file.room;
+    }
+    let Run { first, count } = runs[run];
+    let count_bytes = (end.min(wanted) - at) as usize;
+    let sector = cluster_sector(&file.layout, first).map_err(|error| catalog_error(card, file.insertions, error))?;
+    let sector = Sector(sector.0 + ((at - start) / SECTOR as u64) as u32);
+    let written = Permitted::new(card, &file.layout, Permit::Clusters { first, count }, file.insertions, compared).write(sector, &bytes[..count_bytes]);
+    written.map_err(|_| write_error(card, file.insertions))?;
+    Ok(count_bytes)
+}
+
+/// The next free cluster, for the picture.
+fn take(file: &mut Open, runs: &mut [Run; MAX_RUNS], card: &mut impl Card, pages: &mut TablePages) -> Result<(), SaveError> {
+    let cluster = next_free(card, &file.layout, file.insertions, &mut file.free, pages)?;
+    match file.runs.checked_sub(1).map(|last| &mut runs[last]) {
+        Some(run) if run.first.0 + run.count == cluster.0 => run.count += 1,
+        _ => {
+            *runs.get_mut(file.runs).ok_or(SaveError::Fragmented)? = Run { first: cluster, count: 1 };
+            file.runs += 1;
         }
     }
-    let run = runs[file.runs - 1];
-    let cluster = Cluster(run.first.0 + run.count - 1);
-    let first = cluster_sector(&file.layout, cluster).map_err(|error| catalog_error(card, file.insertions, error))?;
-    let sector = Sector(first.0 + (at % cluster_bytes / SECTOR as u64) as u32);
-    let written = Permitted::new(card, &file.layout, Permit::Cluster(cluster), file.insertions, compared).write(sector, bytes);
-    written.map_err(|_| write_error(card, file.insertions))
+    file.room += u64::from(file.layout.cluster_sectors) * SECTOR as u64;
+    Ok(())
 }
 
 /// `DSCF0001.RAF` for `DSCF0001 JPG` and the reverse.

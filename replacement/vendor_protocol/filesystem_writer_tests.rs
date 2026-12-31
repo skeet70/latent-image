@@ -67,7 +67,7 @@ fn a_picture_of_any_size_in_any_pieces_reads_back() {
 }
 
 #[test]
-fn a_chain_over_a_table_sectors_edge_costs_one_write_per_sector_and_table() {
+fn a_picture_costs_one_write_per_piece_of_the_card_and_per_table_sector() {
     for (kind, entries) in KINDS.into_iter().zip([342, 256, 128]) {
         let (start, layout) = card(kind);
         let mut card = start.clone();
@@ -77,9 +77,10 @@ fn a_chain_over_a_table_sectors_edge_costs_one_write_per_sector_and_table() {
         let data = picture((within + 3) * cluster);
         let mut io = Medium::new(&mut card, None);
         save(&mut io, layout, "DSCF0102.JPG", &data, data.len()).unwrap();
+        let pieces = 1 + free[..within + 3].windows(2).filter(|pair| pair[0] + 1 != pair[1]).count();
         // Entry 341 of FAT12 lies in both sectors.
         let table_sectors = within.div_ceil(BATCH) + 1 + usize::from(kind == CardKind::Fat12);
-        assert_eq!(io.writes, within + 3 + 2 * table_sectors + 1, "{kind:?}");
+        assert_eq!(io.writes, pieces + 2 * table_sectors + 1, "{kind:?}");
         assert_eq!(content(&card, layout, &found(&card, layout, "DSCF0102.JPG").unwrap()), data, "{kind:?}");
     }
 }

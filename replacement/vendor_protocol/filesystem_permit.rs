@@ -63,8 +63,8 @@ pub enum Permit<'a> {
     Hint { sector: Sector },
     /// These entries in both tables, from their old values.
     Table(&'a [TableEdit]),
-    /// Anything in the sectors of a cluster that no file owns.
-    Cluster(Cluster),
+    /// Anything in the sectors of clusters in a row that no file owns.
+    Clusters { first: Cluster, count: u32 },
 }
 
 impl Permit<'_> {
@@ -96,9 +96,11 @@ impl Permit<'_> {
     }
 
     fn holds_whole(&self, layout: &Layout, first: Sector, bytes: usize) -> bool {
-        let Self::Cluster(cluster) = *self else { return false };
+        let Self::Clusters { first: cluster, count } = *self else { return false };
+        let Some(last) = count.checked_sub(1).and_then(|more| cluster.0.checked_add(more)) else { return false };
         let sectors = (bytes / SECTOR) as u32;
-        cluster_sector(layout, cluster).is_ok_and(|start| start <= first && first.0 - start.0 + sectors <= u32::from(layout.cluster_sectors))
+        cluster_sector(layout, Cluster(last)).is_ok()
+            && cluster_sector(layout, cluster).is_ok_and(|start| start <= first && first.0 - start.0 + sectors <= count * u32::from(layout.cluster_sectors))
     }
 }
 
@@ -148,7 +150,7 @@ impl<'a, C: Card> Permitted<'a, C> {
         Self { card, layout, permit, insertions, pages, written: None, failed: false }
     }
 
-    /// The last sector written, read from the card again. Not for [`Permit::Cluster`].
+    /// The last sector written, read from the card again. Not for [`Permit::Clusters`].
     pub fn holds(&mut self, page: &mut Page) -> Holds {
         let Some(sector) = self.written else { return if self.card.insertions() == self.insertions { Holds::Old } else { Holds::Gone } };
         let read = self.card.read(sector, page);

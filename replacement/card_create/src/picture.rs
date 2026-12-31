@@ -1,8 +1,6 @@
-//! Which files the owned writer takes, and its errors in stock's numbers.
+//! Which files the owned writer takes, and stock's numbers for its results.
 
 use crate::below_dcim;
-use crate::filesystem_mount::MountError;
-use crate::filesystem_writer::SaveError;
 
 /// What the file service hands an open.
 pub type OpenPath = [u8; 48];
@@ -70,41 +68,4 @@ pub enum Raw {
     CardNeedsCheck = 40,
     /// Another folder can take the picture.
     FolderUnusable = 41,
-}
-
-impl From<SaveError> for Raw {
-    fn from(error: SaveError) -> Self {
-        match error {
-            SaveError::Stopped | SaveError::NeedsCheck => Self::CardNeedsCheck,
-            SaveError::Busy => Self::TooManyOpen,
-            SaveError::NotOpen => Self::NotOpen,
-            SaveError::NameTaken => Self::NameTaken,
-            SaveError::NoFolder => Self::NoFolder,
-            SaveError::FolderFull => Self::FolderUnusable,
-            SaveError::Unsupported => Self::BadArgument,
-            SaveError::Full | SaveError::Fragmented => Self::CardFull,
-            SaveError::CardChanged => Self::NoCard,
-            SaveError::Read => Self::ReadFailed,
-            SaveError::Write => Self::WriteFailed,
-        }
-    }
-}
-impl From<MountError> for Raw {
-    fn from(error: MountError) -> Self {
-        match error {
-            MountError::Io(_) => Self::ReadFailed,
-            MountError::Unformatted => Self::Unformatted,
-            MountError::Unsupported => Self::BadArgument,
-            MountError::Inconsistent | MountError::Changed => Self::CardNeedsCheck,
-        }
-    }
-}
-
-/// The answer to the question before a shot. A folder that needs a check does not keep the picture from another folder.
-pub fn answer(checked: Result<(), SaveError>) -> Raw {
-    match checked {
-        Ok(()) | Err(SaveError::NoFolder) => Raw::Done,
-        Err(SaveError::NeedsCheck) => Raw::FolderUnusable,
-        Err(error) => error.into(),
-    }
 }

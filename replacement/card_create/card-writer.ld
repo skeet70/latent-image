@@ -14,6 +14,13 @@ picture_write_caches = 0x720db8;
 picture_drop_cache = 0x720064;
 picture_now = 0x7022ec;
 picture_time_of = 0x70220c;
+picture_stock_write_rest = 0x6ff004;
+picture_stock_seek_rest = 0x6ff13c;
+picture_stock_close_entry_rest = 0x6ffb14;
+picture_stock_close_named_rest = 0x6ffdd0;
+picture_stock_close_rest = 0x6ffff8;
+picture_stock_release_rest = 0x703f98;
+picture_card_start_rest = 0x6faa3c;
 SECTIONS {
   .at_6faa38 0x6faa38 : { KEEP(*(.entry.6faa38)) }
   .at_6ff000 0x6ff000 : { KEEP(*(.entry.6ff000)) }

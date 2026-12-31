@@ -7,7 +7,8 @@ use crate::filesystem_mount::mount;
 use crate::filesystem_permit::{Card, CardStop, Insertions};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_writer::{PictureWriter, SaveError, Stamp};
-use crate::picture::{answer, OpenPath, Picture, Raw};
+use crate::filesystem_mount::MountError;
+use crate::picture::{OpenPath, Picture, Raw};
 use crate::{creates, stock, Stem};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
@@ -407,5 +408,42 @@ fn check(volume: Volume, picture: Picture<'_>) -> Raw {
     match mounted(&mut card) {
         Ok((insertions, layout)) => answer(writer.check(&mut card, insertions, layout, picture.folder_path, picture.name)),
         Err(raw) => raw,
+    }
+}
+
+impl From<SaveError> for Raw {
+    fn from(error: SaveError) -> Self {
+        match error {
+            SaveError::Stopped | SaveError::NeedsCheck => Self::CardNeedsCheck,
+            SaveError::Busy => Self::TooManyOpen,
+            SaveError::NotOpen => Self::NotOpen,
+            SaveError::NameTaken => Self::NameTaken,
+            SaveError::NoFolder => Self::NoFolder,
+            SaveError::FolderFull => Self::FolderUnusable,
+            SaveError::Unsupported => Self::BadArgument,
+            SaveError::Full | SaveError::Fragmented => Self::CardFull,
+            SaveError::CardChanged => Self::NoCard,
+            SaveError::Read => Self::ReadFailed,
+            SaveError::Write => Self::WriteFailed,
+        }
+    }
+}
+impl From<MountError> for Raw {
+    fn from(error: MountError) -> Self {
+        match error {
+            MountError::Io(_) => Self::ReadFailed,
+            MountError::Unformatted => Self::Unformatted,
+            MountError::Unsupported => Self::BadArgument,
+            MountError::Inconsistent | MountError::Changed => Self::CardNeedsCheck,
+        }
+    }
+}
+
+/// The answer to the question before a shot. A folder that needs a check does not keep the picture from another folder.
+fn answer(checked: Result<(), SaveError>) -> Raw {
+    match checked {
+        Ok(()) | Err(SaveError::NoFolder) => Raw::Done,
+        Err(SaveError::NeedsCheck) => Raw::FolderUnusable,
+        Err(error) => error.into(),
     }
 }

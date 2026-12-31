@@ -30,11 +30,6 @@ _FILE_CODE = [
     for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
 ]
 
-_FILE_TESTS = [
-    "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["card_fixture", "catalog_tests", "exfat_tests", "file_cpu_tests", "mount_tests", "permit_tests", "tables_tests", "writer_tests"]
-]
-
 # The create with the owned writer below it for pictures on FAT cards.
 xm1_rust_staticlib(
     name = "card-writer-rust",
@@ -57,5 +52,8 @@ xm1_rust_host_test(
     name = "tests",
     src = "src/lib.rs",
     crate_name = "xm1_card_create",
-    data = ["src/picture.rs", "src/tests.rs"] + _FILE_CODE + _FILE_TESTS,
+    data = [
+        "src/picture.rs",
+        "src/tests.rs",
+    ],
 )

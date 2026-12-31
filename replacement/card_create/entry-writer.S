@@ -20,7 +20,7 @@
 .section .text.create_search_calls_exfat,"ax",%progbits
     bl xm1_create_search_exfat
 
-@ The instruction each branch replaces, then stock's function.
+@ The instruction each branch replaces, then stock's function. The assembler takes a bare number after b as an offset, so the targets are the linker's symbols.
 .macro stock name, rest, first:vararg
 .section .text.\name,"ax",%progbits
 .global \name
@@ -31,12 +31,12 @@
 .size \name, .-\name
 .endm
     stock create_stock_open, create_stock_open_rest, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
-    stock picture_stock_write, 0x6ff004, push {r4, r5, r6, r7, r11, lr}
-    stock picture_stock_seek, 0x6ff13c, push {r4, r5, r6, r7, r11, lr}
-    stock picture_stock_close_entry, 0x6ffb14, push {r4, r5, r6, r7, r8, r11, lr}
-    stock picture_stock_close_named, 0x6ffdd0, push {r4, r5, r6, r7, r8, r11, lr}
-    stock picture_stock_close, 0x6ffff8, push {r4, r5, r6, r11, lr}
-    stock picture_stock_release, 0x703f98, str r11, [sp, #-4]!
+    stock picture_stock_write, picture_stock_write_rest, push {r4, r5, r6, r7, r11, lr}
+    stock picture_stock_seek, picture_stock_seek_rest, push {r4, r5, r6, r7, r11, lr}
+    stock picture_stock_close_entry, picture_stock_close_entry_rest, push {r4, r5, r6, r7, r8, r11, lr}
+    stock picture_stock_close_named, picture_stock_close_named_rest, push {r4, r5, r6, r7, r8, r11, lr}
+    stock picture_stock_close, picture_stock_close_rest, push {r4, r5, r6, r11, lr}
+    stock picture_stock_release, picture_stock_release_rest, str r11, [sp, #-4]!
 
 .section .text.picture_card_starts,"ax",%progbits
 .type picture_card_starts,%function
@@ -45,5 +45,5 @@ picture_card_starts:
     bl xm1_picture_card_starts
     pop {r0, r1, r2, r3, r4, lr}
     push {r4, r5, r6, r7, r11, lr}
-    b 0x6faa3c
+    b picture_card_start_rest
 .size picture_card_starts, .-picture_card_starts

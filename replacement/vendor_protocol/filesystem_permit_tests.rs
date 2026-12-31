@@ -39,9 +39,9 @@ fn a_permit_lets_its_own_bytes_through_and_no_other() {
 
         let cluster = Cluster(free_clusters(&card, &layout)[0]);
         let data = cluster_sector(&layout, cluster).unwrap();
-        assert!(lets(&card, &layout, Permit::Cluster(cluster), data, |page| page.fill(1)));
+        assert!(lets(&card, &layout, Permit::Clusters { first: cluster, count: 1 }, data, |page| page.fill(1)));
         for sector in [Sector(data.0 - 1), Sector(data.0 + u32::from(layout.cluster_sectors))] {
-            assert!(!lets(&card, &layout, Permit::Cluster(cluster), sector, |page| page.fill(1)));
+            assert!(!lets(&card, &layout, Permit::Clusters { first: cluster, count: 1 }, sector, |page| page.fill(1)));
         }
         let edits = [TableEdit { cluster, from: 0, value: 1 }];
         assert!(!lets(&card, &layout, Permit::Table(&edits), layout.fat_start, |page| page[SECTOR - 1] ^= 1));
@@ -56,16 +56,16 @@ fn nothing_is_written_after_a_stop_with_another_card_or_outside_the_volume() {
     let data = cluster_sector(&layout, cluster).unwrap();
     let mut io = Medium::new(&mut card, None);
     let mut write = |io: &mut Medium<'_>, layout: &Layout, permit, sector| Permitted::new(io, layout, permit, CARD, &mut Compared::new()).write(sector, &[1; SECTOR]).is_ok();
-    assert!(write(&mut io, &layout, Permit::Cluster(cluster), data));
+    assert!(write(&mut io, &layout, Permit::Clusters { first: cluster, count: 1 }, data));
     let low = Layout { data_start: Sector(100), ..layout };
-    assert!(!write(&mut io, &low, Permit::Cluster(Cluster(2)), Sector(100)));
+    assert!(!write(&mut io, &low, Permit::Clusters { first: Cluster(2), count: 1 }, Sector(100)));
     let short = Layout { volume_sectors: SectorCount(data.0 - layout.partition.0), ..layout };
-    assert!(!write(&mut io, &short, Permit::Cluster(cluster), data));
+    assert!(!write(&mut io, &short, Permit::Clusters { first: cluster, count: 1 }, data));
     io.insertions = 2;
-    assert!(!write(&mut io, &layout, Permit::Cluster(cluster), data));
+    assert!(!write(&mut io, &layout, Permit::Clusters { first: cluster, count: 1 }, data));
     io.insertions = 1;
     io.stop.set(Cause::Folder);
     io.stop.set(Cause::Table);
     assert_eq!(io.stop, CardStop(Cause::Folder as u32));
-    assert!(!write(&mut io, &layout, Permit::Cluster(cluster), data));
+    assert!(!write(&mut io, &layout, Permit::Clusters { first: cluster, count: 1 }, data));
 }

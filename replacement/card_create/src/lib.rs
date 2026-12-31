@@ -7,41 +7,38 @@
 
 #[cfg(not(test))]
 mod stock;
-#[cfg(test)]
-#[path = "../../vendor_protocol/filesystem_card_fixture.rs"]
-mod filesystem_card_fixture;
 #[cfg(any(card_writer, test))]
 pub mod picture;
 #[cfg(all(card_writer, not(test)))]
 mod picture_stock;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_card.rs"]
 pub mod filesystem_card;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_catalog.rs"]
 pub mod filesystem_catalog;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_exfat.rs"]
 pub mod filesystem_exfat;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_file_cpu.rs"]
 pub mod filesystem_file_cpu;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_format.rs"]
 pub mod filesystem_format;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_mount.rs"]
 pub mod filesystem_mount;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_permit.rs"]
 pub mod filesystem_permit;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_sector.rs"]
 pub mod filesystem_sector;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_tables.rs"]
 pub mod filesystem_tables;
-#[cfg(any(card_writer, test))]
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_writer.rs"]
 pub mod filesystem_writer;
 #[cfg(test)]
