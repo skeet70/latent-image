@@ -28,6 +28,9 @@ struct Film {
     tags: Vec<u8>,
     has_last_part: bool,
     thumbnail: Vec<u8>,
+    /// Pictures, and what the screen is told: 0 as asked, 1 card full.
+    limit: u32,
+    told: u32,
 }
 impl Film { fn sound_bytes(&self) -> usize { self.sounds[0].len() } }
 struct Clip { sets: Vec<u8>, pictures: Vec<Vec<u8>>, sounds: Vec<Vec<u8>>, data: Vec<u8> }
@@ -445,14 +448,17 @@ fn record<'a>(film: &'a Film, stock: &'a Stock, owned: &'a Stock) -> [Side<'a>; 
         machine.set_register(BANK_CONTROL, 0);
         side.show_position();
         let clips = machine.words(ENDED + 4, 1)[0];
+        machine.write_words(LAST_PICTURE, &[film.limit]);
         side.record();
-        assert!(is_stock || machine.words(ENDED, 2) == [0, clips + 1], "the screen is told {:?}", machine.words(ENDED, 2));
+        assert!(is_stock || machine.words(ENDED, 2) == [film.told, clips + 1], "the screen is told {:?}", machine.words(ENDED, 2));
         side
     })
 }
 
 /// Our words for the screen: ended as asked, and once more.
 const ENDED: u32 = 0x006e_b120;
+/// The recording task's: the picture after which the clip ends.
+const LAST_PICTURE: u32 = 0x0157_bdf0 + 0x81d8;
 
 fn requests(side: Side) -> Requests {
     let answers = side.answers.iter().map(|(name, status)| vec![name.len() as u32, *status]);
@@ -473,6 +479,8 @@ fn clip(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
         codes_behind_the_end: random.within(0, 2) == 1,
         sets: CLIP.sets.clone(),
         pictures: CLIP.pictures[..seconds * PICTURES].to_vec(),
+        limit: (seconds * PICTURES) as u32,
+        told: 1,
         sounds: CLIP.sounds[..seconds].to_vec(),
         tags: bytes(random, 4 * TAG_PART_BYTES),
         has_last_part: random.within(0, 2) == 1,
@@ -501,6 +509,8 @@ fn format(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
         bank_bytes: 0x100 * random.within(0x200, 0x1001) as usize,
         codes_behind_the_end: random.within(0, 2) == 1,
         sets: CLIP.sets.clone(),
+        limit: count + rate as u32,
+        told: 0,
         pictures: (0..count).map(|index| picture(index, random.within(1, largest))).collect(),
         sounds: (0..count.div_ceil(rate as u32)).map(|second| (0..sound_bytes).map(|at| (at as u32 / 5 + 31 * second) as u8).collect()).collect(),
         tags: bytes(random, 4 * TAG_PART_BYTES),

@@ -19,6 +19,8 @@ const SLOTS: usize = 8;
 const RING: Ring = Ring { at: BusAddress(0x4780_0000), slot_bytes: 8 << 20 };
 /// The sound's place while no buffer is named.
 const SPILL: Part = Part { at: BusAddress(0x4733_5200), bytes: 2048 };
+/// The recording task's: the picture after which the clip ends.
+const LAST_PICTURE: u32 = 0x0157_bdf0 + 0x81d8;
 const TICK_MILLISECONDS: u32 = 100;
 /// More than the 200 ms of a picture and the 150 ms of a piece.
 const MOST_SILENT_TICKS: u32 = 3;
@@ -67,9 +69,15 @@ static STATES: States = States([REACTIONS.as_ptr()]);
 enum Told { AsAsked = 0, CardFull = 1, LongestClip = 2, CardTooSlow = 3, Fault = 4 }
 
 impl Told {
-    const fn of(end: End) -> Self {
+    const fn of(end: End, limit: Limit) -> Self {
         match end {
-            End::Button | End::Play | End::LowBattery | End::SwitchOff => Self::AsAsked,
+            // The recording task ends a clip at its limit with the same stop as after the button.
+            End::Button => match limit {
+                Limit::NotReached => Self::AsAsked,
+                Limit::Card => Self::CardFull,
+                Limit::LongestClip => Self::LongestClip,
+            },
+            End::Play | End::LowBattery | End::SwitchOff => Self::AsAsked,
             End::CardFull => Self::CardFull,
             End::TimeLimit => Self::LongestClip,
             End::CardTooSlow => Self::CardTooSlow,
@@ -78,6 +86,10 @@ impl Told {
     }
 }
 
+/// The recording task's limit is the shorter of the longest clip and what the card had room for at the start.
+#[derive(Clone, Copy)]
+enum Limit { NotReached, Card, LongestClip }
+
 /// The last clip's [`Told`] and the number of clips since the start. The number changes last.
 #[repr(C)]
 struct Ended { why: Told, clips: u32 }
@@ -85,16 +97,25 @@ struct Ended { why: Told, clips: u32 }
 #[link_section = ".data.ended"]
 static mut xm1_movie_task_ended: Ended = Ended { why: Told::AsAsked, clips: 0 };
 
-fn tell(end: End) {
+fn tell(why: Told) {
     unsafe {
         let ended = addr_of_mut!(xm1_movie_task_ended);
-        addr_of_mut!((*ended).why).write_volatile(Told::of(end));
+        addr_of_mut!((*ended).why).write_volatile(why);
         let clips = addr_of_mut!((*ended).clips);
         clips.write_volatile(clips.read_volatile().wrapping_add(1));
     }
 }
 
-struct Running { task: Task<'static, Camera, SLOTS>, engine_silent: u32, sound_silent: u32, timer: u32 }
+struct Running {
+    task: Task<'static, Camera, SLOTS>,
+    engine_silent: u32,
+    sound_silent: u32,
+    timer: u32,
+    /// So far, up to the recording task's limit, and of the longest clip.
+    pictures: u32,
+    limit: u32,
+    longest: u32,
+}
 #[link_section = ".data.state"]
 static mut RUNNING: MaybeUninit<Running> = MaybeUninit::uninit();
 #[link_section = ".data.state"]
@@ -147,21 +168,36 @@ unsafe extern "C" fn receive(machine: *const Machine) {
         xm1_stock_timer_cancel(running.timer);
         devices::power_off();
         xm1_stock_machine_leave(MACHINE);
-        tell(running.task.end());
+        tell(Told::of(running.task.end(), running.reached()));
         // The recording task may open the next clip as soon as it has this answer.
         answer(Question::Close, devices::close_status());
     }
 }
 
 impl Running {
+    const fn reached(&self) -> Limit {
+        if self.pictures < self.limit {
+            Limit::NotReached
+        } else if self.limit < self.longest {
+            Limit::Card
+        } else {
+            Limit::LongestClip
+        }
+    }
+
     fn take(&mut self, code: Code, value: u32) {
         match code {
             Code::Open => self.task.event(Event::Open),
             Code::First => {}
-            Code::Start => self.task.event(Event::Start),
+            Code::Start => {
+                // Every end moves it.
+                self.limit = read(LAST_PICTURE);
+                self.task.event(Event::Start);
+            }
             Code::Picture => {
                 let [latest, picture, written] = [0, 4, 8].map(|offset| BusAddress(read(Place::Picture.at() + offset)));
                 self.engine_silent = 0;
+                self.pictures += 1;
                 self.task.event(Event::Picture(Source([picture, written, latest])));
             }
             Code::Stop => self.task.event(Event::Stop),
@@ -279,5 +315,5 @@ fn open(running: *mut MaybeUninit<Running>, Setup { format, limit, seconds, spac
         most_bytes: space,
         created: FileTime(0),
     });
-    unsafe { (*running).write(Running { task, engine_silent: 0, sound_silent: 0, timer }) };
+    unsafe { (*running).write(Running { task, engine_silent: 0, sound_silent: 0, timer, pictures: 0, limit: u32::MAX, longest: u32::from(seconds) * format.rate().pictures() }) };
 }
