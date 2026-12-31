@@ -140,6 +140,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
 | The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
 | The lens link's log lines | written | never written (`lens_link`) | written |
+| The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
+| A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
+| A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
+| The restricted use of a lens older than the camera (`0x6c4860`, answer `0x1a`) | has the code; byte 3 is 0 in all 15 rows of its table `0x7cafb0`, so it never gets there | the code is left out (`lens_watch`) | written |
 | The acknowledgement flags at the start of a DMA exchange on a serial port | carry the bits of a stack word that was never set | hold the flags alone (`serial_port`) | written |
 | The green or red light is switched while the witness has the status lamp | stores into the running frame | leaves them alone and counts the change. Stock's green-off at each start, which falls into the frames, is left out (`lamps`) | written |
 | A television's capability block has a wrong checksum or length | is used | adds nothing (`cold-television`) | written |
