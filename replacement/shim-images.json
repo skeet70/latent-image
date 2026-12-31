@@ -1916,6 +1916,29 @@
       "expected_sha256": "90572b0c4ab080e960beb9b438b423849637bee978d049a8556f9a305486fbfb"
     },
     {
+      "id": "//replacement/serial_port:exchange-image",
+      "elf": "replacement/serial_port/exchange-image.elf",
+      "units": [
+        "serial_port"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/serial_port/exchange.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_serial_dma_close",
+        "xm1_serial_dma_finish",
+        "xm1_serial_dma_program",
+        "xm1_serial_dma_start",
+        "xm1_serial_dma_stop",
+        "xm1_serial_mask",
+        "xm1_serial_table",
+        "xm1_serial_unmask"
+      ],
+      "expected_sha256": "edb7b31e61d1a1ac7aa031f04d1a95b96a90c62ca0ecdbf36700da4a3577050c"
+    },
+    {
       "id": "//replacement/settings_storage:custom-settings-image",
       "elf": "replacement/settings_storage/custom-settings-image.elf",
       "units": [
@@ -2947,6 +2970,49 @@
         "xm1_spin_head_vector_claim"
       ],
       "expected_sha256": "80bdca00bed1ad140174966611413182baf6a0d1fb871c0a2d3a095824d8e544"
+    },
+    {
+      "id": "//replacement/lens_link:in-place-image",
+      "elf": "replacement/lens_link/in-place-image.elf",
+      "units": [
+        "lens_link"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_link/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_commands",
+        "xm1_lens_current_task",
+        "xm1_lens_driver_states",
+        "xm1_lens_driver_steps",
+        "xm1_lens_enter_critical",
+        "xm1_lens_leave_critical",
+        "xm1_lens_link_states",
+        "xm1_lens_link_steps",
+        "xm1_lens_port_close",
+        "xm1_lens_port_exchange",
+        "xm1_lens_port_open",
+        "xm1_lens_port_start",
+        "xm1_lens_port_stop",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_registers",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_request_level",
+        "xm1_lens_ring",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_task_memory",
+        "xm1_lens_timer_close",
+        "xm1_lens_timer_open",
+        "xm1_lens_timer_start",
+        "xm1_lens_timer_stop",
+        "xm1_lens_version",
+        "xm1_lens_words"
+      ],
+      "expected_sha256": "47b84f39d43483f26121255938fed6f736a957d573ab38d76a882f38b3421605"
     }
   ],
   "references": [

@@ -117,6 +117,87 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "serial_port-05",
+      "shim": "`xm1_serial_exchange` in `src/stock.rs`, at 0x64c61c by `exchange.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "the lens link",
+      "owned": "yes",
+      "removal": "the lens link calls the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:exchange-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_serial_exchange"
+          ],
+          "contract": "replacement/serial_port/exchange.ld",
+          "requirement": "The entry the lens link branches to, with stock's arguments and error codes."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "serial_port-06",
+      "shim": "DMA channel and interrupt mask services of the exchange in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "DMA channel program 0x665ac4, start 0x665540, finish 0x665760, stop 0x665880 and close 0x665424, interrupt masks 0x42574 and 0x4257c",
+      "owned": "partly",
+      "removal": "the DMA channel driver is owned and linked",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:exchange-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_serial_dma_close",
+            "xm1_serial_dma_finish",
+            "xm1_serial_dma_program",
+            "xm1_serial_dma_start",
+            "xm1_serial_dma_stop",
+            "xm1_serial_mask",
+            "xm1_serial_unmask"
+          ],
+          "contract": "replacement/serial_port/exchange.ld",
+          "requirement": "Port 2's two channels, programmed, started, ended and stopped."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "serial_port-07",
+      "shim": "`Table` in `src/port.rs` over stock's port table 0x409c2644, for the exchange",
+      "kind": "guest-memory layout view",
+      "other_side": "the port functions in `in-place-image`",
+      "owned": "yes",
+      "removal": "the exchange and the port functions are one image with storage of its own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:exchange-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_serial_table"
+          ],
+          "contract": "replacement/serial_port/exchange.ld",
+          "requirement": "Port states, handles, DMA channels and port 2's DMA programs where the port functions keep them."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

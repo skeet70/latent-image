@@ -64,6 +64,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 | reported |
 | `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 | reported |
 | `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
+| `//replacement/serial_port:exchange-image` | Production | serial_port | 3 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
@@ -101,6 +102,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_timer:timer-k1-b` | Production | rtos_timer | 2 | enforced |
 | `//replacement/saclac:render-s2` | Production | menu_engine, modal_runtime, owned_menu, render_adapter, settings_storage, record_store, render_commands | 22 | enforced |
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
+| `//replacement/lens_link:in-place-image` | Production | lens_link | 4 | reported |
 
 ## Nonlinked and frozen references
 
@@ -626,6 +628,19 @@ Classification: `linked`. [Declarations](kernel_install/shims.json).
 | `xm1_kernel_install` and `xm1_kernel_install_entry` in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock phase entry and installer callers | no | the phase entry and installer callers are owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_kernel_cache` retained service | trampoline into retained stock | the stock cache-maintenance helper | no | cache maintenance is owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
+
+## lens_link
+
+The task, driver and pin of the serial link to the lens over stock's bodies, in stock's memory.
+
+Classification: `linked`. [Declarations](lens_link/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The five entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's task start, lens watch, lens data and lens control | no | the lens watch, data and control use the link's typed interface | required | unestablished | `//replacement/lens_link:in-place-image` (Export, 5 symbols, 0 definite references) |
+| Kernel, message, setting, level and interrupt services in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, current task 0x723cb8, send 0x72503c, receive 0x725318, setting 0x69f8fc, lens version 0x6c65dc, output level 0x64982c, interrupt handlers 0x64e918 and 0x64eb20 | partly | the link links the kernel, settings and interrupt crates | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 10 symbols, 0 definite references) |
+| Port and timer services in `src/stock.rs` | trampoline into retained stock | serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc and 0x64c61c, timer channel 0x64fbc4, 0x64fcc0, 0x64fd68 and 0x652b90 | partly | the link links the serial port and the timer channel crates | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 9 symbols, 0 definite references) |
+| `Task`, `Ring`, `LinkStates`, `LinkSteps`, `Registers`, `Commands`, `States`, `Steps` and `Words` over stock's memory | guest-memory layout view | the lens watch and the USB readers of the link's last states and words | partly | no stock reader is left and the link has storage of its own | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 9 symbols, 0 definite references) |
 
 ## lens_transport
 
@@ -1317,6 +1332,9 @@ Classification: `linked`. [Declarations](serial_port/shims.json).
 | Kernel, delay, interrupt mask and handle services in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, semaphores 0x724b68 and 0x724c00, delay 0x723ffc, handle allocator 0x65722c, interrupt masks 0x42574 and 0x4257c | partly | the driver links the kernel, time and handle crates | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 8 symbols, 0 definite references) |
 | DMA channel services in `src/stock.rs` | trampoline into retained stock | DMA channel open 0x665304, close 0x665424 and stop 0x665880 | no | the DMA transfer at 0x64c61c and its channel driver are owned | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 3 symbols, 0 definite references) |
 | `Table` in `src/port.rs` over stock's port table 0x409c2644 | guest-memory layout view | the DMA transfer at 0x64c61c and its four end handlers | partly | the DMA transfer is owned and the table moves to the driver's own storage | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 1 symbols, 0 definite references) |
+| `xm1_serial_exchange` in `src/stock.rs`, at 0x64c61c by `exchange.ld` | stock-ABI export | the lens link | yes | the lens link calls the driver's typed interface | required | unestablished | `//replacement/serial_port:exchange-image` (Export, 1 symbols, 0 definite references) |
+| DMA channel and interrupt mask services of the exchange in `src/stock.rs` | trampoline into retained stock | DMA channel program 0x665ac4, start 0x665540, finish 0x665760, stop 0x665880 and close 0x665424, interrupt masks 0x42574 and 0x4257c | partly | the DMA channel driver is owned and linked | required | unestablished | `//replacement/serial_port:exchange-image` (Import, 7 symbols, 0 definite references) |
+| `Table` in `src/port.rs` over stock's port table 0x409c2644, for the exchange | guest-memory layout view | the port functions in `in-place-image` | yes | the exchange and the port functions are one image with storage of its own | required | unestablished | `//replacement/serial_port:exchange-image` (Import, 1 symbols, 0 definite references) |
 
 ## service
 

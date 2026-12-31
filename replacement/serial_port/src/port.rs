@@ -97,7 +97,7 @@ pub(crate) enum Register {
     TransmitLevel = 0x10,
     ReceiveLevel = 0x14,
     Receive = 0x18,
-    Transmit = 0x1c,
+    Transmit = 0x1c, #[cfg(feature = "exchange")] DmaRequests = 0x20,
 }
 const ENABLE: u32 = 0x80;
 const BUSY: u32 = 1;
@@ -335,3 +335,7 @@ fn configure(platform: &mut impl Platform, descriptor: &Descriptor, mode: Mode) 
     update(BEFORE_UPDATE, Register::TransmitLevel, 0x1f, 1);
     update(BEFORE_UPDATE, Register::ReceiveLevel, 0x1f, 1);
 }
+
+#[cfg(feature = "exchange")]
+#[path = "exchange.rs"]
+pub(crate) mod exchange;

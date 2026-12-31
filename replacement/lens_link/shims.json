@@ -1,0 +1,136 @@
+{
+  "unit": "lens_link",
+  "summary": "The task, driver and pin of the serial link to the lens over stock's bodies, in stock's memory.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lens_link-01",
+      "shim": "The five entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's task start, lens watch, lens data and lens control",
+      "owned": "no",
+      "removal": "the lens watch, data and control use the link's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_link:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_lens_hold_pin",
+            "xm1_lens_link_task",
+            "xm1_lens_use_tables",
+            "xm1_lens_wait_for_edge",
+            "xm1_lens_watch_edges"
+          ],
+          "contract": "replacement/lens_link/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_link-02",
+      "shim": "Kernel, message, setting, level and interrupt services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, current task 0x723cb8, send 0x72503c, receive 0x725318, setting 0x69f8fc, lens version 0x6c65dc, output level 0x64982c, interrupt handlers 0x64e918 and 0x64eb20",
+      "owned": "partly",
+      "removal": "the link links the kernel, settings and interrupt crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_link:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_current_task",
+            "xm1_lens_enter_critical",
+            "xm1_lens_leave_critical",
+            "xm1_lens_receive",
+            "xm1_lens_register_interrupt",
+            "xm1_lens_release_interrupt",
+            "xm1_lens_request_level",
+            "xm1_lens_send",
+            "xm1_lens_setting",
+            "xm1_lens_version"
+          ],
+          "contract": "replacement/lens_link/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_link-03",
+      "shim": "Port and timer services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc and 0x64c61c, timer channel 0x64fbc4, 0x64fcc0, 0x64fd68 and 0x652b90",
+      "owned": "partly",
+      "removal": "the link links the serial port and the timer channel crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_link:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_port_close",
+            "xm1_lens_port_exchange",
+            "xm1_lens_port_open",
+            "xm1_lens_port_start",
+            "xm1_lens_port_stop",
+            "xm1_lens_timer_close",
+            "xm1_lens_timer_open",
+            "xm1_lens_timer_start",
+            "xm1_lens_timer_stop"
+          ],
+          "contract": "replacement/lens_link/in-place.ld",
+          "requirement": "Port 2 at the lens's rate and timer channel 39."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_link-04",
+      "shim": "`Task`, `Ring`, `LinkStates`, `LinkSteps`, `Registers`, `Commands`, `States`, `Steps` and `Words` over stock's memory",
+      "kind": "guest-memory layout view",
+      "other_side": "the lens watch and the USB readers of the link's last states and words",
+      "owned": "partly",
+      "removal": "no stock reader is left and the link has storage of its own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_link:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_commands",
+            "xm1_lens_driver_states",
+            "xm1_lens_driver_steps",
+            "xm1_lens_link_states",
+            "xm1_lens_link_steps",
+            "xm1_lens_registers",
+            "xm1_lens_ring",
+            "xm1_lens_task_memory",
+            "xm1_lens_words"
+          ],
+          "contract": "replacement/lens_link/in-place.ld",
+          "requirement": "The link's state where stock reads it."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 //! Response decisions: 0x006bdf44 and 0x006be368. Page transfers: 0x006bf50c,
 //! 0x006bf5fc, 0x006bdacc and 0x006bdb64. These are static byte-derived semantics.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] #[repr(transparent)]
 pub struct CommandWord(u32);
 
 impl CommandWord {
@@ -46,9 +46,9 @@ pub fn classify_reset(bytes: &[u8]) -> Result<ResetResponse, FrameError> {
     })
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] #[repr(transparent)]
 pub struct Sequence(u8);
-impl Sequence {
+impl Sequence { pub const FIRST: Self = Self(0); pub const fn previous(self) -> Self { Self((self.0 + 7) & 7) }
     pub const fn new(value: u8) -> Result<Self, FrameError> {
         if value < 8 { Ok(Self(value)) } else { Err(FrameError::InvalidSequence) }
     }
@@ -56,7 +56,7 @@ impl Sequence {
     pub const fn next(self) -> Self { Self((self.0 + 1) & 7) }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] #[repr(C)]
 pub struct QueuedCommand {
     pub command: CommandWord,
     pub acknowledgement: CommandWord,
@@ -67,7 +67,7 @@ impl QueuedCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] #[repr(transparent)]
 pub struct PageId(u16);
 impl PageId {
     pub const fn new(value: u16) -> Self { Self(value) }
@@ -157,7 +157,7 @@ pub fn classify_page_write(bytes: &[u8], length: PayloadLength, marker: ReadMark
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryMode { Normal, Awaiting, Restart }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] #[repr(transparent)]
 pub struct RetryCount(u32);
 impl RetryCount {
     pub const fn new(value: u32) -> Self { Self(value) }

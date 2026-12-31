@@ -97,3 +97,43 @@ unsafe extern "C" fn xm1_serial_receive(handle: u32, value: *mut u16) -> i32 {
 unsafe extern "C" fn xm1_serial_status(handle: u32, words: *mut [u32; 7]) -> i32 {
     status(table().status(&mut Camera, handle).map(|read| unsafe { words.write(read) }))
 }
+
+#[cfg(feature = "exchange")]
+mod exchange {
+    use super::{status, table, Camera};
+    use crate::port::{exchange::{Buffers, End, Exchanges}, DmaKind, DmaStatus, Transfer, Word};
+
+    #[repr(C)]
+    struct Completion { channel: u32, handler: Option<unsafe extern "C" fn()> }
+    extern "C" {
+        fn xm1_serial_dma_program(channel: u32, transfer: *const Transfer) -> i32;
+        fn xm1_serial_dma_start(channel: u32, completion: *const Completion) -> i32;
+        fn xm1_serial_dma_finish(channel: u32) -> i32;
+    }
+    impl Exchanges for Camera {
+        fn dma_program(&mut self, channel: &Word, transfer: &Transfer) -> DmaStatus { DmaStatus(unsafe { xm1_serial_dma_program(channel.get(), transfer) }) }
+        fn dma_start(&mut self, kind: DmaKind, channel: &Word) -> DmaStatus {
+            let completion = match kind {
+                DmaKind::Transmit => Completion { channel: 2, handler: None },
+                DmaKind::Receive => Completion { channel: 3, handler: Some(ended) },
+            };
+            DmaStatus(unsafe { xm1_serial_dma_start(channel.get(), &completion) })
+        }
+        fn dma_finish(&mut self, channel: &Word) { unsafe { xm1_serial_dma_finish(channel.get()) }; }
+        fn call(&mut self, end: End) {
+            // SAFETY: `xm1_serial_exchange`'s caller gave a function without arguments.
+            let end: extern "C" fn() = unsafe { core::mem::transmute(end.0) };
+            end()
+        }
+    }
+
+    unsafe extern "C" fn ended() { table().end_exchange(&mut Camera); }
+
+    /// # Safety
+    ///
+    /// Both buffers hold `bytes` bytes, lie outside the data cache, and stay until `end` is called from an interrupt.
+    #[no_mangle]
+    unsafe extern "C" fn xm1_serial_exchange(handle: u32, sent: u32, received: u32, bytes: u32, end: u32) -> i32 {
+        status(table().exchange(&mut Camera, handle, Buffers { sent, received, bytes }, End(end)))
+    }
+}
