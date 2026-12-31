@@ -16,6 +16,7 @@ struct Bench<'a> {
     clip: Clip<'a, SLOTS>,
     now: u32,
     engine_time: u32,
+    picture_bytes: u32,
     write_time: u32,
     fail_write: Option<u32>,
     /// This request for sound comes too late.
@@ -38,6 +39,7 @@ impl<'a> Bench<'a> {
             clip: Clip::new(header, format, RING, seconds, bytes),
             now: 0,
             engine_time: 0,
+            picture_bytes: 1000,
             write_time: 3,
             fail_write: None,
             late_sound: None,
@@ -111,14 +113,14 @@ impl<'a> Bench<'a> {
         }
         if self.coding.is_some_and(|end| end <= self.now) {
             self.coding = None;
-            self.clip.coded(coded(1000));
+            self.clip.coded(coded(self.picture_bytes));
             self.work();
         }
         if self.clip.picture() == Taken::Code {
             self.coding = Some(self.now + self.engine_time);
             if self.engine_time == 0 {
                 self.coding = None;
-                self.clip.coded(coded(1000));
+                self.clip.coded(coded(self.picture_bytes));
             }
         }
         self.work();
@@ -195,6 +197,25 @@ fn slow_card_ends_the_clip_and_loses_nothing() {
     assert_eq!(bench.clip.end(), End::CardTooSlow);
     assert_eq!(bench.seconds_in_file(), bench.pieces.len() as u32);
     assert!(bench.pieces.len() > SLOTS);
+}
+
+#[test]
+fn a_second_too_large_for_its_slot_keeps_the_ones_before_it() {
+    for whole in 0..3 {
+        let mut header = header();
+        let mut bench = Bench::new(&mut header, 100, u32::MAX);
+        bench.write_time = 25;
+        while bench.clip.seconds() < whole {
+            bench.step();
+        }
+        bench.picture_bytes = RING.slot_bytes / 8;
+        bench.run_out();
+        assert_eq!(bench.clip.end(), End::SecondTooLarge);
+        match whole {
+            0 => assert_eq!(bench.last, Some(Command::Delete)),
+            _ => assert_eq!((bench.last, bench.seconds_in_file()), (Some(Command::Close), whole)),
+        }
+    }
 }
 
 #[test]

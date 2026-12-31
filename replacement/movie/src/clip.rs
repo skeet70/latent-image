@@ -16,6 +16,8 @@ pub enum End {
     TimeLimit,
     CardFull,
     CardTooSlow,
+    /// A second did not fit into its slot. The clip ends with the one before.
+    SecondTooLarge,
     WriteFailed,
     CardOut,
     EngineSilent,
@@ -195,7 +197,11 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
         let bytes = coded.first.bytes + coded.second.map_or(0, |part| part.bytes);
         self.picture = match StoredLength::of(bytes) {
             Some(stored) if self.has_room(stored) => Picture::Coded(coded, stored),
-            _ => {
+            Some(_) => {
+                self.cut(End::SecondTooLarge, self.header.seconds());
+                Picture::None
+            }
+            None => {
                 self.break_off(End::EngineSilent);
                 Picture::None
             }
