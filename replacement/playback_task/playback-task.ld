@@ -42,6 +42,8 @@ player_show = 0x01232274;
 player_show_mask = 0x006d0498;
 player_request_frame = 0x006dcb60;
 player_swap_buffers = 0x0121c9f8;
+player_zoom_level = 0x0121b258;
+player_zoom_moves = 0x0121b1bc;
 /* The composition moves this word to where every driver and the shot see it. */
 xm1_lost_devices = ADDR(.lost_devices);
 SECTIONS {

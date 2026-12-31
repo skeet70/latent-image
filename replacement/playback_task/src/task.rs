@@ -6,7 +6,8 @@ use xm1_player::pieces::{Piece, PieceKind};
 use xm1_player::request::EdgeCompletion;
 use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, Lost, PictureId, Player, ReadFailure, Report, RequestNumber};
 use xm1_player::view::{Display, Step};
-use xm1_player::{BusAddress, ScaleRequest, Size};
+use xm1_player::zoom::{Direction, Zoom};
+use xm1_player::{BusAddress, Orientation, ScaleRequest, Size};
 
 pub const FILE_SOURCE: BusAddress = BusAddress(0x45fc_9c00);
 const PREVIEW_SOURCE: BusAddress = BusAddress(0x4678_0c00);
@@ -28,7 +29,29 @@ pub struct Start(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     OnePicture,
+    Zoom(ZoomKey),
     Other,
+}
+
+/// What a zoom view changes in the picture on the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomKey {
+    Closer,
+    FocusPoint,
+    Farther,
+    Move(Direction),
+    /// The picture is shown whole on the output that is connected now.
+    NewOutput,
+}
+
+/// What the interface draws beside a zoomed picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoomMarks {
+    /// 0 for the whole photo.
+    pub level: u8,
+    pub levels: u8,
+    /// How often the part can still move up, down, right and left.
+    pub moves: [u8; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +138,7 @@ pub trait Port {
     fn frame(&mut self, memory: BusAddress, frame: &Frame);
 
     fn show(&mut self, buffer: BusAddress);
+    fn zoom_marks(&mut self, marks: ZoomMarks);
     fn notify(&mut self, notice: Notice);
 }
 
@@ -219,7 +243,7 @@ impl Task {
 
     pub fn handle(&mut self, message: Message, port: &mut impl Port) -> Verdict {
         match message {
-            Message::Show(_, View::OnePicture) if self.seat == Seat::Leaving => Verdict::Later,
+            Message::Show(_, View::OnePicture | View::Zoom(_)) if self.seat == Seat::Leaving => Verdict::Later,
             Message::Show(tag, View::OnePicture) => match port.display() {
                 Some(display) => {
                     self.show(tag, display, port);
@@ -227,12 +251,16 @@ impl Task {
                 }
                 None => self.leave(port),
             },
+            Message::Show(tag, View::Zoom(key)) if self.seat == Seat::Ours => {
+                self.zoom(tag, key, port);
+                Verdict::Ours
+            }
             // Stock's own views would wait for a lost device without a limit.
-            Message::Show(tag, View::Other) if [Device::Decoder, Device::Scaler, Device::CopyEngine].into_iter().any(|device| port.lost(device)) => {
+            Message::Show(tag, _) if [Device::Decoder, Device::Scaler, Device::CopyEngine].into_iter().any(|device| port.lost(device)) => {
                 port.notify(Notice::CannotDisplay(tag));
                 Verdict::Ours
             }
-            Message::Show(_, View::Other) | Message::OtherCommand => self.leave(port),
+            Message::Show(..) | Message::OtherCommand => self.leave(port),
             Message::Choose | Message::Unknown => Verdict::Stock,
             _ => {
                 let before = self.seat;
@@ -255,6 +283,36 @@ impl Task {
             self.run(Event::Command(Command::Output(display)), port);
         }
         self.run(Event::Command(Command::Show(self.picture)), port);
+    }
+
+    fn zoom(&mut self, tag: Tag, key: ZoomKey, port: &mut impl Port) {
+        self.tag = tag;
+        if let Some(display) = port.display() {
+            self.run(Event::Command(Command::Output(display)), port);
+        }
+        let command = match key {
+            ZoomKey::Closer => Command::ZoomIn,
+            ZoomKey::FocusPoint => Command::ZoomToFocusPoint,
+            ZoomKey::Farther => Command::ZoomOut,
+            ZoomKey::Move(direction) => Command::Move(direction),
+            ZoomKey::NewOutput => Command::Show(self.picture),
+        };
+        self.run(Event::Command(command), port);
+        // A key without effect: at the whole photo, or on a picture that cannot be shown.
+        if self.player.is_idle() {
+            port.notify(Notice::Done(self.tag));
+        }
+    }
+
+    /// The interface offers no zoom while the levels are 0.
+    fn mark_zoom(&self, zoom: Option<Zoom>, port: &mut impl Port) {
+        let orientation = self.photo.map_or(Orientation::Upright, |photo| photo.orientation);
+        let left = |direction| zoom.map_or(0, |zoom| zoom.moves_left(direction, orientation));
+        port.zoom_marks(ZoomMarks {
+            level: zoom.map_or(0, Zoom::level),
+            levels: self.player.zoom_levels(),
+            moves: [Direction::Up, Direction::Down, Direction::Right, Direction::Left].map(left),
+        });
     }
 
     fn leave(&mut self, port: &mut impl Port) -> Verdict {
@@ -351,8 +409,14 @@ impl Task {
     fn report(&mut self, report: Report, port: &mut impl Port) {
         match report {
             Report::Shown { picture, image: Image::Preview, .. } if picture == self.picture => port.notify(Notice::PreviewShown(self.tag)),
-            Report::Shown { picture, .. } if picture == self.picture => port.notify(Notice::Done(self.tag)),
-            Report::CannotDisplay(picture, _) if picture == self.picture => port.notify(Notice::CannotDisplay(self.tag)),
+            Report::Shown { picture, zoom, .. } if picture == self.picture => {
+                self.mark_zoom(zoom, port);
+                port.notify(Notice::Done(self.tag));
+            }
+            Report::CannotDisplay(picture, _) if picture == self.picture => {
+                self.mark_zoom(None, port);
+                port.notify(Notice::CannotDisplay(self.tag));
+            }
             Report::Left => self.seat = Seat::Stock,
             _ => {}
         }

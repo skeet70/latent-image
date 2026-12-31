@@ -1,6 +1,6 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
-use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
 use crate::devices::{copy_engine, scaler, Callback};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -10,6 +10,7 @@ use xm1_player::pieces::PieceKind;
 use xm1_player::request::{EdgeCompletion, FilterTable, Turn};
 use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
 use xm1_player::view::Display;
+use xm1_player::zoom::Direction;
 use xm1_player::{BusAddress, ScaleRequest};
 
 type FileCallback = extern "C" fn(i32, u32);
@@ -40,6 +41,9 @@ unsafe extern "C" {
     fn player_show_mask(first: u32, second: u32, third: u32);
     fn player_request_frame(plane: u32, shown: Callback);
     fn player_swap_buffers();
+
+    fn player_zoom_level(closer: u32, level: u32);
+    fn player_zoom_moves(up: u32, down: u32, right: u32, left: u32);
 }
 
 const PATH_BYTES: usize = 188;
@@ -404,6 +408,14 @@ impl Port for Services {
         }
     }
 
+    fn zoom_marks(&mut self, marks: ZoomMarks) {
+        let [up, down, right, left] = marks.moves.map(u32::from);
+        unsafe {
+            player_zoom_moves(up, down, right, left);
+            player_zoom_level(u32::from(marks.levels.saturating_sub(marks.level)), marks.level.into());
+        }
+    }
+
     #[inline(never)]
     fn notify(&mut self, notice: Notice) {
         let (code, tag) = match notice {
@@ -445,15 +457,30 @@ impl Received {
             };
         }
         const VIEW: usize = 8;
-        const ONE_PICTURE: u32 = 0;
         match self.code {
             0x0103 => Message::Choose,
-            0x0119 if self.words[VIEW] == ONE_PICTURE && is_photo(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), View::OnePicture),
+            0x0119 if is_photo(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), view(self.words[VIEW])),
             0x0119 => Message::Show(Tag(second), View::Other),
             0x0100..=0x01ff => Message::OtherCommand,
             _ => Message::Unknown,
         }
     }
+}
+
+/// The key that stock's zoom machine takes at `0x012361ec`.
+fn view(word: u32) -> View {
+    View::Zoom(match word {
+        0 => return View::OnePicture,
+        0x21 => ZoomKey::Move(Direction::Up),
+        0x22 => ZoomKey::Move(Direction::Down),
+        0x23 => ZoomKey::Move(Direction::Left),
+        0x24 => ZoomKey::Move(Direction::Right),
+        0x8c => ZoomKey::Closer,
+        0x8f => ZoomKey::FocusPoint,
+        0x90 => ZoomKey::Farther,
+        0xf3 | 0xf4 => ZoomKey::NewOutput,
+        _ => return View::Other,
+    })
 }
 
 fn is_photo(path: &Path) -> bool {

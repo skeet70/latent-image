@@ -16,4 +16,4 @@ mod tests;
 
 #[cfg(target_os = "none")]
 use task::FILE_SOURCE;
-pub use task::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+pub use task::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};

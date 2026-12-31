@@ -301,6 +301,21 @@ impl Player {
         self.stale_answers
     }
 
+    /// How far the photo on the display can be magnified, 0 for none.
+    pub fn zoom_levels(&self) -> u8 {
+        match self.subject {
+            Subject::Picture { header: Some(header), .. } => {
+                Zoom::start(header.photo.size, self.part_shape(&header), None).map_or(0, Zoom::levels)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Nothing is under way, so no report follows.
+    pub fn is_idle(&self) -> bool {
+        self.work == Work::Idle
+    }
+
     pub fn handle(&mut self, event: Event<'_>) -> Actions {
         let mut actions = Actions::default();
         match event {

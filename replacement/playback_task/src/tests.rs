@@ -1,10 +1,11 @@
-use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
 use std::collections::VecDeque;
 use xm1_player::border::Frame;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::EdgeCompletion;
 use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
 use xm1_player::view::Display;
+use xm1_player::zoom::Direction;
 use xm1_player::{BusAddress, ScaleRequest};
 
 const FILE_BYTES: u32 = 3_000_000;
@@ -32,6 +33,7 @@ struct Devices {
     decoded: Vec<(u32, BusAddress, u32)>,
     shown: Vec<BusAddress>,
     notices: Vec<Notice>,
+    marks: Vec<ZoomMarks>,
 }
 
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
@@ -175,6 +177,10 @@ impl Port for Devices {
         self.messages.push_back(Message::FrameShown);
     }
 
+    fn zoom_marks(&mut self, marks: ZoomMarks) {
+        self.marks.push(marks);
+    }
+
     fn notify(&mut self, notice: Notice) {
         self.notices.push(notice);
     }
@@ -196,6 +202,7 @@ impl Camera {
             decoded: vec![],
             shown: vec![],
             notices: vec![],
+            marks: vec![],
         };
         Self { task: Task::new(), port, held: None, stock: vec![] }
     }
@@ -422,4 +429,49 @@ fn stock_keeps_its_own_messages_before_during_and_after_the_player() {
     }
     let round = [Message::OtherCommand, Message::Unknown, Message::Choose, Message::Unknown];
     assert_eq!(camera.stock, [round, round].concat());
+}
+
+/// The interface sends its next command only after the notice for the last one.
+#[test]
+fn every_zoom_key_gets_its_notice_and_the_level_before_it() {
+    let mut camera = Camera::new();
+    camera.choose(1);
+    camera.message(SHOW(1));
+    camera.settle();
+    assert_eq!(camera.port.marks, [ZoomMarks { level: 0, levels: 19, moves: [0; 4] }]);
+    let decoded = camera.port.decoded.len();
+    let keys = [
+        (ZoomKey::Move(Direction::Right), None),
+        (ZoomKey::Closer, Some(1)),
+        (ZoomKey::Closer, Some(2)),
+        (ZoomKey::Move(Direction::Right), Some(2)),
+        (ZoomKey::Farther, Some(1)),
+        (ZoomKey::Farther, Some(0)),
+        (ZoomKey::Farther, None),
+        (ZoomKey::FocusPoint, Some(19)),
+        (ZoomKey::Closer, Some(19)),
+        (ZoomKey::NewOutput, Some(0)),
+    ];
+    for (tag, (key, level)) in (2..).zip(keys) {
+        camera.port.marks.clear();
+        camera.message(Message::Show(Tag(tag), View::Zoom(key)));
+        camera.settle();
+        assert!(camera.done(tag), "{key:?}");
+        assert_eq!(camera.port.marks.iter().map(|marks| marks.level).last(), level, "{key:?}");
+    }
+    assert_eq!(camera.port.decoded.len(), decoded, "zooming takes no decode");
+}
+
+#[test]
+fn a_zoom_key_on_a_picture_that_cannot_be_shown_gets_its_notice() {
+    let mut camera = Camera::new();
+    camera.port.drawing_fails = true;
+    camera.choose(1);
+    camera.message(SHOW(1));
+    camera.settle();
+    assert!(camera.failed(1));
+    assert_eq!(camera.port.marks.last().unwrap().levels, 0, "zoom is offered");
+    camera.message(Message::Show(Tag(2), View::Zoom(ZoomKey::Closer)));
+    camera.settle();
+    assert!(camera.done(2));
 }
