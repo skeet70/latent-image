@@ -544,27 +544,6 @@
       }
     },
     {
-      "id": "saclac_root-root-04",
-      "shim": "saclac_root: the focus controller's profile-record handle at `0x16be01c`, under which the round invalidates the focus history (`0xf32a48`)",
-      "kind": "guest-memory layout view",
-      "other_side": "the stock focus controller that opens and stores the handle",
-      "owned": "no",
-      "removal": "the focus controller's record handle is owned by the controllers",
-      "state": "required",
-      "evidence": [
-        {
-          "kind": "reference-only",
-          "contract": "replacement/saclac/root/BUILD.bazel",
-          "requirement": "Source/model boundary; not linked-image execution or removal acceptance. guest-memory layout view."
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
-    },
-    {
       "id": "saclac_root-root-05",
       "shim": "saclac_root: the lens request callback word `0x96bd04`, which config's `LensRequests::store_callback` writes in `src/lens_com.rs` as `0x742a6c` does (`0x742a7c`) before the request goes to `saclac_shared`'s lenscom request",
       "kind": "guest-memory layout view",

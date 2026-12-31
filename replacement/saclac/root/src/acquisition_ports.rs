@@ -335,7 +335,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
         let mut bytes = self.shared_bytes(record, &shared::group_27::AT_07EC); boundary::put_rate_selection(&mut bytes, selected); store!(self, record, shared::group_27::AT_07EC, bytes);
     }
     fn clear_selection_reuse(&mut self, record: RecordHandle) { store!(self, record, shared::group_27::AT_0744, 0); }
-    fn clear_controller_reuse(&mut self) { let record = boundary::controller_record(&self.services.machine); self.clear_selection_reuse(record); }
+    fn clear_controller_reuse(&mut self) { let record = self.services.live_record; self.clear_selection_reuse(record); }
     fn notify_selection(&mut self, record: RecordHandle, notice: &SelectionNotice) { boundary::enter_selection_hook(&self.services.machine, wire::StockCallbackWord(self.shared(record, &shared::group_20::AT_0158)), notice) }
     fn notify_rate(&mut self, record: RecordHandle, notice: &RateNotice) { boundary::enter_rate_hook(&self.services.machine, wire::StockCallbackWord(self.shared(record, &shared::group_20::AT_016C)), notice) }
 

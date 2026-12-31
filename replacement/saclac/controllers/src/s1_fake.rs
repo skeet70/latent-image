@@ -108,7 +108,7 @@ impl ProfileRecord for Fake {
         self.blocks.push((block, words.to_vec()));
         self.seen.push(Seen::Block(block, words.to_vec()))
     }
-    fn clear_selection(&mut self, _: RecordHandle) {}
+    fn mark_applied(&mut self, _: RecordHandle, _: AppliedProfile) {}
     fn select_descriptor(&mut self, _: RecordHandle, _: u32) {}
     fn set_descriptor_pair(&mut self, _: RecordHandle, _: u32, _: u32) {}
     fn notify_selection_owner(&mut self, _: RecordHandle) {}

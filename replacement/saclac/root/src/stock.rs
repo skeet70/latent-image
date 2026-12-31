@@ -89,9 +89,6 @@ pub const LIVE_DRIVE_ORIGIN: u32 = 0x16b_5b14;
 pub const S1_PROGRESS: u32 = 0x169_d508;
 /// The word the S1 drive's callback 0xf28e94 stores (0xf28eb8), read by the reply at 0xf28f94.
 pub const S1_DRIVE_REPORT: u32 = 0x16b_750c;
-/// The profile-record handle the focus controller holds (0x16be004 + 0x18), under which
-/// 0xf32a48 clears the focus history.
-pub const FOCUS_CONTROLLER_RECORD: u32 = 0x16b_e01c;
 /// The word 0x742a6c stores a lens request's callback in before it requests.
 pub const LENS_REQUEST_CALLBACK: u32 = 0x96_bd04;
 /// Current receipt's status word at 169d370+10 (f2e65c), not a stored command parameter.

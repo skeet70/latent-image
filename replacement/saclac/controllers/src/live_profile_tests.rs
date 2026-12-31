@@ -12,7 +12,7 @@ use xm1_saclac_profile_geometry::stock::{Parameters, StatusSnapshot};
 enum Seen {
     Write(Field, u32),
     Block(Block, Vec<u32>),
-    ClearSelection,
+    Applied(AppliedProfile),
     Descriptor(u32),
     DescriptorPair(u32, u32),
     OwnerNotified,
@@ -76,7 +76,7 @@ impl ProfileRecord for Fake {
         }
     }
     fn write_block(&mut self, _: RecordHandle, block: Block, words: &[u32]) { self.seen.push(Seen::Block(block, words.to_vec())) }
-    fn clear_selection(&mut self, _: RecordHandle) { self.seen.push(Seen::ClearSelection) }
+    fn mark_applied(&mut self, _: RecordHandle, profile: AppliedProfile) { self.seen.push(Seen::Applied(profile)) }
     fn select_descriptor(&mut self, _: RecordHandle, descriptor: u32) { self.seen.push(Seen::Descriptor(descriptor)) }
     fn set_descriptor_pair(&mut self, _: RecordHandle, first: u32, second: u32) { self.seen.push(Seen::DescriptorPair(first, second)) }
     fn notify_selection_owner(&mut self, _: RecordHandle) { self.seen.push(Seen::OwnerNotified) }
@@ -496,11 +496,11 @@ fn primary_and_secondary_profiles_replace_the_selection_and_record_which_applied
     let mut fake = Fake::default();
     live.apply(entered(&command(K::Command02, &[0, 0, 0xffff_ffff])), record(), &mut fake);
     let seen = fake.take();
-    assert_eq!(seen[0], Seen::ClearSelection);
+    assert_eq!(seen[0], Seen::Applied(AppliedProfile::Primary));
     assert!(matches!(seen[1..], [Seen::ApplyParameters(_), Seen::ApplyStatus(_)]));
     assert!(live.condition(Condition::PrimaryApplied, None, record(), &mut fake));
     live.apply(entered(&command(K::Command03, &[0, 0, 0, 9])), record(), &mut fake);
-    assert_eq!(fake.take(), vec![Seen::ClearSelection, Seen::Descriptor(9)]);
+    assert_eq!(fake.take(), vec![Seen::Applied(AppliedProfile::Secondary), Seen::Descriptor(9)]);
     assert!(!live.condition(Condition::PrimaryApplied, None, record(), &mut fake));
 }
 

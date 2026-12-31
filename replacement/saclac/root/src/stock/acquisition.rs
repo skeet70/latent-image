@@ -17,7 +17,7 @@ use xm1_focus_measurement_round::stock::{SNAPSHOT_BYTES, S1_SAMPLE_BYTES};
 use xm1_saclac_interface::calc::{AcquisitionGrid, SharedAddress};
 use xm1_saclac_interface::stock::round_acquisition::{SelectionRegion, LIVE_REGION, S1_REGION};
 use xm1_saclac_interface::stock::StockCallbackWord;
-use xm1_saclac_interface::{Completion, RecordHandle};
+use xm1_saclac_interface::Completion;
 use xm1_saclac_shared::{settings::Adjustments, stock::{Argument, Machine}};
 
 /// Retained entries may load words through their buffer arguments.
@@ -618,10 +618,6 @@ pub fn statistics_in_use(word: u32) -> xm1_saclac_profile_records::StatisticsInU
 
 pub fn position_word(value: xm1_saclac_profile_records::WindowPosition) -> u32 {
     u32::from(value.0[0]) | u32::from(value.0[1]) << 16
-}
-
-pub fn controller_record(machine: &impl Machine) -> RecordHandle {
-    xm1_saclac_interface::stock::record_handle_from_a2(machine.read_u32(0x16b_e01c))
 }
 
 pub fn current_lens(machine: &impl Machine) -> u32 { enter(machine, super::RESOURCE_INDEX, &[]) }
