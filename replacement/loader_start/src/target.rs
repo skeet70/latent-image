@@ -15,7 +15,7 @@ use crate::{Board, Loader};
 use crate::PrimaryBoard;
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
-use xm1_trace_wire::journal::state::{PAINT, STARTED_IRQ_PAINTED};
+use xm1_trace_wire::journal::state::{PAINT, STARTED_FAULT_PAINTED, STARTED_IRQ_PAINTED};
 use xm1_trace_wire::witness_progress::{ALIAS, LAMP_LEVEL};
 #[cfg(feature = "domain-a")]
 use xm1_trace_wire::witness_progress::{CORE1_FAULT_STEP, HALF_BIT, LAMP_OWNER, LAMP_OWNER_CORE0, LAMP_STORES};
@@ -269,9 +269,12 @@ impl Board for Cpu {
 
     #[inline(always)]
     fn claim_interrupt_stack(&self) {
-        let (low, high) = STARTED_IRQ_PAINTED;
-        for at in (low..high).step_by(4) { store(at, PAINT); }
-        unsafe { asm!("cps #0x1f", "mov sp, {stack}", "cps #0x13", stack = in(reg) SYSTEM_STACK, options(nostack)) };
+        for at in (STARTED_FAULT_PAINTED.0..STARTED_IRQ_PAINTED.1).step_by(4) { store(at, PAINT); }
+        unsafe {
+            asm!("cps #0x1f", "mov sp, {system}", "cps #0x17", "mov sp, {abort}", "cps #0x1b", "mov sp, {undefined}", "cps #0x13",
+                system = in(reg) SYSTEM_STACK, abort = in(reg) STARTED_FAULT_PAINTED.1, undefined = in(reg) (STARTED_FAULT_PAINTED.0 + STARTED_FAULT_PAINTED.1) / 2,
+                options(nostack))
+        };
     }
 
     #[inline(always)]

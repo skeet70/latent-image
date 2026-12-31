@@ -1307,8 +1307,8 @@ fn on_card(_: u32) {}
 /// `state::STACKS` of an image whose loader paints the stack.
 #[cfg(all(file_service_journal_startup_probe, file_service_started))]
 fn stack_readings() -> [u32; 4] {
-    let (low, high) = state::STARTED_IRQ_PAINTED;
-    [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
+    let lowest = |(low, high): (u32, u32)| (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high);
+    [current_core(), lowest(state::STARTED_IRQ_PAINTED), state::PAINTED_AT_START, lowest(state::STARTED_FAULT_PAINTED)]
 }
 #[cfg(file_service_state_clean)]
 extern "C" {
