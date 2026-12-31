@@ -209,7 +209,7 @@ armedTerminalChanges :: B.ByteString -> Either String [Change]
 armedTerminalChanges boot = do
   toIdle <- jump faultTail idleMoved
   unless (wordAt boot faultTail == toIdle && wordAt boot terminal == 0xef57544e && wordAt boot (terminal + 4) == 0xeafffffe) (Left "the image lacks the path behind the idle stage or the test terminal")
-  unless (all ((== 0) . wordAt boot) [0xb27200, 0xb27204 .. 0xb277fc]) (Left "the image holds charger code")
+  unless (all ((== 0) . wordAt boot) [0xb27180, 0xb27184 .. 0xb277fc]) (Left "the image holds charger code")
   unless (all ((== filler) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
   toCode <- jump terminal code
   pure (Change terminal 0xef57544e toCode : [Change at filler word | (at, word) <- placed])

@@ -204,7 +204,7 @@ checks stock row subject
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
         ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]
   | map fst (rowArmed row) == [4] =
-      ["the outputs are not set idle twice and nothing else " ++ show stores | stores /= idleStores ++ idleStores]
+      ["the outputs are not set idle twice and the lens stopped " ++ show stores | stores /= idleStores ++ idleStores ++ lensOff]
         ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim is not core " ++ show core | claim `shiftR` 8 /= core + 1]
         ++ ["the frame's hold" | hold /= 1]
   | otherwise =

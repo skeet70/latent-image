@@ -930,6 +930,8 @@ pub mod switch_off_progress {
     /// Ticks in a row stock's last command let each motor run, motor A in the low half. Bit 31 says that they count with the
     /// shutter armed; both start at 0 when that changes.
     pub const RUNS: u32 = 0x24;
+    /// In the same word once the path is claimed: the core that found the other's claim has set the outputs idle.
+    pub const PARKED_BIT: u32 = 1 << 15;
     /// All ticks since the boot at which a motor's pins differed in the low half, and above them the longest run with the
     /// shutter not armed.
     pub const UNEQUAL_TICKS: u32 = 0x28;

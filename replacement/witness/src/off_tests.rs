@@ -76,8 +76,44 @@ fn a_fault_during_the_motors_reset_leaves_the_camera_on() {
         let mut machine = machine();
         machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1300);
         assert!(off::switch_off(&mut machine, core, cause as u32, 0));
-        assert_eq!(machine.devices, [OUTPUTS_LOW, OUTPUTS_LOW].concat());
+        assert_eq!(machine.devices[..18], [OUTPUTS_LOW, OUTPUTS_LOW].concat());
         assert_eq!((machine.get(POWER_HOLD), machine.get(STATE + state::HOLD)), (0x1234_0001, 0x1234_0001));
+
+        // The other core, wherever it drove a motor to, leaves the outputs idle before it parks, once.
+        machine.devices.clear();
+        for _ in 0..2 {
+            assert!(!off::switch_off(&mut machine, 1 - core, Cause::Deadline as u32, 0));
+            assert_eq!(machine.devices, OUTPUTS_LOW);
+        }
+    }
+}
+
+#[test]
+fn a_camera_that_stays_on_after_a_fault_has_its_lens_stopped() {
+    let lens_pads = |arm_class: u32, run: &dyn Fn(&mut Machine)| {
+        let mut machine = machine();
+        machine.put(0xfff8_9358, 0x0003_0cf0);
+        machine.put(arm(arm_class), state::ARMED_BIT | 1000);
+        run(&mut machine);
+        machine.devices
+    };
+    let expired = lens_pads(state::LENS, &|machine| {
+        off::tick(machine, &forms::k::FORM);
+    });
+    let faulted = lens_pads(state::MOTOR_RESET, &|machine| {
+        off::switch_off(machine, 0, Cause::Fault as u32, 0);
+    });
+    assert!(expired.len() > 9);
+    assert_eq!(faulted[18..], expired);
+}
+
+#[test]
+fn only_a_fault_a_panic_or_a_stopped_core_during_a_sound_reset_word_keeps_the_hold() {
+    for (word, cause) in [(state::ARMED_BIT | 1300, Cause::Test), (1300, Cause::Fault), (1300, Cause::Deadline)] {
+        let mut machine = machine();
+        machine.put(arm(state::MOTOR_RESET), word);
+        off::switch_off(&mut machine, 0, cause as u32, 0);
+        assert_eq!(machine.get(POWER_HOLD) & 1, 0, "{word:#x} {cause:?}");
     }
 }
 
