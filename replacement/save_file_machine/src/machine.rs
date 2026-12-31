@@ -178,7 +178,6 @@ struct Status(u32);
 
 impl Status {
     const PREPARE: u32 = 3;
-    const NAME_TAKEN: u32 = 10;
     const CARD_NEEDS_CHECK: u32 = 15;
 
     fn failed(self) -> bool {
@@ -197,6 +196,21 @@ impl Status {
 
     fn fault(self, other: Fault) -> Fault {
         if self.0 == Status::CARD_NEEDS_CHECK { Fault::CardNeedsCheck } else { other }
+    }
+}
+
+/// An open that another name may still pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Refusal {
+    NameTaken = 10,
+    /// The folder takes no file, but another one may.
+    Folder = 16,
+}
+
+impl Refusal {
+    fn of(status: Status) -> Option<Refusal> {
+        [Refusal::NameTaken, Refusal::Folder].into_iter().find(|&refusal| refusal as u32 == status.0)
     }
 }
 
@@ -221,7 +235,8 @@ pub trait Guest {
     /// `0x70fbfc(name, 0, prefix)`; nonzero when no name was written.
     fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 4]>) -> u32;
     /// Makes the number after `name`'s the next one.
-    fn number_taken(&mut self, name: u32);
+    /// For a refused folder all its numbers count as used; `false` when `name` is its first.
+    fn number_taken(&mut self, name: u32, refusal: Refusal) -> bool;
     /// `0x70f790`.
     fn set_prefix_mode(&mut self, mode: u32);
     /// `0x69f8fc`.
@@ -395,11 +410,10 @@ fn build_name(g: &mut impl Guest, task: Task) -> u32 {
     g.prepare_name(file + NAME, prefix)
 }
 
-fn open_next_number(g: &mut impl Guest, task: Task) {
+fn open_next_number(g: &mut impl Guest, task: Task, refusal: Refusal) {
     let file = descriptor(g, task);
     let name = file + NAME;
-    g.number_taken(name);
-    if build_name(g, task) != 0 {
+    if !g.number_taken(name, refusal) || build_name(g, task) != 0 {
         fail(g, task, -1, Fault::Open);
         return;
     }
@@ -483,8 +497,8 @@ pub fn opened(g: &mut impl Guest, task: Task) {
     let file = descriptor(g, task);
     let status = status(g, task);
     let append = g.r32(file + APPEND) == 1;
-    if status.0 == Status::NAME_TAKEN && !append {
-        open_next_number(g, task);
+    if let (Some(refusal), false) = (Refusal::of(status), append) {
+        open_next_number(g, task, refusal);
     } else if status.failed() {
         fail(g, task, status.result(-1), status.fault(Fault::Open));
     } else if append {

@@ -739,7 +739,7 @@
         "exif_fill",
         "exif_string_length"
       ],
-      "expected_sha256": "8a52c3b7012a901486ffb7934303cbc993635803a50b7e321c19287004d73f09"
+      "expected_sha256": "e847933b23d063c31372f9f460fc8db232b04378315525ed3a4eb62492b18107"
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
@@ -2084,7 +2084,7 @@
         "sfm_unregister",
         "sfm_write"
       ],
-      "expected_sha256": "7c750912809f2e50199345afbcbe9814c89e1cc4c53d1378fa5369f8aa889d91"
+      "expected_sha256": "a97b3b8af36cb170c02cef929a89114e2e002cd477ad50752f55ec64457d40ba"
     },
     {
       "id": "//replacement/secondary_stage:secondary-stage-image",
