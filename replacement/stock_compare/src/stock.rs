@@ -6,6 +6,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::rc::Rc;
 
 type ReadDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, *mut c_void) -> u64;
+type EnterBlock = unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void);
 type WriteDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, u64, *mut c_void);
 
 #[link(name = "unicorn")]
@@ -22,6 +23,7 @@ unsafe extern "C" {
         write: Option<WriteDevice>,
         write_data: *mut c_void,
     ) -> c_int;
+    fn uc_hook_add(engine: *mut c_void, hook: *mut usize, kind: c_int, enter: EnterBlock, data: *mut c_void, begin: u64, end: u64, ...) -> c_int;
     fn uc_mem_write(engine: *mut c_void, address: u64, bytes: *const c_void, size: usize) -> c_int;
     fn uc_mem_read(engine: *mut c_void, address: u64, bytes: *mut c_void, size: usize) -> c_int;
     fn uc_reg_write(engine: *mut c_void, register: c_int, value: *const c_void) -> c_int;
@@ -64,6 +66,15 @@ struct DevicePage {
     devices: Rc<RefCell<Devices>>,
 }
 
+/// The blocks of code that ran: the first address and the bytes of each.
+pub type Reached = RefCell<BTreeMap<u32, u32>>;
+
+unsafe extern "C" fn enter_block(_: *mut c_void, address: u64, bytes: u32, reached: *mut c_void) {
+    let mut reached = unsafe { &*reached.cast::<Reached>() }.borrow_mut();
+    let known = reached.entry(address as u32).or_default();
+    *known = bytes.max(*known);
+}
+
 /// r0 to r12 and the stack pointer.
 pub(crate) struct Suspended {
     registers: [u32; 13],
@@ -74,6 +85,7 @@ pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
+    reached: Option<Rc<Reached>>,
 }
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
@@ -97,7 +109,7 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), reached: None };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
@@ -114,6 +126,14 @@ impl Stock {
             let from = word(header + 4) as usize;
             self.write(word(header + 12), &elf[from..from + word(header + 16) as usize]);
         }
+    }
+
+    /// Keeps which code runs from now on.
+    pub fn watch(&mut self, reached: Rc<Reached>) {
+        const BLOCK: c_int = 8;
+        let data = Rc::as_ptr(&reached).cast_mut().cast();
+        self.reached = Some(reached);
+        sound(unsafe { uc_hook_add(self.engine, &mut 0, BLOCK, enter_block, data, 1, 0) });
     }
 
     /// Every device page has to be here before the first call.

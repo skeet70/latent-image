@@ -424,6 +424,13 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                           Escaped -> False
                      in if any fst (outcomes cond) && (offset /= 4 * length regs || not restored) then (Left (UnbalancedReturn address), memo)
                         else continueWith memo (if any fst (outcomes cond) then returned best' else best') [(next + 4, offset, frame, m) | (False, m) <- outcomes cond]
+              -- @sub<c> sp, r11, #k@ then @pop<c> {..., pc}@: a return when the condition holds; otherwise the path continues past both.
+              Refuse UnaccountedSpWrite
+                | A32.DataProcessing cond A32.SUB False rd rn (A32.Immediate amount) <- instruction word, rd == A32.sp && rn == framePointer && cond /= A32.Cond 14
+                , Just (A32.LoadMultiple cond' base A32.IncrementAfter True regs) <- A32.decode next <$> codeWord code next
+                , cond' == cond && base == A32.sp && A32.pc `elem` regs && A32.sp `notElem` regs ->
+                    if any fst (outcomes cond) && fmap (+ fromIntegral amount) frame /= Just (4 * length regs) then (Left (UnbalancedReturn address), memo)
+                      else continueWith memo (if any fst (outcomes cond) then returned best' else best') [(next + 4, offset, frame, m) | (False, m) <- outcomes cond]
               Refuse LoadedBranch
                 | A32.Load cond A32.Word False rt base (A32.OffsetRegister True _ A32.LSL 2) A32.OffsetOnly <- instruction word
                 , rt == A32.pc, Just targets <- inlineTable base ->

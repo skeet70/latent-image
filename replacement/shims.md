@@ -32,6 +32,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
 | `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
+| `//replacement/face_search:in-place-image` | Production | face_search | 2 | reported |
 | `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | enforced |
 | `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 | reported |
 | `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 | reported |
@@ -83,6 +84,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
+| `//replacement/silent_sound:in-place-image` | Production | silent_sound | 1 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
@@ -588,6 +590,17 @@ Classification: `linked`. [Declarations](exif_writer/shims.json).
 | `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 34 symbols, 0 definite references) |
 | Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 34 symbols, 0 definite references) |
 | `imports.ld` import stubs | trampoline into retained stock | the retained loader-A byte copy and the image-4 memcpy, strcpy, strncpy, strlen and memset | no | owned memory and string primitives replace them | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Import, 6 symbols, 0 definite references) |
+
+## face_search
+
+Task 55's search for faces over stock's bodies: what the block at 0xfff14000 is told and what its hits mean. Names are not looked for.
+
+Classification: `linked`. [Declarations](face_search/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's live view, playback and correction, which start a search and ask for its list, and the constructor 0x1066280, which creates the task | partly | every caller uses the session's typed interface | required | unestablished | `//replacement/face_search:in-place-image` (Export, 21 symbols, 0 definite references) |
+| The kernel, timer, interrupt, clock, asset and configuration calls in `image/stock.rs` | trampoline into retained stock | task 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, waits 0x723ce8, 0x723ffc, time 0x7257a8, memory barrier 0x42634, configuration 0x69f8fc, how the camera is held 0x6a3a6c, assets 0x73aca4, 0x6aa838, clock 0x6499d0, 0x649c4c, 0x649ddc, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4 | partly | the search links the kernel's, the time and the clock crates | required | unestablished | `//replacement/face_search:in-place-image` (Import, 20 symbols, 0 definite references) |
 
 ## file_service
 
@@ -1705,6 +1718,16 @@ Classification: `module`. [Declarations](shot_sequence/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `half_press_mode`, `half_press_notifications` and `abort_status` in `src/stock.rs` | guest-memory layout view | words +4 and +0x10 of the command-6 parameter block written by the retained command function `0xef8fa0`, and the capture status word at `0x169d380` | no | the half-press command producer and the capture status writer are owned | required | unestablished | reference-only: The task 43 half-press and live preparation and capture pipeline behind the saclac child contract. Its steps reach peers, records and replies through one `Ports` trait and narrow layer traits that its composition root binds; the crate itself links no stock symbol. Source/model boundary; not linked-image execution or removal acceptance. guest-memory layout view. |
 | `MeasurementProfiles::profile_extent`, bound to `0xef5d44` as `src/capture_stock.rs` names it in `MEASUREMENT_PROFILES` | trampoline into retained stock | the profile geometry's retained `0xef5d44`, which tasks 3 and 7 also reach | no | the profile geometry owns `0xef5d44` and `profile_extent` binds to its Rust function | required | unestablished | reference-only: Source/model boundary; not linked-image execution or removal acceptance. trampoline into retained stock. |
+
+## silent_sound
+
+Immediate answers over stock's sound code.
+
+Classification: `linked`. [Declarations](silent_sound/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, display output, UI, playback and service code | partly | no caller asks for a sound | required | unestablished | `//replacement/silent_sound:in-place-image` (Export, 24 symbols, 0 definite references) |
 
 ## startup_dispatch
 

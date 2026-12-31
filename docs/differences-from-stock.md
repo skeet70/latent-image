@@ -90,6 +90,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
 | A television never ends the read of a capability block | waits until the cable is out | gives it up after 100 polls, 1.2 s (`cold-television`) | written |
 | A key or another operation asks for its sound | plays it, if its volume is on | stays silent (`cold-key-sounds`) | written |
+| A clip, a track or a stream asks for its sound | plays it | stays silent; a stream's user gets "ready" and "stopped", never "played" (`cold-silent-sound`, placed only with the movie unit) | written |
 | The television is connected | gets picture and sound | gets no sound (`cold-television`) | written |
 | The clock chip gives no usable date at a reading | sets it to the start of 2000 at once | sets it only after three lost readings in a row, only when there was no good date since the start, and once (`cold-calendar`) | written |
 

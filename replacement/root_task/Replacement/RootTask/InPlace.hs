@@ -35,6 +35,7 @@ module Replacement.RootTask.InPlace
   , television
   , calendar
   , keySounds
+  , silentSound, faceSearch
   , LampControl (..)
   , lampControls
   , lampControl
@@ -82,7 +83,7 @@ module Replacement.RootTask.InPlace
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftR, (.&.), (.|.))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
@@ -244,15 +245,17 @@ stockBase Image5 = 0xbf1a00
 
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
--- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
--- hold none of @unitExcludes@. No entry goes deeper than @unitStack@ allows.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch], unitStack :: [StackLimit]}
+-- are the words that name its code past its entries, or read as a branch there, and stay: site and address. @unitTables@
+-- are extents whose words may all do so. @unitNumbers@ are such addresses that the data of owned links holds as numbers.
+-- @unitShares@ are the words of its state that code outside it names. The parent may hold none of @unitExcludes@. No entry
+-- goes deeper than @unitStack@ allows.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries, unitShares :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers, unitTables :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch], unitStack :: [StackLimit]}
 
 -- | The bytes that the unit's own frames may take below each of the entries, retained callees not counted.
 data StackLimit = StackLimit {limitEntries :: [Word32], limitBytes :: Word32}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [], unitStack = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitShares = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitNumbers = [], unitExcludes = [], unitStack = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -297,7 +300,7 @@ clocks = bare
   { unitCode = [(0x649624, 0x64a614)]
   , unitState = [(0x409c1e30, 0x409c2644)]
   , unitEntries = [0x649624, 0x64982c, 0x649988, 0x6499d0, 0x649ab0, 0x649c4c, 0x649ddc, 0x64a010]
-  , unitPointers = [(0x10dcbac, 0x649fa8)]
+  , unitPointers = [(0x10dcbac, 0x649fa8), (0x1089828, 0x9c25b1)]
   , unitExcludes =
       [ Branch 0xb2ac58 faultPath "switches the camera off after 50 ms without a tick of core 0"
       , Branch 0xb2a0e0 faultPath "switches the camera off after 60 ms of core 1's wait for a lock" ]
@@ -319,6 +322,7 @@ clockChip :: Unit
 clockChip = bare
   { unitCode = [(0x656788, 0x656a34), (0x6a5634, 0x6a59b8), (0x6a59bc, 0x6a6124)]
   , unitState = [(0x89f814, 0x89f830)]
+  , unitShares = [0x89f824, 0x89f828, 0x89f82c] -- the start status for the journal, and the bus's completion flags
   , unitEntries = [ 0x656788, 0x6568ec, 0x6a5634, 0x6a564c, 0x6a5664, 0x6a567c, 0x6a5694, 0x6a56ac, 0x6a56dc, 0x6a570c, 0x6a5724, 0x6a5920, 0x6a59bc, 0x6a5be8
                   , 0x6a5c08, 0x6a5ce8, 0x6a5ed0, 0x6a5ff0, 0x6a602c, 0x6a6050, 0x6a6074, 0x6a60b4 ]
   , unitPointers = [(0xaf049c, 0x6a5c90), (0xaf04ac, 0x6a5b34), (0xaf0e5c, 0x6a5c90), (0xaf0e6c, 0x6a5b34), (0xaf0f1c, 0x6a5c00)] }
@@ -328,7 +332,7 @@ clockChip = bare
 lamps :: Unit
 lamps = bare
   { unitCode = [(0x69c77c, 0x69c9f8), (0x6a4660, 0x6a5634)]
-  , unitState = [(0x916560, 0x916624)]
+  , unitState = [(0x916560, 0x9165b0)]
   , unitEntries = [0x6a4c20, 0x6a4c94, 0x6a4d84, 0x6a561c]
   , unitPointers = [(0x7c96e8 + 56 * row + 8, 0x69c77c) | row <- [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13]]
       ++ zip [0x828538, 0x82853c ..] [0x6a4a8c, 0x6a4a70, 0x6a4a54, 0x6a4a38, 0x6a4a1c, 0x6a4a1c]
@@ -360,6 +364,41 @@ calendar = bare
 -- message, which nothing else calls.
 keySounds :: Unit
 keySounds = bare {unitCode = [(0x6e62a0, 0x6e62dc), (0x6eaf90, 0x6eaff0)], unitEntries = [0x6e62a0]}
+
+-- | Answers over stock's sound code (`//replacement/silent_sound:in-place-image`), without the spans of `keySounds`. The
+-- tables name the retired code, and only it reads them. The pointers are three words of noise, a callback in a request the
+-- retired code copies, and data that reads as branches.
+silentSound :: Unit
+silentSound = bare
+  { unitCode = [(0x6e4a7c, 0x6e62a0), (0x6e62dc, 0x6ea4cc), (0x6ea514, 0x6eaf90), (0x6eaff0, 0x6ed350)]
+  , unitState = [(0x9566b0, 0x956750)]
+  , unitEntries = [ 0x6e4ab4, 0x6e4bb8, 0x6e4be4, 0x6e4c10, 0x6e4c64, 0x6e4c84, 0x6e4c94, 0x6e4cc8, 0x6e5094, 0x6e6210, 0x6e7858, 0x6eb0f4, 0x6ec520, 0x6ec538
+                  , 0x6ec554, 0x6ec570, 0x6ec630, 0x6ec694, 0x6ec6c8, 0x6ecedc, 0x6ed00c, 0x6ed0d8, 0x6ed150, 0x6ed208 ]
+  , unitTables = [(0x7d13f0, 0x7d2170), (0x8291c0, 0x8297e4)]
+  , unitPointers =
+      [ (0x8973f4, 0x6e4e44), (0x1448504, 0x6e6564), (0x7d08ac, 0x6e50ac), (0x10996dc, 0x6e4f1c), (0x1098340, 0x6e5384), (0x7a79b0, 0x6e7994)
+      , (0x10210e4, 0x6e7c54), (0x1021324, 0x6e8294), (0x109b038, 0x6e8f70), (0x1094c64, 0x6ea8f4), (0x10bf418, 0x6eb4a8), (0xe48838, 0x6ebe00)
+      -- The wireless chip's image, `[0x12b2cb0, 0x12d4274)`.
+      , (0x12b9bb0, 0x6eb128), (0x12c5890, 0x6e7244), (0x12c7f68, 0x6e7148)
+      -- The texts "pin" and "ton".
+      , (0x131e898, 0x6e6970), (0x131ea48, 0x6e6f74), (0x13656e8, 0x6e6f74), (0x1365728, 0x6e6f74) ] }
+
+-- | The search for faces with its task (`//replacement/face_search:in-place-image`). The tables of the block at `0x106f3e8` and
+-- `0x1070408` stay, and so do the constructor at `0x1066280` and the task's name at `0x1066474`. The addresses in `unitTables` are the
+-- retired driver's; the pointers are text, fonts, pictures and Thumb instructions of the Root that read as branches or addresses.
+-- The Root calls the list and the reset past stock's entries, at `0x106a2f0` and `0x106d02c`.
+faceSearch :: Unit
+faceSearch = bare
+  { unitImage = Image5
+  , unitCode = [(0x1064850, 0x1065740), (0x1066230, 0x1066280), (0x106631c, 0x1066474), (0x106647c, 0x106f3e8), (0x1070808, 0x10713e4)]
+  , unitState = [(0x14d85f0, 0x14daa48)]
+  , unitEntries = [0x106631c, 0x106635c, 0x106636c, 0x106637c, 0x106638c, 0x106639c, 0x10663d0, 0x10663e0, 0x1066418, 0x106a2f0, 0x106ceec, 0x106d02c]
+  , unitTables = [(0x10713e4, 0x10713f4)]
+  , unitPointers =
+      [ (0x84821c, 0x1064fec), (0x854b84, 0x106ed5c), (0x854bbc, 0x106dd7c), (0x854bf8, 0x106d1d0), (0x1020f00, 0x1067708)
+      , (0x1021138, 0x1067d40), (0x1062008, 0x1068c0c), (0x109af94, 0x1069d48), (0x109f36c, 0x106ab18), (0x10a2bd4, 0x1065734)
+      , (0x10a3728, 0x106df3c), (0x10a5564, 0x106793c), (0x10cd510, 0x106abb0), (0x10d4fcc, 0x106e680)
+      , (0xb57ac8, 0x1069364), (0xb67238, 0x106a590), (0xb68834, 0x1066fe8), (0xbc6868, 0x106f108) ] }
 
 -- | Task 34, the panel (`//replacement/panel_task:in-place-image`), around the register write at `0x6d3e64`. Stock's step
 -- tables stay and nothing reads them any more.
@@ -665,23 +704,28 @@ strayBranches unit links boot = [(at, target) | Name at target Jump _ <- address
 excluded :: Unit -> B.ByteString -> [(Word32, String)]
 excluded unit boot = [(at, does) | Branch at (from, to) does <- unitExcludes unit, Just target <- [branchTarget at (wordAt boot at)], target >= from, target < to]
 
--- | The constants and register pairs outside the unit that name its state by the cached or uncached address: site and
--- address.
-stateNames :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
-stateNames unit links boot = [(at, named) | Name at named how _ <- addressNames links boot, how /= Jump, inState named, not (inCode unit at)]
+-- | The constants and register pairs outside a unit that name its state, past its @unitShares@ and @unitPointers@, by the
+-- cached or uncached address: the unit's key, site and address. A base outside the state with an offset into it is not seen,
+-- nor is a range that begins below it.
+stateNames :: [(a, Unit)] -> [Link] -> B.ByteString -> [(a, (Word32, Word32))]
+stateNames units links boot =
+  [ (key, (at, named)) | Name at named how _ <- addressNames links boot, how /= Jump, (key, unit) <- units, inState unit named, not (inCode unit at), (at, named) `notElem` unitPointers unit ]
   where
     uncached a = a .|. 0x40000000
-    inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
+    inState unit a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit) && uncached a `notElem` map uncached (unitShares unit)
 
 -- | The constants and register pairs outside the unit, its @unitPointers@ and its @unitNumbers@ that hold the address of an instruction in its
 -- code past its entries: site and value.
 strayPointers :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit links boot =
   [ (at, named) | Name at named how linked <- addressNames links boot, how `elem` [Constant, Pair], named .&. 3 == 0, pastEntries unit at named
-  , not (linked && named `elem` unitNumbers unit) ]
+  , not (linked && named `elem` unitNumbers unit), not (within (unitTables unit) at) ]
 
 inCode :: Unit -> Word32 -> Bool
-inCode unit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+inCode unit = within (unitCode unit)
+
+within :: [(Word32, Word32)] -> Word32 -> Bool
+within extents a = any (\(from, to) -> a >= from && a < to) extents
 
 pastEntries :: Unit -> Word32 -> Word32 -> Bool
 pastEntries unit at named = inCode unit named && named `notElem` unitEntries unit && not (inCode unit at) && (at, named) `notElem` unitPointers unit

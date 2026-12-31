@@ -1,6 +1,6 @@
 -- | What in an image names an address. An owned link says which of its words are A32 code, Thumb code and data. Every other
 -- word is read as an address, as an A32 branch and as the end of a register pair.
-module Replacement.RootTask.AddressNames (How (..), Name (..), Link, readLink, mostlyHeld, addressNames, branchTarget) where
+module Replacement.RootTask.AddressNames (How (..), Name (..), Link, readLink, mostlyHeld, addressNames, addressPairs, branchTarget) where
 
 import qualified ArmElf as E
 import Data.Bits (complement, shiftL, shiftR, xor, (.&.), (.|.))

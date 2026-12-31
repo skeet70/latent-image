@@ -74,9 +74,16 @@ enum Event {
 fn date(random: &mut Random) -> Fields {
     let at_an_end = random.one_in(2);
     let mut part = |low: u32, high: u32| if at_an_end { random.pick(&[low, high]) } else { random.within(low, high + 1) } as u8;
-    let (year, month, hour, minute, second) = (part(0, 50), part(1, 12), part(0, 23), part(0, 59), part(0, 59));
+    let (mut year, mut month, hour, minute, second) = (part(0, 50), part(1, 12), part(0, 23), part(0, 59), part(0, 59));
+    // The ends of the other months, and February's in every kind of year.
+    if at_an_end && random.one_in(2) {
+        (year, month) = (random.within(0, 51) as u8, if random.one_in(3) { 2 } else { random.within(1, 13) as u8 });
+    }
+    if at_an_end && random.one_in(2) {
+        return DateTime::new(year, month, 1, hour, minute, second).expect("each part is in its range").fields();
+    }
     (28..=31).rev().find_map(|day| DateTime::new(year, month, day, hour, minute, second)).filter(|_| at_an_end)
-        .or_else(|| DateTime::new(year, month, part(1, 28), hour, minute, second)).expect("each part is in its range").fields()
+        .or_else(|| DateTime::new(year, month, random.within(1, 29) as u8, hour, minute, second)).expect("each part is in its range").fields()
 }
 
 /// Since 1990, near a new year in one of two.

@@ -109,6 +109,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":root-task-artifact",
+        ":task-stack",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//emulation:playback-owned-lib",
@@ -586,6 +587,22 @@ haskell_library(
 )
 
 haskell_library(
+    name = "task-stack",
+    srcs = ["Replacement/RootTask/TaskStack.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":address-names",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+        "//host/firmware:stock-stack",
+    ],
+)
+
+haskell_library(
     name = "vectors",
     srcs = ["Replacement/RootTask/Vectors.hs"],
     src_strip_prefix = ".",
@@ -650,6 +667,7 @@ haskell_test(
         ":address-names",
         ":in-place",
         ":nand-guards",
+        ":task-stack",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",

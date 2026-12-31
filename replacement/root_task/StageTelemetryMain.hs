@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (filterM, foldM, forM, forM_, unless)
+import Control.Monad (filterM, foldM, forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -11,8 +11,8 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
-import qualified Data.Map.Strict as M
+import Data.List (find, intercalate, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
+import qualified Data.M.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -58,6 +58,7 @@ import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
 import qualified Replacement.RootTask.PlaceWords as PlaceWords
+import qualified Replacement.RootTask.TaskStack as TaskStack
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3209,17 +3210,33 @@ stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ 
   InPlace.keepsStock [(low, atOffset image4 (low - 0x61c400) (fromIntegral (high - low))) | (low, high) <- InPlace.settingsExtents] (InPlace.applyChanges parent changes)
   pure changes
 
--- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. The twin stays the parent's.
+-- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. Past stock's own code, the result names
+-- the state of no unit placed in it from outside. The twin stays the parent's.
 stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
 stageInPlace = stageInPlaceListed id
 
 stageInPlaceListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
 stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath = do
   refuseControlParent bootPath
+  receipts <- map fst <$> parentLineage (takeDirectory bootPath)
+  links <- map snd <$> knownLinks bootPath
+  twin <- H.readRegular 0x2000000 twinPath
+  let placed = [(name, unit) | ColdUnit name unit _ _ <- coldUnits, name == reportName || any (("-" ++ name) `isSuffixOf`) receipts]
+      stockNames = InPlace.stateNames placed [] twin
   stageColdChangesListed listed reportName TwinKeepsParent fields (\parent -> do
     changes <- changesOf parent
-    Guards.guardsHeld (InPlace.applyChanges parent changes)
+    let image = InPlace.applyChanges parent changes
+    Guards.guardsHeld image
+    case InPlace.stateNames placed links image \\ stockNames of
+      [] -> pure ()
+      names -> Left ("the image names units' state from outside: " ++ unwords [name ++ ":0x" ++ showHex at (">0x" ++ showHex to "") | (name, (at, to)) <- take 20 names])
+    when (faceSearchReport `elem` map fst placed) $ case TaskStack.refusals TaskStack.faceSearchStack image of
+      [] -> pure ()
+      problems -> Left ("the image and the face search: " ++ intercalate "; " problems)
     pure ([], changes)) bootPath sysPath twinPath
+
+faceSearchReport :: FilePath
+faceSearchReport = "cold-face-search-sd.json"
 
 -- | A stage's report, its unit, the unit's stock image as the parent and the twin hold it, and the reports of the stages
 -- the parent must come from, or `DomainBOwned`: KD3b in the parent itself.
@@ -3227,7 +3244,46 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldPanelTask, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs, coldImageParameters, coldImagePage11, coldImageSensorClocks, coldImageSensorSupply, coldWindowConverter, coldDevelopmentDrivers, coldTimerChannels :: ColdUnit
+coldUnits :: [ColdUnit]
+coldUnits =
+  [ coldTimeServices
+  , coldTaskCreation
+  , coldKernelWrappers
+  , coldStartUp
+  , coldFlickerDetector
+  , coldCaptureFloor
+  , coldFrameMeasurement
+  , coldFrameEvaluation
+  , coldFrameBalance
+  , coldLoaderServicesA
+  , coldLoaderServicesB
+  , coldLoaderStart
+  , coldPeerStart
+  , coldSerialPort
+  , coldInput
+  , coldClocks
+  , coldAdc
+  , coldClockChip
+  , coldLamps
+  , coldTelevision
+  , coldCalendar
+  , coldKeySounds
+  , coldSilentSound
+  , coldFaceSearch
+  , coldPanelTask
+  , coldImageInput
+  , coldImageStatistics
+  , coldImageLevels
+  , coldImageOutputs
+  , coldImageParameters
+  , coldImagePage11
+  , coldImageSensorClocks
+  , coldImageSensorSupply
+  , coldWindowConverter
+  , coldDevelopmentDrivers
+  , coldTimerChannels ]
+
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldSilentSound, coldFaceSearch, coldPanelTask, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs, coldImageParameters, coldImagePage11, coldImageSensorClocks, coldImageSensorSupply, coldWindowConverter, coldDevelopmentDrivers, coldTimerChannels :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3241,6 +3297,9 @@ coldLamps = ColdUnit "cold-lamps-sd.json" InPlace.lamps (const sameStock) []
 coldTelevision = ColdUnit "cold-television-sd.json" InPlace.television (const sameStock) []
 coldCalendar = ColdUnit "cold-calendar-sd.json" InPlace.calendar (const sameStock) []
 coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const sameStock) []
+-- Without the key sounds' unit a request would go to a sound task that no longer starts.
+coldSilentSound = ColdUnit "cold-silent-sound-sd.json" InPlace.silentSound (const sameStock) [Report "cold-key-sounds-sd.json"]
+coldFaceSearch = ColdUnit faceSearchReport InPlace.faceSearch (const sameStock) []
 coldPanelTask = ColdUnit "cold-panel-task-sd.json" InPlace.panelTask (const sameStock) []
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
@@ -3324,10 +3383,8 @@ stageColdUnitOver (ColdUnit reportName unit stockOf needs) fields further stockI
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       -- A loader's addresses are small numbers, which data holds too.
       pointers = if inLoader then [] else InPlace.strayPointers unit links parent
-      names = InPlace.stateNames unit links parent \\ InPlace.stateNames unit [] twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
-  H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
@@ -4568,6 +4625,10 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldCalendar image4 elf root parentBoot parentSys twin
   ["cold-key-sounds", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldKeySounds image4 elf root parentBoot parentSys twin
+  ["cold-silent-sound", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldSilentSound image4 elf root parentBoot parentSys twin
+  ["cold-face-search", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFaceSearch image4 elf root parentBoot parentSys twin
   ["cold-lamps-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.lampControls ->
     stageChangesControl "cold-lamps-control-sd.json" (InPlace.lampControl control) parentBoot parentSys
   ["cold-panel-task", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4739,9 +4800,9 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds | cold-development-drivers | cold-timer-channels | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds | cold-silent-sound | cold-development-drivers | cold-timer-channels | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-image-input | cold-image-parameters | cold-image-page-11 | cold-image-sensor-supply | cold-window-converter) CANONICAL_IMAGE4 IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance | cold-image-sensor-clocks) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance | cold-face-search | cold-image-sensor-clocks) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-clock-chip-sets-date CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-time-services-update CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

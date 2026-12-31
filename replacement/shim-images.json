@@ -375,7 +375,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
+      "expected_sha256": "0f801ccb66de8c382c1e06efef1b40e779f795d17ba5dd09f21df90dccf59dff"
     },
     {
       "id": "//replacement/clock_chip:in-place-sets-clock-image",
@@ -403,7 +403,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "2abd067820affa2205bf5d8bbe700c92573cbf484c01a09e2e67f226b26d2551"
+      "expected_sha256": "3e32b2a8c7e7b508f35c33aefc3f31d0ac7ed78525d65e06efa435c4530cc8cb"
     },
     {
       "id": "//replacement/clocks:in-place-image",
@@ -717,6 +717,41 @@
         "exif_string_length"
       ],
       "expected_sha256": "8a52c3b7012a901486ffb7934303cbc993635803a50b7e321c19287004d73f09"
+    },
+    {
+      "id": "//replacement/face_search:in-place-image",
+      "elf": "replacement/face_search/in-place-image.elf",
+      "units": [
+        "face_search"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/face_search/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_faces_attach",
+        "xm1_faces_await_assets",
+        "xm1_faces_close_gate",
+        "xm1_faces_configuration",
+        "xm1_faces_current_task",
+        "xm1_faces_detach",
+        "xm1_faces_enter_critical",
+        "xm1_faces_held",
+        "xm1_faces_hold",
+        "xm1_faces_leave_critical",
+        "xm1_faces_load_classifiers",
+        "xm1_faces_open_gate",
+        "xm1_faces_post",
+        "xm1_faces_receive",
+        "xm1_faces_set_clock",
+        "xm1_faces_settle_memory",
+        "xm1_faces_sleep_ticks",
+        "xm1_faces_ticks",
+        "xm1_faces_timer_cancel",
+        "xm1_faces_timer_start"
+      ],
+      "expected_sha256": "fc391ce9926efaa014155d5e2dbb2b6ad8ad29155260fb8687a1d8b3d8c8e073"
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
@@ -2445,6 +2480,20 @@
         "xm1_stock_custom_reset_modes"
       ],
       "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
+    },
+    {
+      "id": "//replacement/silent_sound:in-place-image",
+      "elf": "replacement/silent_sound/in-place-image.elf",
+      "units": [
+        "silent_sound"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/silent_sound/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "6f3e9e5b4a82995ceadb56117e81dad95f61a1a29513f29dc765c15e61286498"
     },
     {
       "id": "//replacement/startup_dispatch:startup-dispatch-image",

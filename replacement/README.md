@@ -1065,6 +1065,16 @@ bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T0
 
 ## HDMI output
 
+`replacement/face_search` (crate `xm1_face_search`) is the search for faces: the block at `0xfff14000` looks for them, and the crate tells it where and which, and gives the callers the list. `:in-place-image` puts it with Task 55 over stock's bodies in `[0x1064850, 0x10713e4)`, without the block's two tables, the constructor and the task's name; the stage step is `cold-face-search`. Faces have no names: `0x10663d0` and `0x1066418` refuse. A search ends after 500 ms at the latest. A channel to memory that does not stop within 10 ms ends the search until the camera starts anew.
+
+`face-search-compare` runs whole sessions through stock's functions in Unicorn and through the crate, with the same made-up hits, and compares the block's registers at each start, every list and every answer. `face-search-image-compare` does the same with the image from the task's creation, through the entries, and prints how much of the stacks both use. `--unreached=FROM-TO,...` lists stock's code that no case entered.
+
+```sh
+devenv shell -- host-build build //replacement/face_search:all
+bazel-bin/replacement/face_search/face-search-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+bazel-bin/replacement/face_search/face-search-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/face_search/in-place-image.elf 7
+```
+
 `replacement/hdmi` (crate `xm1_hdmi`) is the owned HDMI output (#234). `:in-place-image` puts its driver, from the cable to the picture, over stock's bodies in `[0x6d4834, 0x6d6e70)` and the forwarders in `[0x6ce82c, 0x6ce8f0)`, with `image/stock.rs` as the binding; the stage step is `cold-television`. The sound stays muted. No image links `output.rs` and `placement.rs` yet.
 
 - `capabilities.rs` chooses the format from the television's capability blocks, stock `0x6d658c`: 1920x1080 interlaced at 60 or 50, otherwise 720x480. Unlike stock it checks checksums and lengths and finds the format list wherever it stands.
@@ -1119,6 +1129,15 @@ bazel-bin/replacement/lamps/lamps-image-compare-bin private-data/sessions/202610
 ```sh
 devenv shell -- host-build build //replacement/key_sounds:all
 bazel-bin/replacement/key_sounds/key-sounds-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/key_sounds/in-place-image.elf 7
+```
+
+## The camera without sound
+
+`replacement/silent_sound:in-place-image` stands over stock's sound code in `[0x6e4a7c, 0x6ed350)`, around the key sounds. Each request gets its answer at once: the start, the release, the change of output, clips, the play list and the stream. A stream says "ready" and "stopped" and never "played a piece", so a caller that waits for its pieces waits forever; stock's service code at `0xdbc260` and `0xdbc41c` does. It is placed only together with the movie unit, because recording takes its sound from this code. The stage step is `cold-silent-sound`, after `cold-key-sounds`. `silent-sound-image-compare` compares the answers with stock's without its sound started.
+
+```sh
+devenv shell -- host-build build //replacement/silent_sound:all
+bazel-bin/replacement/silent_sound/silent-sound-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/silent_sound/in-place-image.elf 7
 ```
 
 ## Calendar
