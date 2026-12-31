@@ -23,6 +23,8 @@ pub(super) const UNIT: Block = Block {
     state: &[(0x68_8e70, 12)],
     record: Some(0x82_0f88),
     calls: &[],
+    reply: entered,
+    silent: &[],
     memory: &[],
     held: &[(0x82_0f88, &[6, 0x5b, 0xffff, 1])],
     // The block has neither a start-up nor channels.

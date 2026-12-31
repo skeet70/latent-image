@@ -20,6 +20,8 @@ pub(super) const UNIT: Block = Block {
     state: &[(0x67_2c78, 12)],
     record: Some(0x82_0f30),
     calls: &[],
+    reply: entered,
+    silent: &[],
     memory: &[],
     // The session, and stock's two channels, which are the owned unit's too.
     held: &[(0x82_0f30, &[6, 0x5b, 0xffff, 1]), (0x95_ca48, &[0; 8])],

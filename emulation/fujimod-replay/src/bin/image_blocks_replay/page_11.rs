@@ -18,6 +18,8 @@ pub(super) const UNIT: Block = Block {
     state: &[],
     record: None,
     calls: &[],
+    reply: entered,
+    silent: &[],
     memory: &[],
     // Zeros in the image: stock's copy of its tables, the owned telemetry.
     held: &[(TELEMETRY, &[0; 16])],

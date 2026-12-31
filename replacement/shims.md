@@ -48,6 +48,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/image_outputs:in-place-image` | Production | image_outputs | 2 | reported |
 | `//replacement/image_page_11:in-place-image` | Production | image_page_11 | 1 | reported |
 | `//replacement/image_parameters:in-place-image` | Production | image_parameters | 2 | reported |
+| `//replacement/image_sensor_clocks:in-place-image` | Production | image_sensor_clocks | 2 | reported |
+| `//replacement/image_sensor_supply:in-place-image` | Production | image_sensor_supply | 2 | reported |
 | `//replacement/image_statistics:in-place-image` | Production | image_statistics | 2 | reported |
 | `//replacement/input_driver:in-place-image` | Production | input_driver | 3 | reported |
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
@@ -743,6 +745,28 @@ Classification: `linked`. [Declarations](image_parameters/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The `xm1_image_parameters_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's controller of the image pipeline at 0xedc5fc to 0xeef600 in image 5, stock's packer of all groups 0x693c94, and Root's packing of a configuration | partly | the pipeline controller and Root use `fields` and `parts` | required | unestablished | `//replacement/image_parameters:in-place-image` (Export, 38 symbols, 0 definite references) |
 | Stock's copy of the registers, the use of the image blocks, and the bodies that compute the parts of a configuration, in `src/stock.rs` | trampoline into retained stock | register copy 0x14c6b24, use 0xda1b4c and 0xda1d48, choice 0xd64850, and the 21 bodies from 0xd6415c to 0xd663e0 in image 5 | partly | the pipeline controller holds the copy, and live view's configuration is owned | required | unestablished | `//replacement/image_parameters:in-place-image` (Import, 26 symbols, 0 definite references) |
+
+## image_sensor_clocks
+
+The sensor's clocks over stock's bodies.
+
+Classification: `linked`. [Declarations](image_sensor_clocks/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_sensor_clocks_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's list of steps for the sensor's supply at 0x1002ee4 and 0x1002ef4, its readout control at 0x1002280 and 0x100937c, and live view at 0x10299a8 and 0x102a058 in image 5 | partly | the supply's steps and the readout control are owned and use `clocks` | required | unestablished | `//replacement/image_sensor_clocks:in-place-image` (Export, 4 symbols, 0 definite references) |
+| The clock services, the configuration and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, configuration 0x69f8fc, AV clock 0x649ab0, clock levels 0x6499d0, gates 0x649c4c and 0x649ddc | partly | the clocks' unit offers its typed interface and the configuration is owned | required | unestablished | `//replacement/image_sensor_clocks:in-place-image` (Import, 7 symbols, 0 definite references) |
+
+## image_sensor_supply
+
+The sensor's supply over stock's steps and lists.
+
+Classification: `linked`. [Declarations](image_sensor_supply/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_sensor_supply_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's states of the capture's start at 0xfeb180 and 0xfeb1f8 and of the cleaning at 0xffdfa0 and 0xffe194 in image 5, and the timer list's steps | partly | the capture's start and the cleaning are owned and use `supply` | required | unestablished | `//replacement/image_sensor_supply:in-place-image` (Export, 3 symbols, 0 definite references) |
+| The timer list, the sensor's clocks and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, timer list 0x743cb0, clocks 0xef3130 and 0xef325c | partly | the driver links the kernel, the time services and the sensor's clocks | required | unestablished | `//replacement/image_sensor_supply:in-place-image` (Import, 5 symbols, 0 definite references) |
 
 ## image_statistics
 

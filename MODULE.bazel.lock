@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "cfd5nmugZ882/ArhJ+q1j5sNlcbNvbL1+xEJzgjhMD8=",
+        "bzlTransitiveDigest": "xGOf8xhctyunDZvIS8d8OLX+hX6ki7DdwtZJwlU01mQ=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1198,6 +1198,8 @@
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/page_11.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/page_11.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs",
+                "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_clocks.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_clocks.rs",
+                "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_supply.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_supply.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/loader_services_oracle.rs": "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",

@@ -117,6 +117,8 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/page_11.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs",
+    "//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_clocks.rs",
+    "//emulation:fujimod-replay/src/bin/image_blocks_replay/sensor_supply.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs",
     "//emulation:fujimod-replay/src/bin/input_replay.rs",
     "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",

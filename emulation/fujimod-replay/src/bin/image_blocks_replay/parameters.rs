@@ -33,6 +33,8 @@ pub(super) const UNIT: Block = Block {
         (0xda1b4c, 1), (0xda1d48, 2), (0xd64850, 2), (0xd6415c, 5),
         (0xd64424, 2), (0xd64800, 2), (0xd64914, 2), (0xd649b4, 2), (0xd64b5c, 2), (0xd656ac, 2), (0xd653e8, 2), (0xd6541c, 2), (0xd65524, 2), (0xd655f4, 2), (0xd6579c, 2), (0xd65834, 2), (0xd658a0, 2), (0xd659bc, 2), (0xd65ce4, 2), (0xd65e90, 2), (0xd65ee8, 2), (0xd65f94, 2), (0xd660fc, 2), (0xd662a0, 2), (0xd663e0, 2),
     ],
+    reply: entered,
+    silent: &[],
     memory: &[(SNAPSHOT, 0x180)],
     held: &[],
     start_up: 0,

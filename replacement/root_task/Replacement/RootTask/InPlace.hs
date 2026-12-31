@@ -41,6 +41,8 @@ module Replacement.RootTask.InPlace
   , imageOutputs
   , imageParameters
   , imagePage11
+  , imageSensorClocks
+  , imageSensorSupply
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -415,6 +417,21 @@ imagePage11 = bare
   , unitEntries = [0xee8e88, 0xee8eb8, 0xee9248, 0xee9280, 0xee92d0]
   , unitPointers = [(0x12b5138, 0x671080), (0x12c7d78, 0xee9124)]
   , unitStack = [StackLimit (unitEntries imagePage11) 638] }
+
+-- | The sensor's clocks (`//replacement/image_sensor_clocks:in-place-image`), which Tasks 6 and 47 switch.
+imageSensorClocks :: Unit
+imageSensorClocks = bare
+  { unitImage = Image5, unitCode = [(0xef3130, 0xef3350)]
+  , unitState = [(0x169c1cc, 0x169c1d0)]
+  , unitEntries = [0xef3130, 0xef320c, 0xef3234, 0xef325c] }
+
+-- | The sensor's supply (`//replacement/image_sensor_supply:in-place-image`), in the room of a function that nothing calls or
+-- names too. The pointers are words of tables of numbers.
+imageSensorSupply :: Unit
+imageSensorSupply = bare
+  { unitCode = [(0x67c648, 0x67cd7c), (0x1002dbc, 0x10032cc)]
+  , unitEntries = [0x1003020, 0x1003040, 0x100312c]
+  , unitPointers = [(0xbdb108, 0x1002e00), (0xbdb128, 0x1002f00), (0xbdb148, 0x1003000), (0xbdb168, 0x1003100), (0xbdb188, 0x1003200), (0xbdba68, 0x1002e00), (0xbdba88, 0x1002f00), (0xbdbaa8, 0x1003000), (0xbdbac8, 0x1003100), (0xbdbae8, 0x1003200), (0xe40e14, 0x1003054), (0xe40e34, 0x1003014)] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

@@ -1096,6 +1096,48 @@
       "expected_sha256": "4249cb84488481f6788d1a292ec013788ea3678d8712b85eb24896e673691913"
     },
     {
+      "id": "//replacement/image_sensor_clocks:in-place-image",
+      "elf": "replacement/image_sensor_clocks/in-place-image.elf",
+      "units": [
+        "image_sensor_clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_clocks_close_gate",
+        "xm1_image_sensor_clocks_configuration",
+        "xm1_image_sensor_clocks_enter_critical",
+        "xm1_image_sensor_clocks_leave_critical",
+        "xm1_image_sensor_clocks_open_gate",
+        "xm1_image_sensor_clocks_request_level",
+        "xm1_image_sensor_clocks_set_av_clock"
+      ],
+      "expected_sha256": "e6e445aa6c414e55667d3ac576633849b57dd55ae9a7b03218af5e1514bcbe12"
+    },
+    {
+      "id": "//replacement/image_sensor_supply:in-place-image",
+      "elf": "replacement/image_sensor_supply/in-place-image.elf",
+      "units": [
+        "image_sensor_supply"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_supply/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_supply_enter_critical",
+        "xm1_image_sensor_supply_leave_critical",
+        "xm1_image_sensor_supply_run_list",
+        "xm1_image_sensor_supply_start_clock",
+        "xm1_image_sensor_supply_stop_clock"
+      ],
+      "expected_sha256": "6f07d76ea55c2bfc3458670dbfa58bff27d8e264da7b8bbdf4676d2b1229460a"
+    },
+    {
       "id": "//replacement/image_statistics:in-place-image",
       "elf": "replacement/image_statistics/in-place-image.elf",
       "units": [

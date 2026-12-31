@@ -13,10 +13,12 @@ mod levels;
 mod outputs;
 mod page_11;
 mod parameters;
+mod sensor_clocks;
+mod sensor_supply;
 mod statistics;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11 IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
+const USAGE: &str = "image-blocks-replay input|statistics|levels|outputs|parameters|page_11|sensor_clocks|sensor_supply IMAGE4 IMAGE5 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
 const IMAGE4: u32 = 0x61c400;
 const IMAGE5: u32 = 0xbf1a00;
 const RETURN: u32 = 0xe12fff1e;
@@ -46,6 +48,9 @@ const CONFIGURE_PLANES: u32 = 0xef_1300;
 /// What the last answers to `Block::routes`.
 const PLANES_CONFIGURED: u32 = 0x7a;
 const ENTERED: u32 = 0x7b;
+/// The next step of the timer list that a unit has started, 0 for none.
+const LIST: u32 = END + 0x3800;
+fn entered(_: &dyn Cpu, _: u32) -> Result<u32> { Ok(ENTERED) }
 
 /// A block and its unit.
 struct Block {
@@ -57,8 +62,11 @@ struct Block {
     /// The session record that the owned unit shares with Root, in stock's form. Its second word, the last operation, only
     /// stock's log reads.
     record: Option<u32>,
-    /// Stock's functions that the unit calls and the words each takes. They answer `ENTERED`.
+    /// Stock's functions that the unit calls and the words each takes, with what they do and answer.
     calls: &'static [(u32, usize)],
+    reply: fn(&dyn Cpu, u32) -> Result<u32>,
+    /// Stock's functions that only stock calls and that change nothing the comparison sees.
+    silent: &'static [u32],
     /// Memory besides `state` where the unit works, which starts with anything and must end as stock leaves it.
     memory: &'static [(u32, usize)],
     /// What the image itself holds: address and words.
@@ -114,7 +122,7 @@ enum Argument { Word(u32), Block(Vec<u32>), Handle(usize), Session, SessionHandl
 struct Answers { ready: Option<u32>, timer_step: u32, attach: bool }
 const PROMPT: Answers = Answers { ready: Some(0), timer_step: 7, attach: true };
 #[derive(Clone, Debug, Serialize)]
-enum Step { Call(u32, Vec<Argument>), Registers(u32), Device(Answers), Recorded(Recorded) }
+enum Step { Call(u32, Vec<Argument>), Registers(u32), Device(Answers), Recorded(Recorded), /** Up to so many steps of the timer list with their waits. */ Nodes(usize) }
 
 /// A call of the emulator, the first stock's start-up: its registers, memory it was given and stock's state, as hexadecimal bytes by address, and the
 /// handle its interrupt attachment got. `pending` has a bit for each part whose setting the device has not taken.
@@ -123,7 +131,7 @@ enum Step { Call(u32, Vec<Argument>), Registers(u32), Device(Answers), Recorded(
 struct Recorded { entry: u32, registers: [u32; 4], memory: Vec<(u32, String)>, state: Vec<(u32, String)>, attached: u32, pending: u32 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Cleaned(u32, Vec<u32>), PlanesConfigured(u32, Vec<u32>, u32), Entered(u32, Vec<u32>), Halt }
+enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Cleaned(u32, Vec<u32>), PlanesConfigured(u32, Vec<u32>, u32), Entered(u32, Vec<u32>), Waited(u32), Halt }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Seen { result: u32, answer: Vec<u32>, session: Vec<u32>, loads: BTreeSet<u32>, effects: Vec<Effect> }
 
@@ -196,9 +204,9 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
                 let mut given = (0..taken.min(4)).map(register).collect::<Result<Vec<_>>>()?;
                 given.extend(words(cpu, register(13)?, 4 * taken.saturating_sub(4))?);
                 state.effects.push(Effect::Entered(at, given));
-                set(cpu, arm::CORE[0], ENTERED)
+                set(cpu, arm::CORE[0], (state.block.reply)(cpu, at)?)
             }
-            at if at == REPORTS[1] => Ok(()),
+            at if at == REPORTS[1] || state.block.silent.contains(&at) => Ok(()),
             at if at == REPORTS[0] => { state.reported += u32::from(register(3)? == 1); Ok(()) }
             at if state.callbacks.contains(&at) => { state.effects.push(Effect::Called(at)); Ok(()) }
             _ => cpu.stop(),
@@ -245,7 +253,7 @@ impl Guest {
         let state = Box::new(UnsafeCell::new(State { block, registers: vec![0; block.size / 4], leftovers: Vec::new(), answers: PROMPT, waiting: BTreeMap::new(), polls: 0, timer: 0, handles: 0, attached: 0, callbacks: callbacks.to_vec(), critical: 0, owned: link.is_some(), section: 0, read_in: BTreeMap::new(), reported: 0, loads: BTreeSet::new(), effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
-        let stubs: Vec<u32> = [ENTER, LEAVE, ATTACH, DETACH, CLEAN, CONFIGURE_PLANES, REPORTS[0], REPORTS[1], END].iter().chain(callbacks).copied().chain(block.calls.iter().map(|(at, _)| *at)).collect();
+        let stubs: Vec<u32> = [ENTER, LEAVE, ATTACH, DETACH, CLEAN, CONFIGURE_PLANES, REPORTS[0], REPORTS[1], END].iter().chain(callbacks).copied().chain(block.calls.iter().map(|(at, _)| *at)).chain(block.silent.iter().copied()).collect();
         unsafe {
             cpu.map_mmio(u64::from(block.registers), block.size, Mmio { read: load, write: store, data })?;
             cpu.map_mmio(u64::from(TIMER), 0x1000, Mmio { read: timer, write: no_store, data })?;
@@ -272,6 +280,7 @@ impl Guest {
         for (address, words) in self.block.held { put(&*self.cpu, *address, words)?; }
         for (address, bytes) in &self.loaded { self.cpu.write_memory(u64::from(*address), bytes)?; }
         put(&*self.cpu, HANDLE_COUNT, &[0])?;
+        put(&*self.cpu, LIST, &[0])?;
         put(&*self.cpu, SESSION, &[2, 0])?;
         self.handles = [0; 5];
         let state = self.state.get_mut();
@@ -287,12 +296,32 @@ impl Guest {
         for (address, bytes) in self.block.memory { put(&*self.cpu, *address, &(0..bytes / 4).map(|_| dice.word()).collect::<Vec<_>>())?; }
         Ok(())
     }
+    /// Runs steps of the timer list, those without a wait with the one before them.
+    fn run_list(&mut self, mut count: usize) -> Result<Seen> {
+        let mut all = Seen::default();
+        loop {
+            let node = words(&*self.cpu, LIST, 4)?[0];
+            if node == 0 { break; }
+            let node = words(&*self.cpu, node, 12)?;
+            if node[0] > 0 || all.effects.is_empty() {
+                if count == 0 { break; }
+                count -= 1;
+            }
+            put(&*self.cpu, LIST, &[node[2]])?;
+            if node[0] > 0 { all.effects.push(Effect::Waited(node[0])); }
+            let seen = self.run(&Step::Call(node[1], Vec::new()))?;
+            all.effects.extend(seen.effects);
+            all.loads.extend(seen.loads);
+        }
+        Ok(all)
+    }
     fn run(&mut self, step: &Step) -> Result<Seen> {
         self.state.get_mut().reported = 0;
         let cpu = &*self.cpu;
         let (entry, registers) = match step {
             Step::Registers(seed) => { self.seed(*seed)?; return Ok(Seen::default()); }
             Step::Device(answers) => { self.state.get_mut().answers = *answers; return Ok(Seen::default()); }
+            Step::Nodes(count) => return self.run_list(*count),
             Step::Recorded(call) => {
                 let state = self.state.get_mut();
                 state.attached = call.attached;
@@ -485,7 +514,7 @@ fn expect(guest: &mut Guest, name: &str, steps: Vec<Step>, results: &[(u32, Vec<
     guest.seed(0)?;
     let mut seen = Vec::new();
     for step in &steps { seen.push(guest.run(step).map_err(|error| format!("{name}: {error}"))?); }
-    let calls: Vec<_> = seen.into_iter().zip(&steps).filter(|(_, step)| matches!(step, Step::Call(..))).map(|(seen, _)| (seen.result, seen.effects)).collect();
+    let calls: Vec<_> = seen.into_iter().zip(&steps).filter(|(_, step)| matches!(step, Step::Call(..) | Step::Nodes(_))).map(|(seen, _)| (seen.result, seen.effects)).collect();
     if calls.len() < results.len() || calls[calls.len() - results.len()..] != *results { return Err(format!("{name}: {calls:x?}, expected {results:x?}")); }
     let [refused, lost, counts, polls] = telemetry(guest)?;
     if [refused, lost] != counted || (lost > 0 && (counts < TIMER_RELOAD || polls < 10)) { return Err(format!("{name}: telemetry {:x?}", [refused, lost, counts, polls])); }
@@ -523,7 +552,7 @@ fn report() -> Result<bool> {
         [block, image4, image5, link, output, recorded] => (block, [image4, image5], link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
-    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, _ => return Err(USAGE.into()) };
+    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, "levels" => &levels::UNIT, "outputs" => &outputs::UNIT, "parameters" => &parameters::UNIT, "page_11" => &page_11::UNIT, "sensor_clocks" => &sensor_clocks::UNIT, "sensor_supply" => &sensor_supply::UNIT, _ => return Err(USAGE.into()) };
     let stock: Stock = [(IMAGE4, read(&PathBuf::from(images[0]))?), (IMAGE5, read(&PathBuf::from(images[1]))?)];
     let link = read(&PathBuf::from(link))?;
     let state = block.state.iter().map(|(address, bytes)| (*address, address + *bytes as u32));

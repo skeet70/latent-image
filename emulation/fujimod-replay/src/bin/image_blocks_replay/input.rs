@@ -32,6 +32,8 @@ pub(super) const BLOCK: Block = Block {
     state: &[(0x94_31f8, 80), (0x169_c00c, 0x34)],
     record: None,
     calls: &[],
+    reply: entered,
+    silent: &[],
     memory: &[],
     // The session, the mark that raw frames are kept back, and image 5's zeros.
     held: &[(0x82_0f20, &[6, 0x5b, 0xffff, 1]), (0x89_f6e0, &[0]), (0x169_c00c, &[0; 13])],

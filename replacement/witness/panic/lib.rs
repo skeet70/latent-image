@@ -50,6 +50,8 @@ pub enum Unit {
     TimeServices = 0x20,
     /// The start of the time services; the line is `xm1_time_services`'s step and status.
     TimeStart = 0x21,
+    SensorClocks = 0x22,
+    SensorSupply = 0x23,
     /// Image 4's start-up phases; the line is `xm1_startup_services`'s step and detail.
     StartUp = 0x24,
     /// The message, handle and delay wrappers.

@@ -29,6 +29,8 @@ pub(super) const BLOCK: Block = Block {
     state: &[(0x95_6690, 28), (0x67_c3d4, 12)],
     record: Some(0x82_0f40),
     calls: &[],
+    reply: entered,
+    silent: &[],
     memory: &[],
     held: &[(0x82_0f40, &[6, 0x5b, 0xffff, 1])],
     start_up: START_UP,

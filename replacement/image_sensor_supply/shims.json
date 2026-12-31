@@ -1,0 +1,63 @@
+{
+  "unit": "image_sensor_supply",
+  "summary": "The sensor's supply over stock's steps and lists.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-sensor-supply-01",
+      "shim": "The `xm1_image_sensor_supply_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's states of the capture's start at 0xfeb180 and 0xfeb1f8 and of the cleaning at 0xffdfa0 and 0xffe194 in image 5, and the timer list's steps",
+      "owned": "partly",
+      "removal": "the capture's start and the cleaning are owned and use `supply`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_sensor_supply:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_sensor_supply_is_on",
+            "xm1_image_sensor_supply_switch",
+            "xm1_image_sensor_supply_switch_in_reset"
+          ],
+          "contract": "replacement/image_sensor_supply/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments. No caller has a use for the switches' results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-sensor-supply-02",
+      "shim": "The timer list, the sensor's clocks and the critical section in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, timer list 0x743cb0, clocks 0xef3130 and 0xef325c",
+      "owned": "partly",
+      "removal": "the driver links the kernel, the time services and the sensor's clocks",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_sensor_supply:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_sensor_supply_enter_critical",
+            "xm1_image_sensor_supply_leave_critical",
+            "xm1_image_sensor_supply_run_list",
+            "xm1_image_sensor_supply_start_clock",
+            "xm1_image_sensor_supply_stop_clock"
+          ],
+          "contract": "replacement/image_sensor_supply/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there. The clocks' start answers 0 only if the clock runs."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
