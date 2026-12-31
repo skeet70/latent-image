@@ -25,6 +25,20 @@ fn example(name: &str) -> Screen {
 }
 
 #[test]
+fn the_message_of_a_lost_picture_fits_over_the_fullest_screens() {
+    let file = PictureFile { folder: 999, number: 9999, ..PictureFile::default() };
+    for last in [Missing::Picture, Missing::Jpeg { raw_file: file }, Missing::Raw { jpeg_file: file }, Missing::File] {
+        for (count, reason) in [(1, LossReason::CardNeedsCheck), (99, LossReason::DeviceSilent)] {
+            for (name, screen) in gallery::gallery() {
+                let mut list = laid_out(&screen);
+                Losses { count, last, reason }.lay_over(&mut list);
+                assert!(!list.overflowed(), "{name} leaves shapes out under the message");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_screen_fits_its_list_the_panel_and_the_faces() {
     for (name, screen) in gallery::gallery() {
         let list = laid_out(&screen);

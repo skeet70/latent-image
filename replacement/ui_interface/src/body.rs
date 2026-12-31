@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{Bank, BatteryFlags, CardStop, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, Playing, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
+use ui_screens::{Bank, BatteryFlags, CardStop, DateTime, DistanceMarks, Fault, Lever, LiveExposure, FileReport, Losses, PictureReport, NotKept, Playing, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, bank, player, message::wake_application, shared::Latest};
@@ -165,6 +165,19 @@ impl Body for Xm1 {
             .or_else(|| CardStop(unsafe { stock(CARD_STOP) }).fault())
             .or_else(|| warnings().fault())
             .or_else(no_lens)
+    }
+    fn losses(&self) -> Option<Losses> {
+        /// Development's words about the last incomplete picture. The last is written last.
+        const PICTURE_INCOMPLETE: u32 = 0x0139_ff04;
+        /// `picture_lost` of the card writer, which writes the first word last.
+        const PICTURE_LOST: u32 = 0x00f2_57a4;
+        let [count, file, state, again] = [8, 0, 4, 8].map(|offset| unsafe { stock(PICTURE_INCOMPLETE + offset) });
+        let report = PictureReport([file, state, count]);
+        if report.is_kept() || again != count {
+            return report.losses().filter(|_| again == count);
+        }
+        let [files, folder, number, reason, again] = [0, 4, 8, 12, 0].map(|offset| unsafe { stock(PICTURE_LOST + offset) });
+        FileReport([files, folder, number, reason]).losses().filter(|_| again == files)
     }
     fn request(&mut self, request: Request) {
         application::REQUESTS.push(request.words());

@@ -1,4 +1,4 @@
-use input::{FlashLever, InputEvent, KeySet, ModePosition, ShutterStage, Snapshot, Tick};
+use input::{FlashLever, InputEvent, InputKind, KeyChange, KeySet, ModePosition, Shutter, ShutterStage, Snapshot, Tick};
 use settings_table::{focus_scale_units, sunlight_mode, PropertyId, StoredCode};
 use ui_commit::{Committer, Display};
 use ui_control::{Camera, Command, Controller, PlaybackControls, View};
@@ -62,6 +62,7 @@ pub trait Body {
     /// Why nothing goes on without a restart.
     fn restart_needed(&self) -> Option<RestartReason>;
     fn fault(&self) -> Option<Fault>;
+    fn losses(&self) -> Option<Losses>;
     fn request(&mut self, request: Request);
     fn set_screens(&mut self, screens: Screens);
     /// The focus frame that the display hardware lays over both stock's and the owned screens.
@@ -83,6 +84,8 @@ pub struct Session {
     playback: Option<PlaybackControls>,
     /// The display is ours.
     held: bool,
+    /// Lost files whose message the owner has closed.
+    losses_seen: u32,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
 }
@@ -248,7 +251,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, replaced: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -278,6 +281,16 @@ impl Session {
         }
         if self.controller.is_none() {
             return;
+        }
+        if let Some(losses) = body.losses().filter(|losses| losses.after(self.losses_seen).is_some()) {
+            match event.kind {
+                InputKind::Key(_, KeyChange::Pressed) => {
+                    self.losses_seen = losses.count;
+                    return;
+                }
+                InputKind::Shutter(Shutter::HalfPressed) => self.losses_seen = losses.count,
+                _ => {}
+            }
         }
         let Some(settings) = self.settings(body) else { return };
         let Some(controller) = &mut self.controller else { return };
@@ -367,6 +380,9 @@ impl Session {
             _ => screen(body, view, &settings, stock)?,
         };
         screen.lay_out(&mut self.list);
+        if let Some(losses) = body.losses().and_then(|losses| losses.after(self.losses_seen)) {
+            losses.lay_over(&mut self.list);
+        }
         // Stock switches its frame on again at each change of its screen and of some settings.
         if !stock_frame(&settings, stock) {
             body.switch_focus_rectangle(false);

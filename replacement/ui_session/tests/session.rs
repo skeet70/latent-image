@@ -36,6 +36,7 @@ struct Camera {
     bank: Option<Bank>,
     restart_needed: Option<RestartReason>,
     playing: Option<Playing>,
+    losses: Option<Losses>,
     told: Vec<PlayerCommand>,
     failed_white_balance: Option<WhiteBalanceStep>,
     stock_draws: u32,
@@ -78,6 +79,7 @@ impl Camera {
             bank: None,
             restart_needed: None,
             playing: None,
+            losses: None,
             told: Vec::new(),
             failed_white_balance: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
@@ -171,6 +173,9 @@ impl Body for Camera {
     }
     fn playing(&self) -> Option<Playing> {
         self.playing
+    }
+    fn losses(&self) -> Option<Losses> {
+        self.losses
     }
     fn distance(&self) -> Option<DistanceMarks> {
         self.distance
@@ -433,6 +438,45 @@ fn nothing_is_erased_before_the_player_asks_and_leaving_waits_for_the_end() {
     bench.camera.playing = at(EraseStage::Done);
     bench.settle();
     assert_eq!(bench.camera.screens, Screens::Playback);
+}
+
+#[test]
+fn a_lost_picture_is_shown_until_a_key_and_the_next_loss_again() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let live = bench.camera.panel().clone();
+    let lost = |files| FileReport([files, 963, 96, 4]).losses();
+    bench.camera.losses = lost(1);
+    bench.settle();
+    let message = bench.camera.panel().clone();
+    assert!(message != live);
+    bench.press(Key::Q);
+    assert!(bench.camera.panel() == &live, "the key only closes the message");
+    bench.camera.losses = lost(3);
+    bench.settle();
+    assert!(bench.camera.panel() != &live && bench.camera.panel() != &message);
+    assert_eq!(bench.camera.screens, OURS, "the shutter stays free");
+    bench.send(InputKind::Shutter(Shutter::HalfPressed));
+    bench.send(InputKind::Shutter(Shutter::HalfReleased));
+    assert!(bench.camera.panel() == &live);
+}
+
+#[test]
+fn words_of_an_image_without_the_card_writer_are_no_loss() {
+    for words in [[0; 4], [0xe7f0_def0; 4], [0xe5c3_2004, 0xe300_2d68, 963, 4], [1, 963, 96, 9]] {
+        assert_eq!(FileReport(words).losses(), None);
+        assert_eq!(PictureReport([words[1], words[2], words[0]]).losses(), None);
+    }
+}
+
+#[test]
+fn development_says_which_file_is_on_the_card() {
+    let kept = PictureFile { folder: 963, number: 96, ..PictureFile::default() };
+    let last = |file, state| PictureReport([file, state, 1]).losses().map(|losses| (losses.last, losses.reason));
+    assert_eq!(last(963 << 16 | 96, 0x40b), Some((Missing::Jpeg { raw_file: kept }, LossReason::WriteError)));
+    assert_eq!(last(963 << 16 | 96, 0x707), Some((Missing::Raw { jpeg_file: kept }, LossReason::DevelopmentFailed)));
+    assert_eq!(last(0, 0x101), Some((Missing::Picture, LossReason::CardFull)));
+    assert_eq!(last(0, 0x803), Some((Missing::Picture, LossReason::DeviceSilent)));
+    assert!(PictureReport([0; 3]).is_kept() && !PictureReport([0xe7f0_def0; 3]).is_kept());
 }
 
 #[test]

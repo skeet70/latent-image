@@ -162,7 +162,7 @@ impl PageSize {
 }
 
 impl PictureFile {
-    fn name(self) -> Label {
+    pub(crate) fn name(self) -> Label {
         if self.number == 0 {
             return "".into();
         }
