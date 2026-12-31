@@ -3,7 +3,7 @@
 //! with a lens adds the words that lens exchanged. A second suite compares the port's DMA exchange by its registers.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Coverage, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -489,7 +489,7 @@ fn answer(random: &mut Random, guest: &Guest, sent: &[u8], wrong: u64) -> Result
     // A busy lens stays busy for a while.
     if word & 0x8000 != 0 && guest.word(BUSY_REPLIES)? != 0 && !random.one_in(4) { return Ok(checksum(good | 0x0010_0000).to_be_bytes().to_vec()); }
     if !random.one_in(wrong) { return Ok(checksum(good).to_be_bytes().to_vec()); }
-    let word = match random.below(12) {
+    let word = match random.below(13) {
         0 => RESET,
         1 => RESET_ANSWER,
         2 => checksum(good) ^ 1 << random.below(32),
@@ -501,6 +501,7 @@ fn answer(random: &mut Random, guest: &Guest, sent: &[u8], wrong: u64) -> Result
         8 => checksum(good ^ 0x8000),
         9 => checksum(good ^ (random.next() as u32 & 7) << 24),
         10 => checksum(good ^ 0x1000_0000),
+        11 => checksum(good & !0xffc0 | 0x3c0),
         _ => checksum(good) | 1,
     };
     Ok(word.to_be_bytes().to_vec())
@@ -755,7 +756,7 @@ struct Failure { seed: u64, step: usize, what: String, event: String, before: Ve
 #[derive(Default, Serialize)]
 struct Report {
     /// The variables stock's functions read, and those that had one value in all runs.
-    read: usize, never_varied: Vec<String>,
+    read: usize, never_varied: Vec<String>, never_ran: Vec<String>,
     image4: String, link: String, exchange: String,
     scenarios: usize, events: usize, effects: usize, stock_logs: usize, unasked_replies: usize, refused: usize, sent: usize, callbacks: usize, driver_states: BTreeSet<u32>, driver_pairs: usize, link_pairs: usize, failures: Vec<Failure>,
     recorded: Option<Recorded>,
@@ -793,11 +794,11 @@ fn report() -> Result<bool> {
     let owned_exchange = Unit { extents: &EXCHANGE, link: Some(&exchange_sections), mutation: None, stubs: &below, paced: true };
     let mut report = Report { image4: sha256(&stock), link: sha256(&link), exchange: sha256(&exchange), scenarios: SCENARIOS as usize, ..Report::default() };
 
-    let reads = Reads::default();
+    let coverage = Coverage::default();
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
         let mut guest = Guest::open(&stock, stock_link)?;
-        let _watched = reads.watch(&*guest.cpu, &LINK)?;
+        let _watched = coverage.watch(&*guest.cpu, &LINK)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, owned_link)?;
         owned.state.get_mut().traced = true;
@@ -831,7 +832,8 @@ fn report() -> Result<bool> {
     report.driver_states = driver_pairs.iter().map(|(state, _)| *state).collect();
     (report.driver_pairs, report.link_pairs) = (driver_pairs.len(), link_pairs.len());
     report.executed = executed.len();
-    (report.read, report.never_varied) = reads.never_varied();
+    (report.read, report.never_varied) = coverage.never_varied();
+    report.never_ran = coverage.never_ran(&LINK);
     report.words = link_sections.iter().map(|(_, bytes)| bytes.len() / 4).sum();
 
     if captured != "-" {

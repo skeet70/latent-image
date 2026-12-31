@@ -2,7 +2,7 @@
 //! A RAM capture of a camera with a lens gives that lens's tables and the settings. The lens's answers are the case's.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Coverage, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -165,9 +165,9 @@ enum Own { TimerStarted(u32), TimerCancelled, Drive(u32) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Step { Call { entry: u32, arguments: [u32; 8] }, Released, AtRest, IrisChanged, Late }
-/// What the lens says to the readings of one step, and which of its answers fails.
+/// What the lens says to the readings of one step, which of its answers fails, and after which it is taken off.
 #[derive(Clone, Debug, Serialize)]
-struct Lens { phase: u32, unknown: [u32; 3], zoom: [u32; 2], place: u32, aperture: [u32; 2], switches: [u32; 3], failing: Option<usize>, at_rest: u32, ticks: u32, wants: [u32; 5] }
+struct Lens { phase: u32, unknown: [u32; 3], zoom: [u32; 2], place: u32, aperture: [u32; 2], switches: [u32; 3], failing: Option<usize>, gone_after: Option<usize>, at_rest: u32, ticks: u32, wants: [u32; 5] }
 #[derive(Clone, Debug, Serialize)]
 struct Case { tick: u32, words: Vec<(u32, u32)>, settings: Vec<(u32, u8)>, steps: Vec<(Step, Lens)> }
 
@@ -257,7 +257,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
         _ if ANNOUNCE.contains(&at) || at == ENDS_REQUEST[0] => { state.effects.push(Effect::Announce(at, [argument(0)?, argument(1)?])); answer(0) }
         // They take the request as their argument, so another one gives another answer.
         _ if let Some(which) = WANTS.iter().position(|want| *want == at) => answer(lens.wants[which] ^ (argument(0)? & 1) * u32::from(which == 1)),
-        PHASE => answer(lens.phase),
+        PHASE => answer(if lens.gone_after.is_some_and(|answers| state.answered > answers) { 0 } else { lens.phase }),
         FORGET => { state.events = 0; answer(0) }
         NOTIFY => {
             if argument(0)? != 0x32 { return Err("wakes another task".into()); }
@@ -528,7 +528,7 @@ fn case(index: usize) -> Case {
             zoom: [flag(&mut random, 8), if random.one_in(2) { random.below(5) } else { random.below(100) | random.below(0x100) << 8 }],
             place: if random.one_in(10) { 0xffff_8000 } else { i32::from(random.next() as i16 >> 2) as u32 },
             aperture: [flag(&mut random, 8), random.next() as u32 & 0xffff], switches: std::array::from_fn(|_| random.below(2)),
-            failing: random.one_in(6).then(|| random.below(5) as usize), at_rest: random.below(2), ticks: random.below(300), wants: [random.below(2), random.below(0x100), random.below(2), random.below(0x40), random.below(3)],
+            failing: random.one_in(6).then(|| random.below(5) as usize), gone_after: random.one_in(8).then(|| random.below(4) as usize), at_rest: random.below(2), ticks: random.below(300), wants: [random.below(2), random.below(0x100), random.below(2), random.below(0x40), random.below(3)],
         };
         let step = if number > 0 && random.one_in(2) { [Step::Released, Step::Released, Step::AtRest, Step::IrisChanged][random.below(4) as usize] } else {
             let asker = if random.one_in(6) { 0 } else { ASKER };
@@ -671,7 +671,7 @@ const DRIVES: [(u32, [u32; 8]); 4] = [
 /// What ours does and stock does not: a movement that does not end in time ends all, and nothing moves after the fault
 /// path's deadline, for a lens without a travel, or when the pin is let go of at once.
 fn alone(guest: &mut Guest) -> Result<()> {
-    let lens = Lens { phase: 2, unknown: [0; 3], zoom: [0, 1], place: 100, aperture: [0, 0x1200], switches: [0; 3], failing: None, at_rest: 0, ticks: 0, wants: [0; 5] };
+    let lens = Lens { phase: 2, unknown: [0; 3], zoom: [0, 1], place: 100, aperture: [0, 0x1200], switches: [0; 3], failing: None, gone_after: None, at_rest: 0, ticks: 0, wants: [0; 5] };
     let case = |together: u32| Case { tick: 0, words: [(0xd4, 100), (0xd8, 0x1f), (0xe0, 0), (0xe4, 0), (0xec, 0), (0xf0, 0), (0x10c, together)].map(|(at, word)| (RUNTIME + at, word)).into_iter().chain([(APERTURE_KIND, 0), (TICK, 0x3fff_ff80)]).collect(), settings: Vec::new(), steps: Vec::new() };
     let told = |entry: u32| if entry == BEGIN { told_start() } else { Effect::AskerCalled };
     let moves = |outcome: &Outcome| outcome.effects.iter().any(|effect| matches!(effect, Effect::Post { request, .. } if drives(*request).is_some()));
@@ -743,7 +743,7 @@ fn alone(guest: &mut Guest) -> Result<()> {
 #[derive(Serialize)]
 struct Failure { case: usize, step: usize, what: String, given: Option<Step>, before: Vec<Step>, lens: Option<Lens> }
 #[derive(Default, Serialize)]
-struct Report { image4: String, elf: String, capture: String, cases: usize, steps: usize, did: Counts, not_done: Vec<String>, read: usize, never_varied: Vec<String>, failures: Vec<Failure>, failed: usize, executed: usize, not_executed: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
+struct Report { image4: String, elf: String, capture: String, cases: usize, steps: usize, did: Counts, not_done: Vec<String>, read: usize, never_varied: Vec<String>, never_ran: Vec<String>, failures: Vec<Failure>, failed: usize, executed: usize, not_executed: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
 const CASES: usize = 12_000;
 /// What stock has to have done for the comparison to count.
 const CONDITIONS: [&str; 36] = [
@@ -839,11 +839,12 @@ fn report() -> Result<bool> {
     let owned = sections(&elf, &OWNED)?;
     let mut report = Report { image4: sha256(&stock), elf: sha256(&elf), capture: sha256(&capture), cases: CASES, ..Report::default() };
     let mut guest = Guest::open(&stock, &capture, None, None)?;
-    let reads = Reads::default();
-    let watched = reads.watch(&*guest.cpu, &OWNED)?;
+    let coverage = Coverage::default();
+    let watched = coverage.watch(&*guest.cpu, &OWNED)?;
     let cases: Vec<(Case, Vec<Known>)> = (0..CASES).map(|index| { let case = case(index); let known = stock_run(&mut guest, &case).map_err(|error| format!("stock: {error} in case {index}: {:x?}", case.steps))?; Ok((case, known)) }).collect::<Result<_>>()?;
     drop(watched);
-    (report.read, report.never_varied) = reads.never_varied();
+    (report.read, report.never_varied) = coverage.never_varied();
+    report.never_ran = coverage.never_ran(&OWNED);
     for (case, known) in &cases { for ((step, _), known) in case.steps.iter().zip(known) { if let Some(outcome) = &known.outcome { report.steps += 1; describe(*step, outcome, &mut report.did); } } }
     let mut unchanged = Guest::open(&stock, &capture, Some(&owned), None)?;
     if let Err(what) = alone(&mut unchanged) { report.failed += 1; report.failures.push(Failure { case: 0, step: 0, what, given: None, before: Vec::new(), lens: None }); }

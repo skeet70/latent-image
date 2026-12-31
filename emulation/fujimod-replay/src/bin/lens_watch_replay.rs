@@ -2,7 +2,7 @@
 //! controller and the watch's memory after each event. Events come in random order, and the lens also answers wrongly.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Coverage, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -568,7 +568,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
                     let index = random.below(3) as usize;
                     Some(Event::Set(match random.below(8) {
                         5 => vec![(PUBLIC + 0x24, 0), (STATE + 0x3cc, 1)],
-                        6 => vec![(PUBLIC + 0x24, 0), (PUBLIC + 8, -0xffi32 as u32), (STATE + 0x3f8, 0), (STATE + 0x3f0, stock.word(STATE + 0x3f0)? & 0xffff), (STATE + 0x3f4, 1)],
+                        6 => vec![(PUBLIC + 0x24, 0), (PUBLIC + 8, -0xffi32 as u32), (STATE + 0x3f8, 0), (STATE + 0x3f0, stock.word(STATE + 0x3f0)? & 0xffff | random.pick(&[0, 1 << 16, 1 << 24])), (STATE + 0x3f4, 1)],
                         7 => { queue.push_back(Message { request: 0x7304, sender: 0x32, payload: vec![callback(STATUS_LESS + 0x31), 0, 0, 0, 0, 0] }); Vec::new() }
                         0 => vec![(PUBLIC + 0x18, 1), (PUBLIC + 0x1c, random.next() as u32), (PUBLIC + 0x20, random.next() as u32)],
                         1 => vec![(STATE + 0x3c8, callback(STATUS_LESS + 0x30))],
@@ -622,7 +622,7 @@ struct Failure { seed: u64, step: usize, what: String, event: String, before: Ve
 #[derive(Default, Serialize)]
 struct Report {
     /// The variables stock's functions read, and those that had one value in all runs.
-    read: usize, never_varied: Vec<String>,
+    read: usize, never_varied: Vec<String>, never_ran: Vec<String>,
     image4: String, watch: String, scenarios: usize, events: usize, effects: usize, callbacks: usize,
     /// Messages handled in each state, and answers by their number.
     handled: BTreeMap<String, usize>, answers: BTreeMap<String, usize>, keys: BTreeMap<String, usize>, questions: BTreeMap<String, usize>, supplies: usize,
@@ -642,11 +642,11 @@ fn report() -> Result<bool> {
     let watch = read(&PathBuf::from(watch))?;
     let owned_sections = sections(&watch, &WATCH)?;
     let mut report = Report { image4: sha256(&stock), watch: sha256(&watch), scenarios: SCENARIOS as usize, ..Report::default() };
-    let reads = Reads::default();
+    let coverage = Coverage::default();
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
         let mut guest = Guest::open(&stock, None, None)?;
-        let _watched = reads.watch(&*guest.cpu, &WATCH)?;
+        let _watched = coverage.watch(&*guest.cpu, &WATCH)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, Some(&owned_sections), None)?;
         owned.state.get_mut().traced = true;
@@ -686,7 +686,8 @@ fn report() -> Result<bool> {
     let code: Vec<(u32, u32)> = owned_sections.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
     (report.executed, report.words) = (executed.len(), code.len());
     report.unexecuted = code.iter().map(|(address, _)| *address).filter(|address| !executed.contains(address)).collect();
-    (report.read, report.never_varied) = reads.never_varied();
+    (report.read, report.never_varied) = coverage.never_varied();
+    report.never_ran = coverage.never_ran(&WATCH);
     report.passed = report.failures.is_empty();
     if report.passed {
         let turned: Vec<Mutation> = code.iter().filter(|(address, _)| !executed.contains(address)).map(|(address, word)| Mutation { address: *address, word: word ^ 0x0101_0101 }).collect();

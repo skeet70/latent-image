@@ -92,9 +92,9 @@ impl<S: Services> Lens<'_, S> {
     #[inline(never)]
     pub(crate) fn read_all(&mut self) {
         let answers = self.memory.answers;
+        let ready = self.services.ready();
         self.services.forget_events();
         self.services.ask(Question::Unknown);
-        let ready = self.services.ready();
         let values = [
             (Question::Zoom, Event::Zoom, &answers.zoom_failed), (Question::Place(0), Event::Place, &answers.place_failed),
             (Question::Aperture, Event::Aperture, &answers.aperture_failed), (Question::Switches, Event::Switches, &answers.switches_failed),

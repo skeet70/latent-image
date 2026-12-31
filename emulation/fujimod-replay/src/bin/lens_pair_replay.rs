@@ -4,7 +4,7 @@
 //! profile and answers, the words on the wire to repeat and the memory to end in.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Coverage, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::{Cell, UnsafeCell}, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -1295,7 +1295,7 @@ struct Failure { seed: u64, step: usize, what: String, event: String, before: Ve
 #[derive(Default, Serialize)]
 struct Report {
     /// The variables stock's functions read, and those that had one value in all runs.
-    read: usize, never_varied: Vec<String>,
+    read: usize, never_varied: Vec<String>, never_ran: Vec<String>,
     image4: String, link: String, watch: String, load: String, asked_by: String, moved_by: String, scenarios: usize, events: usize, effects: usize, sent_words: usize, sent_pages: usize,
     /// Events by the watch's state after them, and the requests between the two units.
     states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize, loads: BTreeMap<String, usize>, control: BTreeMap<String, usize>,
@@ -1327,11 +1327,11 @@ fn report() -> Result<bool> {
     }
     drop(ram);
 
-    let (reads, replaced) = (Reads::default(), OWNED.concat());
+    let (coverage, replaced) = (Coverage::default(), OWNED.concat());
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
         let mut guest = Guest::open(&stock, None, None)?;
-        let _watched = reads.watch(&*guest.cpu, &replaced)?;
+        let _watched = coverage.watch(&*guest.cpu, &replaced)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, Some(&owned_sections), None)?;
         owned.state.get_mut().traced = true;
@@ -1375,7 +1375,8 @@ fn report() -> Result<bool> {
         }
     }
     report.executed = executed.len();
-    (report.read, report.never_varied) = reads.never_varied();
+    (report.read, report.never_varied) = coverage.never_varied();
+    report.never_ran = coverage.never_ran(&replaced);
         // What stock has to have done for an equal run to count.
     let loads = |way: &str| report.loads.get(way).copied().unwrap_or(0);
     let polled = |recorded: &Recorded| recorded.watch_state == 4 && recorded.profile_like_the_capture;
