@@ -4194,6 +4194,20 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "switch-watch-lib",
+    srcs = ["Emulation/SwitchWatch.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4211,6 +4225,7 @@ haskell_binary(
         ":playback-owned-lib",
         ":presentation-sites",
         ":service-command-lib",
+        ":switch-watch-lib",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
