@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{BatteryFlags, DateTime, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
+use ui_screens::{BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, message::wake_application};
@@ -92,6 +92,23 @@ impl Body for Xm1 {
                 flash: if xm1_stock_input_is_on(FLASH_RAISED) { Lever::Raised } else { Lever::Lowered },
             }
         }
+    }
+    fn distance(&self) -> Option<DistanceMarks> {
+        /// Where stock keeps the address of its live view's record.
+        const RECORD: u32 = 0x0097_2f38;
+        /// The focused distance and the ends of the sharp range follow each other.
+        const MARKS: u32 = 0x990;
+        const FLAGS: u32 = 0x126;
+        /// The lens is being asked, and stock keeps the marks it drew.
+        const STALE: u16 = 0x800;
+        /// Stock draws the bar without marks.
+        const WITHOUT: u32 = 3;
+        let record: u32 = unsafe { stock(RECORD) };
+        if record == 0 || unsafe { stock::<u16>(record + FLAGS) } & STALE != 0 || unsafe { stock::<u32>(record) } & WITHOUT != 0 {
+            return None;
+        }
+        let [focused, nearest, farthest] = unsafe { stock::<[u32; 3]>(record + MARKS) };
+        DistanceMarks::new(focused, nearest, farthest)
     }
     fn frames_left(&self, word: usize) -> u32 {
         unsafe { stock(LIVE + 4 * word as u32) }

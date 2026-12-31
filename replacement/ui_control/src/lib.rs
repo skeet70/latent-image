@@ -37,8 +37,6 @@ pub enum Command {
 pub struct Camera<'a> {
     pub settings: &'a Settings,
     pub focus_area: FocusArea,
-    /// The tile that stock's record gives the Fn key, where it has one.
-    pub fn_tile: Option<Tile>,
     /// `None` if the clock was never set.
     pub clock: Option<DateTime>,
     pub stored: &'a dyn Fn(PropertyId) -> StoredCode,
@@ -323,11 +321,8 @@ impl Controller {
                 Key::Up => self.place = Place::FocusArea(camera.focus_area),
                 Key::Right => self.open(settings, Tile::WhiteBalance),
                 Key::Down => self.open(settings, Tile::Drive),
-                Key::Fn => {
-                    if let Some(tile) = camera.fn_tile {
-                        self.open(settings, tile);
-                    }
-                }
+                // Stock's own choice for the key, and 0.1 has no setting for it.
+                Key::Fn => self.open(settings, Tile::Sensitivity),
                 _ => {}
             },
             Place::Control(ControlFocus::Tile(tile)) if !repeated => match key {

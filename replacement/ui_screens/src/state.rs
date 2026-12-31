@@ -179,7 +179,33 @@ pub enum Focus {
     Overlaid,
     /// SR+ chooses the place itself. A cross marks the centre, as stock does.
     Chosen,
-    Manual,
+    /// With the lens's distance bar.
+    Manual { units: DistanceUnits, marks: Option<DistanceMarks> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DistanceUnits {
+    Meters,
+    Feet,
+}
+
+/// The focused distance and the nearest and the farthest that are sharp, in hundredths of the bar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DistanceMarks {
+    pub(crate) focused: u8,
+    pub(crate) nearest: u8,
+    pub(crate) farthest: u8,
+}
+
+impl DistanceMarks {
+    pub const BAR: u32 = 100;
+
+    /// `None` for a lens that reports no distance: stock then has three zeros, or a value past the bar.
+    pub fn new(focused: u32, nearest: u32, farthest: u32) -> Option<Self> {
+        let marks = [focused, nearest, farthest];
+        (marks.iter().all(|mark| *mark <= Self::BAR) && marks != [0; 3])
+            .then_some(Self { focused: focused as u8, nearest: nearest.min(farthest) as u8, farthest: farthest as u8 })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

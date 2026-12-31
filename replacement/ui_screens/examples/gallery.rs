@@ -80,6 +80,8 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("live-view-standard", Screen::LiveView(live.clone())),
         ("live-view-focus-locked", Screen::LiveView(locked)),
         ("live-view-auto", Screen::LiveView(LiveView { battery: Battery::Full, readiness: ready(Focus::Auto { area: FocusArea::CENTRE, state: FocusState::Idle }), ..auto })),
+        ("live-view-manual-focus", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { units: DistanceUnits::Feet, marks: DistanceMarks::new(62, 55, 74) }), ..live.clone() })),
+        ("live-view-manual-focus-no-distance", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { units: DistanceUnits::Meters, marks: None }), ..live.clone() })),
         ("live-view-unmetered", Screen::LiveView(unmetered)),
         ("live-view-custom-bank", Screen::LiveView(monochrome)),
         ("fault-card", Screen::LiveView(blocked(Fault::CardError))),

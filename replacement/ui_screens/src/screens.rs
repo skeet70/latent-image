@@ -213,7 +213,8 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                     list.fill(Rect::new(342, 239, 36, 2), Radius::SQUARE, TEXT);
                     list.fill(Rect::new(359, 222, 2, 36), Radius::SQUARE, TEXT);
                 }
-                Focus::Overlaid | Focus::Manual => list.nothing(),
+                Focus::Overlaid => list.nothing(),
+                Focus::Manual { units, marks } => distance_bar(list, units, marks),
             }
         }
         Readiness::Blocked(fault) => fault_banner(list, fault),
@@ -221,6 +222,35 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
     exposure_line(list, &view.shooting, view.gain.sensitivity());
     if !matches!(view.shooting, Shooting::Automatic { .. }) {
         exposure_scale(list, at(560, 440), 19, pointer(&view.shooting), TEXT);
+    }
+}
+
+/// Stock's bar, with the numbers where its pictures `0x6dd` and `0x6dc` have them.
+fn distance_bar(list: &mut DisplayList, units: DistanceUnits, marks: Option<DistanceMarks>) {
+    /// Of the places below.
+    const FULL: i16 = 560;
+    const BAR: Rect = Rect::new(80, 392, FULL, 8);
+    let (numbers, unit): (&[(i16, &'static str)], _) = match units {
+        DistanceUnits::Meters => (&[(10, "0.1"), (66, "0.5"), (152, "1"), (232, "1.5"), (312, "2"), (396, "3"), (462, "5"), (511, "10")], "m"),
+        DistanceUnits::Feet => (&[(10, "0.3"), (84, "2"), (134, "3"), (234, "5"), (330, "7"), (396, "10"), (451, "15"), (506, "30")], "ft"),
+    };
+    band(list, 358, 54);
+    list.text(at(24, 382), Align::Start, CAPTION, SECONDARY, unit);
+    for (place, number) in numbers {
+        list.text(at(BAR.left + place, 382), Align::Middle, CAPTION, TEXT, *number);
+    }
+    list.fill(BAR, Radius::new(2), RAISED);
+    let place = |mark: u8| BAR.left + (i32::from(mark) * i32::from(FULL) / DistanceMarks::BAR as i32) as i16;
+    match marks {
+        Some(DistanceMarks { focused, nearest, farthest }) => {
+            let (from, to) = (place(nearest), place(farthest));
+            list.fill(Rect::new(from, BAR.top, (to - from).max(2), BAR.height()), Radius::new(2), SECONDARY);
+            list.fill(Rect::new(place(focused) - 2, BAR.top - 4, 4, BAR.height() + 8), Radius::SQUARE, ACCENT);
+        }
+        None => {
+            list.nothing();
+            list.nothing();
+        }
     }
 }
 

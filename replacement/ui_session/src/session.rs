@@ -1,5 +1,5 @@
 use input::{FlashLever, InputEvent, KeySet, ModePosition, ShutterStage, Snapshot, Tick};
-use settings_table::{sunlight_mode, PropertyId, StoredCode};
+use settings_table::{focus_scale_units, sunlight_mode, PropertyId, StoredCode};
 use ui_commit::{Committer, Display};
 use ui_control::{Camera, Command, Controller, View};
 use ui_drawing::DisplayList;
@@ -38,6 +38,8 @@ pub trait Body {
     /// `None` for a date the clock cannot hold.
     fn clock(&self) -> Option<DateTime>;
     fn live(&self) -> LiveExposure;
+    /// `None` while the lens reports none.
+    fn distance(&self) -> Option<DistanceMarks>;
     /// A count of stock's record, by the index of `frames_word`.
     fn frames_left(&self, word: usize) -> u32;
     fn battery(&self) -> BatteryFlags;
@@ -130,6 +132,20 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
     }
 }
 
+fn recognizes_scenes(settings: &Settings) -> bool {
+    matches!(settings.shooting, Shooting::Automatic { program: AutomaticProgram::SceneRecognition, .. })
+}
+
+/// Whether stock's focus frame lies over the screen, with the result in its colour. In SR+ it has none before the result.
+fn stock_frame(settings: &Settings, stock: StockScreen) -> bool {
+    settings.focus != FocusMode::Manual
+        && match stock {
+            StockScreen::HalfPressed => true,
+            StockScreen::Focusing => !recognizes_scenes(settings),
+            StockScreen::Shooting | StockScreen::Countdown(_) | StockScreen::Other => false,
+        }
+}
+
 /// AUTO and SR+ choose their exposure at the half press. Stock's record keeps the last one after it.
 fn metered(settings: Settings, stock: StockScreen) -> Settings {
     match settings.shooting {
@@ -161,9 +177,12 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
                     frames,
                     film: settings.film,
                     focus: match (settings.focus, stock) {
-                        (FocusMode::Manual, _) => Focus::Manual,
-                        (_, StockScreen::Focusing | StockScreen::HalfPressed) => Focus::Overlaid,
-                        _ if matches!(settings.shooting, Shooting::Automatic { program: AutomaticProgram::SceneRecognition, .. }) => Focus::Chosen,
+                        (FocusMode::Manual, _) => Focus::Manual {
+                            units: match body.property(focus_scale_units::ID) { focus_scale_units::FEET => DistanceUnits::Feet, _ => DistanceUnits::Meters },
+                            marks: body.distance(),
+                        },
+                        _ if stock_frame(settings, stock) => Focus::Overlaid,
+                        _ if recognizes_scenes(settings) => Focus::Chosen,
                         (FocusMode::Area | FocusMode::Multi | FocusMode::Continuous, _) => {
                             Focus::Auto { area: focus_area(body), state: FocusState::Idle }
                         }
@@ -212,7 +231,7 @@ impl Session {
         }
         let Some(settings) = self.settings(body) else { return };
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), fn_tile: None, clock: body.clock(), stored: &|property| body.property(property) };
+        let camera = Camera { settings: &settings, focus_area: focus_area(body), clock: body.clock(), stored: &|property| body.property(property) };
         let command = controller.handle(event, &camera, || snapshot(body.mode()));
         if let Some(command) = command {
             perform(body, &settings, command);
@@ -247,8 +266,7 @@ impl Session {
         }
         screen(body, view, &settings, stock)?.lay_out(&mut self.list);
         // Stock switches its frame on again at each change of its screen and of some settings.
-        let half_pressed = matches!(stock, StockScreen::Focusing | StockScreen::HalfPressed);
-        if !half_pressed || settings.focus == FocusMode::Manual {
+        if !stock_frame(&settings, stock) {
             body.switch_focus_rectangle(false);
         } else if self.stock != stock {
             body.switch_focus_rectangle(true);

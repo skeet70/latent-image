@@ -31,6 +31,7 @@ struct Camera {
     focus_rectangle: bool,
     fault: Option<Fault>,
     clock: Option<DateTime>,
+    distance: Option<DistanceMarks>,
     stock_draws: u32,
     buffers: [Pixels; 2],
     front: BufferIndex,
@@ -58,6 +59,7 @@ impl Camera {
             screens: Screens::default(),
             focus_rectangle: true,
             fault: None,
+            distance: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
             stock_draws: 0,
             buffers: [blank(), blank()],
@@ -143,6 +145,9 @@ impl Body for Camera {
     }
     fn live(&self) -> LiveExposure {
         LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised }
+    }
+    fn distance(&self) -> Option<DistanceMarks> {
+        self.distance
     }
     fn frames_left(&self, _: usize) -> u32 {
         512
@@ -275,6 +280,23 @@ fn auto_shows_the_chosen_exposure_only_while_the_button_is_held() {
     let focusing = seen(StockScreen::Focusing);
     assert!(seen(StockScreen::HalfPressed) != focusing, "no exposure after metering");
     assert!(seen(StockScreen::Shooting) == idle, "an old exposure stays");
+}
+
+#[test]
+fn manual_focus_shows_the_distance_as_the_ring_turns() {
+    const FOCUS_MODE: u16 = 0x129;
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.camera.properties.insert(FOCUS_MODE, settings_table::focus_mode::MANUAL);
+    let mut seen = |marks: [u32; 3]| {
+        bench.camera.distance = DistanceMarks::new(marks[0], marks[1], marks[2]);
+        bench.settle();
+        bench.camera.panel().clone()
+    };
+    let none = seen([0; 3]);
+    let near = seen([40, 35, 48]);
+    assert!(near != none);
+    assert!(seen([41, 35, 48]) != near);
+    assert!(seen([101, 35, 48]) == none);
 }
 
 #[test]
