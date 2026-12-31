@@ -202,7 +202,7 @@ bindColdFileService input = do
     && all (\segment -> not (E.loadSegment segment && E.segmentWritable segment && E.segmentExecutable segment)) (E.elfSegments elf))
     (Left "file service sections leave the immutable cold bank or retired stock extents")
   unless (and [within from to s && E.sectionExecutable s && not (E.sectionWritable s) && E.sectionSize s `mod` 4 == 0
-      | s <- areaCode, Just (from, to) <- [lookup (E.sectionName s) areaExtents]])
+      | s <- areaCode, Just (from, to :: Word32) <- [lookup (E.sectionName s) areaExtents]])
     (Left "the code of the journal's copy leaves its extents")
   unless (length veneerSymbols == 63 && Map.size veneers == 63 && all isVeneerCode (Map.keys veneers))
     (Left "file service link does not define exactly 63 distinct stock-address veneers")
