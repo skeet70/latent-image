@@ -21,15 +21,20 @@ impl Clip {
 fn cluster_bytes(layout: &Layout) -> u64 { u64::from(layout.cluster_sectors) * SECTOR as u64 }
 
 impl PictureWriter {
-    /// `folder` and `name` as for [`Self::open`]. [`Self::write`] appends.
-    pub fn open_clip(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str) -> Result<(), SaveError> {
-        self.open(card, insertions, layout, folder, name, None)?;
+    /// Makes a clip of the file that [`Self::open`] has opened. [`Self::write`] appends.
+    #[inline(never)]
+    pub fn begin_clip(&mut self, card: &mut impl Card) -> Result<(), SaveError> {
         let mut file = self.open.take().ok_or(SaveError::NotOpen)?;
-        if let Free::Bits(bits) = &file.free { file.free = Free::Bits(FreeBits::widest(card, &layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, insertions, error))?); }
+        if let Free::Bits(bits) = &file.free {
+            let bits = FreeBits::widest(card, &file.layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, file.insertions, error))?;
+            file.free = Free::Bits(bits);
+        }
         file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None });
         self.open = Some(file);
         Ok(())
     }
+
+    pub fn is_clip(&self) -> bool { self.open.as_ref().is_some_and(|file| file.clip.is_some()) }
 
     /// Whether the clip has its name on the card.
     pub fn is_named(&self) -> bool { self.open.as_ref().and_then(|file| file.clip.as_ref()).is_some_and(|clip| clip.name.is_some()) }

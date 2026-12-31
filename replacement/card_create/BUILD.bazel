@@ -35,7 +35,7 @@ xm1_rust_staticlib(
     name = "card-writer-rust",
     src = "src/lib.rs",
     crate_name = "xm1_card_create",
-    data = ["src/picture.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    data = ["src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
     rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer"],
 )
 
@@ -54,7 +54,7 @@ xm1_rust_staticlib(
     name = "card-writer-exfat-rust",
     src = "src/lib.rs",
     crate_name = "xm1_card_create",
-    data = ["src/picture.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    data = ["src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
     rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat"],
 )
 
@@ -68,12 +68,72 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 
+# The same, and clips.
+xm1_rust_staticlib(
+    name = "card-writer-clips-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = ["src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat", "--cfg", "card_clips"],
+)
+
+xm1_rust_elf(
+    name = "card-writer-clips-image",
+    rust_staticlib = ":card-writer-clips-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer-clips.ld",
+    link_includes = ["card-writer-entries.ld", "card-writer-clips-pieces.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+# Trials for the emulator: after each picture stock writes a file of its own, or this link a clip.
+xm1_rust_staticlib(
+    name = "card-writer-exfat-trial-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = ["src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/trial_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat", "--cfg", "card_trial_stock_file"],
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "card-writer-exfat-trial-image",
+    rust_staticlib = ":card-writer-exfat-trial-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer-exfat.ld",
+    link_includes = ["card-writer-entries.ld", "card-writer-exfat-pieces.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+)
+
+xm1_rust_staticlib(
+    name = "card-writer-clips-trial-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = ["src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/trial_stock.rs", "src/stock.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat", "--cfg", "card_clips", "--cfg", "card_trial_stock_file"],
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "card-writer-clips-trial-image",
+    rust_staticlib = ":card-writer-clips-trial-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer-clips.ld",
+    link_includes = ["card-writer-entries.ld", "card-writer-clips-pieces.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+)
+
 # The same with the owned erase, for an image with the owned player and its screens.
 xm1_rust_staticlib(
     name = "card-writer-erase-rust",
     src = "src/lib.rs",
     crate_name = "xm1_card_create",
-    data = ["src/erase_stock.rs", "src/picture.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE + [
+    data = ["src/erase_stock.rs", "src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE + [
         "//replacement/vendor_protocol:filesystem_survey.rs",
     ] + ["//replacement/picture_erase:src/%s.rs" % name for name in ["chain", "erase", "identity", "order"]],
     rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_erase"],

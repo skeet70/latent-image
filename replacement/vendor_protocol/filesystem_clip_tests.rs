@@ -49,7 +49,7 @@ fn course() -> Vec<Step> {
 }
 fn run(io: &mut Medium<'_>, layout: Layout, steps: &[Step]) -> Result<(), (usize, SaveError)> {
     let mut writer = PictureWriter::new();
-    writer.open_clip(io, CARD, layout, FOLDER, NAME).map_err(|error| (0, error))?;
+    writer.open(io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(io)).map_err(|error| (0, error))?;
     for (number, step) in steps.iter().enumerate() { step.on_card(&mut writer, io).map_err(|error| (number, error))?; }
     writer.close_clip().map_err(|error| (steps.len(), error))
 }
@@ -180,7 +180,7 @@ fn a_clip_without_a_commit_leaves_no_name_and_no_taken_cluster() {
         let free = free_clusters(&card, &layout);
         let mut io = Medium::new(&mut card, None);
         let mut writer = PictureWriter::new();
-        writer.open_clip(&mut io, CARD, layout, FOLDER, NAME).unwrap();
+        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
         writer.write(&mut io, &filled(9000, 1)).unwrap();
         assert!(!writer.is_named());
         writer.release();
@@ -193,7 +193,7 @@ fn the_open_sector_takes_no_overwrite_and_the_clip_goes_on() {
     let (mut card, layout) = card(CardKind::Fat16);
     let mut io = Medium::new(&mut card, None);
     let mut writer = PictureWriter::new();
-    writer.open_clip(&mut io, CARD, layout, FOLDER, NAME).unwrap();
+    writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
     writer.write(&mut io, &filled(700, 1)).unwrap();
     writer.commit(&mut io, WRITTEN).unwrap();
     let before = io.writes;
