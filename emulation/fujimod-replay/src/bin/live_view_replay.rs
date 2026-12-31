@@ -18,7 +18,11 @@ const IMAGES: [(u32, &str); 4] = [
 const RAM_BYTES: usize = 0x2000000;
 const ALIAS: u32 = 0x40000000;
 const SHARED: (u32, usize) = (0x5ff00000, 0x100000);
-const DEVICES: (u32, usize) = (0xfe000000, 0x2000000);
+const DEVICES: (u32, usize) = (0xff000000, 0x1000000);
+/// A boot ROM routine that stock's overlay drawing calls; here it returns at once.
+const ROM_CALL: u32 = 0xfeb00020;
+/// The controls of the picture transform's channels, whose bit 0 says that a channel is at rest.
+const TRANSFORM_CONTROLS: [u32; 3] = [0xfff12000, 0xfff13000, 0xfff14000];
 const OWNED: (u32, usize) = (0x7000000, 0x40000);
 const END: u32 = 0x60000000;
 const CALLBACK: u32 = 0x60000100;
@@ -33,7 +37,7 @@ const VARIATIONS: u64 = 200;
 const RETURN: u32 = 0xe12fff1e;
 /// Grants coprocessors 10 and 11 and sets FPEXC.EN, for stock's copies through the VFP registers.
 const ENABLE_VFP: [u32; 5] = [0xe3a0060f, 0xee010f50, 0xe3a00101, 0xeee80a10, RETURN];
-/// The longest call takes under a tenth of this. Stock's overlay drawing waits for a device that is not here.
+/// Stock's fatal stop and a wait for a device end here.
 const INSTRUCTIONS: usize = 400_000;
 const START: u32 = 0x60000200;
 const TOKEN: u32 = 0x53;
@@ -130,20 +134,20 @@ impl Dice {
 }
 
 /// Words of the state block with the values that decide a branch.
-const WORDS: [(u32, &[u32]); 40] = [
+const WORDS: [(u32, &[u32]); 41] = [
     (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[2, 3, 3, 4, 7, 14]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
     (0x449c, &[0, 1, 2]), (0x44a8, &[0x40003, 0x100009, 0x30002, 0x10001, 0]), (0x44b0, &[0, 1, 2, 3, 10]), (0x44b8, &[0, 1, 2]), (0x44d0, &[0, 1, 2]), (0x44dc, &[0, 1, 3]),
     (0x44e0, &[0, 1]), (0x4524, &[0, 1]), (0x4568, &[0, 1]), (0x4570, &[0, 1, 2, 3, 4]), (0x4590, &[0, 1, 2]), (0x4630, &[0, 1]), (0x4640, &[0, 1]), (0x4644, &[0, 1]), (0x4648, &[0, 1]),
     (0x4668, &[0, 1]), (0x466c, &[0, 1, 2]), (0x46fc, &[0, 1]), (0x4b9c, &[0, 1]), (0x4bb4, &[0, 1, 2]), (0x4bb8, &[0, 1]), (0x4bd0, &[0, 3, 9, 12, 15, 16, 20, 29, 30]), (0x4cc8, &[0, 1]),
     (0x4d94, &[0, 1]), (0x4da0, &[0, 1]), (0x4ef0, &[0, 1]), (0x4670, &[0, 1]),
-    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]),
+    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]), (0x46e8, &[0, 1]),
 ];
 const BYTES: [(u32, &[u8]); 6] = [(0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1])];
 /// The controller's sensor mode. It varies over modes that have a frame time: for the others stock keeps a stack word
 /// as the time and ours the last one.
 const MODE: u32 = 0x169953c;
-/// Its aperture and the stamp on its readout settings.
-const CONTROLLER: [u32; 6] = [0x1699548, 0x1699558, 0x1699610, 0x1699614, 0x1699618, 0x169961c];
+/// Its display size, its aperture and the stamp on its readout settings.
+const CONTROLLER: [u32; 8] = [0x16995b8, 0x16995bc, 0x1699548, 0x1699558, 0x1699610, 0x1699614, 0x1699618, 0x169961c];
 /// The callbacks of the start and of the three delayed changes, the overlay's hold and the face search's head.
 const CALLBACKS: [u32; 4] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04];
 /// The aperture position that the lens last reported. Without a lens it is 0.
@@ -216,8 +220,10 @@ impl Context {
 
 unsafe fn load(offset: u64, _: u32, data: *mut c_void) -> u64 {
     let (_, state, _) = unsafe { Context::of(data) };
-    state.effects.push(Effect::Register { address: DEVICES.0 + offset as u32, write: false, value: 0 });
-    0
+    let address = DEVICES.0 + offset as u32;
+    let value = u32::from(TRANSFORM_CONTROLS.contains(&address));
+    state.effects.push(Effect::Register { address, write: false, value });
+    u64::from(value)
 }
 unsafe fn store(offset: u64, _: u32, value: u64, data: *mut c_void) {
     let (_, state, _) = unsafe { Context::of(data) };
@@ -276,6 +282,7 @@ impl<'a> Guest<'a> {
         cpu.map_zeroed(u64::from(SHARED.0), SHARED.1, 7)?;
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
         cpu.map_zeroed(u64::from(OWNED.0), OWNED.1, 7)?;
+        cpu.map_zeroed(u64::from(ROM_CALL & !0xfff), 0x1000, 7)?;
         for (address, bytes) in inputs.stock.iter().chain(&inputs.recording.memory) { cpu.write_memory(u64::from(*address), bytes)?; }
         if owned {
             let link = inputs.link.as_ref().ok_or("no owned link")?;
@@ -283,7 +290,7 @@ impl<'a> Guest<'a> {
         }
         if let Some(Mutation { address, word, .. }) = mutation { put(&*cpu, address, &[word])?; }
         let services = Service::ALL.into_iter().collect::<BTreeMap<_, _>>();
-        for entry in services.keys().chain([&END]) { put(&*cpu, *entry, &[RETURN])?; }
+        for entry in services.keys().chain([&END, &ROM_CALL]) { put(&*cpu, *entry, &[RETURN])?; }
         let context = Box::new(Context { cpu: &raw const *cpu, state: UnsafeCell::default(), services });
         let data = (&raw const *context).cast_mut().cast::<c_void>();
         unsafe {
