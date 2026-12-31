@@ -54,6 +54,7 @@ module Replacement.RootTask.InPlace
   , strayBranches
   , strayPointers
   , stateNames
+  , bothTrap
   , excluded
   , stagedFrom
   , CreationControl (..)

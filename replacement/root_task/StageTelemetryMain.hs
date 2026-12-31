@@ -54,6 +54,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.PictureUnits as PictureUnits
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3405,6 +3406,32 @@ stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
   stageColdChanges "cold-settings-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked, "interface_elf_sha256" .= fmap sha ui]
     (fmap ((,) [] . (controlMarker :)) . changesOf) bootPath sysPath twinPath
 
+-- | The photo's file: numbering, file machine, EXIF writer, next name and save facade, in that order after the parent's numbering.
+stageColdPhotoFile :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPhotoFile image4Path image5Path plainPath linkPaths bootPath sysPath twinPath = do
+  stock <- pictureStock image4Path image5Path plainPath
+  inputs <- mapM (H.readRegular 0x1000000) linkPaths
+  elves <- mapM (checked . E.parseElf) inputs
+  links <- case elves of
+    [before, numbering, machine, exif, name, facade] -> pure (PictureUnits.SaveLinks before numbering machine exif name facade)
+    _ -> H.failH "the file takes six links"
+  stageInPlace "cold-photo-file-sd.json" ["elf_sha256" .= map sha inputs] (PictureUnits.saveChanges stock links) bootPath sysPath twinPath
+
+-- | The photo's development over an image that holds its file. @facadePath@ is that image's save facade.
+stageColdDevelopment :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdDevelopment image4Path image5Path plainPath facadePath elfPath entriesPath bootPath sysPath twinPath = do
+  stock <- pictureStock image4Path image5Path plainPath
+  facade <- H.readRegular 0x1000000 facadePath >>= checked . E.parseElf
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  table <- H.readRegular 0x100000 entriesPath
+  entries <- checked (PictureUnits.parseEntries table)
+  stageInPlace "cold-development-sd.json" ["elf_sha256" .= sha linked, "entries_sha256" .= sha table, "entries" .= length entries]
+    (PictureUnits.developmentChanges stock facade elf entries) bootPath sysPath twinPath
+
+pictureStock :: FilePath -> FilePath -> FilePath -> IO PictureUnits.StockCode
+pictureStock image4Path image5Path plainPath = PictureUnits.StockCode <$> canonicalImage4 image4Path <*> canonicalImage5 image5Path <*> canonicalPlain plainPath
+
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
 stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
@@ -4359,6 +4386,10 @@ main = getArgs >>= \args -> case args of
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
   ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin
+  ["cold-photo-file", image4, image5, plain, before, numbering, machine, exif, name, facade, parentBoot, parentSys, twin] ->
+    stageColdPhotoFile image4 image5 plain [before, numbering, machine, exif, name, facade] parentBoot parentSys twin
+  ["cold-development", image4, image5, plain, facade, elf, entries, parentBoot, parentSys, twin] ->
+    stageColdDevelopment image4 image5 plain facade elf entries parentBoot parentSys twin
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
