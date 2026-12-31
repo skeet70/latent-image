@@ -214,15 +214,23 @@ armedFaultChanges boot = do
 data FullStack = Armed | Unarmed deriving (Eq, Show)
 
 -- | A control over an image of `RootImage.shotChanges`: in place of the timeout handler of motor A, the interrupt stack is
--- filled down to `0x70000b00`, `sp` stands there, and a load from stock's no-access window aborts.
+-- filled down to `0x70000b00`, `sp` stands there, and a load from a no-access region aborts. Region 7 is off once the plain
+-- image is loaded, so stock's setter `0x61c700` puts 4 KiB of it at `0x01450000`.
 fullStackFaultChanges :: FullStack -> B.ByteString -> Either String [Change]
 fullStackFaultChanges armed boot = do
   toFault <- jump motorTimeout code
+  setRegion <- jump (code + 4 * 5) 0x61c700
   let arming =
         [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
         , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
         , 0xe5810000, 0xf57ff04f ] -- str r0, [r1]; dsb
-      placed = zip [code, code + 4 ..] (0xf10c0080 -- cpsid i
+      region =
+        [ 0xe3a00007, 0xe3a02000 .|. 11 -- region 7, 4 KiB
+        , 0xe3001000, 0xe3401145 -- r1 = 0x01450000
+        , 0xe3a03000 -- r3 = 0: no access
+        , setRegion .&. 0xffffff .|. 0xeb000000 -- bl
+        , 0xf57ff04f, 0xf57ff06f ] -- dsb; isb
+      placed = zip [code, code + 4 ..] (region ++ 0xf10c0080 -- cpsid i
         : [word | armed == Armed, word <- arming] ++
         [ 0xe1a0000d -- mov r0, sp
         , 0xe3001b00, 0xe3471000 -- r1 = 0x70000b00
