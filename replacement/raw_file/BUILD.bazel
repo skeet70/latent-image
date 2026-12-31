@@ -1,0 +1,31 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_raw_file",
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_raw_file",
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "tests/tests.rs",
+    crate_name = "xm1_raw_file_tests",
+    rlib_deps = {"xm1_raw_file": ":host"},
+)
+
+stock_compare(
+    name = "raw-file-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_raw_file",
+    crate_sources = [],
+    main = "compare/main.rs",
+)
