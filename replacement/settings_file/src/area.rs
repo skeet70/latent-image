@@ -71,7 +71,7 @@ pub fn leaves_the_area_free(sector: &SectorPage) -> bool {
     };
     sector[SECTOR_BYTES - 2..] == [0x55, 0xaa]
         && !volume
-        && entries.iter().enumerate().all(|(at, entry)| (at != 0 && entry[4] == UNUSED) || free(entry))
+        && entries.iter().enumerate().all(|(at, entry)| (at != 0 && entry[4] == UNUSED && entry[8..12] == [0; 4]) || free(entry))
 }
 
 const MARKER_MAGIC: [u8; 8] = *b"XM1AREA1";

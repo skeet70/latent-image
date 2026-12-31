@@ -718,6 +718,7 @@ fn a_card_whose_table_reaches_into_the_area_or_is_no_table_is_not_written() {
         table(&[(0xee, 2048)]),
         table(&[(0x0c, 2048), (0xee, 1)]),
         table(&[(0x0c, 2048), (0x83, 4096)]),
+        table(&[(0x0c, 2048), (0, 63)]),
         table(&[(0x0c, 2048), (0x0c, 4096), (0x0c, 8192), (0x0c, 100)]),
         table(&[(0, 0), (0x0c, 2048)]),
         with(|sector| sector[510] = 0),
