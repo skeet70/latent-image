@@ -60,4 +60,21 @@ main = do
       && move never (retiring 4 1 oldService) (retiring 4 2 newService) (parent direct) == move never oldService newService (parent direct))
   check "a place that is not free is refused" (isLeft (copied (image [direct, entry] [11, 12, 13, 14, 0x31504a53, 77, 78, 79, 15, 16] [5])))
   check "the image holds the service it was given" (holdsService (parent direct) oldService && not (holdsService (parent direct) newService))
+  let handler = [0xe92d4800, 0xe1a0b00d, 0xe320f001, 0xeafffffd]
+      stopped = [0xe3a01007, 0xe3a00003, 0xef57544e, 0xeafffffd]
+      linked first middle last' area' = service (InFileAndArea 0x38) ([first] ++ middle ++ [0x31504a53, 0, 0, 0, last']) area' (0x20, 0x48)
+      bound = linked 11 (stopped ++ [0xeafffff3]) 25 [[31, 32], [33]]
+      raw = linked 12 (handler ++ [0xeafffffe]) 26 [[31, 34], [33]]
+      panics = [0xe3a010ed, 0xe3a00003, 0xef57544e]
+      holding thunk' first second last' area' = image ([direct, 0xea00000f] ++ thunk') ([first] ++ stopped ++ [second, 0x31504a53, 77, 78, 79, last']) area'
+      held = holding panics 11 0xeafffff3 25 [31, 32, 0, 0, 33]
+      update old new boot = updateService 8 never old new boot
+  check "an update keeps both stops" ((applyChanges held <$> update bound raw held) == Right (holding panics 12 0xeafffff3 26 [31, 34, 0, 0, 33]))
+  check "a changed word in the parent's body is refused" (isLeft (update bound raw (holding panics 11 0xeafffff3 99 [31, 32, 0, 0, 33])))
+  check "another word where the handle table's panic lies is refused" (isLeft (update bound raw (holding [0xe3a010ed, 0xe3a00003, 5] 11 0xeafffff3 25 [31, 32, 0, 0, 33])))
+  check "a link without one of the spins, or with another one, is refused"
+    (all (\new -> isLeft (update bound new held))
+      [linked 12 (handler ++ [5]) 26 [[31, 34], [33]], linked 12 ([1, 2, 3, 4] ++ [0xeafffffe]) 26 [[31, 34], [33]], linked 12 (handler ++ [0xeafffffe]) 0xeafffffe [[31, 34], [33]]])
+  check "a spin in the code of the journal's copy is refused" (isLeft (update bound (linked 12 (handler ++ [0xeafffffe]) 26 [[31, 34], [0xeafffffe]]) held))
+  check "only a raw link over a bound one loses stops" (losesStops bound raw && not (losesStops raw raw) && not (losesStops bound bound))
   putStrLn "journal-place tests passed"

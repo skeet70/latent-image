@@ -3095,25 +3095,26 @@ stageColdHeldLoops = stageColdChanges "cold-held-loops-sd.json" TwinKeepsParent 
     then Loops.heldLoopChanges parent
     else Left "the parent does not carry the witness's fault path"
 
--- | Replaces the linked file service with another link of the same entries, in the owned image and its twin. The card
--- layout words the journal stage bound stay. When the new link has them at another place, the twin stays as it is
--- and the changed ELF goes beside the image.
+-- | Replaces the linked file service with another link of the same entries. The card layout words the journal stage bound
+-- stay. A service with the journal's copy in the card area has its spins as owned panics: the new link gets them too, the
+-- changed ELF goes beside the image, and the twin stays the parent's. Otherwise the twin takes the same changes.
 stageColdServiceUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdServiceUpdate oldPath newPath bootPath sysPath twinPath = do
-  old <- H.readRegular 0x800000 oldPath
-  new <- H.readRegular 0x800000 newPath
-  was <- checked (FS.bindColdFileService old)
-  is <- checked (FS.bindColdFileService new)
-  let fields = ["elf_sha256" .= sha new, "parent_elf_sha256" .= sha old]
-      moved parent = JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) was is parent
-  if FS.journalPlace was == FS.journalPlace is
-    then stageColdChanges "cold-service-update-sd.json" TwinTakesChanges fields (fmap ((,) []) . serviceChanges old new) bootPath sysPath twinPath
-    else do
-      bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> moved parent)
-      patched <- checked (boundElf new is bound)
-      stageInPlace "cold-service-update-sd.json" ("service_sha256" .= sha patched : fields) moved bootPath sysPath twinPath
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  case FS.journalPlace old of
+    Just (FS.InFileAndArea _) -> do
+      let changesOf parent = JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent
+      bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+      patched <- checked (boundElf newElf new bound)
+      stageInPlace reportName ["elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf] changesOf bootPath sysPath twinPath
       work <- getEnv "XM1_RUN_WORK"
       B.writeFile (work </> "cold-file-service.elf") patched
+    _ -> stageColdChanges reportName TwinTakesChanges ["elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf]
+      (fmap ((,) []) . serviceChanges oldElf newElf) bootPath sysPath twinPath
+  where reportName = "cold-service-update-sd.json"
 
 serviceChanges :: B.ByteString -> B.ByteString -> B.ByteString -> Either String [Guards.Change]
 serviceChanges oldElf newElf parent = do
@@ -3124,6 +3125,7 @@ serviceChanges oldElf newElf parent = do
       (was, is) = (JournalPlace.serviceWords old, JournalPlace.serviceWords new)
       held at = U.word32At parent (fromIntegral at)
   unless (FS.journalPlace old == FS.journalPlace new) (Left "the two file service links keep their journals in different places")
+  unless (not (JournalPlace.losesStops old new)) (Left "the parent's file service has its spins as panics")
   unless (JournalPlace.holdsService parent old && all ((== 0) . held) (M.keys (is `M.difference` was)))
     (Left "the parent bank does not hold the old file service link below zero bytes")
   unless (FS.spanAddress (FS.coldBody old) == FS.spanAddress (FS.coldBody new) && entries old == entries new)
