@@ -1,10 +1,10 @@
 use xm1_settings_file::notes::{Notes, Tick, Urgency};
-use xm1_settings_file::record::{Counter, Note};
+use xm1_settings_file::record::{CardNumber, Counter, Note};
 use xm1_settings_file::store::{Busy, MediumError, NotKept};
 use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
 use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
 
-use crate::bank::{Custom, Dial};
+use crate::bank::{Custom, Dial, Reply, Request};
 use crate::desk::{Answer, Desk};
 
 /// The camera, from the settings task.
@@ -19,6 +19,8 @@ pub trait Body: Custom {
     /// The pair stock numbers from: the last picture's, and the lowest the next one may follow.
     fn counter(&self) -> Counter;
     fn put_counter(&mut self, counter: Counter);
+    /// A number no card has yet.
+    fn new_card_number(&self) -> CardNumber;
     /// Tells the media task that something is asked for.
     fn tell_media(&mut self) -> bool;
     /// Has `Keeper::step` called in about a second.
@@ -127,6 +129,12 @@ impl<const N: usize> Keeper<N> {
             match core::mem::replace(&mut shared.answer, Answer::None) {
                 Answer::None => {}
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
+                Answer::Claimed(answer) => {
+                    store.claimed(answer);
+                    if answer.is_ok() {
+                        self.notes.pictures_taken(body.counter(), 1, now);
+                    }
+                }
                 Answer::Read(answer) => {
                     if let Ok(slot) = store.read(answer) {
                         if let Some(counter) = slot.counter().filter(|&counter| counter > body.counter()) {
@@ -147,8 +155,13 @@ impl<const N: usize> Keeper<N> {
                 let count = if last.folder == counter.folder { counter.file.saturating_sub(last.file).clamp(1, 255) } else { 1 };
                 self.notes.pictures_taken(counter, count as u8, now);
             }
+            let claims = body.request() == Some(Request::KeepOnCard) && {
+                let claims = !busy.any() && store.claim(body.new_card_number());
+                body.reply(if claims { Reply::Done } else { Reply::NotNow });
+                claims
+            };
             self.dial.follow(&mut self.notes, store, body, busy.any(), now);
-            let asks = store.begin(&mut self.notes, busy, now, at_once).is_some();
+            let asks = claims || store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
             if asks {
@@ -156,6 +169,7 @@ impl<const N: usize> Keeper<N> {
                 if !body.tell_media() {
                     // The media task has not run since.
                     if let Some(shared) = unsafe { desk.withdraw() } {
+                        shared.store.claimed(Err(MediumError::Busy));
                         shared.store.finished(&mut self.notes, Err(MediumError::Busy), now);
                     }
                 }
@@ -164,7 +178,7 @@ impl<const N: usize> Keeper<N> {
             self.not_kept = Some(NotKept::Overdue);
         }
         body.show(if card_moved { Some(NotKept::OtherCard) } else { self.not_kept.or(self.late.then_some(NotKept::TooLate)) });
-        if writes && self.notes.waits() {
+        if writes && self.notes.any() {
             body.wake_later();
         }
     }

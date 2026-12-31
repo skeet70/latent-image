@@ -137,9 +137,11 @@ impl<const N: usize> Notes<N> {
     pub fn pictures_taken(&mut self, counter: Counter, count: u8, now: Tick) {
         self.counter = Some(counter);
         self.pictures = self.pictures.saturating_add(count);
-        self.changes = self.changes.wrapping_add(1);
-        if self.pictures >= PICTURES {
-            self.changed(Urgency::Deferred, now);
+        // Each picture of a series puts the write off, up to a number of them.
+        if self.pictures < PICTURES || self.settled.is_none() {
+            self.changed(Urgency::Settled, now);
+        } else {
+            self.changes = self.changes.wrapping_add(1);
         }
     }
 
@@ -186,14 +188,9 @@ impl<const N: usize> Notes<N> {
         self.owed.is_some_and(|due| now.reached(due.after(OVERDUE)))
     }
 
-    /// A change has a time by which it is written. Few pictures have none.
-    pub fn waits(&self) -> bool {
-        self.settled.is_some() || self.deferred.is_some()
-    }
-
     /// At power-off everything noted is due.
     pub fn any(&self) -> bool {
-        self.waits() || self.pictures > 0
+        self.settled.is_some() || self.deferred.is_some()
     }
 
     /// The entry with this session's changes over `base`.

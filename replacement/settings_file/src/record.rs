@@ -273,6 +273,27 @@ impl RecordCrc {
     }
 }
 
+/// A record of generation 0 that belongs to no body yet.
+pub fn empty_record(card: CardNumber, page: &mut Record) {
+    page.fill(0);
+    page[..MAGIC.len()].copy_from_slice(&MAGIC);
+    put(page, at::VERSION, &VERSION.to_le_bytes());
+    put(page, at::HEADER_LENGTH, &(HEADER_BYTES as u16).to_le_bytes());
+    put(page, at::USED, &(HEADER_BYTES as u32).to_le_bytes());
+    put(page, at::CARD, &card.0);
+    let crc = crc32(&[&page[..CRC_AT]]);
+    put(page, CRC_AT, &crc.to_le_bytes());
+}
+
+/// A journal slot before its first generation, `xm1_trace_wire::journal::SEED_TAG`: 1 in slot A, 0 in slot B.
+pub fn journal_seed(side: Side, page: &mut Record) {
+    page.fill(0);
+    page[..16].copy_from_slice(b"XM1JNL01BOOTJ001");
+    page[16] = u8::from(side == Side::A);
+    let crc = crc32(&[&page[..CRC_AT]]);
+    put(page, CRC_AT, &crc.to_le_bytes());
+}
+
 pub fn card_of(record: &Record) -> CardNumber {
     let mut card = [0; 8];
     card.copy_from_slice(&record[at::CARD..at::BODY]);

@@ -86,7 +86,7 @@ impl Card for MediaCard {
 
 /// A CRC over each quarter of 256 bytes of the body's adjustment data that differ between two bodies and that no capture
 /// of one body found changed.
-fn body() -> BodyIdentity {
+pub fn body() -> BodyIdentity {
     const ADJUSTMENT: u32 = 0x41ac_d800 + 0x5_1000;
     let mut identity = [0; 16];
     for (quarter, crc) in identity.as_chunks_mut::<4>().0.iter_mut().enumerate() {

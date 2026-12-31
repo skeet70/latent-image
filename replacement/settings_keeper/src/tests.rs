@@ -129,6 +129,7 @@ impl Body for Hands {
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.applied.extend(settings) }
     fn counter(&self) -> Counter { self.counter.unwrap_or(FROM_STOCK) }
     fn put_counter(&mut self, counter: Counter) { self.counter = Some(counter) }
+    fn new_card_number(&self) -> CardNumber { CardNumber(*b"ordinary") }
     fn tell_media(&mut self) -> bool {
         self.told += usize::from(!self.deaf);
         !self.deaf
@@ -531,6 +532,7 @@ impl Body for Closing<'_, '_> {
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
     fn counter(&self) -> Counter { self.hands.counter() }
     fn put_counter(&mut self, counter: Counter) { self.hands.put_counter(counter) }
+    fn new_card_number(&self) -> CardNumber { self.hands.new_card_number() }
     fn tell_media(&mut self) -> bool { self.hands.tell_media() }
     fn wake_later(&mut self) { self.hands.wake_later() }
     fn sleep(&mut self) {
@@ -817,21 +819,27 @@ fn the_number_goes_on_after_the_pictures_were_moved_off_the_card() {
     let card = prepared();
     let mut session = started_with(&card, FROM_STOCK);
     session.shoot(3);
-    assert_eq!((card.borrow().writes, session.hands.wakes), (0, 0));
-    session.switch_off(1);
-    assert_eq!(card.borrow().writes, 1);
+    assert_eq!(card.borrow().writes, 0);
+    (0..3).for_each(|_| session.second(true));
+    assert_eq!((card.borrow().writes, session.hands.wakes), (1, 0));
     // Stock starts with its old number again, because its chip is not written.
     assert_eq!(started_with(&card, FROM_STOCK).hands.counter(), Counter { folder: 101, file: 1090 });
 }
 
 #[test]
-fn twenty_pictures_are_written_without_switching_off() {
+fn a_series_is_written_after_it_or_after_twenty_pictures() {
     let card = prepared();
     let mut session = started_with(&card, FROM_STOCK);
-    session.shoot(8);
-    session.shoot(12);
-    (0..12).for_each(|_| session.second(true));
-    assert_eq!((card.borrow().writes, session.hands.wakes), (1, 0));
+    for _ in 0..10 {
+        session.shoot(1);
+        session.second(true);
+    }
+    assert_eq!(card.borrow().writes, 0);
+    for _ in 0..12 {
+        session.shoot(1);
+        session.second(true);
+    }
+    assert_eq!(card.borrow().writes, 1);
 }
 
 #[test]
@@ -842,4 +850,26 @@ fn a_number_stock_brings_that_is_higher_is_kept() {
     session.switch_off(1);
     let ahead = Counter { folder: 102, file: 2005 };
     assert_eq!(started_with(&card, ahead).hands.counter(), ahead);
+}
+
+#[test]
+fn an_ordinary_card_keeps_this_sessions_changes_and_the_number_once_the_owner_says_so() {
+    let card = prepared();
+    card.borrow_mut().sectors.retain(|&at, _| at == 0);
+    let mut session = started_with(&card, FROM_STOCK);
+    assert_eq!(session.hands.sign, Some(NotKept::Unclaimed));
+    session.commit(FILM, VELVIA);
+    (0..12).for_each(|_| session.second(true));
+    assert_eq!(card.borrow().writes, 0);
+
+    session.hands.holds.pictures_open = true;
+    assert_eq!(session.ask(Request::KeepOnCard), Some(Reply::NotNow));
+    session.hands.holds.pictures_open = false;
+    assert_eq!(session.ask(Request::KeepOnCard), Some(Reply::Done));
+    (0..4).for_each(|_| session.second(true));
+    assert_eq!((session.hands.sign, session.hands.wakes), (None, 0));
+
+    let lower = Counter { folder: 100, file: 1 };
+    let next = started_with(&card, lower);
+    assert_eq!((next.hands.applied, next.hands.counter), (vec![Note { id: FILM, code: VELVIA }], Some(FROM_STOCK)));
 }

@@ -15,7 +15,7 @@ enum Turn {
     /// No card was found. The first one's that takes it: the media task's at a mount during the start, or the settings
     /// task's at its end.
     NoCard,
-    /// The media task's, for the write the store has begun.
+    /// The media task's, for the write or the area the store has begun.
     Asked,
     /// The settings task's, with an answer.
     Answered,
@@ -34,6 +34,7 @@ pub(crate) enum Answer {
     None,
     Read(Result<[Reading; 2], MediumError>),
     Written(Result<(), MediumError>),
+    Claimed(Result<(), MediumError>),
 }
 
 pub(crate) struct Shared {
@@ -136,14 +137,20 @@ impl Desk {
             let (body, build) = identity();
             shared.store.identify(body, build);
             let candidates = shared.store.candidates();
-            let answer = if self.has_card_moved() { Err(MediumError::NotOurs) } else { raw.read_candidates(candidates) };
+            let answer = if self.has_card_moved() { Err(MediumError::NotOurs) } else { raw.read_candidates(&body, candidates) };
             if answer == Err(MediumError::Absent) {
                 next = Turn::NoCard;
             }
             Answer::Read(answer)
         } else {
-            let Some(replace) = shared.store.replacing() else { return false };
-            Answer::Written(raw.replace(&replace, || free() && !self.closing.load(Relaxed) && !self.has_card_moved() && !self.is_half_pressed()))
+            let free = || free() && !self.closing.load(Relaxed) && !self.has_card_moved() && !self.is_half_pressed();
+            if let Some((card, body)) = shared.store.claiming() {
+                Answer::Claimed(raw.lay_out(card, body, free))
+            } else if let Some(replace) = shared.store.replacing() {
+                Answer::Written(raw.replace(&replace, free))
+            } else {
+                return false;
+            }
         };
         self.give(next);
         true

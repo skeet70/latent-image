@@ -30,13 +30,15 @@ MEMORY {
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12f0000, LENGTH = 0x8000
   /* The interface reads its first words at these addresses. */
-  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x6000
+  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x4000
+  STORE_CODE (rx) : ORIGIN = 0x12fc000, LENGTH = 0x2000
   CONSTANTS (r) : ORIGIN = 0x12fe000, LENGTH = 0x2000
 }
 
 SECTIONS
 {
   .switches : { KEEP(*(.switches)) } > SWITCHES
+  .text.store : { *(.text.*xm1_settings_file5store* .text.*xm1_settings_file3raw* .text.*xm1_settings_file4area*) . = ALIGN(4); } > STORE_CODE
   .text : { *(.text*) . = ALIGN(4); } > CODE
   .rodata : { *(.rodata*) . = ALIGN(4); } > CONSTANTS
   .sign (NOLOAD) : { KEEP(*(.bss.XM1_SETTINGS_NOT_KEPT)) KEEP(*(.bss.XM1_SETTINGS_BANK)) } > STATE

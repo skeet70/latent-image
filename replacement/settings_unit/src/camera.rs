@@ -1,12 +1,13 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_settings_file::notes::Tick;
-use xm1_settings_file::record::{Counter, Note};
+use xm1_settings_file::record::{crc32, CardNumber, Counter, Note};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_keeper::{Body, Custom, Payload, Reply, Request, Shown};
 use xm1_settings_table::{PropertyId, StoredCode};
 
 use crate::bank;
+use crate::card::body;
 use crate::message::{tell_application_later, tell_media};
 
 /// Stock's record of the settings, its copies and its load address.
@@ -149,6 +150,16 @@ impl Body for Camera {
 
     fn counter(&self) -> Counter {
         unsafe { Counter { folder: stock(HEADER + 2), file: stock(HEADER) } }
+    }
+
+    /// From the ticks since the start, the timer below them and the body.
+    fn new_card_number(&self) -> CardNumber {
+        let ticks = self.now().0.to_le_bytes();
+        let timer = unsafe { stock::<u32>(0xfff9_1004) }.to_le_bytes();
+        let body = body().0;
+        let half = |salt: u8| crc32(&[&[salt], &ticks, &timer, &body]).to_le_bytes();
+        let ([a, b, c, d], [e, f, g, h]) = (half(1), half(2));
+        CardNumber([a, b, c, d, e, f, g, h])
     }
 
     /// Without stock's setters, which also write the clock chip.

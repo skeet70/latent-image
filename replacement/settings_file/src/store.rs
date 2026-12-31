@@ -1,7 +1,7 @@
 //! The two slots: which one holds, which one is written next, and when nothing may be written.
 
 use crate::notes::{Notes, Stamp, Tick};
-use crate::record::{build, card_of, BodyIdentity, BuildId, Fault, Generation, Header, Record, RecordCrc, Side, Slot, RECORD_BYTES};
+use crate::record::{build, card_of, empty_record, BodyIdentity, CardNumber, BuildId, Fault, Generation, Header, Record, RecordCrc, Side, Slot, RECORD_BYTES};
 
 /// Why the settings are not being kept.
 /// The screens show the numbers' texts.
@@ -28,6 +28,8 @@ pub enum NotKept {
     Overdue,
     /// The candidates were read after the camera had started with its own settings.
     TooLate,
+    /// The card has no area and can get one. The owner has not agreed.
+    Unclaimed,
 }
 
 /// Why a medium did not do what was asked.
@@ -37,6 +39,8 @@ pub enum MediumError {
     Absent,
     /// The card is another one, or its area is gone.
     NotOurs,
+    /// The card has no area and can get one.
+    Unclaimed,
     Damaged,
     Failed,
     /// A transfer held the media task for longer than a good one can. None follows until the next start.
@@ -58,6 +62,8 @@ pub enum Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Closed(NotKept),
+    /// The owner has agreed, and the area is being laid out.
+    Claiming(CardNumber),
     /// `held` is loaded, and nothing is written until the next start.
     ReadOnly(NotKept),
     Open { winner: Side, generation: Generation },
@@ -174,6 +180,7 @@ impl Store {
             Ok([Reading::Foreign, Reading::Foreign]) => Err(NotKept::Damaged),
             Ok(_) => Err(NotKept::Unread),
             Err(MediumError::NotOurs) => Err(NotKept::NoArea),
+            Err(MediumError::Unclaimed) => Err(NotKept::Unclaimed),
             Err(MediumError::Absent) => Err(NotKept::Absent),
             Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed | MediumError::TooSlow | MediumError::Busy) => Err(NotKept::Unread),
         };
@@ -195,6 +202,7 @@ impl Store {
     pub fn not_kept<const N: usize>(&self, notes: &Notes<N>, now: Tick) -> Option<NotKept> {
         match self.state {
             State::Closed(reason) | State::ReadOnly(reason) => Some(reason),
+            State::Claiming(_) => Some(NotKept::Unclaimed),
             State::Open { .. } | State::Writing { .. } => match self.obstacle {
                 Some(Obstacle::Passing(reason)) => Some(reason),
                 Some(Obstacle::Failing) => Some(NotKept::Failing),
@@ -205,7 +213,7 @@ impl Store {
 
     pub fn slot(&self) -> Option<Slot<'_>> {
         match self.state {
-            State::Closed(_) => None,
+            State::Closed(_) | State::Claiming(_) => None,
             _ => Slot::parse(&self.held, &self.body).ok(),
         }
     }
@@ -222,7 +230,7 @@ impl Store {
     /// The attach that follows a transfer and a USB session are not this.
     pub fn card_out(&mut self) {
         self.state = match self.state {
-            State::Closed(_) => State::Closed(NotKept::OtherCard),
+            State::Closed(_) | State::Claiming(_) => State::Closed(NotKept::OtherCard),
             _ => State::ReadOnly(NotKept::OtherCard),
         };
     }
@@ -248,13 +256,42 @@ impl Store {
         };
         self.obstacle = Some(match error {
             MediumError::Busy => return,
-            MediumError::NotOurs => return self.card_out(),
+            MediumError::NotOurs | MediumError::Unclaimed => return self.card_out(),
             MediumError::Locked => Obstacle::Passing(NotKept::Locked),
             MediumError::Absent => Obstacle::Passing(NotKept::Absent),
             MediumError::Damaged => Obstacle::Passing(NotKept::Damaged),
             MediumError::Failed if failures < FAILURES_ALLOWED => Obstacle::Passing(NotKept::Failing),
             MediumError::Failed | MediumError::TooSlow => Obstacle::Failing,
         });
+    }
+
+    /// The owner agrees to an area on a card that has none. `false` if this card gets none.
+    pub fn claim(&mut self, card: CardNumber) -> bool {
+        let claims = self.state == State::Closed(NotKept::Unclaimed);
+        if claims {
+            self.state = State::Claiming(card);
+        }
+        claims
+    }
+
+    /// The card number and the body to lay the area out for, until `claimed`.
+    pub fn claiming(&self) -> Option<(CardNumber, &BodyIdentity)> {
+        let State::Claiming(card) = self.state else { return None };
+        Some((card, &self.body))
+    }
+
+    /// The medium's answer to `claiming`. After a failure the next start finishes what was begun.
+    pub fn claimed(&mut self, answer: Result<(), MediumError>) {
+        let State::Claiming(card) = self.state else { return };
+        self.state = match answer {
+            Ok(()) => {
+                empty_record(card, &mut self.held);
+                State::Open { winner: Side::A, generation: Generation(0) }
+            }
+            Err(MediumError::Busy | MediumError::Locked) => State::Closed(NotKept::Unclaimed),
+            Err(MediumError::NotOurs) => State::Closed(NotKept::NoArea),
+            Err(_) => State::Closed(NotKept::Failing),
+        };
     }
 
     /// Builds the next slot over the one that holds. `None` while nothing is due, something is in the way or nothing is kept.
