@@ -178,6 +178,10 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                     None => list.nothing(),
                 }
             }
+            match view.not_kept {
+                Some(_) => { list.text(at(end.x + 18, 30), Align::Start, ROW, ACCENT, "NOT SAVED"); }
+                None => list.nothing(),
+            }
             list.text(at(650, 30), Align::End, ROW, TEXT, Short::default().number(frames.0.into()));
             battery(list, at(664, 14), view.battery);
             match focus {
@@ -326,7 +330,10 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
             list.text(at(BANK_TILE.left + 12, 37), Align::Start, ROW, colour, name);
         }
         _ => {
-            list.nothing();
+            match screen.not_kept {
+                Some(reason) => { list.text(at(325, 36), Align::Middle, CAPTION, ACCENT, not_kept_words(reason)); }
+                None => list.nothing(),
+            }
             list.nothing();
         }
     }
@@ -348,7 +355,31 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
     }
     let focused_rect = TILES.iter().find(|layout| layout.tile == focused).map_or(BANK_TILE, |layout| layout.rect);
     list.outline(focused_rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
-    list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint(settings, focused, editor));
+    // The bank takes the reason's place at C.
+    match (settings.shooting, screen.not_kept, editor) {
+        (Shooting::Custom { .. }, Some(reason), None) => list.text(at(360, 464), Align::Middle, CAPTION, ACCENT, not_kept_words(reason)),
+        _ => list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint(settings, focused, editor)),
+    };
+}
+
+fn not_kept_words(reason: NotKept) -> &'static str {
+    match reason {
+        NotKept::Unreadable => "The settings on the card could not be read",
+        NotKept::NoPlace => "This card has no place for settings",
+        NotKept::OtherCamera => "The settings on this card belong to another camera",
+        NotKept::NewerFirmware => "The settings on this card are from newer firmware",
+        NotKept::Damaged => "The settings on this card are damaged",
+        NotKept::CardChanged => "Card changed. Settings are saved again after a restart",
+        NotKept::PartlyDamaged => "Settings partly damaged. Repair the card on a computer",
+        NotKept::CardLocked => "The card is locked",
+        NotKept::NoCard => "No card",
+        NotKept::CardWornOut => "This card takes no more settings. Prepare it again",
+        NotKept::TooMany => "Too many settings for this card",
+        NotKept::CardRefused => "The card did not take the settings",
+        NotKept::LastChangePending => "The last change is not saved yet",
+        NotKept::CardTooSlow => "The card was too slow. Settings load at the next start",
+        NotKept::Other => "Settings are not saved",
+    }
 }
 
 fn tile(list: &mut DisplayList, settings: &Settings, layout: &TileLayout, editor: Option<Editor>) {

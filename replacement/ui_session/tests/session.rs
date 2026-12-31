@@ -33,6 +33,7 @@ struct Camera {
     mode: ModePosition,
     stock: StockScreen,
     burst_stays: bool,
+    shift: i8,
     screens: Screens,
     focus_rectangle: bool,
     stock_draws: u32,
@@ -55,6 +56,7 @@ impl Camera {
             mode,
             stock: StockScreen::Shooting,
             burst_stays: false,
+            shift: 0,
             screens: Screens::default(),
             focus_rectangle: true,
             stock_draws: 0,
@@ -77,6 +79,7 @@ impl Camera {
             shooting: settings.shooting,
             gain: settings.gain,
             battery: Battery::Full,
+            not_kept: None,
             readiness: Readiness::Ready {
                 frames: FramesLeft(512),
                 film: settings.film,
@@ -144,20 +147,21 @@ impl Body for Camera {
     fn battery(&self) -> BatteryFlags {
         BatteryFlags(0)
     }
+    fn not_kept(&self) -> Option<NotKept> {
+        None
+    }
     fn request(&mut self, request: Request) {
         match Request::from_words(request.words()).expect("a request survives its words") {
             Request::Commit(change) if change.property.0 == DRIVE && self.burst_stays => {}
             Request::Commit(change) => {
                 self.properties.insert(change.property.0, change.code);
             }
-            Request::Turn { dial: Dial::Sub, direction, steps } if self.mode == ModePosition::Shutter => {
-                let code = self.properties.get_mut(&SHUTTER_PRIORITY).expect("the shutter speed");
-                match direction {
-                    Direction::Right => code.0 += u16::from(steps.get()),
-                    Direction::Left => code.0 -= u16::from(steps.get()),
-                }
+            Request::SetShutter(code) => {
+                assert!(self.mode == ModePosition::Shutter, "stock keeps one code for each of S and M");
+                self.properties.insert(SHUTTER_PRIORITY, code);
             }
-            Request::Turn { .. } => panic!("the wrong dial"),
+            Request::StepAperture(_) => panic!("no lens is attached"),
+            Request::ShiftProgram(steps) => self.shift += steps,
             Request::SetFocusArea(area) => {
                 for change in area.stored() {
                     self.properties.insert(change.property.0, change.code);
@@ -256,7 +260,7 @@ fn a_value_chosen_in_an_editor_is_committed_and_shown() {
 }
 
 #[test]
-fn a_shutter_speed_is_reached_by_steps_of_its_dial() {
+fn the_sub_dial_changes_the_shutter_speed_in_s_and_shifts_the_program_in_p() {
     let mut bench = Bench::new(ModePosition::Shutter);
     let before = bench.camera.properties[&SHUTTER_PRIORITY].0;
     let turn = |direction, steps| InputKind::Turn { dial: Dial::Sub, direction, steps: NonZeroU8::new(steps).expect("a step") };
@@ -265,6 +269,9 @@ fn a_shutter_speed_is_reached_by_steps_of_its_dial() {
     bench.send(turn(Direction::Left, 7));
     assert_eq!(bench.camera.properties[&SHUTTER_PRIORITY].0, before - 3);
     assert!(bench.camera.panel() == &bench.camera.live_view());
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.send(turn(Direction::Left, 2));
+    assert_eq!(bench.camera.shift, -2);
 }
 
 #[test]

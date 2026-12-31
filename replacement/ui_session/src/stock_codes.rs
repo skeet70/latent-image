@@ -37,7 +37,7 @@ impl StockCode {
     pub const MENU_RELEASED: Self = Self(MENU_OK | RELEASED);
 
     /// One step of a dial.
-    pub const fn step(dial: Dial, direction: Direction) -> Self {
+    const fn step(dial: Dial, direction: Direction) -> Self {
         Self(match (dial, direction) {
             (Dial::Main, Direction::Right) => 0x1d,
             (Dial::Main, Direction::Left) => 0x1e,

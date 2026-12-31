@@ -3377,6 +3377,23 @@ stageColdUiInterface elfPath bootPath sysPath twinPath = do
   stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
     (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
+-- | Places the settings on the card above the interface, @uiPath@, which they also run without: then @uiPath@ is absent.
+stageColdSettings :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  ui <- mapM (H.readRegular 0x100000) uiPath
+  interface <- mapM (checked . E.parseElf) ui
+  let changesOf parent = do
+        below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
+        above <- UiUnits.settingsChanges elf (InPlace.applyChanges parent below)
+        let words' = M.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
+        -- The unit fills the copy of C's record that stock appends to the NAND from.
+        Guards.guardsHeld (InPlace.applyChanges (InPlace.applyChanges parent below) above)
+        Right [Guards.Change at old new | (at, new) <- M.toAscList words', let old = Guards.wordAt parent at, old /= new]
+  stageColdChanges "cold-settings-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked, "interface_elf_sha256" .= fmap sha ui]
+    (fmap ((,) [] . (controlMarker :)) . changesOf) bootPath sysPath twinPath
+
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
 stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
@@ -4310,6 +4327,7 @@ main = getArgs >>= \args -> case args of
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
+  ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
@@ -4320,6 +4338,13 @@ main = getArgs >>= \args -> case args of
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
+    elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
+    let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
+                 , at <- [E.sectionAddress s .&. complement 3, (E.sectionAddress s .&. complement 3) + 4 .. E.sectionAddress s + E.sectionSize s - 1] ]
+    stageChangesControl "card-reader-trial-control-sd.json"
+      (\boot -> Right [change | at <- words', Just new <- [E.wordAt elf at], let change = Guards.Change at (Guards.wordAt boot at) new, Guards.changeOld change /= new])
+      parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.AsLinked parentBoot parentSys prefix

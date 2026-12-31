@@ -1,6 +1,6 @@
 {
   "unit": "ui_measure",
-  "summary": "Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.",
+  "summary": "Task 84, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.",
   "classification": "module",
   "rows": []
 }

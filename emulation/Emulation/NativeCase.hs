@@ -270,7 +270,8 @@ loadCaseWith reader input = do
    let prior=map fst done
    let aliased="uncached_alias" `elem` keys item
    let timed="timer" `elem` keys item
-   fields item ("id address size permissions initial"++(if aliased then " uncached_alias" else "")++(if timed then " timer" else "")) "region"
+   let resets="reset" `elem` keys item
+   fields item ("id address size permissions initial"++(if aliased then " uncached_alias" else "")++(if timed then " timer" else "")++(if resets then " reset" else "")) "region"
    ensure(validId(get item "id") && all(\r->get(description r)"id"/=get item "id")prior) "region id invalid/duplicate"
    base<-address(get item "address"); size<-integer(get item "size")1(fromIntegral sizeBytes) "region size"
    ensure(base+size<=4294967296) "region address overflow"
@@ -280,6 +281,14 @@ loadCaseWith reader input = do
    when timed$do
     ensure(isKernel profile && not aliased && get item "permissions" `elem` map s ["r","rw"] && base `mod` 4==0 && size `mod` 4==0) "a timer is a plain, word-aligned r or rw region of a kernel case"
     regionTimer(get item "timer")
+   when resets$do
+    ensure(not aliased && not timed && get item "permissions"==s "rw" && base `mod` 4==0 && size `mod` 4==0) "a reset is a plain, word-aligned rw region without a timer"
+    let reset=get item "reset"
+    fields reset "mask pending_reads" "region reset"
+    mask<-address(get reset "mask")
+    ensure(mask/=0) "a reset's mask must be nonzero"
+    _<-integer(get reset "pending_reads")0 4000000 "reset pending reads"
+    pure()
    let placedRegion=Region item base size B.empty
    ensure(get item "permissions"/=s "rx" || all(\(low,extent)->low+extent<=0x7ffffffc)(regionSpans placedRegion)) "executable region must end by 0x7ffffffc: PMSAv7 default map is execute-never from 0x80000000"
    ensure(all(viewsDisjoint placedRegion)prior) "logical regions overlap"
@@ -386,12 +395,12 @@ loadCaseWith reader input = do
   }
 -- A wire region row up to its initial bytes. An access-coverage row names the region id before the alias marker.
 regionHead :: Region -> Bool -> String
-regionHead r accessCoverage=unwords([hex(baseAddress r),hex(regionSize r),case str(get(description r)"permissions")of "r"->"1";"rw"->"3";"device"->"10";_->"5"]++[str(get(description r)"id")|accessCoverage]++["u"|regionViewsOf r==UncachedAliasView]++["t "++timerTokens timer|Object _<-[get(description r)"timer"],let timer=get(description r)"timer"])
+regionHead r accessCoverage=unwords([hex(baseAddress r),hex(regionSize r),case str(get(description r)"permissions")of "r"->"1";"rw"->"3";"device"->"10";_->"5"]++[str(get(description r)"id")|accessCoverage]++["u"|regionViewsOf r==UncachedAliasView]++["t "++timerTokens timer|Object _<-[get(description r)"timer"],let timer=get(description r)"timer"]++["r "++wordTokens reset "mask"++" "++show(num(get reset "pending_reads"))|Object _<-[get(description r)"reset"],let reset=get(description r)"reset"])
+wordTokens :: Value -> String -> String
+wordTokens value k=let digits=dropWhile(=='0')(drop 2(str(get value k))) in if null digits then "0" else digits
 timerTokens :: Value -> String
-timerTokens timer=unwords([show(num(get timer "step")),show(num(get timer "reload")),show(length stores)]++concat[[show(num(get store "wraps")),wordToken store "address",wordToken store "value"]|store<-stores])
- where
-  stores=list(get timer "stores")
-  wordToken store k=let digits=dropWhile(=='0')(drop 2(str(get store k))) in if null digits then "0" else digits
+timerTokens timer=unwords([show(num(get timer "step")),show(num(get timer "reload")),show(length stores)]++concat[[show(num(get store "wraps")),wordTokens store "address",wordTokens store "value"]|store<-stores])
+ where stores=list(get timer "stores")
 -- A region's first word as a count: @step@ up at each read, less @reload@ at or past it, and another master's stores by wrap.
 regionTimer :: Value -> IO ()
 regionTimer timer=do

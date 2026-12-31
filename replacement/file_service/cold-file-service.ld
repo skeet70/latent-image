@@ -10,9 +10,8 @@ MEMORY {
 PROVIDE(xm1_vector_after_write = 0x459c8);
 
 SECTIONS {
-  /* The journal's copy in the card area, in the bank's free bytes: its checks between the display unit's body and that
-     unit's counters at 0xaece00, the copy between the journal writer's storage and the persistence guard's unit at
-     0xaef000. First, so that `.text` does not take them. */
+  /* The journal's copy in the card area, in the bank's free bytes: its checks before the interface's and the settings
+     unit's switches from 0xaecdb0, the copy before the persistence guard's unit at 0xaef000. First, so that `.text` does not take them. */
   .text.card_area 0xaecac0 : {
     *(.text.*xm1_settings_file* .text.*journal_area13is_generation* .text.*AreaPort7mounted)
     . = ALIGN(4);
@@ -57,7 +56,7 @@ ASSERT(SIZEOF(.bss.journal_writer) == 0 ||
         && (SIZEOF(.bss.journal_writer) == 0x1040 || SIZEOF(.bss.journal_writer) == 0x18b0)
         && __fixed_body_end <= ADDR(.bss.journal_writer)),
        "cold file service journal writer storage changed")
-ASSERT(ADDR(.text.card_area) + SIZEOF(.text.card_area) <= 0xaece00
+ASSERT(ADDR(.text.card_area) + SIZEOF(.text.card_area) <= 0xaecdb0
        && ADDR(.bss.journal_writer) + SIZEOF(.bss.journal_writer) <= ADDR(.text.journal_area)
        && ADDR(.text.journal_area) + SIZEOF(.text.journal_area) <= 0xaef000, "the journal's copy leaves its extents")
 ASSERT(__fixed_body_end <= 0xaea000, "cold file service reaches the display unit")

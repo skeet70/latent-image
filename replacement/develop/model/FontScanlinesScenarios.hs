@@ -87,7 +87,11 @@ fontScanlinesScenarios _ _ = bitmapCases ++ orientationCases ++ runCases ++ cont
           ,halfPatch (storage+32) [2,4,-1,3,5,-1],halfPatch (vm-0xb8+0x83b0+30) [2]],1)]] ++
    [make "font-scanlines-outline-retains-capacity-return" (initial (RenderStyle 2) 0++runInitial (RunCapacity 0))
     [Patch (Address bitmap) (B.replicate 8 0),halfPatch (vm-0xb8+0x83b0+30) [0]
-    ,halfPatch (vm+0xbc) [1,2],halfPatch (vm+0x32bc) [5,6]] 1]
+    ,halfPatch (vm+0xbc) [1,2],halfPatch (vm+0x32bc) [5,6]] 1
+   ,make "font-scanlines-outline-runs-below-the-last-row" (initial (RenderStyle 2) 0++runInitial (RunCapacity 4))
+    [Patch (Address bitmap) (B.replicate 8 0),halfPatch (vm-0xb8+0x83b0+30) [4]
+    ,halfPatch storage [-1,0,1,2,3,-1,-1,-1],halfPatch (storage+16) [-1,0,1,2,3,-1,-1,-1]
+    ,halfPatch (storage+32) [1,5,-1,1,6,-1,1,6,-1,2,6,-1]] 1]
   controlCases =
    [make ("font-scanlines-unknown-style-"++show style) (initial (RenderStyle style) 0)
     (bitmapResult (replicate 8 0) [0x7fff,0x7fff,0,0]++[halfPatch (vm+0xbc) [2,3],halfPatch (vm+0x32bc) [4,5]]) 1

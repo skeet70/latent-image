@@ -6,6 +6,7 @@ import qualified Data.ByteString as B
 import qualified BuffersScenarios as Buffers
 import qualified ImagePlanesScenarios as ImagePlanes
 import qualified DiagnosticLoggingScenarios as Diagnostics
+import EndpointLowering (lowerRtos)
 import Data.Word (Word32)
 import qualified Emulation.NativeObservation as N
 import PipelineModel
@@ -60,7 +61,7 @@ processingEndpointCalls = concatMap endpoint
     | otherwise = [request]
 
 processingScenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
-processingScenarios image _resolve = concatMap bypassCases bodies ++ pureCases ++ alignmentCases ++ softwareCases ++ selectionCases
+processingScenarios image _resolve = map lowerRtos (concatMap bypassCases bodies ++ pureCases ++ alignmentCases ++ softwareCases ++ selectionCases)
  where
   publication (BodyIndex index) = processingPublications!!index
   plan (Operation operation) = case [pointer | index <- [0..126], let pointer=0xea6738+index*52, readWord image pointer == operation, readWord image (pointer+28) == 13] of

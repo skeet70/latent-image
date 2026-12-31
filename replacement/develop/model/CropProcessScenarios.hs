@@ -97,18 +97,18 @@ cropProcessScenarios image resolve = debugCases ++ completionCases ++ copyProgra
   copyOutput=cropPlaneFromWords [0,0x009d0000,256,32,32,8,0]
   copyInterruptCases =
    [StageScenario (StageCaseName ("copy-interrupt-"++show (active,status))) (cropProcessPublication 0xda9774) []
-    (Warp.interruptInitial ++ [wordsAt 0x014ce6c8 [7,active,0,16,8,0x009c0000,0x009d0000,callbackAddress],word 0xfff6f01c status,word 0x0157bd04 0x45,
+    (Warp.interruptInitial ++ [wordsAt 0x014ce6c8 [7,active,0,16,8,0x009c0000,0x009d0000,callbackAddress],word 0xfff6f000 0x10000,word 0xfff6f01c status,word 0x0157bd04 0x45,
      word (0x940e9c+59*4) 7,word (0x940e9c+(59+128)*4) 0x24])
     ([word 0x014ce6cc 0,word 0x014ce6e4 0,word 0x014ce6f4 status,word 0xfff6f020 status,word 0xfff6f024 0,word 0xfff6f000 0x10000] ++ if active==0 then [] else Warp.interruptReleaseEffects 59)
     Nothing [(Address 0x014ce6e4,cropProcessPublication 0xe63e9c)]
-    (criticalEnterCalls ++ [copyResetCall] ++ (if active==0 then [] else Warp.interruptReleaseCalls 59) ++ criticalLeaveCalls ++ notificationCalls 0x45 0x10 0 0)
+    (criticalEnterCalls ++ (if active==0 then [] else Warp.interruptReleaseCalls 59) ++ criticalLeaveCalls ++ notificationCalls 0x45 0x10 0 0)
    | active<-[0,1],status<-[0,0x10001]] ++
    [StageScenario (StageCaseName ("copy-cancel-"++show active)) (cropProcessPublication 0xda9868) []
-    (Warp.interruptInitial ++ [wordsAt 0x014ce6c8 [7,active,0,16,8,0x009c0000,0x009d0000,callbackAddress],word 0x0157bd04 0x45,
+    (Warp.interruptInitial ++ [wordsAt 0x014ce6c8 [7,active,0,16,8,0x009c0000,0x009d0000,callbackAddress],word 0xfff6f000 0x10000,word 0x0157bd04 0x45,
      word (0x940e9c+59*4) 7,word (0x940e9c+(59+128)*4) 0x24])
     ([word 0x014ce6cc 0,word 0x014ce6e4 0,word 0xfff6f020 0x10030003,word 0xfff6f000 0x10000] ++ if active==0 then [] else Warp.interruptReleaseEffects 59)
     Nothing [(Address 0x014ce6e4,cropProcessPublication 0xe63e9c)]
-    (criticalEnterCalls ++ [copyResetCall] ++ (if active==0 then [] else Warp.interruptReleaseCalls 59) ++ criticalLeaveCalls ++ notificationCalls 0x45 0x10 0 0)
+    (criticalEnterCalls ++ (if active==0 then [] else Warp.interruptReleaseCalls 59) ++ criticalLeaveCalls ++ notificationCalls 0x45 0x10 0 0)
    | active<-[0,1]]
   callbackAddress=addressWord (resolve (cropProcessPublication 0xe63e9c))
   scaleCases =
@@ -162,21 +162,19 @@ data CopyEngineLaw = CopyEngineLaw
  , copyEngineCodePointers :: [(Address,StagePublication)]
  }
 
-copyResetCall :: Call
-copyResetCall = Call (Address 0x68d954) [] [] [word 0xfff6f000 0x10000]
 
 copyEngineLaw :: (StagePublication -> Address) -> [Word32] -> CopyEngineLaw
 copyEngineLaw resolve packet@[format,width,height,source,destination,_]
  | (width .|. height) .&. 7/=0 || format>=6 || width>8192 || height>8192 || (source .|. destination) .&. 7/=0 = error "copy engine law requires an admitted hardware configuration"
  | otherwise = CopyEngineLaw
-   (Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 6 ++ [wordsAt 0x00955964 [0,0,0],word 0xfff8800c 0,word 0xfff8802c 0])
+   (Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 6 ++ [word 0xfff6f000 0x10000,wordsAt 0x00955964 [0,0,0],word 0xfff8800c 0,word 0xfff8802c 0])
    ([wordsAt 0x00955964 [1,0,0],wordsAt 0x014ce6c8 ([2,1]++packet++[shift,0,0,0]),word 0x409c2804 2,
      word routeSlot 0,word routeSelection 0,word 0xfff8800c 7,word 0xfff8802c 0,
      word (0x409c1e30+0x758+23*4) 0,word (0x409c1e30+0x69c+23*4) 0,
      word (0x940e9c+59*4) 2,word (0x940e9c+(59+128)*4) 0x24,
      word 0xfff6f000 0x10000,word 0xfff6f020 0x10030003,word 0xfff6f024 0x10000000,word 0xfff6f004 1] ++
       [word address value | (address,value)<-copyHardwareEffects [format,shift,0,0,width,height,source,destination]])
-   (reservedWaitCalls 6 0xffffffff 0 ++ Warp.routeRequestCalls True ++ Warp.routeAcquireCalls ++ [copyResetCall])
+   (reservedWaitCalls 6 0xffffffff 0 ++ Warp.routeRequestCalls True ++ Warp.routeAcquireCalls)
    (Warp.interruptAcquireCalls 59 13 1 interruptAddress)
    [call 0x42634 [0,0] 0]
    (Warp.routeReleaseCalls False ++ Warp.routeRequestCalls True ++ reservedSignalCalls 6 0 0)

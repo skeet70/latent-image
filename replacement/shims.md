@@ -186,7 +186,6 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | develop | `xm1_property_get`/`xm1_property_set` externs | required | unestablished |
 | develop | `xm1_save_facade` extern | required | unestablished |
 | develop | `rb_capture_*` externs in `src/pipeline` and `develop/src` | required | unestablished |
-| develop | xm1_loading_deadline_after_ms and xm1_loading_request_sync | required | unestablished |
 | display_scanout | `xm1_scanout_*` and `xm1_power_lcd_operation_action` exports (31 families in `src/abi.rs`, panel and formatter modules) | required | unestablished |
 | lens_transport | `xm1_power_current_task`, `xm1_power_interrupt_lock`, `xm1_power_interrupt_unlock`, `xm1_power_service_post`, `xm1_power_set_task_flags`, `xm1_power_resource_route_request` externs | required | unestablished |
 | loader_start | Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | required | unestablished |
@@ -1397,6 +1396,15 @@ Classification: `module`. [Declarations](settings_file/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## settings_keeper
+
+The two tasks' parts in keeping the settings: what is noted, applied and asked for in the settings task, and the card's turn in the media task. It presents no stock shape.
+
+Classification: `module`. [Declarations](settings_keeper/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## settings_storage
 
 The owned settings storage, bank projections, custom record lifecycle and header mirror.
@@ -1419,6 +1427,15 @@ Classification: `linked`. [Declarations](settings_storage/shims.json).
 The generated table of 0.1's settings: property ids, stored codes and defaults. It holds stock's codes as data and presents no stock shape.
 
 Classification: `module`. [Declarations](settings_table/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## settings_unit
+
+The owner's settings on the card, hooked into the owned application task's receive at `0xc23214`, stock's setter at `0x61c924`, its commits, resets and restores, and the media task's idle call. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](settings_unit/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1584,7 +1601,7 @@ Classification: `module`. [Declarations](ui_interface/shims.json).
 
 ## ui_measure
 
-Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+Task 84, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
 
 Classification: `module`. [Declarations](ui_measure/shims.json).
 

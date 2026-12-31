@@ -779,9 +779,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_prepare_output_stamp(
         unsafe { request.offset(ByteOffset(offset)).write_word(0) };
     }
     if unsafe { xm1_develop_capture_option_selection() } == 3 { return 1; }
-    let kind = xm1_executable_loading::protocol::CommandKind::Initialize;
-    let Ok(deadline) = xm1_executable_loading::client::deadline_after(super::LOADING_INITIALIZE_TIMEOUT) else { return 0 };
-    if xm1_executable_loading::client::request_sync(kind, deadline).is_err() { return 0; }
+    super::wait_for_calibration();
     let packed = unsafe { word(job, 0x49c) } & 16 != 0;
     let offset = unsafe { word(job, 0x498) };
     let pixel_offset = if packed { (offset.wrapping_mul(3) as i32).wrapping_div(2) as u32 } else { offset.wrapping_mul(2) };

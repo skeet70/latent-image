@@ -211,7 +211,12 @@ pub extern "C" fn xm1_dcf_last_used(drive: u32, group: u32, directory: u32, file
     0
 }
 
+unsafe extern "C" {
+    /// Defined nowhere: the link fails while any panic of this image is reachable.
+    fn xm1_no_panic_is_reachable() -> !;
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+    unsafe { xm1_no_panic_is_reachable() }
 }

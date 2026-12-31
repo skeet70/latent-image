@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::completion::RawStatus;
-use crate::journal_area::{copy, timed, Port, Written};
+use crate::journal_area::{copy, Port, Written};
+use crate::raw_card::timed;
 use crate::media_io::Sectors;
 use xm1_settings_file::area::{Place, SlotPage, Unit};
 use xm1_settings_file::record::{crc32, CardNumber};

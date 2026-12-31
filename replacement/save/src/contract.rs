@@ -97,6 +97,8 @@ pub struct RawStatus(pub i32);
 
 impl RawStatus {
     pub const SAVED: Self = Self(0);
+    /// Stock has no such status; development treats it like every other failure but 1.
+    pub const CARD_NEEDS_CHECK: Self = Self(3);
 
     pub const fn is_saved(self) -> bool {
         self.0 == 0
@@ -106,6 +108,7 @@ impl RawStatus {
         match code.0 {
             0 => Self(0),
             -4 => Self(1),
+            -5 => Self::CARD_NEEDS_CHECK,
             _ => Self(2),
         }
     }

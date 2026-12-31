@@ -1,0 +1,100 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_FILE_CODE = [
+    "//replacement/vendor_protocol:filesystem_%s.rs" % name
+    for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "sector"]
+]
+
+CARD_READER_CONTROLS = [
+    "partition_ignored",
+    "valid_length_ignored",
+    "contiguous_ignored",
+    "chain_ignored",
+]
+
+_VARIANTS = {"": []} | {
+    "-control-" + control.replace("_", "-"): ["--cfg", "card_reader_control_" + control]
+    for control in CARD_READER_CONTROLS
+}
+
+[xm1_rust_staticlib(
+    name = "probe-rust" + suffix,
+    src = "src/lib.rs",
+    crate_name = "xm1_card_reader",
+    data = ["src/camera.rs", "src/probe.rs", "src/session.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "--cfg", "card_reader_probe"] + flags,
+) for suffix, flags in _VARIANTS.items()]
+
+xm1_rust_staticlib(
+    name = "trial-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_reader",
+    data = ["src/camera.rs", "src/session.rs", "src/trial.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_reader_trial"],
+)
+
+# `stage-root-telemetry card-reader-trial` places it, for the emulator only.
+xm1_rust_elf(
+    name = "trial",
+    rust_staticlib = ":trial-rust",
+    asm_srcs = ["trial.S"],
+    entry = "xm1_card_reader_open",
+    link_script = "trial.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+[xm1_rust_elf(
+    name = "probe" + suffix,
+    rust_staticlib = ":probe-rust" + suffix,
+    entry = "card_reader_probe_mount",
+    link_script = "probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,card_reader_probe_file"],
+) for suffix in _VARIANTS]
+
+genrule(
+    name = "card-fixtures",
+    srcs = ["src/fixture_main.rs", "//replacement/vendor_protocol:filesystem_card_fixture.rs"],
+    outs = ["card-fixtures-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=card_fixtures -C linker=$(location @lab_clang//:bin/clang) $(location src/fixture_main.rs) -o $@",
+    executable = True,
+    tools = ["@lab_clang//:bin/clang", "@lab_xm1_rust//:bin/rustc"],
+)
+
+haskell_binary(
+    name = "card-create-suite",
+    srcs = ["Cases.hs", "CreateMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "CreateMain.hs",
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:bank-allowlist",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_binary(
+    name = "card-reader-suite",
+    srcs = ["Cases.hs", "SuiteMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "SuiteMain.hs",
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:bank-allowlist",
+        "//replacement/file_service:native-lib",
+    ],
+)

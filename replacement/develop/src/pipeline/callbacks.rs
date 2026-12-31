@@ -83,6 +83,12 @@ pub fn interface_call<F: CallbackFn>(registry: &CallbackRegistry, word: Callback
     }
 }
 
+pub fn call_interface_no_arguments(registry: &CallbackRegistry, word: CallbackWord) -> Result<(), CallbackError> {
+    let callback: unsafe extern "C" fn() = interface_call(registry, word)?;
+    unsafe { callback() };
+    Ok(())
+}
+
 pub fn call_interface_signed_argument(registry: &CallbackRegistry, word: CallbackWord, argument: i32) -> Result<(), CallbackError> {
     let callback: unsafe extern "C" fn(i32) = interface_call(registry, word)?;
     unsafe { callback(argument) };

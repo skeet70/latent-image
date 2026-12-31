@@ -35,6 +35,7 @@
             "exif_entry_copy_value",
             "exif_entry_finish",
             "exif_entry_initialize",
+            "exif_entry_number_taken",
             "exif_entry_patch_thumbnail_length",
             "exif_entry_saved_directory_slots",
             "exif_entry_saved_directory_values",

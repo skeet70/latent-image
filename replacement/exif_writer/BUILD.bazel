@@ -8,7 +8,7 @@ exports_files([
     "plain-overlay-unit.json",
 ])
 
-_SOURCES = ["src/stock.rs", "src/writer.rs"]
+_SOURCES = ["src/stock.rs", "src/writer.rs", "//replacement/dcf_numbering:src/taken.rs"]
 
 EXIF_CONTROLS = [
     "motorola_header",

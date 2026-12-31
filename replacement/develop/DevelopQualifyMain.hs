@@ -7,7 +7,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, unless)
 import qualified ArmElf as E
 import CaseEncoding
-import StageRun (StockFiles (..), listStages, runStage)
+import StageRun (Selection (..), StockFiles (..), listStages, runStage)
 import Data.Aeson (Value, encode, object, parseJSON, withObject, (.:), (.=))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Aeson.Key (fromString)
@@ -288,11 +288,12 @@ main = do
         _ -> (FreshQualification,rawArguments)
   case arguments of
     ["--list",index,kernel0,image4,image5,plain] -> listStages (StockFiles index kernel0 image4 image5 plain)
-    ["--stage",name,limitText,runner,candidatePath,index,kernel0,image4,image5,plain,output] -> do
-      limit <- case readMaybe limitText :: Maybe Int of
-        Just value | value > 0 -> pure value
-        _ -> failH "stage limit must be a positive integer"
-      passed <- runStage (StockFiles index kernel0 image4 image5 plain) name limit runner candidatePath output
+    ["--stage",name,selectionText,runner,candidatePath,index,kernel0,image4,image5,plain,output] -> do
+      selection <- case readMaybe selectionText :: Maybe Int of
+        Just value | value > 0 -> pure (FirstCases value)
+        Nothing | idents@(_:_) <- words selectionText -> pure (CasesOnly idents)
+        _ -> failH "stage selection must be a positive case count or case ids"
+      passed <- runStage (StockFiles index kernel0 image4 image5 plain) name selection runner candidatePath output
       unless passed exitFailure
     [runner,candidatePath,servicesPath,imagePath,admissionPath,output] -> do
       image <- B.readFile imagePath

@@ -1,5 +1,5 @@
-ENTRY(xm1_ui_frame_entry)
-EXTERN(xm1_ui_receive xm1_ui_application_receive)
+ENTRY(xm1_ui_frame_hook)
+EXTERN(xm1_ui_receive xm1_ui_application_receive xm1_ui_receive_hook)
 
 xm1_stock_frame_lock = 0x6d9478;
 xm1_stock_frame_unlock = 0x6d9494;
@@ -18,17 +18,33 @@ xm1_stock_commit = 0xd4fc74;
 xm1_stock_set_focus_column = 0x633fec;
 xm1_stock_set_focus_row = 0x63400c;
 xm1_stock_set_focus_size = 0x6341cc;
+xm1_stock_set_event = 0x63270c;
+xm1_stock_may_set_shutter = 0xd0f334;
+xm1_stock_set_shutter = 0xd166c0;
+xm1_stock_may_step_aperture = 0xd0ed54;
+xm1_stock_step_aperture = 0xd16828;
+xm1_stock_may_shift_program = 0xd0ebd8;
+xm1_stock_shift_program = 0xd168b0;
+xm1_stock_aperture = 0x9433a4;
+xm1_stock_aperture_last = 0x9433f6;
+xm1_stock_aperture_first = 0x9433f7;
+xm1_stock_program_shift = 0x9568d0;
 xm1_stock_battery = 0x6a0bb0;
 xm1_stock_input_is_on = 0x6a0d00;
 
 MEMORY {
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12a0000, LENGTH = 0x20000
+  FACES (r) : ORIGIN = 0x12c8000, LENGTH = 0x18000
   STATE (rw) : ORIGIN = 0x12c0000, LENGTH = 0x8000
+  /* Free in APP1b, and open from the start. */
+  HOOK (rwx) : ORIGIN = 0xb29c00, LENGTH = 16
 }
 
 SECTIONS
 {
+  .hook : { KEEP(*(.hook)) } > HOOK
+  .faces : { *(.rodata.*_GLYPHS*) *(.rodata.*_COVERAGE*) . = ALIGN(4); } > FACES
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > CODE
   .data : { *(.data*) . = ALIGN(4); } > STATE
   .state (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(4); } > STATE

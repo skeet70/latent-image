@@ -10,6 +10,16 @@ xm1_pipeline_image_output_arithmetic_fault:
     bx r12
 .size xm1_pipeline_image_output_arithmetic_fault, .-xm1_pipeline_image_output_arithmetic_fault
 
+.section .text.xm1_pipeline_image_wait_for_load,"ax",%progbits
+.balign 4
+.global xm1_pipeline_image_wait_for_load
+.type xm1_pipeline_image_wait_for_load,%function
+xm1_pipeline_image_wait_for_load:
+    movw r12, #0xaca4
+    movt r12, #0x0073
+    bx r12
+.size xm1_pipeline_image_wait_for_load, .-xm1_pipeline_image_wait_for_load
+
 .section .text.xm1_pipeline_image_overlay_trace,"ax",%progbits
 .balign 4
 .global xm1_pipeline_image_overlay_trace
