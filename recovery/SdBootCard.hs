@@ -31,7 +31,7 @@ admitSwitchOff boot = when (needs && not entered)
   where
     needs = not (B.null (snd (B.breakSubstring (BC.pack "XM1:needs b28608") boot)))
     -- Core 0's fault and tick calls, as `bl` and `bleq` into the path, and its panic entry's `b`.
-    entered = B.length boot > 0xb28610 && word 0xb25028 == 0xeb000d74 && word 0xb25008 == 0x0b000d7d && word 0xb28608 `shiftR` 24 == 0xea
+    entered = B.length boot > 0xb28610 && word 0xb25028 == 0xeb000d74 && (word 0xb25008 == 0x0b000d7d || word 0x40b58 == 0xea2bd328) && word 0xb28608 `shiftR` 24 == 0xea
     word :: Int -> Word32
     word at = sum [fromIntegral (B.index boot (at + i)) `shiftL` (8 * i) | i <- [0 .. 3]]
 

@@ -59,11 +59,12 @@ faultCall, tickCall :: Word32
 faultCall = 0xb25028
 tickCall = 0xb25008
 
--- | Whether both of core 0's calls enter the path, and its panic entry, body and tick part hold code.
+-- | Whether core 0's fault call and its tick enter the path, and its panic entry, body and tick part hold code. The tick enters at the
+-- bank's call, or at the exit when core 1 has its own witness.
 hasSwitchOff :: B.ByteString -> Bool
 hasSwitchOff boot = B.length boot >= 0x1040000
   && fmap (.&. 0xffffff) (jump faultCall faultEntry) == Right (wordAt boot faultCall .&. 0xffffff)
-  && fmap (.&. 0xffffff) (jump tickCall tickEntry) == Right (wordAt boot tickCall .&. 0xffffff)
+  && (fmap (.&. 0xffffff) (jump tickCall tickEntry) == Right (wordAt boot tickCall .&. 0xffffff) || jump tickExit watchedTick == Right (wordAt boot tickExit))
   && wordAt boot (runStart Entries + 8) `shiftR` 24 == 0xea && wordAt boot (runStart Body) /= 0 && wordAt boot (runStart Ticks) /= 0
 
 -- | Core 1's fault park, core 0's tick exit, and the compares of core 1's leaf and of the shared wait loop.
