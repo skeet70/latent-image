@@ -63,7 +63,7 @@ pub mod group_00 {
     /// Read by 0x74fd74; written by 0x74fd30.
     pub const FOCUS_AREA_PERCENT: RecordField<u16> = RecordField::grouped(0x28, 0, Some(ChangeBit::new(ChangeBank::First, 45)));
 
-    /// The set color temperature in kelvin, from 2500. Inferred from the values and from the request word beside the white balance's.
+    /// The set color temperature in kelvin, from 2500. Inferred from the values and from property 0xee, the one after the white balance.
     /// Read by 0x74ffac; written by 0x74fff0.
     pub const COLOR_TEMPERATURE: RecordField<u16> = RecordField::grouped(0x2a, 0, Some(ChangeBit::new(ChangeBank::First, 44)));
 

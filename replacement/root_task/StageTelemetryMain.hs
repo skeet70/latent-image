@@ -3276,6 +3276,7 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
 -- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the lock wait that counts before the tick start too,
+-- the test terminal as a push on SYS mode's stack,
 -- the vector entries without core 0's switch, and the file service whose journal reads the interrupt stack to its new end.
 -- The changed service ELF goes beside the image.
 stageColdLoaderStart :: FilePath -> FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3287,7 +3288,7 @@ stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, ne
   services <- mapM (checked . FS.bindColdFileService) serviceFiles
   let further parent = case (vectors, services) of
         ([was, is], [old, new]) -> concat <$> sequence
-          [ failureChanges routine parent, lockWaitChanges parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
+          [ failureChanges routine parent, lockWaitChanges parent, Lamp.guardTerminal parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
         _ -> Left "two links of each"
   bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> further parent)
   patched <- checked (boundElf (last serviceFiles) (last services) bound)
@@ -3297,13 +3298,13 @@ stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, ne
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "cold-file-service.elf") patched
 
--- | KD5b: loader B's start, and both loaders' vector entries without the switch.
+-- | KD5b: loader B's start, both loaders' vector entries without the switch, and the test terminal as before KD5a.
 stageColdPeerStart :: FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdPeerStart loader (oldA, oldB) (newA, newB) elfPath rootPrefix bootPath sysPath twinPath = do
   files <- mapM (H.readRegular 0x4000000) [oldA, oldB, newA, newB]
   links <- mapM (checked . DomainB.linked) files
   let further parent = case links of
-        [wasA, wasB, isA, isB] -> Vectors.peerStartedChanges (wasA, wasB) (isA, isB) parent
+        [wasA, wasB, isA, isB] -> (<>) <$> Vectors.peerStartedChanges (wasA, wasB) (isA, isB) parent <*> Lamp.plainTerminal parent
         _ -> Left "four links"
   stageColdUnitWith coldPeerStart ["vector_links_sha256" .= map sha files] further loader elfPath rootPrefix bootPath sysPath twinPath
 
@@ -3938,7 +3939,7 @@ printLampFrames bootPath = do
   frames <- checked (Lamp.lampFrames boot)
   L.putStr (encode (object
     [ "ffboot_sha256" .= sha boot, "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16)
-    , "terminal" .= object ["code" .= Lamp.hex8 (Lamp.terminalCode frames), "pc" .= Lamp.hex8 (Lamp.terminalPc frames), "line" .= Lamp.terminalLine frames]
+    , "terminal" .= object ["code" .= Lamp.hex8 (Lamp.terminalCode frames), "pc" .= Lamp.hex8 (Lamp.terminalPc frames), "line" .= Lamp.terminalLine frames, "words" .= Lamp.terminalWords frames]
     , "helper_check" .= Lamp.helperCheck frames, "held_loop_table" .= fmap Lamp.hex8 (Lamp.heldLoops frames) ]))
   putStrLn ""
 
