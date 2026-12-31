@@ -4,14 +4,12 @@
 //! run those, and stock's state must be the emulator's before each. The cases of a block are in its own file.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
-#[path = "image_input_cases.rs"]
-mod image_input_cases;
-#[path = "image_statistics_cases.rs"]
-mod image_statistics_cases;
+mod input;
+mod statistics;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "image-blocks-replay input|statistics IMAGE4 LINK_ELF OUTPUT_JSON [RECORDED_CALLS_JSON]";
@@ -97,9 +95,9 @@ struct Recorded { entry: u32, registers: [u32; 4], memory: Vec<(u32, String)>, s
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 enum Effect { Store(u32, u32), Attach(u32, u32), Detach(u32), Called(u32), Halt }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-struct Seen { result: u32, answer: Vec<u32>, session: Vec<u32>, effects: Vec<Effect> }
+struct Seen { result: u32, answer: Vec<u32>, session: Vec<u32>, loads: BTreeSet<u32>, effects: Vec<Effect> }
 
-struct State { block: &'static Block, registers: Vec<u32>, leftovers: Vec<u32>, answers: Answers, waiting: BTreeMap<usize, u32>, polls: usize, timer: u32, handles: u32, attached: u32, callbacks: Vec<u32>, critical: i32, reported: u32, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
+struct State { block: &'static Block, registers: Vec<u32>, leftovers: Vec<u32>, answers: Answers, waiting: BTreeMap<usize, u32>, polls: usize, timer: u32, handles: u32, attached: u32, callbacks: Vec<u32>, critical: i32, reported: u32, loads: BTreeSet<u32>, effects: Vec<Effect>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 /// `unset` is what the unit's state holds before its start-up: stock counts on the image's zeros.
@@ -116,6 +114,7 @@ unsafe fn load(offset: u64, size: u32, data: *mut c_void) -> u64 {
     if size != 4 { fail(cpu, state, format!("reads {size} bytes at {offset:#x}")); }
     let word = offset as usize / 4;
     state.polls += 1;
+    state.loads.insert(offset as u32);
     match (state.waiting.get(&word).copied(), state.answers.ready) {
         (Some(polls), Some(ready)) if polls >= ready => { state.waiting.remove(&word); (state.block.settle)(&mut state.registers, word); }
         (Some(polls), _) => { state.waiting.insert(word, polls + 1); }
@@ -190,7 +189,7 @@ impl Guest {
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         for base in [0, ALIAS] { unsafe { cpu.map_backing(u64::from(base), RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { block, registers: vec![0; 0x400], leftovers: Vec::new(), answers: PROMPT, waiting: BTreeMap::new(), polls: 0, timer: 0, handles: 0, attached: 0, callbacks: callbacks.to_vec(), critical: 0, reported: 0, effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
+        let state = Box::new(UnsafeCell::new(State { block, registers: vec![0; 0x400], leftovers: Vec::new(), answers: PROMPT, waiting: BTreeMap::new(), polls: 0, timer: 0, handles: 0, attached: 0, callbacks: callbacks.to_vec(), critical: 0, reported: 0, loads: BTreeSet::new(), effects: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
         let stubs: Vec<u32> = [ENTER, LEAVE, ATTACH, DETACH, REPORTS[0], REPORTS[1], END].iter().chain(callbacks).copied().collect();
@@ -258,6 +257,7 @@ impl Guest {
         };
         let state = self.state.get_mut();
         state.effects.clear();
+        state.loads.clear();
         state.polls = 0;
         put(cpu, STACK - 4 * STACK_FILL as u32, &[0xa5a5_a5a4; STACK_FILL])?;
         set(cpu, arm::CPSR, 0x13)?;
@@ -265,7 +265,7 @@ impl Guest {
         for (register, value) in registers.into_iter().enumerate().chain([(13, STACK), (14, END)]) { set(cpu, arm::CORE[register], value)?; }
         let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(200_000) });
         let state = self.state.get_mut();
-        let effects = std::mem::take(&mut state.effects);
+        let (loads, effects) = (std::mem::take(&mut state.loads), std::mem::take(&mut state.effects));
         if let Some(failure) = state.failure.take() { return Err(failure); }
         exit.map_err(|error| error.to_string())?;
         if effects.last() == Some(&Effect::Halt) { return Ok(Seen { effects, ..Seen::default() }); }
@@ -284,7 +284,7 @@ impl Guest {
         if let (true, Step::Call(_, arguments), 0) = (entry == self.block.open, step, result) {
             if let [Argument::Word(channel @ 0..5), ..] = arguments.as_slice() { self.handles[*channel as usize] = answer[0]; }
         }
-        Ok(Seen { result, answer, session: words(cpu, SESSION, 8)?, effects })
+        Ok(Seen { result, answer, session: words(cpu, SESSION, 8)?, loads, effects })
     }
 }
 
@@ -388,7 +388,7 @@ fn stock_run(guest: &mut Guest, steps: &[Step], checked: &mut usize) -> Result<V
         let refused = seen.result == REFUSED;
         let goes_on = step.entry().is_some_and(|entry| guest.block.reports_and_goes_on.contains(&entry));
         if state.reported != u32::from(refused) && !(state.reported > 0 && goes_on) { return Err(at("stock reports a refusal it does not answer".into())); }
-        if refused && !step.entry().is_some_and(|entry| guest.block.stops_halfway.contains(&entry)) { seen.effects.clear(); }
+        if refused && !step.entry().is_some_and(|entry| guest.block.stops_halfway.contains(&entry)) { seen.effects.clear(); seen.loads.clear(); }
         Ok(Reference { seen, reported: state.reported, registers: refused.then(|| state.registers.clone()) })
     }).collect()
 }
@@ -400,7 +400,8 @@ fn owned_run(guest: &mut Guest, steps: &[Step], reference: &[Reference]) -> Resu
     guest.reset()?;
     for (index, (step, stock)) in steps.iter().zip(reference).enumerate() {
         let before = refusals(guest);
-        let seen = guest.run(step).map_err(|error| format!("step {index}, {step:x?}: {error}"))?;
+        let mut seen = guest.run(step).map_err(|error| format!("step {index}, {step:x?}: {error}"))?;
+        if stock.registers.is_some() && stock.seen.loads.is_empty() { seen.loads.clear(); }
         if seen != stock.seen { return Err(format!("step {index}, {step:x?}: {seen:x?}, stock {:x?}", stock.seen)); }
         let begins = step.entry() == Some(guest.block.start_up);
         if begins && telemetry(guest)? != [0; 4] { return Err(format!("step {index}: telemetry {:x?} after the start-up", telemetry(guest)?)); }
@@ -455,7 +456,7 @@ fn report() -> Result<bool> {
         [block, image4, link, output, recorded] => (block, image4, link, output, Some(recorded)),
         _ => return Err(USAGE.into()),
     };
-    let block = match block.as_str() { "input" => &image_input_cases::BLOCK, "statistics" => &image_statistics_cases::BLOCK, _ => return Err(USAGE.into()) };
+    let block = match block.as_str() { "input" => &input::BLOCK, "statistics" => &statistics::BLOCK, _ => return Err(USAGE.into()) };
     let (stock, link) = (read(&PathBuf::from(image4))?, read(&PathBuf::from(link))?);
     let linked = sections(&link, &block.unit)?;
     let mut report = Report { image4: sha256(&stock), link: sha256(&link), ..Report::default() };

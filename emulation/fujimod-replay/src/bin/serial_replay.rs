@@ -3,7 +3,7 @@
 //! cover the ports, errors and refusals no recording holds.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, put, sections, set, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 

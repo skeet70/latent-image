@@ -26,6 +26,11 @@ impl Channel {
         write(isp, self.register(CAUSES), 0);
         write(isp, self.register(DONE), 1);
     }
+    /// Stock reads the causes before each look at the mark, and the emulator's block refuses a look without that.
+    fn acknowledged(self, isp: &mut impl Isp) -> bool {
+        let _ = read(isp, self.register(CAUSES));
+        read(isp, self.register(DONE)) & 1 == 0
+    }
     fn prepare(self, isp: &mut impl Isp) {
         self.acknowledge(isp);
         write(isp, self.register(MEMORY), 0x8000_3000 | match self.0 { Half::First => 0, Half::Second => 4 << 20 });
@@ -148,7 +153,7 @@ pub(crate) fn serve(board: &mut impl Board) -> [Option<Callback>; Channel::COUNT
     for channel in Channel::ALL {
         channel.acknowledge(board);
         // `Waits::lost` counts a channel that keeps its mark. Its caller hears of the end all the same.
-        let _ = await_device(board, ACKNOWLEDGE_LIMIT, |board| read(board, channel.register(DONE)) & 1 == 0);
+        let _ = await_device(board, ACKNOWLEDGE_LIMIT, |board| channel.acknowledged(board));
     }
     callbacks
 }
