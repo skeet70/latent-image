@@ -771,6 +771,17 @@ fn a_cut_leaves_the_jpeg_of_a_pair_until_the_raw_is_gone() {
 }
 
 #[test]
+fn the_jpeg_stays_when_the_card_does_not_confirm_that_the_raw_is_gone() {
+    // FAT16 has no free count, so the RAW's name is the first write.
+    let mut disk = pair(FatKind::Fat16);
+    let jpeg = disk.files.iter().find(|file| file.name == JPEG).unwrap().clone();
+    let outcome = erase_pair(&mut disk, None, DamagedChain::Refuse, Some(Fault::WriteError { at: 0, arrives: true }));
+    assert_eq!(outcome, Outcome { answer: Answer::HalfErased, returned: 0 });
+    assert!(!has(&disk, &RAW) && has(&disk, &JPEG) && whole(&disk, 0, &jpeg));
+    assert_eq!(disk.writes.len(), 1);
+}
+
+#[test]
 fn half_a_pair_is_said_and_a_closed_card_too() {
     let mut finished = pair(FatKind::Fat16);
     erase_pair(&mut finished, None, DamagedChain::Refuse, None);

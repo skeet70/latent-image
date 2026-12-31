@@ -46,7 +46,7 @@ pub enum Answer {
     CardSound = 18,
     /// The RAW or the JPEG of the same picture has come beside it since the question.
     Pair = 19,
-    /// One file of the pair is gone, the other stays.
+    /// One file of the pair is gone. The other stays, unless the card was taken out.
     HalfErased = 20,
     /// One file of the pair is gone, the other in doubt, and the card takes no other write until the next start.
     HalfErasedCardClosed = 21,
