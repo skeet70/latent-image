@@ -1,10 +1,10 @@
 //! Sector-backed catalog shared by USB and wireless callers.
 //! Source pin: x70view 55436fc85c0560dd252b0410af6f2427fe198cd3.
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
-use crate::filesystem_sector::SectorIo;
+use crate::filesystem_sector::{write_checked, SectorIo, WriteFault};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, File(crate::filesystem_file_cpu::FileError) }
+pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, File(crate::filesystem_file_cpu::FileError), Write(WriteFault) }
 impl From<FormatError> for CatalogError { fn from(value: FormatError) -> Self { Self::Io(value) } }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Drive(u8);
@@ -29,6 +29,19 @@ impl EntryName {
         name.length = write_name(value, &mut name.units)? as u8; Ok(name)
     }
     pub fn units(&self) -> &[u16] { &self.units[..usize::from(self.length)] }
+    /// The name in capitals as 8.3, padded with spaces, if it fits.
+    pub fn padded(&self) -> Option<[u8;11]> {
+        let mut padded=[b' ';11]; let mut at=0;
+        for unit in self.units() {
+            let byte=u8::try_from(*unit).ok()?.to_ascii_uppercase();
+            if byte==b'.' && (1..=8).contains(&at) {at=8;} else {*padded.get_mut(at)?=byte;at+=1;}
+        } Some(padded)
+    }
+    /// The 8.3 name that says all of the name.
+    pub(crate) fn plain_short(&self) -> Option<[u8;11]> {
+        let plain=self.units().iter().all(|unit|u8::try_from(*unit).is_ok_and(|byte|byte.is_ascii_uppercase()||byte.is_ascii_digit()||matches!(byte,b'_'|b'-'|b'.')));
+        self.padded().filter(|padded|plain && !padded.contains(&b'.'))
+    }
     pub fn ascii(&self, output: &mut [u8]) -> Result<usize, CatalogError> {
         let length = usize::from(self.length);
         if output.len() < length { return Err(CatalogError::ShortOutput); }
@@ -238,6 +251,7 @@ fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&m
     }
 }
 
+pub enum Folder<'a> { Path(&'a MediaPath), Entry(&'a Entry) }
 pub struct Catalog<'a,I:SectorIo> { io:&'a mut I,layout:Layout,drive:Drive }
 impl<'a,I:SectorIo> Catalog<'a,I> {
     pub fn new(io:&'a mut I,layout:Layout,drive:Drive)->Result<Self,CatalogError> {
@@ -263,6 +277,21 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
         } Err(CatalogError::NotFound)
     }
     pub fn scan<'s>(&'s mut self,path:&MediaPath,pattern:Pattern,filter:EntryFilter)->Result<Scan<'s,'a,I>,CatalogError> {let mut damaged=0;let cursor=self.directory(path,&mut Damaged::Count(&mut damaged))?;Ok(Scan {catalog:self,cursor,pattern,filter,damaged:0})}
+    /// Hands every entry of a folder to `visit` with its 8.3 name, padded, where the format has one. `entry` is overwritten.
+    pub fn each(&mut self,folder:Folder<'_>,entry:&mut Entry,mut visit:impl FnMut(&Entry,Option<[u8;11]>))->Result<(),CatalogError> {
+        let mut damaged=0;let mut damaged=Damaged::Count(&mut damaged);
+        let mut cursor=match folder {
+            Folder::Path(path) if path.drive!=self.drive => return Err(CatalogError::WrongDrive),
+            Folder::Path(path) => self.descend(path.units(),&mut damaged,entry)?,
+            Folder::Entry(folder) => Cursor::directory(folder),
+        };
+        while next_entry(self.io,&self.layout,&mut cursor,&mut damaged,entry)? {
+            let short=if self.layout.kind==FatKind::ExFat {None} else {
+                let mut name=[0;11];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut name)?;Some(name)
+            };
+            visit(entry,short);
+        } Ok(())
+    }
     pub fn resolve(&mut self,path:&MediaPath)->Result<Entry,CatalogError> {let mut entry=Entry::EMPTY;self.resolve_into(path,&mut entry)?;Ok(entry)}
     /// `entry` holds the file only after success.
     pub fn resolve_into(&mut self,path:&MediaPath,entry:&mut Entry)->Result<(),CatalogError> {let mut damaged=0;self.find(path,Damaged::Count(&mut damaged),entry)}
@@ -292,8 +321,9 @@ pub fn storage_catalog_scan_wrapper<'s,'a,I:SectorIo>(catalog:&'s mut Catalog<'a
 pub fn storage_path_pair_option<'s,'a,I:SectorIo>(catalog:&'s mut Catalog<'a,I>,path:&MediaPath,pattern:Pattern)->Result<Scan<'s,'a,I>,CatalogError> {catalog.scan(path,pattern,EntryFilter::Files)}
 
 fn write_record(io:&mut impl SectorIo,layout:&Layout,location:EntryLocation,record:&[u8;32])->Result<(),CatalogError> {
-    let mut buffer=[0;2048];let bytes=usize::from(layout.sector_bytes);io.read(location.sector,&mut buffer[..bytes])?;
-    let offset=usize::from(location.offset);buffer[offset..offset+32].copy_from_slice(record);io.write(location.sector,&buffer[..bytes])?;Ok(())
+    let bytes=usize::from(layout.sector_bytes);let mut before=[0;2048];io.read(location.sector,&mut before[..bytes])?;
+    let mut intended=before;let offset=usize::from(location.offset);intended[offset..offset+32].copy_from_slice(record);
+    write_checked(io,location.sector,&before[..bytes],&intended[..bytes],&mut [0;2048][..bytes]).map_err(CatalogError::Write)
 }
 pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<(),CatalogError> {
     let mut cursor=entry.position;
@@ -341,10 +371,6 @@ impl<I:SectorIo> Catalog<'_,I> {
         let bitmap=self.allocation_bitmap()?;
         crate::filesystem_file_cpu::allocate_cluster(self.io,&self.layout,bitmap,after).map_err(CatalogError::File)
     }
-    fn zero_cluster(&mut self,cluster:Cluster)->Result<(),CatalogError> {
-        let first=cluster_sector(&self.layout,cluster)?;let zero=[0;2048];
-        for offset in 0..u32::from(self.layout.cluster_sectors) {self.io.write(Sector(first.0+offset),&zero[..usize::from(self.layout.sector_bytes)])?;}Ok(())
-    }
     fn free_run(&mut self,mut cursor:Cursor,count:usize)->Result<Cursor,CatalogError> {
         let mut start=cursor;let mut available=0;
         loop {
@@ -354,7 +380,7 @@ impl<I:SectorIo> Catalog<'_,I> {
                 None=>{
                     let previous=before.cluster.ok_or(CatalogError::DirectoryFull)?;
                     if before.contiguous {return Err(CatalogError::DirectoryFull);}
-                    let cluster=self.allocate(Some(previous))?;self.zero_cluster(cluster)?;
+                    let cluster=self.allocate(Some(previous))?;
                     cursor=Cursor {cluster:Some(cluster),index:0,ended:false,..before};continue;
                 }
             };
@@ -373,12 +399,23 @@ impl<I:SectorIo> Catalog<'_,I> {
             }
         } Ok(false)
     }
+    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName)->Result<bool,CatalogError> {
+        let directory=self.directory(folder,&mut Damaged::Refuse)?;self.taken(directory,name)
+    }
+    /// The next free place for a plain 8.3 name in a FAT folder. `None` if the folder has to grow for it.
+    pub fn free_entry(&mut self,folder:&MediaPath)->Result<Option<EntryLocation>,CatalogError> {
+        if self.layout.kind==FatKind::ExFat {return Err(CatalogError::InvalidLayout);}
+        let mut position=self.directory(folder,&mut Damaged::Refuse)?;
+        while let Some((raw,at))=position.raw(self.io,&self.layout)? {if matches!(raw[0],0|0xe5) {return Ok(Some(at));}}
+        Ok(None)
+    }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
         let directory=self.directory(parent,&mut Damaged::Refuse)?;
         if self.taken(directory,&name)? {return Err(CatalogError::AlreadyExists);}
         let exfat=self.layout.kind==FatKind::ExFat;
-        let count=if exfat {2+name.units().len().div_ceil(15)}else{1+name.units().len().div_ceil(13)};
+        let plain=name.plain_short();
+        let count=if exfat {2+name.units().len().div_ceil(15)}else if plain.is_some() {1}else{1+name.units().len().div_ceil(13)};
         let mut position=match self.free_run(directory,count) {
             Ok(position)=>position,
             Err(CatalogError::DirectoryFull) if directory.contiguous=>{
@@ -395,7 +432,7 @@ impl<I:SectorIo> Catalog<'_,I> {
             }
             Err(error)=>return Err(error)
         };
-        let first=if kind==CreateKind::Directory {let cluster=self.allocate(None)?;self.zero_cluster(cluster)?;cluster}else{Cluster(0)};
+        let first=if kind==CreateKind::Directory {self.allocate(None)?}else{Cluster(0)};
         let mut records=[[0u8;32];21];
         if exfat {
             records[0][0]=0x85;records[0][1]=(count-1) as u8;records[0][4]=if kind==CreateKind::Directory {16}else{32};
@@ -412,15 +449,16 @@ impl<I:SectorIo> Catalog<'_,I> {
             let mut short=[32u8;11];
             let stem=name.units().iter().rposition(|unit|*unit==46).unwrap_or(name.units().len());
             let extension=if stem<name.units().len() {&name.units()[stem+1..]}else{&[]};
-            let mut chosen=None;
+            let mut chosen=plain;
             for sequence in 1..=999999u32 {
+                if chosen.is_some() {break;}
                 short.fill(32);let mut digits=[0;6];let mut value=sequence;let mut used=0;loop {digits[5-used]=(value%10) as u8+48;used+=1;value/=10;if value==0 {break;}}
                 let prefix=7-used;for (index,unit) in name.units()[..stem].iter().take(prefix).enumerate() {let unit=fold(*unit);short[index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
                 short[prefix]=b'~';short[prefix+1..8].copy_from_slice(&digits[6-used..]);
                 for (index,unit) in extension.iter().take(3).enumerate() {let unit=fold(*unit);short[8+index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
                 let mut check=directory;let mut collision=false;
                 while let Some((raw,_))=check.raw(self.io,&self.layout)? {if raw[0]==0 {break;}if raw[0]!=0xe5 && raw[..11]==short {collision=true;break;}}
-                if !collision {chosen=Some(short);break;}
+                if !collision {chosen=Some(short);}
             }
             let short=chosen.ok_or(CatalogError::DirectoryFull)?;let checksum=short.iter().fold(0u8,|sum,byte|sum.rotate_right(1).wrapping_add(*byte));
             for index in 0..count-1 {

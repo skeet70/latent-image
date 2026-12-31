@@ -3532,6 +3532,25 @@ stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
       pure (occupied, changes))
     bootPath sysPath twinPath
 
+-- | Puts the sector read and write (`//replacement/card_host:card-host-image`) over the read alone and stock's write.
+stageColdCardWrite :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardWrite datPath analysis readPath elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  [readInput, input] <- mapM (H.readRegular 0x100000) [readPath, elfPath]
+  readElf <- checked (E.parseElf readInput)
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardHostPlaced (Settings.stockImage4 stock) readElf elf)
+  let (low, high) = InPlace.cardWriteExtent
+  stageColdChanges "cold-card-write-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input, "read_elf_sha256" .= sha readInput
+    , "runs" .= [object ["name" .= ("card-write" :: String), "start" .= low, "end" .= high]] ]
+    (\parent -> do
+      changes <- placeUnreferenced (\boot -> Settings.cardReadReferences mempty stock boot ++ Settings.cardWriteReferences mempty stock boot) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
+
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
@@ -4127,6 +4146,24 @@ stageChangesControl reportName changesOf bootPath sysPath = do
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
     , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
 
+-- | The numbering survey (`//replacement/card_reader:survey`) behind stock's scan of the card. Its other words replace traps.
+stageCardSurvey :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageCardSurvey elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  let entry = 0x719de0
+      sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
+      bodies = filter ((/= entry) . fst) sections
+      new at = fromMaybe 0 (E.wordAt elf at)
+      changes = Guards.Change entry 0xe92d4ff0 (new entry) : [Guards.Change at InPlace.bothTrap (new at) | (low, high) <- bodies, at <- [low, low + 4 .. high - 4]]
+      changesOf boot = case [at | Guards.Change at old _ <- changes, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent holds other code at 0x" ++ showHex at "")
+        [] -> Right changes
+  H.ensure (length bodies + 1 == length sections) "the survey does not enter at stock's scan"
+  stageInPlaceListed (take 1) "cold-card-survey-sd.json"
+    ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
+    changesOf bootPath sysPath twinPath
+
 -- | The checked RT1 with a spin of @loops@ turns between the boot clear and the call after it. The spin uses r12 and the
 -- flags. Its five words take the start of a fill run in loader A.
 stageColdClearDelayControl :: Word32 -> FilePath -> FilePath -> IO ()
@@ -4489,10 +4526,12 @@ main = getArgs >>= \args -> case args of
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  ["cold-card-write", dat, analysis, readElf, elf, parentBoot, parentSys, twin] -> stageColdCardWrite dat analysis readElf elf parentBoot parentSys twin
   -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["cold-card-survey", elfPath, parentBoot, parentSys, twinBoot] -> stageCardSurvey elfPath parentBoot parentSys twinBoot
   ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
     elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
     let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
