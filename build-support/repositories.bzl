@@ -114,6 +114,7 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/levels.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/main.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs",
+    "//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs",
     "//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs",
     "//emulation:fujimod-replay/src/bin/input_replay.rs",
     "//emulation:fujimod-replay/src/bin/serial_replay.rs",

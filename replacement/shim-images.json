@@ -926,6 +926,47 @@
       "expected_sha256": "101b84c0abaa5f54df88d4948163e11cb31b35b992e6d83fd1491071a3a65ded"
     },
     {
+      "id": "//replacement/image_parameters:in-place-image",
+      "elf": "replacement/image_parameters/in-place-image.elf",
+      "units": [
+        "image_parameters"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_parameters/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_parameters_acquire",
+        "xm1_image_parameters_choose",
+        "xm1_image_parameters_compute_16",
+        "xm1_image_parameters_compute_17",
+        "xm1_image_parameters_compute_19a",
+        "xm1_image_parameters_compute_19b",
+        "xm1_image_parameters_compute_20a",
+        "xm1_image_parameters_compute_20b",
+        "xm1_image_parameters_compute_21",
+        "xm1_image_parameters_compute_22",
+        "xm1_image_parameters_compute_23",
+        "xm1_image_parameters_compute_24",
+        "xm1_image_parameters_compute_25",
+        "xm1_image_parameters_compute_26",
+        "xm1_image_parameters_compute_27",
+        "xm1_image_parameters_compute_28",
+        "xm1_image_parameters_compute_29a",
+        "xm1_image_parameters_compute_29b",
+        "xm1_image_parameters_compute_29c",
+        "xm1_image_parameters_compute_29d",
+        "xm1_image_parameters_compute_29e",
+        "xm1_image_parameters_compute_29f",
+        "xm1_image_parameters_compute_30",
+        "xm1_image_parameters_compute_last_30",
+        "xm1_image_parameters_release",
+        "xm1_image_parameters_snapshot"
+      ],
+      "expected_sha256": "4249cb84488481f6788d1a292ec013788ea3678d8712b85eb24896e673691913"
+    },
+    {
       "id": "//replacement/image_statistics:in-place-image",
       "elf": "replacement/image_statistics/in-place-image.elf",
       "units": [

@@ -31,6 +31,8 @@ pub(super) const BLOCK: Block = Block {
     // The second is the handle of the last transfer and the command that the device reads.
     state: &[(0x94_31f8, 80), (0x169_c00c, 0x34)],
     record: None,
+    calls: &[],
+    memory: &[],
     // The session, the mark that raw frames are kept back, and image 5's zeros.
     held: &[(0x82_0f20, &[6, 0x5b, 0xffff, 1]), (0x89_f6e0, &[0]), (0x169_c00c, &[0; 13])],
     start_up: START_UP,
@@ -48,6 +50,7 @@ pub(super) const BLOCK: Block = Block {
     resting: &[CONTROL, REMAINING[0], REMAINING[1]],
     pending,
     telemetry: 0x94_31f8,
+    tables: false,
     scenarios,
     different,
     // The return address of the handle's allocation, which the emulator's stock leaves at a raw channel's start.
@@ -281,7 +284,7 @@ fn different(guest: &mut Guest) -> Result<()> {
     guest.reset()?;
     guest.run(&call(START_UP, &[]))?;
     guest.run(&call(PREPARE_COMMAND, &[0x100]))?;
-    guest.seed(u32::MAX);
+    guest.seed(u32::MAX)?;
     guest.run(&Step::Device(NEVER))?;
     let finished = guest.run(&call(FINISH, &[]))?;
     if finished.result != NOT_TAKEN || telemetry(guest)?[1] != 1 || finished.effects.first() != Some(&Effect::Store(0x94, 0)) { return Err(format!("the end of a link that never rests: {finished:x?}")); }

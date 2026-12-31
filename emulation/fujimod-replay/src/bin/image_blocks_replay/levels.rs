@@ -22,6 +22,8 @@ pub(super) const UNIT: Block = Block {
     size: 0x4000,
     state: &[(0x68_8e70, 12)],
     record: Some(0x82_0f88),
+    calls: &[],
+    memory: &[],
     held: &[(0x82_0f88, &[6, 0x5b, 0xffff, 1])],
     // The block has neither a start-up nor channels.
     start_up: 0,
@@ -40,6 +42,7 @@ pub(super) const UNIT: Block = Block {
     resting: &[CONTROL],
     pending: |_, _| {},
     telemetry: 0x68_8e70,
+    tables: false,
     scenarios,
     different,
     leftovers: (|_| Ok(Vec::new()), &[]),

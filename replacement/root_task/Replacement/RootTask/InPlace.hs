@@ -30,6 +30,7 @@ module Replacement.RootTask.InPlace
   , withImage5
   , imageLevels
   , imageOutputs
+  , imageParameters
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -314,6 +315,21 @@ imageOutputs = Unit
   , unitPointers = [(0xbda810, 0x673c00)]
   , unitExcludes = []
   , unitStack = [StackLimit (unitEntries imageOutputs) 638] }
+
+-- | The parameter registers (`//replacement/image_parameters:in-place-image`), with the bodies of stock's that only its own ones
+-- call. The pointers are a word of a table of numbers and the instruction `rsbeq r4, r9, r4`. The stack is `imageInput`'s for
+-- Task 47.
+imageParameters :: Unit
+imageParameters = Unit
+  { unitCode = [(0x6913a8, 0x693c94), (0x693df8, 0x6942e4), (0xd5d268, 0xd5d294), (0xd5dfd4, 0xd5dfec), (0xd5e1b8, 0xd5e564), (0xda21cc, 0xda24b4)]
+  , unitState = []
+  , unitEntries = [ 0x6913a8, 0x69191c, 0x691e28, 0x691f74, 0x692190, 0x6923d0, 0x6926e0, 0x692a88, 0x692b8c, 0x692ce8, 0x692e14, 0x69322c, 0x693390, 0x6934dc
+                  , 0x693aec, 0xd5d268, 0xd5d27c, 0xd5dfd4, 0xd5e1b8, 0xd5e1d4, 0xd5e1f4, 0xd5e208, 0xd5e240, 0xd5e258, 0xd5e284, 0xd5e2d4, 0xd5e310, 0xd5e33c
+                  , 0xd5e368, 0xd5e394, 0xd5e3c0, 0xd5e3ec, 0xd5e418, 0xd5e444, 0xd5e474, 0xd5e4a0, 0xd5e50c, 0xd5e538 ]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0x10896d4, 0x692f14), (0x13ffad0, 0x694004)]
+  , unitExcludes = []
+  , unitStack = [StackLimit (unitEntries imageParameters) 638] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

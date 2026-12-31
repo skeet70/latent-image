@@ -3208,7 +3208,7 @@ stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath 
 -- must come from.
 data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [FilePath]
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldSerialPort, coldInput, coldClocks, coldAdc, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldSerialPort, coldInput, coldClocks, coldAdc, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs, coldImageParameters :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) ["cold-time-services-sd.json", "cold-task-creation-sd.json"]
@@ -3221,6 +3221,7 @@ coldImageInput = ColdUnit "cold-image-input-sd.json" InPlace.imageInput (const s
 coldImageStatistics = ColdUnit "cold-image-statistics-sd.json" InPlace.imageStatistics (const sameStock) []
 coldImageLevels = ColdUnit "cold-image-levels-sd.json" InPlace.imageLevels (const sameStock) []
 coldImageOutputs = ColdUnit "cold-image-outputs-sd.json" InPlace.imageOutputs (const sameStock) []
+coldImageParameters = ColdUnit "cold-image-parameters-sd.json" InPlace.imageParameters (const sameStock) []
 
 sameStock :: B.ByteString -> Either String InPlace.Stock
 sameStock image4 = Right (InPlace.Stock image4 image4)
@@ -4208,6 +4209,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldAdc image4 elf root parentBoot parentSys twin
   ["cold-image-input", image4, image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnitInBoth coldImageInput image4 image5 elf root parentBoot parentSys twin
+  ["cold-image-parameters", image4, image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnitInBoth coldImageParameters image4 image5 elf root parentBoot parentSys twin
   ["cold-image-statistics", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldImageStatistics image4 elf root parentBoot parentSys twin
   ["cold-image-levels", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4331,7 +4334,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry cold-image-input CANONICAL_IMAGE4 IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-image-input | cold-image-parameters) CANONICAL_IMAGE4 IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
