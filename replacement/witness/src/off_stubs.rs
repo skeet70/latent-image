@@ -179,8 +179,12 @@ xm1_off_core1_wait:
 4:  ldr r0, ={gap}
     ldr r1, [r0]
     cmp r2, r1
-    strhi r2, [r0]
-    cmp r2, #{leaf_ticks}
+    bls 5f
+    str r2, [r0]
+    ldr r1, ={tick}
+    ldr r1, [r1]
+    str r1, [r0, #{gap_tick} - {gap}]
+5:  cmp r2, #{leaf_ticks}
     b 3b
     .ltorg
     .popsection
@@ -196,6 +200,8 @@ xm1_off_tick_tail:
 "#,
     state = const (state::ALIAS | state::BASE),
     gap = const (state::ALIAS | state::LONGEST_GAP),
+    gap_tick = const (state::ALIAS | state::LONGEST_GAP_TICK),
+    tick = const TICK_CELL,
     frame_pc = const crate::fault::FRAME_PC,
     fault = const Cause::Fault as u32,
     panic = const Cause::Panic as u32,

@@ -112,7 +112,8 @@ static DRIVEN: [u32; 8] = [
     pins(port(LENS) + DIRECTION, 0xc000),
 ];
 
-/// The sensor's two supplies, 4.0 before 5.7 as stock switches them off: first their level and function, then as driven outputs.
+/// The sensor's two supplies, outputs at 0 since boot record 1, in the order of stock's lists (`0x100317c..0x10032cc`), which
+/// drive them through its pin table (`0x81aa98`, numbers 2 and 1): first level and function, then as driven outputs.
 static SENSOR_OFF: [u32; 4] = [
     pins(port(4) + LEVEL, 0x0001),
     pins(port(5) + LEVEL, 0x0080),
