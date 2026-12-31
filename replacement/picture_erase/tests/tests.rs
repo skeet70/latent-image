@@ -613,7 +613,7 @@ fn a_picture_that_is_not_the_one_shown_stays() {
 #[test]
 fn pictures_that_share_the_number_stay() {
     let same = |name: &[u8; 11], cluster| picture(name, &[cluster], 1);
-    let mut disk = Disk::new(FatKind::Fat16, 0, &[same(b"_SCF0002JPG", 60), same(b"DSCF0002RAF", 61), same(&TARGET, 62)]);
+    let mut disk = Disk::new(FatKind::Fat16, 0, &[same(b"_SCF0002JPG", 60), same(b"DSCF0002MOV", 61), same(&TARGET, 62)]);
     // A second folder with a picture of the same name, size and time.
     let twin = same(&TARGET, 71);
     disk.chain(&[70]);
