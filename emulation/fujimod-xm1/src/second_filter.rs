@@ -7,6 +7,7 @@ use fujimod_emulator_devices::checkpoint::Checkpoint;
 use fujimod_emulator_devices::graph::{DeviceGraph, Mapping};
 use fujimod_emulator_devices::{Cx, Device};
 use fujimod_emulator_imaging::exr2_isp::dma::{Raster, physical};
+use crate::x_mount::Seen;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -208,6 +209,8 @@ struct DeclaredStill {
     model: Box<dyn Device>,
     record: Record,
     owned: OwnedSites,
+    /// What a lens with a picture shows, in place of the ramps.
+    seen: Option<Seen>,
 }
 
 /// Row `y` of the declared picture of START `index`: ramps in `Y0, Y1, Cb, Cr` order, with the luminance moved per START.
@@ -273,9 +276,13 @@ impl DeclaredStill {
         let raster = start.raster();
         let mut row = vec![0; 2 * raster.width];
         let mut digest = Sha256::new();
+        let photo = self.seen.as_ref().map(|seen| seen.photo(raster.width, ROWS));
         for y in 0..ROWS {
             let address = raster.address + (y * PITCH) as u64;
-            picture_row(index, y, &mut row);
+            match &photo {
+                Some(photo) => photo.row(y, &mut row),
+                None => picture_row(index, y, &mut row),
+            }
             cx.ram_write(address, &row)?;
             cx.ram_read(address, &mut row)?;
             digest.update(&row);
@@ -382,7 +389,7 @@ impl Device for DeclaredStill {
 
 /// Adds the scenario's device to an unopened graph; returns its node name and index.
 pub(crate) fn install(
-    graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, scenario: Option<Scenario>, owned: OwnedSites,
+    graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, scenario: Option<Scenario>, owned: OwnedSites, seen: Option<Seen>,
 ) -> Result<Option<(&'static str, usize)>, String> {
     if owned != OwnedSites::default() && scenario != Some(Scenario::SecondFilterSaveSoftwareV2) {
         return Err(format!("only {V2} takes further second-filter addresses"));
@@ -398,7 +405,7 @@ pub(crate) fn install(
             let node = graph.nodes.get_mut(id).ok_or_else(|| format!("{V2}: {STILL_NODE} is outside the graph"))?;
             node.mappings.push(Mapping { base: ADDRESS, size: WIDTH.into() });
             let model = std::mem::replace(&mut node.device, Box::<Filter>::default());
-            node.device = Box::new(DeclaredStill { model, record: Record::default(), owned });
+            node.device = Box::new(DeclaredStill { model, record: Record::default(), owned, seen });
             Ok(Some((V2, id)))
         }
     }
@@ -470,7 +477,7 @@ mod tests {
     #[test]
     fn strict_bus_records_each_exact_store_and_refuses_every_variant() {
         let mut graph = DeviceGraph::new();
-        let (_, id) = install(&mut graph, &BTreeMap::new(), Some(Scenario::SecondFilterSaveSoftwareV1), OwnedSites::default()).unwrap().unwrap();
+        let (_, id) = install(&mut graph, &BTreeMap::new(), Some(Scenario::SecondFilterSaveSoftwareV1), OwnedSites::default(), None).unwrap().unwrap();
         let mut bus = Bus::from_graph(Mode::Strict, graph).unwrap();
         let mut host = TestHost::default();
         for (pc, address, size, value) in [
@@ -568,7 +575,7 @@ mod tests {
             let mut graph = DeviceGraph::new();
             let id = graph.register(0xfff4_0000, 0x100, Box::<Words>::default()).unwrap();
             let nodes = BTreeMap::from([("still_processor".to_owned(), id)]);
-            install(&mut graph, &nodes, Some(Scenario::SecondFilterSaveSoftwareV2), owned).unwrap().unwrap();
+            install(&mut graph, &nodes, Some(Scenario::SecondFilterSaveSoftwareV2), owned, None).unwrap().unwrap();
             let host = TestHost { ram: vec![0xa5; 0x0010_0000 + 9984 * 3264 + 0x1000], ..TestHost::default() };
             let mut rig = Self { host, still: graph.nodes.remove(id).device };
             for (address, value) in [(0xfff4_0038, 0x1320_0cc0), (0xfff4_0048, 0x1380), (0xfff4_0058, OUTPUT)] {
