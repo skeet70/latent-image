@@ -50,3 +50,12 @@ entry have_room
 entry take_frame
 entry take_still_buffer
 entry request_exposure
+entry frame_arrived
+entry mark_series
+entry begin_event
+entry receive
+entry advance_after_message
+entry exposure_phase
+entry free_frames
+entry free_when_done
+entry next_exposure

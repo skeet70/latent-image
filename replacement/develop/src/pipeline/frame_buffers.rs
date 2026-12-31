@@ -47,10 +47,13 @@ unsafe extern "C" {
     fn xm1_pictures_pool_take(holder: Address32, pool: Pool, kind: Use, wanted: u32);
     fn xm1_pictures_pool_keep(pool: Pool, kept: *mut Kept);
     fn xm1_pictures_pool_give_back(kept: *mut Kept);
+    /// The entries nobody has, then 0.
+    fn xm1_pictures_pool_unused(pool: Pool, entries: *mut [Entry; 8], most: u32);
+    fn xm1_pictures_pool_free(holder: Address32, pool: u32, kind: u32);
 }
 
 const HOLDER: u32 = 0x7c;
-const KEEPS_ORDER: u32 = 0x27a8;
+pub(super) const KEEPS_ORDER: u32 = 0x27a8;
 const NO_SECOND_POOL: u32 = 0x5a8;
 const PROGRAM: u32 = 0x550;
 const SPECIAL: [u32; 2] = [0x614, 0x61c];
@@ -65,6 +68,14 @@ const SHARED_PLACES: u32 = 32;
 const SHARED_SEARCHED: u32 = 10;
 const KEPT: ByteOffset = ByteOffset(0xc);
 const KEPT_ENTRY: ByteOffset = ByteOffset(0x14);
+
+/// The first frame of an exposure and its second one.
+const PAIR: [u32; 2] = [0, 1];
+const FRAME_POOLS: [Pool; 2] = [Pool::RawFrames, Pool::SharedFrames];
+/// Pools of what development makes, but for one that it keeps, and the uses of each.
+const MADE: core::ops::RangeInclusive<u32> = 20..=92;
+const MADE_AND_KEPT: u32 = 33;
+const USES: u32 = 18;
 
 /// The pictures a composed one keeps frames for, in order.
 const MOST_KEPT: usize = 5;
@@ -96,6 +107,19 @@ fn shared_frame(series: u32, pool: Pool, kind: Use) -> Entry {
     Entry(Address32(unsafe { shared_place(at).offset(KEPT_ENTRY).word() }))
 }
 
+fn give_back_shared(series: u32, kind: u32) {
+    for pool in FRAME_POOLS {
+        let key = [series, pool as u32, kind];
+        let is_it = |&place: &Address32| [0, 4, 8].map(|field| unsafe { place.offset(ByteOffset(field)).word() }) == key;
+        if let Some(place) = (0..SHARED_PLACES).map(shared_place).find(is_it) {
+            unsafe {
+                xm1_pictures_pool_give_back(place.offset(KEPT).0 as *mut Kept);
+                place.write_word(0);
+            }
+        }
+    }
+}
+
 impl Picture {
     fn holder(self) -> Address32 {
         self.at(HOLDER)
@@ -123,7 +147,7 @@ impl Picture {
         self.word(NO_SECOND_POOL) != 1 && !plain && self.word(MULTIPLE_EXPOSURE) != 1 && SPECIAL.iter().all(|&field| self.word(field) == 0)
     }
 
-    fn has_room(self) -> bool {
+    pub(super) fn has_room(self) -> bool {
         let class = self.class();
         let every_frame = class == Class::Series && self.drive_3_or_7() && self.exposures_ended();
         let free = |pool| unsafe { xm1_pipeline_objects_free(pool) };
@@ -145,12 +169,16 @@ impl Picture {
         }
     }
 
-    /// Whether exposure `number` of a composition, the third or fourth, may lie in `entry`: between the frames it is composed with.
+    /// Whether exposure `number` of a composition, from the second to the fourth, may lie in `entry`: between the frames it is composed with.
     fn keeps_order(self, number: u32, entry: Entry) -> bool {
         let frame = |picture: Option<Picture>, kind| picture.map(|picture| picture.owned(Pool::RawFrames, kind));
         let above = |entry: Entry, other: Entry| entry.address() > other.address();
         let at = |index| unsafe { xm1_pictures_pool_at(Pool::RawFrames, index) };
         match number {
+            2 => frame(self.last(), Use::Frame).is_some_and(|last| {
+                let next = last.position() + 2;
+                next < unsafe { xm1_pictures_pool_size(Pool::RawFrames) } && above(entry, at(next))
+            }),
             3 => {
                 frame(self.last(), Use::Frame).is_some_and(|last| above(entry, last))
                     && frame(self.base(), Use::BaseFrame).is_some_and(|base| base.position().checked_sub(1).is_some_and(|before| above(at(before), entry)))
@@ -161,6 +189,84 @@ impl Picture {
                     && frame(base, Use::BaseFrame).is_some_and(|base| above(base, entry))
             }
             _ => false,
+        }
+    }
+
+    /// Whether an unused raw frame would keep the order of a composition's exposure `number`.
+    pub(super) fn has_room_in_order(self, number: u32) -> bool {
+        const FRAMES: u32 = 8;
+        if unsafe { xm1_pictures_pool_size(Pool::RawFrames) } != FRAMES {
+            return false;
+        }
+        let mut unused = [Entry(Address32(0)); FRAMES as usize];
+        unsafe { xm1_pictures_pool_unused(Pool::RawFrames, &mut unused, FRAMES) };
+        let is_unused = |fits: &dyn Fn(u32) -> bool| unused.iter().take_while(|entry| entry.0.0 != 0).any(|entry| fits(entry.address()));
+        let at = |index| unsafe { xm1_pictures_pool_at(Pool::RawFrames, index) };
+        match number {
+            1 => is_unused(&|address| address <= at(4).address()),
+            2 => (3..FRAMES).map(at).find(|&entry| self.keeps_order(2, entry)).is_some_and(|entry| is_unused(&|address| address >= entry.address())),
+            3 | 4 => (number - 2..number + 3).map(at).any(|entry| self.keeps_order(number, entry) && is_unused(&|address| address == entry.address())),
+            _ => false,
+        }
+    }
+
+    pub(super) fn free_object(self, pool: u32, kind: u32) {
+        unsafe { xm1_pictures_pool_free(self.holder(), pool, kind) };
+    }
+    /// Frees `pool`'s `kind` when nothing reads it any more, and says whether it did.
+    fn free_when_done(self, pool: u32, kind: u32) -> bool {
+        const JPEG: u32 = 57;
+        const SAVED: u32 = 186;
+        let when = |condition: bool, event: u32| condition.then_some(event);
+        let readers = match pool {
+            26 => [
+                when(self.holds(13), JPEG), when(self.holds(14), 59), when(self.holds(15), 61),
+                when(self.class() == Class::Single && self.holds(26), SAVED), when(self.word(MULTIPLE_EXPOSURE) == 1, 194),
+            ],
+            31 => [Some(SAVED), None, None, None, None],
+            20 => [when(self.bracket() == Bracket::OneExposure, JPEG), None, None, None, None],
+            _ => [None; 5],
+        };
+        let mut readers = readers.into_iter().flatten().peekable();
+        let done = readers.peek().is_some() && readers.all(|event| self.reached(event));
+        if done {
+            self.free_object(pool, kind);
+        }
+        done
+    }
+    /// Gives back the raw frames that all its steps have read.
+    pub(super) fn free_frames(self) {
+        const IN_ONE_PASS: u32 = 23;
+        const READ: u32 = 43;
+        const READ_IN_ONE_PASS: [u32; 2] = [47, 49];
+        let class = self.class();
+        let series = self.word(SERIES);
+        let one_pass = self.holds(IN_ONE_PASS);
+        let read_dark = || PAIR.into_iter().zip(READ_IN_ONE_PASS).filter(|&(_, event)| self.reached(event)).map(|(at, _)| Use::DarkFrame as u32 + at);
+        if class == Class::Series && self.exposures_ended() && self.first() == Some(self) {
+            if self.reached(READ) {
+                for at in PAIR {
+                    give_back_shared(series, self.frame_use(class, Shutter::Open) as u32 + at);
+                }
+            }
+            if one_pass {
+                read_dark().for_each(|kind| give_back_shared(series, kind));
+            }
+        } else if one_pass {
+            for kind in read_dark() {
+                for pool in FRAME_POOLS {
+                    self.free_object(pool as u32, kind);
+                }
+            }
+        }
+        self.free_when_done(31, 0);
+    }
+    /// Everything development made for it before.
+    pub(super) fn free_all_made(self) {
+        for pool in MADE.filter(|&pool| pool != MADE_AND_KEPT) {
+            for kind in 0..USES {
+                self.free_object(pool, kind);
+            }
         }
     }
 
@@ -230,4 +336,14 @@ unsafe extern "C" fn xm1_pictures_take_frame(picture: u32, class: u32, kind: u32
 unsafe extern "C" fn xm1_pictures_take_still_buffer(picture: u32, class: u32, kind: u32, address: *mut u32) {
     let buffer = Class::parse(class).map_or(0, |class| Picture(picture).take_still_buffer(class, Shutter::parse(kind)));
     unsafe { address.write(buffer) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xm1_pictures_free_frames(picture: u32) {
+    Picture(picture).free_frames();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xm1_pictures_free_when_done(picture: u32, pool: u32, kind: u32) -> u32 {
+    Picture(picture).free_when_done(pool, kind).into()
 }

@@ -2,10 +2,12 @@
 //!
 //! Stock reports a picture that is not there and returns -1. Here it is `None`, and -1 only at stock's entries.
 
-use super::picture_order_stock::{holds_condition, picture_record, reached_event, PICTURES};
+use super::picture_order_stock::{FILES_BEGUN, FILES_ENDED, holds_condition, picture_record, reached_event, PICTURES};
 use super::shared::{Address32, ByteOffset};
 
 unsafe extern "C" {
+    fn xm1_pictures_move_on(picture: u32, step: Step);
+    fn xm1_pictures_end_wait(picture: u32, reason: u32);
     fn xm1_develop_loadtest_current() -> u32;
     fn xm1_develop_loadtest_setting() -> u32;
     fn xm1_buffers_configuration_byte(key: u32) -> u32;
@@ -31,7 +33,7 @@ pub(super) const DRIVE: u32 = 0x4a8;
 pub(super) const MULTIPLE_EXPOSURE: u32 = 0x4ac;
 pub(super) const MODE: u32 = 0x4b4;
 const FLASH: u32 = 0x4e8;
-const FACE_DETECTION: u32 = 0x5a0;
+pub(super) const FACE_DETECTION: u32 = 0x5a0;
 const FACE_MARKS: u32 = 0x5c4;
 pub(super) const DARK_FRAME: u32 = 0x640;
 const ORIGIN: u32 = 0x710;
@@ -52,7 +54,16 @@ const REVIEW_KIND: ByteOffset = ByteOffset(0x39c);
 const EXPECTED: ByteOffset = ByteOffset(0x30c);
 const NO_REVIEW: u32 = 0x81;
 
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum Step {
+    ExposureRequested = 2,
+    SeriesEnded = 10,
+    RoomForMore = 11,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub(super) enum Class {
     Single = 0,
     Series = 1,
@@ -89,7 +100,7 @@ fn places() -> impl Iterator<Item = (u32, u32)> {
     (0..PICTURES as u32).map(place)
 }
 
-fn under_way() -> impl Iterator<Item = (Picture, u32)> {
+pub(super) fn under_way() -> impl Iterator<Item = (Picture, u32)> {
     places().take_while(|&(picture, _)| picture != NOBODY).map(|(picture, kind)| (Picture(picture), kind))
 }
 
@@ -97,12 +108,12 @@ fn known(picture: u32) -> Option<Picture> {
     (picture != NOBODY).then_some(Picture(picture))
 }
 
-fn count(kind: u32) -> u32 {
+pub(super) fn count(kind: u32) -> u32 {
     under_way().filter(|&(_, own)| kind == 0 || own == kind).count() as u32
 }
 
 /// The `number`th of `kind`, or at place `number` for kind 0.
-fn numbered(number: u32, kind: u32) -> Option<Picture> {
+pub(super) fn numbered(number: u32, kind: u32) -> Option<Picture> {
     if number as usize >= PICTURES {
         None
     } else if kind == 0 {
@@ -112,7 +123,7 @@ fn numbered(number: u32, kind: u32) -> Option<Picture> {
     }
 }
 
-fn current() -> Option<Picture> {
+pub(super) fn current() -> Option<Picture> {
     known(place(0).0)
 }
 
@@ -140,13 +151,23 @@ impl Picture {
     fn record_word(self, field: ByteOffset) -> u32 {
         unsafe { picture_record(self.0).offset(field).word() }
     }
-    fn holds(self, condition: u32) -> bool {
+    pub(super) fn holds(self, condition: u32) -> bool {
         unsafe { holds_condition(self.0, condition) }
     }
-    fn reached(self, event: u32) -> bool {
+    pub(super) fn reached(self, event: u32) -> bool {
         unsafe { reached_event(self.0, event) }
     }
-    fn unexpect(self, event: u32) {
+    pub(super) fn end_wait(self, reason: u32) {
+        unsafe { xm1_pictures_end_wait(self.0, reason) };
+    }
+    /// Tells the class's own machine which step the picture has come to.
+    pub(super) fn move_on(self, step: Step) {
+        unsafe { xm1_pictures_move_on(self.0, step) };
+    }
+    pub(super) fn frame(self) -> u32 {
+        unsafe { self.at(FRAME).half() }.into()
+    }
+    pub(super) fn unexpect(self, event: u32) {
         let word = picture_record(self.0).offset(EXPECTED).offset(ByteOffset(event / 32 * 4));
         unsafe { word.write_word(word.word() & !(1 << (event % 32))) };
     }
@@ -180,7 +201,40 @@ impl Picture {
         let series = self.word(SERIES);
         taken().filter(move |other| other.word(SERIES) == series)
     }
-    fn first(self) -> Option<Picture> {
+    pub(super) fn alone_in_series(self) -> bool {
+        self.series().all(|other| other == self)
+    }
+    pub(super) fn is_under_way(self) -> bool {
+        places().any(|(picture, _)| picture == self.0)
+    }
+    fn counts_all_files(self, counter: ByteOffset) -> bool {
+        self.files() == Some(unsafe { picture_record(self.0).offset(counter).byte() }.into())
+    }
+    pub(super) fn files_begun_all(self) -> bool {
+        self.counts_all_files(FILES_BEGUN)
+    }
+    pub(super) fn files_ended_all(self) -> bool {
+        self.counts_all_files(FILES_ENDED)
+    }
+    pub(super) fn series_length(self) -> u32 {
+        self.series().count() as u32
+    }
+    pub(super) fn for_series(self, mut body: impl FnMut(Picture)) {
+        let mut back = 0;
+        while back < self.series_length() {
+            if let Some(other) = self.last().and_then(|last| last.before(back, TAKEN)) {
+                body(other);
+            }
+            back += 1;
+        }
+    }
+    pub(super) fn is_last(self) -> bool {
+        self.bracket() != Bracket::OneExposure || self.last() == Some(self)
+    }
+    pub(super) fn review(self) -> u32 {
+        self.record_word(REVIEW)
+    }
+    pub(super) fn first(self) -> Option<Picture> {
         self.series().next().or_else(|| taken().last())
     }
     pub(super) fn last(self) -> Option<Picture> {
@@ -194,7 +248,7 @@ impl Picture {
         }
         (0..own as u32 + 1).rev().map(place).filter(|&(_, other)| other == kind).nth(back as usize).and_then(|(picture, _)| known(picture))
     }
-    fn after(self, ahead: u32, kind: u32) -> Option<Picture> {
+    pub(super) fn after(self, ahead: u32, kind: u32) -> Option<Picture> {
         let own = places().position(|(picture, _)| picture == self.0)? as u32;
         if kind == 0 {
             return numbered(own.wrapping_add(ahead), 0);
@@ -204,7 +258,7 @@ impl Picture {
     /// The picture a composed one is built on.
     pub(super) fn base(self) -> Option<Picture> {
         let last = self.last()?;
-        (0..self.series().count() as u32).filter_map(|back| last.before(back, TAKEN)).find(|picture| picture.word(BASE_FRAME) == 1)
+        (0..self.series_length()).filter_map(|back| last.before(back, TAKEN)).find(|picture| picture.word(BASE_FRAME) == 1)
     }
 
     /// A picture whose series is not the current one has all its exposures.
@@ -215,7 +269,7 @@ impl Picture {
         }
         begun() >= wanted() && current.reached(1) && (!current.holds(11) || current.reached(3))
     }
-    fn exposures_begun(self) -> bool {
+    pub(super) fn exposures_begun(self) -> bool {
         self.first() != current() || begun() == wanted()
     }
     fn dark_frame(self) -> bool {
@@ -243,7 +297,7 @@ impl Picture {
             _ => self.holds_review(),
         }
     }
-    fn waits_before_exposure(self) -> bool {
+    pub(super) fn waits_before_exposure(self) -> bool {
         matches!(self.class(), Class::Single | Class::Series)
             && self.word(MULTIPLE_EXPOSURE) != 1
             && self.word(MODE) != MODE_WITHOUT_REVIEW
@@ -262,8 +316,11 @@ impl Picture {
         Some([13, 14, 15].into_iter().filter(|&condition| self.holds(condition)).count() as u32)
     }
 
-    fn first_of_frames(self) -> bool {
+    pub(super) fn first_of_frames(self) -> bool {
         unsafe { self.at(FRAMES).half() == 1 }
+    }
+    pub(super) fn has_first_frame(self) -> bool {
+        self.frame() == 1
     }
     fn marks_faces(self) -> bool {
         self.word(FACE_DETECTION) == 1
@@ -272,14 +329,14 @@ impl Picture {
             && self.word(FLASH) != 4
             && (self.word(MULTIPLE_EXPOSURE) != 1 || self.first_of_frames())
     }
-    fn needs_small_image(self) -> bool {
-        if unsafe { xm1_develop_loadtest_current() == 1 && xm1_develop_loadtest_setting() == 0xa9 } {
+    pub(super) fn needs_small_image(self) -> bool {
+        if loadtest_setting() == Some(0xa9) {
             return true;
         }
         if in_service() || self.word(NOT_SAVED) == 1 || self.word(MODE) == MODE_WITHOUT_REVIEW || self.word(MULTIPLE_EXPOSURE) == 1 {
             return false;
         }
-        self.record_word(REVIEW) != NO_REVIEW
+        self.review() != NO_REVIEW
             || self.record_word(RED_EYE_WANTED) == 1
             || self.marks_faces()
             || unsafe { xm1_buffers_configuration_byte(0xa440) } == 3
@@ -288,11 +345,11 @@ impl Picture {
         match self.class() {
             Class::Single => self.needs_small_image(),
             Class::Series if !self.holds_review() => self.word(DARK_FRAME) == 2,
-            Class::Series => self.bracket() != Bracket::OneExposure || unsafe { self.at(FRAME).half() == 1 },
+            Class::Series => self.bracket() != Bracket::OneExposure || self.has_first_frame(),
             Class::Composed | Class::Mode29 | Class::Mode44 => true,
         }
     }
-    fn small_image_ready(self) -> bool {
+    pub(super) fn small_image_ready(self) -> bool {
         if self.class() != Class::Composed {
             return true;
         }
@@ -306,7 +363,7 @@ impl Picture {
     }
 
     /// The last step before the files of a composed picture.
-    fn composed(self) -> bool {
+    pub(super) fn composed(self) -> bool {
         if !self.exposures_begun() {
             return false;
         }
@@ -314,13 +371,13 @@ impl Picture {
         let reached = |picture: Option<Picture>, event| picture.is_some_and(|picture| picture.reached(event));
         reached(self.base(), own) || (reached(self.first(), series) && unsafe { Address32(self.word(PLAN)).offset(ByteOffset(0x58)).word() } != 1)
     }
-    fn all_reached(self, event: u32) -> bool {
+    pub(super) fn all_reached(self, event: u32) -> bool {
         let last = self.last();
-        (0..self.series().count() as u32).all(|back| last.and_then(|last| last.before(back, TAKEN)).is_some_and(|picture| picture.reached(event)))
+        (0..self.series_length()).all(|back| last.and_then(|last| last.before(back, TAKEN)).is_some_and(|picture| picture.reached(event)))
     }
 
     /// What a composed picture needs before `event` besides the rules' lists.
-    fn composition_allows(self, event: u32) -> bool {
+    pub(super) fn composition_allows(self, event: u32) -> bool {
         if self.class() != Class::Composed {
             return true;
         }
@@ -364,8 +421,19 @@ impl Picture {
     }
 }
 
+/// The factory's load test, while it runs.
+pub(super) fn loadtest_setting() -> Option<u32> {
+    unsafe { (xm1_develop_loadtest_current() == 1).then(|| xm1_develop_loadtest_setting()) }
+}
 pub(super) fn loadtest_takes_single() -> bool {
-    unsafe { xm1_develop_loadtest_current() == 1 && matches!(xm1_develop_loadtest_setting(), 0xa5 | 0xa7) }
+    matches!(loadtest_setting(), Some(0xa5 | 0xa7))
+}
+
+pub(super) fn all_exposures_begun() -> bool {
+    begun() >= wanted()
+}
+pub(super) fn one_exposure_more() {
+    unsafe { EXPOSURES_WANTED.write_word(wanted().wrapping_add(1)) };
 }
 
 /// A dark frame takes the place of one exposure of a series with drive 7.
@@ -419,10 +487,10 @@ entries! {
     xm1_pictures_in_bracket(picture) (Picture(picture).bracket() != Bracket::None).into();
     xm1_pictures_drive_3_or_7(picture) Picture(picture).drive_3_or_7().into();
     xm1_pictures_drive_1(picture) (Picture(picture).word(DRIVE) == 1 && Picture(picture).word(MODE) != MODE_FAST_SERIES).into();
-    xm1_pictures_alone_in_series(picture) (!Picture(picture).series().any(|other| other.0 != picture)).into();
+    xm1_pictures_alone_in_series(picture) Picture(picture).alone_in_series().into();
     xm1_pictures_one_exposure(picture) (Picture(picture).bracket() == Bracket::OneExposure).into();
     xm1_pictures_last(picture) number(Picture(picture).last());
-    xm1_pictures_is_last(picture) (Picture(picture).bracket() != Bracket::OneExposure || Picture(picture).last() == Some(Picture(picture))).into();
+    xm1_pictures_is_last(picture) Picture(picture).is_last().into();
     xm1_pictures_first(picture) number(Picture(picture).first());
     xm1_pictures_exposures_ended(picture) Picture(picture).exposures_ended().into();
     xm1_pictures_exposures_begun(picture) Picture(picture).exposures_begun().into();

@@ -21,12 +21,15 @@ pub(super) enum Notice {
     Ended = 0x6a,
     ExposureRequested = 0x101,
     DarkFrameRequested = 0x102,
+    FrameArrived = 0x103,
     ExposureBegins = 0x105,
     ExposureEnds = 0x106,
+    ExposureOver = 0x107,
     Exposed = 0x108,
     SeriesExposureRequested = 0x10b,
     SmallImageBegins = 0x114,
     SmallImageEnds = 0x115,
+    CompositionBegins = 0x116,
 }
 
 type InBytes = unsafe extern "C" fn(u32, u32, u32);
@@ -34,6 +37,16 @@ type InService = unsafe extern "C" fn(u32, u32, u32, u32, u32);
 type OfMode29 = unsafe extern "C" fn(u32, u32, u32, u32, u32, u32, u32, u32);
 type OfSeries = unsafe extern "C" fn(u32, u32, i32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
 type OfSingle = unsafe extern "C" fn(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+
+/// What a notice says of the frame; addresses, 0 for nothing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Details {
+    pub(super) small_image: u32,
+    pub(super) faces: u32,
+    /// Where the detector looks, for a single picture.
+    pub(super) area: u32,
+    pub(super) detects: bool,
+}
 
 fn session() -> u32 {
     unsafe { SESSION.word() }
@@ -49,14 +62,20 @@ impl Notice {
     }
 
     pub(super) fn of_single(self, picture: Picture) {
+        self.of_single_with(picture, Details::default());
+    }
+    fn of_single_with(self, picture: Picture, details: Details) {
         let Some(listener) = Self::listener(picture) else { return };
         let listener: OfSingle = unsafe { core::mem::transmute(listener) };
-        unsafe { listener(self as u32, session(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, Self::given(picture, OF_SINGLE)) };
+        unsafe { listener(self as u32, session(), details.small_image, 0, 0, 0, 0, details.faces, details.area, 0, details.detects.into(), 1, 0, 0, Self::given(picture, OF_SINGLE)) };
     }
     pub(super) fn of_series(self, picture: Picture) {
+        self.of_series_with(picture, Details::default());
+    }
+    pub(super) fn of_series_with(self, picture: Picture, details: Details) {
         let Some(listener) = Self::listener(picture) else { return };
         let listener: OfSeries = unsafe { core::mem::transmute(listener) };
-        unsafe { listener(self as u32, session(), -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, Self::given(picture, OF_SERIES)) };
+        unsafe { listener(self as u32, session(), -1, details.small_image, 0, 0, 0, details.faces, details.detects.into(), 1, 0, 0, 0, Self::given(picture, OF_SERIES)) };
     }
     pub(super) fn of_mode_29(self, picture: Picture) {
         let Some(listener) = Self::listener(picture) else { return };
@@ -64,10 +83,10 @@ impl Notice {
         unsafe { listener(self as u32, session(), 0, 0, 0, 0, 0, Self::given(picture, OF_SERVICE)) };
     }
 
-    fn of_exposure(self, picture: Picture) {
+    pub(super) fn of_exposure(self, picture: Picture, details: Details) {
         let [service, bytes] = SERVICE.map(|flag| unsafe { flag.byte() } == 1);
         if !service && !bytes {
-            return self.of_single(picture);
+            return self.of_single_with(picture, details);
         }
         let Some(listener) = Self::listener(picture) else { return };
         if service {
@@ -78,11 +97,37 @@ impl Notice {
             unsafe { listener(self as u32, 0, Self::given(picture, OF_BYTES)) };
         }
     }
-    fn of_small_image(self, picture: Picture) {
+    pub(super) fn of_small_image(self, picture: Picture) {
         match picture.class() {
             Class::Single if !in_service() => self.of_single(picture),
             Class::Series => self.of_series(picture),
             _ => {}
+        }
+    }
+}
+
+impl Picture {
+    pub(super) fn tell_exposed(self) {
+        match self.class() {
+            Class::Single => Notice::Exposed.of_single(self),
+            Class::Series => Notice::Exposed.of_series(self),
+            _ => {}
+        }
+        self.keep_told(TOLD_EXPOSED);
+    }
+    pub(super) fn keep_told(self, what: u32) {
+        let told = picture_record(self.0).offset(TOLD);
+        unsafe { told.write_word(told.word() | what) };
+    }
+    pub(super) fn tell_ended(self) {
+        if session() != 0 {
+            return;
+        }
+        match self.class() {
+            Class::Single | Class::Composed => Notice::Ended.of_single(self),
+            Class::Series => Notice::Ended.of_series(self),
+            Class::Mode29 => Notice::Ended.of_mode_29(self),
+            Class::Mode44 => {}
         }
     }
 }
@@ -95,25 +140,10 @@ macro_rules! entries {
 }
 
 entries! {
-    xm1_pictures_tell_exposure_begins(picture) Notice::ExposureBegins.of_exposure(picture);
-    xm1_pictures_tell_exposure_ends(picture) Notice::ExposureEnds.of_exposure(picture);
+    xm1_pictures_tell_exposure_begins(picture) Notice::ExposureBegins.of_exposure(picture, Details::default());
+    xm1_pictures_tell_exposure_ends(picture) Notice::ExposureEnds.of_exposure(picture, Details::default());
     xm1_pictures_tell_small_image_begins(picture) Notice::SmallImageBegins.of_small_image(picture);
     xm1_pictures_tell_small_image_ends(picture) Notice::SmallImageEnds.of_small_image(picture);
-    xm1_pictures_tell_exposed(picture) {
-        match picture.class() {
-            Class::Single => Notice::Exposed.of_single(picture),
-            Class::Series => Notice::Exposed.of_series(picture),
-            _ => {}
-        }
-        let told = picture_record(picture.0).offset(TOLD);
-        unsafe { told.write_word(told.word() | TOLD_EXPOSED) };
-    };
-    xm1_pictures_tell_ended(picture) if session() == 0 {
-        match picture.class() {
-            Class::Single | Class::Composed => Notice::Ended.of_single(picture),
-            Class::Series => Notice::Ended.of_series(picture),
-            Class::Mode29 => Notice::Ended.of_mode_29(picture),
-            Class::Mode44 => {}
-        }
-    };
+    xm1_pictures_tell_exposed(picture) picture.tell_exposed();
+    xm1_pictures_tell_ended(picture) picture.tell_ended();
 }

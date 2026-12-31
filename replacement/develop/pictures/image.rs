@@ -11,8 +11,14 @@ mod picture_order_stock;
 mod pictures;
 #[path = "../src/pipeline/exposure_request.rs"]
 mod exposure_request;
+#[path = "../src/pipeline/frame_arrival.rs"]
+mod frame_arrival;
 #[path = "../src/pipeline/frame_buffers.rs"]
 mod frame_buffers;
+#[path = "../src/pipeline/messages.rs"]
+mod messages;
+#[path = "../src/pipeline/steps.rs"]
+mod steps;
 #[path = "../src/pipeline/notices.rs"]
 mod notices;
 #[allow(dead_code)]

@@ -1,9 +1,9 @@
 //! What development gives the sensor's side for one exposure: a raw frame, a still buffer, the settings and where the record goes.
 
-use super::frame_buffers::{Entry, Shutter};
+use super::frame_buffers::{Entry, Shutter, KEEPS_ORDER};
 use super::notices::Notice;
 use super::picture_order_stock::{mark_reached, picture_record};
-use super::pictures::{begun, first_of_kind, kind_of_exposure, wanted, Bracket, Class, Picture, DARK_FRAME, MODE, MODE_FAST_SERIES, SERVICE};
+use super::pictures::{begun, count, current, first_of_kind, kind_of_exposure, numbered, wanted, Bracket, Class, Picture, Step, DARK_FRAME, MODE, MODE_FAST_SERIES, SERVICE};
 use super::shared::{Address32, ByteOffset};
 
 /// The settings of the next exposure, and behind them the block for the correction's parameters.
@@ -35,6 +35,11 @@ const FIXED_PATTERN_OFF: Address32 = Address32(0x0159_4c54);
 const EXPOSURE: ByteOffset = ByteOffset(0x1f0);
 const COLOUR: u32 = 0x6c0;
 
+const EXPOSURE_OVER: u32 = 1;
+const DARK_FRAME_OVER: u32 = 3;
+/// The face search of the picture at the last of these places stops.
+const PICTURES_WITH_FACES: u32 = 4;
+
 const BEGUN: u32 = 0;
 const DARK_FRAME_BEGUN: u32 = 2;
 
@@ -45,6 +50,8 @@ const TIME: u32 = 0x5fec_35c0;
 const STEPS: Address32 = Address32(0x00e7_f9ec);
 
 unsafe extern "C" {
+    fn xm1_pictures_prepare_exposure(class: Class);
+    fn xm1_pictures_stop_faces(picture: u32);
     fn xm1_pictures_exposure_settings(state: Address32, first: Entry, second: Entry, settings: Address32, parameters: Address32);
     fn xm1_pictures_exposure_time_block(exposure: u32) -> Address32;
     fn xm1_pictures_default_rectangle(rectangle: Address32);
@@ -107,7 +114,7 @@ impl Outputs {
     }
 }
 
-fn exposure_of(picture: Picture) -> u32 {
+pub(super) fn exposure_of(picture: Picture) -> u32 {
     unsafe { picture_record(picture.0).offset(EXPOSURE).word() }
 }
 
@@ -171,7 +178,7 @@ fn place_small_image(picture: Picture) {
     }
 }
 
-fn request(class: Class, shutter: Shutter) {
+pub(super) fn request_exposure(class: Class, shutter: Shutter) {
     let Some(mut picture) = first_of_kind(kind_of_exposure()) else { return };
     let light = shutter == Shutter::Open;
     if !light && picture.class() == Class::Composed {
@@ -226,9 +233,52 @@ fn request(class: Class, shutter: Shutter) {
     mark_reached(picture.0, if light { BEGUN } else { DARK_FRAME_BEGUN });
 }
 
+impl Picture {
+    /// The next exposure of what is being taken, once this picture leaves room for it.
+    pub(super) fn next_exposure(self) -> Option<()> {
+        const NO_PLACE: u32 = u32::MAX;
+        let class = self.class();
+        if begun() >= wanted() {
+            return None;
+        }
+        if class != Class::Composed && !current().is_some_and(Picture::drive_3_or_7) {
+            self.has_room().then_some(())?;
+        } else if self.word(KEEPS_ORDER) == 1 {
+            self.has_room_in_order(begun() + 1).then_some(())?;
+        }
+        if self.is_plain_series() && unsafe { SMALL_IMAGE_PLACE.word() } != NO_PLACE {
+            return None;
+        }
+        let over = if class != Class::Composed && self.holds(11) { DARK_FRAME_OVER } else { EXPOSURE_OVER };
+        let needed = [Some(over), self.holds(25).then_some(5), self.reached(198).then_some(199)];
+        needed.into_iter().flatten().all(|event| self.reached(event)).then_some(())?;
+        if self.drive_3_or_7() && !self.has_room() {
+            let last = self.last()?;
+            last.reached(35).then_some(())?;
+            last.move_on(Step::RoomForMore);
+        }
+        unsafe { xm1_pictures_prepare_exposure(class) };
+        request_exposure(class, Shutter::Open);
+        if let Some(current) = current() {
+            current.move_on(Step::ExposureRequested);
+        }
+        if count(0) >= PICTURES_WITH_FACES {
+            if let Some(oldest) = numbered(PICTURES_WITH_FACES - 1, 0) {
+                unsafe { xm1_pictures_stop_faces(oldest.0) };
+            }
+        }
+        Some(())
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xm1_pictures_next_exposure(picture: u32) -> u32 {
+    Picture(picture).next_exposure().is_some().into()
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn xm1_pictures_request_exposure(class: u32, kind: u32) {
     if let Some(class) = Class::parse(class) {
-        request(class, Shutter::parse(kind));
+        request_exposure(class, Shutter::parse(kind));
     }
 }

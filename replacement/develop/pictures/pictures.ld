@@ -30,9 +30,54 @@ xm1_pictures_exposure_block_c = 0xeb30f8;
 xm1_pictures_exposure_block_d = 0xeb3218;
 xm1_pictures_exposure_block_e = 0xeb3338;
 xm1_pictures_start_exposure = 0xef9064;
+xm1_pictures_detector_reset = 0xe8f738;
+xm1_pictures_detector_run = 0xe8f8b4;
+xm1_pictures_detector_wanted = 0xe75bf8;
+xm1_pictures_live_detector_stop = 0xeecd94;
+xm1_pictures_profile_in_use = 0x72dc5c;
+xm1_pictures_small_image_give_back = 0xe88448;
+xm1_pictures_review_decide = 0xe7b9a8;
+xm1_pictures_sensor_faces = 0x73a8e0;
+xm1_pictures_move_on = 0xe8d82c;
+xm1_pictures_pool_unused = 0xe46f20;
+xm1_pictures_pool_free = 0xe6daa4;
+xm1_pictures_prepare_exposure = 0xe80e84;
+xm1_pictures_stop_faces = 0xe7ed60;
+xm1_pictures_exposure_goes_on = 0xe7a2c4;
+xm1_pictures_run_operation = 0xe81f58;
+xm1_pictures_end_wait = 0xe6e368;
+xm1_pictures_capture_messages = 0xe6dfd4;
+xm1_pictures_event_4 = 0xe6f720;
+xm1_pictures_event_157 = 0xe79124;
+xm1_pictures_event_158 = 0xe78b1c;
+xm1_pictures_event_159 = 0xe786f4;
+xm1_pictures_event_161 = 0xe7cb78;
+xm1_pictures_event_162 = 0xe6ff08;
+xm1_pictures_event_168 = 0xe785b0;
+xm1_pictures_event_175 = 0xe784d4;
+xm1_pictures_event_196_may = 0xe7498c;
+xm1_pictures_event_196 = 0xe73e20;
+xm1_pictures_event_198 = 0xe75888;
+xm1_pictures_event_200 = 0xe7e90c;
+xm1_pictures_event_202 = 0xe76580;
+xm1_pictures_event_208 = 0xe7b880;
+xm1_pictures_event_209 = 0xe838bc;
+xm1_pictures_wait_in_background = 0xe6ed98;
+xm1_pictures_take_exposure_data = 0xe7f67c;
+xm1_pictures_share_exposure_data = 0xe7f454;
+xm1_pictures_free_request_block = 0xe6dac8;
+xm1_pipeline_order_set_conditions = 0xe804c0;
+xm1_develop_files_ended = 0xe77888;
+xm1_develop_decode = 0xe7ee84;
+xm1_pipeline_image_order_picture = 0xe85378;
+xm1_develop_lookup_width = 0x734540;
+xm1_develop_lookup_height = 0x73469c;
+xm1_develop_fit_aspect = 0x734394;
+xm1_pipeline_image_normalize_faces = 0x734b00;
 xm1_pipeline_image_conversion_selection = 0x737cd0;
 SECTIONS {
   .text 0xaca420 : { *(.text*) *(.rodata*) }
+  .entry.exposure_phase 0xe6dec4 : { KEEP(*(.entry.exposure_phase)) }
   .entry.review_kind 0xe6e138 : { KEEP(*(.entry.review_kind)) }
   .entry.tell_exposure_begins 0xe6f280 : { KEEP(*(.entry.tell_exposure_begins)) }
   .entry.tell_exposure_ends 0xe6f44c : { KEEP(*(.entry.tell_exposure_ends)) }
@@ -54,6 +99,7 @@ SECTIONS {
   .entry.class 0xe75490 : { KEEP(*(.entry.class)) }
   .entry.no_series 0xe754f4 : { KEEP(*(.entry.no_series)) }
   .entry.holds_review 0xe7555c : { KEEP(*(.entry.holds_review)) }
+  .entry.mark_series 0xe755d0 : { KEEP(*(.entry.mark_series)) }
   .entry.dark_frame 0xe75ab0 : { KEEP(*(.entry.dark_frame)) }
   .entry.base_exposed 0xe75b60 : { KEEP(*(.entry.base_exposed)) }
   .entry.tell_exposed 0xe76fb8 : { KEEP(*(.entry.tell_exposed)) }
@@ -69,12 +115,19 @@ SECTIONS {
   .entry.request_exposure 0xe7ad80 : { KEEP(*(.entry.request_exposure)) }
   .entry.waits_before_exposure 0xe7b5c4 : { KEEP(*(.entry.waits_before_exposure)) }
   .entry.files 0xe7bc48 : { KEEP(*(.entry.files)) }
+  .entry.free_when_done 0xe7bd78 : { KEEP(*(.entry.free_when_done)) }
+  .entry.free_frames 0xe7befc : { KEEP(*(.entry.free_frames)) }
   .entry.first_of_frames 0xe7c868 : { KEEP(*(.entry.first_of_frames)) }
   .entry.marks_faces 0xe7c88c : { KEEP(*(.entry.marks_faces)) }
   .entry.needs_small_image 0xe7cbd0 : { KEEP(*(.entry.needs_small_image)) }
   .entry.makes_small_image 0xe7ccec : { KEEP(*(.entry.makes_small_image)) }
   .entry.small_image_ready 0xe7cd80 : { KEEP(*(.entry.small_image_ready)) }
   .entry.composition_allows 0xe7ce9c : { KEEP(*(.entry.composition_allows)) }
+  .entry.frame_arrived 0xe7d6f0 : { KEEP(*(.entry.frame_arrived)) }
+  .entry.next_exposure 0xe83dc0 : { KEEP(*(.entry.next_exposure)) }
+  .entry.begin_event 0xe843d4 : { KEEP(*(.entry.begin_event)) }
+  .entry.advance_after_message 0xe85a4c : { KEEP(*(.entry.advance_after_message)) }
+  .entry.receive 0xe8659c : { KEEP(*(.entry.receive)) }
   .entry.count 0xe87114 : { KEEP(*(.entry.count)) }
   .entry.after 0xe885b8 : { KEEP(*(.entry.after)) }
   .entry.before 0xe886ec : { KEEP(*(.entry.before)) }
