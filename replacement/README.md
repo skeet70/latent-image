@@ -1036,7 +1036,7 @@ bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T05035
 
 ## USB
 
-`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. No image links it yet.
+`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. `replacement/usb_readback` links the readback.
 
 - `port.rs` has the controller's registers and the packet buffer, stock `0xd7ae94` to `0xd7d154`.
 - `descriptors.rs` has the two devices a computer may see: `04cb:ff80` release `5a01` with the memory readback alone, and the camera `04cb:02b6` release `5a02` with the readback beside it.
@@ -1059,6 +1059,18 @@ The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
 ```sh
 devenv shell -- host-build build //replacement/usb:all
 bazel-bin/replacement/usb/usb-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
+### Readback alone
+
+`replacement/usb_readback` (USB1) puts the driver with the readback alone into the image. A computer sees `04cb:ff80` and can read memory; stock's USB services do not answer.
+
+- `usb-readback.ld` holds the changed places. Stock's reset of the controller, `0xd7b2bc`, starts the driver, and stock's own code is told that no cable is there. The switch-off, the menus and the stop of a USB session see that too.
+- `entries.S` has the copy loop and a filter in front of the fault dispatcher. An abort in one of the loop's two loads ends the read, and the computer gets a refusal. Every other fault goes on to stock unchanged.
+- `src/lib.rs` has the interrupt, a timer every 10 ms and the readable areas. The overlays' window `[0x1100000, 0x1460000)` is not readable.
+
+```sh
+devenv shell -- host-build build //replacement/usb_readback:all
 ```
 
 ## Clock and power chip
