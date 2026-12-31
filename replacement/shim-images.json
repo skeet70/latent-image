@@ -3521,6 +3521,78 @@
       ],
       "contract": "replacement/frame_measurement/evaluation.ld",
       "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/card_create:card-create-image",
+      "units": [
+        "card_create"
+      ],
+      "contract": "replacement/card_create/card-create.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/card_create:card-create-image-control-stock-search-only",
+      "units": [
+        "card_create"
+      ],
+      "contract": "replacement/card_create/card-create.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/next_name:next-name-image",
+      "units": [
+        "next_name"
+      ],
+      "contract": "replacement/next_name/next-name.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/card_reader:trial",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/trial.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-partition-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-valid-length-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-contiguous-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-chain-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
     }
   ]
 }
