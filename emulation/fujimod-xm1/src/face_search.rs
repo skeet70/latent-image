@@ -13,7 +13,8 @@ const NODE: &str = "face_detector";
 const START: u64 = 0xfff1_4004;
 /// Stock's handler at `0x1069838` writes 1 here.
 const ACKNOWLEDGE: u64 = 0xfff1_48f4;
-const LINE: u32 = 63;
+/// Stock installs the handler as interrupt 63, which its table at `0x7c9124` maps to this line.
+const LINE: u32 = 47;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct Record {
@@ -188,7 +189,7 @@ mod tests {
             let before = host.irqs.len();
             at(&mut *search, &mut host, begin + 500);
             at(&mut *search, &mut host, begin + 900);
-            assert_eq!((before + 1, host.irqs.last()), (host.irqs.len(), Some(&(core, 63))));
+            assert_eq!((before + 1, host.irqs.last()), (host.irqs.len(), Some(&(core, 47))));
             assert_eq!(search.read(&mut Cx::new(&mut host, core, 0, 0), 0xfff1_4600, 4), 0);
         }
     }
@@ -202,6 +203,6 @@ mod tests {
         resumed.validate_checkpoint(&saved).unwrap();
         resumed.restore_checkpoint(&saved).unwrap();
         at(&mut *resumed, &mut host, 500);
-        assert_eq!(host.irqs, [(0, 63)]);
+        assert_eq!(host.irqs, [(0, 47)]);
     }
 }

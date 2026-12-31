@@ -103,6 +103,9 @@ pub struct RunDocument {
     /// Ticks from the face search's START to its completion without a face. Without it a search never ends.
     #[serde(default)]
     face_search_ticks: Option<u64>,
+    /// Ticks one turn of a picture takes in the block at `0xfff6f000`. Without it the block is absent.
+    #[serde(default)]
+    image_turn_ticks: Option<u64>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -313,8 +316,12 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         }
     }
     crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
+    crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
+    if document.image_turn_ticks.is_some() {
+        for core in 0..2 { board.map_mmio(core, crate::image_turn::BASE, crate::image_turn::PAGE, crate::image_turn::BASE)?; }
+    }
     for controller in built.core_interrupts {
         board.configure_core_interrupts(controller.core, controller.device, Box::new(controller.inputs))?;
     }

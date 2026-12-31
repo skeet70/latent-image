@@ -1,3 +1,4 @@
+{-# LANGUAGE GADTs #-}
 -- | Host-wide class limits and a shared budget of physical RAM less a host reserve.
 module Emulation.HostAdmission
   ( ResourceClass (..)
@@ -21,6 +22,7 @@ module Emulation.HostAdmission
   , reservationBytes
   , expectedReservation
   , reserveMemory
+  , Place (..)
   , startPeakRecorder
   , claimScopeRecord
   , lockOwnerText
@@ -35,6 +37,7 @@ import qualified Data.ByteString.Char8 as ByteString8
 import Data.Char (isDigit, isHexDigit, isPrint, isSpace)
 import Data.Either (isRight)
 import Data.Function (on)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd, isPrefixOf, isSuffixOf, nub, nubBy, sort, sortOn, stripPrefix)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
@@ -49,7 +52,7 @@ import System.FilePath (isAbsolute, splitDirectories, takeDirectory, takeFileNam
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hClose, hFlush, hGetContents, hGetLine, hPutStrLn, stderr, withBinaryFile)
 import System.IO.Error (catchIOError, isDoesNotExistError)
 import System.Posix.Files (fileID, getFdStatus, readSymbolicLink)
-import System.Posix.IO (FdOption (CloseOnExec), FileLock, LockRequest (WriteLock), OpenFileFlags (creat), OpenMode (ReadOnly, ReadWrite), closeFd, createPipe, defaultFileFlags, fdToHandle, getLock, openFd, setFdOption, setLock, waitToSetLock)
+import System.Posix.IO (FdOption (CloseOnExec), FileLock, LockRequest (WriteLock, Unlock), OpenFileFlags (creat), OpenMode (ReadOnly, ReadWrite), closeFd, createPipe, defaultFileFlags, fdToHandle, getLock, openFd, setFdOption, setLock, waitToSetLock)
 import System.Posix.Process (executeFile, getProcessID)
 import System.Posix.Time (epochTime)
 import System.Posix.Signals (Handler (Catch), installHandler, sigINT)
@@ -68,14 +71,14 @@ newtype MemorySwapMax = MemorySwapMax String
 -- | Simultaneous admissions host-wide.
 classConcurrency :: ResourceClass -> Int
 classConcurrency Build = 2
-classConcurrency Emulator = 4
+classConcurrency Emulator = 8
 classConcurrency NativeVerification = 8
 
 -- | The memory cap of one admission; an emulator run may ask for less.
 classMemoryMax :: ResourceClass -> MemoryMax
-classMemoryMax Build = MemoryMax "6G"
-classMemoryMax Emulator = MemoryMax "3G"
-classMemoryMax NativeVerification = MemoryMax "12G"
+classMemoryMax Build = MemoryMax "4G"
+classMemoryMax Emulator = MemoryMax "2G"
+classMemoryMax NativeVerification = MemoryMax "4G"
 
 classMemorySwapMax :: ResourceClass -> MemorySwapMax
 classMemorySwapMax _ = MemorySwapMax "8G"
@@ -192,7 +195,7 @@ parseScopeName text
   | otherwise = Nothing
 
 -- | A history key: a slot run's label, or a host build's command and targets.
--- Its first word names its class: @full-@, @native-@ or @host-build@.
+-- Its first word names its class: @full-own@, @native-own@ or @build-own@.
 newtype MemoryKey = MemoryKey String
 
 memoryKey :: String -> MemoryKey
@@ -277,9 +280,8 @@ writePendingPeak (MemoryKey key) name peak = do
   renameFile temporary final
 
 -- | Records this scope's peak under KEY once this process, after any exec, and
--- every descendant that inherits the pipe have exited: @memory.peak@ for a
--- build; for a slot run the most memory and swap in use without the unmapped
--- page cache, sampled each second. After an OOM
+-- every descendant that inherits the pipe have exited: the most memory and swap
+-- in use without the unmapped page cache, sampled each second. After an OOM
 -- kill in the scope it records @memory.peak@ plus @memory.swap.peak@, at least
 -- @memory.max@. A scope stopped by systemd otherwise leaves no record.
 startPeakRecorder :: MemoryKey -> ScopeName -> IO ()
@@ -296,7 +298,6 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
   setFdOption watchWrite CloseOnExec False
   watch <- fdToHandle watchRead
   let final = pending </> unit
-      measure = if keyClass key == KeyClass "host-build" then "whole" else "sampled"
       script = unlines
         [ "trap '' TERM"
         , "sample() {"
@@ -310,17 +311,15 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
         , "  used=$((used - cache + swapped))"
         , "} 2>/dev/null"
         , "most=0"
-        , "if [ \"$6\" = sampled ]; then"
-        , "  while :; do"
-        , "    if sample \"$1\" && [ \"$used\" -gt \"$most\" ]; then most=$used; echo \"$most\" > \"$8\" && mv -f \"$8\" \"$7\"; fi"
-        , "    sleep 1"
-        , "  done &"
-        , "  sampler=$!"
-        , "fi"
+        , "while :; do"
+        , "  if sample \"$1\" && [ \"$used\" -gt \"$most\" ]; then most=$used; echo \"$most\" > \"$7\" && mv -f \"$7\" \"$6\"; fi"
+        , "  sleep 1"
+        , "done &"
+        , "sampler=$!"
         , "while read -r _; do :; done"
-        , "[ -z \"$sampler\" ] || kill -9 \"$sampler\""
+        , "kill -9 \"$sampler\""
         , "read -r peak < \"$1/memory.peak\" || exit 0"
-        , "if [ -e \"$7\" ]; then read -r peak < \"$7\"; rm -f \"$7\"; fi"
+        , "if [ -e \"$6\" ]; then read -r peak < \"$6\"; rm -f \"$6\"; fi"
         , "kills=0"
         , "while read -r name value; do [ \"$name\" != oom_kill ] || kills=$value; done < \"$1/memory.events\""
         , "if [ \"$kills\" -gt 0 ]; then"
@@ -335,7 +334,7 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
         , "fi"
         , "printf '%s\\n%s\\n' \"$peak\" \"$4\" > \"$2\" && mv -f \"$2\" \"$3\""
         ]
-  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit, measure, final ++ ".sample.partial", final ++ ".sample-new.partial"])
+  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit, final ++ ".sample.partial", final ++ ".sample-new.partial"])
     { std_in = UseHandle watch, std_out = NoStream, std_err = NoStream, close_fds = True }
 
 -- | @/sys/fs/cgroup@, or @XM1_HOST_CGROUP_ROOT@.
@@ -345,8 +344,8 @@ cgroupRoot = fromMaybe "/sys/fs/cgroup" <$> lookupEnv "XM1_HOST_CGROUP_ROOT"
 -- | Reserves the scope's @MemoryHigh@, or its @MemoryMax@ when that is lower
 -- or @MemoryHigh@ is unset, inside the already-started scope. Swap caps are
 -- not reserved.
-reserveMemory :: ScopeName -> IO (Fd, Reservation)
-reserveMemory scope@(ScopeName unit) = do
+reserveMemory :: ScopeName -> Place place -> IO (place, Reservation)
+reserveMemory scope@(ScopeName unit) place = do
   (_, out, _) <- readProcessWithExitCode "systemctl" ["--user", "show", unit, "-p", "MemoryMax", "-p", "MemoryHigh"] ""
   let properties = [(key, drop 1 value) | line <- lines out, let (key, value) = break (== '=') line]
       cap = lookup "MemoryMax" properties >>= parseMemoryMax
@@ -355,8 +354,25 @@ reserveMemory scope@(ScopeName unit) = do
     (Just limit, Just rawHigh) | Just high <- parseMemoryMax rawHigh ->
       pure (Reservation (reservationTokens (if memoryMaxBytes high < memoryMaxBytes limit then high else limit)))
     _ -> ioError (userError ("cannot read the memory limits of " ++ unit))
-  fd <- reserveMemoryWithLegacy Nothing reservation scope
-  pure (fd, reservation)
+  taken <- reserveMemoryWithLegacy (Newcomer place) reservation scope
+  pure (taken, reservation)
+
+-- | One of the class's places, taken together with the memory or not at all. A taken place's lock
+-- lives as long as this process.
+data Place place = Place
+  { placeQueue :: FilePath
+    -- ^ Its waiters lock @arrival * waitingStride + pid@ and are served in that order.
+  , placeTake :: IO (Maybe place)
+  , placeReturn :: place -> IO ()
+  }
+
+data Applicant place where
+  Newcomer :: Place place -> Applicant place
+  -- | A scope that already holds its memory.
+  Legacy :: LegacyReservation -> Applicant ()
+
+data Blocked = ByPlace | ByMemory
+  deriving (Eq)
 
 newtype InvocationId = InvocationId String
   deriving (Eq)
@@ -398,9 +414,10 @@ agingSeconds = do
 -- @MemAvailable@ less 'liveHeadroomBytes' and 'outstandingBytes' covers them,
 -- when no priority waiter arrived before it, and, unless it is itself a
 -- priority waiter, after deferring to smaller waiters for 'smallerWaiterPolls'.
--- A legacy scope already holds its memory and skips the last three conditions.
-reserveMemoryWithLegacy :: Maybe LegacyReservation -> Reservation -> ScopeName -> IO Fd
-reserveMemoryWithLegacy legacy reservation@(Reservation tokens) scope = do
+-- Without a place it holds no memory and no position among the memory waiters.
+-- A legacy scope already holds its memory and skips the last four conditions.
+reserveMemoryWithLegacy :: forall place. Applicant place -> Reservation -> ScopeName -> IO place
+reserveMemoryWithLegacy applicant reservation@(Reservation tokens) scope = do
   budget <- memoryBudget
   unless (tokens <= budgetTokens budget) $
     ioError (userError ("a reservation of " ++ show (reservationBytes reservation) ++ " bytes exceeds the host RAM budget of "
@@ -411,9 +428,30 @@ reserveMemoryWithLegacy legacy reservation@(Reservation tokens) scope = do
   pid <- getProcessID
   queue <- openFd (directory </> "waiting.lock") ReadWrite defaultFileFlags {creat = Just 0o600}
   setFdOption queue CloseOnExec True
-  let place = fromIntegral tokens * waitingStride + fromIntegral pid
-      priorityPlace = priorityBase + fromIntegral (fromEnum arrival) * waitingStride + fromIntegral pid
-      admitting = isNothing legacy
+  places <- case applicant of
+    Newcomer place -> do
+      fd <- openFd (placeQueue place) ReadWrite defaultFileFlags {creat = Just 0o600}
+      setFdOption fd CloseOnExec True
+      pure (Just fd)
+    Legacy _ -> pure Nothing
+  let position = fromIntegral tokens * waitingStride + fromIntegral pid
+      arrivalPosition = fromIntegral (fromEnum arrival) * waitingStride + fromIntegral pid
+      priorityPlace = priorityBase + arrivalPosition
+      admitting = case applicant of { Newcomer _ -> True; Legacy _ -> False }
+      waitIn blocked = forM_ places $ \line -> do
+        setLock line (if blocked == ByPlace then WriteLock else Unlock, AbsoluteSeek, arrivalPosition, 1)
+        when (blocked == ByPlace) $ forM_ [position, priorityPlace] $ \offset -> setLock queue (Unlock, AbsoluteSeek, offset, 1)
+      takePlace :: IO (Maybe place)
+      takePlace = case applicant of
+        Legacy _ -> pure (Just ())
+        Newcomer place -> do
+          earlier <- maybe (pure False) (\line -> isJust <$> getLock line (WriteLock, AbsoluteSeek, 0, arrivalPosition)) places
+          if earlier then pure Nothing else placeTake place
+      returnPlace :: place -> IO ()
+      returnPlace taken = case applicant of
+        Legacy _ -> pure ()
+        Newcomer place -> placeReturn place taken
+      attempt :: Bool -> Int -> IO place
       attempt registered deferred = do
         gate <- openFd (directory </> "gate.lock") ReadWrite defaultFileFlags {creat = Just 0o600}
         entered <- try (setLock gate (WriteLock, AbsoluteSeek, 0, 1)) :: IO (Either IOException ())
@@ -421,9 +459,9 @@ reserveMemoryWithLegacy legacy reservation@(Reservation tokens) scope = do
           Left _ -> closeFd gate >> threadDelay 100_000 >> attempt registered deferred
           Right () -> do
             protected <- protectedLegacyTokens directory budget
-            case legacy of
-              Nothing -> pure ()
-              Just owner -> do
+            case applicant of
+              Newcomer _ -> pure ()
+              Legacy owner -> do
                 recorded <- doesFileExist (legacyReservationPath directory owner)
                 when recorded (ioError (userError "this legacy invocation already has a persistent reservation"))
             fd <- openFd (directory </> "memory.lock") ReadWrite defaultFileFlags {creat = Just 0o600}
@@ -436,19 +474,30 @@ reserveMemoryWithLegacy legacy reservation@(Reservation tokens) scope = do
             now <- epochTime
             let aged = admitting && fromEnum now - fromEnum arrival >= aging
             older <- if admitting then isJust <$> getLock queue (WriteLock, AbsoluteSeek, priorityBase, priorityPlace - priorityBase) else pure False
-            smaller <- if admitting && not aged then isJust <$> getLock queue (WriteLock, AbsoluteSeek, 0, place) else pure False
+            smaller <- if admitting && not aged then isJust <$> getLock queue (WriteLock, AbsoluteSeek, 0, position) else pure False
             let occupied = nub (map fst holders ++ protected)
                 free = filter (`notElem` occupied) (map fromIntegral [0 .. censusTokens budget - 1])
                 fits = length occupied + tokens <= budgetTokens budget && spare >= reservationBytes reservation
                 deferring = fits && smaller && deferred < smallerWaiterPolls
-            chosen <- if fits && not deferring && not older
-              then collect fd (take tokens free)
-              else pure Nothing
+            taken <- takePlace
+            chosen <- case taken of
+              Just place | fits && not deferring && not older -> fmap ((,) place) <$> collect fd (take tokens free)
+              _ -> pure Nothing
             case chosen of
-              Nothing -> do
+              Nothing | isNothing taken -> do
                 closeFd fd
                 closeFd gate
-                when (admitting && not registered) (setLock queue (WriteLock, AbsoluteSeek, place, 1))
+                waitIn ByPlace
+                hPutStrLn stderr "host admission: waiting for a place of its class, holding no memory"
+                hFlush stderr
+                threadDelay 500_000
+                attempt False 0
+              Nothing -> do
+                mapM_ returnPlace taken
+                closeFd fd
+                closeFd gate
+                waitIn ByMemory
+                when (admitting && not registered) (setLock queue (WriteLock, AbsoluteSeek, position, 1))
                 when aged (setLock queue (WriteLock, AbsoluteSeek, priorityPlace, 1))
                 hPutStrLn stderr ("host admission: waiting for host RAM (" ++ show tokens ++ " x 256MiB; "
                   ++ show (length occupied) ++ " of " ++ show (budgetTokens budget) ++ " held; "
@@ -458,17 +507,18 @@ reserveMemoryWithLegacy legacy reservation@(Reservation tokens) scope = do
                 hFlush stderr
                 threadDelay 500_000
                 attempt (registered || admitting) (if deferring then deferred + 1 else 0)
-              Just indices -> do
+              Just (place, indices) -> do
                 let records = [directory </> ("scope-" ++ show index) | index <- indices]
-                case legacy of
-                  Nothing -> claimScopeRecords records scope
-                  Just owner -> do
+                case applicant of
+                  Newcomer _ -> claimScopeRecords records scope
+                  Legacy owner -> do
                     current <- currentScopeIdentity scope
                     reclaimScopeRecords records current
                     writeLegacyReservation directory owner indices
                 closeFd gate
                 closeFd queue
-                pure fd
+                mapM_ closeFd places
+                pure place
       collect fd indices = do
         results <- mapM (\index -> try (setLock fd (WriteLock, AbsoluteSeek, index, 1)) :: IO (Either IOException ())) indices
         pure (if all isRight results then Just indices else Nothing)
@@ -717,8 +767,8 @@ hostBuildMain arguments = case arguments of
     hPutStrLn stderr "usage: host-build [--output_base=PATH] COMMAND [ARGUMENT...]\n       host-build --reserve-legacy UNIT.scope\n       host-build --migrate-build-records"
     exitWith (ExitFailure 2)
 
--- | The scope reserves its memory before this process takes a build lane, so a
--- build waiting for memory holds no lane.
+-- | The scope takes its memory and a build place together; this process then
+-- takes the lane that place stands for.
 admit :: Maybe FilePath -> String -> [String] -> IO ()
 admit requestedBase command rest = do
   refuseNested
@@ -783,7 +833,7 @@ admit requestedBase command rest = do
 -- | The command and its targets: arguments before @--@ that are not flags.
 buildMemoryKey :: String -> [String] -> MemoryKey
 buildMemoryKey command rest =
-  memoryKey (unwords ("host-build" : command : filter (not . isPrefixOf "-") (takeWhile (/= "--") rest)))
+  memoryKey (unwords ("build-own" : command : filter (not . isPrefixOf "-") (takeWhile (/= "--") rest)))
 
 -- | Waiting for the build lock while holding an emulator slot, or from inside an
 -- admitted command, can deadlock.
@@ -821,7 +871,7 @@ reserveLegacy scope@(ScopeName unit) = do
     ScopeIdentityInactive -> ioError (userError "legacy reservation requires an active scope")
   active <- legacyReservationActive legacyOwner
   unless active (ioError (userError "legacy reservation requires a populated capped scope"))
-  _ <- reserveMemoryWithLegacy (Just legacyOwner) (Reservation (reservationTokens memory)) scope
+  reserveMemoryWithLegacy (Legacy legacyOwner) (Reservation (reservationTokens memory)) scope
   hPutStrLn stderr ("legacy reservation ready: " ++ unit ++ " RAM bytes=" ++ show (memoryMaxBytes memory))
   hFlush stderr
   let wait = do
@@ -949,6 +999,31 @@ acquireBuildLock directory = do
             threadDelay 1_000_000
             attempt announced'
   attempt Nothing
+
+-- | As many places as lanes, each held by a scope child. A lane an older @host-build@ holds
+-- without a place counts too.
+buildPlace :: IO (Place Fd)
+buildPlace = do
+  directory <- (</> ".cache" </> "xm1-host-build") <$> getHomeDirectory
+  createDirectoryIfMissing True directory
+  lanes <- openFd (directory </> "build.lock") ReadWrite defaultFileFlags {creat = Just 0o600}
+  setFdOption lanes CloseOnExec True
+  announced <- newIORef Nothing
+  let indices = [0 .. fromIntegral (classConcurrency Build) - 1] :: [FileOffset]
+      take' = do
+        laneFree <- or <$> forM indices (\lane -> isNothing <$> getLock lanes (WriteLock, AbsoluteSeek, lane, 1))
+        seats <- openFd (directory </> "places.lock") ReadWrite defaultFileFlags {creat = Just 0o600}
+        setFdOption seats CloseOnExec True
+        seated <- if laneFree then firstSeat seats indices else pure False
+        if seated then pure (Just seats) else do
+          closeFd seats
+          readIORef announced >>= announceContention directory lanes >>= writeIORef announced
+          pure Nothing
+      firstSeat _ [] = pure False
+      firstSeat fd (seat : rest) = do
+        locked <- try (setLock fd (WriteLock, AbsoluteSeek, seat, 1)) :: IO (Either IOException ())
+        either (const (firstSeat fd rest)) (const (pure True)) locked
+  pure (Place (directory </> "place-waiting.lock") take' closeFd)
 
 -- | Samples metadata only on first contention and observed owner changes.
 announceContention :: FilePath -> Fd -> Maybe KernelOwner -> IO (Maybe KernelOwner)
@@ -1281,7 +1356,7 @@ scopeChild report release unit program arguments = do
     _ <- try (hGetContents releaseHandle >>= evaluate . length) :: IO (Either IOException Int)
     void (readProcessWithExitCode "systemctl" ["--user", "stop", "--no-block", unit] "")
     putMVar released ()
-  _ <- reserveMemory scope
+  _ <- buildPlace >>= reserveMemory scope
   _ <- try (hPutStrLn reportHandle "reserved" >> hFlush reportHandle) :: IO (Either IOException ())
   record <- takeMVar recordPath
   case record of

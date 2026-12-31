@@ -5,7 +5,6 @@
 set -uo pipefail
 [[ $# == 5 ]] || { sed -n 2,4p "$0" >&2; exit 2; }
 if [[ -z ${XM1_RUN_WORK:-} ]]; then
-  export XM1_EMULATOR_MEMORY_MAX=${XM1_EMULATOR_MEMORY_MAX:-3G}
   exec devenv shell -- run-output exec --label "stock-shot-$5" -- bash "$0" "$@"
 fi
 sdk=$1 image=$2 plan=$3 document=$4 w=$XM1_RUN_WORK r=$XM1_RUN_RESULT sectors=15126528
