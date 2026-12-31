@@ -181,6 +181,13 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
             for (offset, value) in [(0, 0x4300_0000 + 0x2_0000 * index), (8, 640), (12, 426)] { poke(buffer + offset, &value.to_le_bytes()); }
         }
     }
+    // The movie's pools are empty in a recording without one, and its shown buffer is none.
+    poke(STATE + 0x4412, &(dice.below(7) as u16).to_le_bytes());
+    for (first, count) in [(0x214, 7), (0x427c, 3)] {
+        for (index, buffer) in (0..count).map(|index| (index, STATE + first + 0x18 * index)) {
+            for (offset, value) in [(0, 0x4320_0000 + 0x10_0000 * index), (4, dice.of(&BUFFER_STATES)), (8, 640), (12, 480)] { poke(buffer + offset, &value.to_le_bytes()); }
+        }
+    }
     for (first, count) in [(0xf4, 7), (0x19c, 5)] {
         if dice.below(2) == 0 { continue; }
         for buffer in (0..count).map(|index| STATE + first + 0x18 * index) {
