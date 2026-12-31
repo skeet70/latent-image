@@ -29,6 +29,10 @@ pub trait Unwritten {
     fn step_scaler(&self);
     /// `0x1030ed4`.
     fn search_faces(&self);
+    /// `0x102cae4`. Whether the display took the picture.
+    fn place_movie_picture(&self) -> bool;
+    /// `0x1031664`.
+    fn reduce_movie_frame(&self);
 }
 
 pub struct LiveView<'a, S> {
@@ -137,7 +141,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
                 if phase == Phase::STARTING { state.seconds.set(state.seconds.get().wrapping_add(1)); }
                 self.reduce_newest();
                 if phase == Phase::STARTING && state.seconds.get() == 1 { self.services.start_display_signals(); }
-                if state.second_output.get() == 1 { self.services.feed_second_output(); }
+                if state.second_output.get() == 1 && (state.movie.get() != 1 || state.movie_width.get() == FRAME.width) { self.services.feed_second_output(); }
                 if phase == Phase::STARTING && state.focus_window.get() != 0 && state.scaler_busy.get() == 0 { self.services.start_focus_window(); }
             }
             _ => {}
@@ -188,10 +192,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         let (Some((_, frame)), Some((display_index, display))) = (frame, display) else { return };
         if state.size_change.get() == Progress::WANTED {
             self.change_readout(|readout| {
-                (readout.frame, readout.display) = match state.frame_size.get() {
-                    FrameSize::WIDE_A | FrameSize::WIDE_B => (Size { height: 480, width: 720 }, Size { height: 480, width: 720 }),
-                    _ => (Size { height: 426, width: 640 }, Size { height: 480, width: 720 }),
-                };
+                (readout.frame, readout.display) = self.picture_sizes();
                 readout.source = readout.frame;
             });
             state.size_change.set(Progress::SENT);
@@ -224,6 +225,21 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         if state.size_change.get() == Progress::SENT {
             state.size_change.set(Progress::IDLE);
             self.answer_once(&self.callbacks.size_changed);
+        }
+    }
+
+    fn picture_sizes(&self) -> (Size, Size) {
+        const DISPLAY: Size = Size { height: 480, width: 720 };
+        const LOW_DISPLAY: Size = Size { height: 405, width: 720 };
+        let state = self.state;
+        match state.frame_size.get() {
+            FrameSize::WIDE_A | FrameSize::WIDE_B => (DISPLAY, DISPLAY),
+            size if size != FrameSize::SMALL_SECOND && state.movie.get() == 1 => match state.record_kind.get() {
+                4 | 8..=10 => (FRAME, DISPLAY),
+                6 => (Size { height: 720, width: 1280 }, LOW_DISPLAY),
+                _ => (Size { height: 1080, width: 1920 }, LOW_DISPLAY),
+            },
+            _ => (Size { height: 426, width: 640 }, DISPLAY),
         }
     }
 
@@ -263,7 +279,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         let (state, services) = (self.state, &self.services);
         if let Some(shown) = services.critical(|| state.display_buffers.iter().position(|buffer| buffer.state.get() == BufferState::SHOWN)) {
             state.shown.set(shown as u16);
-            let placed = services.place(&self.placement(shown));
+            let placed = if state.movie.get() == 0 { services.place(&self.placement(shown)) } else { services.place_movie_picture() };
             state.placed.set(u32::from(placed));
             if state.placements.get() == 0 { state.placements.set(1); }
             let blank = state.blank.get() == 1;
@@ -332,7 +348,8 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     fn reduce_newest(&self) {
         let (state, services) = (self.state, &self.services);
-        if state.reducing.get() == 1 || state.stopping.get() == 1 { return; }
+        if state.movie.get() != 0 { return services.reduce_movie_frame(); }
+        if state.reducing.get() == 1 || state.stopping.get() == 1 || matches!(state.record_kind.get(), 8..=10) { return; }
         let Some(source) = services.critical(|| pool::first(&state.frame_buffers, BufferState::NEWEST)) else { return };
         let Some(target) = services.critical(|| pool::begin_reduction(&state.reductions)) else { return };
         let [half, quarter, eighth, sixteenth, small] = &target.addresses;
@@ -353,6 +370,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     }
 
     fn faces_due(&self) -> bool {
+        if self.state.movie.get() != 0 { return false; }
         let (wanted, running) = (self.state.faces.get() == 1, self.face_search.running.get());
         if !wanted {
             if running == 1 { self.face_search.skip_once.set(1); }

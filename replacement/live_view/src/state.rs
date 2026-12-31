@@ -135,7 +135,10 @@ pub struct State {
     _7: [u8; 0x10],
     pub first_fields: Shared<u32>,
     pub second_fields: Shared<u32>,
-    _8: [u8; 0xc],
+    _8: [u8; 0x4],
+    /// Of the movie's sensor frame.
+    pub movie_width: Shared<u32>,
+    _8b: [u8; 0x4],
     pub area_change: Shared<u32>,
     _9: [u8; 0x8],
     pub read_window: [Shared<u32>; 2],
@@ -147,7 +150,7 @@ pub struct State {
     pub aspect: Shared<Aspect>,
     _13: [u8; 0x4],
     pub frame_size: Shared<FrameSize>,
-    _14: [u8; 0x4],
+    pub record_kind: Shared<u32>,
     pub first_change: Delayed,
     _15: [u8; 0x10],
     pub second_change: Delayed,
@@ -159,7 +162,10 @@ pub struct State {
     pub process: Shared<Process>,
     _18: [u8; 0x2],
     pub configuration_change: Shared<u32>,
-    _19: [u8; 0x1e],
+    _19: [u8; 0x4],
+    /// Not 0: the frames lie in the movie's own pools.
+    pub movie: Shared<u32>,
+    _19b: [u8; 0x16],
     pub faces: Shared<u8>,
     _20: [u8; 0x21],
     /// 1: a filled buffer becomes the newest.
@@ -214,18 +220,21 @@ const _: () = {
     assert!(offset_of!(State, skip_field) == 0x4438);
     assert!(offset_of!(State, first_fields) == 0x444c);
     assert!(offset_of!(State, second_fields) == 0x4450);
+    assert!(offset_of!(State, movie_width) == 0x4458);
     assert!(offset_of!(State, area_change) == 0x4460);
     assert!(offset_of!(State, read_window) == 0x446c);
     assert!(offset_of!(State, read_mode) == 0x4480);
     assert!(offset_of!(State, size_change) == 0x449c);
     assert!(offset_of!(State, aspect) == 0x44a8);
     assert!(offset_of!(State, frame_size) == 0x44b0);
+    assert!(offset_of!(State, record_kind) == 0x44b4);
     assert!(offset_of!(State, first_change) == 0x44b8);
     assert!(offset_of!(State, second_change) == 0x44d0);
     assert!(offset_of!(State, output_flags) == 0x44dc);
     assert!(offset_of!(State, blank) == 0x44e0);
     assert!(offset_of!(State, process) == 0x4521);
     assert!(offset_of!(State, configuration_change) == 0x4524);
+    assert!(offset_of!(State, movie) == 0x452c);
     assert!(offset_of!(State, faces) == 0x4546);
     assert!(offset_of!(State, keep_fields) == 0x4568);
     assert!(offset_of!(State, reconfiguration) == 0x4570);

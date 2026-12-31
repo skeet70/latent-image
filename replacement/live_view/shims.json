@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "live_view-01",
-      "shim": "Eight branches at stock's entries: four message handlers, three interrupt callbacks and the end of a reduction",
+      "shim": "Seven branches at stock's entries: four message handlers and three interrupt callbacks",
       "kind": "stock-ABI export",
       "other_side": "task 48's message tables and the start and stop of live view; its start and restart call the readout's start through this unit",
       "owned": "no",

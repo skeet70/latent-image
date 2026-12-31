@@ -172,7 +172,7 @@ liveViewPlaced image5 elf = do
   forM_ [(at, 0xeb) | at <- gates] $ uncurry entersRange
   pure (code : [Placed at (B.take 4 (B.drop (fromIntegral (at - stockBase Image5)) image5)) (linked at 4) | at <- entries ++ gates])
   where
-    entries = [0x102dec8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
+    entries = [0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
     range@(start, end) = (0x13e1770, 0x13e2f70)
     gates = [0x10327b8, 0x1032a98]
     places = range : [(at, at + 4) | at <- entries ++ gates]

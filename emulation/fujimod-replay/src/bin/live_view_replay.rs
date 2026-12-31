@@ -139,13 +139,13 @@ impl Dice {
 }
 
 /// Words of the state block with the values that decide a branch.
-const WORDS: [(u32, &[u32]); 41] = [
+const WORDS: [(u32, &[u32]); 44] = [
     (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[2, 3, 3, 4, 7, 14]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
     (0x449c, &[0, 1, 2]), (0x44a8, &[0x40003, 0x100009, 0x30002, 0x10001, 0]), (0x44b0, &[0, 1, 2, 3, 10]), (0x44b8, &[0, 1, 2]), (0x44d0, &[0, 1, 2]), (0x44dc, &[0, 1, 3]),
     (0x44e0, &[0, 1]), (0x4524, &[0, 1]), (0x4568, &[0, 1]), (0x4570, &[0, 1, 2, 3, 4]), (0x4590, &[0, 1, 2]), (0x4630, &[0, 1]), (0x4640, &[0, 1]), (0x4644, &[0, 1]), (0x4648, &[0, 1]),
     (0x4668, &[0, 1]), (0x466c, &[0, 1, 2]), (0x46fc, &[0, 1]), (0x4b9c, &[0, 1]), (0x4bb4, &[0, 1, 2]), (0x4bb8, &[0, 1]), (0x4bd0, &[0, 3, 9, 12, 15, 16, 20, 29, 30]), (0x4cc8, &[0, 1]),
     (0x4d94, &[0, 1]), (0x4da0, &[0, 1]), (0x4ef0, &[0, 1]), (0x4670, &[0, 1]),
-    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]), (0x46e8, &[0, 1]),
+    (0x4cd4, &[0, 1, 2, 3]), (0x44d8, &[0, 1, 3]), (0x44ac, &[0, 1]), (0x4528, &[0, 1, 45]), (0x46e8, &[0, 1]), (0x452c, &[0, 0, 1]), (0x4458, &[640, 1280]), (0x44b4, &[3, 6, 8, 10]),
 ];
 const BYTES: [(u32, &[u8]); 6] = [(0x44bc, &[0, 1, 2]), (0x44d4, &[0, 1, 2]), (0x4521, &[0, 0, 4, 5, 6, 14]), (0x4546, &[0, 1]), (0x4545, &[0, 1]), (0x4547, &[0, 1])];
 /// The controller's sensor mode. It varies over modes that have a frame time: for the others stock keeps a stack word
@@ -158,6 +158,7 @@ const CALLBACKS: [u32; 4] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04];
 /// The aperture position that the lens last reported. Without a lens it is 0.
 const APERTURE: u32 = 0x942b84;
 const HELD: u32 = 0x17037cc;
+const MOVIE: u32 = 0x452c;
 const FACE_SEARCH: (u32, u32) = (0x170332c, 0x1703336);
 const BUFFER_STATES: [u32; 8] = [0, 1, 2, 3, 5, 6, 13, 27];
 const REDUCTION_STATES: [u32; 4] = [0, 13, 21, 23];
@@ -205,6 +206,8 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     if dice.below(2) == 0 { poke(HELD, &dice.of(&[0, 0, 1]).to_le_bytes()); }
     poke(FACE_SEARCH.0, &dice.of(&[0, 1, 2]).to_le_bytes());
     poke(FACE_SEARCH.1, &[dice.below(2) as u8]);
+    // Only a reduction of ours ends there, and it takes the movie's frames through stock's code.
+    if event.entry == Entry::Shown { poke(STATE + MOVIE, &[0; 4]); }
     event.before = before;
     event.aperture = [0, 0x123, 0x7ff][dice.below(3)];
     event
@@ -567,11 +570,11 @@ fn report() -> Result<bool> {
     if inputs.link.is_some() {
         let stock_name = |address: u32| entries.iter().find(|(_, owned)| **owned == address).map_or(address, |(stock, _)| *stock);
         let compare = |guest: &mut Guest<'_>, event: &Event, expected: &Left| -> Option<String> {
-            if !entries.contains_key(&event.entry.address()) {
+            let Some(owned) = entries.get(&event.entry.address()) else {
                 return (!expected.effects.is_empty() || !expected.memory.is_empty()).then(|| "stock's call has an effect".into());
-            }
-            // Through the link's branch at stock's entry.
-            match guest.call(event, event.entry.address()) {
+            };
+            // Through the link's branch at stock's entry. The end of a reduction has none.
+            match guest.call(event, if event.entry == Entry::Shown { *owned } else { event.entry.address() }) {
                 Err(what) => Some(what),
                 Ok(mut left) => {
                     for effect in &mut left.effects {

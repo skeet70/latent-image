@@ -34,6 +34,8 @@ xm1_stock_finish_stop = 0x10301a4;
 xm1_stock_draw_overlay = 0x103743c;
 xm1_stock_step_scaler = 0x1035f6c;
 xm1_stock_search_faces = 0x1030ed4;
+xm1_stock_place_movie_picture = 0x102cae4;
+xm1_stock_reduce_movie_frame = 0x1031664;
 xm1_stock_live_state = 0x16fec34;
 xm1_stock_live_callbacks = 0x16fe9bc;
 xm1_stock_overlay_held = 0x17037cc;
@@ -41,7 +43,6 @@ xm1_stock_face_search = 0x170332c;
 
 SECTIONS
 {
-  .entry.102dec8 0x102dec8 : { LONG(0xea000000 | (((xm1_live_shown - 0x102dec8 - 8) >> 2) & 0xffffff)) }
   .entry.1031928 0x1031928 : { LONG(0xea000000 | (((xm1_live_on_shown - 0x1031928 - 8) >> 2) & 0xffffff)) }
   .entry.1031ad4 0x1031ad4 : { LONG(0xea000000 | (((xm1_live_first_field - 0x1031ad4 - 8) >> 2) & 0xffffff)) }
   .entry.1031b78 0x1031b78 : { LONG(0xea000000 | (((xm1_live_second_field - 0x1031b78 - 8) >> 2) & 0xffffff)) }

@@ -46,6 +46,8 @@ extern "C" {
     fn xm1_stock_finish_stop();
     fn xm1_stock_draw_overlay();
     fn xm1_stock_step_scaler();
+    fn xm1_stock_place_movie_picture(_: u32) -> i32;
+    fn xm1_stock_reduce_movie_frame();
     fn xm1_stock_search_faces(search: *const FaceSearch);
 
     static xm1_stock_live_state: State;
@@ -127,6 +129,8 @@ impl Unwritten for Stock {
     fn finish_stop(&self) { unsafe { xm1_stock_finish_stop() } }
     fn draw_overlay(&self) { unsafe { xm1_stock_draw_overlay() } }
     fn step_scaler(&self) { unsafe { xm1_stock_step_scaler() } }
+    fn place_movie_picture(&self) -> bool { unsafe { xm1_stock_place_movie_picture(0) == 1 } }
+    fn reduce_movie_frame(&self) { unsafe { xm1_stock_reduce_movie_frame() } }
     fn search_faces(&self) { unsafe { xm1_stock_search_faces(&xm1_stock_face_search) } }
 }
 
