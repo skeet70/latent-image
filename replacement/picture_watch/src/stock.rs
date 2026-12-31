@@ -1,16 +1,20 @@
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 
-use xm1_picture_sequence::{FaultPathLimits, Limits, NextName, RequestId, ShutterWord, Tick, Ticks};
+use xm1_picture_sequence::{FaultPathLimits, Limits, Mode, NextName, RequestId, ShutterWord, Tick, Ticks};
 
 use crate::closing::{ClosingLimits, Order, Route};
 use crate::message::Message;
-use crate::watch::{Devices, Machine, Mode, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::watch::{Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
 
 const KERNEL_TICK: *const u32 = 0x400c_0800 as *const u32;
 const MACHINE_STATES: *const u16 = 0x0154_5850 as *const u16;
 /// The recording task's word with the address of the picture settings.
 const PICTURE_SETTINGS: *const u32 = 0x0152_9fb4 as *const u32;
+/// 1 while the scene recognition of SR+ is on.
+const SCENE_RECOGNITION: *const u32 = 0x0091_68d8 as *const u32;
+const SCENE_FLAGS: *const u32 = 0x0091_68e0 as *const u32;
+const SHAKE_REDUCTION: u32 = 1 << 10;
 /// Lens control's words for a running focus and aperture movement.
 const LENS_MOVES: [*const u32; 2] = [0x0094_2b90 as *const u32, 0x0094_2b94 as *const u32];
 
@@ -111,7 +115,10 @@ struct RecordingTask;
 impl Task for RecordingTask {
     fn now(&mut self) -> Tick { Tick(unsafe { read_volatile(KERNEL_TICK) }) }
 
-    fn mode(&mut self) -> Mode { Mode::from_settings(unsafe { read_volatile(read_volatile(PICTURE_SETTINGS) as *const u32) }) }
+    fn mode(&mut self) -> Mode {
+        let [number, recognition, flags] = [unsafe { read_volatile(PICTURE_SETTINGS) } as *const u32, SCENE_RECOGNITION, SCENE_FLAGS].map(|word| unsafe { read_volatile(word) });
+        Mode::of_next_picture(number, recognition == 1 && flags & SHAKE_REDUCTION != 0)
+    }
     fn devices(&mut self) -> Devices {
         const UNCACHED: usize = 0x4000_0000;
         /// No picture starts the JPEG decoder.

@@ -1,10 +1,16 @@
 use core::ptr::{null_mut, read_volatile, write_volatile};
 
+use xm1_picture_sequence::Mode;
+
 use crate::record::{Ask, Mark, Notice, RequestId, Return, Setting, State, Word, LIVE_VIEW};
 
 const RECORD: u32 = 0x0152_6a78;
 const MESSAGE_CODE: *const u16 = RECORD as *const u16;
 const BYTE_4E64: *mut u8 = (RECORD + 0x4e64) as *mut u8;
+/// 1 while the scene recognition of SR+ is on.
+const SCENE_RECOGNITION: *const u32 = 0x0091_68d8 as *const u32;
+const SCENE_FLAGS: *const u32 = 0x0091_68e0 as *const u32;
+const SHAKE_REDUCTION: u32 = 1 << 10;
 const MACHINE_20: *mut u16 = 0x0154_5878 as *mut u16;
 
 const SINGLE_PRESS: u32 = 0x206;
@@ -13,6 +19,8 @@ const FULL: u32 = 0x87;
 
 extern "C" {
     fn xm1_stock_notify_with_display(notice: u32, number: u32);
+    /// Refuses the request of the message under way.
+    fn xm1_stock_refuse_request();
     fn xm1_stock_post_notice(notice: u32, number: u32) -> u32;
     /// The number of the request with this code and key that is under way.
     fn xm1_stock_request_number(code: u32, key: u32, with_key: u32) -> u32;
@@ -91,6 +99,11 @@ impl Setting {
 }
 
 pub fn message_code() -> u16 { unsafe { read_volatile(MESSAGE_CODE) } }
+pub fn mode_of_next_picture() -> Mode {
+    let [recognition, flags] = [SCENE_RECOGNITION, SCENE_FLAGS].map(|word| unsafe { read_volatile(word) });
+    Mode::of_next_picture(Setting::Mode.get(), recognition == 1 && flags & SHAKE_REDUCTION != 0)
+}
+pub fn refuse_press() { unsafe { xm1_stock_refuse_request() } }
 pub fn set_byte_4e64() { unsafe { write_volatile(BYTE_4E64, 1) } }
 pub fn enter(state: State) { unsafe { write_volatile(MACHINE_20, state as u16) } }
 pub fn live_view_follows() -> bool { Word::ViewAfter.get() == LIVE_VIEW && Word::PressWithOne.get() == 0 }

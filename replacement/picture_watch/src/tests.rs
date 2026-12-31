@@ -1,6 +1,6 @@
-use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
+use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, Mode, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Mode, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -208,15 +208,27 @@ fn the_interface_sees_a_picture_as_busy_until_it_has_ended_or_is_given_up() {
 #[test]
 fn a_press_in_a_mode_left_out_is_refused_and_the_next_mode_s_is_taken() {
     let mut camera = Camera::new();
-    for number in [25, 26, 29, 30, 31, 32] {
-        camera.task.mode = Mode::from_settings(number);
+    for (number, shake_reduction) in [(25, false), (26, false), (29, false), (30, false), (31, false), (32, false), (1, true)] {
+        camera.task.mode = Mode::of_next_picture(number, shake_reduction);
         assert_eq!((camera.half_press(), camera.press(PICTURE)), (Verdict::ToStock, Verdict::Kept));
         assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
     }
     for number in [0, 1, 24, 27, 33, 36, 44] {
-        camera.task.mode = Mode::from_settings(number);
+        camera.task.mode = Mode::of_next_picture(number, false);
         assert_eq!(camera.press(PICTURE), Verdict::ToStock);
         camera.release();
+    }
+}
+
+#[test]
+fn a_press_of_another_drive_is_refused_while_a_picture_is_under_way() {
+    let mut camera = Camera::new();
+    camera.press(PICTURE);
+    camera.task.single_picture = 2;
+    camera.wait(1);
+    for (code, key) in [(0x207, 0x87), (0x206, 0x9a)] {
+        assert_eq!(camera.receive(code, &[key, 0, 0, 0, 0, 0, NEXT.0]), Verdict::Kept);
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT)]);
     }
 }
 

@@ -1,7 +1,7 @@
 use core::num::NonZeroU16;
 
 use xm1_picture_sequence::{
-    Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
+    Action, Actions, Ending, Fault, File, Input, Limits, Mode, NextName, Notice as SequenceNotice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
 };
 
 use crate::closing::{Closing, ClosingLimits, Order, Shutter};
@@ -129,21 +129,6 @@ pub struct Watch {
     counts: Counts,
 }
 
-/// The dial's position with the scene chosen there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Followed,
-    /// Adv., and two scenes. Stock's machines have branches for them that this unit leaves out.
-    LeftOut,
-}
-
-impl Mode {
-    /// From word 0 of the picture settings.
-    pub const fn from_settings(number: u32) -> Self {
-        if matches!(number, 25 | 26 | 29..=32) { Self::LeftOut } else { Self::Followed }
-    }
-}
-
 /// Machine 20's states before a picture's end in which stock begins the next one.
 const TAKES_A_PRESS_BEFORE_THE_END: [u16; 4] = [11, 12, 15, 17];
 
@@ -212,8 +197,8 @@ impl Watch {
             task.ask_for_restart(Restart::DeviceLost);
         }
         match meaning {
-            Meaning::Pressed(Press::Single | Press::Series | Press::Special, id) if device_lost || task.mode() == Mode::LeftOut => return self.refuse(id, task),
-            Meaning::Pressed(Press::Single, id) if TAKES_A_PRESS_BEFORE_THE_END.contains(&task.state(Machine::SinglePicture)) => return self.refuse(id, task),
+            Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) if device_lost || task.mode() == Mode::LeftOut || self.comes_too_early(press, task) =>
+                return self.refuse(id, task),
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
                 if self.counts.last_press != RECORDED { self.counts.unrecorded_presses = self.counts.unrecorded_presses.saturating_add(1); }
@@ -228,6 +213,11 @@ impl Watch {
             _ => {}
         }
         if self.closing.is_some() { Verdict::Kept } else { Verdict::ToStock }
+    }
+
+    /// Whether stock would begin another picture before the one under way has ended.
+    fn comes_too_early(&self, press: Press, task: &mut impl Task) -> bool {
+        TAKES_A_PRESS_BEFORE_THE_END.contains(&task.state(Machine::SinglePicture)) || press != Press::Single && self.sequence.admits() == Err(Refusal::Busy)
     }
 
     /// Stock's picture stays open after a fault, and until it ends stock refuses the stop. The interface repeats a refused

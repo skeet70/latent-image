@@ -39,6 +39,9 @@ const SHORT_LENS_END: u32 = 0x152c984;
 const PICTURE_SETTINGS: u32 = 0x1529fb4;
 const FILE_LIMIT: u32 = 1_600;
 const SETTINGS: u32 = SCRATCH + 0x3000;
+/// SR+'s scene recognition, and its flags with bit 10 for several exposures.
+const RECOGNITION: u32 = 0x9168d8;
+const SCENE_FLAGS: u32 = 0x9168e0;
 /// Machine 20's words in stock's table, with stock's handlers in this image.
 const TABLE: (u32, u32) = (0xe3bf34, 0xe3c0b0);
 
@@ -72,6 +75,7 @@ enum Step {
     LensMoves([u32; 2]),
     ShortLensEnd(u32),
     Mode(u32),
+    Recognition([u32; 3]),
     /// Stock calls its notice function from another task.
     NoticeFrom(u32, u16, u32),
     ReadRestart,
@@ -170,7 +174,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -227,6 +231,7 @@ impl Guest {
             Step::LensMoves(moves) => put(&*self.cpu, LENS_MOVES[0], moves)?,
             Step::ShortLensEnd(word) => put(&*self.cpu, SHORT_LENS_END, &[*word])?,
             Step::Mode(number) => put(&*self.cpu, SETTINGS, &[*number])?,
+            Step::Recognition(words) => put(&*self.cpu, RECOGNITION, words)?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
             Step::ReadRestart => { let word = words(&*self.cpu, RESTART, 4)?[0]; self.state.get_mut().effects.push(Effect::Restart(word)); }
             Step::ReadBusy => { let word = words(&*self.cpu, BUSY, 4)?[0]; self.state.get_mut().effects.push(Effect::Busy(word)); }
@@ -258,7 +263,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) | Step::NoticeFrom(_, code, number) => vec![Effect::Notice(u32::from(*code), *number)],
-        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) => Vec::new(),
+        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) | Step::Recognition(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
         Step::ReadBusy => vec![Effect::Busy(0)],
@@ -468,6 +473,12 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         }
         modes.push(sound(Step::Message(0x20a, vec![0, 0])));
     }
+    modes.push(sound(Step::Mode(1)));
+    for (words, several) in [([1, 0, 0x2000], false), ([1, 0, 0x400], true), ([0, 0, 0x400], false), ([1, 0, 0x6400], true), ([2, 0, 0x400], false)] {
+        modes.push(sound(Step::Recognition(words)));
+        modes.push(if several { (press(0x2383), vec![notice(REFUSED, 0x2383)]) } else { sound(press(0x2383)) });
+        modes.push(sound(Step::Message(0x20a, vec![0, 0])));
+    }
     all.push(("a press in every mode".into(), modes));
 
     let busy = || (Step::ReadBusy, vec![Effect::Busy(1)]);
@@ -490,6 +501,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     early.extend(events(&[0x1354, 0x135d]));
     for state in 1..=18 {
         let begins_the_next = [11, 12, 15, 17].contains(&state);
+        for (code, key) in [(0x207, 0x87), (0x206, 0x9a)] { early.push((Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2384]), vec![notice(REFUSED, 0x2384)])); }
         early.extend([sound(Step::Machine(20, state)), if begins_the_next { (press(0x2382), vec![notice(REFUSED, 0x2382)]) } else { sound(press(0x2382)) }]);
     }
     early.extend(events(&[0x13a4, 0x136a, 0xac27, 0x9334]));

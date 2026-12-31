@@ -40,6 +40,7 @@ xm1_stock_close_series = 0xdd720c;
 xm1_stock_clear_pictures = 0xdd8600;
 xm1_stock_forget_request = 0xdce1f8;
 xm1_stock_post_notice = 0xdcb6c0;
+xm1_stock_refuse_request = 0xdcb764;
 xm1_stock_forget_request_of = 0xdced58;
 xm1_stock_store_request = 0xdcde04;
 xm1_stock_reset_permission = 0xdd7254;

@@ -10,6 +10,7 @@ xm1_rust_rlib(
     crate_name = "xm1_picture_machine",
     data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
     out = "arm/libxm1_picture_machine.rlib",
+    rlib_deps = {"xm1_picture_sequence": "//replacement/picture_sequence:arm"},
 )
 
 rust_source_boundary_test(

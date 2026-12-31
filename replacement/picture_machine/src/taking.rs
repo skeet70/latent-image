@@ -1,4 +1,6 @@
 //! From the full press to the raw frame's end mark: machine 20's states 0, 2 and 3.
+use xm1_picture_sequence::Mode;
+
 use crate::record::{Ask, Notice, RequestId, Return, Setting, State, Word, SCENE_RECOGNITION};
 use crate::{permission, stock, Outcome};
 
@@ -7,6 +9,10 @@ const WAITS_FOR_HALF_PRESS: u32 = 0x40;
 
 /// Event 1, state 0.
 pub fn requested() -> Outcome {
+    if stock::mode_of_next_picture() == Mode::LeftOut {
+        stock::refuse_press();
+        return 0;
+    }
     if stock::message_code() == FULL_PRESS { stock::store_request(); }
     stock::reset_permission();
     stock::clear_development();

@@ -1,6 +1,6 @@
 //! Each of our handlers for machine 20 against stock's own bytes for it, on the same memory and with the same answers
 //! from the functions they call, and then with one-word faults in ours.
-use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
+use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_replay::{files::{read, sha256, write}, linked_unit::{Elf, Fault, fault}, replay::{UNDEFINED, get, on_threads, put, set, words}};
 use serde::Serialize;
@@ -21,11 +21,15 @@ const RECORD_BYTES: usize = 0x10000;
 const STATES: u32 = 0x1545790;
 const STATES_BYTES: usize = 0x180;
 const PICTURE: u32 = 0xc;
-/// The word with machine 20's state in its lower half.
-const MACHINE_20: u32 = 0x1545878;
 const SETTINGS: [u32; 4] = [SCRATCH + 0x8000, SCRATCH + 0x8200, SCRATCH + 0x8400, SCRATCH + 0x8600];
 /// Of each settings block: the mode, and the words at `0x7c` and `0xfc`.
 const SETTING_VALUES: [[u32; 3]; 4] = [[1, 3, 0], [34, 4, 1], [35, 5, 2], [1, 6, 2]];
+/// Settings blocks with a mode that our request handler refuses.
+const LEFT_OUT: [u32; 6] = [SCRATCH + 0x8800, SCRATCH + 0x8a00, SCRATCH + 0x8c00, SCRATCH + 0x8e00, SCRATCH + 0x9000, SCRATCH + 0x9200];
+const LEFT_OUT_MODES: [u32; 6] = [25, 26, 29, 30, 31, 32];
+/// The scene recognition of SR+ is on, and its flags. Bit 10 asks for several exposures. Offsets from the task's memory.
+const RECOGNITION: u32 = 0x9168d8u32.wrapping_sub(RECORD);
+const FLAGS: u32 = 0x9168e0u32.wrapping_sub(RECORD);
 
 #[derive(Clone, Copy)]
 enum Argument {
@@ -37,7 +41,7 @@ enum Argument {
 }
 use Argument::{Reads, Value, Writes};
 struct Callee { at: u32, arguments: &'static [Argument] }
-const CALLEES: [Callee; 66] = [
+const CALLEES: [Callee; 67] = [
     Callee { at: 0xdce40c, arguments: &[Value; 3] },
     Callee { at: 0xdd6a74, arguments: &[Value; 2] },
     Callee { at: 0xde9ed0, arguments: &[Value; 2] },
@@ -67,6 +71,7 @@ const CALLEES: [Callee; 66] = [
     Callee { at: 0xdd8600, arguments: &[] },
     Callee { at: 0xdce1f8, arguments: &[Value] },
     Callee { at: 0xdcb6c0, arguments: &[Value; 2] },
+    Callee { at: REFUSE, arguments: &[] },
     Callee { at: 0xdced58, arguments: &[Value; 2] },
     Callee { at: 0xdcde04, arguments: &[] },
     Callee { at: 0xdd7254, arguments: &[] },
@@ -105,6 +110,8 @@ const CALLEES: [Callee; 66] = [
     Callee { at: EMPTY[1], arguments: &[] },
     Callee { at: FILL, arguments: &[] },
 ];
+/// Refuses the request of the message under way with `0x838`.
+const REFUSE: u32 = 0xdcb764;
 /// They only return.
 const EMPTY: [u32; 2] = [0xdcb634, 0xdd0978];
 /// Stock fills its buffers with it.
@@ -136,6 +143,9 @@ const PERMITTED: Cell = Cell { offset: 0x452c, values: &[0, 1, 2] };
 const WORD_4E60: Cell = Cell { offset: 0x4e60, values: &[0, 1, 1, 2] };
 const OUTCOME: Cell = Cell { offset: 0x453c, values: &[0, 1, 2, 8] };
 
+const REQUESTED: u32 = 0xe3bf44;
+const WITH_LEFT_OUT: [u32; 14] = [SETTINGS[0], SETTINGS[1], SETTINGS[2], SETTINGS[3], SETTINGS[0], SETTINGS[1], SETTINGS[2], SETTINGS[3], LEFT_OUT[0], LEFT_OUT[1], LEFT_OUT[2], LEFT_OUT[3], LEFT_OUT[4], LEFT_OUT[5]];
+
 const HANDLERS: [Handler; 23] = [
     Handler { name: "waiting", table: 0xe3bf40, stock: (0xe1356c, 0xe1357c), cells: &[], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
     Handler { name: "next development with live view", table: 0xe3bfd4, stock: (0xe16fb4, 0xe171ec), cells: &[NUMBER, PERMIT_MODE, PERMITTED, PERMIT_OPEN, MACHINE_3_ANSWER, MACHINE_3_STEP], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
@@ -145,9 +155,10 @@ const HANDLERS: [Handler; 23] = [
     Handler { name: "end after free space", table: 0xe3c030, stock: (0xe18564, 0xe18650), cells: &[MODE, Cell { offset: 0x4c9c, values: &[0x2381, 0x2382] }, OUTCOME], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[(0xe18598, 0xe185e0)] },
     Handler { name: "machine 3 with live view", table: 0xe3c0a8, stock: (0xe1bac4, 0xe1bb40), cells: &[MACHINE_3_ANSWER, PERMITTED, EVENT_NUMBER], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
     Handler { name: "end after machine 3", table: 0xe3c0ac, stock: (0xe1bb40, 0xe1bcc0), cells: &[MODE, FREE_SPACE_KNOWN, WORD_4CB4, WORD_4E60, OUTCOME], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[(0xe1bbcc, 0xe1bc14)] },
-    Handler { name: "requested", table: 0xe3bf44, stock: (0xe1357c, 0xe1399c), cells: &[
+    Handler { name: "requested", table: REQUESTED, stock: (0xe1357c, 0xe1399c), cells: &[
         Cell { offset: 0, values: &[0x206, 0x0377_0206, 0x207] }, MODE, Cell { offset: 0x1a0, values: &[0, 0x40, 0xffff_ffbf, 0xffff_ffff] }, Cell { offset: 0x3d60, values: &[0, 1, 2] },
-        VIEW_AFTER, Cell { offset: 0x35ec, values: &[0, 4, 0xffff_fffb] }, SETTINGS_ADDRESS,
+        VIEW_AFTER, Cell { offset: 0x35ec, values: &[0, 4, 0xffff_fffb] }, Cell { offset: SETTINGS_ADDRESS.offset, values: &WITH_LEFT_OUT },
+        Cell { offset: RECOGNITION, values: &[0, 1, 1, 2] }, Cell { offset: FLAGS, values: &[0, 0, 0x2000, 0x400] },
     ], results: &[0, 1, 1, 2, 0x2381],
         // Mode 31, and modes 30 and 31 on both ways to the exposure.
         left_out: &[(0xe135c4, 0xe135dc), (0xe137d4, 0xe137dc), (0xe13904, 0xe1390c)] },
@@ -201,11 +212,11 @@ const RUNS_FOR_EACH_CELL: u32 = 600;
 struct Case { seed: u32, cells: Vec<(u32, u32)>, answers: Vec<u32>, output: u32, change: Option<(usize, u32, u32)> }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Call { at: u32, arguments: Vec<u32>, cells: Vec<u32> }
+enum Step { Call { at: u32, arguments: Vec<u32> }, Store { at: u32, bytes: u32, value: u32 } }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen { result: u32, calls: Vec<Call>, record: Vec<u32>, states: Vec<u32> }
+struct Seen { result: u32, steps: Vec<Step>, record: Vec<u32>, states: Vec<u32> }
 
-struct State { case: Case, watched: Vec<u32>, calls: Vec<Call>, executed: BTreeSet<u32>, lowest: u32, failure: Option<String> }
+struct State { case: Case, calls: usize, steps: Vec<Step>, executed: BTreeSet<u32>, lowest: u32, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _context: Box<Context>, _ram: Backing }
@@ -219,7 +230,7 @@ fn filler(seed: u32, at: u32) -> u32 { (at ^ seed).wrapping_mul(0x9e37_79b1) | 0
 
 fn call(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
     let callee = CALLEES.iter().find(|callee| callee.at == at).ok_or("no such callee")?;
-    let index = state.calls.len();
+    let index = state.calls;
     if at == FILL {
         let [address, byte, bytes] = [0, 1, 2].map(|register| get(cpu, arm::CORE[register]));
         let (address, bytes) = (address?, bytes?);
@@ -236,9 +247,9 @@ fn call(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
                 Writes(count) => put(cpu, value, &(0..count).map(|word| if word == 0 { state.case.output } else { filler(state.case.seed, word as u32) }).collect::<Vec<_>>())?,
             }
         }
-        let cells = state.watched.iter().map(|address| Ok(words(cpu, *address, 4)?[0])).collect::<Result<_>>()?;
-        if let Some((_, offset, value)) = state.case.change.filter(|(when, ..)| *when == index) { put(cpu, RECORD + offset, &[value])?; }
-        state.calls.push(Call { at, arguments, cells });
+        if let Some((_, offset, value)) = state.case.change.filter(|(when, ..)| *when == index) { put(cpu, RECORD.wrapping_add(offset), &[value])?; }
+        state.steps.push(Step::Call { at, arguments });
+        state.calls += 1;
     }
     set(cpu, arm::CORE[0], state.case.answers[index % state.case.answers.len()])?;
     for register in [1, 2, 3, 12] { set(cpu, arm::CORE[register], 0x7700 + register as u32)?; }
@@ -248,6 +259,10 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
     let done = if address as u32 == END { cpu.stop() } else { call(cpu, state, address as u32) };
     if let Err(error) = done { state.failure.get_or_insert(error); let _ = cpu.stop(); }
+}
+unsafe fn memory(access: Access, address: u64, bytes: i32, value: i64, data: *mut c_void) {
+    let (_, state) = unsafe { parts(data) };
+    if access == Access::Write { state.steps.push(Step::Store { at: address as u32, bytes: bytes as u32, value: value as u32 }); }
 }
 unsafe fn trace(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state) = unsafe { parts(data) };
@@ -271,7 +286,7 @@ impl Guest {
         unsafe { cpu.map_backing(0, RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? };
         cpu.map_zeroed(u64::from(SCRATCH), 0x20000, 7)?;
         let case = Case { seed: 0, cells: Vec::new(), answers: vec![0], output: 0, change: None };
-        let state = Box::new(UnsafeCell::new(State { case, watched: Vec::new(), calls: Vec::new(), executed: BTreeSet::new(), lowest: STACK, failure: None }));
+        let state = Box::new(UnsafeCell::new(State { case, calls: 0, steps: Vec::new(), executed: BTreeSet::new(), lowest: STACK, failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
         // A call that is not declared in `CALLEES` stops the run.
@@ -291,25 +306,28 @@ impl Guest {
                 put(&*cpu, at, &[RETURN])?;
                 cpu.install_hook(Hook::Instruction { callback: stub, data, range: HookRange::Inclusive { begin: u64::from(at), end: u64::from(at) } })?;
             }
+            for (start, bytes) in [(RECORD, RECORD_BYTES), (STATES, STATES_BYTES)] {
+                cpu.install_hook(Hook::Memory { callback: memory, data, read: false, write: true, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(start) + bytes as u64 - 1 } })?;
+            }
             for (start, end) in traced {
                 cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })?;
             }
         }
+        for (address, mode) in LEFT_OUT.into_iter().zip(LEFT_OUT_MODES) { put(&*cpu, address, &[mode])?; }
         for (address, values) in SETTINGS.into_iter().zip(SETTING_VALUES) {
             for (offset, value) in [0, 0x7c, 0xfc].into_iter().zip(values) { put(&*cpu, address + offset, &[value])?; }
         }
         if let Some((address, word)) = mutation { put(&*cpu, address, &[word])?; }
         Ok(Self { cpu, state, _context: context, _ram: ram })
     }
-    fn run(&mut self, entry: u32, handler: &Handler, case: &Case) -> Result<Seen> {
+    fn run(&mut self, entry: u32, case: &Case) -> Result<Seen> {
         let cpu = &*self.cpu;
-        for (start, bytes) in [(RECORD, RECORD_BYTES), (STATES, STATES_BYTES)] {
-            put(cpu, start, &(0..bytes as u32 / 4).map(|index| filler(case.seed, start + 4 * index)).collect::<Vec<_>>())?;
-        }
-        for (offset, value) in &case.cells { put(cpu, RECORD + offset, &[*value])?; }
+        let (record, states) = untouched(case);
+        put(cpu, RECORD, &record)?;
+        put(cpu, STATES, &states)?;
+        for (offset, value) in case.cells.iter().filter(|(offset, _)| *offset >= RECORD_BYTES as u32) { put(cpu, RECORD.wrapping_add(*offset), &[*value])?; }
         let state = self.state.get_mut();
-        (state.case, state.calls) = (case.clone(), Vec::new());
-        state.watched = handler.cells.iter().map(|cell| cell.offset).chain(WRITTEN).map(|offset| RECORD + offset).chain([MACHINE_20]).collect();
+        (state.case, state.calls, state.steps) = (case.clone(), 0, Vec::new());
         set(cpu, arm::CPSR, 0x13)?;
         for register in 0..13 { set(cpu, arm::CORE[register], 0x4b00 + register as u32)?; }
         for (register, value) in [(13, STACK), (14, END)] { set(cpu, arm::CORE[register], value)?; }
@@ -320,11 +338,23 @@ impl Guest {
         if get(cpu, arm::PC)? != END { return Err("does not return".into()); }
         for register in 4..12 { if get(cpu, arm::CORE[register])? != 0x4b00 + register as u32 { return Err(format!("changes r{register}")); } }
         if get(cpu, arm::CORE[13])? != STACK { return Err("moves the stack".into()); }
-        Ok(Seen { result: get(cpu, arm::CORE[0])?, calls: std::mem::take(&mut state.calls), record: words(cpu, RECORD, RECORD_BYTES)?, states: words(cpu, STATES, STATES_BYTES)? })
+        Ok(Seen { result: get(cpu, arm::CORE[0])?, steps: std::mem::take(&mut state.steps), record: words(cpu, RECORD, RECORD_BYTES)?, states: words(cpu, STATES, STATES_BYTES)? })
     }
 }
-/// Looked at before each call, beside the handler's cells.
-const WRITTEN: [u32; 21] = [0x35ec, 0x3d4c, 0x3e98, 0x3eb0, 0x3ec4, 0x452c, 0x4530, 0x45b0, 0x45b8, 0x4c98, 0x4cbc, 0x4cc4, 0x4cc8, 0x4cd4, 0x4e58, 0x4e5c, 0x4e64, 0x4e8c, 0x4e9c, 0x4ea0, 0x4ea4];
+
+/// Our request handler refuses these before it does anything else. Stock takes them on ways that ours does not have.
+fn refused(handler: &Handler, case: &Case) -> bool {
+    let value = |offset| case.cells.iter().find(|(cell, _)| *cell == offset).map(|(_, value)| *value);
+    handler.table == REQUESTED && (value(SETTINGS_ADDRESS.offset).is_some_and(|address| LEFT_OUT.contains(&address)) || value(RECOGNITION) == Some(1) && value(FLAGS).is_some_and(|flags| flags & 0x400 != 0))
+}
+
+/// The task's memory and the machines' states as a case begins.
+fn untouched(case: &Case) -> (Vec<u32>, Vec<u32>) {
+    let fill = |start: u32, bytes: usize| (0..bytes as u32 / 4).map(|index| filler(case.seed, start + 4 * index)).collect::<Vec<_>>();
+    let mut record = fill(RECORD, RECORD_BYTES);
+    for (offset, value) in &case.cells { if let Some(word) = record.get_mut(*offset as usize / 4) { *word = *value; } }
+    (record, fill(STATES, STATES_BYTES))
+}
 
 fn cases(handler: &Handler) -> Vec<Case> {
     let mut random = Random(0x2026_0104);
@@ -350,16 +380,25 @@ fn compare(image: &[u8], sections: &[(u32, Vec<u8>)], handler: &Handler, entry: 
     let cases = cases(handler);
     let mut row = Row { name: handler.name, runs: cases.len(), ..Row::default() };
     let mut reference = Vec::new();
-    for case in &cases { reference.push(stock.run(handler.stock.0, handler, case).map_err(|error| format!("stock's {}: {error}", handler.name))?); }
+    for case in &cases {
+        let mut seen = stock.run(handler.stock.0, case).map_err(|error| format!("stock's {}: {error}", handler.name))?;
+        if refused(handler, case) {
+            let (mut record, states) = untouched(case);
+            // The refusal is call 0, and a case may let it change a word.
+            if let Some((0, offset, value)) = case.change { if let Some(word) = record.get_mut(offset as usize / 4) { *word = value; } }
+            seen = Seen { result: 0, steps: vec![Step::Call { at: REFUSE, arguments: Vec::new() }], record, states };
+        }
+        reference.push(seen);
+    }
     let executed = std::mem::take(&mut stock.state.get_mut().executed);
     let within = |at: &u32, ranges: &[(u32, u32)]| ranges.iter().any(|(start, end)| (start..end).contains(&at));
     // What follows a function's return is a constant.
     let last = executed.last().copied().unwrap_or(0);
     (row.stock_words, row.stock_not_run) = (executed.len(), (handler.stock.0..last).step_by(4).filter(|at| !executed.contains(at) && !within(at, handler.left_out)).collect());
     for (case, stock) in cases.iter().zip(&reference) {
-        match guest.run(entry, handler, case) {
+        match guest.run(entry, case) {
             Ok(ours) if ours == *stock => {}
-            Ok(ours) => { row.failure = Some(format!("{:x?} {:x?}: {:x?} {:x?}, stock {:x?} {:x?}, record equal {}", case.cells, case.change, ours.result, ours.calls, stock.result, stock.calls, ours.record == stock.record)); return Ok(row); }
+            Ok(ours) => { row.failure = Some(format!("{:x?} {:x?}: {:x?} {:x?}, stock {:x?} {:x?}, record equal {}", case.cells, case.change, ours.result, ours.steps, stock.result, stock.steps, ours.record == stock.record)); return Ok(row); }
             Err(error) => { row.failure = Some(error); return Ok(row); }
         }
     }
@@ -369,7 +408,7 @@ fn compare(image: &[u8], sections: &[(u32, Vec<u8>)], handler: &Handler, entry: 
     row.faults = faults.len();
     let survivors = on_threads(faults.len(), |index| -> Result<bool> {
         let mut guest = Guest::open(Code::Ours(sections), Some((faults[index].0, faults[index].2)))?;
-        Ok(cases.iter().zip(&reference).all(|(case, stock)| guest.run(entry, handler, case).as_ref() == Ok(stock)))
+        Ok(cases.iter().zip(&reference).all(|(case, stock)| guest.run(entry, case).as_ref() == Ok(stock)))
     });
     for ((address, fault, _), survives) in faults.into_iter().zip(survivors) { if survives? { row.missed.push(Missed { address, fault }); } }
     Ok(row)

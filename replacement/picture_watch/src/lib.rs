@@ -14,4 +14,4 @@ mod watch;
 
 pub use closing::{Closing, ClosingLimits, ClosingOutlastsFaultPath, Order, Part, Route, Shutter};
 pub use message::{Meaning, Message, Press};
-pub use watch::{Counts, Devices, Machine, Mode, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+pub use watch::{Counts, Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
