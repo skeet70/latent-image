@@ -138,7 +138,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|kd4b] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|log|kd4b] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
   , "--no-photo: PLAY on a card no photo comes from, 20 s, the USB read, 60 s more; no-photo.json holds the screen and the trigger at each step, and the photo's findings fail."
