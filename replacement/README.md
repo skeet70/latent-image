@@ -1476,14 +1476,6 @@ Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec03
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
 
-<!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
-
-E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150: A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.
-
-Scope: FujiMod on emulator-only FFBOOT cb6fe9f620c6fbe15278f5c7b1e42a279bfc5f8842a2ea6694328c522c533380. Ordinary PLAY on Task4 posts the two page requests; the Rust worker on Task28 uses the mounted removable device. The observed SD commands read 8 sectors each at LBAs 65776 and 65784. Preparation verifies both FAT copies and exclusive cluster ownership of a fixed-length root file. The same PLAY photograph matches stock. The ordinary file-service image regenerates byte for byte without the probe.
-
-<!-- /evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
-
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
@@ -1867,22 +1859,6 @@ Scope: Canonical X-M1 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102
 
 <!-- /evidence-record E-XM1-ROOT-ONLY-TRACE-NATIVE-150 -->
 
-<!-- evidence-record E-XM1-ROOT-REGISTRATION-SD-150 -->
-
-E-XM1-ROOT-REGISTRATION-SD-150: The stock-first Root104 registration probe matches the unmodified stock call result in native FujiMod: retained status 0 and immediate token 30001. The probe records entry and return at core-0 tick 0 and 0, restores the original caller stack, and reaches unchanged detached shooting. Its exact header and 32-byte result match across one vendor pass with 11 reads and unchanged modeled SD and NAND.
-
-Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact synthetic FFBOOT 816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693, stock records, kernels, Root caller and callback service. The fixed image contains only a one-call observer with a 24-byte owned stack bound and the existing bank reservation. A second bridge observes all 6 core-0 record stores, with no header writes, Intent before retained entry and Returned before the first observed modeled charger entry. The isolated controls preserve a create-refused result of -41 with token -1, a start-refused result of -5 with token 30001, and an intent-only stop with no reported return. The two-window plan separately passes offline rehearsal.
-
-<!-- /evidence-record E-XM1-ROOT-REGISTRATION-SD-150 -->
-
-<!-- evidence-record E-XM1-ROOT-OWNED-REGISTRATION-SD-150 -->
-
-E-XM1-ROOT-OWNED-REGISTRATION-SD-150: The stock-first native SD image with the owned app callback unit gives Root104 the same registration status 0 and immediate token 30001 as stock. It calls the retained cyclic allocator and starter for ID 0x10040. After Root returns, 173 owned slot-64 dispatch entries pair with the retained guard callback on the same core and IRQ frame.
-
-Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and exact synthetic FFBOOT f30e36f5106082246873031f91110b5fff2de48bc42b3d8649ee5df20befd35f using callback artifact c815915b8e5107ba42da76206806cce81c0655a7cb1c68e3af1fc09bc540b0c6. Only the app callback carriers change beyond the earlier registration probe and reservation. The six probe stores, two record aliases and exact linked carrier bytes are verified with one 11-window USB pass. Detached shooting matches stock and neither medium changes. The standalone linked app oracle passes 13 cases including create and start refusal, token reuse and wrap, and unregister boundaries. The delivery comparator refuses omitted callbacks and wrong return addresses.
-
-<!-- /evidence-record E-XM1-ROOT-OWNED-REGISTRATION-SD-150 -->
-
 <!-- evidence-record E-XM1-ROOT-GUARDED-REGISTRATION-SD-150 -->
 
 E-XM1-ROOT-GUARDED-REGISTRATION-SD-150: The guarded owned-registration SD image completes the same normal shooting and 11-window vendor read in FujiMod. The CPU trace records 2 calls returning zero through the preloaded charger leaf, 2 charger latch deassertion writes, and no observed slot-3 program or enable attempts. Registration returns 0 with token 30001.
@@ -1890,14 +1866,6 @@ E-XM1-ROOT-GUARDED-REGISTRATION-SD-150: The guarded owned-registration SD image 
 Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact FFBOOT 3033bc2cd83a1d32bb2c47685f97f10b799cbda46f310938e4b00ed84230ce60, guarded stock base identity 27e832ae78c1771795d561b5ca750c5f326b7bb012ec1843cc69239516011633. Compared with the unguarded owned-registration image, only the two charger leaf words and four-byte bank build ID differ; the 10 known direct call sites are unchanged. The ROM loads the guard before application execution, the memory observer sees it unchanged through Finish, and the vendor pass reads back the exact leaf. Stock status-check and charger-stop paths are retained. The separate CPU peripheral-store census covers the modeled GPIO and slot-3 destinations; SD and NAND are unchanged.
 
 <!-- /evidence-record E-XM1-ROOT-GUARDED-REGISTRATION-SD-150 -->
-
-<!-- evidence-record E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150 -->
-
-E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150: The guarded stock-first native SD image replaces registration for the Root104 caller alone. The fixed-bank Rust registration returns status 0 and token 30001, and the retained cyclic service receives ID 0x10040. The retained dispatcher pairs 173 slot-64 invocations with the stock Root guard callback, and 5 later calls to the stock registration entry still occur.
-
-Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact FFBOOT d7dc00b8b3a25db90cc0457da0f7a8e27dd12dea1eed0d31820c8b2f54aa495e. All stock registration, unregister and dispatch entry bytes are unchanged. The 928-byte fixed bank publishes the observed lane with 6 attributed stores. The mixed owned-to-stock registry, five creation words, later stock slot selection, detached shooting and 11 readback windows pass. The same preloaded charger guard returns zero to 2 requests, with no observed slot-3 program or enable attempt. Neither modeled medium changes. The two-window candidate plan separately passes offline rehearsal.
-
-<!-- /evidence-record E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150 -->
 
 <!-- evidence-record E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150 -->
 
