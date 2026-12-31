@@ -3438,8 +3438,8 @@ stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twi
   requireCore1Witness bootPath
   stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] [] (const (Right [])) (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
 
--- | The interface for the camera, on the parent with this digest. Refused besides: a control image, one whose core 1 has no
--- owned fault report, and one that takes no pictures.
+-- | The interface for the camera. The digest is the caller's, against a wrong file. Refused besides: a control image, one
+-- whose core 1 has no owned fault report, and one that takes no pictures on a camera.
 stageColdUiInterfaceCamera :: String -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUiInterfaceCamera parentDigest elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
@@ -3447,7 +3447,7 @@ stageColdUiInterfaceCamera parentDigest elfPath bootPath sysPath twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   H.ensure (sha parent == parentDigest) "the parent is not the one with the given digest"
   requireCore1Witness bootPath
-  H.ensure (UiUnits.takesPictures parent) "the parent takes no pictures"
+  H.ensure (UiUnits.capture parent `elem` map Just [UiUnits.StockCapture, UiUnits.OwnedCapture]) "the parent takes no pictures on a camera"
   stageInPlace "cold-ui-interface-sd.json" ["elf_sha256" .= sha linked] (UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
 -- | The interface (`stageColdUiInterface`) and traps over the code of stock's screens that nothing enters while it is up
@@ -3505,9 +3505,9 @@ newtype LinkedUnits = LinkedUnits [String]
 instance FromJSON LinkedUnits where
   parseJSON = withObject "receipt" $ \o -> LinkedUnits <$> (o .: "links" >>= mapM (withObject "link" (.: "unit")))
 
--- | The rung below in the fourth composition, `Devices/rungs/keys1`.
+-- | The rung below in the fourth composition, `FaultPath/bundles/calc5-171e3204`.
 uiMeasureParent :: String
-uiMeasureParent = "50126ffa1664fafda4f3013880d0d59d762e725288f55a3a8258fcad741678b6"
+uiMeasureParent = "171e3204a95154464426204f714d7a427b5b887ed821bdca8c406a08cb4b0f96"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
