@@ -1,7 +1,10 @@
 ENTRY(xm1_playback_task_dispatch)
+EXTERN(xm1_player_command xm1_player_state)
 player_stock_dispatch = 0x0120b778;
 player_post = 0x0121a73c;
 player_notify = 0x0072b680;
+player_send = 0x0072503c;
+player_find = 0x0070f8b8;
 player_open = 0x0071c648;
 player_position = 0x0071c8d8;
 player_read = 0x0071c6fc;
@@ -50,6 +53,8 @@ SECTIONS {
   .call 0x012154b0 : { KEEP(*(.text.playback_task_call)) }
   /* In the Wi-Fi code that CL1 closes. The image has loaded before stock's playback task first receives. */
   .body 0x012e0000 : { *(.text*) *(.rodata*) *(.data*) *(.bss*) *(COMMON) }
+  /* The owned interface reads this place: Player/contract-ui3.md. */
+  .player_state 0x012eff00 : { KEEP(*(.player_state)) }
   .lost_devices 0x012efff0 : { LONG(0) }
   .symtab 0 : { *(.symtab) }
   .strtab 0 : { *(.strtab) }
@@ -57,4 +62,4 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 ASSERT(SIZEOF(.call) == 4, "the changed call is missing")
-ASSERT(ADDR(.body) + SIZEOF(.body) <= ADDR(.lost_devices), "the player leaves its place")
+ASSERT(ADDR(.body) + SIZEOF(.body) <= ADDR(.player_state), "the player leaves its place")

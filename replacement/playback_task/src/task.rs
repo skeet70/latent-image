@@ -1,11 +1,13 @@
 //! The player on stock's queue 4: which messages it takes, and what each of its requests becomes.
 
 use xm1_player::border::Frame;
+use xm1_player::measure::MeasuredArea;
 use xm1_player::photo_file::{PhotoFile, Sampling, HEAD_BYTES};
 use xm1_player::pieces::{Piece, PieceKind};
 use xm1_player::request::EdgeCompletion;
-use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, Lost, PictureId, Player, ReadFailure, Report, RequestNumber};
-use xm1_player::view::{Display, Step};
+use crate::own::{Command as OwnCommand, Name, Numbered, Reason, Screen, State};
+use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, Lost, Page, PictureId, Player, ReadFailure, Report, RequestNumber};
+use xm1_player::view::{Display, Grid, Step};
 use xm1_player::zoom::{Direction, Zoom};
 use xm1_player::{BusAddress, Orientation, ScaleRequest, Size};
 
@@ -46,6 +48,7 @@ pub enum ZoomKey {
 
 /// What the interface draws beside a zoomed picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
 pub struct ZoomMarks {
     /// 0 for the whole photo.
     pub level: u8,
@@ -56,6 +59,7 @@ pub struct ZoomMarks {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileAnswer {
+    Found,
     Opened(FileHandle),
     Positioned,
     Read,
@@ -65,6 +69,11 @@ pub enum FileAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     Show(Tag, View),
+    /// From the owned interface.
+    Own(Numbered),
+    /// Stock's interface enters playback.
+    Enter,
+    Leave,
     /// Choosing a picture. Stock reads its record while ours may still draw.
     Choose,
     OtherCommand,
@@ -109,6 +118,13 @@ pub trait Port {
     /// `None` for an output the player does not know.
     fn display(&self) -> Option<Display>;
     fn on_display(&self) -> DisplayBuffer;
+    fn pictures(&self) -> u32;
+    /// The place and the name of the picture that stock has chosen.
+    fn chosen(&self) -> (u32, Name);
+    /// Looks for the picture at a place. Its path is then the one that `open` uses. A chosen one is stock's choice too.
+    fn find(&mut self, place: u32, choose: bool);
+    /// The place and the name of what `find` found.
+    fn found(&mut self) -> (u32, Name);
     /// Keeps the path of the picture that stock has chosen.
     fn keep_chosen_path(&mut self);
     /// Makes the kept path the one that `open` uses.
@@ -138,7 +154,12 @@ pub trait Port {
     fn frame(&mut self, memory: BusAddress, frame: &Frame);
 
     fn show(&mut self, buffer: BusAddress);
+    /// Counts the levels and marks the blown pairs; gives the place of both.
+    fn measure(&mut self, memory: BusAddress, area: &MeasuredArea) -> u32;
+
     fn zoom_marks(&mut self, marks: ZoomMarks);
+    /// Shows the state to the owned interface and wakes it.
+    fn publish(&mut self, state: &State);
     fn notify(&mut self, notice: Notice);
 }
 
@@ -169,6 +190,7 @@ impl Part {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reading {
+    Finding,
     Opening,
     Positioning(FileHandle),
     Reading(FileHandle),
@@ -199,7 +221,16 @@ enum Seat {
 pub struct Task {
     player: Player,
     seat: Seat,
-    tag: Tag,
+    /// Stock's interface waits for the notice with this tag.
+    owed: Option<Tag>,
+    /// Between stock's entry and exit.
+    entered: bool,
+    /// The owned interface has taken over.
+    own: bool,
+    state: State,
+    published: State,
+    grid: Option<Grid>,
+    names: [Name; Grid::Hundred.cells() as usize],
     picture: PictureId,
     file_bytes: u32,
     photo: Option<PhotoFile>,
@@ -211,9 +242,13 @@ pub struct Task {
     reset: Option<RequestNumber>,
     starts: u32,
     dropped: u32,
+    stock_shows: u32,
 }
 
-fn reset_done(request: RequestNumber, device: Device, port: &impl Port) -> Event<'static> {
+/// Marks the number of a picture that the owned interface chose by its place.
+const OWN: u32 = 1 << 31;
+
+fn reset_done(request: RequestNumber, device: Device, port: &impl Port) -> Event {
     Event::Answer(request, Answer::Reset(if port.lost(device) { Err(Lost) } else { Ok(()) }))
 }
 
@@ -222,7 +257,13 @@ impl Task {
         Self {
             player: Player::new(Display::Standard),
             seat: Seat::Stock,
-            tag: Tag(0),
+            owed: None,
+            entered: false,
+            own: false,
+            state: State::NOTHING,
+            published: State::NOTHING,
+            grid: None,
+            names: [Name::NONE; Grid::Hundred.cells() as usize],
             picture: PictureId(0),
             file_bytes: 0,
             photo: None,
@@ -233,6 +274,7 @@ impl Task {
             reset: None,
             starts: 0,
             dropped: 0,
+            stock_shows: 0,
         }
     }
 
@@ -242,7 +284,32 @@ impl Task {
     }
 
     pub fn handle(&mut self, message: Message, port: &mut impl Port) -> Verdict {
+        let verdict = self.take(message, port);
+        if self.own && self.state != self.published {
+            self.published = self.state;
+            port.publish(&self.state);
+        }
+        verdict
+    }
+
+    fn take(&mut self, message: Message, port: &mut impl Port) -> Verdict {
         match message {
+            Message::Own(Numbered(number, command)) => {
+                if self.entered && self.seat != Seat::Leaving {
+                    self.obey(number, command, port);
+                } else {
+                    self.dropped = self.dropped.saturating_add(1);
+                }
+                Verdict::Ours
+            }
+            Message::Enter => {
+                self.entered = true;
+                self.leave(port)
+            }
+            Message::Leave => {
+                self.entered = false;
+                self.leave(port)
+            }
             Message::Show(_, View::OnePicture | View::Zoom(_)) if self.seat == Seat::Leaving => Verdict::Later,
             Message::Show(tag, View::OnePicture) => match port.display() {
                 Some(display) => {
@@ -252,7 +319,7 @@ impl Task {
                 None => self.leave(port),
             },
             Message::Show(tag, View::Zoom(key)) if self.seat == Seat::Ours => {
-                self.zoom(tag, key, port);
+                self.zoom_for_stock(tag, key, port);
                 Verdict::Ours
             }
             // Stock's own views would wait for a lost device without a limit.
@@ -274,22 +341,89 @@ impl Task {
 
     fn show(&mut self, tag: Tag, display: Display, port: &mut impl Port) {
         port.keep_chosen_path();
-        self.tag = tag;
-        self.picture = PictureId(self.picture.0.wrapping_add(1));
+        self.owed = Some(tag);
+        self.grid = None;
+        (self.state.place, self.state.name) = port.chosen();
+        self.sit(display, port);
+        self.stock_shows = self.stock_shows.wrapping_add(1) & !OWN;
+        self.picture = PictureId(self.stock_shows);
+        self.run(Event::Command(Command::Show(self.picture)), port);
+    }
+
+    fn sit(&mut self, display: Display, port: &mut impl Port) {
         if self.seat == Seat::Stock {
             self.player.enter(display, port.on_display());
             self.seat = Seat::Ours;
         } else {
             self.run(Event::Command(Command::Output(display)), port);
         }
+    }
+
+    fn obey(&mut self, number: Tag, command: OwnCommand, port: &mut impl Port) {
+        // Stock's interface would wait for a picture that nobody shows any more.
+        if let Some(tag) = self.owed.take() {
+            port.notify(Notice::Done(tag));
+        }
+        self.own = true;
+        self.state.command = number.0;
+        self.state.pictures = port.pictures();
+        let Some(display) = port.display() else { return };
+        self.sit(display, port);
+        let Some(last) = self.state.pictures.checked_sub(1) else {
+            self.state = State { command: number.0, screen: Screen::NoPictures, ..State::NOTHING };
+            return;
+        };
+        let place = self.state.place.min(last);
+        match (command, self.grid) {
+            (OwnCommand::Page(grid, steps), _) | (OwnCommand::Step(steps), Some(grid)) => {
+                self.page(grid, place.saturating_add_signed(steps).min(last), port);
+            }
+            (OwnCommand::Step(steps), None) => {
+                let pictures = i64::from(self.state.pictures);
+                self.single((i64::from(place) + i64::from(steps)).rem_euclid(pictures) as u32, port);
+            }
+            (OwnCommand::Single, Some(_)) => self.single(place, port),
+            (OwnCommand::Zoom(key), None) => self.zoom(key, port),
+            (OwnCommand::Details(on), _) => self.run(Event::Command(Command::Details(on)), port),
+            (OwnCommand::Single, None) | (OwnCommand::Zoom(_), Some(_)) => {}
+        }
+    }
+
+    fn single(&mut self, place: u32, port: &mut impl Port) {
+        self.grid = None;
+        self.state.place = place;
+        self.picture = PictureId(OWN | place);
         self.run(Event::Command(Command::Show(self.picture)), port);
     }
 
-    fn zoom(&mut self, tag: Tag, key: ZoomKey, port: &mut impl Port) {
-        self.tag = tag;
+    fn page(&mut self, grid: Grid, place: u32, port: &mut impl Port) {
+        let cells = u32::from(grid.cells());
+        let first = place - place % cells;
+        self.state.place = place;
+        if self.grid != Some(grid) || self.state.first != first {
+            self.grid = Some(grid);
+            self.names = [Name::NONE; Grid::Hundred.cells() as usize];
+            self.state.load();
+            (self.state.cells, self.state.first) = (cells, first);
+            let pictures = (self.state.pictures - first).min(cells) as u8;
+            self.run(Event::Command(Command::ShowPage(Page { grid, first: PictureId(OWN | first), pictures })), port);
+        }
+        self.state.name = self.names[(place - first) as usize];
+    }
+
+    fn zoom_for_stock(&mut self, tag: Tag, key: ZoomKey, port: &mut impl Port) {
+        self.owed = Some(tag);
         if let Some(display) = port.display() {
             self.run(Event::Command(Command::Output(display)), port);
         }
+        self.zoom(key, port);
+        // A key without effect: at the whole photo, or on a picture that cannot be shown.
+        if self.player.is_idle() {
+            self.answer_stock(Notice::Done, port);
+        }
+    }
+
+    fn zoom(&mut self, key: ZoomKey, port: &mut impl Port) {
         let command = match key {
             ZoomKey::Closer => Command::ZoomIn,
             ZoomKey::FocusPoint => Command::ZoomToFocusPoint,
@@ -298,21 +432,24 @@ impl Task {
             ZoomKey::NewOutput => Command::Show(self.picture),
         };
         self.run(Event::Command(command), port);
-        // A key without effect: at the whole photo, or on a picture that cannot be shown.
-        if self.player.is_idle() {
-            port.notify(Notice::Done(self.tag));
+    }
+
+    fn answer_stock(&mut self, notice: fn(Tag) -> Notice, port: &mut impl Port) {
+        if let Some(tag) = self.owed.take() {
+            port.notify(notice(tag));
         }
     }
 
     /// The interface offers no zoom while the levels are 0.
-    fn mark_zoom(&self, zoom: Option<Zoom>, port: &mut impl Port) {
+    fn mark_zoom(&mut self, zoom: Option<Zoom>, port: &mut impl Port) {
         let orientation = self.photo.map_or(Orientation::Upright, |photo| photo.orientation);
         let left = |direction| zoom.map_or(0, |zoom| zoom.moves_left(direction, orientation));
-        port.zoom_marks(ZoomMarks {
+        self.state.zoom = ZoomMarks {
             level: zoom.map_or(0, Zoom::level),
             levels: self.player.zoom_levels(),
             moves: [Direction::Up, Direction::Down, Direction::Right, Direction::Left].map(left),
-        });
+        };
+        port.zoom_marks(self.state.zoom);
     }
 
     fn leave(&mut self, port: &mut impl Port) -> Verdict {
@@ -324,7 +461,7 @@ impl Task {
         if self.seat == Seat::Stock { Verdict::Stock } else { Verdict::Later }
     }
 
-    fn run(&mut self, event: Event<'_>, port: &mut impl Port) {
+    fn run(&mut self, event: Event, port: &mut impl Port) {
         let mut next = self.perform(event, port);
         while let Some(event) = next {
             next = self.perform(event, port);
@@ -332,7 +469,7 @@ impl Task {
     }
 
     /// The event that follows at once, if an action has one.
-    fn perform(&mut self, event: Event<'_>, port: &mut impl Port) -> Option<Event<'static>> {
+    fn perform(&mut self, event: Event, port: &mut impl Port) -> Option<Event> {
         let mut next = None;
         for action in self.player.handle(event).iter() {
             if let Some(event) = self.start(action, port) {
@@ -342,8 +479,14 @@ impl Task {
         next
     }
 
-    fn start(&mut self, action: Action, port: &mut impl Port) -> Option<Event<'static>> {
+    fn start(&mut self, action: Action, port: &mut impl Port) -> Option<Event> {
         match action {
+            Action::Read(request, PictureId(picture)) if picture & OWN != 0 => {
+                self.photo = None;
+                self.file = Some(File { request, part: Part::Head, step: Reading::Finding });
+                port.find(picture & !OWN, self.grid.is_none());
+                None
+            }
             Action::Read(request, _) => {
                 port.take_kept_path();
                 self.photo = None;
@@ -397,8 +540,10 @@ impl Task {
             }
             // Stock's own way out takes the picture off the display.
             Action::DisplayOff => Some(Event::FrameInterruptsStopped),
-            // Only `Command::Details` asks for this, and stock's interface has no such command.
-            Action::Measure(..) => None,
+            Action::Measure(request, memory, area) => {
+                self.state.measured = port.measure(memory, &area);
+                Some(Event::Answer(request, Answer::Measured))
+            }
             Action::Report(report) => {
                 self.report(report, port);
                 None
@@ -408,27 +553,56 @@ impl Task {
 
     fn report(&mut self, report: Report, port: &mut impl Port) {
         match report {
-            Report::Shown { picture, image: Image::Preview, .. } if picture == self.picture => port.notify(Notice::PreviewShown(self.tag)),
+            Report::Loading(_) => self.state.load(),
+            Report::Shown { picture, image: Image::Preview, .. } if picture == self.picture => {
+                self.state.screen = Screen::Preview;
+                if let Some(tag) = self.owed {
+                    port.notify(Notice::PreviewShown(tag));
+                }
+            }
             Report::Shown { picture, zoom, .. } if picture == self.picture => {
+                self.state.screen = Screen::Photo;
+                self.state.measured = 0;
                 self.mark_zoom(zoom, port);
-                port.notify(Notice::Done(self.tag));
+                self.answer_stock(Notice::Done, port);
             }
-            Report::CannotDisplay(picture, _) if picture == self.picture => {
+            Report::CannotDisplay(picture, failure) if picture == self.picture => {
+                (self.state.screen, self.state.reason) = (Screen::CannotDisplay, Reason::from(failure));
                 self.mark_zoom(None, port);
-                port.notify(Notice::CannotDisplay(self.tag));
+                self.answer_stock(Notice::CannotDisplay, port);
             }
-            Report::Left => self.seat = Seat::Stock,
+            Report::CellFailed(PictureId(picture), failure) => {
+                let cell = (picture & !OWN) - self.state.first;
+                self.state.failed[cell as usize / 32] |= 1 << (cell % 32);
+                self.state.reason = failure.into();
+            }
+            Report::PageShown => self.state.screen = Screen::Page,
+            Report::Left => {
+                self.seat = Seat::Stock;
+                self.state = State { command: self.state.command, ..State::NOTHING };
+            }
             _ => {}
         }
     }
 
-    fn open(&mut self, request: RequestNumber, part: Part, port: &mut impl Port) -> Option<Event<'static>> {
+    fn name_found(&mut self, (place, name): (u32, Name)) {
+        if self.grid.is_some() {
+            if let Some(cell) = place.checked_sub(self.state.first).and_then(|cell| self.names.get_mut(cell as usize)) {
+                *cell = name;
+            }
+        }
+        if place == self.state.place {
+            self.state.name = name;
+        }
+    }
+
+    fn open(&mut self, request: RequestNumber, part: Part, port: &mut impl Port) -> Option<Event> {
         self.file = Some(File { request, part, step: Reading::Opening });
         port.open();
         None
     }
 
-    fn decode_photo(&mut self, request: RequestNumber, piece: Piece, port: &mut impl Port) -> Option<Event<'static>> {
+    fn decode_photo(&mut self, request: RequestNumber, piece: Piece, port: &mut impl Port) -> Option<Event> {
         let photo = self.photo?;
         self.decode(
             request,
@@ -444,7 +618,7 @@ impl Task {
         )
     }
 
-    fn decode(&mut self, request: RequestNumber, decode: DecodeRequest, port: &mut impl Port) -> Option<Event<'static>> {
+    fn decode(&mut self, request: RequestNumber, decode: DecodeRequest, port: &mut impl Port) -> Option<Event> {
         let start = self.next_start();
         self.decoding = Some((request, start));
         self.decoder_held = true;
@@ -463,7 +637,7 @@ impl Task {
         Start(self.starts)
     }
 
-    fn draw(&mut self, request: RequestNumber, step: Step, port: &mut impl Port) -> Option<Event<'static>> {
+    fn draw(&mut self, request: RequestNumber, step: Step, port: &mut impl Port) -> Option<Event> {
         let start = self.next_start();
         let (device, started) = match step {
             Step::Scale(scale) => (Device::Scaler, port.start_scaler(start, &scale)),
@@ -488,7 +662,7 @@ impl Task {
 
     /// A frame that is gone before `run` starts.
     #[inline(never)]
-    fn answer(&mut self, message: Message, port: &mut impl Port) -> Option<Event<'static>> {
+    fn answer(&mut self, message: Message, port: &mut impl Port) -> Option<Event> {
         match message {
             Message::File(answer) if self.file.is_some() => return self.file_answer(answer, port),
             Message::FrameShown if self.seat != Seat::Stock => {
@@ -537,10 +711,16 @@ impl Task {
         None
     }
 
-    fn file_answer(&mut self, answer: Result<FileAnswer, ReadFailure>, port: &mut impl Port) -> Option<Event<'static>> {
+    fn file_answer(&mut self, answer: Result<FileAnswer, ReadFailure>, port: &mut impl Port) -> Option<Event> {
         let File { request, part, step } = self.file?;
         let (_, bytes, target) = part.place(self.file_bytes);
         let step = match (step, answer) {
+            (Reading::Finding, Ok(FileAnswer::Found)) => {
+                self.name_found(port.found());
+                port.open();
+                Reading::Opening
+            }
+            (Reading::Finding, Err(failure)) => return self.read_done(request, part, Err(failure), port),
             (Reading::Opening, Ok(FileAnswer::Opened(file))) => self.opened(file, part, port),
             (Reading::Opening, Err(failure)) => return self.read_done(request, part, Err(failure), port),
             (Reading::Positioning(file), Ok(FileAnswer::Positioned)) => {
@@ -581,7 +761,7 @@ impl Task {
         }
     }
 
-    fn read_done(&mut self, request: RequestNumber, part: Part, result: Result<(), ReadFailure>, port: &mut impl Port) -> Option<Event<'static>> {
+    fn read_done(&mut self, request: RequestNumber, part: Part, result: Result<(), ReadFailure>, port: &mut impl Port) -> Option<Event> {
         self.file = None;
         if let Some(reset) = self.reset.take() {
             self.release_decoder(port);
@@ -590,6 +770,9 @@ impl Task {
         let answer = match (part, result) {
             (Part::Head, Ok(())) => {
                 self.photo = PhotoFile::read(port.head(self.file_bytes.min(HEAD_BYTES)), self.file_bytes).ok();
+                if let (None, Some((offset, bytes))) = (self.grid, self.photo.and_then(|photo| photo.exif)) {
+                    (self.state.exif, self.state.exif_bytes) = (FILE_SOURCE.0 + offset, bytes);
+                }
                 Answer::Read(self.photo.as_ref().map(PhotoFile::header).ok_or(ReadFailure::File))
             }
             (Part::Head, Err(failure)) => Answer::Read(Err(failure)),

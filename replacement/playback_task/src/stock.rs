@@ -1,10 +1,11 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
-use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
+use crate::{Command, DecodeRequest, DeviceError, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Port, Refused, Start, State, Tag, Task, Verdict, View, ZoomKey, ZoomMarks, VERSION};
 use crate::devices::{copy_engine, scaler, Callback};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{compiler_fence, AtomicU32, Ordering::{Relaxed, SeqCst}};
 use xm1_player::border::Frame;
+use xm1_player::measure::{BlownFrom, Channel, Histogram, MeasuredArea};
 use xm1_player::photo_file::Sampling;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::{EdgeCompletion, FilterTable, Turn};
@@ -19,7 +20,9 @@ unsafe extern "C" {
     fn player_stock_dispatch();
     fn player_post(code: OwnCode, sender: u32, bytes: u32, payload: *const u32);
     fn player_notify(packet: *const Packet);
+    fn player_send(queue: u32, message: *const Header) -> i32;
 
+    fn player_find(request: *const Find);
     fn player_open(done: FileCallback, path: *const Path, mode: u32);
     fn player_position(done: FileCallback, file: FileHandle, offset: u64, origin: u32);
     fn player_read(done: FileCallback, file: FileHandle, bytes: u32, target: BusAddress);
@@ -46,8 +49,31 @@ unsafe extern "C" {
     fn player_zoom_moves(up: u32, down: u32, right: u32, left: u32);
 }
 
+/// Stock's record of a picture. It starts with the path.
 const PATH_BYTES: usize = 188;
 type Path = [u8; PATH_BYTES];
+
+/// `0x0070ef4c` posts it to the file service.
+#[repr(C)]
+struct Find {
+    done: FileCallback,
+    record: *mut Path,
+    /// 0: `step` is the place in the order of all pictures.
+    from: u32,
+    choose: u32,
+    step: u32,
+    all_groups: u32,
+}
+
+/// A message of stock's kernel.
+#[repr(C)]
+struct Header {
+    code: u16,
+    sender: u8,
+    receiver: u8,
+    bytes: u32,
+    payload: u32,
+}
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -91,7 +117,7 @@ struct DecoderRecord {
 }
 
 const DECODER: *mut DecoderRecord = 0x014e_ae2c as *mut DecoderRecord;
-const CHOSEN_PATH: *const Path = 0x014e_a9c0 as *const Path;
+const CHOSEN_PATH: *mut Path = 0x014e_a9c0 as *mut Path;
 const OUTPUT_ROW: *const u32 = 0x014e_a6d8 as *const u32;
 const OUTPUT_FILL: *const u8 = 0x014e_a6dc as *const u8;
 
@@ -114,9 +140,10 @@ enum OwnCode {
     Positioned = 0x14f7,
     Read = 0x14f8,
     Closed = 0x14f9,
+    Found = 0x14fa,
 }
 
-const OWN_CODES: [OwnCode; 10] = [
+const OWN_CODES: [OwnCode; 11] = [
     OwnCode::Decoded,
     OwnCode::DecoderInputNeeded,
     OwnCode::DecoderLimit,
@@ -127,7 +154,12 @@ const OWN_CODES: [OwnCode; 10] = [
     OwnCode::Positioned,
     OwnCode::Read,
     OwnCode::Closed,
+    OwnCode::Found,
 ];
+
+const PLAYBACK: u8 = 4;
+/// From the owned interface to queue 4: number, command, argument.
+const COMMAND: u16 = 0x14e0;
 
 /// The received message, at `0x014ea6e4`.
 #[derive(Clone, Copy)]
@@ -150,7 +182,7 @@ static DECODER_START: AtomicU32 = AtomicU32::new(0);
 static DRAWING_START: AtomicU32 = AtomicU32::new(0);
 
 static mut TASK: Task = Task::new();
-static mut SERVICES: Services = Services { path: [0; PATH_BYTES], kept: [0; PATH_BYTES], timer: Timer(0) };
+static mut SERVICES: Services = Services { path: [0; PATH_BYTES], kept: [0; PATH_BYTES], timer: Timer(0), choose: false };
 static mut HELD: Received = Received { code: 0, sender: 0, receiver: 0, bytes: 0, payload: 0, words: [0; 49] };
 
 fn post(code: OwnCode, payload: [u32; 2]) {
@@ -183,6 +215,10 @@ extern "C" fn frame_shown() {
     post(OwnCode::FrameShown, [0; 2]);
 }
 
+extern "C" fn found(status: i32, _: u32) {
+    post(OwnCode::Found, [status as u32, 0]);
+}
+
 extern "C" fn opened(status: i32, file: u32) {
     post(OwnCode::Opened, [status as u32, file]);
 }
@@ -203,6 +239,8 @@ struct Services {
     path: Path,
     kept: Path,
     timer: Timer,
+    /// `path` becomes stock's choice when it is found.
+    choose: bool,
 }
 
 impl Services {
@@ -240,6 +278,32 @@ impl Port for Services {
 
     fn on_display(&self) -> DisplayBuffer {
         if unsafe { read_volatile(BUFFER_ON_DISPLAY) } == 0 { DisplayBuffer::First } else { DisplayBuffer::Second }
+    }
+
+    fn pictures(&self) -> u32 {
+        const SERVICE: *const *const u32 = 0x0091_0204 as *const *const u32;
+        const PICTURES: usize = 0x2148 / 4;
+        unsafe {
+            let service = read_volatile(SERVICE);
+            if service.is_null() { 0 } else { read_volatile(service.add(PICTURES)) }
+        }
+    }
+
+    fn chosen(&self) -> (u32, Name) {
+        described(&self.kept)
+    }
+
+    fn find(&mut self, place: u32, choose: bool) {
+        self.choose = choose;
+        let request = Find { done: found, record: &mut self.path, from: 0, choose: choose.into(), step: place, all_groups: u32::MAX };
+        unsafe { player_find(&request) };
+    }
+
+    fn found(&mut self) -> (u32, Name) {
+        if self.choose {
+            unsafe { write_volatile(CHOSEN_PATH, self.path) };
+        }
+        described(&self.path)
     }
 
     fn keep_chosen_path(&mut self) {
@@ -408,6 +472,39 @@ impl Port for Services {
         }
     }
 
+    #[inline(never)]
+    fn measure(&mut self, memory: BusAddress, area: &MeasuredArea) -> u32 {
+        const BLOWN_FROM: u32 = 0x25a;
+        let words = area.stride / 2 * area.height;
+        let picture = unsafe { pixels(memory, words) };
+        let measured = unsafe { &mut *MEASURED };
+        for (histogram, channel) in measured.histograms.iter_mut().zip([Channel::Luma, Channel::Red, Channel::Green, Channel::Blue]) {
+            let _ = histogram.count(picture, area, channel);
+        }
+        let blown = BlownFrom(unsafe { player_configuration(BLOWN_FROM) });
+        for (bits, pairs) in measured.blown.iter_mut().zip(picture.chunks(32)) {
+            *bits = pairs.iter().enumerate().fold(0, |bits, (index, &pair)| bits | u32::from(blown.marks(pair)) << index);
+        }
+        MEASURED as u32
+    }
+
+    #[inline(never)]
+    fn publish(&mut self, state: &State) {
+        const INTERFACE: u8 = 33;
+        const CHANGED: u16 = 0x5549;
+        let published = addr_of_mut!(PUBLISHED);
+        unsafe {
+            let sequence = &(*published).sequence;
+            let next = sequence.load(Relaxed) | 1;
+            sequence.store(next, Relaxed);
+            compiler_fence(SeqCst);
+            write_volatile(addr_of_mut!((*published).state), *state);
+            compiler_fence(SeqCst);
+            sequence.store(next.wrapping_add(1), Relaxed);
+            player_send(INTERFACE.into(), &Header { code: CHANGED, sender: PLAYBACK, receiver: INTERFACE, bytes: 0, payload: 0 });
+        }
+    }
+
     fn zoom_marks(&mut self, marks: ZoomMarks) {
         let [up, down, right, left] = marks.moves.map(u32::from);
         unsafe {
@@ -430,6 +527,41 @@ impl Port for Services {
     }
 }
 
+/// The owned interface reads it on the same core. `sequence` is odd during a change.
+#[repr(C)]
+struct Published {
+    version: u32,
+    sequence: AtomicU32,
+    state: State,
+}
+
+#[unsafe(link_section = ".player_state")]
+#[unsafe(export_name = "xm1_player_state")]
+static mut PUBLISHED: Published = Published { version: VERSION, sequence: AtomicU32::new(0), state: State::NOTHING };
+
+/// In stock's thumbnails, which no owned view uses. One bit for each pair of a display buffer.
+#[repr(C)]
+struct Measured {
+    histograms: [Histogram; 4],
+    blown: [u32; 1920 * 1088 / 2 / 32],
+}
+
+const MEASURED: *mut Measured = 0x468a_cc00 as *mut Measured;
+
+/// The fields that `0x0071a93c` writes.
+fn described(record: &Path) -> (u32, Name) {
+    let half = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+    let place = u32::from(half(0x70)) | u32::from(half(0x72)) << 16;
+    let path = record.split(|&byte| byte == 0).next().unwrap_or(&[]);
+    let file = path.rsplit(|&byte| byte == b'\\').next().unwrap_or(&[]);
+    let mut text = [0; 12];
+    for (to, &from) in text.iter_mut().zip(file) {
+        *to = from;
+    }
+    const KIND: u8 = 0x1f;
+    (place, Name { folder: half(0x6c), file: half(0x6e), text, kind: Kind(record[0x7c] & KIND) })
+}
+
 fn file_result(status: u32, answer: FileAnswer) -> Result<FileAnswer, ReadFailure> {
     const NO_VOLUME: u32 = 2;
     match status {
@@ -441,7 +573,7 @@ fn file_result(status: u32, answer: FileAnswer) -> Result<FileAnswer, ReadFailur
 
 impl Received {
     fn message(&self) -> Message {
-        let [first, second, ..] = self.words;
+        let [first, second, third, ..] = self.words;
         if let Some(own) = OWN_CODES.into_iter().find(|&own| own as u32 == u32::from(self.code)) {
             return match own {
                 OwnCode::Decoded => Message::Decoded(Start(first)),
@@ -454,6 +586,7 @@ impl Received {
                 OwnCode::Positioned => Message::File(file_result(first, FileAnswer::Positioned)),
                 OwnCode::Read => Message::File(file_result(first, FileAnswer::Read)),
                 OwnCode::Closed => Message::File(file_result(first, FileAnswer::Closed)),
+                OwnCode::Found => Message::File(file_result(first, FileAnswer::Found)),
             };
         }
         const VIEW: usize = 8;
@@ -461,7 +594,10 @@ impl Received {
             0x0103 => Message::Choose,
             0x0119 if is_photo(unsafe { &*CHOSEN_PATH }) => Message::Show(Tag(second), view(self.words[VIEW])),
             0x0119 => Message::Show(Tag(second), View::Other),
+            0x0100 => Message::Enter,
+            0x0101 => Message::Leave,
             0x0100..=0x01ff => Message::OtherCommand,
+            COMMAND => Command::of(second, third).map_or(Message::Unknown, |command| Message::Own(Numbered(Tag(first), command))),
             _ => Message::Unknown,
         }
     }
@@ -485,6 +621,17 @@ fn view(word: u32) -> View {
 
 fn is_photo(path: &Path) -> bool {
     path.split(|&byte| byte == 0).next().is_some_and(|path| path.ends_with(b".JPG") || path.ends_with(b".RAF"))
+}
+
+/// For the owned interface's task: a command of `own::Command`, posted to the playback task.
+///
+/// # Safety
+/// Only a task calls it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xm1_player_command(number: u32, kind: u32, argument: u32) {
+    const INTERFACE: u8 = 1;
+    let payload = [number, kind, argument];
+    unsafe { player_send(PLAYBACK.into(), &Header { code: COMMAND, sender: INTERFACE, receiver: PLAYBACK, bytes: 12, payload: payload.as_ptr() as u32 }) };
 }
 
 /// Takes the place of the call to stock's dispatcher in the task's receive loop.

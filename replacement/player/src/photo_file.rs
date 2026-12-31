@@ -37,6 +37,8 @@ pub struct PhotoFile {
     pub photo: JpegSize,
     pub preview: Option<Preview>,
     pub orientation: Orientation,
+    /// Offset in the file and length of the block behind `Exif\0\0`.
+    pub exif: Option<(u32, u32)>,
     /// Where the photo's JPEG starts in the file, 0 for a JPEG file.
     pub jpeg_offset: u32,
     /// The bytes of the file up to the end of that JPEG.
@@ -162,6 +164,7 @@ impl PhotoFile {
             photo: JpegSize { size: Size::default(), sampling: Sampling::HalfWidth },
             preview: None,
             orientation: Orientation::Upright,
+            exif: None,
             jpeg_offset,
             bytes,
         };
@@ -171,7 +174,11 @@ impl PhotoFile {
                     file.photo = jpeg_size(segment.body)?;
                     return Ok(file);
                 }
-                EXIF => file.orientation = orientation(segment.body).unwrap_or(file.orientation),
+                EXIF if segment.body.starts_with(b"Exif\0\0") => {
+                    const MARK: usize = 6;
+                    file.orientation = orientation(segment.body).unwrap_or(file.orientation);
+                    file.exif = Some((jpeg_offset + (segment.start + MARK) as u32, (segment.body.len() - MARK) as u32));
+                }
                 FLASHPIX => file.preview = preview(&segment).or(file.preview),
                 _ => {}
             }
@@ -248,6 +255,8 @@ mod tests {
         let file = PhotoFile::read(&bytes, 3_000_000).unwrap();
         assert_eq!(file.photo, JpegSize { size: Size::new(4896, 2760), sampling: Sampling::HalfWidth });
         assert_eq!(file.orientation, Orientation::Quarter);
+        let (exif, length) = file.exif.unwrap();
+        assert_eq!((&bytes[exif as usize..][..4], length), (&b"II*\0"[..], 34));
         let preview = file.preview.unwrap();
         assert_eq!(preview.jpeg.size, Size::new(320, 240));
         assert_eq!(bytes[preview.offset as usize..][..2], [0xff, 0xd8]);

@@ -6,12 +6,14 @@ use crate::geometry::{place, Align, Aspect, Part, Picture, Placement, Scaling, T
 use crate::request::{EdgeCompletion, EdgePadding, Passes, ScaleRequest};
 use crate::zoom::PartShape;
 use crate::measure::MeasuredArea;
-use crate::{BusAddress, Orientation, Refusal, Rotation, Size};
+use crate::{BusAddress, Orientation, Refusal, Size};
 
 const BEFORE_TURN: BusAddress = BusAddress(0x4638_4c00);
 
 /// Luma 0, as stock's `0x0121df50` returns it for kind 0.
-const BLACK: PixelPair = PixelPair(0x8080_0000);
+pub(crate) const BLACK: PixelPair = PixelPair(0x8080_0000);
+/// Stock's sign for a photo that it cannot show.
+pub(crate) const GREY: PixelPair = PixelPair(0x8080_8080);
 
 /// The outputs of stock's table at `0x0121c80c`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +124,7 @@ impl Drawing {
         self.measured
     }
 
-    pub fn blank(display: Display, back: BusAddress) -> Self {
+    pub fn blank(display: Display, back: BusAddress, colour: PixelPair) -> Self {
         let (width, lines) = (u32::from(display.area().width), u32::from(display.lines()));
         let frame = Frame {
             picture_width: 0,
@@ -131,7 +133,7 @@ impl Drawing {
             padding: Sides::default(),
             stride: width,
             height: lines,
-            colour: BLACK,
+            colour,
         };
         Self { picture: None, frame: Some((back, frame)), turn: None, measured: None }
     }
@@ -156,21 +158,26 @@ impl Drawing {
         Self::placed(picture, &target, Some(part), back)
     }
 
-    /// The scaler needs `tile.left` in multiples of 8 and writes widths in multiples of 16.
-    pub fn tile(picture: &Picture, tile: Tile, display: Display, back: BusAddress) -> Result<Self, Refusal> {
+    /// Fills whole steps of the scaler, which would otherwise read and write past the picture: the photo loses a little at
+    /// two sides instead.
+    pub fn tile(picture: &Picture, source: Source, tile: Tile, display: Display, back: BusAddress) -> Result<Self, Refusal> {
+        let size = tile.filled_by(picture.shape);
+        let left = tile.left + (tile.size.width - size.width) / 2;
+        let top = tile.top + (tile.size.height - size.height) / 2;
         let stride = u32::from(display.area().width);
-        let request = ScaleRequest {
-            source: picture.address,
-            target: BusAddress(back.0 + (stride * u32::from(tile.top) + u32::from(tile.left)) * crate::BYTES_PER_PIXEL),
-            source_width: picture.size.width.into(),
-            source_height: picture.size.height.into(),
-            target_width: tile.size.width.into(),
-            target_height: tile.size.height.into(),
-            source_stride: u32::from(picture.size.width) + u32::from(picture.slack),
-            target_stride: stride,
-            source_edge: EdgePadding::default(),
-            rotation: Rotation::None,
+        let target = Target {
+            address: BusAddress(back.0 + (stride * u32::from(top) + u32::from(left)) * crate::BYTES_PER_PIXEL),
+            area: size,
+            buffer: Size::new(display.area().width, size.height),
+            canvas: size,
+            aspect: None,
+            scaling: Scaling::Fill,
+            orientation: Orientation::Upright,
+            cut_bars: source == Source::Preview,
+            horizontal: Align::Centre,
+            vertical: Align::Centre,
         };
+        let (request, _) = place(picture, &target, None)?;
         request.passes()?;
         Ok(Self { picture: Some(request), frame: None, turn: None, measured: None })
     }
@@ -193,6 +200,59 @@ pub struct Tile {
     pub left: u16,
     pub top: u16,
     pub size: Size,
+}
+
+impl Tile {
+    /// What a photo of this shape takes of the tile, in steps of the scaler.
+    fn filled_by(self, shape: (u32, u32)) -> Size {
+        const WIDTHS: u32 = 16;
+        const HEIGHTS: u32 = 8;
+        let (width, height) = (u32::from(self.size.width), u32::from(self.size.height));
+        let (across, down) = (u64::from(shape.0.max(1)), u64::from(shape.1.max(1)));
+        let nearest = |side: u32, of: u64, to: u64, step: u32, most: u32| {
+            let fitted = (u64::from(side) * of / to).min(most.into()) as u32;
+            ((fitted + step / 2) / step * step).clamp(step, most)
+        };
+        if u64::from(height) * across >= u64::from(width) * down {
+            Size::new(width as u16, nearest(width, down, across, HEIGHTS, height) as u16)
+        } else {
+            Size::new(nearest(height, across, down, WIDTHS, width) as u16, height as u16)
+        }
+    }
+}
+
+/// How a page of thumbnails is laid out. The interface draws its frame from the same numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grid {
+    Nine,
+    Hundred,
+}
+
+impl Grid {
+    pub const fn columns(self) -> u8 {
+        match self {
+            Self::Nine => 3,
+            Self::Hundred => 10,
+        }
+    }
+
+    pub const fn cells(self) -> u8 {
+        self.columns() * self.columns()
+    }
+
+    /// The scaler takes left edges in multiples of 8, widths in multiples of 16 and heights in multiples of 8.
+    pub fn tile(self, cell: u8, display: Display) -> Tile {
+        let (left, top, across, down, size) = match (self, display) {
+            (Self::Nine, Display::Standard) => (24, 12, 232, 148, Size::new(208, 136)),
+            (Self::Nine, Display::Letterbox | Display::Vga) => (16, 17, 208, 148, Size::new(192, 128)),
+            (Self::Nine, Display::High { .. }) => (160, 27, 560, 354, Size::new(480, 320)),
+            (Self::Hundred, Display::Standard) => (40, 8, 64, 43, Size::new(64, 40)),
+            (Self::Hundred, Display::Letterbox | Display::Vga) => (0, 8, 64, 43, Size::new(64, 40)),
+            (Self::Hundred, Display::High { .. }) => (168, 18, 160, 105, Size::new(144, 96)),
+        };
+        let (row, column) = (u16::from(cell / self.columns()), u16::from(cell % self.columns()));
+        Tile { left: left + column * across, top: top + row * down, size }
+    }
 }
 
 fn turn_request(before: &Placement, after: &Placement, orientation: Orientation, to: BusAddress) -> ScaleRequest {

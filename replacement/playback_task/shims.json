@@ -44,6 +44,8 @@
             "player_stock_dispatch",
             "player_post",
             "player_notify",
+            "player_find",
+            "player_send",
             "player_open",
             "player_position",
             "player_read",

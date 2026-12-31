@@ -1,9 +1,10 @@
 //! The player from PLAY to the return to shooting: one request at a time, each with a number and an end.
 
+use crate::border::PixelPair;
 use crate::geometry::Picture;
 use crate::measure::MeasuredArea;
 use crate::pieces::Piece;
-use crate::view::{Display, Drawing, Source, Step, Tile};
+use crate::view::{Display, Drawing, Grid, Source, Step, BLACK, GREY};
 use crate::zoom::{Direction, PartShape, Zoom};
 use crate::{BusAddress, Orientation, Refusal, Size};
 
@@ -47,17 +48,24 @@ pub struct Header {
     pub focus_point: Option<(u16, u16)>,
 }
 
-pub const MOST_TILES: usize = 100;
-
+/// `pictures` with numbers from `first` on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
-    pub cells: [Option<(PictureId, Tile)>; MOST_TILES],
+    pub grid: Grid,
+    pub first: PictureId,
+    pub pictures: u8,
+}
+
+impl Page {
+    fn picture(&self, cell: u8) -> Option<PictureId> {
+        (cell < self.pictures.min(self.grid.cells())).then(|| PictureId(self.first.0 + u32::from(cell)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command<'a> {
+pub enum Command {
     Show(PictureId),
-    ShowPage(&'a Page),
+    ShowPage(Page),
     ZoomIn,
     ZoomToFocusPoint,
     ZoomOut,
@@ -99,8 +107,8 @@ pub enum Answer {
 pub struct Lost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event<'a> {
-    Command(Command<'a>),
+pub enum Event {
+    Command(Command),
     Answer(RequestNumber, Answer),
     /// The scanout wrote its registers for a frame.
     FrameInterrupt,
@@ -201,7 +209,7 @@ enum Subject {
     /// The display is blanked before the failure is reported.
     Failed { id: PictureId, failure: Failure },
     /// `cell` is `None` while the page is still blank.
-    Page { cell: Option<usize>, header: Option<Header> },
+    Page { cell: Option<u8>, header: Option<Header> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -275,7 +283,7 @@ impl Player {
         Self {
             display,
             wanted: Wanted::Nothing,
-            page: Page { cells: [None; MOST_TILES] },
+            page: Page { grid: Grid::Nine, first: PictureId(0), pictures: 0 },
             subject: Subject::Nothing,
             work: Work::Idle,
             back: 1,
@@ -316,7 +324,7 @@ impl Player {
         self.work == Work::Idle
     }
 
-    pub fn handle(&mut self, event: Event<'_>) -> Actions {
+    pub fn handle(&mut self, event: Event) -> Actions {
         let mut actions = Actions::default();
         match event {
             Event::Command(command) => self.command(command, &mut actions),
@@ -331,7 +339,7 @@ impl Player {
         actions
     }
 
-    fn command(&mut self, command: Command<'_>, actions: &mut Actions) {
+    fn command(&mut self, command: Command, actions: &mut Actions) {
         if self.wanted == Wanted::Leave || self.work == Work::Left {
             return;
         }
@@ -341,7 +349,7 @@ impl Player {
                 actions.push(Action::Report(Report::Loading(picture)));
             }
             Command::ShowPage(page) => {
-                self.page = *page;
+                self.page = page;
                 self.wanted = Wanted::Page;
             }
             Command::Leave => self.wanted = Wanted::Leave,
@@ -456,12 +464,12 @@ impl Player {
 
     fn start_page(&mut self, actions: &mut Actions) {
         self.subject = Subject::Page { cell: None, header: None };
-        self.draw_blank(actions);
+        self.draw_blank(BLACK, actions);
     }
 
     #[inline(never)]
-    fn draw_blank(&mut self, actions: &mut Actions) {
-        let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
+    fn draw_blank(&mut self, colour: PixelPair, actions: &mut Actions) {
+        let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back], colour);
         self.draw_step(Image::Preview, &blank, 0, actions);
     }
 
@@ -482,15 +490,11 @@ impl Player {
         actions.push(Action::Read(number, picture));
     }
 
-    fn cell(&self, cell: usize) -> Option<(PictureId, Tile)> {
-        self.page.cells.get(cell).copied().flatten()
-    }
-
-    fn next_cell(&mut self, last: Option<usize>, actions: &mut Actions) {
+    fn next_cell(&mut self, last: Option<u8>, actions: &mut Actions) {
         let cell = last.map_or(0, |last| last + 1);
         self.subject = Subject::Page { cell: Some(cell), header: None };
-        match self.cell(cell) {
-            Some((picture, _)) => self.read(picture, actions),
+        match self.page.picture(cell) {
+            Some(picture) => self.read(picture, actions),
             None => self.show(Image::Preview, None, actions),
         }
     }
@@ -499,7 +503,7 @@ impl Player {
         match self.subject {
             Subject::Nothing => None,
             Subject::Picture { id, .. } | Subject::Failed { id, .. } => Some(id),
-            Subject::Page { cell, .. } => self.cell(cell?).map(|(picture, _)| picture),
+            Subject::Page { cell, .. } => self.page.picture(cell?),
         }
     }
 
@@ -521,7 +525,7 @@ impl Player {
             _ if failure == Failure::Display => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
             _ => {
                 self.subject = Subject::Failed { id: picture, failure };
-                self.draw_blank(actions);
+                self.draw_blank(GREY, actions);
             }
         }
     }
@@ -556,8 +560,8 @@ impl Player {
                 })
             }
             Subject::Page { cell: Some(cell), header: Some(header) } => {
-                let (_, tile) = self.cell(cell)?;
-                Some(Drawing::tile(&header.image(image).0, tile, self.display, back))
+                let (picture, source) = header.image(image);
+                Some(Drawing::tile(&picture, source, self.page.grid.tile(cell, self.display), self.display, back))
             }
             _ => None,
         }

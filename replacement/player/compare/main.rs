@@ -489,7 +489,9 @@ fn histogram_check(random: &mut Random, stock: &Stock) -> Case {
         stock.call(0x0125_b7dc, &[JOB])?;
         Ok(vec![stock.words(COUNTS, 256)])
     };
-    Case { input: format!("{area:?} {channel:?}"), owned: Histogram::count(&pixels, &area, channel).map(|counts| vec![counts.0.to_vec()]), stock: run() }
+    let mut counts = Histogram([0; 256]);
+    let owned = counts.count(&pixels, &area, channel).map(|()| vec![counts.0.to_vec()]);
+    Case { input: format!("{area:?} {channel:?}"), owned, stock: run() }
 }
 
 fn blown_check(random: &mut Random, stock: &Stock) -> Case {

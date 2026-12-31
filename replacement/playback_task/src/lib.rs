@@ -8,6 +8,7 @@ mod devices;
 #[cfg(target_os = "none")]
 #[path = "../../device_reset/device_reset.rs"]
 mod device_reset;
+mod own;
 #[cfg(target_os = "none")]
 mod stock;
 mod task;
@@ -16,4 +17,5 @@ mod tests;
 
 #[cfg(target_os = "none")]
 use task::FILE_SOURCE;
+pub use own::{Command, Kind, Name, Numbered, Reason, Screen, State, VERSION};
 pub use task::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};

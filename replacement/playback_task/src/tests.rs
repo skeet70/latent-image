@@ -1,10 +1,11 @@
-use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
+use crate::{Command, DecodeRequest, DeviceError, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Port, Reason, Refused, Screen, Start, State, Tag, Task, Verdict, View, ZoomKey, ZoomMarks};
 use std::collections::VecDeque;
 use xm1_player::border::Frame;
+use xm1_player::measure::MeasuredArea;
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::EdgeCompletion;
 use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
-use xm1_player::view::Display;
+use xm1_player::view::{Display, Grid};
 use xm1_player::zoom::Direction;
 use xm1_player::{BusAddress, ScaleRequest};
 
@@ -34,6 +35,9 @@ struct Devices {
     shown: Vec<BusAddress>,
     notices: Vec<Notice>,
     marks: Vec<ZoomMarks>,
+    pictures: u32,
+    found: Vec<(u32, bool)>,
+    states: Vec<State>,
 }
 
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
@@ -60,6 +64,10 @@ fn photo() -> Vec<u8> {
     file
 }
 
+fn name(place: u32) -> Name {
+    Name { folder: 100, file: place as u16 + 1, text: *b"DSCF0001.JPG", kind: Kind(1) }
+}
+
 impl Port for Devices {
     fn display(&self) -> Option<Display> {
         Some(Display::Standard)
@@ -70,6 +78,34 @@ impl Port for Devices {
             Some(BusAddress(0x4323_c000)) => DisplayBuffer::Second,
             _ => DisplayBuffer::First,
         }
+    }
+
+    fn pictures(&self) -> u32 {
+        self.pictures
+    }
+
+    fn chosen(&self) -> (u32, Name) {
+        (self.kept, name(self.kept))
+    }
+
+    fn find(&mut self, place: u32, choose: bool) {
+        assert!(!self.file_open);
+        self.found.push((place, choose));
+        self.path = place;
+        self.messages.push_back(Message::File(Ok(FileAnswer::Found)));
+    }
+
+    fn found(&mut self) -> (u32, Name) {
+        (self.path, name(self.path))
+    }
+
+    fn measure(&mut self, _: BusAddress, _: &MeasuredArea) -> u32 {
+        0x468a_cc00
+    }
+
+    fn publish(&mut self, state: &State) {
+        assert_ne!(self.states.last(), Some(state), "the interface is woken for nothing");
+        self.states.push(*state);
     }
 
     fn keep_chosen_path(&mut self) {
@@ -203,6 +239,9 @@ impl Camera {
             shown: vec![],
             notices: vec![],
             marks: vec![],
+            pictures: 25,
+            found: vec![],
+            states: vec![],
         };
         Self { task: Task::new(), port, held: None, stock: vec![] }
     }
@@ -220,7 +259,7 @@ impl Camera {
     }
 
     fn to_stock(&mut self, message: Message) {
-        if matches!(message, Message::Show(..) | Message::OtherCommand) {
+        if matches!(message, Message::Show(..) | Message::OtherCommand | Message::Leave) {
             assert!(!self.port.file_open && !self.port.decoder && self.port.drawing.is_none(), "stock would share a device");
         }
         self.stock.push(message);
@@ -239,6 +278,24 @@ impl Camera {
             }
             None => false,
         }
+    }
+
+    /// In playback, with the picture at `place` on the display.
+    fn entered(place: u32) -> Self {
+        let mut camera = Self::new();
+        camera.message(Message::Enter);
+        camera.choose(place);
+        camera.message(SHOW(1));
+        camera.settle();
+        camera
+    }
+
+    fn own(&mut self, number: u32, command: Command) {
+        self.message(Message::Own(Numbered(Tag(number), command)));
+    }
+
+    fn state(&self) -> State {
+        *self.port.states.last().expect("nothing was published")
     }
 
     fn settle(&mut self) {
@@ -474,4 +531,112 @@ fn a_zoom_key_on_a_picture_that_cannot_be_shown_gets_its_notice() {
     camera.message(Message::Show(Tag(2), View::Zoom(ZoomKey::Closer)));
     camera.settle();
     assert!(camera.done(2));
+}
+
+#[test]
+fn the_owned_interface_browses_over_both_ends_of_the_card() {
+    let mut camera = Camera::entered(24);
+    for (number, (steps, place)) in (1..).zip([(1, 0), (1, 1), (-2, 24), (-1, 23)]) {
+        camera.own(number, Command::Step(steps));
+        assert_eq!((camera.state().command, camera.state().screen, camera.state().place), (number, Screen::Loading, place));
+        camera.settle();
+        let state = camera.state();
+        assert_eq!((state.screen, state.place, state.name, state.pictures), (Screen::Photo, place, name(place), 25));
+        assert_eq!(camera.port.found.last(), Some(&(place, true)), "stock keeps another choice");
+        assert_eq!(camera.port.decoded.last().unwrap().0, place);
+    }
+}
+
+#[test]
+fn stock_gets_its_notice_when_the_owned_interface_takes_over_at_any_moment() {
+    for steps in 0..20 {
+        let mut camera = Camera::new();
+        camera.message(Message::Enter);
+        camera.choose(3);
+        camera.message(SHOW(7));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.own(1, Command::Step(1));
+        camera.settle();
+        assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(7))).count(), 1, "{steps}");
+        assert_eq!((camera.state().screen, camera.state().place), (Screen::Photo, 4), "{steps}");
+        camera.message(Message::Leave);
+        camera.settle();
+        assert_eq!(camera.stock.last(), Some(&Message::Leave), "{steps}");
+    }
+}
+
+#[test]
+fn a_page_loads_once_and_the_selection_moves_in_it() {
+    let mut camera = Camera::entered(10);
+    camera.own(1, Command::Page(Grid::Nine, 0));
+    camera.settle();
+    let page = camera.state();
+    assert_eq!((page.screen, page.cells, page.first, page.place, page.failed), (Screen::Page, 9, 9, 10, [0; 4]));
+    let asked: Vec<_> = camera.port.found.drain(..).collect();
+    assert_eq!(asked, (9..18).map(|place| (place, false)).collect::<Vec<_>>());
+    camera.own(2, Command::Step(3));
+    camera.settle();
+    assert_eq!((camera.state().place, camera.state().name, camera.port.found.len()), (13, name(13), 0));
+    camera.own(3, Command::Page(Grid::Nine, 100));
+    camera.settle();
+    assert_eq!((camera.state().first, camera.state().place, camera.port.found.len()), (18, 24, 7));
+    camera.own(4, Command::Single);
+    camera.settle();
+    assert_eq!((camera.state().screen, camera.state().place, camera.state().cells), (Screen::Photo, 24, 0));
+}
+
+#[test]
+fn a_page_names_the_cells_that_failed() {
+    let mut camera = Camera::entered(0);
+    camera.own(1, Command::Page(Grid::Hundred, 0));
+    let mut reads = 0;
+    while let Some(message) = camera.port.messages.pop_front() {
+        let read = message == Message::File(Ok(FileAnswer::Read));
+        reads += u32::from(read);
+        camera.message(if read && [3, 21].contains(&reads) { Message::File(Err(ReadFailure::File)) } else { message });
+    }
+    assert_eq!((camera.state().screen, camera.state().failed), (Screen::Page, [1 << 2 | 1 << 20, 0, 0, 0]));
+}
+
+#[test]
+fn zoom_and_a_failure_reach_the_state() {
+    let mut camera = Camera::entered(5);
+    camera.own(1, Command::Zoom(ZoomKey::Closer));
+    camera.settle();
+    assert_eq!((camera.state().screen, camera.state().zoom), (Screen::Photo, ZoomMarks { level: 1, levels: 19, moves: [1, 1, 7, 7] }));
+    camera.port.drawing_fails = true;
+    camera.own(2, Command::Step(1));
+    camera.settle();
+    assert_eq!((camera.state().screen, camera.state().reason, camera.state().zoom.levels), (Screen::CannotDisplay, Reason::NoAnswer, 0));
+}
+
+#[test]
+fn details_are_measured_for_each_photo_while_they_are_on() {
+    let mut camera = Camera::entered(5);
+    camera.own(1, Command::Details(true));
+    camera.settle();
+    assert_ne!(camera.state().measured, 0);
+    camera.own(2, Command::Step(1));
+    camera.settle();
+    assert_ne!(camera.state().measured, 0);
+    camera.own(3, Command::Details(false));
+    camera.own(4, Command::Step(1));
+    camera.settle();
+    assert_eq!(camera.state().measured, 0);
+}
+
+#[test]
+fn an_empty_card_and_a_command_outside_playback_start_nothing() {
+    let mut camera = Camera::new();
+    camera.own(1, Command::Step(1));
+    assert!(camera.port.states.is_empty());
+    camera.message(Message::Enter);
+    camera.port.pictures = 0;
+    camera.own(2, Command::Step(1));
+    camera.settle();
+    assert_eq!((camera.state().screen, camera.port.found.len()), (Screen::NoPictures, 0));
+    camera.message(Message::Leave);
+    assert_eq!(camera.stock, [Message::Enter, Message::Leave]);
 }
