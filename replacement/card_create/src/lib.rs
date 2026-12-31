@@ -36,11 +36,26 @@ pub mod filesystem_permit;
 #[path = "../../vendor_protocol/filesystem_sector.rs"]
 pub mod filesystem_sector;
 #[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_survey.rs"]
+pub mod filesystem_survey;
+#[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_tables.rs"]
 pub mod filesystem_tables;
 #[cfg(card_writer)]
 #[path = "../../vendor_protocol/filesystem_writer.rs"]
 pub mod filesystem_writer;
+#[cfg(card_writer)]
+#[path = "../../picture_erase/src/chain.rs"]
+pub mod chain;
+#[cfg(card_writer)]
+#[path = "../../picture_erase/src/erase.rs"]
+pub mod erase;
+#[cfg(card_writer)]
+#[path = "../../picture_erase/src/identity.rs"]
+pub mod identity;
+#[cfg(card_writer)]
+#[path = "../../picture_erase/src/order.rs"]
+pub mod order;
 #[cfg(test)]
 mod tests;
 

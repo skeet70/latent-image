@@ -23,7 +23,7 @@ picture_stock_release_rest = 0x703f98;
 picture_stock_folder_rest = 0x701e1c;
 picture_erase_folder_rest = 0x6ff2b8;
 picture_erase_next_rest = 0x6ff5f0;
-picture_erase_file_rest = 0x6ff850;
+picture_stock_erase_rest = 0x6ff850;
 picture_format_rest = 0x70e1c8;
 picture_format_guarded_rest = 0x70e32c;
 picture_make_folder_rest = 0x702e34;
@@ -47,10 +47,12 @@ SECTIONS {
   .at_70e1c4 0x70e1c4 : { KEEP(*(.entry.70e1c4)) }
   .at_70e328 0x70e328 : { KEEP(*(.entry.70e328)) }
   /* Pieces of Root's old code. */
+  .erase_entry 0xf2cb3c : { *(.text.*erase_stock*) *(.text.*5chain9uncrossed*) *(.text.xm1_picture_erase) *(.text.*17filesystem_survey*) }
+  .erase 0xf643a4 : { *(.text.*xm1_card_create5erase*) *(.text.*xm1_card_create5chain*) *(.text.*4core3str*) *(.text.*4core5slice*) }
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
-  .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }
+  .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.order)) KEEP(*(.state.*)) }
   .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*picture_stock7mounted*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
-  .writer 0xf69c60 : { *(.text.*17filesystem_writer*) }
+  .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text.*xm1_card_create8identity*) }
   .body 0xf9ed44 : { *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.got*) }
   .bss : { *(.bss*) *(COMMON) }
@@ -60,5 +62,8 @@ ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08c00, "the entries leave the c
 ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
 ASSERT(ADDR(.catalog) + SIZEOF(.catalog) <= 0xf37854, "the catalog leaves its piece")
 ASSERT(ADDR(.writer) + SIZEOF(.writer) <= 0xf6c8fc, "the writer leaves its piece")
+picture_erase_order_place = 0xf257b4;
+ASSERT(picture_erase_order == picture_erase_order_place, "the player looks for the order there")
+ASSERT(ADDR(.erase) + SIZEOF(.erase) <= 0xf66000 && ADDR(.erase_entry) + SIZEOF(.erase_entry) <= 0xf2e67c, "the erase leaves its pieces")
 ASSERT(ADDR(.body) + SIZEOF(.body) <= 0xfa2e58, "the code leaves its piece")
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "the unit has other writable statics")

@@ -9,12 +9,11 @@ use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
 use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, Sector, SectorCount};
 use xm1_picture_erase::filesystem_sector::SectorIo;
 use xm1_picture_erase::filesystem_tables::TableEdit;
-use xm1_picture_erase::filesystem_permit::{Insertions, Permit, Permitted};
+use xm1_picture_erase::filesystem_permit::{Compared, Insertions, Permit, Permitted};
 use xm1_picture_erase::filesystem_catalog::FatTimestamp;
 use xm1_picture_erase::filesystem_writer::{PictureWriter, SaveError};
 use xm1_picture_erase::filesystem_mount::{mount, Mounted};
-use xm1_picture_erase::list::{Doubt, Next, Tally};
-use xm1_picture_erase::picture::{CardIdentity, Conditions, PictureIdentity, PictureName, ShortName, Supply};
+use xm1_picture_erase::identity::{Conditions, PictureIdentity, PictureName, ShortName, Supply};
 
 const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
 const GOOD: Conditions = Conditions { supply: Supply::Sufficient, file_open: false, write_protected: false };
@@ -60,7 +59,6 @@ fn disk(kind: FatKind, target: File) -> Disk {
 
 struct Session {
     mounted: Mounted,
-    capacity: SectorCount,
     marks: Vec<u8>,
     workspace: Box<Workspace>,
 }
@@ -68,10 +66,10 @@ impl Session {
     fn new(disk: &mut Disk) -> Self {
         let capacity = SectorCount((disk.bytes.len() / 512) as u32);
         let mounted = mount(disk, capacity, &FormatControl::new()).unwrap();
-        Self { mounted, capacity, marks: vec![0; 66_002 / 8 + 1], workspace: Box::new(Workspace::new()) }
+        Self { mounted, marks: vec![0; 66_002 / 8 + 1], workspace: Box::new(Workspace::new()) }
     }
     fn volume(&self) -> Volume<'_> {
-        Volume { mounted: &self.mounted, capacity: self.capacity, card: CardIdentity { number: [7; 16], insertions: Insertions(1) } }
+        Volume { layout: &self.mounted.layout, card: Insertions(1) }
     }
     fn identify(&mut self, disk: &mut Disk, file: &[u8; 11]) -> Result<PictureIdentity, Refusal> {
         let mut workspace = std::mem::replace(&mut self.workspace, Box::new(Workspace::new()));
@@ -80,12 +78,8 @@ impl Session {
         identity
     }
     fn erase_with(&mut self, disk: &mut Disk, picture: &PictureIdentity, conditions: Conditions, damaged: DamagedChain) -> Result<Space, Failure> {
-        let others: Vec<Cluster> = disk.files.iter()
-            .filter(|file| file.name != picture.name.file().0 && file.name[8..] != *b"BIN")
-            .filter_map(|file| file.clusters.first().map(|first| Cluster(*first)))
-            .collect();
-        let volume = Volume { mounted: &self.mounted, capacity: self.capacity, card: CardIdentity { number: [7; 16], insertions: Insertions(1) } };
-        erase_picture(disk, &volume, conditions, picture, others, damaged, &mut self.marks, &mut self.workspace)
+        let volume = Volume { layout: &self.mounted.layout, card: Insertions(1) };
+        erase_picture(disk, &volume, conditions, picture, damaged, &mut self.marks, &mut self.workspace)
     }
     fn erase(&mut self, disk: &mut Disk, picture: &PictureIdentity) -> Result<Space, Failure> {
         self.erase_with(disk, picture, GOOD, DamagedChain::Refuse)
@@ -480,7 +474,7 @@ fn permitted(disk: &Disk, permit: Permit<'_>, sector: Sector, change: impl Fn(&m
     let layout = Session::new(&mut disk).mounted.layout;
     let mut page = disk.sector(sector.0).to_vec();
     change(&mut page);
-    let result = Permitted::new(&mut disk, &layout, permit, Insertions(1), &mut [0; 512]).write(sector, &page);
+    let result = Permitted::new(&mut disk, &layout, permit, Insertions(1), &mut Compared::new()).write(sector, &page);
     assert_eq!(result.is_ok(), !disk.writes.is_empty());
     result.is_ok()
 }
@@ -613,8 +607,7 @@ fn a_picture_that_is_not_the_one_shown_stays() {
     ] {
         assert_eq!(refused(&mut disk, edit, GOOD), Refusal::PictureChanged);
     }
-    assert_eq!(refused(&mut disk, |identity| identity.card.number[0] ^= 1, GOOD), Refusal::CardChanged);
-    assert_eq!(refused(&mut disk, |identity| identity.card.insertions.0 += 1, GOOD), Refusal::CardChanged);
+    assert_eq!(refused(&mut disk, |identity| identity.card.0 += 1, GOOD), Refusal::CardChanged);
 }
 
 #[test]
@@ -684,8 +677,13 @@ fn conditions_are_checked_first() {
 #[test]
 fn protected_and_foreign_entries_stay() {
     for (attributes, refusal) in [(0x21, Refusal::Protected), (0x22, Refusal::NotAPicture), (0x24, Refusal::NotAPicture), (0x10, Refusal::NotAPicture)] {
+        let mut before = disk(FatKind::Fat16, picture(&TARGET, &[60], 1));
+        let mut session = Session::new(&mut before);
+        let identity = session.identify(&mut before, &TARGET).unwrap();
         let mut disk = disk(FatKind::Fat16, File { attributes, ..picture(&TARGET, &[60], 1) });
-        assert_eq!(refused(&mut disk, |_| {}, GOOD), refusal, "{attributes:#x}");
+        assert_eq!(session.identify(&mut disk, &TARGET), Err(refusal), "{attributes:#x}");
+        assert_eq!(session.erase(&mut disk, &identity), Err(Failure::Refused(refusal)), "{attributes:#x}");
+        assert!(disk.writes.is_empty());
     }
 }
 
@@ -707,6 +705,29 @@ fn only_dcf_pictures_have_a_name() {
 }
 
 /// Damages the card in memory after it was built.
+#[test]
+fn a_path_names_a_picture_only_in_a_folder_of_dcim() {
+    let named = |path: &[u8]| PictureName::from_path(path);
+    let whole = Some(PictureName::new(FOLDER, ShortName(TARGET)).unwrap());
+    let mut padded = [0; 48];
+    padded[..29].copy_from_slice(b"A:\\DCIM\\100_FUJI\\DSCF0002.JPG");
+    assert_eq!(named(&padded), whole);
+    assert_eq!(named(b"a:\\dcim\\100_fuji\\dscf0002.jpg"), whole);
+    for other in [
+        &b"A:\\DCIM\\100_FUJI"[..], b"A:\\DCIM\\DSCF0002.JPG", b"A:\\100_FUJI\\DSCF0002.JPG", b"A:\\DCIM\\100_FUJI\\X\\DSCF0002.JPG",
+        b"A:\\DCIM\\100_FUJI\\*.JPG", b"A:\\DCIM\\100_FUJI\\DSCF00020.JPG", b"A:\\DCIM\\100_FUJI\\DSCF0002.JPG.JPG", b"", b"A",
+    ] {
+        assert_eq!(named(other), None, "{}", String::from_utf8_lossy(other));
+    }
+}
+
+#[test]
+fn an_identity_goes_through_the_order_unchanged() {
+    let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[60, 61], 1));
+    let identity = Session::new(&mut disk).identify(&mut disk, &TARGET).unwrap();
+    assert_eq!(PictureIdentity::from_order(&identity.into()), Some(identity));
+}
+
 fn damaged_card(damage: impl Fn(&mut Disk)) -> Disk {
     let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[60, 61, 62], 1));
     damage(&mut disk);
@@ -816,27 +837,4 @@ fn a_list_starts_only_on_a_card_without_crossed_chains() {
         let layout = Session::new(&mut clean).mounted.layout;
         assert_eq!(uncrossed(&mut clean, &layout, &mut [0; 8], &mut [0; 512]), Err(CardFault::Memory));
     }
-}
-
-#[test]
-fn a_list_ends_at_the_first_surprise_and_names_the_picture() {
-    let mut disk = Disk::new(FatKind::Fat16, 0, &[
-        picture(b"DSCF0001JPG", &[60], 1),
-        File { attributes: 0x21, ..picture(b"DSCF0002JPG", &[61], 1) },
-        picture(b"DSCF0003JPG", &[62, 63], 1),
-        picture(b"DSCF0004JPG", &[64], 1),
-    ]);
-    disk.set_both(63, 60);
-    let mut session = Session::new(&mut disk);
-    let mut tally = Tally::default();
-    for file in [b"DSCF0004JPG", b"DSCF0002JPG", b"DSCF0003JPG", b"DSCF0001JPG"] {
-        let identity = session.identify(&mut disk, file).unwrap();
-        let result = session.erase(&mut disk, &identity);
-        if tally.take(identity.name, result) == Next::Stop {
-            break;
-        }
-    }
-    let doubt = Doubt::Kept(Failure::Refused(Refusal::Damaged(Damage::Chain)));
-    assert_eq!(tally, Tally { erased: 1, protected: 1, doubt: Some((name(b"DSCF0003JPG"), doubt)) });
-    assert_eq!(disk.folder_entries().len(), 3);
 }

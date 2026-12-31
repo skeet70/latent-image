@@ -1,7 +1,6 @@
 //! What a list of erases tells the user, and when it ends.
 
 use crate::erase::{Failure, Refusal, Space};
-use crate::picture::PictureName;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Next {

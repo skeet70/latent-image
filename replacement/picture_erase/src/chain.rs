@@ -6,7 +6,7 @@ use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::{entry_in_both, TableError, TablePages};
 use crate::filesystem_permit::{Page, ENTRY, ERASED, SECTOR};
-use crate::picture::HeadDigest;
+use crate::identity::HeadDigest;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Damage {
@@ -164,6 +164,7 @@ impl From<CatalogError> for CardFault {
 }
 
 /// Whether every cluster is entered at most once, from another cluster or as the start of a file or folder.
+#[inline(never)]
 pub fn uncrossed(io: &mut impl SectorIo, layout: &Layout, memory: &mut [u8], page: &mut [u8; SECTOR]) -> Result<(), CardFault> {
     if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR {
         return Err(CardFault::Unsupported);
@@ -207,7 +208,7 @@ const LABEL: u8 = 0x08;
 pub(crate) const LONG_NAME: u8 = 0x0f;
 
 /// The first cluster of a file or folder that has one, `.` and `..` left out.
-fn start(layout: &Layout, entry: &[u8; ENTRY]) -> Option<Cluster> {
+pub(crate) fn start(layout: &Layout, entry: &[u8; ENTRY]) -> Option<Cluster> {
     let counts = entry[0] != ERASED && entry[0] != b'.' && entry[ATTRIBUTES] & LABEL == 0;
     Some(first_cluster(layout, entry)).filter(|first| counts && first.0 != 0)
 }

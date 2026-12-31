@@ -3,6 +3,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_te
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/%s.rs" % name for name in ["chain", "erase", "identity", "order"]])
+
 _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
     for name in ["catalog", "exfat", "file_cpu", "format", "mount", "permit", "sector", "survey", "tables", "writer"]
@@ -34,7 +36,6 @@ xm1_rust_host_test(
 _CONTROLS = {
     "chain_first": "a_cut_at_any_write_costs_no_other_picture",
     "identity_ignored": "a_picture_that_is_not_the_one_shown_stays",
-    "list_goes_on": "a_list_ends_at_the_first_surprise_and_names_the_picture",
     "permit_open": "the_permit_refuses_a_wrong_sector_byte_or_bit",
     "read_error_is_damage": "a_read_error_is_not_a_damaged_chain",
     "shared_ignored": "a_chain_that_is_not_the_pictures_own_frees_nothing",
