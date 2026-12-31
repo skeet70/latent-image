@@ -243,6 +243,9 @@ const HELD_CONFIGURATION: [(u32, u32, usize); 11] = [(0x0, STATE + 0x4468, 0x10)
     (0xb8, STATE + 0x4c50, 4), (0xbc, STATE + 0x4c58, 4), (0xc0, STATE + 0x4c60, 4), (0xc8, STATE + 0x4630, 4), (0xcc, STATE + 0x4668, 4)];
 const TOLD: [(u32, u32, usize); 7] = [(0x80, 0x10, 4), (0xb4, 0xc4, 2), (0x48, 0x14, 4), (0x54, 0x5c, 4), (0x5c, 0x64, 4), (0x60, 0x68, 8), (0x24, 0x9c, 4)];
 const READOUT: u32 = 0x1699584;
+/// The controller's words that a restart takes over, and the requests that the last stop put aside.
+const TOLD_VALUES: [(u32, [u32; 3]); 11] = [(READOUT + 0x10, [0, 45, 0x33]), (READOUT + 0xc4, [0, 0xf2, 7]), (READOUT + 0x14, [0, 1, 1]), (READOUT + 0x5c, [0, 1, 2]), (READOUT + 0x64, [0, 1, 3]), (READOUT + 0x68, [1, 2, 3]), (READOUT + 0x6c, [1, 2, 3]),
+    (READOUT + 0x9c, [3, 4, 6]), (STATE + 0x4c50, [0, 41, 42]), (STATE + 0x4c58, [0, 43, 44]), (STATE + 0x4c60, [0, CALLBACK, CALLBACK + 4])];
 /// Stock's setter of the exposure record, whose first word is the sensor mode.
 const SET_EXPOSURE: u32 = 0xed8b2c;
 
@@ -256,6 +259,8 @@ fn held<'a>(before: &'a mut [Vec<u8>], pieces: &[(u32, usize)], address: u32, co
 /// A half press that ours refuses, and the start that stock has to be given for the same live view.
 fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) {
     let mut press = varied(event, pieces, seed);
+    let mut dice = Dice::new(!seed);
+    for (address, choices) in TOLD_VALUES { if dice.below(2) == 0 { held(&mut press.before, pieces, address, 4).copy_from_slice(&dice.of(&choices).to_le_bytes()); } }
     held(&mut press.before, pieces, PAYLOAD + OVERLAPPED, 1)[0] = 1;
     held(&mut press.before, pieces, REFUSED, 1)[0] = [0, 7, u8::MAX][seed as usize % 3];
     let metered = [0x44, 0x03, 0x00, 0x60];
