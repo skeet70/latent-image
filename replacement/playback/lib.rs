@@ -1,7 +1,8 @@
 #![no_std]
 
 mod jpeg_transaction;
-mod reset_limit;
+#[path = "../device_reset/device_reset.rs"]
+mod device_reset;
 
 #[cfg(xm1_playback_telemetry)]
 mod cold_telemetry;

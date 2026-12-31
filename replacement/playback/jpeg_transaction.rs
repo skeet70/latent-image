@@ -1,5 +1,5 @@
 use core::num::NonZeroU32;
-use crate::reset_limit::Reset;
+use crate::device_reset::Reset;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 macro_rules! word_type {

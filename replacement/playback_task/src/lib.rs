@@ -6,8 +6,8 @@
 #[cfg(target_os = "none")]
 mod devices;
 #[cfg(target_os = "none")]
-#[path = "../../playback/reset_limit.rs"]
-mod reset_limit;
+#[path = "../../device_reset/device_reset.rs"]
+mod device_reset;
 #[cfg(target_os = "none")]
 mod stock;
 mod task;

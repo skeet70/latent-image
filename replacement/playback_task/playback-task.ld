@@ -42,14 +42,17 @@ player_show = 0x01232274;
 player_show_mask = 0x006d0498;
 player_request_frame = 0x006dcb60;
 player_swap_buffers = 0x0121c9f8;
+/* The composition moves this word to where every driver and the shot see it. */
+xm1_lost_devices = ADDR(.lost_devices);
 SECTIONS {
   .call 0x012154b0 : { KEEP(*(.text.playback_task_call)) }
   /* In the Wi-Fi code that CL1 closes. The image has loaded before stock's playback task first receives. */
   .body 0x012e0000 : { *(.text*) *(.rodata*) *(.data*) *(.bss*) *(COMMON) }
+  .lost_devices 0x012efff0 : { LONG(0) }
   .symtab 0 : { *(.symtab) }
   .strtab 0 : { *(.strtab) }
   .shstrtab 0 : { *(.shstrtab) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 ASSERT(SIZEOF(.call) == 4, "the changed call is missing")
-ASSERT(ADDR(.body) + SIZEOF(.body) <= 0x012f0000, "the player leaves its place")
+ASSERT(ADDR(.body) + SIZEOF(.body) <= ADDR(.lost_devices), "the player leaves its place")

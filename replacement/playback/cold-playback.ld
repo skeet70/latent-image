@@ -23,7 +23,7 @@ SECTIONS {
     *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
     . = ALIGN(4);
   } > OWNED_FIXED :ro
-  /* The decoder's reset record, zero in the image. */
+  /* The decoder's reset record and the word of the lost devices, zero in the image. */
   .data : {
     *(.data .data.*)
     . = ALIGN(4);
@@ -39,7 +39,7 @@ SECTIONS {
   .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > OWNED_FIXED
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
 }
-ASSERT(SIZEOF(.data) == 8 && SIZEOF(.bss) == 0, "cold JPEG component contains writable link state")
+ASSERT(SIZEOF(.data) == 16 && SIZEOF(.bss) == 0, "cold JPEG component contains writable link state")
 ASSERT(SIZEOF(.bss.playback_trace) == 0 || SIZEOF(.bss.playback_trace) == 0x6f20, "cold JPEG trace storage size changed")
 ASSERT(SIZEOF(.bss.playback_trace) == 0 || __cold_playback_end <= ADDR(.bss.playback_trace), "cold JPEG code overlaps trace storage")
 ASSERT(SIZEOF(.bss.playback_receipt) == 0 || (SIZEOF(.bss.playback_trace) == 0x6f20 && SIZEOF(.bss.playback_receipt) == 128), "cold JPEG receipt layout changed")

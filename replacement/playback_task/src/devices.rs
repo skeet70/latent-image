@@ -1,7 +1,7 @@
 //! The scaler and the copy engine with a limit in every reset. Stock waits without one, also in both interrupts
 //! (`0x006defbc`, `0x00da9774`).
 
-use crate::reset_limit::{Reset, ResetRecord};
+use crate::device_reset::{Device, Reset, ResetRecord};
 use crate::{DeviceError, Refused};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -55,6 +55,7 @@ unsafe extern "C" {
 
 /// The words both of stock's drivers keep, at different places. The holder of the device's lock owns them.
 struct Driver {
+    device: Device,
     line: InterruptLine,
     control: *mut u32,
     handle: *mut InterruptHandle,
@@ -69,6 +70,7 @@ struct Driver {
 static RESETS: [ResetRecord; 2] = [const { ResetRecord::new() }; 2];
 
 static SCALER: Driver = Driver {
+    device: Device::Warp,
     line: InterruptLine::Scaler,
     control: 0xfff6_5000 as *mut u32,
     handle: 0x0094_2c04 as *mut InterruptHandle,
@@ -80,6 +82,7 @@ static SCALER: Driver = Driver {
 };
 
 static COPY_ENGINE: Driver = Driver {
+    device: Device::CopyEngine,
     line: InterruptLine::CopyEngine,
     control: 0xfff6_f000 as *mut u32,
     handle: 0x014c_e6c8 as *mut InterruptHandle,
@@ -101,11 +104,11 @@ const RESET: u32 = 1 << 16;
 impl Driver {
     /// Runs on the task with interrupts enabled: the wait can take the whole limit.
     unsafe fn reset(&self) -> Reset {
-        if self.resets.lost() {
+        if self.device.lost() {
             return Reset::Lost;
         }
         unsafe { write_volatile(self.control, read_volatile(self.control) & !RESET) };
-        self.resets.wait(|| !control_lost(self.line) && unsafe { read_volatile(self.control) } & RESET != 0)
+        self.resets.wait(self.device, || !control_lost(self.line) && unsafe { read_volatile(self.control) } & RESET != 0)
     }
 
     unsafe fn clear_block(&self) {
@@ -195,7 +198,7 @@ pub mod scaler {
     use super::*;
 
     pub fn lost() -> bool {
-        SCALER.resets.lost()
+        SCALER.device.lost()
     }
 
     /// Holds the scaler until `give_back`, if it starts.
@@ -239,7 +242,7 @@ pub mod copy_engine {
     use super::*;
 
     pub fn lost() -> bool {
-        COPY_ENGINE.resets.lost()
+        COPY_ENGINE.device.lost()
     }
 
     /// The widest burst that both sides allow.

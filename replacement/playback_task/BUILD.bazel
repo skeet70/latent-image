@@ -8,7 +8,7 @@ xm1_rust_staticlib(
     name = "playback-task-rust",
     src = "src/lib.rs",
     crate_name = "xm1_playback_task",
-    data = ["src/devices.rs", "src/stock.rs", "src/task.rs", "//replacement/playback:reset_limit.rs"],
+    data = ["src/devices.rs", "src/stock.rs", "src/task.rs", "//replacement/device_reset:device_reset.rs"],
     rlib_deps = {"xm1_player": _PLAYER + ":arm"},
     rustc_flags = ["-C", "lto=fat"],
 )

@@ -99,12 +99,8 @@ fn jpeg_size(frame: &[u8]) -> Result<JpegSize, FileError> {
     Ok(JpegSize { size: Size::new(u16::from_be_bytes([w1, w0]), u16::from_be_bytes([h1, h0])), sampling })
 }
 
-fn size_of(jpeg: &[u8]) -> Result<JpegSize, FileError> {
-    let frame = segments(jpeg)?.find(|segment| segment.marker == BASELINE).ok_or(FileError::NoSize)?;
-    jpeg_size(frame.body)
-}
-
-/// The preview is the stream of a FlashPix segment, behind that stream's own header.
+/// The preview is the stream of a FlashPix segment, behind that stream's own header. Stock writes the start marker over
+/// the first two bytes (`0x0122013c`), whatever the file holds there.
 fn preview(segment: &Segment<'_>) -> Option<Preview> {
     const STREAM: u8 = 2;
     const JPEG: usize = 60;
@@ -112,7 +108,8 @@ fn preview(segment: &Segment<'_>) -> Option<Preview> {
         return None;
     }
     let jpeg = segment.body.get(JPEG..)?;
-    Some(Preview { offset: (segment.start + JPEG) as u32, bytes: jpeg.len() as u32, jpeg: size_of(jpeg).ok()? })
+    let frame = Segments { bytes: jpeg, next: 2 }.find(|segment| segment.marker == BASELINE)?;
+    Some(Preview { offset: (segment.start + JPEG) as u32, bytes: jpeg.len() as u32, jpeg: jpeg_size(frame.body).ok()? })
 }
 
 /// Start and end of a RAF's JPEG, from the two big-endian words of its directory.
@@ -256,6 +253,14 @@ mod tests {
         assert_eq!(bytes[preview.offset as usize..][..2], [0xff, 0xd8]);
         let header = file.header();
         assert_eq!((header.photo_bytes, header.preview.unwrap().shape), (3_000_000, (4896, 2760)));
+    }
+
+    #[test]
+    fn a_preview_without_its_start_marker_is_found() {
+        let mut bytes = photo(1);
+        let start = PhotoFile::read(&bytes, 3_000_000).unwrap().preview.unwrap();
+        bytes[start.offset as usize..][..2].fill(0);
+        assert_eq!(PhotoFile::read(&bytes, 3_000_000).unwrap().preview, Some(start));
     }
 
     #[test]

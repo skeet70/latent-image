@@ -1,16 +1,14 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
-
-exports_files(["reset_limit.rs"])
 
 _SOURCES = [
     "lib.rs",
     "jpeg_transaction.rs",
     "jpeg_device.rs",
     "jpeg_consumers.rs",
-    "reset_limit.rs",
+    "//replacement/device_reset:device_reset.rs",
     "jpeg-contract.json",
     "BUILD.bazel",
     "contract.json",
@@ -190,10 +188,4 @@ haskell_binary(
         "//host:filepath",
         "//host:text",
     ],
-)
-
-xm1_rust_host_test(
-    name = "reset-limit-tests",
-    src = "reset_limit.rs",
-    crate_name = "reset_limit",
 )

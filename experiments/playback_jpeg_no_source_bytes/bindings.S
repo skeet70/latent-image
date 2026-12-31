@@ -33,3 +33,12 @@ retained __aeabi_memcpy8, 0x0089d908
 retained __aeabi_memmove, 0x0089d908
 retained __aeabi_memmove4, 0x0089d908
 retained __aeabi_memmove8, 0x0089d908
+
+@ A link that places the word for all drivers overrides this one.
+.section .data.xm1_lost_devices,"aw",%progbits
+.balign 4
+.weak xm1_lost_devices
+.type xm1_lost_devices, %object
+xm1_lost_devices:
+    .word 0
+.size xm1_lost_devices, . - xm1_lost_devices
