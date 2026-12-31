@@ -2,7 +2,7 @@
 //! it may change.
 
 use crate::filesystem_catalog::{cluster_sector, EntryLocation, EXFAT};
-use crate::filesystem_exfat_save::{chain_links, change_extent, pass_end, put_set, take_bits, Extent, Run, SET};
+use crate::filesystem_exfat_save::{chain_links, change_extent, pass_end, put_set, set_bits, Extent, Run, Use, SET};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::TableEdit;
@@ -64,8 +64,8 @@ pub enum Permit<'a> {
     Hint { sector: Sector },
     /// These entries in both tables, from their old values.
     Table(&'a [TableEdit]),
-    /// The bits of these clusters in the bitmap, all of them free. `sector` is the bitmap's sector `index`.
-    Bits { sector: Sector, index: u32, runs: &'a [Run] },
+    /// The bits of these clusters in the bitmap, none of which has the new value. `sector` is the bitmap's sector `index`.
+    Bits { sector: Sector, index: u32, runs: &'a [Run], to: Use },
     /// The entries of these clusters in exFAT's table.
     Links(&'a [Run]),
     /// This entry set, in three places that are free.
@@ -106,7 +106,7 @@ impl Permit<'_> {
                 let Some(within) = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < tables(layout) * layout.fat_sectors.0) else { return false };
                 edits.iter().all(|edit| edit.apply(layout, within % layout.fat_sectors.0, page))
             }
-            Self::Bits { sector: named, index, runs } if EXFAT && named == sector => take_bits(index, runs, page),
+            Self::Bits { sector: named, index, runs, to } if EXFAT && named == sector => set_bits(index, runs, to, page),
             Self::Links(runs) if EXFAT => {
                 let within = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < tables(layout) * layout.fat_sectors.0);
                 if let Some(index) = within { chain_links(index, runs, page); }

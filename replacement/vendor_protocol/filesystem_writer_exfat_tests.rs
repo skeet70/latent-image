@@ -1,5 +1,6 @@
 use super::tests::{content, found, picture};
 use super::*;
+use crate::filesystem_exfat_save::runs_of;
 use crate::filesystem_card_fixture::{Card, CardKind};
 use crate::filesystem_tables::tests::{card as fixture, with, Fault, Medium};
 use std::collections::{BTreeMap, BTreeSet};
@@ -281,6 +282,28 @@ fn a_picture_across_two_bitmap_sectors_takes_the_right_clusters_and_a_full_card_
     assert_eq!(save(&mut Medium::new(&mut next, None), layout, "DSCF0103.JPG", &data), Err(SaveError::Full));
     assert!(next == full);
     assert_eq!(lost(&next, &layout, &before), None);
+}
+
+#[test]
+fn the_clusters_of_a_picture_can_be_given_back_exactly_once() {
+    let (start, layout) = card();
+    for bytes in [900, 9000] {
+        let mut card = start.clone();
+        save(&mut Medium::new(&mut card, None), layout, "DSCF0102.JPG", &picture(bytes)).unwrap();
+        let entry = found(&card, layout, "DSCF0102.JPG").unwrap();
+        let mut io = Medium::new(&mut card, None);
+        let bitmap = bitmap_of(&mut io, &layout).unwrap();
+        let mut runs = [Run { first: Cluster(0), count: 0 }; 8];
+        let count = runs_of(&mut io, &layout, &bitmap, &entry, &mut runs).unwrap().unwrap();
+        assert_eq!(runs[..count].iter().map(|run| run.count as usize).sum::<usize>(), bytes.div_ceil(cluster_bytes(&layout)));
+        assert_eq!(runs_of(&mut io, &layout, &bitmap, &entry, &mut runs[..count - 1]).unwrap(), None);
+        let mut give_back = |io: &mut Medium<'_>| mark_clusters(io, &layout, CARD, &bitmap, &runs[..count], Use::Free, &mut [0; SECTOR], &mut Compared::new());
+        give_back(&mut io).unwrap();
+        assert!(give_back(&mut io).is_err());
+        assert!(runs_of(&mut io, &layout, &bitmap, &entry, &mut [Run { first: Cluster(0), count: 0 }; 8]).is_err());
+        let map = at(&layout, BITMAP);
+        assert_eq!(card[map..map + 625], start[map..map + 625]);
+    }
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! has. Until then every cluster it took is free on the card.
 
 use crate::filesystem_catalog::{cluster_sector, Catalog, CatalogError, Drive, EntryLocation, EntryName, FatTimestamp, MediaPath, NameSearch, EXFAT};
-use crate::filesystem_exfat_save::{bitmap_of, bitmap_sector, bitmap_sectors, check, room, set, table_sectors, Extent, Folder, FreeBits, Room, Run, Times};
+use crate::filesystem_exfat_save::{bitmap_of, bitmap_sector, bitmap_sectors, check, room, set, table_sectors, Extent, Folder, FreeBits, Room, Run, Times, Use};
 use crate::filesystem_file_cpu::{ExfatAllocation, FileError};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_permit::{forget_free_count, Card, Cause, Compared, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
@@ -437,7 +437,7 @@ impl PictureWriter {
         if folder.beyond.is_none() {
             self.clear(card, layout, insertions, cluster)?;
             let joined = [folder.run(), Run { first: cluster, count: 1 }];
-            take_clusters(card, layout, insertions, &bitmap, &joined[1..], &mut self.tail, &mut self.compared)?;
+            mark_clusters(card, layout, insertions, &bitmap, &joined[1..], Use::Taken, &mut self.tail, &mut self.compared)?;
             self.taken += 1;
             if folder.chained {
                 write_links(card, layout, insertions, &joined[1..], &mut self.tail, &mut self.compared)?;
@@ -484,7 +484,7 @@ impl PictureWriter {
         let cluster = next_free(card, layout, insertions, free, &mut self.pages)?;
         self.clear(card, layout, insertions, cluster)?;
         let Free::Bits(bits) = &*free else { return Err(SaveError::Unsupported) };
-        take_clusters(card, layout, insertions, &bits.bitmap(), &[Run { first: cluster, count: 1 }], &mut self.tail, &mut self.compared)?;
+        mark_clusters(card, layout, insertions, &bits.bitmap(), &[Run { first: cluster, count: 1 }], Use::Taken, &mut self.tail, &mut self.compared)?;
         self.taken += 1;
         let extent = Extent { first: cluster, bytes: u64::from(layout.cluster_sectors) * SECTOR as u64, chained: false };
         self.publish_set(card, layout, insertions, at, room.pass, name, extent, Stamp { attributes: FOLDER, ..now.into() })?;
@@ -504,8 +504,8 @@ impl PictureWriter {
         let Free::Bits(bits) = &file.free else { return Err(SaveError::Unsupported) };
         if extent.chained { write_links(card, &file.layout, file.insertions, runs, &mut self.tail, &mut self.compared)?; }
         #[cfg(test)]
-        if control() == Control::NameFirst { self.publish_set(card, &file.layout, file.insertions, file.place, file.pass, &file.name, extent, stamp)?; return take_clusters(card, &file.layout, file.insertions, &bits.bitmap(), &self.runs[..file.runs], &mut self.tail, &mut self.compared); }
-        take_clusters(card, &file.layout, file.insertions, &bits.bitmap(), runs, &mut self.tail, &mut self.compared)?;
+        if control() == Control::NameFirst { self.publish_set(card, &file.layout, file.insertions, file.place, file.pass, &file.name, extent, stamp)?; return mark_clusters(card, &file.layout, file.insertions, &bits.bitmap(), &self.runs[..file.runs], Use::Taken, &mut self.tail, &mut self.compared); }
+        mark_clusters(card, &file.layout, file.insertions, &bits.bitmap(), runs, Use::Taken, &mut self.tail, &mut self.compared)?;
         self.taken += runs.iter().map(|run| run.count).sum::<u32>();
         self.publish_set(card, &file.layout, file.insertions, file.place, file.pass, &file.name, extent, stamp)
     }
@@ -530,10 +530,11 @@ fn change(card: &mut impl Card, layout: &Layout, insertions: Insertions, sector:
         }
     }
 }
-fn take_clusters(card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: &ExfatAllocation, runs: &[Run], page: &mut Page, compared: &mut Compared) -> Result<(), SaveError> {
+/// Marks clusters as taken before a name leads to them, or as free once none does any more.
+pub fn mark_clusters(card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: &ExfatAllocation, runs: &[Run], to: Use, page: &mut Page, compared: &mut Compared) -> Result<(), SaveError> {
     for index in bitmap_sectors(runs) {
         let sector = bitmap_sector(card, layout, bitmap, index).map_err(|error| catalog_error(card, insertions, error))?;
-        change(card, layout, insertions, sector, Permit::Bits { sector, index, runs }, Cause::Table, page, compared)?;
+        change(card, layout, insertions, sector, Permit::Bits { sector, index, runs, to }, Cause::Table, page, compared)?;
     }
     Ok(())
 }

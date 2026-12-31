@@ -37,17 +37,20 @@ fn link(runs: &[Run], piece: usize, cluster: u32) -> u32 {
     if cluster + 1 < runs[piece].end() { cluster + 1 } else { runs.get(piece + 1).map_or(END, |next| next.first.0) }
 }
 
-/// Sets the bits of `runs` in the bitmap's sector `index`. False if one is set already.
-pub(crate) fn take_bits(index: u32, runs: &[Run], page: &mut Page) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Use { Taken, Free }
+
+/// Changes the bits of `runs` in the bitmap's sector `index`. False if one has the new value already.
+pub(crate) fn set_bits(index: u32, runs: &[Run], to: Use, page: &mut Page) -> bool {
     let from = 2 + index * BITS;
-    let mut free = true;
+    let mut changed = true;
     for cluster in runs.iter().flat_map(|run| run.within(from, from + BITS)) {
         let bit = cluster - from;
         let byte = &mut page[(bit / 8) as usize];
-        free &= *byte >> (bit % 8) & 1 == 0;
-        *byte |= 1 << (bit % 8);
+        changed &= (*byte >> (bit % 8) & 1 == 0) == (to == Use::Taken);
+        *byte ^= 1 << (bit % 8);
     }
-    free
+    changed
 }
 
 /// Writes the chain through `runs` into the table's sector `index`. The entries of clusters without a chain can hold anything.
@@ -81,6 +84,33 @@ fn in_use(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, clu
     let mut byte = [0];
     io.read_bytes(sector, (bit % BITS / 8) as usize, &mut byte)?;
     Ok(byte[0] >> (bit % 8) & 1 != 0)
+}
+
+/// The clusters of a file, each of them in use by the bitmap, and how many of `runs` they fill. `None` if they lie in more
+/// pieces.
+pub fn runs_of(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, entry: &Entry, runs: &mut [Run]) -> Result<Option<usize>, CatalogError> {
+    let clusters = entry.size.0.div_ceil(u64::from(layout.cluster_sectors) * SECTOR as u64);
+    if clusters > u64::from(layout.clusters) { return Err(CatalogError::CorruptEntry); }
+    let (mut cluster, mut count) = (entry.first_cluster, 0);
+    for number in 1..=clusters {
+        if !in_use(io, layout, bitmap, cluster)? { return Err(CatalogError::CorruptChain); }
+        match count {
+            1.. if runs[count - 1].end() == cluster.0 => runs[count - 1].count += 1,
+            _ => {
+                let Some(run) = runs.get_mut(count) else { return Ok(None) };
+                *run = Run { first: cluster, count: 1 };
+                count += 1;
+            }
+        }
+        cluster = if entry.contiguous { Cluster(cluster.0 + 1) } else {
+            match (next_cluster(io, layout, cluster)?, number == clusters) {
+                (Some(next), false) => next,
+                (None, true) => cluster,
+                _ => return Err(CatalogError::CorruptChain),
+            }
+        };
+    }
+    Ok(Some(count))
 }
 
 fn is_empty(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster) -> Result<bool, CatalogError> {
