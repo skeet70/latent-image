@@ -1,7 +1,6 @@
 //! Memory, the tick timer, the core's registers and calls by address.
 use core::ptr::{read_volatile, write_volatile};
 
-#[cfg(feature = "domain-a")]
 use core::arch::asm;
 
 /// The start of the loader's data, in the uncached alias.
@@ -86,10 +85,8 @@ pub fn own_task() -> u32 {
     task.max(0) as u32
 }
 
-#[cfg(feature = "domain-a")]
 const MASK_I: u32 = 0x80;
 
-#[cfg(feature = "domain-a")]
 #[inline(always)]
 fn status() -> u32 {
     let cpsr: u32;
@@ -97,7 +94,6 @@ fn status() -> u32 {
     cpsr
 }
 
-#[cfg(feature = "domain-a")]
 #[inline(always)]
 pub fn interrupts_masked() -> bool {
     status() & MASK_I != 0

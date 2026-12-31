@@ -3,7 +3,6 @@
 
 mod entries;
 mod log;
-#[cfg(feature = "domain-a")]
 mod mailbox;
 mod target;
 

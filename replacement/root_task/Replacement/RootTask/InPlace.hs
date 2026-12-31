@@ -182,7 +182,7 @@ loaderServicesA = Unit
                   , 0x4aa44, 0x4ad48, 0x4af9c, 0x4b0e4, 0x4d5bc, 0x4d654 ] }
 loaderServicesB = Unit
   { unitImage = LoaderB, unitCode = [(0xd1320, 0xd2420), (0xdaa04, 0xdb34c), (0xdd580, 0xdd688)], unitState = []
-  , unitEntries = [0xd1354, 0xd15a0, 0xd1668] }
+  , unitEntries = [0xd1354, 0xd15a0, 0xd1668, 0xdaa04, 0xdad08, 0xdaf5c, 0xdb0a4, 0xdd580, 0xdd618] }
 
 -- | Loader A's start, tick and fault entries (`//replacement/loader_start:loader-a`).
 loaderStart :: Unit

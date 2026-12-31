@@ -1,8 +1,7 @@
 //! The entries, each in the section the link script places at its stock address.
 
-#[cfg(feature = "domain-a")]
-use crate::mailbox;
 use crate::log;
+use crate::mailbox;
 #[cfg(feature = "domain-a")]
 use crate::target::Address;
 
@@ -87,42 +86,36 @@ extern "C" fn xm1_log_enable(on: u32) {
     log::enable(on)
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.send"]
 extern "C" fn xm1_mailbox_send(id: i32) -> i32 {
     mailbox::send(id)
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.receive"]
 extern "C" fn xm1_mailbox_receive(id: i32) -> i32 {
     mailbox::receive(id)
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.poll"]
 extern "C" fn xm1_mailbox_poll(id: i32) -> i32 {
     mailbox::poll(id)
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.timed_receive"]
 extern "C" fn xm1_mailbox_timed_receive(id: i32, _unused: u32, ticks: i32) -> i32 {
     mailbox::timed_receive(id, ticks)
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.create"]
 extern "C" fn xm1_mailbox_create() -> ! {
     mailbox::create()
 }
 
-#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[link_section = ".mailbox.delete"]
 extern "C" fn xm1_mailbox_delete() -> i32 {

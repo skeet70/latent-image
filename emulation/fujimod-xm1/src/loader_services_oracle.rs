@@ -19,6 +19,14 @@ const LOADERS: [Loader; 2] = [
 ];
 
 const RAM_BYTES: usize = 0x1000000;
+impl Loader {
+    /// The function loader A has at `address`; from `0x4a000` on loader B's lies 64 bytes lower, and from `0x4d000` on 60.
+    const fn entry(&self, address: u32) -> u32 {
+        let shorter = match address { 0x4d000.. => 60, 0x4a000.. => 64, _ => 0 };
+        address - 0x40000 + self.code.0 - if self.core == 1 { shorter } else { 0 }
+    }
+}
+
 const ALIAS: u32 = 0x40000000;
 const UNDEFINED: u32 = 0xe7f000f0;
 const RETURN: u32 = 0xe12fff1e;
@@ -177,7 +185,7 @@ impl Suite<'_> {
     fn at(&self, offset: u32) -> u32 { self.images.loader.data + offset }
 
     fn row(&mut self, name: String, call: Call, checks: &[(&'static str, u32)]) -> Result<()> {
-        let measure = self.guest.call(call.entry - 0x40000 + self.images.loader.code.0, call.arguments, call.cpsr)?;
+        let measure = self.guest.call(self.images.loader.entry(call.entry), call.arguments, call.cpsr)?;
         let mut registers: Vec<u32> = (4..12).chain([13]).map(|index| get(&*self.guest.cpu, arm::CORE[index])).collect::<Result<_>>()?;
         registers.push(get(&*self.guest.cpu, arm::CPSR)? & 0xff);
         if call.returns { registers.push(get(&*self.guest.cpu, arm::CORE[0])?); }
@@ -311,9 +319,8 @@ impl Suite<'_> {
 
     /// Loader A's table as `0x4a9bc` leaves it, for both loaders' records.
     fn mailboxes(&mut self) -> Result<()> {
-        if self.images.loader.core == 1 { return Ok(()); }
         let (own, table) = (self.at(FIRST_RECORD), self.at(MAILBOXES));
-        self.guest.put(self.at(OWN_RECORD), &[own | ALIAS])?;
+        self.guest.put(self.at(OWN_RECORD), &[(own + RECORD_BYTES * self.images.loader.core) | ALIAS])?;
         for record in 0..2 { self.guest.put(own + RECORD_BYTES * record + 0x64, &[table | ALIAS, 1])?; }
         self.guest.put(table, &[table | ALIAS, table | ALIAS, self.at(MAILBOX_KINDS) | ALIAS, 0])?;
         self.guest.put(self.at(MAILBOX_KINDS), &[0; 3])?;
@@ -330,10 +337,18 @@ impl Suite<'_> {
             }
         }
         // Stock empties the mailbox, or the words behind it for 8 and 41.
-        const TABLE: &[(u32, u32)] = &[(0x5d16c, 0x5d16c + 12), (0x62c34, 0x62c34 + 20)];
-        const BEHIND_8: &[(u32, u32)] = &[(0x5d16c + 12 * 7, 0x5d16c + 12 * 8), (0x62c34 + 20 * 7, 0x62c34 + 20 * 8)];
-        const BEHIND_41: &[(u32, u32)] = &[(0x5d16c + 12 * 40, 0x5d16c + 12 * 41), (0x62c34 + 20 * 40, 0x62c34 + 20 * 41)];
-        for (id, unlike) in [(1, TABLE), (0x1_0001, TABLE), (8, BEHIND_8), (0x1_0008, BEHIND_8), (41, BEHIND_41), (0x1_0029, BEHIND_41)] {
+        const fn emptied(data: u32, slot: u32) -> [(u32, u32); 2] {
+            let (kinds, table) = (data + MAILBOX_KINDS + 12 * slot, data + MAILBOXES + 20 * slot);
+            [(kinds, kinds + 12), (table, table + 20)]
+        }
+        const fn emptied_by(loader: usize) -> [[(u32, u32); 2]; 3] {
+            [emptied(LOADERS[loader].data, 0), emptied(LOADERS[loader].data, 7), emptied(LOADERS[loader].data, 40)]
+        }
+        const EMPTIED: [[[(u32, u32); 2]; 3]; 2] = [emptied_by(0), emptied_by(1)];
+        let core = self.images.loader.core;
+        let [first, eighth, forty_first] = &EMPTIED[core as usize];
+        let own_kernel = (core + 1) << 16;
+        for (id, unlike) in [(1, first), (own_kernel | 1, first), (8, eighth), (own_kernel | 8, eighth), (41, forty_first), (own_kernel | 41, forty_first)] {
             self.row(format!("delete {id:#x}"), Call { entry: 0x4d654, arguments: [id, 0, 0, 0], cpsr: SVC, returns: true, unlike }, &[("0 and no store", 0)])?;
         }
         Ok(())
@@ -342,9 +357,8 @@ impl Suite<'_> {
 
 /// The owned create stops at its own `svc #0x57544e`, with unit 0x27.
 fn create_halts(images: &Images<'_>) -> Result<bool> {
-    if images.loader.core == 1 { return Ok(true); }
     let mut guest = Guest::open(images, Role::Owned, None)?;
-    let stopped = guest.call(0x4d5bc, [1, TEXT, 0, 0], SVC).is_err();
+    let stopped = guest.call(images.loader.entry(0x4d5bc), [1, TEXT, 0, 0], SVC).is_err();
     let pc = get(&*guest.cpu, arm::PC)?;
     Ok(stopped && get(&*guest.cpu, arm::CORE[0])? == 0x27 && words(&*guest.cpu, pc - 4, 2)?.contains(&0xef57544e) && guest.state().written.is_empty())
 }

@@ -1,4 +1,4 @@
-//! The mailbox services of a kernel without mailboxes: the wrappers at `0x72a390` to `0x72a614` have no caller.
+//! The mailbox services of a kernel without mailboxes: only `0x724f08` reaches one, the delete, through either core's table.
 
 use crate::target::{interrupts_masked, load, Address, DATA};
 use xm1_witness_panic::{halt, Unit};
