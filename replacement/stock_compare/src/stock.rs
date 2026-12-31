@@ -72,6 +72,7 @@ pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
+    most_instructions: usize,
 }
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
@@ -99,12 +100,17 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), most_instructions: MOST_INSTRUCTIONS };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
         stock.write(0, &memory[..0x0200_0000]);
         stock
+    }
+
+    /// A call that runs longer fails.
+    pub fn limit_instructions(&mut self, most: usize) {
+        self.most_instructions = most;
     }
 
     /// Every device page has to be here before the first call.
@@ -220,7 +226,7 @@ impl Stock {
         self.write_words(STACK, stacked);
         self.set(SP, STACK);
         self.set(LR, RETURN);
-        let error = unsafe { uc_emu_start(self.engine, function.into(), RETURN.into(), 0, MOST_INSTRUCTIONS) };
+        let error = unsafe { uc_emu_start(self.engine, function.into(), RETURN.into(), 0, self.most_instructions) };
         let at = self.get(PC);
         if error != 0 {
             let reason = unsafe { CStr::from_ptr(uc_strerror(error)) }.to_string_lossy();

@@ -15,8 +15,8 @@ import qualified Replacement.RootTask.SwitchOff as SwitchOff
 
 -- | `flash-charger.ld`.
 codeStart, codeSpace, tickEntry, tail' :: Word32
-codeStart = 0xb27200
-codeSpace = 0x600
+codeStart = 0xb27180
+codeSpace = 0x680
 tickEntry = codeStart
 tail' = codeStart + 0x10
 

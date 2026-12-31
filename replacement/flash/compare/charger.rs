@@ -12,7 +12,7 @@ use xm1_trace_wire::charger_progress as wire;
 
 const LINKED: &[u8] = include_bytes!(env!("LINKED"));
 const WORDS: u32 = wire::ALIAS + wire::BASE;
-const CODE: u32 = 0x00b2_7200;
+const CODE: u32 = 0x00b2_7180;
 
 /// The entries of `flash-charger.ld`, in their order.
 #[derive(Clone, Copy)]
@@ -63,7 +63,7 @@ const CHANNEL_HANDLE: u32 = 0x0095_5a60 + 4 * 3;
 const READ_ITEM: u32 = 0x0069_f8fc;
 const ITEMS: u32 = 0x7001_0000;
 /// Body B's pulse frequency in kHz and its wait in ticks.
-const CONFIGURATION: [(u32, u8); 2] = [(0x121a, 10), (0x121b, WAIT_TICKS as u8)];
+const CONFIGURATION: [(u32, u8); 2] = [(0x121a, FREQUENCY as u8), (0x121b, WAIT_TICKS as u8)];
 
 const PORTS: u32 = 0xfff8_9000;
 const TIMERS: u32 = 0xfffa_9000;
@@ -77,6 +77,7 @@ const NOWHERE: u32 = FRAME + 0xa0;
 const NOW: u32 = 5000;
 const LIMIT: u32 = 700;
 const WAIT_TICKS: u32 = 30;
+const FREQUENCY: u32 = 10;
 const BX_LR: u32 = 0xe12f_ff1e;
 /// The calls to stock's services are relative, and core 1 makes none.
 const CORE1_CODE: u32 = 0x00b3_6000;
@@ -112,6 +113,7 @@ type Rows = BTreeMap<String, Result<Vec<u32>, String>>;
 impl Machine {
     fn new(memory: &[u8], code: &[u32], service: Service) -> Self {
         let mut stock = Stock::new(memory);
+        stock.limit_instructions(100_000);
         stock.add_devices(PORTS);
         stock.add_devices(TIMERS);
         for function in [LOCK, UNLOCK, LOG, ERROR_LOG] {
@@ -175,10 +177,14 @@ impl Machine {
     }
 
     fn start(&self, percent: u32) -> Result<(), String> {
+        self.started(percent, FREQUENCY)
+    }
+
+    fn started(&self, percent: u32, frequency: u32) -> Result<(), String> {
         self.reset();
         self.leaves()?;
         self.run(Task::Request)?;
-        self.call(Entry::Start, &[percent, WAIT_TICKS])
+        self.call(Entry::Start, &[percent, frequency, WAIT_TICKS, 0])
     }
 
     fn tick(&self, now: u32) -> Result<(), String> {
@@ -261,7 +267,7 @@ fn limit_reads(memory: &[u8], code: &[u32], word: u32, value: u32) -> Result<Vec
         machine.stock.set_register(WORDS + offset, value);
     }
     machine.stock.fix_register(word, value);
-    machine.call(Entry::Start, &[10, WAIT_TICKS])?;
+    machine.call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])?;
     let writes = machine.stock.take_writes();
     let mut outcome: Vec<u32> = writes.iter().filter(|store| store.address == registers::PORT_7_OUTPUT).map(|store| store.value).collect();
     outcome.push(machine.stock.register(WORDS + wire::STATE));
@@ -279,6 +285,9 @@ fn wanted() -> Rows {
         ("charging: a tick before the limit", held.clone()),
         ("charging: the last tick before the limit", held.clone()),
         ("charging: a poll before full", held.clone()),
+        ("charging: full, the third tick", held.clone()),
+        ("charging: full, the fourth tick", off(ALL, after(State::Ready, 0), true)),
+        ("charging: full at the limit's tick", off(ALL, after(State::Ready, 0), true)),
         ("charging: another start", held.clone()),
         ("charging: another request", held.clone()),
         ("charging: words outside the entries' types", held.clone()),
@@ -317,7 +326,7 @@ fn wanted() -> Rows {
         ("tasks outside the type while a charge waits", low(ALL, before(State::Waiting), false)),
         ("the first limit reads otherwise", vec![0x10_0000, State::LimitRefused as u32]),
         ("the second limit reads otherwise", vec![0x10_0000, State::LimitRefused as u32]),
-        ("a pause outside the type", low(ALL, before(State::Waiting), false)),
+        ("settings outside the type", low(ALL, before(State::Waiting), false)),
         ("the state changes during the wait", waited([&PULSE_OFF[..], &low(ALL, before(State::Idle), false)].concat())),
     ]);
     let mut rows: Rows = rows.map(|(name, row)| (name.to_owned(), Ok(row))).collect();
@@ -352,7 +361,7 @@ fn matrix(m: &Machine) -> Rows {
                 m.reset();
                 let outcome = m.leaves().and_then(|()| {
                     let first = if state == State::Charging as u32 { 1 << 31 | (NOW + 2) } else { 0 };
-                    m.stock.write_words(WORDS + wire::FIRST_LIMIT, &[first, state, budget, NOW - 1]);
+                    m.stock.write_words(WORDS + wire::FIRST_LIMIT, &[first, state, budget, NOW - 3]);
                     match case {
                         3 => m.call(Entry::SetLeave, &[7, 0])?,
                         4 => m.stock.set_register(registers::PORT_7_LEVEL, !registers::NOT_FULL),
@@ -360,7 +369,7 @@ fn matrix(m: &Machine) -> Rows {
                     }
                     match call {
                         5 => m.tick(NOW + 1),
-                        6 => m.call(Entry::Start, &[30, WAIT_TICKS]),
+                        6 => m.call(Entry::Start, &[30, FREQUENCY, WAIT_TICKS, 0]),
                         task => m.call(Entry::Run, &[task, LIMIT]),
                     }
                 });
@@ -385,7 +394,7 @@ fn refused(machine: &Machine, before: impl Fn()) -> Result<Vec<u32>, String> {
     machine.leaves()?;
     machine.run(Task::Request)?;
     before();
-    machine.call(Entry::Start, &[10, WAIT_TICKS])?;
+    machine.call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])?;
     Ok(without_programming(machine.outcome()))
 }
 
@@ -405,7 +414,7 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     row("charging: a tick before the limit", charging(m, || m.tick(NOW + 1)));
     row("charging: the last tick before the limit", charging(m, || m.tick(NOW + LIMIT - 1)));
     row("charging: a poll before full", charging(m, || m.run(Task::Poll)));
-    row("charging: another start", charging(m, || m.call(Entry::Start, &[10, WAIT_TICKS])));
+    row("charging: another start", charging(m, || m.call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])));
     row("charging: another request", charging(m, || m.run(Task::Request)));
     row("charging: the limit's tick", charging(m, || m.tick(NOW + LIMIT)));
     row("charging: a tick past the limit", charging(m, || m.tick(NOW + LIMIT + 90)));
@@ -456,7 +465,7 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
         for task in [Task::Request, Task::Hold, Task::Poll, Task::Fired, Task::End] {
             call(Entry::Run, &[task as u32, LIMIT])?;
         }
-        call(Entry::Start, &[10, WAIT_TICKS])
+        call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])
     }));
     row("charging: the task after a withdrawn leave", charging(m, || {
         m.call(Entry::SetLeave, &[LENS_1, 0])?;
@@ -466,6 +475,16 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     row("charging: full", charging(m, || {
         fill();
         m.run(Task::Poll)
+    }));
+    for (name, now) in [("the third tick", NOW + 3), ("the fourth tick", NOW + 4)] {
+        row(&format!("charging: full, {name}"), charging(m, || {
+            fill();
+            m.tick(now)
+        }));
+    }
+    row("charging: full at the limit's tick", charging(m, || {
+        fill();
+        m.tick(NOW + LIMIT)
     }));
     row("charging: end", charging(m, || m.run(Task::End)));
     // The task's own stop of the timer is stock's store again.
@@ -481,7 +500,7 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     row("limit's tick, then the task", settled(&|| Ok(())));
     row("limit's tick, then a new request", settled(&|| {
         m.run(Task::Request)?;
-        m.call(Entry::Start, &[10, WAIT_TICKS])
+        m.call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])
     }));
     row("fired", charging(m, || {
         fill();
@@ -496,7 +515,7 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     });
     row("cleared words", {
         m.reset();
-        m.run(Task::Request).and_then(|()| m.call(Entry::Start, &[10, WAIT_TICKS])).map(|()| m.outcome())
+        m.run(Task::Request).and_then(|()| m.call(Entry::Start, &[10, FREQUENCY, WAIT_TICKS, 0])).map(|()| m.outcome())
     });
     row("level 0", m.start(0).map(|()| m.outcome()));
     row("level 100", m.start(100).map(|()| m.outcome()));
@@ -512,11 +531,12 @@ fn rows(memory: &[u8], code: &[u32], identity: usize) -> Rows {
     }
     row("the first limit reads otherwise", limit_reads(memory, code, WORDS + wire::FIRST_LIMIT, 1 << 31 | 9000));
     row("the second limit reads otherwise", limit_reads(memory, code, SECOND_LIMIT, 0));
-    row("a pause outside the type", {
+    row("settings outside the type", {
+        let settings = [[0, WAIT_TICKS, 0], [256, WAIT_TICKS, 0], [FREQUENCY, 0, 0], [FREQUENCY, 41, 0], [FREQUENCY, u32::MAX, 0], [FREQUENCY, WAIT_TICKS, 1]];
         m.reset();
         m.leaves()
             .and_then(|()| m.run(Task::Request))
-            .and_then(|()| [0, 41, u32::MAX].into_iter().try_for_each(|pause| m.call(Entry::Start, &[10, pause])))
+            .and_then(|()| settings.into_iter().try_for_each(|[frequency, wait, restart]| m.call(Entry::Start, &[10, frequency, wait, restart])))
             .map(|()| m.outcome())
     });
     row("the pulse timer is not programmed", refused(&Machine::new(memory, code, Service::ProgramFails), || {}));
@@ -550,36 +570,46 @@ fn tick_stack(memory: &[u8], code: &[u32]) -> Result<u32, String> {
 }
 
 /// The words whose loss no row notices, each with its reason. A new link needs a new list.
-const UNNOTICED: [(u32, u32, &str); 25] = [
-    (0xb2_7228, 0xe28d_b008, FRAME_POINTER),
-    (0xb2_7268, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_7288, 0xf57f_f04f, BARRIER),
-    (0xb2_72b4, 0xe28d_b008, FRAME_POINTER),
-    (0xb2_72c4, 0x23e0_2000, "saturates the time used, which wraps after 2^32 - 1 ticks with the pin high"),
-    (0xb2_733c, 0x258d_2004, "a time left above the longest: r1 already holds Damaged for this call, and the next call reads the same word and finds it again"),
-    (0xb2_7380, 0xea00_0061, "falls into the compares of r1 with 8 and 2: r1 is 1, the leaves' address or their second word, whose bytes are 0 or 0xa5"),
-    (0xb2_740c, 0xf57f_f04f, BARRIER),
-    (0xb2_7468, 0xe28d_0004, STATE_STANDS),
-    (0xb2_7470, 0xe59d_1004, "only whether r1 is 2 counts: the call at 0xb2746c leaves 0, the load gives 6 or 8"),
-    (0xb2_7478, 0x1300_4001, "r4 is not 0 already, and the caller tests only that"),
-    (0xb2_7490, 0xe28d_0004, STATE_STANDS),
-    (0xb2_7494, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb27384"),
-    (0xb2_749c, 0xea00_001a, "falls into the compare of r1 with 2: the call at 0xb27498 leaves 0 or 4"),
-    (0xb2_757c, 0xe354_0000, NO_SLOT),
-    (0xb2_7580, 0x0a00_0005, NO_SLOT),
-    (0xb2_7594, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
-    (0xb2_75ac, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_766c, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_7684, 0xe7d2_0000, "the table gives each sender its own number"),
-    (0xb2_7694, 0xf57f_f04f, BARRIER),
-    (0xb2_76fc, 0xe58d_6004, "stock's take stores the handle when it answers 0, and else the word is not used"),
-    (0xb2_7704, 0xe350_0000, "stock's take returns with the flags of the same compare, 0x64fc5c"),
-    (0xb2_7708, 0x1a00_0014, "a refused take leaves the handle 0, which the test at 0xb27710 catches"),
-    (0xb2_7714, 0x0a00_0011, "stock's take never answers 0 with a handle of 0"),
+const UNNOTICED: [(u32, u32, &str); 33] = [
+    (0xb2_71a8, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_71e8, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_71ec, 0xe590_1000, "r1 holds the state already, at both callers"),
+    (0xb2_7228, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7248, 0xf57f_f04f, BARRIER),
+    (0xb2_7274, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_7284, 0x23e0_2000, "saturates the time used, which wraps after 2^32 - 1 ticks with the pin high"),
+    (0xb2_72f8, 0x258d_3004, "a time left above the longest: r1 already holds Damaged for this call, and the next call reads the same word and finds it again"),
+    (0xb2_7348, 0xe3a0_4000, UNREAD_ANSWER),
+    (0xb2_7380, 0xea00_005a, "falls into the compare of r1 with 1: r1 is 0 after the stop, and a level word with bit 2 set without one"),
+    (0xb2_7384, 0xe3a0_4000, UNREAD_ANSWER),
+    (0xb2_73dc, 0xf57f_f04f, BARRIER),
+    (0xb2_7424, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_743c, 0xe28d_0004, STATE_STANDS),
+    (0xb2_7444, 0xe59d_1004, "only whether r1 is 2 counts: the call at 0xb27440 leaves 0, the load gives 6 or 8"),
+    (0xb2_744c, 0x1300_4001, "r4 is not 0 already, and the caller tests only that"),
+    (0xb2_7454, 0xe28d_0004, STATE_STANDS),
+    (0xb2_7458, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb2734c"),
+    (0xb2_7484, 0xea00_0019, "runs the hold a second time, which finds the state the first one left"),
+    (0xb2_74a0, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_74a8, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_74d4, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_751c, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7578, 0xe354_0000, NO_SLOT),
+    (0xb2_757c, 0x0a00_0005, NO_SLOT),
+    (0xb2_7590, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
+    (0xb2_75a8, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7668, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7688, 0xf57f_f04f, BARRIER),
+    (0xb2_7720, 0xe58d_7004, "stock's take stores the handle when it answers 0, and else the word is not used"),
+    (0xb2_7728, 0xe350_0000, "stock's take returns with the flags of the same compare, 0x64fc5c"),
+    (0xb2_772c, 0x1a00_0017, "a refused take leaves the handle 0, which the test at 0xb27734 catches"),
+    (0xb2_7738, 0x0a00_0014, "stock's take never answers 0 with a handle of 0"),
 ];
 const BARRIER: &str = "a barrier: Unicorn has no store buffer";
 const FRAME_POINTER: &str = "sets up the frame pointer, which this function does not read";
 const STATE_STANDS: &str = "the state stored by the call is the one that stands; the store goes to the caller's step, which is not read again";
+const UNREAD_ANSWER: &str = "clears the answer of a step whose caller does not read it";
+const ANSWER_IS_ZERO: &str = "r4 is 0 already for every task's step, by 0xb27308 and 0xb2730c";
 const NO_SLOT: &str = "stock's stop and free refuse a handle of 0";
 
 fn main() -> ExitCode {
@@ -600,6 +630,29 @@ fn main() -> ExitCode {
         println!("  stock {:x?}\n  owned {:x?}", machine.stock_charge(percent), machine.charge(percent));
     }
     wrong += different.len();
+
+    let (mut equal, mut without_pulse) = (0, 0);
+    for frequency in 1..=255u32 {
+        machine.stock.write(ITEMS + 0x121a, &[frequency as u8]);
+        for percent in [10, 30] {
+            let stock = machine.stock_charge(percent);
+            let owned = machine
+                .started(percent, frequency)
+                .and_then(|()| machine.run(Task::End))
+                .map(|()| machine.stores());
+            let has = |stores: &Result<Vec<u32>, String>, wanted: [u32; 2]| stores.as_ref().is_ok_and(|stores| stores.chunks(2).any(|store| store == wanted));
+            if stock.is_ok() && stock == owned {
+                equal += 1;
+            } else if owned.is_ok() && !has(&stock, [TIMERS, 0x8_0008]) && !has(&owned, [registers::PORT_7_OUTPUT, 0x10_0010]) {
+                without_pulse += 1;
+            } else {
+                wrong += 1;
+                println!("frequency {frequency} at {percent} percent:\n  stock {stock:x?}\n  owned {owned:x?}");
+            }
+        }
+    }
+    machine.stock.write(ITEMS + 0x121a, &[FREQUENCY as u8]);
+    println!("frequencies 1 to 255 at 10 and 30 percent: {equal} equal to stock's, {without_pulse} without a pulse and not charged");
 
     for (level, full) in [(u32::MAX, false), (!registers::NOT_FULL, true)] {
         machine.reset();

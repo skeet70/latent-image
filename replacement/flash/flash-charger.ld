@@ -3,7 +3,7 @@ ENTRY(xm1_charger_entries)
 
 MEMORY
 {
-  CODE (rx) : ORIGIN = 0xb27200, LENGTH = 0x600
+  CODE (rx) : ORIGIN = 0xb27180, LENGTH = 0x680
 }
 
 /* Stock's pulse timer services and its wait. */
@@ -30,5 +30,5 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.comment) *(.debug*) }
 }
 
-ASSERT(xm1_charger_entries == 0xb27200 && xm1_charger_tick_tail == 0xb27210, "an entry moved")
+ASSERT(xm1_charger_entries == 0xb27180 && xm1_charger_tick_tail == 0xb27190, "an entry moved")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data present")

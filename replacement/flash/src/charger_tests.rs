@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::vec::Vec;
 
 use crate::charge::{PulseRefused, State};
-use crate::charger::{self, registers, Bus, Pause, Percent, Pulse, Sender, Services, Slot, Task, SECOND_LIMIT};
+use crate::charger::{self, registers, Bus, Percent, Pulse, Sender, Services, Settings, Slot, Task, SECOND_LIMIT};
 use crate::limit::{Allowance, Limit, Tick, Ticks};
 use xm1_trace_wire::charger_progress as wire;
 
-const LIMIT: Ticks = Ticks(3);
+const LIMIT: Ticks = Ticks(5);
 const REQUEST: Task = Task::Request(match Allowance::new(LIMIT.0) {
     Some(limit) => limit,
     None => panic!(),
@@ -19,8 +19,8 @@ const LEVEL: Percent = match Percent::new(10) {
     Some(level) => level,
     None => panic!(),
 };
-const PAUSE: Pause = match Pause::new(30) {
-    Some(pause) => pause,
+const SETTINGS: Settings = match Settings::from_items(10, 30, 0) {
+    Some(settings) => settings,
     None => panic!(),
 };
 
@@ -158,6 +158,9 @@ impl<const PROVEN: bool> Camera<PROVEN> {
             if !self.off {
                 let was_high = self.pin;
                 charger::tick(self);
+                if was_high && self.state() == State::Ready {
+                    self.high = 0;
+                }
                 assert!(!was_high || self.pin || !self.pulse, "the tick leaves the pulse timer on");
                 self.after_tick();
             }
@@ -234,12 +237,12 @@ impl<const PROVEN: bool> Camera<PROVEN> {
             }
             Call::Start(in_wait) => {
                 self.in_wait = in_wait;
-                charger::start(self, LEVEL, PAUSE);
+                charger::start(self, LEVEL, SETTINGS);
                 self.in_wait = InWait::Nothing;
             }
             Call::StartRefused(refusal) => {
                 self.refusal = Some(refusal);
-                charger::start(self, LEVEL, PAUSE);
+                charger::start(self, LEVEL, SETTINGS);
                 self.refusal = None;
             }
         }
@@ -335,7 +338,7 @@ impl<const PROVEN: bool> Services for Camera<PROVEN> {
 
     fn program(&mut self, slot: Slot, pulse: &Pulse) -> Result<(), PulseRefused> {
         assert!(!self.masked && self.slot);
-        assert_eq!((slot.word(), *pulse), (77, Pulse::new(LEVEL)));
+        assert_eq!((slot.word(), *pulse), (77, Pulse::new(SETTINGS, LEVEL)));
         self.unmasked();
         self.pulse = self.refusal != Some(Refusal::Program);
         if self.pulse { Ok(()) } else { Err(PulseRefused) }
@@ -347,8 +350,8 @@ impl<const PROVEN: bool> Services for Camera<PROVEN> {
         (self.slot, self.pulse) = (false, false);
     }
 
-    fn wait(&mut self, pause: Pause) -> Result<(), PulseRefused> {
-        assert!(!self.masked && pause == PAUSE);
+    fn wait(&mut self, ticks: Ticks) -> Result<(), PulseRefused> {
+        assert!(!self.masked && ticks == SETTINGS.wait());
         self.unmasked();
         match self.in_wait {
             InWait::Nothing => {}
@@ -429,7 +432,7 @@ const DEPTH: usize = 9;
 fn charging() -> Camera<false> {
     let mut camera = Camera::new();
     charger::run(&mut camera, REQUEST);
-    charger::start(&mut camera, LEVEL, PAUSE);
+    charger::start(&mut camera, LEVEL, SETTINGS);
     assert!(camera.pin);
     camera
 }
@@ -451,22 +454,52 @@ fn a_dropped_charge_goes_on_with_the_time_that_is_left() {
     camera.time();
     charger::run(&mut camera, Task::End);
     charger::run(&mut camera, REQUEST);
-    assert_eq!((camera.state(), camera.left(), camera.pin), (State::Waiting, Ticks(1), false));
+    assert_eq!((camera.state(), camera.left(), camera.pin), (State::Waiting, Ticks(LIMIT.0 - 2), false));
 }
 
 #[test]
 fn a_stop_counts_the_tick_it_began() {
     let mut camera = charging();
-    for left in [2, 1] {
+    for left in (1..LIMIT.0).rev() {
         camera.step(Event::Leave(false));
         charger::run(&mut camera, Task::Hold);
         assert_eq!((camera.state(), camera.left()), (State::Waiting, Ticks(left)));
         camera.step(Event::Leave(true));
-        charger::start(&mut camera, LEVEL, PAUSE);
+        charger::start(&mut camera, LEVEL, SETTINGS);
     }
     camera.step(Event::Leave(false));
     charger::run(&mut camera, Task::Hold);
     assert_eq!(camera.state(), State::TimeUsedUp);
+}
+
+#[test]
+fn a_full_capacitor_ends_the_charge_without_a_poll() {
+    let mut camera = charging();
+    camera.full = true;
+    (0..3).for_each(|_| camera.time());
+    assert_eq!((camera.state(), camera.pin), (State::Charging, true));
+    camera.time();
+    assert_eq!((camera.state(), camera.pin, camera.second), (State::Ready, false, 0));
+}
+
+#[test]
+fn a_limit_of_two_ticks_acts_before_full_is_believed() {
+    let mut camera = Camera::<true>::new();
+    camera.full = true;
+    charger::run(&mut camera, Task::Request(Allowance::new(2).unwrap()));
+    charger::start(&mut camera, LEVEL, SETTINGS);
+    camera.time();
+    assert_eq!((camera.state(), camera.pin), (State::Charging, true));
+    camera.time();
+    assert_eq!((camera.state(), camera.pin, camera.second), (State::TimeUsedUp, false, 0));
+}
+
+#[test]
+fn settings_other_than_a_plain_charge_are_refused() {
+    assert!(Settings::from_items(10, 30, 0).is_some());
+    for (frequency, wait, restart) in [(0, 30, 0), (256, 30, 0), (10, 0, 0), (10, 41, 0), (10, 30, 1)] {
+        assert_eq!(Settings::from_items(frequency, wait, restart), None);
+    }
 }
 
 #[test]
@@ -477,7 +510,7 @@ fn core_1_changes_nothing() {
     for task in [REQUEST, Task::Hold, Task::Poll, Task::Fired, Task::End] {
         charger::run(&mut camera, task);
     }
-    charger::start(&mut camera, LEVEL, PAUSE);
+    charger::start(&mut camera, LEVEL, SETTINGS);
     charger::tick(&mut camera);
     assert_eq!(camera, Camera { core0: false, ..before });
 }
@@ -503,7 +536,7 @@ fn cleared_words_forbid_every_charge() {
     let mut camera = Camera::<false>::new();
     camera.words = [0; 8];
     charger::run(&mut camera, REQUEST);
-    charger::start(&mut camera, LEVEL, PAUSE);
+    charger::start(&mut camera, LEVEL, SETTINGS);
     assert_eq!((camera.state(), camera.left(), camera.pin), (State::Waiting, LIMIT, false));
 }
 

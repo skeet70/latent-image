@@ -63,7 +63,7 @@ main = do
              , ("core 1 has no witness", 0xd0cf4, 0xeafffffe), ("core 1's leaf has no hook", 0xb2ac58, 0xe35200c8), ("the wait has no hook", 0xb2a0e0, 0xe35c00c8)
              , ("one word of its checks is another", runStart Body + 0x40, 0xe1a00000), ("one word of its entries is another", runStart Entries + 0x20, 0xe1a00000)
              , ("one word of its rare checks is another", runStart Ticks + 0x10, 0xe1a00000), ("one word of core 1's hooks is another", runStart Core1 + 0x10, 0xe1a00000)
-             , ("its tick ends elsewhere", tickTail, 0xe12fff1e), ("the code's range is taken", codeStart + 0x5fc, 1), ("the words are taken", wordsStart + 0x1c, 1) ] ]
+             , ("its tick ends elsewhere", tickTail, 0xe12fff1e), ("the code's range is taken", codeStart + 0x67c, 1), ("the words are taken", wordsStart + 0x1c, 1) ] ]
     failures = accepted
       ++ ["admitted: " ++ name | (name, other) <- refused, not (isLeft (changed other))]
       ++ ["the charger's words lie in the fault path's" | wordsStart + 0x20 > fst stateBlock]

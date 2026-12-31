@@ -23,7 +23,7 @@ pub trait Services {
     fn take_pulse_timer(&mut self) -> Result<Slot, PulseRefused>;
     fn program(&mut self, slot: Slot, pulse: &Pulse) -> Result<(), PulseRefused>;
     fn give_back(&mut self, slot: Slot);
-    fn wait(&mut self, pause: Pause) -> Result<(), PulseRefused>;
+    fn wait(&mut self, ticks: Ticks) -> Result<(), PulseRefused>;
 }
 
 /// Stock's handle of a taken pulse timer.
@@ -43,17 +43,31 @@ impl Slot {
     }
 }
 
-/// The wait between the pulse timer and the pin, 1 to 40 ticks. Stock's is 30.
+/// The body's settings of the charge, from its configuration items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pause(Ticks);
+pub struct Settings {
+    period: u32,
+    wait: Ticks,
+}
 
-impl Pause {
-    pub const fn new(ticks: u32) -> Option<Self> {
-        if ticks >= 1 && ticks <= 40 { Some(Self(Ticks(ticks))) } else { None }
+impl Settings {
+    /// `frequency` is item `0x121a` in kHz, `wait` item `0x121b` in ticks, at most 40. `restart` is item `0x121d`: unless it is
+    /// 0, stock starts the pulse again during a charge.
+    pub const fn from_items(frequency: u32, wait: u32, restart: u32) -> Option<Self> {
+        if frequency == 0 || frequency > 255 || wait == 0 || wait > 40 || restart != 0 {
+            return None;
+        }
+        // The quotient by steps: the compiler's division routine does not fit beside this code.
+        let (mut period, mut rest) = (0, 1000);
+        while rest >= frequency {
+            rest -= frequency;
+            period += 1;
+        }
+        Some(Self { period, wait: Ticks(wait) })
     }
 
-    pub const fn ticks(self) -> Ticks {
-        self.0
+    pub const fn wait(self) -> Ticks {
+        self.wait
     }
 }
 
@@ -79,11 +93,10 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    /// 10 kHz, configuration item `0x121a` on both bodies.
-    const PERIOD: u32 = 100;
-
-    pub const fn new(level: Percent) -> Self {
-        Self { period: Self::PERIOD, edge: (100 - level.0 as u32) * (Self::PERIOD / 100), unit: 1, level: 0, linked: 0 }
+    pub const fn new(settings: Settings, level: Percent) -> Self {
+        // Stock's division by 100, `0x6b5c24..0x6b5c30`.
+        let edge = ((100 - level.0 as u32) * settings.period) as u64 * 0x51eb_851f >> 37;
+        Self { period: settings.period, edge: edge as u32, unit: 1, level: 0, linked: 0 }
     }
 }
 
@@ -102,13 +115,22 @@ pub enum Sender {
 }
 
 impl Sender {
-    const ALL: [Self; wire::SENDERS as usize] =
-        [Self::Supply, Self::Recorder, Self::Playback, Self::Lens1, Self::Lens2, Self::Lens4, Self::Lens40, Self::Lens80];
-
-    pub fn from_word(word: u32) -> Option<Self> {
-        Self::ALL.get(word as usize).copied()
+    pub const fn from_word(word: u32) -> Option<Self> {
+        Some(match word {
+            0 => Self::Supply,
+            1 => Self::Recorder,
+            2 => Self::Playback,
+            3 => Self::Lens1,
+            4 => Self::Lens2,
+            5 => Self::Lens4,
+            6 => Self::Lens40,
+            7 => Self::Lens80,
+            _ => return None,
+        })
     }
 }
+
+const _: () = assert!(Sender::Lens80 as u32 + 1 == wire::SENDERS);
 
 const ALL_LEAVE: u32 = 0x0101_0101 * wire::LEAVE as u32;
 
@@ -256,15 +278,15 @@ pub fn run<B: Bus + Services>(bus: &mut B, task: Task) {
 }
 
 /// Raises the pin for a requested charge, if nothing forbids it before and after the wait.
-pub fn start<B: Bus + Services>(bus: &mut B, level: Percent, pause: Pause) {
+pub fn start<B: Bus + Services>(bus: &mut B, level: Percent, settings: Settings) {
     settle(bus);
     if !step(bus, Step::MayStart) {
         return;
     }
     let pulse = bus.take_pulse_timer().and_then(|slot| {
         bus.store32(word(wire::SLOT), slot.word());
-        bus.program(slot, &Pulse::new(level))?;
-        bus.wait(pause)
+        bus.program(slot, &Pulse::new(settings, level))?;
+        bus.wait(settings.wait())
     });
     step(bus, Step::Commit(pulse.is_ok()));
     settle(bus);

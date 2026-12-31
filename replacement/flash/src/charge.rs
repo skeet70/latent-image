@@ -5,6 +5,10 @@ use crate::limit::{Allowance, Budget, Limit, Tick, Ticks};
 /// The second limit acts this long after the first.
 pub const SECOND_AFTER: Ticks = Ticks(5);
 
+/// The tick believes the "full" input from the fourth tick after the pin rose, 30 to 40 ms: stock's poll first reads it after
+/// 30 ms.
+const FULL_COUNTS_FROM: Ticks = Ticks(4);
+
 /// A limit read back otherwise than stored, or the fault path's word was already set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LimitRefused;
@@ -160,10 +164,12 @@ impl Charge {
         }
     }
 
-    /// The first limit, in the kernel's tick on core 0.
+    /// The first limit, in the kernel's tick on core 0. It also ends a full charge, for a poll that does not come.
     pub fn tick(&mut self, now: Tick, output: &mut impl Output) {
         if self.state == State::Charging {
-            if output.first_limit().due(now) {
+            if now.since(self.since) >= FULL_COUNTS_FROM && output.is_full() {
+                self.poll(output);
+            } else if output.first_limit().due(now) {
                 self.stop(State::TimeUsedUp, output);
             } else {
                 self.hold(now, output);
