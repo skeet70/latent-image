@@ -149,6 +149,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":kernel-numbers",
+        ":place-words",
         ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
@@ -438,6 +439,24 @@ haskell_binary(
     main_file = "KernelNumbersMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":kernel-numbers", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "place-words",
+    srcs = ["Replacement/RootTask/PlaceWords.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":in-place", ":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_test(
+    name = "place-words-tests",
+    srcs = ["PlaceWordsTests.hs"],
+    args = ["$(location place-words.tsv)"],
+    data = ["place-words.tsv"],
+    main_file = "PlaceWordsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":place-words", "//host:base", "//host:bytestring"],
 )
 
 haskell_test(

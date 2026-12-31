@@ -54,6 +54,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.PlaceWords as PlaceWords
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -4046,6 +4047,9 @@ writeColdStage parentBoot sys boot reports = do
   let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
       refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
   H.ensure (null refused) (unlines refused)
+  accepted <- checked . PlaceWords.parseRows =<< readFile "replacement/root_task/place-words.tsv"
+  let stray = PlaceWords.refusals accepted parent boot
+  H.ensure (null stray) (unlines stray)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
         (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
