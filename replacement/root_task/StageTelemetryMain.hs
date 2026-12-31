@@ -3382,7 +3382,7 @@ stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
     , "shot" .= (case shot of RootImage.NoShot -> "none"; RootImage.CameraShot -> "camera"; RootImage.EmulatorShot -> "emulator" :: String)
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
     , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ])
-    (\boot -> (,) [] <$> RootImage.rootUpdate old new boot) bootPath sysPath bootPath
+    (\boot -> (\update trap -> ([], update ++ trap)) <$> RootImage.rootUpdate old new boot <*> RootImage.serviceShotTrap shot boot) bootPath sysPath bootPath
 
 shotLimits :: RootImage.ShotTable -> Value
 shotLimits table = object

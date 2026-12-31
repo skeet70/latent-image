@@ -88,6 +88,11 @@ main = do
            , isLeft updated || updated /= staged step newLink]
         ++ ["a link's shot was read wrongly" | (name, wanted) <- [("none   ", NoShot), ("camera ", CameraShot), ("emulate", EmulatorShot)]
            , shotOf (shotLink name True) /= Right wanted]
+        ++ ["the second sender of a " ++ show shot ++ " image: " ++ show found
+           | (shot, word, wanted) <- [(NoShot, 0xe92d4ff0, Just []), (CameraShot, 0xe92d4ff0, Just [trapFill]), (EmulatorShot, 0xe92d4ff0, Just [trapFill])
+               , (CameraShot, trapFill, Just []), (CameraShot, 0, Nothing)]
+           , let found = either (const Nothing) (Just . map changeNew) (serviceShotTrap shot (image [(0xefbf58, [word])]))
+           , found /= wanted]
         ++ ["a link that takes a shot without the hold was admitted" | not (isLeft (shotOf (shotLink "camera " False)))]
         ++ ["a link that names no source was admitted" | not (isLeft (shotOf (shotLink "?" True)))]
         ++ ["a twin's differences were read as " ++ show found

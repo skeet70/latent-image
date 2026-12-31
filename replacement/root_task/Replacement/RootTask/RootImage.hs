@@ -14,6 +14,7 @@ module Replacement.RootTask.RootImage
   , usbWindows
   , rootChanges
   , rootUpdate
+  , serviceShotTrap
   , Shot (..)
   , shotOf
   , ShotTable (..)
@@ -223,6 +224,18 @@ rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
       , (0x437a4, 0, "xm1_root_count_resume", True), (exitStub + 20, 0, "xm1_root_count_return", True)
       , (0xf01bc8, 0, "xm1_saclac_driver_bridge", True), (0xefcb88, 0, "xm1_saclac_router_entry_bridge", True)
       , (0xefca6c, 0, "xm1_saclac_dispatch_entry_bridge", True) ]
+
+-- | Traps `0xefbf58`, the sender of 0x3f49 that does not pass Root's gate, in an image whose Root can take a shot. Only the
+-- USB service writes 0x84 and 0xa6 at configuration index 0x80 reach it (`0xdc7564`, `0xdc19a4`).
+serviceShotTrap :: Shot -> B.ByteString -> Either String [Change]
+serviceShotTrap NoShot _ = pure []
+serviceShotTrap _ boot
+  | word == trapFill = pure []
+  | word == 0xe92d4ff0 = pure [Change sender word trapFill]
+  | otherwise = Left "0xefbf58 holds neither stock's sender nor the trap"
+  where
+    sender = 0xefbf58
+    word = wordAt boot sender
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever
