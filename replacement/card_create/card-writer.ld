@@ -56,7 +56,7 @@ SECTIONS {
   .bss : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
-ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08f00, "the entries leave the create's piece")
+ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08c00, "the entries leave the create's piece")
 ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
 ASSERT(ADDR(.catalog) + SIZEOF(.catalog) <= 0xf37854, "the catalog leaves its piece")
 ASSERT(ADDR(.writer) + SIZEOF(.writer) <= 0xf6c8fc, "the writer leaves its piece")
