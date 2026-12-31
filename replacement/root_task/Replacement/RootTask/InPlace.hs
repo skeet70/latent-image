@@ -256,7 +256,7 @@ clocks = bare
   { unitCode = [(0x649624, 0x64a614)]
   , unitState = [(0x409c1e30, 0x409c2644)]
   , unitEntries = [0x649624, 0x64982c, 0x649988, 0x6499d0, 0x649ab0, 0x649c4c, 0x649ddc, 0x64a010]
-  , unitPointers = [(0x10dcbac, 0x649fa8)]
+  , unitPointers = [(0x10dcbac, 0x649fa8), (0x1089828, 0x9c25b1)]
   , unitExcludes =
       [ Branch 0xb2ac58 faultPath "switches the camera off after 50 ms without a tick of core 0"
       , Branch 0xb2a0e0 faultPath "switches the camera off after 60 ms of core 1's wait for a lock" ] }
@@ -495,24 +495,24 @@ branchTarget at word
   where field = word .&. 0xffffff
 
 -- | The words, and the ends of A32 and T32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
--- state past @unitShares@ by its cached or uncached address: site and address. A base outside the state with an offset into it
+-- state past @unitShares@ and @unitPointers@ by its cached or uncached address: site and address. A base outside the state with an offset into it
 -- is not seen, nor is a range that begins below it.
 stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
 stateNames unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
-  , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)] ]
+  , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)], (at, named) `notElem` unitPointers unit ]
   ++ [ (at, named) | (base, size) <- censusImages, at <- [base, base + 2 .. base + size - 4], not (inCode at), Just named <- [find inState (thumbPairs boot base at)] ]
   where
     inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
     inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit) && uncached a `notElem` map uncached (unitShares unit)
 
--- | The addresses an A32 @movt@ in the image at @base@ makes with each @movw@ to its register in the 16 words before it, the
--- nearest first. None for another word.
+-- | The address an A32 @movt@ in the image at @base@ makes with the nearest @movw@ to its register in the 16 words before
+-- it. None for another word.
 addressPairs :: B.ByteString -> Word32 -> Word32 -> Word32 -> [Word32]
 addressPairs boot base at word
   | word .&. 0x0ff00000 /= 0x03400000 = []
-  | otherwise = [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
+  | otherwise = take 1 [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
                 , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000 ]
   where immediate half = (half `shiftR` 4 .&. 0xf000) .|. (half .&. 0xfff)
 
@@ -520,7 +520,7 @@ addressPairs boot base at word
 thumbPairs :: B.ByteString -> Word32 -> Word32 -> [Word32]
 thumbPairs boot base at
   | half at .&. 0xfbf0 /= 0xf2c0 || half (at + 2) .&. 0x8000 /= 0 = []
-  | otherwise = [ immediate at * 0x10000 .|. immediate low | back <- [2 .. min 32 ((at - base) `div` 2)], let low = at - 2 * back
+  | otherwise = take 1 [ immediate at * 0x10000 .|. immediate low | back <- [2 .. min 32 ((at - base) `div` 2)], let low = at - 2 * back
                 , half low .&. 0xfbf0 == 0xf240, half (low + 2) .&. 0x8000 == 0, half (low + 2) .&. 0xf00 == half (at + 2) .&. 0xf00 ]
   where
     half a = fromIntegral (B.index boot (fromIntegral a)) .|. fromIntegral (B.index boot (fromIntegral a + 1)) `shiftL` 8 :: Word32
@@ -531,7 +531,7 @@ thumbPairs boot base at
 strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , named <- word : take 1 (addressPairs boot base at word)
+  , named <- word : addressPairs boot base at word
   , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit
   , not (within (unitTables unit) at) ]
   where

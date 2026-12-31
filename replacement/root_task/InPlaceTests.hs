@@ -126,7 +126,10 @@ main = do
   check "another unit's name for the state is found by both addresses, in a word and in a pair"
     ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
       == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []]
-      && null (stateNames unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c)) )
+      && null (stateNames unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c))
+      && null (stateNames unit {unitPointers = [(0xaf0000, 0x4090000c)]} (naming 0xaf0000 0x4090000c)) )
+  check "an older half for the same register names nothing"
+    (null (stateNames unit (applyChanges wide [Change 0xaf0000 0 0xe3003004, Change 0xaf0004 0 0xe3053004, Change 0xaf0008 0 0xe3443090])))
   check "a name for the state in T32 is found"
     ( map (stateNames unit) [applyChanges wide [Change 0xaf0000 0 0x030cf240, Change 0xaf0004 0 0x0390f2c0], applyChanges wide [Change 0xaf0000 0 0x040cf240, Change 0xaf0004 0 0x0390f2c0]]
       == [[(0xaf0004, 0x90000c)], []] )
