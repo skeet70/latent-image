@@ -3,9 +3,9 @@ INCLUDE card-writer-entries.ld
 picture_stock_erase_rest = 0x6ff850;
 SECTIONS {
   /* Pieces of Root's old code. */
-  .erase_check 0xf290a4 : { *(.text.*5chain9uncrossed*) *(.text.*17filesystem_survey*) *(.text.*xm1_card_create8identity*) }
+  .erase_check 0xf290a4 : { *(.text.*5chain9uncrossed*) *(.text.*17filesystem_survey*) *(.text.*xm1_card_create8identity*) *(.text.*4core3str*) *(.text.*4core5slice*) }
   .erase_entry 0xf2cb3c : { KEEP(*(.erase_order)) *(.text.*erase_stock*) *(.text.xm1_picture_erase) }
-  .erase 0xf643a4 : { *(.text.*xm1_card_create5erase*) *(.text.*xm1_card_create5chain*) *(.text.*4core3str*) *(.text.*4core5slice*) }
+  .erase 0xf643a4 : { *(.text.*xm1_card_create5erase*) *(.text.*xm1_card_create5chain*) }
 }
 INCLUDE card-writer-pieces.ld
 ASSERT(picture_erase_order == 0xf2cb3c, "the player looks for the order there")

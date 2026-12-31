@@ -3,7 +3,7 @@
 use super::*;
 use crate::below_dcim;
 use crate::chain::uncrossed;
-use crate::erase::{erase_picture, identify, DamagedChain, Failure, Partner, Refusal, Space, Volume as ErasedFrom, Workspace};
+use crate::erase::{erase_shown, identify, DamagedChain, Failure, Outcome, Partner, Refusal, Volume as ErasedFrom, Workspace};
 use crate::identity::{Conditions, PictureIdentity, PictureName, Supply};
 use crate::order::{Answer, Ask, EraseOrder, Identity};
 use core::mem::{align_of, size_of};
@@ -31,15 +31,19 @@ static mut ORDER: EraseOrder = EraseOrder::new();
 /// Entered at 0x6ff84c.
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_erase(path: *const OpenPath, first: u32) -> u32 {
-    if picture_open() {
-        return Raw::TooManyOpen as u32;
-    }
     // SAFETY: the service's copy of the path, which outlives the call.
     let bytes = unsafe { &*path };
     let order = unsafe { &mut *addr_of_mut!(ORDER) };
     // SAFETY: the player writes the order before its request and does not touch it until the answer.
     let ask = Ask::from_word(unsafe { read_volatile(&order.ask) });
     order.ask = 0;
+    if picture_open() {
+        if ask.is_some() {
+            // SAFETY: as above.
+            unsafe { write_volatile(&mut order.answer, Answer::FileOpen as u32) };
+        }
+        return Raw::TooManyOpen as u32;
+    }
     let (on_card, name) = (volume_for(bytes), PictureName::from_path(bytes));
     let answer = match (ask, &on_card, name) {
         (Some(ask), Ok(Some(volume)), Some(name)) => run(*volume, name, ask, order),
@@ -114,30 +118,10 @@ fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name:
         Ask::EraseNameOnly => DamagedChain::EraseNameOnly,
     };
     let Some(shown) = PictureIdentity::from_order(&order.identity).filter(|picture| picture.name == name) else { return Answer::Changed };
-    let mut erase = |picture: &PictureIdentity, partner| {
-        let erased = erase_picture(card, from, conditions, picture, partner, damaged, marks, workspace);
-        if erased == Ok(Space::Returned) {
-            let free = volume.record() + FREE_CLUSTERS;
-            let cluster = u32::from(from.layout.cluster_sectors) * u32::from(from.layout.sector_bytes);
-            store(free, load(free).wrapping_add(picture.size.div_ceil(cluster)));
-        }
-        erased.map_or_else(Answer::from, Answer::from)
-    };
-    let answer = match PictureIdentity::from_order(&order.partner) {
-        None => erase(&shown, Partner::Refuse),
-        Some(other) => {
-            // The RAW first: after a cut the JPEG is still there to be seen.
-            let (first, second) = if other.name.is_raw() { (other, shown) } else { (shown, other) };
-            match erase(&first, Partner::Goes) {
-                Answer::Erased => match erase(&second, Partner::Refuse) {
-                    answer if answer.erased() => answer,
-                    _ => Answer::HalfErased,
-                },
-                answer if answer.erased() => Answer::HalfErased,
-                answer => answer,
-            }
-        }
-    };
+    let other = PictureIdentity::from_order(&order.partner);
+    let Outcome { answer, returned } = erase_shown(card, from, conditions, &shown, other.as_ref(), damaged, marks, workspace);
+    let free = volume.record() + FREE_CLUSTERS;
+    store(free, load(free).wrapping_add(returned));
     drop_caches();
     answer
 }

@@ -4,7 +4,7 @@ mod disk;
 
 use xm1_picture_erase::chain::{uncrossed, CardFault, Damage};
 use disk::{entry, Cut, Disk, Fault, File, BOOT_FILE_CLUSTERS, PARTITION};
-use xm1_picture_erase::erase::{Partner, erase_picture, identify, DamagedChain, Failure, Refusal, Space, Volume, Workspace};
+use xm1_picture_erase::erase::{erase_picture, erase_shown, identify, DamagedChain, Outcome, Partner, Failure, Refusal, Space, Volume, Workspace};
 use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
 use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, Sector, SectorCount};
 use xm1_picture_erase::filesystem_sector::SectorIo;
@@ -13,6 +13,7 @@ use xm1_picture_erase::filesystem_permit::{Compared, Insertions, Permit, Permitt
 use xm1_picture_erase::filesystem_catalog::FatTimestamp;
 use xm1_picture_erase::filesystem_writer::{PictureWriter, SaveError};
 use xm1_picture_erase::filesystem_mount::{mount, Mounted};
+use xm1_picture_erase::order::Answer;
 use xm1_picture_erase::identity::{Conditions, PictureIdentity, PictureName, ShortName, Supply};
 
 const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
@@ -713,6 +714,76 @@ fn neither_file_of_a_raw_and_jpeg_pair_goes_alone() {
         assert_eq!(session.erase(&mut disk, &jpeg), Ok(Space::Returned));
         assert!([60, 61].iter().all(|&cluster| disk.get(0, cluster) == 0) && disk.get(0, 62) != 0);
     }
+}
+
+const JPEG: [u8; 11] = *b"DSCF0002JPG";
+const RAW: [u8; 11] = *b"DSCF0002RAF";
+
+fn pair(kind: FatKind) -> Disk {
+    Disk::new(kind, 0, &[picture(b"DSCF0001JPG", &[59], 1), picture(&JPEG, &[60, 61], 1), picture(&RAW, &[62, 63, 64], 1), picture(b"DSCF0003JPG", &[65], 1)])
+}
+/// Damages the chain after the question, then erases what the JPEG on the display stands for.
+fn erase_pair(disk: &mut Disk, damage: Option<u32>, damaged: DamagedChain, fault: Option<Fault>) -> Outcome {
+    if let Some(cluster) = damage {
+        disk.set_both(cluster, 0);
+    }
+    let mut session = Session::new(disk);
+    let shown = session.identify_with(disk, &JPEG, Partner::Goes).unwrap();
+    let other = session.identify_with(disk, &RAW, Partner::Goes).unwrap();
+    disk.fault = fault;
+    let volume = Volume { layout: &session.mounted.layout, card: Insertions(1) };
+    erase_shown(disk, &volume, GOOD, &shown, Some(&other), damaged, &mut session.marks, &mut session.workspace)
+}
+fn has(disk: &Disk, name: &[u8; 11]) -> bool {
+    disk.folder_entries().iter().any(|entry| entry[..11] == *name)
+}
+
+#[test]
+fn a_damaged_file_of_a_pair_is_said_before_the_first_write() {
+    for (cluster, returned) in [(61, 3), (63, 2)] {
+        let mut disk = pair(FatKind::Fat16);
+        assert_eq!(erase_pair(&mut disk, Some(cluster), DamagedChain::Refuse, None), Outcome { answer: Answer::ChainDamaged, returned: 0 });
+        assert!(disk.writes.is_empty());
+
+        let outcome = erase_pair(&mut disk, None, DamagedChain::EraseNameOnly, None);
+        assert_eq!(outcome, Outcome { answer: Answer::ErasedSpaceKept, returned }, "{cluster}");
+        assert!(!has(&disk, &JPEG) && !has(&disk, &RAW) && has(&disk, b"DSCF0001JPG") && has(&disk, b"DSCF0003JPG"));
+    }
+}
+
+#[test]
+fn a_cut_leaves_the_jpeg_of_a_pair_until_the_raw_is_gone() {
+    for kind in KINDS {
+        let mut finished = pair(kind);
+        assert_eq!(erase_pair(&mut finished, None, DamagedChain::Refuse, None), Outcome { answer: Answer::Erased, returned: 5 });
+        assert!([60, 61, 62, 63, 64].iter().all(|&cluster| finished.get(0, cluster) == 0));
+        for at in 0..finished.writes.len() {
+            let mut disk = pair(kind);
+            let files = disk.files.clone();
+            erase_pair(&mut disk, None, DamagedChain::Refuse, Some(Fault::Cut { at, cut: Cut::Clean }));
+            disk.restart();
+            for file in files.iter().filter(|file| has(&disk, &file.name)) {
+                assert!(whole(&disk, 0, file), "{kind:?} write {at}");
+            }
+            assert!(has(&disk, &JPEG) || !has(&disk, &RAW), "{kind:?} write {at}");
+        }
+    }
+}
+
+#[test]
+fn half_a_pair_is_said_and_a_closed_card_too() {
+    let mut finished = pair(FatKind::Fat16);
+    erase_pair(&mut finished, None, DamagedChain::Refuse, None);
+    let answers: Vec<Answer> = (0..finished.writes.len())
+        .map(|at| {
+            let mut disk = pair(FatKind::Fat16);
+            let outcome = erase_pair(&mut disk, None, DamagedChain::Refuse, Some(Fault::Neighbour { at }));
+            assert!(outcome.answer != Answer::HalfErased || has(&disk, &JPEG) && !has(&disk, &RAW), "write {at}: {outcome:?}");
+            assert!(outcome.answer != Answer::HalfErased || !disk.stop.0.stopped(), "write {at}: {outcome:?}");
+            outcome.answer
+        })
+        .collect();
+    assert!(answers.contains(&Answer::HalfErasedCardClosed));
 }
 
 #[test]
