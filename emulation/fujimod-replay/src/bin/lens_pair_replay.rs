@@ -676,7 +676,17 @@ impl Lens {
             let header = if asked { self.before.replace(if word == 0xff00 { 0 } else { word }) } else { 0xff00 };
             let mut page = vec![0; sent.len()];
             page[..2].copy_from_slice(&header.to_be_bytes());
-            for (byte, own) in page[2..last].iter_mut().zip(&self.description) { *byte = *own; }
+            if last <= 0x82 { for (byte, own) in page[2..last].iter_mut().zip(&self.description) { *byte = *own; } } else {
+                let tables = self.profile_pages - 4;
+                match &self.profile {
+                    Some(profile) if header < self.profile_pages => {
+                        let at = if header < tables { 0x2000 + usize::from(header) * PAGE } else { usize::from(header - tables) * PAGE };
+                        page[2..last].copy_from_slice(&profile[at..at + PAGE]);
+                    }
+                    _ => for byte in &mut page[2..last] { *byte = random.next() as u8; },
+                }
+                if self.profile.is_none() && header == tables && !random.one_in(self.wrong) { page[2 + 0x47..2 + 0x49].copy_from_slice(&[0x55, 0xaa]); }
+            }
             page[last] = if asked { page[..last].iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) } else { 0x5a };
             if random.one_in(self.wrong) { page[last] ^= 1; }
             if random.one_in(self.wrong) { page[..2].copy_from_slice(&random.pick(&[0u16, 0xffff, 0xff00, 0x1234]).to_be_bytes()); }
@@ -786,8 +796,13 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let settings = Settings { seed, version: random.pick(&[[2, 0x50], [2, 0x50], [2, 0x32]]), bank: BTreeMap::new() };
     let powered = random.one_in(4);
-    let lens = Lens { description: description(&mut random), status: None, other: 0, wrong: random.pick(&[15, 60, 300, 1 << 40]) };
-    let boot = stock.boot(&settings, powered)?;
+    let calm = seed % 4 == 0;
+    let wrong = if calm { 1 << 40 } else { random.pick(&[15, 60, 300, 1 << 40]) };
+    let lens = Lens { description: description(&mut random), status: None, other: 0, wrong, profile_pages: random.pick(&[4, 5, 7]), profile: None, before: Cell::new(0) };
+    let mut directory = directory(&mut random, &lens.description, &settings);
+    if calm { directory[2] = u8::from(random.one_in(2)); }
+    let start = Start { settings, powered, directory, kept: None };
+    let boot = stock.boot(&start)?;
     let mut under = Under::default();
     let mut steps: Vec<(Step, Seen)> = Vec::new();
     let mut opening = VecDeque::from([Event::Enter { entry: LOOK, arguments: [1, callback(WITH_STATUS), 0, 0], data: Vec::new() }, Event::Task(WATCH_TASK)]);
@@ -820,7 +835,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
                     if (source == 0x75) != random.one_in(lens.wrong) { world.inputs[0] &= !(1 << 7); }
                     if source == REMOVAL && !random.one_in(2 * lens.wrong) { None } else { Some(Event::Handle(handle)) }
                 }
-                17 => match random.below(12) {
+                17 if !calm || state == 0 => match random.below(12) {
                     0..=3 if state == 0 => Some(Event::Enter { entry: ATTACH, arguments: [callback(WITH_STATUS + 1), random.pick(&[0, 0, 0, 1]), u32::from(!random.one_in(5)), 0], data: Vec::new() }),
                     4 if random.one_in(8) && state != 0 && stock.word(WATCH_STATE + 0x4c)? == 0 && stock.state.get_mut().queues.get(&WATCH_TASK).is_none_or(|queue| queue.iter().all(|message| message.request != 0x7302)) =>
                         Some(Event::Enter { entry: STOP, arguments: [callback(WITH_STATUS + 2), 0, 0, 0], data: Vec::new() }),
@@ -1050,9 +1065,19 @@ fn report() -> Result<bool> {
         }
     }
     report.executed = executed.len();
-    let recorded_well = report.recorded.as_ref().is_some_and(|recorded| recorded.difference.is_none() && recorded.recorded_words_found_at.is_some() && recorded.memory_unlike_the_capture.is_empty());
-    report.passed = report.failures.is_empty() && recorded_well;
-    if report.failures.is_empty() {
+        // What stock has to have done for an equal run to count.
+    let loads = |way: &str| report.loads.get(way).copied().unwrap_or(0);
+    let polled = |recorded: &Recorded| recorded.watch_state == 4 && recorded.profile_like_the_capture;
+    let done = [
+        ("the captured lens attaches, is polled and gets its own profile from the store", report.recorded.iter().any(|recorded| recorded.from == Source::Store && polled(recorded) && recorded.prepared == [0] && recorded.memory_unlike_the_capture.is_empty())),
+        ("the wire repeats the 64 captured words", report.recorded.iter().any(|recorded| recorded.recorded_words_found_at.is_some())),
+        ("the captured lens gives its own profile page by page", report.recorded.iter().any(|recorded| recorded.from == Source::Lens && polled(recorded) && recorded.prepared == [1])),
+        ("random lenses attach and are polled", report.attached >= 50 && report.states.get(&4).is_some_and(|events| *events > 1000)),
+        ("random lenses get a profile from the store, from the lens and by default", loads("stored") >= 20 && loads("prepared 1") >= 20 && loads("default") >= 20),
+    ];
+    report.not_done = done.into_iter().filter(|(_, done)| !done).map(|(what, _)| what).collect();
+    report.passed = report.failures.is_empty() && report.not_done.is_empty() && report.recorded.iter().all(|recorded| recorded.difference.is_none());
+    if report.passed && std::env::var_os("WITHOUT_FAULTS").is_none() {
         let faults: Vec<Mutation> = owned_sections.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap()))))
             .filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(word).map(|word| Mutation { address, word })).collect();
         report.faults = faults.len();
