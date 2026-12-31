@@ -1,6 +1,8 @@
 /* A free window beside the development candidate's at 0x07000000. */
 ENTRY(xm1_compare_develop_record)
 
+xm1_stock_pool_free = 0xe47188;
+
 SECTIONS
 {
   . = 0x07300000;

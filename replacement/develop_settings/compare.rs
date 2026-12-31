@@ -2,7 +2,8 @@
 #![no_std]
 
 use core::{panic::PanicInfo, ptr::{read_volatile, write}};
-use xm1_develop_settings::{faces::*, record::{LightRow, Record, StockData}, settings::*, shot::*};
+use xm1_develop_settings::{conditions::{DarkFrame, Drive, Event, Files, Pool, Pools}, faces::*, readout::{Exposure, Lighting, ReadPicture, ReadoutParts}, record::{LightRow, Record, StockData}, settings::*, shot::*};
+use xm1_develop_settings_stock::set_conditions;
 
 const CONFIGURATION: u32 = 0x96_ca50;
 const LIGHT_SOURCES: u32 = 0xd7_97a4;
@@ -86,6 +87,45 @@ pub unsafe extern "C" fn xm1_compare_faces_measured(words: *const FaceWords) -> 
     u32::from(measured.picture) | u32::from(measured.raw) << 1
 }
 
+struct StockPools;
+impl Pools for StockPools { fn free(&self, pool: Pool) -> u32 { unsafe { xm1_stock_pool_free(pool.0) } } }
+
+/// Answers 0, or the refusal. `failed` is a set of ends for `picture` alone.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_compare_conditions(picture: u32, failed: *const [u32; 7]) -> u32 {
+    let failed = |of: u32, end: Event| of == picture && unsafe { &*failed }.get(end.0 as usize / 32).is_some_and(|word| word >> (end.0 % 32) & 1 == 1);
+    match unsafe { set_conditions(picture, failed, &Camera, &StockPools) } { Ok(_) => 0, Err(refusal) => refusal as u32 }
+}
+
+const DRIVES: [Drive; 5] = [Drive::Single, Drive::ExposureBracket, Drive::RangeBracket, Drive::FilmBracket, Drive::IsoBracket];
+const FILES: [Files; 3] = [Files::Jpeg, Files::Raw, Files::RawAndJpeg];
+
+#[repr(C)]
+pub struct ReadoutWords { drive: u32, dark_frame: u32, of_dark_frame: u32, exposures_begun: u32 }
+
+#[no_mangle]
+pub unsafe extern "C" fn xm1_compare_readout(words: *const ReadoutWords) -> u32 {
+    let words = unsafe { &*words };
+    let (Some(&drive), Some(&dark_frame)) = (DRIVES.get(words.drive as usize), [DarkFrame::None, DarkFrame::InPlace, DarkFrame::Buffered].get(words.dark_frame as usize)) else { return u32::MAX };
+    ReadoutParts::new(if words.of_dark_frame != 0 { Exposure::DarkFrame } else { Exposure::Picture }, drive, dark_frame, words.exposures_begun).bits()
+}
+
+#[repr(C)]
+pub struct ReadWords { drive: u32, files: u32, faces: u32, face_detection: u32, red_eye_removal: u32, lighting: u32, review_waits: u32 }
+
+/// Bit 0 for the search, bit 1 for the development.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_compare_read_picture(words: *const ReadWords) -> u32 {
+    let words = unsafe { &*words };
+    let (Some(&drive), Some(&files)) = (DRIVES.get(words.drive as usize), FILES.get(words.files as usize)) else { return u32::MAX };
+    let picture = ReadPicture {
+        drive, files, faces: words.faces, face_detection: words.face_detection != 0, red_eye_removal: words.red_eye_removal != 0,
+        lighting: Lighting(words.lighting), review_waits: words.review_waits != 0,
+    };
+    u32::from(picture.red_eyes_searched(&Camera)) | u32::from(picture.developed()) << 1
+}
+
+extern "C" { fn xm1_stock_pool_free(pool: u32) -> u32; }
 extern "C" { fn xm1_no_panic_is_reachable() -> !; }
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { unsafe { xm1_no_panic_is_reachable() } }

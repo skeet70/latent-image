@@ -12,7 +12,7 @@ use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, p
 mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "develop-settings-oracle KERNEL0 IMAGE4 IMAGE5 PLAIN PAYLOAD DEVELOP_ELF COMPARE_ELF TABLES OUTPUT_JSON [NATIVE_RUN LABEL]...";
+const USAGE: &str = "develop-settings-oracle [conditions] KERNEL0 IMAGE4 IMAGE5 PLAIN PAYLOAD DEVELOP_ELF COMPARE_ELF TABLES OUTPUT_JSON [NATIVE_RUN LABEL]...";
 
 struct Pinned { base: u32, digest: &'static str }
 const KERNEL0: Pinned = Pinned { base: 0x40000, digest: "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882" };
@@ -28,8 +28,14 @@ const TEMPLATE: u32 = 0xe543b0;
 const CONFIGURE: u32 = 0xd77a48;
 const EXPAND: u32 = 0xd5da2c;
 const FACES: u32 = 0xd7a9f0;
+const CONDITIONS: u32 = 0xe804c0;
 const RECORD_ENTRY: &str = "xm1_compare_develop_record";
 const FACES_ENTRY: &str = "xm1_compare_faces_measured";
+const READOUT: u32 = 0xe79e64;
+const READ: u32 = 0xe7d6f0;
+const READOUT_ENTRY: &str = "xm1_compare_readout";
+const READ_ENTRY: &str = "xm1_compare_read_picture";
+const CONDITIONS_ENTRY: &str = "xm1_compare_conditions";
 const CONFIGURE_ENTRY: &str = "xm1_pipeline_sensor_configure_descriptor";
 const EXPAND_ENTRY: &str = "xm1_pipeline_sensor_submit_descriptor";
 
@@ -159,11 +165,11 @@ struct Mutation { address: u32, word: u32 }
 #[derive(Clone, PartialEq, Eq)]
 struct Left { record: Vec<u8>, expanded_record: Vec<u8>, block: Vec<u8>, cache: Vec<u8> }
 
-struct Entries { record: u32, faces: u32, configure: u32, expand: u32 }
+struct Entries { record: u32, faces: u32, conditions: u32, readout: u32, read: u32, configure: u32, expand: u32 }
 impl Images {
     fn entries(&self) -> Result<Entries> {
         let find = |name: &str| self.owned.iter().find_map(|unit| unit.symbols.get(name)).copied().ok_or_else(|| format!("no {name}"));
-        Ok(Entries { record: find(RECORD_ENTRY)?, faces: find(FACES_ENTRY)?, configure: find(CONFIGURE_ENTRY)?, expand: find(EXPAND_ENTRY)? })
+        Ok(Entries { record: find(RECORD_ENTRY)?, faces: find(FACES_ENTRY)?, conditions: find(CONDITIONS_ENTRY)?, readout: find(READOUT_ENTRY)?, read: find(READ_ENTRY)?, configure: find(CONFIGURE_ENTRY)?, expand: find(EXPAND_ENTRY)? })
     }
 }
 
@@ -326,11 +332,13 @@ impl Guest {
 }
 
 /// The still picture's record and block as a stock run left them, with the capture record they came from.
-struct Recording { run: String, label: String, capture: Vec<u8>, record: Vec<u8>, block: Vec<u8>, adjustment: Vec<u8> }
+struct Recording { run: String, label: String, capture: Vec<u8>, record: Vec<u8>, block: Vec<u8>, adjustment: Vec<u8>, thresholds: Option<Vec<u8>> }
 const RECORDED_CAPTURE: u32 = 0x1f9d_bb60;
 const RECORDED_BLOCK: u32 = 0x157_a760;
 const RECORDED_RECORD: u32 = 0x157_ba9c;
 const RECORDED_ADJUSTMENT: (u32, u32) = (0xa000, 0xce00);
+/// The bytes behind the update's adjustment image that the coefficients depend on. The threshold stage hangs on them.
+const RECORDED_THRESHOLDS: (u32, usize) = (0x3e_3d00, 0x100);
 /// The part of the block that stock clears and fills.
 const FILLED: usize = 0x1260;
 /// Filled when the block goes to the registers (`0xd5da58`), from the grid that the word behind it names.
@@ -351,20 +359,22 @@ fn recording(path: &PathBuf, label: &str) -> Result<Recording> {
     Ok(Recording {
         run: sha256(&bytes), label: label.into(), capture: taken(Some(label), RECORDED_CAPTURE, CAPTURE_BYTES as usize)?, record: taken(Some(label), RECORDED_RECORD, RECORD_BYTES as usize)?,
         block: taken(Some(label), RECORDED_BLOCK, FILLED)?, adjustment: taken(None, ADJUSTMENT + RECORDED_ADJUSTMENT.0, (RECORDED_ADJUSTMENT.1 - RECORDED_ADJUSTMENT.0) as usize)?,
+        thresholds: taken(None, ADJUSTMENT + RECORDED_THRESHOLDS.0, RECORDED_THRESHOLDS.1).ok(),
     })
 }
 
 /// `stock` compares stock's functions here with the recorded bytes, `owned` ours with them.
 #[derive(Serialize)]
-struct Recorded { run: String, label: String, case: Case, adjustment_is_the_updates: bool, stock: Vec<(&'static str, u32)>, owned: Vec<(&'static str, u32)> }
+struct Recorded { run: String, label: String, case: Case, adjustment_is_the_updates: bool, thresholds_recorded: bool, stock: Vec<(&'static str, u32)>, owned: Vec<(&'static str, u32)> }
 
 fn compare_recording(images: &Images, entries: &Entries, payload: &[u8], recording: Recording) -> Result<Recorded> {
     let (from, to) = (RECORDED_ADJUSTMENT.0 as usize, RECORDED_ADJUSTMENT.1 as usize);
     let mut bytes = adjustment(payload, 0);
     let adjustment_is_the_updates = bytes[from..to] == recording.adjustment;
     bytes[from..to].copy_from_slice(&recording.adjustment);
-    // No run has read these. They decide the threshold stage, which is off in the recordings.
+    // Without the recorded bytes the threshold stage is off, as in the recordings that lack them.
     bytes[FALLBACK.1..].fill(0);
+    if let Some(thresholds) = &recording.thresholds { bytes[RECORDED_THRESHOLDS.0 as usize..][..RECORDED_THRESHOLDS.1].copy_from_slice(thresholds); }
     let guests = [Guest::open(images, Role::Stock, None, false)?, Guest::open(images, Role::Owned, None, false)?];
     let quarters = u32::from_le_bytes(recording.record[0xf0..0xf4].try_into().unwrap());
     let case = guests[0].facts(&recording.capture, quarters)?;
@@ -374,7 +384,7 @@ fn compare_recording(images: &Images, entries: &Entries, payload: &[u8], recordi
         let unequal = |name, recorded: &[u8], left: &[u8]| recorded.iter().zip(left).enumerate().filter(|(at, (recorded, left))| recorded != left && !(name == "block" && GRID.contains(at))).map(|(at, _)| (name, at as u32)).take(12).collect::<Vec<_>>();
         Ok([unequal("record", &recording.record, &left.expanded_record), unequal("block", &recording.block, &left.block)].concat())
     });
-    Ok(Recorded { run: recording.run, label: recording.label, case, adjustment_is_the_updates, stock: stock?, owned: owned? })
+    Ok(Recorded { run: recording.run, label: recording.label, case, adjustment_is_the_updates, thresholds_recorded: recording.thresholds.is_some(), stock: stock?, owned: owned? })
 }
 
 #[derive(Serialize)]
@@ -532,6 +542,326 @@ struct Report {
     stores: [Vec<(u32, u32)>; 2], tables: [Vec<(u32, u32)>; 2], unlisted: Vec<(u32, u32)>, adjustment_read: [Vec<(u32, u32)>; 2], passed: bool,
 }
 
+/// The controller of the shots, its picture records and the table of capture records.
+const CONTROLLER: u32 = 0x157_bdf0;
+/// Stock counts a picture's offsets from 0x1f0 before its record.
+const PICTURE_RECORDS: u32 = CONTROLLER + 0x1_a800;
+const RECORD_START: u32 = 0x1f0;
+const PICTURE_RECORD_BYTES: u32 = 464;
+const CAPTURES: u32 = 0x1ee_0000;
+const PICTURES: u32 = 4;
+/// Counts the free buffers of a pool. The case says how many.
+const FREE_BUFFERS: u32 = 0xe47188;
+const FREE_COUNTS: u32 = SCRATCH + 0xa000;
+const POOLS: [u32; 3] = [0x14, 0x16, 0x2b];
+const EVENT_WORDS: u32 = 7;
+/// The ends of the failed steps, for the owned entry.
+const FAILED: u32 = SCRATCH + 0xb000;
+const FACE_USE: u32 = 0xa440;
+
+/// What the controller holds when the conditions are asked for.
+#[derive(Clone, Debug, Serialize)]
+struct Shots {
+    picture: u32,
+    /// A picture and its kind, the last one first.
+    exposed: Vec<(u32, u32)>,
+    begun: u32, wanted: u32, free: [u32; 3], face_use: u32,
+    /// Words of each capture record by offset.
+    captures: Vec<Vec<(u32, u32)>>,
+    /// Words of each picture record by offset.
+    records: Vec<Vec<(u32, u32)>>,
+    failed: Option<u32>,
+    noise: u64,
+}
+impl Shots {
+    fn draw(dice: &mut Dice) -> Self {
+        let any = |dice: &mut Dice, values: &[u32]| values[dice.below(values.len() as u32) as usize];
+        let exposed = (0..1 + dice.below(4)).map(|place| (dice.below(PICTURES), if place == 0 { 1 } else { any(dice, &[1, 1, 1, 2]) })).collect::<Vec<_>>();
+        let captures = (0..PICTURES).map(|_| vec![
+            (0x4a8, any(dice, &[0, 0, 0, 4, 5, 6, 8])), (0x4ac, any(dice, &[0, 0, 2])), (0x4b4, 0x21 + dice.below(4)), (0x4e8, dice.below(6)), (0x550, any(dice, &[0x81, 0x96, 0x97, 0x98])),
+            (0x578, dice.below(3)), (0x5a0, dice.below(3)), (0x5a8, dice.below(3)), (0x5b0, dice.below(3)), (0x5c4, dice.below(3)), (0x614, any(dice, &[0, 0, 0, 1, 2])), (0x61c, any(dice, &[0, 0, 0, 1])),
+            (0x640, any(dice, &[0, 1, 2, 2])), (0x710, dice.word() & !0x400), (0x1680, dice.below(4) | dice.word() << 16), (0x275c, dice.below(3)), (0x27ac, any(dice, &[0, 2])), (0x2fa0, dice.below(3)),
+        ]).collect();
+        let records = (0..PICTURES).map(|_| vec![(0x38c, any(dice, &[0x81, 0x81, 0x96, 0x97, 0x98])), (0x390, dice.below(3)), (0x394, dice.below(3)), (0x39c, dice.below(9))]).collect();
+        Self { picture: exposed[dice.below(exposed.len() as u32) as usize].0, exposed, begun: dice.below(4), wanted: dice.below(4), free: [0; 3].map(|_| dice.below(3)), face_use: dice.below(4), captures, records, failed: None, noise: u64::from(dice.word()) }
+    }
+    /// The same shots with one step of the picture failed, by its end.
+    fn failing(mut self, end: u32) -> Self { self.failed = Some(end); self }
+}
+
+/// The conditions of the picture and the events reached, after stock's or our own answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Answered { conditions: [u32; 2], records: Vec<u8>, captures: Vec<u8> }
+
+impl Guest {
+    fn script_buffers(&self) -> Result<()> { self.put(FREE_BUFFERS, &[0xe59f1004, 0xe7910100, 0xe12fff1e, FREE_COUNTS, FREE_COUNTS]) }
+    fn place(&self, shots: &Shots) -> Result<()> {
+        let mut noise = Dice::new(shots.noise);
+        self.put(CONTROLLER + 0x20, &shots.exposed.iter().flat_map(|(picture, kind)| [*picture, *kind]).chain([u32::MAX, noise.word()]).collect::<Vec<_>>())?;
+        self.put(CONTROLLER + 0x1f44, &[0x200 | noise.word() & 0xffff_0000, noise.word(), CAPTURES | ALIAS])?;
+        self.put(CONTROLLER + 0x6170, &[shots.wanted])?;
+        self.put(CONTROLLER + 0x1_a9d4, &[shots.begun])?;
+        for (pool, count) in POOLS.into_iter().zip(shots.free) { self.put(FREE_COUNTS + 4 * pool, &[count])?; }
+        self.bytes(ADJUSTMENT + FACE_USE, &[shots.face_use as u8])?;
+        for (table, start, bytes, all) in [(CAPTURES, 0, CAPTURE_BYTES, &shots.captures), (PICTURE_RECORDS, RECORD_START, PICTURE_RECORD_BYTES, &shots.records)] {
+            for (place, words) in (0u32..).zip(all) {
+                let mut record = noise.bytes(bytes as usize);
+                for (offset, word) in words { record[(offset - start) as usize..][..4].copy_from_slice(&word.to_le_bytes()); }
+                self.bytes(table + start + bytes * place, &record)?;
+            }
+        }
+        Ok(())
+    }
+    fn answer(&self, entries: &Entries, shots: &Shots) -> Result<Answered> {
+        self.place(shots)?;
+        let record = PICTURE_RECORDS + PICTURE_RECORD_BYTES * shots.picture;
+        let mut failed = [0u32; EVENT_WORDS as usize];
+        if let Some(event) = shots.failed { failed[event as usize / 32] |= 1 << (event % 32); }
+        if self.role == Role::Owned {
+            self.put(FAILED, &failed)?;
+            let refusal = self.call(entries.conditions, &[shots.picture, FAILED])?;
+            if refusal != 0 { return Err(format!("refusal {refusal}")); }
+        } else {
+            // Stock knows no failure. It gives our answer when the exposure is over and when the search found nothing.
+            let reached = |event: u32| record + 0x328 + event / 32 * 4;
+            let before = self.take(record + 0x328, 4 * EVENT_WORDS)?;
+            match shots.failed {
+                Some(event @ (1 | 3)) => { let word = self.word(reached(event))?; self.put(reached(event), &[word | 1 << event])?; }
+                Some(0x35 | 0x3b | 0x47) => self.put((CAPTURES | ALIAS) + CAPTURE_BYTES * shots.picture + 0x275c, &[0])?,
+                _ => {}
+            }
+            self.call(CONDITIONS, &[shots.picture])?;
+            match shots.failed {
+                Some(event @ (1 | 3)) => { let (now, then) = (self.word(reached(event))?, u32::from_le_bytes(before[..4].try_into().unwrap())); self.put(reached(event), &[now & !(1 << event) | then & 1 << event])?; }
+                Some(0x35 | 0x3b | 0x47) => self.put((CAPTURES | ALIAS) + CAPTURE_BYTES * shots.picture + 0x275c, &[shots.captures[shots.picture as usize].iter().find(|word| word.0 == 0x275c).unwrap().1])?,
+                _ => {}
+            }
+        }
+        Ok(Answered { conditions: [self.word(record + 0x304)?, self.word(record + 0x308)?], records: self.take(PICTURE_RECORDS + RECORD_START, PICTURE_RECORD_BYTES * PICTURES)?, captures: self.take(CAPTURES, CAPTURE_BYTES * PICTURES)? })
+    }
+}
+
+const DRIVE_CODES: [u32; 5] = [0, 4, 6, 5, 8];
+/// Every exposure: drive, dark frame, whether this is the dark frame, exposures begun.
+fn exposures() -> Vec<[u32; 4]> {
+    let mut all = Vec::new();
+    for drive in 0..5 { for dark_frame in 0..3 { for of_dark_frame in 0..2 { for begun in 0..5 { all.push([drive, dark_frame, of_dark_frame, begun]); } } } }
+    all
+}
+
+/// Every picture read out: drive, files, faces, face detection, red-eye removal, lighting, review, then the use of faces.
+fn read_pictures() -> Vec<([u32; 7], u32)> {
+    let mut all = Vec::new();
+    for drive in 0..5 { for files in 0..3 { for faces in 0..3 { for flags in 0..4 { for lighting in 0..3 { for review in 0..4 { for face_use in 0..5 {
+        all.push(([drive, files, faces, flags & 1, flags >> 1, lighting, review], face_use));
+    } } } } } } }
+    all
+}
+
+/// What stock's step after a readout calls and that does not bear on its answer: the screen's buffers, the messages and the traces.
+const SILENCED: [u32; 12] = [0xe8f738, 0xeecd94, 0x72dc5c, 0xe88448, 0xe883f0, 0xe6da30, 0x726658, 0xeb3338, 0x75d28c, 0x73a8e0, 0xe8f8b4, 0xe755d0];
+/// Answers the record of a readout, whose word at 0x68 stock calls when it is not 0.
+const READOUT_RECORD: u32 = 0xeb3464;
+const EMPTY: u32 = SCRATCH + 0xc000;
+
+impl Guest {
+    fn silence(&self) -> Result<()> {
+        for function in SILENCED { self.put(function, &[0xe3a00000, 0xe12fff1e])?; }
+        self.put(READOUT_RECORD, &[0xe59f0000, 0xe12fff1e, EMPTY])
+    }
+    fn readout(&self, entries: &Entries, exposure: [u32; 4]) -> Result<u32> {
+        if self.role == Role::Owned { self.put(WORDS, &exposure)?; return self.call(entries.readout, &[WORDS]); }
+        let [drive, dark_frame, of_dark_frame, begun] = exposure;
+        self.controller()?;
+        self.put(CONTROLLER + 0x1_a9d4, &[begun])?;
+        for (offset, word) in [(0x4a8, DRIVE_CODES[drive as usize]), (0x4b4, 0x22), (0x640, dark_frame)] { self.put(CAPTURES + offset, &[word])?; }
+        self.call(READOUT, &[0, u32::from(drive != 0), of_dark_frame, RECORD])?;
+        self.word(RECORD)
+    }
+    /// An empty controller with one picture.
+    fn controller(&self) -> Result<()> {
+        self.bytes(CAPTURES, &vec![0; CAPTURE_BYTES as usize])?;
+        self.bytes(PICTURE_RECORDS + RECORD_START, &vec![0; PICTURE_RECORD_BYTES as usize])?;
+        self.put(CONTROLLER + 0x20, &[0, 1, u32::MAX, 0])?;
+        self.put(CONTROLLER + 0x1f44, &[0, 0, CAPTURES | ALIAS])?;
+        self.put(CONTROLLER + 0x1_8e64, &[0])
+    }
+    /// Bit 0 for the search, bit 1 for the development.
+    fn read_picture(&self, entries: &Entries, picture: [u32; 7], face_use: u32) -> Result<u32> {
+        self.bytes(ADJUSTMENT + FACE_USE, &[face_use as u8])?;
+        let [drive, files, faces, face_detection, red_eye_removal, lighting, review] = picture;
+        if self.role == Role::Owned {
+            self.put(WORDS, &[drive, files, faces, face_detection, red_eye_removal, lighting, u32::from(review > 1)])?;
+            return self.call(entries.read, &[WORDS]);
+        }
+        self.controller()?;
+        // The list of faces comes from the readout, which is silenced.
+        self.bytes(ADJUSTMENT + 0xa015, &[0])?;
+        self.put(CONTROLLER + 0x7940, &[faces])?;
+        for (offset, word) in [(0x4a8, DRIVE_CODES[drive as usize]), (0x4b4, 0x22), (0x578, files), (0x5a0, face_detection), (0x5a8, 7), (0x644, 0), (0x2760, 7)] { self.put(CAPTURES + offset, &[word])?; }
+        let record = PICTURE_RECORDS;
+        for (offset, word) in [(0x204, SILENCED[0]), (0x388, lighting), (0x38c, [0x81, 0x96, 0x97, 0x98][review as usize]), (0x390, red_eye_removal)] { self.put(record + offset, &[word])?; }
+        self.call(READ, &[0])?;
+        let [marked, pending, developed] = [record + 0x394, CAPTURES + 0x5a8, CAPTURES + 0x2760].map(|address| self.word(address));
+        let (marked, pending, developed) = (marked?, pending?, developed?);
+        if marked != pending || marked > 1 || developed > 1 { return Err(format!("{READ:#x} leaves {marked} {pending} {developed}")); }
+        Ok(marked | developed << 1)
+    }
+    /// All exposures and all read pictures.
+    fn readouts(&self, entries: &Entries) -> Result<Vec<u32>> {
+        exposures().into_iter().map(|exposure| self.readout(entries, exposure)).chain(read_pictures().into_iter().map(|(picture, face_use)| self.read_picture(entries, picture, face_use))).collect()
+    }
+}
+
+/// What the owned entry must refuse: a word of the capture record, and the refusal.
+const REFUSED: [(u32, u32, u32); 11] = [(0x4b4, 0x01, 2), (0x4b4, 0x0f, 2), (0x4b4, 0x19, 2), (0x4b4, 0x20, 2), (0x4a8, 1, 3), (0x4a8, 7, 3), (0x4a8, 3, 3), (0x4ac, 1, 4), (0x27ac, 1, 4), (0x710, 0x400, 4), (0x640, 3, 6)];
+/// The service interface's flags in the controller, and their refusal.
+const SERVICE: ([u32; 2], u32) = ([0x1f44, 0x1f45], 5);
+
+impl Guest {
+    /// The cases of a single picture that ours does not refuse and clear as it should.
+    fn wrong_refusals(&self, entries: &Entries) -> Vec<(u32, u32, Result<u32>)> {
+        let mut shots = shots(0);
+        shots.captures[shots.picture as usize].iter_mut().find(|word| word.0 == 0x4a8).unwrap().1 = 0;
+        let refused = |shots: &Shots, flag: Option<u32>, refusal: u32| -> (Result<u32>, bool) {
+            let place = PICTURE_RECORDS + PICTURE_RECORD_BYTES * shots.picture + 0x304;
+            let answer = self.place(shots).and_then(|()| flag.map_or(Ok(()), |flag| self.bytes(CONTROLLER + flag, &[1]))).and_then(|()| self.put(FAILED, &[0; EVENT_WORDS as usize]))
+                .and_then(|()| self.call(entries.conditions, &[shots.picture, FAILED]));
+            let right = answer == Ok(refusal) && self.take(place, 8) == Ok(vec![0; 8]);
+            (answer, right)
+        };
+        let words = REFUSED.into_iter().map(|(offset, value, refusal)| {
+            let mut shots = shots.clone();
+            shots.captures[shots.picture as usize].iter_mut().find(|word| word.0 == offset).unwrap().1 = value;
+            (offset, value, refused(&shots, None, refusal))
+        });
+        let flags = SERVICE.0.into_iter().map(|flag| (flag, 1, refused(&shots, Some(flag), SERVICE.1)));
+        words.chain(flags).filter(|(_, _, (_, right))| !right).map(|(offset, value, (answer, _))| (offset, value, answer)).collect()
+    }
+}
+const FAILURES: [Option<u32>; 9] = [None, None, None, Some(1), Some(3), Some(0x35), Some(0x3b), Some(0x47), Some(0x39)];
+const DRAWN: u64 = 600_000;
+
+#[derive(Serialize)]
+struct ConditionsReport {
+    compare: String, drawn: u64, with_a_failure: u64, distinct_conditions: usize, held: Vec<(u32, u64)>, differences: Vec<(Shots, [u32; 2], Result<[u32; 2]>, Vec<usize>)>,
+    recorded: Vec<(String, String, bool, bool)>, refusals_wrong: Vec<(u32, u32, Result<u32>)>,
+    /// Exposures and read pictures, how many answers there are, and the places of the differing ones.
+    readouts: usize, readout_answers: std::collections::BTreeMap<u32, usize>, readouts_differ: Vec<(usize, u32, u32)>, faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool,
+}
+
+fn shots(place: u64) -> Shots {
+    let shots = Shots::draw(&mut Dice::new(0x1000 + place));
+    match FAILURES[place as usize % FAILURES.len()] { Some(event) => shots.failing(event), None => shots }
+}
+
+fn differing(stock: &Answered, owned: &Answered) -> Vec<usize> {
+    let differ = |one: &[u8], other: &[u8]| (0..one.len()).filter(|&at| one[at] != other[at]).take(8).collect::<Vec<_>>();
+    differ(&stock.records, &owned.records).into_iter().chain(differ(&stock.captures, &owned.captures).into_iter().map(|at| at + 0x10000)).collect()
+}
+
+/// A recorded picture: stock's conditions, set again from the recorded words, are the recorded ones.
+fn recorded_conditions(guest: &Guest, entries: &Entries, path: &PathBuf, label: &str) -> Result<bool> {
+    let run: serde_json::Value = serde_json::from_slice(&read(path)?).map_err(|error| error.to_string())?;
+    let sample = run["samples"].as_array().and_then(|samples| samples.iter().find(|sample| sample["label"] == label)).ok_or("no such label")?;
+    let bytes = |address: u32| -> Result<Vec<u8>> {
+        let text = sample["reads"].as_array().and_then(|reads| reads.iter().find(|read| read["address"] == format!("{:#x}", address | ALIAS))).and_then(|read| read["bytes"].as_str()).ok_or_else(|| format!("{address:#x} is not recorded"))?;
+        (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).map_err(|error| error.to_string())).collect()
+    };
+    let (capture, records) = (bytes(RECORDED_CAPTURE)?, bytes(PICTURE_RECORDS)?);
+    guest.put(CONTROLLER + 0x20, &[0, 1, u32::MAX, 0])?;
+    guest.put(CONTROLLER + 0x1f44, &[0, 0, CAPTURES | ALIAS])?;
+    guest.put(CONTROLLER + 0x6170, &[1])?;
+    guest.bytes(CAPTURES, &capture)?;
+    let span = RECORD_START..RECORD_START + PICTURE_RECORD_BYTES;
+    guest.bytes(PICTURE_RECORDS + RECORD_START, &records[span.start as usize..span.end as usize])?;
+    guest.put(CONTROLLER + 0x1_a9d4, &[1])?;
+    let given = guest.take(PICTURE_RECORDS + RECORD_START, PICTURE_RECORD_BYTES)?;
+    guest.put(FAILED, &[0; EVENT_WORDS as usize])?;
+    match guest.role { Role::Stock => guest.call(CONDITIONS, &[0])?, Role::Owned => guest.call(entries.conditions, &[0, FAILED])? };
+    Ok(guest.take(PICTURE_RECORDS + RECORD_START, PICTURE_RECORD_BYTES)? == given)
+}
+
+/// Compares the conditions of a picture with stock's.
+fn conditions(arguments: &[PathBuf]) -> Result<bool> {
+    let [kernel0, image4, image5, plain, payload, develop, compare, _, output, recordings @ ..] = arguments else { return Err(USAGE.into()) };
+    let stock = [(kernel0, KERNEL0), (image4, IMAGE4), (image5, IMAGE5), (plain, PLAIN)].into_iter().map(|(path, image)| Ok((image.base, pinned(path, image.digest)?))).collect::<Result<Vec<_>>>()?;
+    let real = adjustment(&pinned(payload, PAYLOAD_DIGEST)?, 0);
+    let (develop, compare) = (read(develop)?, read(compare)?);
+    let images = Images { stock, owned: [Elf::parse(&develop)?, Elf::parse(&compare)?] };
+    let entries = images.entries()?;
+    let open = |role, mutation, observed| -> Result<Guest> { let guest = Guest::open(&images, role, mutation, observed)?; guest.adjust(&real)?; guest.script_buffers()?; Ok(guest) };
+
+    let next = AtomicU64::new(0);
+    let run = || -> Result<_> {
+        let guests = [open(Role::Stock, None, false)?, open(Role::Owned, None, false)?];
+        let (mut held, mut distinct, mut differences) = ([0u64; 64], BTreeSet::new(), Vec::new());
+        loop {
+            let from = next.fetch_add(512, Ordering::Relaxed);
+            if from >= DRAWN || differences.len() >= 5 { return Ok((held, distinct, differences)); }
+            for place in from..(from + 512).min(DRAWN) {
+                let shots = shots(place);
+                let expected = guests[0].answer(&entries, &shots).map_err(|error| format!("stock: {error}: {shots:?}"))?;
+                let bits = u64::from(expected.conditions[0]) | u64::from(expected.conditions[1]) << 32;
+                for (condition, count) in held.iter_mut().enumerate() { *count += bits >> condition & 1; }
+                distinct.insert(bits);
+                match guests[1].answer(&entries, &shots) {
+                    Ok(owned) if owned == expected => {}
+                    Ok(owned) => differences.push((shots, expected.conditions, Ok(owned.conditions), differing(&expected, &owned))),
+                    Err(error) => differences.push((shots, expected.conditions, Err(error), Vec::new())),
+                }
+            }
+        }
+    };
+    let (mut held, mut distinct, mut differences) = ([0u64; 64], BTreeSet::new(), Vec::new());
+    std::thread::scope(|scope| -> Result<()> {
+        let handles: Vec<_> = (0..threads()).map(|_| scope.spawn(run)).collect();
+        for handle in handles { let found = handle.join().unwrap()?; for (all, one) in held.iter_mut().zip(found.0) { *all += one; } distinct.extend(found.1); differences.extend(found.2); }
+        Ok(())
+    })?;
+
+    let observed = open(Role::Owned, None, true)?;
+    let refusals_wrong = observed.wrong_refusals(&entries);
+    let recorded = recordings.chunks_exact(2).map(|pair| {
+        let label = pair[1].to_str().ok_or("a label")?;
+        Ok((sha256(&read(&pair[0])?), label.to_owned(), recorded_conditions(&open(Role::Stock, None, false)?, &entries, &pair[0], label)?, recorded_conditions(&open(Role::Owned, None, false)?, &entries, &pair[0], label)?))
+    }).collect::<Result<Vec<_>>>()?;
+
+    const TRIED: u64 = 4000;
+    let stock = open(Role::Stock, None, false)?;
+    let expected: Vec<_> = (0..TRIED).map(|place| { let shots = shots(place); stock.answer(&entries, &shots).map(|answer| (shots, answer)) }).collect::<Result<_>>()?;
+    for (shots, _) in &expected { observed.answer(&entries, shots)?; }
+    stock.silence()?;
+    let (readouts, owned_readouts) = (stock.readouts(&entries)?, observed.readouts(&entries)?);
+    let readouts_differ: Vec<_> = (0..readouts.len()).filter(|&at| readouts[at] != owned_readouts[at]).map(|at| (at, readouts[at], owned_readouts[at])).take(20).collect();
+    let mut readout_answers = std::collections::BTreeMap::new();
+    for answer in &readouts { *readout_answers.entry(*answer).or_default() += 1; }
+    let executed = &unsafe { &*observed.context.seen.get() }.executed;
+    let symbols = |name: &str| images.owned[1].symbols.get(name).copied();
+    let first = symbols(CONDITIONS_ENTRY).ok_or("no entry")?;
+    let words: Vec<(u32, u32)> = images.owned[1].sections.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
+    let trials: Vec<_> = words.iter().filter(|(address, _)| executed.contains(address)).filter_map(|&(address, word)| fault(word).map(|(fault, word)| (fault, Mutation { address, word }))).collect();
+    let unexecuted = words.iter().filter(|(address, word)| *address >= first && *address < first + 0x1000 && !executed.contains(address) && fault(*word).is_some()).map(|word| word.0).collect();
+    let next = AtomicU64::new(0);
+    let missed = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads()).map(|_| scope.spawn(|| {
+            let mut missed = Vec::new();
+            while let Some(trial) = trials.get(next.fetch_add(1, Ordering::Relaxed) as usize) {
+                if open(Role::Owned, Some(trial.1), false).is_ok_and(|guest| expected.iter().all(|(shots, answer)| guest.answer(&entries, shots).as_ref() == Ok(answer)) && guest.wrong_refusals(&entries).is_empty() && guest.readouts(&entries).as_ref() == Ok(&readouts)) { missed.push(*trial); }
+            }
+            missed
+        })).collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+    });
+    let passed = differences.is_empty() && readouts_differ.is_empty() && refusals_wrong.is_empty() && recorded.iter().all(|run| run.2 && run.3);
+    let report = ConditionsReport {
+        compare: sha256(&compare), drawn: DRAWN, with_a_failure: DRAWN / FAILURES.len() as u64 * FAILURES.iter().flatten().count() as u64, distinct_conditions: distinct.len(),
+        held: (0..).zip(held).filter(|condition| condition.1 != 0).collect(), differences, recorded, refusals_wrong, readouts: readouts.len(), readout_answers, readouts_differ, faults: trials.len(), missed, unexecuted, passed,
+    };
+    write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    Ok(passed)
+}
+
 fn main() -> ExitCode {
     match report() {
         Ok(true) => ExitCode::SUCCESS,
@@ -548,6 +878,7 @@ fn pinned(path: &PathBuf, digest: &str) -> Result<Vec<u8>> {
 
 fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if arguments.first().is_some_and(|first| first.as_os_str() == "conditions") { return conditions(&arguments[1..]); }
     let [kernel0, image4, image5, plain, payload, develop, compare, tables, output, recordings @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
     let stock = [(kernel0, KERNEL0), (image4, IMAGE4), (image5, IMAGE5), (plain, PLAIN)].into_iter().map(|(path, image)| Ok((image.base, pinned(path, image.digest)?))).collect::<Result<Vec<_>>>()?;
     let payload = pinned(payload, PAYLOAD_DIGEST)?;

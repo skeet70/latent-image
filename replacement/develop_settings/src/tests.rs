@@ -1,4 +1,4 @@
-use crate::{faces::*, record::{LightRow, Record, StockData}, settings::*, shot::*};
+use crate::{conditions::*, faces::*, record::{LightRow, Record, StockData}, settings::*, shot::*};
 
 struct Camera;
 impl StockData for Camera {
@@ -113,4 +113,36 @@ fn no_face_is_measured_that_was_not_found_or_asked_for() {
 fn a_flash_and_a_film_have_their_own_permission() {
     assert!(!FaceShot { flash: FlashLight(2), ..FACE }.measured(&Camera).raw);
     assert!(!FaceShot { film: FilmSimulation::Velvia, ..FACE }.measured(&Camera).raw);
+}
+
+struct Steps { reached: &'static [u32], failed: &'static [u32] }
+impl Progress for Steps {
+    fn reached(&self, event: Event) -> bool { self.reached.contains(&event.0) }
+    fn failed(&self, end: Event) -> bool { self.failed.contains(&end.0) }
+}
+const EXPOSED: Latest = Latest { exposed: true, dark_frame: false, dark_frame_read: false };
+const TAKEN: Picture = Picture {
+    drive: Drive::Single, frame: 0, exposures_begun: 1, latest: true, files: Files::RawAndJpeg, dark_frame: DarkFrame::None, date_stamp: false,
+    red_eye: RedEye { searched: true, found: true, keep_original: false, wanted: true, pending: true },
+    review: Review { shown: false, held: false, developed: false, faces: false },
+    series: Series::Current { all_begun: true, latest: EXPOSED },
+};
+const PLAIN: u32 = 0x0d;
+const CORRECTED: u32 = 0x0e;
+
+#[test]
+fn a_failed_red_eye_correction_gives_the_plain_picture() {
+    let [plain, corrected] = [PLAIN, CORRECTED].map(|condition| move |steps: Steps| TAKEN.conditions(&steps).holds(condition));
+    let searched: &[u32] = &[0x80];
+    assert_eq!([plain(Steps { reached: searched, failed: &[] }), corrected(Steps { reached: searched, failed: &[] })], [false, true]);
+    for failed in [&[0x35u32] as &[u32], &[0x3b], &[0x47]] {
+        assert_eq!([plain(Steps { reached: searched, failed }), corrected(Steps { reached: searched, failed })], [true, false]);
+    }
+}
+
+#[test]
+fn a_picture_without_red_eye_removal_has_a_plain_jpeg_unless_only_raw_is_kept() {
+    let picture = Picture { red_eye: RedEye { searched: false, ..TAKEN.red_eye }, ..TAKEN };
+    let plain = [Files::Jpeg, Files::Raw, Files::RawAndJpeg].map(|files| Picture { files, ..picture }.conditions(&Steps { reached: &[], failed: &[] }).holds(PLAIN));
+    assert_eq!(plain, [true, false, true]);
 }
