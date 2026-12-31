@@ -24,6 +24,7 @@ pub mod statistics;
 pub mod switch;
 pub mod scan_geometry;
 pub mod stages;
+pub mod given_windows;
 pub mod windows;
 
 use crate::memory::Memory;

@@ -76,6 +76,9 @@ impl LevelPair {
         }
     }
 
+    /// Whether the pair is a first byte alone (0xef75f4).
+    pub const fn first_alone(self) -> bool { self.0[0] != 0 && self.0[1] == 0 }
+
     /// 0xef75d4.
     pub const fn first_complement(self) -> u8 {
         match self.0[0] {

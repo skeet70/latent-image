@@ -56,6 +56,13 @@ pub enum Entry {
     Cancelled,
     ReadConverter,
     Display,
+    ResetFaces,
+    ShutDownFaces,
+    ConfigureTask,
+    ReadPeakState,
+    SetPin,
+    LineRequest,
+    SetFilterLevel,
 }
 
 #[repr(C)]
@@ -331,6 +338,36 @@ unsafe extern "C" fn xm1_record_read_converter(channel: u32, value: *mut u8) -> 
     let refused = note(Entry::ReadConverter, [channel, 0, 0], 0);
     value.write(if refused == 0 { REFUSED as u8 } else { 0 });
     refused
+}
+
+#[no_mangle]
+extern "C" fn xm1_record_reset_faces() -> u32 { note(Entry::ResetFaces, [0; 3], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_shut_down_faces() -> u32 { note(Entry::ShutDownFaces, [0; 3], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_configure_task(task: u32, priority: u32) -> u32 { note(Entry::ConfigureTask, [task, priority, 0], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_set_pin(pin: u32, level: u32) -> u32 { note(Entry::SetPin, [pin, level, 0], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_filter_level(channel: u32, level: u32) -> u32 { note(Entry::SetFilterLevel, [channel, level, 0], 0) }
+
+/// Stock leaves the byte at 2 and the upper bits of the fields unwritten.
+#[no_mangle]
+unsafe extern "C" fn xm1_record_line_request(record: *const u8) -> u32 {
+    let byte = |at: usize| unsafe { record.add(at).read_volatile() } as u32;
+    note(Entry::LineRequest, [byte(0) | byte(1) << 8, byte(3), byte(4) & 7], 0)
+}
+
+/// Answers with the step's number of the refused call.
+#[no_mangle]
+unsafe extern "C" fn xm1_record_read_peak_state(state: *mut u32) -> u32 {
+    note(Entry::ReadPeakState, [0; 3], 0);
+    state.write_volatile(REFUSED);
+    0
 }
 
 /// The completion that the judge hands to a face search.

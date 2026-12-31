@@ -94,6 +94,8 @@ pub mod geometry {
     /// The configured halfwords a reset takes into the snapshot.
     pub const SNAPSHOT_CONFIGURED: [(Location, u32); 2] = [(at(GeometryOperation, 0x10), 0xa02a), (at(GeometryOperation, 0x30), 0xa02c)];
     pub const SELECTION: Location = at(GeometryOperation, 0x48);
+    /// The bytes from `SELECTION` that a reset clears.
+    pub const SELECTION_BYTES: u16 = 24;
 }
 
 /// The byte counts 0xed87b0 clears.
@@ -589,6 +591,8 @@ pub mod display {
     pub const OPACITY: Location = at(Display, 0x54);
     pub const WATCH: Location = at(Display, 0x5c);
     pub const WATCHER: Location = at(Display, 0x8c);
+    pub const RESET_WORDS: [Location; 6] = [PENDING, at(Display, 0x28), SELECTED_VALUE, at(Display, 0x60), SELECTION, at(Display, 0x8)];
+    pub const RESET_BYTES: [(Location, u8); 5] = [(at(Display, 0x20), 0), (at(Display, 0x30), 1), (at(Display, 0x4), 0), (at(Display, 0x5), 0), (at(Display, 0x6), 0)];
 }
 
 pub mod policy {
@@ -707,6 +711,9 @@ pub mod diagnostics {
     /// Non-zero shows the fixed label instead of the description.
     pub const FIXED: Location = at(Diagnostics, 0x48);
 }
+
+/// The word 0xee8bc0 sets for the capture and 0xee8be4 gives back.
+pub const AUXILIARY_SETTING: Location = at(Block::Dump, 0x170);
 
 /// The first operation: the display pair, first picture before second.
 pub mod display_pair {

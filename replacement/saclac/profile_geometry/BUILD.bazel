@@ -10,6 +10,7 @@ _SOURCES = [
     "src/controller/display.rs",
     "src/controller/dumps.rs",
     "src/controller/frame.rs",
+    "src/controller/given_windows.rs",
     "src/controller/lifecycle.rs",
     "src/controller/live_picture.rs",
     "src/controller/mod.rs",

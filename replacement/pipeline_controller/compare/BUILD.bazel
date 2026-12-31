@@ -46,6 +46,13 @@ xm1_rust_staticlib(
 )
 
 _RECORDERS = [
+    "configure_task",
+    "filter_level",
+    "line_request",
+    "read_peak_state",
+    "reset_faces",
+    "set_pin",
+    "shut_down_faces",
     "enable",
     "disable",
     "apply",

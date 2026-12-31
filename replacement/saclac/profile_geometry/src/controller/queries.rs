@@ -101,7 +101,7 @@ pub struct Windows {
 }
 
 impl Windows {
-    const fn filled(start: u16) -> Self {
+    pub(super) const fn filled(start: u16) -> Self {
         let span = Span { start, length: 1 };
         Self { rows: [span; WINDOWS], columns: [span; WINDOWS] }
     }
@@ -313,7 +313,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         band
     }
 
-    fn write_windows(&mut self, at: Location, windows: &Windows) {
+    pub(super) fn write_windows(&mut self, at: Location, windows: &Windows) {
         for (index, (row, column)) in windows.rows.iter().zip(&windows.columns).enumerate() {
             let offset = 4 * index as u16;
             self.memory.write_u16(at.plus(offset), row.start);

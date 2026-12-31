@@ -451,6 +451,15 @@ pub trait ProfileResources {
     fn resource_byte(&mut self, record: u32) -> u8;
 }
 
+/// The fields 0x6d0f6c takes; it writes a field only when its bit in `fields` is set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LineRequest {
+    pub line: u16,
+    pub enabled: u8,
+    /// Bit 0 for the line, bit 2 for `enabled`.
+    pub fields: u8,
+}
+
 /// The display driver's selected-output services; false when the driver refuses.
 pub trait DisplayDriver {
     /// 0x6cfed0.
@@ -676,6 +685,12 @@ pub trait ChannelPorts: Ports {
     fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool;
     /// False when the pipeline refuses, as below (0xda027c on channel 2, alignment stage).
     fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool;
+    /// False when the pipeline refuses (0xd9fc84).
+    fn set_filter_level(&mut self, channel: PipelineChannel, level: u8) -> bool;
+    /// 0x741c7c with a mode of 0 or 1.
+    fn set_pin_mode(&mut self, pin: u32, mode: u32);
+    /// 0x6d0f6c.
+    fn set_line_request(&mut self, request: LineRequest);
     /// 0xd9fce8.
     fn read_filter(&mut self, channel: PipelineChannel, into: Location);
     /// 0xd9fbc4.
@@ -724,6 +739,8 @@ pub trait FacePorts: ChannelPorts {
     /// False when the service refuses (0x106639c, with the completion that enters
     /// `ProfileGeometry::complete_cancel`).
     fn cancel_face_search(&mut self) -> bool;
+    /// False when the service refuses (0x106635c).
+    fn shut_down_faces(&mut self) -> bool;
     fn deliver_face_search(&mut self, callback: StockCode, status: u32);
     /// 0xf5f2d8.
     fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16;

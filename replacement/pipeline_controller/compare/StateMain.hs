@@ -42,6 +42,8 @@ data Live = StartDisplay | ChangeDisplay | StopDisplayAfterFrame | StopDisplay |
   | AspectSum | LevelReached | LimitClass | LineLength | HoldOutput | ReleaseOutput
   | ReadParameters | ReadStatus | SensorMode | CommitDisplay | BeginDisplay
   | WindowScale | QuadSelection | EnabledQuad | RecordDecade | LevelPairFor | RecordMode | SummarizeStatistics
+  | ResetFaces | ShutDownFaces | PeakActive | RaiseOperations | LowerOperations | SetAuxiliary | HoldFlashLine | RequestLine
+  | PlaceWindows | PlaceConfigured | SetFilterLevel | ResetServices | OffRatio
   deriving (Eq, Show)
 
 liveEntry :: Live -> Word32
@@ -90,6 +92,19 @@ liveEntry entry = case entry of
   SensorMode -> 0xedb590
   CommitDisplay -> 0xeeb5b4
   BeginDisplay -> 0xed9864
+  ResetFaces -> 0xeecddc
+  ShutDownFaces -> 0xeecd94
+  PeakActive -> 0xee9728
+  RaiseOperations -> 0xef8b78
+  LowerOperations -> 0xef8bc0
+  SetAuxiliary -> 0xee8bc0
+  HoldFlashLine -> 0xee8c18
+  RequestLine -> 0xed8048
+  PlaceWindows -> 0xeda9c4
+  PlaceConfigured -> 0xedb160
+  SetFilterLevel -> 0xedadf0
+  ResetServices -> 0xeecbf4
+  OffRatio -> 0xeec168
 
 -- | `SetService` is the probe's own step: it writes the geometry service's state.
 data Settings = SetService | Parameters | Status | Third !Action | Primary !Action | Controller !Switch | Live !Live deriving (Eq, Show)
@@ -116,6 +131,19 @@ required entry = case entry of
   Live StartDisplay -> operation Start
   Live StartPrepared -> operation Start
   Live BeginDisplay -> operation Start
+  Live ResetFaces -> [Succeeds, Changes]
+  Live ShutDownFaces -> [Succeeds, Changes]
+  Live PeakActive -> [Fills]
+  Live RaiseOperations -> [Succeeds]
+  Live LowerOperations -> [Succeeds]
+  Live SetAuxiliary -> [Fills, Changes]
+  Live HoldFlashLine -> [Succeeds]
+  Live RequestLine -> [Succeeds]
+  Live PlaceWindows -> [Succeeds, Changes]
+  Live PlaceConfigured -> [Succeeds, Changes]
+  Live SetFilterLevel -> [Succeeds]
+  Live ResetServices -> [Succeeds, Changes]
+  Live OffRatio -> [Fills]
   Live ReadParameters -> [Fills]
   Live ReadStatus -> [Fills]
   Live SensorMode -> [Fills]
@@ -185,10 +213,10 @@ stockCode :: [(String, Extent)]
 stockCode =
   [ ("copy", Extent 0x4357c 0x43620), ("word-divide", Extent 0x4d978 0x4db54), ("scan-limits", Extent 0x690924 0x690ce4)
   , ("configuration", Extent 0x69f8fc 0x6a0028), ("radial", Extent 0x6e30c4 0x6e3b38), ("text", Extent 0x721b04 0x72232c)
-  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x741ee0), ("interface-end", Extent 0x741f50 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
+  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x741c7c), ("interface-end", Extent 0x741f50 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
   , ("scan-limit-tables", Extent 0x824bc4 0x828094), ("logarithm", Extent 0x894778 0x8948dc), ("divide", Extent 0x897aec 0x89cb00), ("light-sources", Extent 0x940b00 0x940d00)
   , ("scan-take", Extent 0xd5d25c 0xd5d268), ("scan", Extent 0xd5d294 0xd5e1d4), ("scan-parts", Extent 0xd5e208 0xd6c000), ("scan-settings", Extent 0xd77590 0xd7a000), ("payloads", Extent 0xda0758 0xda2600)
-  , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900), ("record-mode", Extent 0xef7a90 0xef7d44), ("face-adjustments", Extent 0xf5ee68 0xf5f324)
+  , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900), ("record-mode", Extent 0xef7a90 0xef8c08), ("face-adjustments", Extent 0xf5ee68 0xf5f324)
   , ("levels", Extent 0x10033fc 0x1023000) ]
   -- For a mode without gains stock reads the byte before the configuration; it is 0 here.
   ++ [("before-configuration", Extent (configuration - 16) configuration)]
@@ -214,6 +242,7 @@ outgoing =
   , (0x6cfed0, "xm1_record_display_quad"), (0x6cfe14, "xm1_record_display_channel"), (0x6d0000, "xm1_record_display_layout"), (0x6d1b24, "xm1_record_display_graphic")
   , (0x6cffbc, "xm1_record_display_bits"), (0x6d0244, "xm1_record_display_selection"), (0x6d1520, "xm1_record_display_selected"), (0x6d0ee4, "xm1_record_display_colour")
   , (0x6d01bc, "xm1_record_display_value"), (0x6cfcf4, "xm1_record_display_event")
+  , (0x106637c, "xm1_record_reset_faces"), (0x106635c, "xm1_record_shut_down_faces"), (0x723a14, "xm1_record_configure_task"), (0x6b7820, "xm1_record_read_peak_state"), (0x741c7c, "xm1_record_set_pin"), (0x6d0f6c, "xm1_record_line_request"), (0xd9fc84, "xm1_record_filter_level")
   , (0x7235d8, "xm1_record_enter_critical"), (0x7236b0, "xm1_record_leave_critical") ]
 
 ramRegions :: [(String, Word32, Word32)]
@@ -446,11 +475,18 @@ main = getArgs >>= \arguments -> case arguments of
     (ramAt, ram) <- maybe (fail "no RAM in the sample full") pure (M.lookup ("full", 0) samples)
     (configurationAt, configured) <- maybe (fail "no configuration in the sample live") pure (M.lookup ("live", 0) samples)
     unless (configurationAt == configuration) (fail "the configuration lies elsewhere")
-    let (faultText, varied) = (filter (/= '!') faultArgument, '!' `elem` faultArgument)
-        -- This body's five level curves hold the same factors, and it has no record channel and no quad gains.
+    -- One `!` takes every variation of the configuration, each further one leaves out the first of those left.
+    let (faultText, marks) = (filter (/= '!') faultArgument, length (filter (== '!') faultArgument))
+        varied = marks > 0
+        -- This body's five level curves hold the same factors, its aperture limits are all 0, and it has no record channel,
+        -- no quad gains, no callback selection, no records for the payloads and only one set of fixed windows.
+        variations = drop (marks - 1)
+          [ (0x21b0, curves), (39104, B.pack [0x0d]), (7653, B.pack [1, 2, 3]), (37633, B.pack [1, 2, 3]), (192, B.pack [0x40]), (0x403eaf, B.pack [1])
+          , (0x3e3a50, B.pack [0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x99, 0x66]), (0x3e3a00, B.pack [1 .. 14]), (0x3e0009, B.pack [1]), (0x3e3a52, B.pack [1]), (0x3e0f82, B.pack [9])
+          , (10109, B.concat (map half [3, 5, 2, 7, 1, 4, 6])) ]
         curves = B.concat [half (90 + 9 * curve + 3 * knot) | curve <- [0 .. 4], knot <- [0 .. 17]]
         stock = B.take 0xff0000 (B.drop (fromIntegral base) boot)
-        withConfiguration = stock <> B.replicate (fromIntegral (configuration - base) - B.length stock) 0 <> (if varied then foldl' (\bytes (at, new) -> putAt at new bytes) configured [(0x21b0, curves), (39104, B.pack [0x0d]), (7653, B.pack [1, 2, 1])] else configured)
+        withConfiguration = stock <> B.replicate (fromIntegral (configuration - base) - B.length stock) 0 <> (if varied then foldl' (\bytes (at, new) -> putAt at new bytes) configured variations else configured)
         image = foldl' (\bytes (at, to) -> putAt (at - base) (words32le [0xe51ff004, to]) bytes) withConfiguration recorders
         small = [("record-" ++ hex at, Extent at (at + 8)) | (at, _) <- bytewise : outgoing, and [at < low || at >= high | (_, Extent low high) <- stockCode]]
         code elf = Code
@@ -631,7 +667,81 @@ main = getArgs >>= \arguments -> case arguments of
               [Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), Step Status 0 (status option), Step Status 0 (status (option + 1))]
           | state <- take 1 (drop 1 (concatMap unstarted (take 1 starts))), option <- [0 .. 57], mode <- [1, 12]
           , let status at = foldl' (\bytes (field, new) -> putAt field new bytes) (recordOf Status state)
-                  [ (0x0c, word (if at `mod` 7 == 6 then at `mod` 3 else 0)), (0x10, word at), (0x18, word (at `mod` 6)), (0x5c, word (at `mod` 14)), (0xa8, word (at `mod` 16)), (0xc4, half (2 + at `mod` 4)) ] ]
+                  [ (0x0c, word (if at `mod` 7 == 6 then at `mod` 3 else 0)), (0x10, word at), (0x18, word (at `mod` 6)), (0x5c, word (at `mod` 14)), (0xa8, word (at `mod` 16)), (0xc4, half (4 * (at `mod` 2))) ] ]
+        services =
+          [ Trial ("service-" ++ show running' ++ "-" ++ show refused) state
+              [ faceService running', question ResetFaces refused 0 0 0, faceService running', question ShutDownFaces refused 0 0 0, question ShutDownFaces 0 0 0 0, question ResetFaces 0 0 0 0 ]
+          | state <- take 1 starts, running' <- [0 .. 3], refused <- [0, 1] ]
+          ++ [ Trial ("service-tasks-" ++ show (index :: Int)) state steps | state <- take 1 starts, (index, steps) <- zip [0 ..] (chunks 6 ([question PeakActive number 0 0 0 | number <- [0x100 .. 0x107]] ++ [question RaiseOperations 0 0 0 0, question LowerOperations 0 0 0 0]
+              ++ [question which 0 value number 0 | which <- [SetAuxiliary, HoldFlashLine, RequestLine], (value, number) <- [(1, 0), (0, 300), (1, 4095), (2, 7), (1, 0x12345)]])) ]
+          ++ [ Trial ("service-reset-" ++ show index) state [faceService 3, question ResetServices 0 0 0 0] | (index, state) <- zip [0 :: Int ..] (take 3 starts) ]
+          -- Each windows record belongs to one word of the list at 0x169964c.
+          ++ [ Trial ("windows-" ++ show parts ++ "-" ++ show (cleared :: Word32)) (patched state ((0x169964c, words32le (replicate 15 1)) : [(0x169964c + 4 * word', word 0) | word' <- [cleared `mod` 15], cleared `mod` 3 == 0]))
+                 ([Step (Live PlaceWindows) refused (windowsOf parts (draws (parts * 131 + cleared + at))) | (at, refused) <- [(1, 0), (2, 1), (3, 0)]] ++ [question PlaceConfigured refused 0 0 0 | refused <- [0, 1]])
+             | state <- take 1 starts, parts <- [0 .. 7] ++ [8, 16, 32, 64, 128, 28, 163, 255, 160, 129], cleared <- [6 .. 13] ]
+          ++ [ Trial ("windows-mode-" ++ show mode) (patched state [(0x169964c, words32le (replicate 15 1))]) [Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), question PlaceConfigured 0 0 0 0, question OffRatio 0 mode 0 0]
+             | state <- take 1 starts, mode <- [0 .. 35] ]
+          ++ [ Trial ("filter-level-" ++ show kind ++ "-" ++ show (index :: Int)) state levels
+             | state <- take 1 starts, kind <- [0 .. 5]
+             , (index, levels) <- zip [0 ..] (chunks 10 ([question SetFilterLevel 0 kind (level * 100) 0 | level <- [0 .. 16]] ++ [question SetFilterLevel 0 kind level 0 | level <- take 20 (map (`mod` 1700) (draws (kind + 3)))] ++ [question SetFilterLevel 1 kind 450 0, question SetFilterLevel 0 kind 0xff38 0])) ]
+          where
+           faceService running' = Step SetService 0 (words32le (running' : [0x01010101 * index | index <- [1 .. 53]]))
+           -- Seven records of width, height, top, left, both gaps and both counts, behind 16 bytes.
+           windowsOf parts numbers = words32le [parts, 0, 0, 0, 0, 0, 0, 0] <> B.replicate 12 0 <> B.replicate 16 0 <> B.concat (map windowOf (chunks 8 (take 56 numbers)))
+           windowOf numbers = case numbers of
+             [width, height, top, left, rowGap, columnGap, rows, columns] ->
+               words32le [width `mod` 5000, height `mod` 4000, top, left `mod` 5000] <> B.concat (map half [rowGap `mod` 300, columnGap `mod` 300]) <> B.pack [fromIntegral (rows `mod` 6), fromIntegral (columns `mod` 7), 0, 0]
+             _ -> B.empty
+        -- A store that is missing shows only where the place held something else.
+        scrambled =
+          [ Trial ("scrambled-" ++ show mode ++ "-" ++ show from) (patched state [(0x1699698 + 0x20, noise 0x640), (0x1699d78 + 0x14, noise 0x240), claimed'])
+              ( Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)) : Step Status 0 (putAt 0x1c (words32le [600 + mode, 800]) (recordOf Status state))
+              : case from of
+                  0 -> [asked Start 0 0xff 1 15 1 numbers, third CompleteFrame, asked Update 0 0 0 15 1 (drop 50 numbers)]
+                  1 -> [live StartDisplay 0 0 (pictureBuffers 3 mode), live ArmTracking 0 1 [0, 0], live ChangeDisplay 0 0 (pictureBuffers 3 (mode + 9))]
+                  _ -> [started 0 (mode `mod` 6) numbers, shot CompleteFrame, switched BeginFrame] )
+          | mode <- [0 .. 35], from <- [0 .. 2 :: Int], let numbers = draws (mode * 71 + 3), state <- take 1 (concatMap unstarted (take 1 starts))
+          , let noise size = B.concat (map word (take (size `div` 4) (zipWith (\a b -> a `xor` (b `shiftL` 9)) (draws (mode + 501)) (draws (mode + 907)))))
+                claimed' = (stateAt + 0xc, B.pack [0xff, 0x07]) ]
+        claimed = (stateAt + 0xc, B.pack [0xff, 0x07])
+        reached =
+          [ Trial ("reach-level-" ++ show level) (patched state [claimed])
+              (concat [[Step Parameters 0 (foldl' (\bytes (field, new) -> putAt field new bytes) (recordOf Parameters state) [(0x08, word value), (0x0c, word (value + 1))]), live ArmTracking 0 0 [0, 0]] | value <- [level, level + 5]])
+          | state <- withScan, level <- [0 .. 16] ]
+          ++ [ Trial ("reach-status-" ++ show field) (patched state [claimed]) [Step Status 0 (putAt field (word 3) (recordOf Status state)), Step Status 0 (putAt field (word 9) (recordOf Status state))]
+             | state <- withScan, field <- [0x44, 0x48, 0x4c, 0x50, 0x64, 0x68, 0x6c, 0x70, 0x74, 0x78, 0xa0, 0xac] ]
+          -- Only mode 1 is of kind 0, which selects its radial table by the option and by bit 1 of the scan limit.
+          ++ [ Trial ("reach-radial-" ++ show option ++ "-" ++ show bits) (patched state [claimed])
+                 ([Step Parameters 0 (putAt 0 (word 1) (recordOf Parameters state)), Step Status 0 (selected 6), Step Status 0 (selected 1)] ++ [live ArmTracking 0 (level `mod` 2) [0, 0] | level <- [0 .. 3]])
+             | state <- withScan, option <- [48 .. 51], bits <- [0, 2], let selected level = putAt 0x8c (words32le [1, level, 1]) (putAt 0xc4 (half bits) (putAt 0x10 (word option) (recordOf Status state))) ]
+          -- Two payloads, each claimed, held, released and pending or not.
+          ++ [ Trial ("reach-payload-" ++ show mode ++ "-" ++ show bits) (patched state [(stateAt + 0xc, B.pack [0xff, 0x07]), (stateAt + 0x10, flagged 0), (stateAt + 0x14, flagged 1), (stateAt + 0x18, flagged 2)])
+                 [Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), Step Parameters 0 (putAt 0 (word (mode + 1)) (recordOf Parameters state))]
+             | state <- withScan, mode <- [0, 10, 12, 21], bits <- [0 .. 7 :: Word32], let flagged at = B.pack [if bits `shiftR` at .&. 1 == 1 then 3 else 0] ]
+          ++ [ Trial ("reach-running-" ++ show number) (patched (running number state) [(0x1698a50 + 0xd8, B.pack [2, 3])])
+                 [Step Parameters 0 (putAt 0 (word 12) (recordOf Parameters state)), Step Parameters 0 (putAt 0 (word 7) (recordOf Parameters state)), Step Status 0 (putAt 0xc (word 1) (recordOf Status state)), switched BeginFrame]
+             | state <- take 1 (concatMap unstarted (take 1 starts)), number <- withoutContrast ]
+          ++ [ Trial ("reach-drawn-" ++ show number ++ "-" ++ show (index :: Int)) (patched (running number state) [(0x1698a50 + 0xd8, B.pack [2, 3])]) (steps ++ [switched Close])
+             | state <- take 1 (concatMap unstarted (take 1 starts)), number <- withoutContrast, (index, steps) <- zip [0 ..] (chunks 6 (drawn (number * 7717 + 5) 24 state)) ]
+          ++ [ Trial ("reach-prepare-" ++ show at ++ "-" ++ show value) (patched state [(at, word value)]) [live PrepareDisplay 0 0 (pictureBuffers 3 1), live PrepareDisplay 0 0 (pictureBuffers 3 2)]
+             | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x169953c, 36), (0x1698a50, 2), (0x1698a50 + 0x100, 1), (0x1698a50 + 0xac0, 1), (0x169953c, 7)] ]
+          ++ [ Trial ("reach-size-" ++ show high ++ "-" ++ show wide) (patched state [claimed])
+                 [Step Status 0 (putAt 0x0c (word mode) (putAt 0x1c (words32le size) (recordOf Status state))) | size <- [[high, wide], [wide, high]], mode <- [1, 2]]
+             | state <- withScan, (high, wide) <- [(240, 320), (100, 320), (720, 1280), (3, 1280), (1080, 1920), (9, 1920)] ]
+          -- Each status word of the scan's block at three values.
+          ++ [ Trial ("reach-block-" ++ show mode ++ "-" ++ show field) (running 8 state)
+                 (Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)) : [Step Status 0 (putAt 0x0c (word conversion) (putAt field (word value) (recordOf Status state))) | conversion <- [0, 1], value <- [1, 0, 2, 0xffffffff]])
+             | state <- take 1 (concatMap unstarted (take 1 starts)), mode <- [1, 12], field <- [0xa8, 0xac, 0xb0, 0xb4, 0xb8, 0xbc, 0x5c, 0x18] ]
+          ++ [ Trial ("reach-parts-" ++ show mode ++ "-" ++ show parts) state
+                 [Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), asked Start 0 parts (mode `mod` 2) (parts `mod` 16) (mode `mod` 3) numbers, third CompleteFrame, asked Start 0 parts 1 15 0 numbers, asked Update 0 0 0 (parts `div` 16) 1 (drop 40 numbers), third StopNow]
+             | state <- take 1 (concatMap unstarted (take 1 starts)), mode <- [0 .. 35], parts <- [0xff, (mode * 23) `mod` 256], let numbers = draws (mode * 41 + parts) ]
+          -- Each of the three words marks one operation as taken by another caller.
+          ++ [ Trial ("reach-taken-" ++ show at) (patched (running 47 state) [(at, word 1), (0x1698a50 + 0xd8, B.pack [2, 3])])
+                 [live StartDisplay 0 0 (pictureBuffers 3 1), live ChangeDisplay 0 0 (pictureBuffers 3 2), live StopDisplay 0 0 [0, 0], live PrepareDisplay 0 0 (pictureBuffers 3 1), live StartPrepared 0 0 [0, 0], asked Start 0 0xff 1 15 0 (draws 9), asked Update 0 0 0 15 0 (draws 19), third StopAfterFrame, third StopNow]
+             | state <- take 1 (concatMap unstarted (take 1 starts)), at <- [0x1698a50 + 0xabc, 0x1698a50 + 0xac0, 0x1698a50 + 0xac4] ]
+        withScan = take 1 (drop 1 (concatMap unstarted (take 1 starts)))
+        -- The port has no contrast statistics (bit 4), whose window a new mode changes.
+        withoutContrast = [number | number <- [0 .. 63], number .&. 16 == 0]
         -- The configuration serves as statistics: its words differ, and three buffers lie apart in it.
         summary parts mode numbers = case numbers of
           tag : rest -> Step (Live SummarizeStatistics) 0
@@ -700,12 +810,12 @@ main = getArgs >>= \arguments -> case arguments of
         -- colon, with commas between them; then only the trials of those names run. With ! the configuration is varied.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
         prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
-        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ profileQuestions ++ summaries ++ kinds' ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
+        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ profileQuestions ++ summaries ++ kinds' ++ services ++ scrambled ++ reached ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
         differing a b = [at | (at, x, y) <- zip3 [stateAt, stateAt + 4 ..] (wordsOf a) (wordsOf b), x /= y]
     putStrLn (show (length calls) ++ " recorded calls with state, " ++ show (length distinct) ++ " distinct, " ++ show (length changing) ++ " change the state; " ++ show (length starts) ++ " starting states")
     results <- run "compare" probe trials
     let findings = map fst results
-    natural <- forM (if null chosenPrefix then zip distinct findings else []) $ \(call, found) -> case found of
+    natural <- forM (if null prefixes || prefixes == ["call"] then zip distinct findings else []) $ \(call, found) -> case found of
       Found {foundState = left} | left == recordedAfter call -> pure True
                                 | otherwise -> False <$ putStrLn ("stock natively differs from the recording at " ++ unwords (map hex (take 8 (differing left (recordedAfter call)))))
       Stopped _ -> pure False

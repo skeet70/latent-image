@@ -94,6 +94,19 @@ enum Entry {
     SensorMode = 0xedb590,
     CommitDisplay = 0xeeb5b4,
     BeginDisplay = 0xed9864,
+    ResetFaces = 0xeecddc,
+    ShutDownFaces = 0xeecd94,
+    PeakActive = 0xee9728,
+    RaiseOperations = 0xef8b78,
+    LowerOperations = 0xef8bc0,
+    SetAuxiliary = 0xee8bc0,
+    HoldFlashLine = 0xee8c18,
+    RequestLine = 0xed8048,
+    PlaceWindows = 0xeda9c4,
+    PlaceConfigured = 0xedb160,
+    SetFilterLevel = 0xedadf0,
+    ResetServices = 0xeecbf4,
+    OffRatio = 0xeec168,
 }
 
 impl Entry {
@@ -160,6 +173,19 @@ impl Entry {
             Entry::SensorMode => Some(Action::SensorMode),
             Entry::CommitDisplay => Some(Action::CommitDisplay),
             Entry::BeginDisplay => Some(Action::BeginDisplay),
+            Entry::ResetFaces => Some(Action::ResetFaces),
+            Entry::ShutDownFaces => Some(Action::ShutDownFaces),
+            Entry::PeakActive => Some(Action::PeakActive),
+            Entry::RaiseOperations => Some(Action::RaiseOperations),
+            Entry::LowerOperations => Some(Action::LowerOperations),
+            Entry::SetAuxiliary => Some(Action::SetAuxiliary),
+            Entry::HoldFlashLine => Some(Action::HoldFlashLine),
+            Entry::RequestLine => Some(Action::RequestLine),
+            Entry::PlaceWindows => Some(Action::PlaceWindows),
+            Entry::PlaceConfigured => Some(Action::PlaceConfigured),
+            Entry::SetFilterLevel => Some(Action::SetFilterLevel),
+            Entry::ResetServices => Some(Action::ResetServices),
+            Entry::OffRatio => Some(Action::OffRatio),
         }
     }
 }

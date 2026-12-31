@@ -6,17 +6,21 @@ use xm1_saclac_profile_geometry::{
     controller::{
         channel::{Parts, ThirdRecords},
         display::{Picture, PictureBuffers},
+        given_windows::GivenWindows,
         live_picture::LivePicture,
         primary::{CropMode, RawRequest},
         queries::QuadSelection,
+        rectangles::Band,
         statistics::{SummaryAreas, SummaryRequest},
-        status_code, ProfileGeometry,
+        status_code,
+        windows::{Grid, GridKind},
+        ProfileGeometry,
     },
     face_search::{FaceExposure, FacePicture},
     ports::{StatisticsBuffer, StockCode, StockData},
     profile::{ProfileHandle, Profiles},
     record_mode::RecordChannel,
-    services::LevelPair,
+    services::{ExtendedOperations, LevelPair},
     stock::{
         statistics::{write_summary, RECORD_BYTES},
         Parameters, StatusSnapshot, StockTables,
@@ -65,6 +69,26 @@ pub struct Request {
 
 impl Request {
     fn has(&self, index: u32) -> bool { self.present >> index & 1 != 0 }
+
+    /// One of the 24-byte records of 0xeda9c4 from `at`: width, height, top and left as words, both gaps, both counts.
+    fn window(&self, at: usize) -> Grid {
+        let bytes = [self.extended.as_slice(), &self.record, &self.fixed];
+        let byte = |offset: usize| bytes.iter().copied().flatten().nth(at + offset).copied().unwrap_or(0);
+        let half = |offset: usize| u16::from_le_bytes([byte(offset), byte(offset + 1)]);
+        Grid { column_width: half(0), row_height: half(4), top: half(8), left: half(12), row_gap: half(16), column_gap: half(18), rows: byte(20), columns: byte(21) }
+    }
+
+    fn given_windows(&self) -> GivenWindows {
+        let grid = |bit: u32, at: usize| self.has_part(bit).then(|| self.window(at));
+        let band = |bit: u32, at: usize, by_columns: bool| {
+            grid(bit, at).map(|grid| Band { top: grid.top, height: grid.row_height, left: grid.left, width: grid.column_width, step: if by_columns { grid.columns } else { grid.rows } })
+        };
+        GivenWindows {
+            grids: [(GridKind::Extended, grid(0, 16)), (GridKind::Compact, grid(1, 64)), (GridKind::Record, grid(5, 88))].map(|(kind, grid)| grid.map(|grid| (kind, grid))),
+            tracked: grid(7, 40),
+            rectangles: [band(2, 112, false), band(3, 136, false), band(4, 160, true)],
+        }
+    }
 
     fn has_part(&self, bit: u32) -> bool { self.parts >> bit & 1 != 0 }
 
@@ -213,6 +237,19 @@ pub enum Action {
     SensorMode,
     CommitDisplay,
     BeginDisplay,
+    ResetFaces,
+    ShutDownFaces,
+    PeakActive,
+    RaiseOperations,
+    LowerOperations,
+    SetAuxiliary,
+    HoldFlashLine,
+    RequestLine,
+    PlaceWindows,
+    PlaceConfigured,
+    SetFilterLevel,
+    ResetServices,
+    OffRatio,
 }
 
 fn answered(value: u32) { record::bytes(&value.to_le_bytes(), &[0; 4]); }
@@ -454,6 +491,46 @@ pub fn on_stock(action: Action, request: &Request) {
         }
         Action::CommitDisplay => enter(0xeeb5b4)(request.parts, 0, 0, 0, 0, 0, 0, 0),
         Action::BeginDisplay => enter(0xed9864)(request.buffers[0], request.buffers[1], request.completion, request.parts, 0, 0, 0, 0),
+        Action::ResetFaces => enter(0xeecddc)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::ShutDownFaces => enter(0xeecd94)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::PeakActive => {
+            let mut active = 0u32;
+            enter(0xee9728)(&mut active as *mut u32 as u32, 0, 0, 0, 0, 0, 0, 0);
+            answered(unsafe { (&raw const active).read_volatile() });
+            0
+        }
+        Action::RaiseOperations => {
+            enter(0xef8b78)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::LowerOperations => {
+            enter(0xef8bc0)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::SetAuxiliary => {
+            enter(0xee8bc0)(request.parts, 0, 0, 0, 0, 0, 0, 0);
+            answered(enter(0xee8be4)(0, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::HoldFlashLine => {
+            enter(0xee8c18)(request.parts, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::RequestLine => {
+            enter(0xed8048)(request.parts, request.payloads, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::PlaceWindows => (enter(0xeda9c4)(request.parts, request.extended.as_ptr() as u32, 0, 0, 0, 0, 0, 0) != 0) as u32 * REFUSED,
+        Action::PlaceConfigured => (enter(0xedb160)(0, 0, 0, 0, 0, 0, 0, 0) != 0) as u32 * REFUSED,
+        Action::SetFilterLevel => enter(0xedadf0)(request.parts, request.payloads as i16 as u32, 0, 0, 0, 0, 0, 0),
+        Action::OffRatio => {
+            answered(enter(0xeec168)(request.parts, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::ResetServices => {
+            enter(0xeeb55c)(0, 0, 0, 0, 0, 0, 0, 0);
+            enter(0xeecbf4)(0, 0, 0, 0, 0, 0, 0, 0)
+        }
     };
     record::returned(code);
 }
@@ -643,6 +720,44 @@ pub fn on_port(action: Action, request: &Request) {
         }
         Action::CommitDisplay => controller.apply_display_configuration(StockCode(request.parts)),
         Action::BeginDisplay => controller.begin_display(&request.pictures(), StockCode(request.completion), request.parts),
+        Action::ResetFaces => controller.reset_geometry(),
+        Action::ShutDownFaces => controller.shut_down_faces(),
+        Action::PeakActive => {
+            answered(controller.peak_active() as u32);
+            Ok(())
+        }
+        Action::RaiseOperations => {
+            controller.configure_extended_operations(ExtendedOperations::Primary);
+            Ok(())
+        }
+        Action::LowerOperations => {
+            controller.configure_extended_operations(ExtendedOperations::Secondary);
+            Ok(())
+        }
+        Action::SetAuxiliary => {
+            controller.set_auxiliary_setting(request.parts);
+            answered(controller.auxiliary_setting());
+            Ok(())
+        }
+        Action::HoldFlashLine => {
+            controller.hold_flash_line(request.parts != 0);
+            Ok(())
+        }
+        Action::RequestLine => {
+            controller.request_display_line((request.parts == 1).then_some(request.payloads as u16));
+            Ok(())
+        }
+        Action::PlaceWindows => controller.place_windows(&request.given_windows()),
+        Action::PlaceConfigured => controller.place_configured_rectangles(),
+        Action::SetFilterLevel => controller.set_filter_level(request.parts, request.payloads as i16),
+        Action::OffRatio => {
+            answered(controller.off_ratio(ProfileHandle(request.parts)) as u32);
+            Ok(())
+        }
+        Action::ResetServices => {
+            controller.reset_services();
+            Ok(())
+        }
     };
     record::returned(status_code(status));
 }

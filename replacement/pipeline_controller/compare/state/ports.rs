@@ -331,6 +331,12 @@ impl ChannelPorts for StockPorts {
         block[4..8].copy_from_slice(&[ratio_code(alignment.rows), ratio_code(alignment.columns), 1, 0]);
         call(0xda027c, [2, 2, to(&mut block)]) == 0
     }
+    fn set_filter_level(&mut self, channel: PipelineChannel, level: u8) -> bool { call(0xd9fc84, [channel.0, level as u32]) == 0 }
+    fn set_pin_mode(&mut self, pin: u32, mode: u32) { call(0x741c7c, [pin, mode]); }
+    fn set_line_request(&mut self, request: LineRequest) {
+        let mut record = [request.line as u32 | (request.enabled as u32) << 24, request.fields as u32];
+        call(0x6d0f6c, [to(&mut record)]);
+    }
     fn read_filter(&mut self, channel: PipelineChannel, into: Location) { call(0xd9fce8, [channel.0, at(into)]); }
     fn write_filter(&mut self, channel: PipelineChannel, from: Location) -> bool { call(0xd9fbc4, [channel.0, at(from)]) == 0 }
     fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16) -> bool { call(0xda0320, [channel.0, to(&mut [kind, limit as u32])]) == 0 }
@@ -523,7 +529,7 @@ impl FrameDumps for StockPorts {
 
 impl GeometryService for StockPorts {
     fn start_geometry(&mut self, _: &GeometryStart, _: StockCode) -> bool { unexpected() }
-    fn stop_geometry(&mut self) -> bool { unexpected() }
+    fn stop_geometry(&mut self) -> bool { call(0x106637c, []) == 0 }
     fn query_areas(&mut self, code: u32, query: &AreaQuery) -> AreaAnswer {
         let mut answer = Aligned([0u8; ANSWER_BYTES]);
         let mut asked = Aligned(query_bytes(query));
@@ -552,6 +558,7 @@ impl FacePorts for StockPorts {
         call(0x106636c, [to(&mut block), to(&mut picture), 0xeede5c]) == 0
     }
     fn cancel_face_search(&mut self) -> bool { call(0x106639c, [0xeebb28]) == 0 }
+    fn shut_down_faces(&mut self) -> bool { call(0x106635c, []) == 0 }
     fn deliver_face_search(&mut self, callback: StockCode, status: u32) { call(callback.0 as usize, [0, status]); }
     fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16 {
         call(0xf5f2d8, [paired as u32, record_kind, row, adjustment]) as i16
@@ -570,13 +577,17 @@ impl Interface for StockPorts {
         AdcReading { status, value: unsafe { (&raw const value.0[0]).read_volatile() } }
     }
     fn wait_ticks(&mut self, _: u32) { unexpected() }
-    fn configure_task(&mut self, _: u32, _: u32) -> i32 { unexpected() }
+    fn configure_task(&mut self, task: u32, priority: u32) -> i32 { call(0x723a14, [task, priority]) as i32 }
 }
 
 impl PeakService for StockPorts {
     fn read_selection(&mut self) { unexpected() }
     fn notify_return(&mut self) { unexpected() }
-    fn state(&mut self) -> u32 { unexpected() }
+    fn state(&mut self) -> u32 {
+        let mut state = 0u32;
+        call(0x6b7820, [to(&mut state)]);
+        unsafe { (&raw const state).read_volatile() }
+    }
 }
 
 impl ProfileResources for StockPorts {

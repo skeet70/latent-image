@@ -440,6 +440,19 @@ impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> 
         }
     }
 
+    /// 0xeecd94.
+    pub fn shut_down_faces(&mut self) -> Status {
+        if self.search_state() != STATE_READY {
+            return Err(Refusal::WrongState);
+        }
+        if !self.ports.shut_down_faces() {
+            return Err(Refusal::PipelineRefused);
+        }
+        self.memory.write_u32(state::RUNNING, 0);
+        self.memory.write_u32(state::SELECTION, 0);
+        Ok(())
+    }
+
     /// 0xeebb28.
     pub fn complete_cancel(&mut self) {
         if self.search_state() == STATE_CANCELLING {

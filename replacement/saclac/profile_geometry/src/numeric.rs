@@ -3,6 +3,8 @@
 //! Base-2 logarithms in hundredths from the image's fraction tables, and integer division
 //! helpers.
 
+use core::num::NonZeroU64;
+
 /// The fractional hundredths of log2 the image tabulates.
 pub trait FractionTables {
     /// Hundredths of log2(1 + index / 256) for `index` in 0..256.
@@ -56,6 +58,15 @@ pub fn log2_difference(tables: &impl FractionTables, first: u32, second: u32) ->
     match (centi_log2(tables, first), centi_log2(tables, second)) {
         (None, _) => -1000,
         (Some(first), Some(second)) => first.wrapping_sub(second) as i16,
+        (Some(_), None) => 1000,
+    }
+}
+
+/// As `log2_difference` for 64-bit numbers (0xee9998).
+pub fn log2_difference_wide(tables: &impl FractionTables, first: u64, second: u64) -> i32 {
+    match (centi_log2_wide(tables, first), centi_log2_wide(tables, second)) {
+        (None, _) => -1000,
+        (Some(first), Some(second)) => first.wrapping_sub(second) as i32,
         (Some(_), None) => 1000,
     }
 }
@@ -151,6 +162,14 @@ pub const fn runtime_quotient(numerator: u64, divisor: u64) -> u64 {
         Some(quotient) => quotient,
         None if numerator == 0 => 0,
         None => u64::MAX,
+    }
+}
+
+/// `numerator / divisor`, by 1 for a divisor of 0 (0xee9bc8).
+pub const fn guarded_quotient(numerator: u64, divisor: u64) -> u64 {
+    match NonZeroU64::new(divisor) {
+        Some(divisor) => numerator / divisor.get(),
+        None => numerator,
     }
 }
 

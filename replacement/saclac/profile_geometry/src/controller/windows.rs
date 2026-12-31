@@ -554,7 +554,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GridKind {
+pub enum GridKind {
     Compact,
     Extended,
     Record,
@@ -578,7 +578,7 @@ impl GridKind {
         }
     }
 
-    const fn subscription(self) -> Subscription {
+    pub(super) const fn subscription(self) -> Subscription {
         match self {
             GridKind::Compact => Subscription::Grouped(6),
             GridKind::Extended => Subscription::Grouped(7),
@@ -586,7 +586,7 @@ impl GridKind {
         }
     }
 
-    const fn stage(self) -> u32 {
+    pub(super) const fn stage(self) -> u32 {
         match self {
             GridKind::Compact => 0x10,
             GridKind::Extended => 0x40,
@@ -594,7 +594,7 @@ impl GridKind {
         }
     }
 
-    const fn record(self) -> Location {
+    pub(super) const fn record(self) -> Location {
         match self {
             GridKind::Compact => records::COMPACT_GRID,
             GridKind::Extended => records::EXTENDED_GRID,
