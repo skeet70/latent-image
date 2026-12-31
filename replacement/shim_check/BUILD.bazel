@@ -243,6 +243,8 @@ filegroup(
         "//replacement/ui_panel:shim-catalog-data",
         "//replacement/ui_screens:shim-catalog-data",
         "//replacement/ui_session:shim-catalog-data",
+        "//replacement/usb:shim-catalog-data",
+        "//replacement/usb_readback:shim-catalog-data",
         "//replacement/validator:shim-catalog-data",
         "//replacement/vendor_protocol:shim-catalog-data",
         "//replacement/witness:shim-catalog-data",

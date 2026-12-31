@@ -133,10 +133,10 @@ pub struct UsbStart<'a> { memory: UsbMemory<'a>, debounce: Option<Debounce>, con
 impl<'a> UsbStart<'a> {
     pub fn new(memory: UsbMemory<'a>) -> Self { Self { memory, debounce: None, control_frame: [0; 12] } }
 
-    /// 0x00d7d674: the eight-byte setup packet at 0xfff55188, read as two successive words.
+    /// 0x00d7d6ac, 0x00d7d6d0: each read of 0xfff54188 takes the packet's next word.
     pub fn setup_packet(&self, io: &mut impl ControllerIo) -> crate::transport_pump::SetupPacket {
         let low = io.read32(Register::SetupPacket);
-        let high = io.read32(Register::SetupPacketHigh);
+        let high = io.read32(Register::SetupPacket);
         let mut bytes = [0; 8];
         bytes[..4].copy_from_slice(&low.to_le_bytes());
         bytes[4..].copy_from_slice(&high.to_le_bytes());

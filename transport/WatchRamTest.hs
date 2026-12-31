@@ -78,6 +78,7 @@ run body seconds dir = do
           P.ControlWrite _ _ _ _ bytes -> announced bytes >> pure (length bytes,[])
           P.BulkOut _ bytes -> announced bytes >> writeIORef asked bytes >> pure (length bytes,[])
           P.BulkIn _ size -> (,) size <$> reply size
+          P.ControlRead {} -> P.reject "control read in a stock session"
       api = UsbApi (\_ -> pure ()) (\_ -> pure [device]) (\_ _ -> pure ()) (\_ _ -> pure ()) transfer
         (\_ _ -> modifyIORef' cleanup (+1)) (\_ -> modifyIORef' cleanup (+1)) (\_ -> modifyIORef' cleanup (+1))
       watch = either error id (mkWordWatch switchWindows seconds)

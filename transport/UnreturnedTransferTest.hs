@@ -87,7 +87,7 @@ outgoingBody :: P.Transfer -> String
 outgoingBody packet = case packet of
   P.ControlWrite _ _ _ _ bytes -> show packet++";bytes="++P.hexBytes bytes
   P.BulkOut _ bytes -> show packet++";bytes="++P.hexBytes bytes
-  P.BulkIn _ _ -> show packet
+  _ -> show packet
 
 -- The journal body of every line of one kind, in order.
 bodies :: String -> String -> [String]

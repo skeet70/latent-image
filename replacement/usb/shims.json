@@ -1,0 +1,6 @@
+{
+  "unit": "usb",
+  "summary": "The camera on USB: the bus, the memory readback on the control endpoint, and the picture transfer protocol, reading only. A crate without unsafe code that no image links; the stock addresses in its comments name the code each rule was read from.",
+  "classification": "module",
+  "rows": []
+}

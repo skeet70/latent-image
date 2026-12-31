@@ -216,3 +216,4 @@ runWatchRamCore watch watching clock api dir = do
       P.ControlWrite _ _ _ _ bytes -> bytes
       P.BulkOut _ bytes -> bytes
       P.BulkIn _ _ -> []
+      P.ControlRead {} -> []
