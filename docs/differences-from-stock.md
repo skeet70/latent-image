@@ -173,7 +173,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The level or output block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request; writes nothing for a foreign session, which both let pass (`image_levels`, `image_outputs`) | written |
 | The lens link: a port, timer or transfer is refused | writes a log line, and the request never ends | the request ends with a failure and the link closes (`lens_link`) | written |
 | The lens link fails and setting `0x4051` is 1 | blinks the lamp at `0xfff893c0` forever inside an interrupt | reports the failure, whatever the setting holds (`lens_link`) | written |
-| More commands to the lens than the 16 places of its reply queue | are sent, and later replies go to the wrong callers | are refused whole with status 1 (`lens_link`) | written |
+| More commands to the lens than the 16 places of its reply queue or the 18 of the queue to it | are sent; later replies go to the wrong callers, or the ones too many are lost and their asker waits for good | are refused whole with status 1 (`lens_link`) | written |
 | The lens replies when no command waits | is answered from a record on the stack that was never filled | is ignored (`lens_link`) | written |
 | A page for the lens is asked for while another is on its way | is built at once, over a word that may still be sent | is built when it is sent (`lens_link`) | written |
 | A page for the lens is longer than the 2,080-byte buffers | writes past them | is refused (`lens_link`) | written |
