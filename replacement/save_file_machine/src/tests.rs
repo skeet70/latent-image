@@ -205,6 +205,16 @@ fn a_prepare_status_fails_the_open_with_minus_four() {
 }
 
 #[test]
+fn a_card_that_needs_a_check_has_its_own_report_and_result() {
+    let mut sim = Sim::started(15);
+    machine::opened(&mut sim, Task(RECORD));
+    assert_eq!(sim.calls, vec![Call::Unregister, Call::Report(Fault::CardNeedsCheck), Call::Complete(COMPLETION, -5)]);
+    let mut sim = Sim::started(15);
+    machine::written(&mut sim, Task(RECORD));
+    assert_eq!(sim.calls, vec![Call::Report(Fault::CardNeedsCheck), Call::Request(Request::Release { handle: HANDLE })]);
+}
+
+#[test]
 fn a_failed_write_releases_and_completes_after_the_close() {
     let mut sim = Sim::started(5);
     machine::written(&mut sim, Task(RECORD));

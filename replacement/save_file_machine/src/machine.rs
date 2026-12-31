@@ -168,6 +168,8 @@ pub enum Fault {
     Close = 0x72,
     /// A cancel found no file of its own request; stock has no such report.
     CancelWithoutFile = 0x172,
+    /// The file service refused a card whose file system needs a check; stock has no such status.
+    CardNeedsCheck = 0x173,
 }
 
 /// A file-service completion status.
@@ -177,19 +179,24 @@ struct Status(u32);
 impl Status {
     const PREPARE: u32 = 3;
     const NAME_TAKEN: u32 = 10;
+    const CARD_NEEDS_CHECK: u32 = 15;
 
     fn failed(self) -> bool {
         self.0 != 0
     }
 
     /// The completion result of a failed open, seek or write; `other` is the result of any status
-    /// but 3.
+    /// without its own.
     fn result(self, other: i32) -> i32 {
-        if self.0 == Status::PREPARE && !cfg!(sfm_control_status3_unmapped) {
-            -4
-        } else {
-            other
+        match self.0 {
+            Status::PREPARE if !cfg!(sfm_control_status3_unmapped) => -4,
+            Status::CARD_NEEDS_CHECK => -5,
+            _ => other,
         }
+    }
+
+    fn fault(self, other: Fault) -> Fault {
+        if self.0 == Status::CARD_NEEDS_CHECK { Fault::CardNeedsCheck } else { other }
     }
 }
 
@@ -479,7 +486,7 @@ pub fn opened(g: &mut impl Guest, task: Task) {
     if status.0 == Status::NAME_TAKEN && !append {
         open_next_number(g, task);
     } else if status.failed() {
-        fail(g, task, status.result(-1), Fault::Open);
+        fail(g, task, status.result(-1), status.fault(Fault::Open));
     } else if append {
         g.request(Request::Seek { handle: g.r32(file + HANDLE) });
     } else {
@@ -495,7 +502,7 @@ pub fn positioned(g: &mut impl Guest, task: Task) {
     let file = descriptor(g, task);
     let status = status(g, task);
     if status.failed() {
-        fail(g, task, status.result(-2), Fault::Transfer);
+        fail(g, task, status.result(-2), status.fault(Fault::Transfer));
     } else {
         write_entry(g, file, g.r32(file + WRITE_INDEX));
     }
@@ -509,11 +516,11 @@ pub fn written(g: &mut impl Guest, task: Task) {
     let handle = g.r32(file + HANDLE);
     if status.failed() {
         if cfg!(sfm_control_write_error_completes) {
-            fail(g, task, status.result(-2), Fault::Transfer);
+            fail(g, task, status.result(-2), status.fault(Fault::Transfer));
             return;
         }
         g.w32(owner + RESULT, status.result(-2) as u32);
-        g.report(Fault::Transfer);
+        g.report(status.fault(Fault::Transfer));
         g.request(Request::Release { handle });
         set_state(g, task, State::Closing);
         return;
@@ -543,15 +550,10 @@ pub fn cancel_open(g: &mut impl Guest, task: Task) {
 pub fn closed(g: &mut impl Guest, task: Task) {
     let owner = owner(g, task);
     let file = g.r32(owner + DESCRIPTOR);
-    if status(g, task).failed() {
-        let completion = g.r32(owner + COMPLETION);
-        set_state(g, task, State::Idle);
-        g.unregister(task.0);
-        g.w32(owner + RESULT, -3i32 as u32);
-        g.report(Fault::Close);
-        if completion != 0 {
-            g.complete(completion, g.r32(owner + RESULT) as i32);
-        }
+    let status = status(g, task);
+    if status.failed() {
+        let result = if status.0 == Status::PREPARE { -3 } else { status.result(-3) };
+        fail(g, task, result, status.fault(Fault::Close));
         return;
     }
     set_state(g, task, State::Idle);

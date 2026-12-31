@@ -21,6 +21,8 @@ const CONTEXT_SLOT: u32 = 0x91_0204;
 const SEQUENCE_LATCH: u32 = 0x1_6bd0;
 const FREE: u32 = 0;
 const NAME_TAKEN: u32 = 21;
+const CARD_NEEDS_CHECK: u32 = 40;
+const FOLDER_FULL: u32 = 41;
 
 struct Stock {
     context: u32,
@@ -37,6 +39,8 @@ impl Card for Stock {
         match unsafe { next_name_free(path.as_ptr()) } {
             FREE => Answer::Free,
             NAME_TAKEN => Answer::Taken,
+            CARD_NEEDS_CHECK => Answer::NeedsCheck,
+            FOLDER_FULL => Answer::FolderFull,
             _ => Answer::Unreadable,
         }
     }

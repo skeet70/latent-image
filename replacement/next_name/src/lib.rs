@@ -13,7 +13,8 @@ mod tests;
 /// `L:\\DCIM\\NNN_SSSSS\\PPPPFFFF`, its end, and room for the extension.
 pub const PATH_BYTES: usize = 32;
 pub type Path = [u8; PATH_BYTES];
-/// Offset of the dot.
+/// Offset of the file number, and of the dot behind it.
+pub const NUMBER: usize = 21;
 pub const STEM_END: usize = 25;
 
 /// A name passed over later costs nothing but its number; this many in a row end the search.
@@ -23,6 +24,9 @@ const LONGEST_RUN: u32 = 100;
 pub enum Answer {
     Free,
     Taken,
+    /// The folder has no place for another file.
+    FolderFull,
+    NeedsCheck,
     Unreadable,
 }
 
@@ -33,6 +37,8 @@ pub enum NextName {
     NoneLeft = 2,
     /// The card did not answer, or [`LONGEST_RUN`] names in a row are taken.
     Unknown = 3,
+    /// The card's file system needs a check; nothing is written to it.
+    NeedsCheck = 4,
 }
 
 pub trait Card {
@@ -57,8 +63,11 @@ pub fn settle(card: &mut impl Card) -> NextName {
         match card.ask(&path) {
             Answer::Free => return NextName::Free,
             Answer::Unreadable => return NextName::Unknown,
-            Answer::Taken => card.number_taken(&path),
+            Answer::NeedsCheck => return NextName::NeedsCheck,
+            Answer::FolderFull => [path[NUMBER], path[NUMBER + 1], path[NUMBER + 2], path[NUMBER + 3]] = *b"9999",
+            Answer::Taken => {}
         }
+        card.number_taken(&path);
     }
     NextName::Unknown
 }
