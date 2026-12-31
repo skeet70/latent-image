@@ -12,6 +12,8 @@ module Replacement.RootTask.DomainB
   , Linked (..)
   , linked
   , Changes (..)
+  , SafetyRun (..)
+  , safetyRuns
   , domainBChanges
   , strayReferences
   ) where
@@ -23,6 +25,7 @@ import qualified Data.ByteString as B
 import Data.Bits (shiftL, testBit, (.&.), (.|.))
 import Data.List (nub, sort, sortOn)
 import Data.Word (Word32)
+import Emulation.Sha256 (sha256, sha256Hex)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
 import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
@@ -123,19 +126,28 @@ data Changes = Changes
   }
 
 -- | The step's changes to @boot@, over the pinned @stock@ loader B. Refused: an image without the persistence guards, KD2's
--- core gate, step gate or tick hook (or ROOT1's stub before it); a loader B that differs from stock outside `earlierRuns`,
+-- core gate, step gate or tick hook (or ROOT1's stub before it); under KD4a, the safety stage's code without its @safety@ report, or
+-- a run of it that differs from the report; a loader B that differs from stock outside `earlierRuns`,
 -- the witness's words and the links of the steps before; a run outside loader B and the unit's body range, or over a word an
 -- earlier stage owns, except that interrupt control takes trap fill inside an earlier step's run; a bank or a page that is not as the step before left it.
-domainBChanges :: Step -> B.ByteString -> B.ByteString -> [(Unit, Linked)] -> Either String Changes
-domainBChanges step stock boot links = do
+domainBChanges :: Step -> [SafetyRun] -> B.ByteString -> B.ByteString -> [(Unit, Linked)] -> Either String Changes
+domainBChanges step safety stock boot links = do
   guardsPublished boot
   check (B.length stock == fromIntegral (snd loaderB - fst loaderB)) "loader B's stock bytes have another length"
   check (map fst links == concatMap unitsOf [minBound .. step]) "the links are not the step's units"
   let runs = [(unit, at, bytes) | (unit, link) <- links, (at, bytes) <- linkedRuns link]
       new = [row | row@(unit, _, _) <- runs, unit `elem` unitsOf step]
       earlier = [row | row@(unit, _, _) <- runs, unit `notElem` unitsOf step]
+  if step == Interrupts
+    then do
+      check (null safety == B.all (== 0) (held (fst safetyBank) (fromIntegral (snd safetyBank - fst safetyBank)))) "the safety stage's code and its report do not go together"
+      check (null safety || all (\at -> any (within at . safetyRange) safety) (fst safetyBank : safetyHooks)) "the safety stage's report lacks a hook or its code"
+      forM_ safety $ \(SafetyRun span'@(low, high) digest) -> do
+        check (inside span' safetyBank || (low `elem` safetyHooks && high == low + 4)) ("the safety stage's report names " ++ hex low)
+        check (sha256Hex (sha256 (held low (fromIntegral (high - low)))) == digest) ("the safety stage's run at " ++ hex low ++ " differs from its report")
+    else check (null safety) "the safety stage is under this step"
   placed <- forM new (place links)
-  forM_ earlier $ \(unit, at, bytes) -> unless (step == Interrupts && at == acquireLoop) $ check (held at (B.length bytes) == bytes) (unitName unit ++ " is not in the image at " ++ hex at)
+  forM_ earlier $ \(unit, at, bytes) -> unless (step == Interrupts && at == acquireLoop) $ check (same at bytes) (unitName unit ++ " is not in the image at " ++ hex at)
   let spansOf rows = sort [(at, end at bytes) | (_, at, bytes) <- rows, step == Families || at /= acquireLoop]
   if step == Interrupts
     then do
@@ -166,6 +178,8 @@ domainBChanges step stock boot links = do
     placed' rows = [row | Just row <- rows]
     check ok message = unless ok (Left message)
     end at bytes = at + fromIntegral (B.length bytes)
+    same at bytes = held at (B.length bytes) == bytes
+      || and [wordAt boot word == wordAt bytes (word - at) || any (within word . safetyRange) safety | word <- words' (at, end at bytes)]
     held at count = B.take count (B.drop (fromIntegral at) boot)
     stockAt at = wordAt stock (at - fst loaderB)
     disjoint spans = and (zipWith (\(_, high) (low, _) -> high <= low) spans (drop 1 spans))
@@ -199,6 +213,20 @@ domainBChanges step stock boot links = do
       let there = [wordAt boot (core1Stub + 4 * index) | index <- [0 .. fromIntegral (length stub) - 1]]
       check (wordAt boot tickLeave == direct && all (== trapFill) there || wordAt boot tickLeave == rooted && there == stub)
         "0xd0b58 leads neither to the step gate nor through ROOT1's stub"
+
+-- | A run the safety stage (`cold-idle-park`) wrote, end exclusive, with its digest from the stage's report.
+data SafetyRun = SafetyRun {safetyRange :: (Word32, Word32), safetySha256 :: String} deriving (Eq, Show)
+
+-- | The report's changed spans but the boot header, which later stages rewrite.
+safetyRuns :: [((Word32, Word32), String)] -> [SafetyRun]
+safetyRuns spans = [SafetyRun span' digest | (span', digest) <- spans, span' /= (0xaca400, 0xaca420)]
+
+-- | Where the safety stage's code goes, and the words it hooks: W2's call, core 0's bounded waits and core 1's wait loop.
+safetyBank :: (Word32, Word32)
+safetyBank = (0xb28600, 0xb28800)
+
+safetyHooks :: [Word32]
+safetyHooks = [0xb25028, 0xb2806c, 0xb2a0e0]
 
 within :: Word32 -> (Word32, Word32) -> Bool
 within at (low, high) = low <= at && at < high
