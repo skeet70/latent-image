@@ -4,8 +4,9 @@ use core::ptr::{read_volatile, write_volatile};
 use xm1_picture_sequence::{FaultPathLimits, Limits, Mode, NextName, RequestId, ShutterWord, Tick, Ticks};
 
 use crate::closing::{ClosingLimits, Order, Route};
+use crate::kept::Kept;
 use crate::message::Message;
-use crate::watch::{Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::watch::{Devices, Machine, NextShot, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
 
 const KERNEL_TICK: *const u32 = 0x400c_0800 as *const u32;
 const MACHINE_STATES: *const u16 = 0x0154_5850 as *const u16;
@@ -18,6 +19,7 @@ const SHAKE_REDUCTION: u32 = 1 << 10;
 /// Lens control's words for a running focus and aperture movement.
 const LENS_MOVES: [*const u32; 2] = [0x0094_2b90 as *const u32, 0x0094_2b94 as *const u32];
 
+const INTERFACE_TASK: u8 = 1;
 const POWER_TASK: u8 = 2;
 const RECORDING_TASK: u8 = 3;
 const SENSOR_TASK: u8 = 43;
@@ -96,6 +98,8 @@ const DESK_LIMITS: WatchLimits = WatchLimits {
         Ok(limits) => limits,
         Err(_) => panic!("the closing reaches the fault path's limit"),
     },
+    // Autofocus is not measured.
+    half_press: ticks(500),
 };
 
 /// Root admits one measured exposure, shorter than a frame.
@@ -112,6 +116,16 @@ const LOST: &[u16] = if cfg!(any(xm1_lose_raw, xm1_lose_half_press_end)) { &[0x1
     else if cfg!(xm1_lose_lens_answers) { &[0x136a, 0x139a, 0x1395, 0x13ea] }
     else { &[] };
 
+/// `xm1_trace_wire::next_shot`. Root writes it through the cache, on this core.
+#[cfg(not(xm1_beside_stock_root))]
+const NEXT_SHOT: *const u32 = 0x00bf_19a8 as *const u32;
+#[cfg(not(xm1_beside_stock_root))]
+const TAKEN: u32 = 1;
+
+/// The interface's screen state, and its value from the switch-off's begin on.
+const SCREEN_STATE: *const u32 = 0x0095_00ec as *const u32;
+const SWITCHING_OFF: u32 = 13;
+
 struct RecordingTask;
 
 impl Task for RecordingTask {
@@ -119,7 +133,7 @@ impl Task for RecordingTask {
 
     fn mode(&mut self) -> Mode {
         let [number, recognition, flags] = [unsafe { read_volatile(PICTURE_SETTINGS) } as *const u32, SCENE_RECOGNITION, SCENE_FLAGS].map(|word| unsafe { read_volatile(word) });
-        Mode::of_next_picture(number, recognition == 1 && flags & SHAKE_REDUCTION != 0)
+        Mode::at_press(number, recognition == 1 && flags & SHAKE_REDUCTION != 0)
     }
     fn devices(&mut self) -> Devices {
         const UNCACHED: usize = 0x4000_0000;
@@ -133,6 +147,15 @@ impl Task for RecordingTask {
     fn next_name(&mut self) -> NextName { if unsafe { xm1_next_name_state() } == 1 { NextName::Free } else { NextName::NotFree } }
     #[cfg(xm1_beside_stock_root)]
     fn next_name(&mut self) -> NextName { NextName::Free }
+
+    #[cfg(not(xm1_beside_stock_root))]
+    fn next_shot(&mut self) -> NextShot { if unsafe { read_volatile(NEXT_SHOT) } & 0xff == TAKEN { NextShot::Taken } else { NextShot::NotTaken } }
+    #[cfg(xm1_beside_stock_root)]
+    fn next_shot(&mut self) -> NextShot { NextShot::Taken }
+
+    fn switching_off(&mut self) -> bool { (unsafe { read_volatile(SCREEN_STATE) }) == SWITCHING_OFF }
+
+    fn half_press_measures(&mut self) -> bool { !cfg!(xm1_beside_stock_root) }
 
     #[cfg(not(xm1_beside_stock_root))]
     fn shutter(&mut self) -> ShutterWord {
@@ -219,6 +242,11 @@ unsafe extern "C" fn xm1_picture_watch_receive(queue: u32, message: *mut TaskMes
             Wait::Forever => FOREVER,
             Wait::For(ticks) => ticks.saturating_mul(UNITS_PER_TICK),
         };
+        if let Some(kept) = watch().next_kept(RecordingTask.now()) {
+            if watch().message(Message { code: kept.code, payload: kept.payload() }, &mut RecordingTask) == Verdict::Kept { continue; }
+            unsafe { hand_over(message, &kept) };
+            return 0;
+        }
         let status = unsafe { xm1_stock_receive(queue, message, timeout) };
         if status == TIMED_OUT { continue; }
         // Stock's loop dispatches the buffer again after a failed receive.
@@ -228,6 +256,18 @@ unsafe extern "C" fn xm1_picture_watch_receive(queue: u32, message: *mut TaskMes
         let words = (received.bytes as usize / 4).min(MOST_WORDS);
         let payload = if words == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(received.payload, words) } };
         if watch().message(Message { code: received.code, payload }, &mut RecordingTask) == Verdict::ToStock { return 0; }
+    }
+}
+
+/// # Safety
+///
+/// `message` names a buffer for the payload, as for the kernel's receive.
+unsafe fn hand_over(message: *mut TaskMessage, kept: &Kept) {
+    let payload = kept.payload();
+    unsafe {
+        let buffer = (*message).payload.cast_mut();
+        for (index, word) in payload.iter().enumerate() { buffer.add(index).write(*word); }
+        message.write(TaskMessage { code: kept.code, to: RECORDING_TASK, from: INTERFACE_TASK, bytes: size_of_val(payload) as u32, payload: buffer });
     }
 }
 

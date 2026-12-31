@@ -288,11 +288,11 @@ impl Sequence {
         Actions::new(request.id, START)
     }
 
-    pub fn expire(&mut self, now: Tick, shutter: ShutterWord) -> Option<Actions> {
+    pub fn expire(&mut self, now: Tick, shutter: ShutterWord) {
         let may_wait = self.live_view_may_wait();
-        let (index, picture) = self.under_way().enumerate().find(|(_, picture)| picture.phase.deadline(may_wait).is_some_and(|due| due.reached(now)))?;
-        let (id, phase) = (picture.id, picture.phase.expired(now, shutter, may_wait));
-        Some(Actions { id, first: &[], ending: self.settle(index, phase, now) })
+        let Some((index, picture)) = self.under_way().enumerate().find(|(_, picture)| picture.phase.deadline(may_wait).is_some_and(|due| due.reached(now))) else { return };
+        let phase = picture.phase.expired(now, shutter, may_wait);
+        self.settle(index, phase, now);
     }
 
     fn settle(&mut self, index: usize, phase: Phase, now: Tick) -> Option<Ending> {

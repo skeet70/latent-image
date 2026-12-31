@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, Mode, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks, PICTURES};
 
-use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, NextShot, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -39,18 +39,21 @@ fn closing(lens: Ticks) -> Result<ClosingLimits, ClosingOutlastsFaultPath> { Clo
 /// Made up: taking 200, live view 100, file 1000, free space 50, end 40.
 fn limits() -> WatchLimits {
     let picture = Limits::new(FAULT_PATH, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40));
-    WatchLimits { picture: picture.expect("ordered limits"), closing: closing(ticks(60)).expect("a short closing") }
+    WatchLimits { picture: picture.expect("ordered limits"), closing: closing(ticks(60)).expect("a short closing"), half_press: ticks(60) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, saved: u32, ends_told: u32 }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, next_shot: NextShot, switching_off: bool, half_press_measures: bool, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, saved: u32, ends_told: u32 }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
+    fn next_shot(&mut self) -> NextShot { self.next_shot }
+    fn switching_off(&mut self) -> bool { self.switching_off }
+    fn half_press_measures(&mut self) -> bool { self.half_press_measures }
     fn devices(&mut self) -> Devices { self.devices }
     fn mode(&mut self) -> Mode { self.mode }
     fn shutter(&mut self) -> ShutterWord { self.shutter }
@@ -72,7 +75,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, saved: 0, ends_told: 0 };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, next_shot: NextShot::Taken, switching_off: false, half_press_measures: true, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, saved: 0, ends_told: 0 };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -93,7 +96,7 @@ impl Camera {
         let mut left = time;
         loop {
             match self.watch.before_wait(ticks(2), &mut self.task) {
-                Wait::For(first) if first <= left => { left -= first; self.task.now.0 += first; }
+                Wait::For(first) if first > 0 && first <= left => { left -= first; self.task.now.0 += first; }
                 _ => { self.task.now.0 += left; break; }
             }
         }
@@ -325,6 +328,83 @@ fn the_fault_path_hears_of_every_end_and_of_no_lost_picture() {
     assert_eq!((camera.task.ends_told, camera.task.saved), (1, 0));
     camera.wait(5000);
     assert_eq!((camera.task.ends_told, camera.sent()), (1, vec![Sent::Notice(Notice::Failed, NEXT)]));
+}
+
+const HALF: RequestId = RequestId(0x22c1);
+
+/// The interface's messages that the loop hands on after one receive.
+fn handed_on(camera: &mut Camera) -> Vec<(u16, Verdict)> {
+    camera.wait(0);
+    std::iter::from_fn(|| {
+        let kept = camera.watch.next_kept(camera.task.now)?;
+        Some((kept.code, camera.watch.message(Message { code: kept.code, payload: kept.payload() }, &mut camera.task)))
+    }).collect()
+}
+
+fn pressed_through() -> Camera {
+    let mut camera = Camera::new();
+    camera.half_press();
+    camera.stock_notices(Notice::Accepted, HALF);
+    assert_eq!((camera.press(PICTURE), camera.release()), (Verdict::Kept, Verdict::Kept));
+    camera
+}
+
+#[test]
+fn a_press_through_waits_for_the_half_press_and_goes_on_before_the_release() {
+    let mut camera = pressed_through();
+    camera.wait(59);
+    assert_eq!((handed_on(&mut camera), camera.sent()), (vec![], vec![]));
+    assert_eq!(camera.receive(0x13a2, &[0]), Verdict::ToStock);
+    camera.stock_notices(Notice::Done, HALF);
+    assert_eq!(handed_on(&mut camera), [(0x206, Verdict::ToStock), (0x205, Verdict::ToStock)]);
+    assert_eq!(camera.half_press(), Verdict::ToStock);
+}
+
+#[test]
+fn a_half_press_that_never_ends_costs_the_picture_but_not_the_next_one() {
+    let mut camera = pressed_through();
+    camera.wait(60);
+    assert_eq!(handed_on(&mut camera), [(0x206, Verdict::Kept), (0x205, Verdict::ToStock)]);
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+    camera.stock_notices(Notice::Done, HALF);
+    assert_eq!(camera.press(NEXT), Verdict::ToStock);
+}
+
+#[test]
+fn after_the_switch_went_to_off_only_a_press_from_before_it_is_taken() {
+    let mut camera = pressed_through();
+    camera.task.switching_off = true;
+    camera.stock_notices(Notice::Done, HALF);
+    assert_eq!(handed_on(&mut camera), [(0x206, Verdict::ToStock), (0x205, Verdict::ToStock)]);
+    assert_eq!((camera.press(NEXT), camera.sent()), (Verdict::Kept, vec![Sent::Notice(Notice::Refused, NEXT)]));
+}
+
+#[test]
+fn every_request_behind_a_held_press_gets_an_answer() {
+    let mut camera = pressed_through();
+    for number in 0x2302..0x2308 { camera.receive(0x205, &[number, 0, 0]); }
+    camera.stock_notices(Notice::Done, HALF);
+    let answered = camera.sent().iter().filter(|sent| matches!(sent, Sent::Notice(Notice::Done, _))).count();
+    assert_eq!(answered + handed_on(&mut camera).iter().filter(|(code, _)| *code == 0x205).count(), 7);
+}
+
+#[test]
+fn a_shot_that_root_does_not_take_is_refused_and_the_next_one_is_taken() {
+    let mut camera = Camera::new();
+    camera.task.next_shot = NextShot::NotTaken;
+    assert_eq!((camera.half_press(), camera.press(PICTURE), camera.release()), (Verdict::ToStock, Verdict::Kept, Verdict::ToStock));
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+    camera.task.next_shot = NextShot::Taken;
+    assert_eq!(camera.press(NEXT), Verdict::ToStock);
+}
+
+#[test]
+fn beside_stock_s_root_a_press_through_goes_on_at_once() {
+    let mut camera = Camera::new();
+    camera.task.half_press_measures = false;
+    camera.half_press();
+    camera.stock_notices(Notice::Accepted, HALF);
+    assert_eq!(camera.press(PICTURE), Verdict::ToStock);
 }
 
 /// The interface waits for the end of each picture it was promised.

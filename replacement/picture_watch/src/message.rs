@@ -51,6 +51,8 @@ const WITHOUT_PICTURE: u32 = 0x40;
 pub(crate) const REQUEST_NUMBERS: core::ops::Range<u32> = 0x2000..0x3000;
 
 impl Message<'_> {
+    /// Whether the interface sent it.
+    pub fn is_request(&self) -> bool { self.code & 0xff00 == 0x200 }
     fn word(&self, index: usize) -> Option<u32> { self.payload.get(index).copied() }
     fn number(&self, index: usize) -> Option<RequestId> { self.word(index).map(RequestId) }
     fn request(&self, index: usize) -> Option<RequestId> { self.word(index).filter(|number| REQUEST_NUMBERS.contains(number)).map(RequestId) }

@@ -158,12 +158,12 @@ SECTIONS
   .saved_after_the_raw_frame : { LONG(xm1_picture_machine_saved_after_the_raw_frame) } > SAVED_AFTER_THE_RAW_FRAME
   .earlier_ended : { LONG(xm1_picture_machine_earlier_ended) } > EARLIER_ENDED
   .earlier_ended_with_live_view : { LONG(xm1_picture_machine_earlier_ended_with_live_view) } > EARLIER_ENDED_WITH_LIVE_VIEW
-  .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) } > OLD_REQUESTED
-  .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) } > OLD_RAW_FRAME
-  .text.old_next_development : { KEEP(*(.text.xm1_picture_machine_next_development .text.xm1_picture_machine_next_development_with_live_view .text.xm1_picture_machine_end_after_machine_3)) *(.text.*6taking5begin*) } > OLD_NEXT_DEVELOPMENT
-  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) *(.text.*7closing6permit*) } > OLD_LIVE_VIEW
+  .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) *(.text.*7picture*5Phase8deadline*) *(.text.*7picture*8Sequence14open_next_file*) *(.text.*7picture*8Sequence6admits*) } > OLD_REQUESTED
+  .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) *(.text.*7picture*8Sequence6settle*) *(.text.*7picture*5Phase7outcome*) } > OLD_RAW_FRAME
+  .text.old_next_development : { KEEP(*(.text.xm1_picture_machine_next_development .text.xm1_picture_machine_next_development_with_live_view .text.xm1_picture_machine_end_after_machine_3)) *(.text.*6taking5begin*) *(.text.*7picture*8Sequence18live_view_may_wait*) } > OLD_NEXT_DEVELOPMENT
+  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) *(.text.*7closing6permit*) *(.text.*3mem6memcpy*) } > OLD_LIVE_VIEW
   .text.old_requested_while_saving : { KEEP(*(.text.xm1_picture_machine_*)) *(.text.*xm1_picture_machine*) } > OLD_REQUESTED_WHILE_SAVING
-  .text.old_end : { KEEP(*(.text.xm1_picture_watch_notice)) } > OLD_END
+  .text.old_end : { KEEP(*(.text.xm1_picture_watch_notice)) *(.text.*7picture*8Sequence6remove*) } > OLD_END
   .text.old_saved_earlier : { *(.text.*xm1_picture_watch7closing*) } > OLD_SAVED_EARLIER
   .text : { KEEP(*(.text.xm1_picture_watch_receive)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
   .data : { *(.data .data.*) } > PIECE

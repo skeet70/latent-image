@@ -3281,7 +3281,7 @@ stageColdUiInterface elfPath bootPath sysPath twinPath = do
   stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
     (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
--- | The shot sequence on a parent with ROOT1's traps, the next name's check and a fault path that waits 60 s for a switch-off nobody has asked for.
+-- | The shot sequence on a parent with ROOT1's traps, Root's answer for the next picture, the next name's check and a fault path that waits 60 s for a switch-off nobody has asked for.
 -- With @control@ the result is marked as no parent for a later stage.
 stagePictureWatch :: Bool -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stagePictureWatch control image5Path elfPath bootPath sysPath twinPath = do
@@ -3295,6 +3295,9 @@ stagePictureWatch control image5Path elfPath bootPath sysPath twinPath = do
       retired = [row | (start, row) <- [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe139b0, "0xe139b0 0xe14268\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe16d34, "0xe16d34 0xe171ec\n"), (0xe17c58, "0xe17c58 0xe17f70\n"), (0xe195a0, "0xe195a0 0xe198b4\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")], start `elem` starts]
       traps = B.concat (replicate ((0xf9c740 - 0xf99ad0) `div` 4) (U.putWord32 InPlace.bothTrap))
       tickRun = [0xb26800, 0xb26804 .. 0xb277fc]
+      -- `xm1_trace_wire::next_shot::ADDRESS`. Root loads it from a literal.
+      nextShot = 0xbf19a8
+      rootImage = [0xb3e000, 0xb3e004 .. nextShot - 4]
       -- xm1_witness_limits::STAGED_MARKER. A link without it is searched for the numbers, which does not show where they count.
       limitsMarker = 0x534d494c
       compares boot ticks = or [Guards.wordAt boot at .&. 0x0fff0fff == 0x03000000 .|. (ticks `shiftR` 12) `shiftL` 16 .|. ticks .&. 0xfff | at <- tickRun]
@@ -3302,6 +3305,7 @@ stagePictureWatch control image5Path elfPath bootPath sysPath twinPath = do
         let stagedLimits = [Guards.wordAt boot at | at <- [0xb287e4, 0xb287e8 .. 0xb287f4]]
         unless (if take 1 stagedLimits == [limitsMarker] then drop 1 stagedLimits == [6000, 6000, 1500, 200] else compares boot 6000 && compares boot 1500)
           (Left "the parent's fault path does not know both 60 s and 15 s")
+        unless (any ((== nextShot) . Guards.wordAt boot) rootImage) (Left "the parent's Root gives no answer for the next picture")
         when (Guards.wordAt boot 0xf08f00 == InPlace.bothTrap) (Left "the parent has no answer whether the next name is free")
         old <- InPlace.trapsOver [(image5Base, image5)] (concat retired)
         placed <- InPlace.linkedInto elf (InPlace.Placed 0xf99ad0 traps traps : [InPlace.Placed at (stock at) (stock at) | at <- entries] ++ old)

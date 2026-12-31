@@ -40,6 +40,10 @@ const SEND_NOTICE: u32 = 0x72b680;
 const NEXT_NAME: u32 = 0xf08f00;
 const TICK: u32 = 0xc0800;
 const SHUTTER: u32 = 0xb20fc0;
+/// Root's answer to the half press. 1: it takes the picture.
+const NEXT_SHOT: u32 = 0xbf19a8;
+/// The interface's screen state. 13: the switch-off has begun.
+const SCREEN_STATE: u32 = 0x9500ec;
 const STATES: u32 = 0x1545850;
 const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
 const CURRENT_TASK: u32 = 0x723cb8;
@@ -86,6 +90,8 @@ enum Step {
     Recognition([u32; 3]),
     /// Stock calls its notice function from another task.
     NoticeFrom(u32, u16, u32),
+    NextShot(u32),
+    Screen(u32),
     ReadRestart,
     ReadBusy,
     ReadSaved,
@@ -184,7 +190,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (SAVED, 0), (PICTURE_ENDED, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (SAVED, 0), (PICTURE_ENDED, 0), (NEXT_SHOT, 0x0123_0601), (SCREEN_STATE, 3), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -240,6 +246,8 @@ impl Guest {
             Step::NextName(answer) => self.state.get_mut().next_name = *answer,
             Step::LensMoves(moves) => put(&*self.cpu, LENS_MOVES[0], moves)?,
             Step::ShortLensEnd(word) => put(&*self.cpu, SHORT_LENS_END, &[*word])?,
+            Step::Screen(state) => put(&*self.cpu, SCREEN_STATE, &[*state])?,
+            Step::NextShot(word) => put(&*self.cpu, NEXT_SHOT, &[*word])?,
             Step::Mode(number) => put(&*self.cpu, SETTINGS, &[*number])?,
             Step::Recognition(words) => put(&*self.cpu, RECOGNITION, words)?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
@@ -279,7 +287,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) | Step::NoticeFrom(_, code, number) => vec![Effect::Notice(u32::from(*code), *number)],
-        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) | Step::Recognition(_) => Vec::new(),
+        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::NextShot(_) | Step::Screen(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) | Step::Recognition(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
         Step::ReadBusy => vec![Effect::Busy(0)],
@@ -440,7 +448,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     for (name, live_view_runs, parts) in [("no raw frame, silent parts", false, Parts::Silent), ("no file, silent parts", true, Parts::Silent), ("no file, silent lens", true, Parts::OnlyLiveViewAnswers), ("no raw frame, lens in motion", false, Parts::LensStaysInMotion)] {
         let mut script = open();
         // Two other requests are under way, and one of them ends in time.
-        script.splice(0..0, [0x22c1, 0x23c1].map(|number| sound(Step::Notice(ACCEPTED, number))));
+        script.splice(2..2, [0x22c1, 0x23c1].map(|number| sound(Step::Notice(ACCEPTED, number))));
         script.push(sound(Step::Notice(DONE, 0x22c1)));
         let limit = if live_view_runs { script.extend(events(&[0x1354, 0x135d, 0x13a4])); FILE_LIMIT } else { 510 };
         script.extend([sound(Step::Wait(limit - 1)), (Step::Wait(1), vec![notice(FAILED, PICTURE), notice(DONE, 0x23c1)]), (Step::Notice(DONE, 0x23c1), Vec::new())]);
@@ -448,10 +456,10 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         all.push((name.into(), script));
     }
     let stock = |code, number| sound(Step::Notice(code, number));
-    let mut requests: Script = [0x2001, 0x20c1, 0x2281, 0x22c1, 0x23c1, 0x24c1].map(|number| stock(ACCEPTED, number)).to_vec();
-    requests.extend([stock(SERIES_DONE, 0x20c1), stock(REFUSED, 0x2281), stock(DONE, 0x22c2), stock(FAILED, 0x23c1), stock(ACCEPTED, 0x23c2), stock(DONE, 0x24c1), stock(ACCEPTED, 0x816), stock(ACCEPTED, 0x2fc1)]);
+    let mut requests: Script = [0x2001, 0x20c1, 0x2281, 0x23c1, 0x24c1].map(|number| stock(ACCEPTED, number)).to_vec();
+    requests.extend([stock(SERIES_DONE, 0x20c1), stock(REFUSED, 0x2281), stock(FAILED, 0x23c1), stock(ACCEPTED, 0x23c2), stock(DONE, 0x24c1), stock(ACCEPTED, 0x816), stock(ACCEPTED, 0x2fc1)]);
     requests.extend(open());
-    requests.push(stock(ACCEPTED, PICTURE));
+    requests.extend([stock(ACCEPTED, PICTURE), stock(ACCEPTED, 0x22c1), stock(DONE, 0x22c2)]);
     requests.extend([sound(Step::Wait(509)), (Step::Wait(1), [vec![notice(FAILED, PICTURE)], [0x2001, 0x22c1, 0x23c2].map(|number| notice(DONE, number)).to_vec()].concat())]);
     all.push(("requests of many kinds under way".into(), requests));
 
@@ -484,7 +492,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     let mut modes = Vec::new();
     for number in 0..=44 {
         modes.push(sound(Step::Mode(number)));
-        let left_out = [25, 26, 29, 30, 31, 32].contains(&number);
+        let left_out = matches!(number, 5 | 6 | 8..=26 | 29..=32);
         for (code, key) in [(0x206, 0x87), (0x207, 0x87), (0x206, 0x9a)] {
             let step = Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2383]);
             modes.push(if left_out || code == 0x207 { (step, vec![notice(REFUSED, 0x2383)]) } else { sound(step) });
@@ -578,6 +586,11 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     full.push(saved(12));
     all.push(("twelve pictures at once".into(), full));
 
+    let mut by_stock = [to_live_view(PICTURE), to_live_view(0x2382)].concat();
+    by_stock.extend([Step::Notice(DONE, PICTURE), Step::Wait(FILE_LIMIT - 1)].map(sound));
+    by_stock.push((Step::Wait(1), vec![notice(FAILED, 0x2382)]));
+    all.push(("the earlier picture ended by stock".into(), by_stock));
+
     let mut memory = to_live_view(PICTURE);
     memory.extend(begin(0x2382));
     memory.extend(of(0x2382, &[0x1354, 0x135d]));
@@ -646,6 +659,35 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     all.push(("no free name".into(), names));
 
     let half = || Step::Message(0x204, vec![0x9f, 0x202, 1, 0x22c1]);
+    let release = || Step::Message(0x205, vec![0x2301, 0, 0]);
+    let held = |step: Step| (step, Vec::new());
+    let begun = || vec![sound(half()), sound(Step::Notice(ACCEPTED, 0x22c1)), held(press(PICTURE)), held(release())];
+    let handed = |steps: &[Step]| steps.iter().map(|step| match step { Step::Message(code, payload) => Effect::Handed(0, *code, payload.clone()), _ => unreachable!() }).collect::<Vec<_>>();
+    let mut through = begun();
+    through.extend([Step::Wait(499), event(0x13a4, 0), Step::Notice(DONE, 0x22c1)].map(sound));
+    through.extend([(Step::Wait(0), handed(&[press(PICTURE)])), (Step::Wait(0), handed(&[release()])), sound(half())]);
+    all.push(("a press through waits for the half press".into(), through));
+    let mut overdue = begun();
+    overdue.extend([sound(Step::Wait(499)), (Step::Wait(1), [vec![notice(REFUSED, PICTURE)], handed(&[release()])].concat()), sound(Step::Notice(DONE, 0x22c1)), sound(press(0x2382))]);
+    all.push(("the half press never ends".into(), overdue));
+    let mut full_queue = begun();
+    full_queue.extend([0x2302, 0x2303].map(|number| held(Step::Message(0x205, vec![number, 0, 0]))));
+    full_queue.push((Step::Message(0x205, vec![0x2304, 0, 0]), vec![notice(ACCEPTED, 0x2304), notice(DONE, 0x2304)]));
+    full_queue.push(sound(Step::Notice(DONE, 0x22c1)));
+    full_queue.extend([press(PICTURE), release(), Step::Message(0x205, vec![0x2302, 0, 0]), Step::Message(0x205, vec![0x2303, 0, 0])].map(|step| (Step::Wait(0), handed(&[step]))));
+    all.push(("more requests than are held".into(), full_queue));
+    let mut off = begun();
+    off.extend([Step::Wait(100), Step::Screen(13), Step::Notice(DONE, 0x22c1)].map(sound));
+    off.extend([(Step::Wait(0), handed(&[press(PICTURE)])), (Step::Wait(0), handed(&[release()]))]);
+    off.push((press(0x2382), vec![notice(REFUSED, 0x2382)]));
+    all.push(("only a press from before the switch went to off".into(), off));
+    let mut answers = Vec::new();
+    for word in [0, 2, 3, 4, 5, 0x0100, 0xffff_ff00] {
+        answers.extend([sound(Step::NextShot(word)), sound(half()), (press(PICTURE), vec![notice(REFUSED, PICTURE)]), sound(Step::Message(0x20a, vec![0, 0]))]);
+    }
+    answers.extend([Step::NextShot(1), press(PICTURE)].map(sound));
+    all.push(("shots that Root does not take".into(), answers));
+
     let decoder = vec![Step::LostDevices(0xff), half(), press(PICTURE), Step::ReadRestart];
     all.push(("the JPEG decoder lost".into(), decoder.into_iter().map(sound).collect()));
     let mut lost = vec![sound(half()), sound(Step::LostDevices(0x100)), sound(half()), (Step::ReadRestart, vec![Effect::Restart(4)])];

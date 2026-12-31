@@ -5,6 +5,7 @@ use xm1_picture_sequence::{
 };
 
 use crate::closing::{Closing, ClosingLimits, Order, Shutter};
+use crate::kept::{Kept, Queue};
 use crate::message::{Meaning, Message, PowerStep, Press, REQUEST_NUMBERS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,11 +62,20 @@ pub enum Machine {
 /// Machine 20's states in which stock has begun a picture and not yet its raw frame: waiting for the half press, exposing.
 const BEGUN: [u16; 2] = [1, 2];
 
+/// Root's answer to the last half press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextShot { Taken, NotTaken }
+
 pub trait Task {
     fn now(&mut self) -> Tick;
     fn devices(&mut self) -> Devices;
     fn mode(&mut self) -> Mode;
     fn next_name(&mut self) -> NextName;
+    fn next_shot(&mut self) -> NextShot;
+    /// Whether the switch-off has begun.
+    fn switching_off(&mut self) -> bool;
+    /// Whether a full press has to wait for `next_shot` until the half press has ended.
+    fn half_press_measures(&mut self) -> bool;
     fn shutter(&mut self) -> ShutterWord;
     /// Whether a burst or a bracket may be taken.
     fn takes_series(&mut self) -> bool;
@@ -88,6 +98,10 @@ pub enum Verdict {
     Kept,
 }
 
+/// A full press that came before the half press had ended, and what the interface sent after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold { None, Until(Tick), Ended, Overdue }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
     Forever,
@@ -98,6 +112,7 @@ pub enum Wait {
 pub struct WatchLimits {
     pub picture: Limits,
     pub closing: ClosingLimits,
+    pub half_press: Ticks,
 }
 
 /// The interface's requests that stock has accepted and not ended. The interface waits for one number of each kind.
@@ -117,6 +132,9 @@ impl OpenRequests {
         if let Some((place, number)) = self.place(number) { if *place == Some(number) { *place = None; } }
     }
 }
+
+/// The kind of a half press in the interface's numbers.
+const HALF_PRESS: usize = 11;
 
 /// The states of `HalfPress`, `Release` and `Focus` in which a full press has been recorded.
 const RECORDED: [u16; 3] = [9, 0, 7];
@@ -144,6 +162,9 @@ pub struct Watch {
     /// Since a picture was given up.
     closing: Option<Closing>,
     limits: ClosingLimits,
+    half_press: Ticks,
+    hold: Hold,
+    kept: Queue,
     counts: Counts,
     unfollowed_mode: bool,
 }
@@ -156,7 +177,7 @@ const NEXT_PRESS_BEGUN: u16 = 17;
 impl Watch {
     pub const fn new(limits: WatchLimits) -> Self {
         let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0, unrecorded_power_steps: 0, last_power_step: 0, unfollowed_modes: 0 };
-        Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, counts, unfollowed_mode: false }
+        Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, half_press: limits.half_press, hold: Hold::None, kept: Queue::new(), counts, unfollowed_mode: false }
     }
 
     /// No message may reach stock any more.
@@ -183,12 +204,13 @@ impl Watch {
         }
         if self.sequence.deadline().is_some_and(|due| due.left(now) == 0) {
             let shutter = task.shutter();
-            if let Some(actions) = self.sequence.expire(now, shutter) { self.act(actions, task); }
+            self.sequence.expire(now, shutter);
         }
         self.give_up(now, task);
         if let Some(closing) = &mut self.closing { closing.advance(now, task); }
         task.show_busy(self.sequence.admits() == Err(Refusal::Busy));
-        match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()) {
+        let held = match self.hold { Hold::Until(until) => Some(until), Hold::None | Hold::Ended | Hold::Overdue => None };
+        match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()).into_iter().chain(held).min_by_key(|due| due.left(now)) {
             Some(due) => Wait::For(due.left(now)),
             None => Wait::Forever,
         }
@@ -197,10 +219,44 @@ impl Watch {
     /// Our request handler found a mode after the press had been let through. Nothing has been started yet.
     pub fn found_unfollowed_mode(&mut self) { self.unfollowed_mode = true; }
 
+    /// A message held back that may go on now, before the next receive.
+    pub fn next_kept(&mut self, now: Tick) -> Option<Kept> {
+        if let (Hold::Until(until), None) = (self.hold, &self.closing) {
+            let measured = self.open.0[HALF_PRESS].is_none();
+            if !measured && until.left(now) > 0 { return None; }
+            self.hold = if measured { Hold::Ended } else { Hold::Overdue };
+        }
+        self.kept.pop()
+    }
+
+    /// Without room the request is answered at once, so that the interface does not wait for its end.
+    fn keep(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
+        if !self.kept.push(message) {
+            match message.meaning() {
+                Meaning::Pressed(_, id) => return self.refuse(id, task),
+                Meaning::Request(number) | Meaning::Stop(number) | Meaning::Released(Some(number)) => {
+                    task.notify(Notice::Accepted, number);
+                    task.notify(Notice::Done, number);
+                }
+                _ => {}
+            }
+        }
+        Verdict::Kept
+    }
+
     /// Each message once, before stock sees it.
     pub fn message(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
         let meaning = message.meaning();
         if self.closing.is_some() { return self.answer_alone(meaning, task); }
+        if matches!(self.hold, Hold::Until(_)) && message.is_request() { return self.keep(message, task); }
+        if let Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) = meaning {
+            let hold = core::mem::replace(&mut self.hold, Hold::None);
+            if hold == Hold::Overdue || hold == Hold::None && task.switching_off() { return self.refuse(id, task); }
+            if hold == Hold::None && press == Press::Single && self.sequence.admits().is_ok() && self.open.0[HALF_PRESS].is_some() && task.half_press_measures() {
+                self.hold = Hold::Until(task.now().after(self.half_press));
+                return self.keep(message, task);
+            }
+        }
         self.while_sound(meaning, task)
     }
 
@@ -234,7 +290,7 @@ impl Watch {
             Meaning::Pressed(Press::Single, id) if self.sequence.admits().is_ok() => {
                 self.counts.last_press = [Machine::HalfPress, Machine::Release, Machine::Focus].map(|machine| task.state(machine));
                 if self.counts.last_press != RECORDED { self.counts.unrecorded_presses = self.counts.unrecorded_presses.saturating_add(1); }
-                if task.next_name() != NextName::Free { return self.refuse(id, task); }
+                if task.next_shot() == NextShot::NotTaken || task.next_name() != NextName::Free { return self.refuse(id, task); }
                 self.pressed = Some(id);
             }
             Meaning::Released(_) => self.pressed = None,

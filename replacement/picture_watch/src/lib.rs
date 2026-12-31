@@ -5,6 +5,7 @@
 extern crate xm1_picture_machine;
 
 mod closing;
+mod kept;
 mod message;
 #[cfg(target_arch = "arm")]
 mod stock;
@@ -14,4 +15,4 @@ mod watch;
 
 pub use closing::{Closing, ClosingLimits, ClosingOutlastsFaultPath, Order, Part, Route, Shutter};
 pub use message::{Meaning, Message, Press};
-pub use watch::{Counts, Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+pub use watch::{Counts, Devices, Machine, NextShot, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};

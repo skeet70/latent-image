@@ -47,8 +47,8 @@ impl Camera {
         let end = Tick(self.now.0.wrapping_add(time));
         while let Some(due) = self.sequence.deadline().filter(|due| due.left(self.now) <= end.left(self.now)) {
             self.now = due;
-            let expired = self.sequence.expire(due, self.shutter);
-            self.done(expired);
+            self.sequence.expire(due, self.shutter);
+            self.done(None);
         }
         self.now = end;
     }
