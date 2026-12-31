@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The calculation task's receive buffer, the statistics and the level tables a request names, stock's tables and arithmetic, and the callback of a request."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

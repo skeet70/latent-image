@@ -26,6 +26,7 @@ module Replacement.RootTask.InPlace
   , startUp
   , flickerDetector
   , captureFloor
+  , exposureEvaluation
   , frameMeasurement
   , frameEvaluation
   , frameBalance
@@ -243,6 +244,10 @@ frameEvaluation = bare {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], u
 -- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
 frameBalance :: Unit
 frameBalance = bare {unitImage = Image5, unitCode = [(0xfe6cdc, 0xfe7300)], unitEntries = [0xfe6cdc]}
+
+-- | Message 0x3c00 (`//replacement/exposure_messages:evaluation-image`).
+exposureEvaluation :: Unit
+exposureEvaluation = bare {unitImage = Image5, unitCode = [(0xf496b0, 0xf496d4), (0xf627d0, 0xf635dc)], unitEntries = [0xf496b0]}
 
 -- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
 captureFloor :: Unit
