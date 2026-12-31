@@ -8,7 +8,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (forM_, void, when)
 import Data.Either (isLeft)
 import qualified FujiAF.RunOutput as Run
-import FujiAF.StorageBudget (StorageBytes, parseByteCount)
+import FujiAF.StorageBudget (StorageBytes (..), parseByteCount)
 import System.Directory (doesDirectoryExist)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
@@ -31,12 +31,14 @@ main = do
   case arguments of
     "exec" : rest -> runExec rest
     "keep" : paths -> runKeep paths
+    ["clear", "--label", prefix] -> runClear prefix
     _ -> usage
 
 usage :: IO a
 usage = do
   hPutStrLn stderr "usage: run-output exec [--label LABEL] [--work-budget BYTES] -- COMMAND ARG..."
   hPutStrLn stderr "       run-output keep PATH..."
+  hPutStrLn stderr "       run-output clear --label PREFIX"
   exitWith (ExitFailure 2)
 
 usageError :: String -> IO a
@@ -159,6 +161,16 @@ executeInRun handle program arguments budget poll = do
       (True, _, _, _) -> exitWith (ExitFailure 75)
       (False, ExitSuccess, Run.OutcomeFailed, Just Run.ResultTooLarge) -> exitWith (ExitFailure 75)
       _ -> exitWith status
+
+runClear :: String -> IO ()
+runClear text = do
+  prefix <- either usageError pure (Run.parseLabel text)
+  resolved <- Run.resolveTask
+  task <- maybe (failWith 1 "run-output clear: cannot resolve the workspace task") pure resolved
+  results <- Run.clearWork task prefix
+  forM_ results $ \result -> case result of
+    Run.Cleared directory (StorageBytes bytes) -> putStrLn ("cleared " ++ show bytes ++ " bytes of " ++ directory)
+    Run.StillOpen directory -> putStrLn ("open, kept " ++ directory)
 
 runKeep :: [FilePath] -> IO ()
 runKeep paths = do

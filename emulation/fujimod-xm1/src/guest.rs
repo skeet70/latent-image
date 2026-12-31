@@ -258,6 +258,16 @@ pub struct PowerSwitch {
 
 pub const POWER_SWITCH: PowerSwitch = PowerSwitch { node: "serial_spi1", route: 1, register: 0x60, off: 1 };
 
+/// The HDMI connector: cable detection is GPIO port 0's pin 1, low with a cable (`0x006d5be0` reads bit 1 of
+/// `0xfff89014`).
+pub struct HdmiConnector {
+    pub sink: &'static str,
+    pub transmitter: &'static str,
+    pub detect: Pin,
+}
+
+pub const HDMI_CONNECTOR: HdmiConnector = HdmiConnector { sink: "hdmisink", transmitter: "hdmi", detect: Pin { port: 0, pin: 1 } };
+
 /// Core 0's stock power-off self-branch, `b .` at `0x00ec5818` (image 5).
 pub const POWER_OFF_TERMINAL: u32 = 0x00ec_5818;
 
@@ -352,10 +362,14 @@ pub struct ModeDialRow {
 #[serde(deny_unknown_fields)]
 pub struct ModeDial {
     pub channel: usize,
-    /// Positions the session runs past; the others reach unmodelled devices.
+    /// Positions the session runs past, with `RUNNING_PAST_DOCUMENT`; the others reach unmodelled devices.
     pub running: Vec<ModeDialPosition>,
     pub rows: Vec<ModeDialRow>,
 }
+
+/// Positions that also run on this crate's devices, SR+ through the FFF47000 scene scaler; the
+/// digest-pinned run document's `running` list omits them.
+const RUNNING_PAST_DOCUMENT: [ModeDialPosition; 3] = [ModeDialPosition::SrAuto, ModeDialPosition::Scene, ModeDialPosition::Advanced];
 
 /// A position's loaded calibrated interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,7 +461,7 @@ impl FirmwareFacts {
     }
 
     pub fn mode_dial_window(&self, session: &Session, position: ModeDialPosition) -> Result<ModeDialWindow, String> {
-        if !self.mode_dial.running.contains(&position) {
+        if !self.mode_dial.running.contains(&position) && !RUNNING_PAST_DOCUMENT.contains(&position) {
             return Err(format!("{position:?} stops the emulator at an unmodelled device"));
         }
         let windows = self.mode_dial_windows(session)?;

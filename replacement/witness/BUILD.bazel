@@ -151,6 +151,15 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--orphan-handling=error"],
 )
 
+# The idle-level stores before core 0 parks (idle-park.ld), which take nothing from the archive either.
+xm1_rust_elf(
+    name = "idle-park",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["idle-park.S"],
+    link_script = "idle-park.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
 # The K form with the runtime-helper check, each run installed at its section's address (witness-check.ld, thumb-probe.ld).
 _CHECK_RUNS = {
     "bank": ".bank",
@@ -232,6 +241,12 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":lock-holder", "//host:base"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
 )
 
 # The camera model, the scenario loader and store-log reader, and frame checks against the encoder.

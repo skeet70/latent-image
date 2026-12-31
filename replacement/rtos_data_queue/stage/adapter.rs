@@ -196,7 +196,7 @@ impl Env for Cpu {
         unsafe { xm1_rtos_data_queue_stock_restore_i(saved.0) };
     }
 
-    #[inline(always)]
+    #[cfg_attr(feature = "k2", inline(always))]
     fn with_object_lock_after<R>(
         &self,
         lock: LockRecord,
@@ -212,12 +212,12 @@ impl Env for Cpu {
         result
     }
 
-    #[inline(always)]
+    #[cfg_attr(feature = "k2", inline(always))]
     fn with_object_lock<R>(&self, lock: LockRecord, body: impl FnOnce() -> R) -> R {
         self.with_object_lock_after(lock, body, |_| {})
     }
 
-    #[inline(always)]
+    #[cfg_attr(feature = "k2", inline(always))]
     fn with_scheduler_lock<R>(&self, owner: Domain, body: impl FnOnce() -> R) -> R {
         let saved = self.mask_i();
         let lock = ENTRY.words().context(owner).scheduler_lock();
@@ -401,7 +401,7 @@ fn facts(config: DataQueueConfig) -> Facts {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(feature = "k2", inline(always))]
 fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: ServiceOperand) -> i32 {
     let timeout = match service {
         Service::SendTimeout | Service::ReceiveTimeout => Some(timeout.0),

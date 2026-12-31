@@ -27,3 +27,9 @@ xm1_rust_host_test(
         "//replacement/trace/wire:src/lib.rs",
     ],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "record-failure.ld", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

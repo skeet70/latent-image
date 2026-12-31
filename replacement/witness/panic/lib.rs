@@ -57,6 +57,7 @@ pub enum Unit {
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
+    SerialPort = 0x30,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

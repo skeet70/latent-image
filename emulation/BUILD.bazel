@@ -1057,13 +1057,13 @@ sh_binary(
 
 sh_binary(
     name = "loader-services-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loader-services-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/loader-services-oracle"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "loader-start-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loader-start-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/loader-start-oracle"],
     visibility = ["//visibility:public"],
 )
 
@@ -1124,6 +1124,21 @@ haskell_test(
         "//host:process",
         "//host:text",
         "//host:vector",
+    ],
+)
+
+haskell_test(
+    name = "checkpoint-model-tests",
+    srcs = ["CheckpointModelTests.hs"],
+    data = ["fujimod-xm1-host-only.txt"] + glob(["fujimod-xm1/src/**/*.rs"]),
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:text",
     ],
 )
 
@@ -2006,26 +2021,50 @@ sh_binary(
 )
 
 sh_binary(
+    name = "adc-replay",
+    srcs = ["@lab_fujimod_replay//:bin/adc-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "clock-replay",
+    srcs = ["@lab_fujimod_replay//:bin/clock-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "input-replay",
+    srcs = ["@lab_fujimod_replay//:bin/input-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "serial-replay",
+    srcs = ["@lab_fujimod_replay//:bin/serial-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "startup-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-startup-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/startup-oracle"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "calculation-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-calculation-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/calculation-oracle"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "message-replay",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-message-replay"],
+    srcs = ["@lab_fujimod_replay//:bin/message-replay"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "time-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-time-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/time-oracle"],
     visibility = ["//visibility:public"],
 )
 
@@ -4163,6 +4202,22 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "service-command-lib",
+    srcs = ["Emulation/ServiceCommand.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//broker:core",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4179,6 +4234,7 @@ haskell_binary(
         ":playback-device-lib",
         ":playback-owned-lib",
         ":presentation-sites",
+        ":service-command-lib",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
@@ -4406,12 +4462,13 @@ haskell_binary(
     ],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:task-submission-control-regressions -- OWNED_UNLOCKED_DIR OWNED_PEER_LOCK_DIR OWNED_UNLOCK_REFUSAL_DIR [JOINED_UNLOCKED_DIR JOINED_PEER_LOCK_DIR JOINED_UNLOCK_REFUSAL_DIR]
+haskell_binary(
     name = "task-submission-control-regressions",
     srcs = ["TaskSubmissionControlTests.hs"],
     main_file = "TaskSubmissionControlTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    tags = ["manual", "local"],
+    tags = ["manual"],
     deps = [
         ":startup-task-witness-lib",
         "//host:aeson",
@@ -5702,7 +5759,8 @@ haskell_test(
     deps = [":value-picker-cases-lib", ":render-cases-lib", "//host:base", "//host:bytestring"],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:cpu-worker-source-tests -- ADMITTED_FULL02_IMAGE4
+haskell_binary(
     name = "cpu-worker-source-tests",
     srcs = ["CpuWorkerSourceTests.hs"],
     main_file = "CpuWorkerSourceTests.hs",
@@ -5713,10 +5771,12 @@ haskell_test(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:host-support",
     ],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:context-catalogue-tests -- LOADER_A LOADER_B SYMBOLS_A SYMBOLS_B
+haskell_binary(
     name = "context-catalogue-tests",
     srcs = ["ContextCatalogueTests.hs"],
     main_file = "ContextCatalogueTests.hs",
@@ -5729,6 +5789,7 @@ haskell_test(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:host-support",
         "//host:text",
     ],
 )

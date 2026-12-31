@@ -18,7 +18,44 @@ Full replacement means the accepted capability inventory no longer depends on ex
 
 Start with X-M1 firmware 1.50. Target-specific evidence requirements follow the [scope and evidence principles](../docs/principles.md#scope-and-evidence). Evidence scope follows the body and matched bytes, not the repository containing it.
 
-Start the capability inventory as a coarse outline: startup/shutdown, controls and menus, live view, autofocus/manual focus, exposure and capture, image development, save/playback, persistent settings, calibration consumption, external interfaces and failure recovery. Mark unknowns explicitly and populate details from existing evidence only. Recover modes, lenses, conditions and dependency closure only for the selected pilot and its dependencies; a whole-camera recovery exercise is not a first-wave prerequisite. Preserve stock behavior unless an intended difference is accepted explicitly. An untested capability is not implicitly preserved; exclusions require an explicit scope decision.
+Start the capability inventory as a coarse outline: startup/shutdown, controls and menus, live view, autofocus/manual focus, exposure and capture, image development, save/playback, persistent settings, calibration consumption, external interfaces and failure recovery. Mark unknowns explicitly and populate details from existing evidence only. Recover modes, lenses, conditions and dependency closure only for the selected pilot and its dependencies; a whole-camera recovery exercise is not a first-wave prerequisite. Preserve stock behavior unless an intended difference is accepted explicitly. An untested capability is not implicitly preserved; exclusions require an explicit scope decision. The [accepted inventory of version 0.1](#accepted-inventory-of-version-01) records the first such decision.
+
+### Accepted inventory of version 0.1
+
+The maintainer decided this scope on 2026-12-30. Version 0.1 is the first complete version: it provides the capabilities he uses and leaves the rest to later versions.
+
+**Completion.** 0.1 is reached when no stock application or runtime code executes for any capability listed as In. The retained dependencies named above (boot ROM, peripheral microcode, calibration and resource data) stay and are named in the claim. Until then, every image names the stock code it still executes, and that list only gets shorter.
+
+**Installation is the last step.** All images before it run from the SD card. The image is installed in internal flash only when no stock code is left for the In capabilities. Taking photos with an image that still executes named stock code is a milestone on the way, not 0.1.
+
+**User interface.** The owned interface of the [UI proposal](../reports/modern-ui-proposal.md) replaces stock's controllers and screens. Stock's menu layout and appearance are not preserved.
+
+**Experimental** marks a capability that is built from stock's bytes without an observation on the camera. The only lens at hand has a fixed aperture and no focus ring. The release documentation repeats the mark, and it goes when a suitable lens has shown the behavior.
+
+| Area | In | Out |
+| --- | --- | --- |
+| Lenses | X-mount lenses with lens communication; **electronic aperture control (experimental)**; lenses without electronics (SHOOT WITHOUT LENS, mount adaptor profiles) | stabilizer mode setting |
+| Focus | autofocus, single and continuous, with a movable point; manual focus with magnification and peaking, **focus-ring input experimental**; face detection | macro; AE/AF lock; AF illuminator; face recognition by name |
+| Exposure modes | P, S, A, M; SR+; Auto; C as a bank of named settings in place of stock's single custom set | SP, Adv., Portrait, Landscape and Sport dial positions; multiple exposure |
+| Exposure | exposure compensation; choice of metering mode; ISO, with auto ISO and its limits; shutter speeds up to 30 s | bulb; long-exposure noise reduction |
+| Drive | single frames; bracketing of exposure, ISO, film simulation and dynamic range; self-timer | continuous shooting |
+| Flash | built-in flash with flash compensation; red-eye removal when shooting with flash; saving the original image beside the corrected one | hot-shoe flash |
+| Image | JPEG with film simulation, dynamic range, white balance, tone, color, sharpness and noise reduction; RAW; image size and quality; date stamp | |
+| Movie | recording with sound; playing clips without sound | |
+| Playback | view, zoom, browse, erase; RAW conversion | the picture shown after each shot; crop, resize, rotate, protect; red-eye removal of a saved picture; slide show, search, favorites, photobook; panorama playback; voice memo; copying between folders |
+| Card | SD, SDHC and SDXC with FAT and exFAT; format | |
+| Connections | copying to a computer over USB; HDMI | Wi-Fi, PC auto save, geotagging; printing; shooting from a computer |
+| Display | display options, sunlight mode | brightness setting |
+| System | date and time; automatic power-off; orderly switch-off with sensor cleaning; settings kept across a switch-off; English; the project's own memory readback over USB and lamp witness | other languages; sounds and the silent mode; the sensor-cleaning menu row; control lock; settings for frame numbering, time difference and the Fn key; reset to defaults; stock's service commands and script task |
+
+These rules go with the table:
+
+- **Excluded means closed, not destroyed.** Every way to reach an excluded capability gets a defined refusal: a dial position, a key, a drive or shutter value, a stored setting, an accessory or a USB host. Its stored settings stay as they are, so stock finds them unchanged.
+- **Stock's service entries are closed too.** They are the stored USB flag `0xf7`, the maintenance boot selection and the configuration opcode handlers. 0.1 presents its own USB personality, whatever the stored flag holds. The project's own readback and lamp witness are the release's only service surface, and the release documentation declares them.
+- **An excluded setting has no place in the interface, and the behavior follows stock's stored value.** This holds for brightness, frame numbering and the Fn key's function. For two exclusions the feature itself is out: no picture is shown after a shot, and the AF illuminator stays off.
+- **Brackets switch the flash off,** as in stock.
+- **A capability in neither column is not implicitly in.** It needs a decision before code for it is written or its stock code is retired.
+- **Stored data is read, not converted.** 0.1 keeps its own settings in a file on the card. Stock's stored settings and calibration stay as they are until a separately reviewed step changes that for the installed version.
 
 ## Current implementation and reuse
 
@@ -51,6 +88,13 @@ For each retirement, distinguish executable code, data, initialization duties an
 ### Composition placement and heap pressure
 
 Use a simple contiguous composition layout during implementation. Do not fit subsystems into scattered retired-code holes or optimize early reservations from pre-link size estimates. Keep explicit address, overlap and admission checks; a contiguous layout does not waive correctness or permit overwriting live stock state.
+
+**Reusing retired ranges.** When linked code no longer fits the contiguous reservation, owned code may take the range of retired stock code or of an excluded capability, on these conditions:
+
+- Every entry into the range is refused at the entry, or its caller is changed. A refusal that stays inside the range keeps its bytes. The layout lists each of these islands, and the build refuses an overlap.
+- A reference scan finds no other way in, and no retained code reads the range as data.
+- No on-demand loader extent covers the range.
+- An earlier image has passed on the camera with stop words in the range. Reuse starts with the image after it.
 
 Defer space optimization until actual on-camera operation demonstrates a problem, not emulator measurements or projected image sizes. Record linked code, data and reservation sizes as facts without turning estimates into a packing prerequisite. This policy authorizes no camera operation; the camera-run procedure still governs each live run.
 
@@ -190,6 +234,19 @@ The [camera-run procedure](07-governance-and-handoff.md#3-camera-runs) owns oper
 Power, lens-motor, shutter, flash-charge and other potentially damaging driver replacements require a subsystem-specific safety contract before a first-run plan is discussed. Cover sequencing, timing, feedback, limits, interlocks and failure handling. A register/value allowlist grounded in stock traces can support that contract, but observed writes are not safe independently of state and ordering. Review the first-run plan separately without relabeling all driver work as Invasive. Emulator-only pending suitable instrumentation or hardware evidence is an admissible outcome.
 
 Track three distinct startup milestones: replacement startup in emulation; replacement startup on hardware through a qualified route; and persistent internal-flash deployment. A RAM payload inheriting stock startup establishes none of these by itself. Hardware startup needs an available route; [SD repair #85](https://github.com/skeet70/latent-image/issues/85) blocks treating the card route as available. Governance approval does not create a boot route, and flash is not a substitute for a missing lower-risk experiment.
+
+### Composed images and camera sessions
+
+Host qualification is per subsystem; a camera session is not. A session starts with the largest composition that is worth trying and falls back on failure, instead of confirming small, isolated steps one by one.
+
+- **Largest first.** The session carries the largest frozen composition whose emulator gates pass.
+- **Frozen prefixes are the way back.** Every composition is built as a chain of frozen images, each containing the one before.
+- **The readings choose the next image.** After a failure, the image that runs next is the one below the stage the readings name. If no reading names a stage, the middle of the remaining chain runs next. The fault lies between the largest image that passed and the smallest that failed.
+- **Diagnostics stay in.** A composed image keeps the observations of all images it contains, so that a failure names its stage.
+- **Stock entries are declared.** Owned code in an image that still holds stock code calls stock only through entries that the image declares. The link checks this.
+- **Stock's share is recorded.** Each session's record states stock's share of the executed instructions of its images, from full counts.
+
+**First use of a mechanical or high-energy output.** An image that drives such an output for the first time contains nothing else that has not passed on the camera. This covers the shutter, a lens motor, the flash charger, sensor cleaning and the release of the power hold. A first use is the first time owned code chooses an output's action or its parameters, or stores to the output itself. A fixed request in answer to which stock's own task decides the move is not one. The image gets a start of its own. Several such starts may follow each other in one session, each only after the one before has passed. The subsystem's safety contract, the independent review and the maintainer's go stay as the [camera-run procedure](07-governance-and-handoff.md#3-camera-runs) requires them.
 
 Persistent deployment retains the existing flash-boot gate and boot-path prerequisites. A replacement may preserve stock menus; if its accepted behavior eventually requires a different gate, propose a separate reviewed governance change. Host/emulator development can continue while physical startup or deployment is blocked.
 

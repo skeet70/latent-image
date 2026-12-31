@@ -508,6 +508,14 @@
       "scope": "published version license metadata; package notices remain in dependency source"
     },
     {
+      "name": "ttf-parser",
+      "version": "0.25.1",
+      "license": "MIT OR Apache-2.0",
+      "evidence": "https://crates.io/api/v1/crates/ttf-parser/0.25.1",
+      "source_archive": "https://static.crates.io/crates/ttf-parser/ttf-parser-0.25.1.crate",
+      "scope": "published version license metadata; host tool //replacement/ui_font only, not linked into firmware"
+    },
+    {
       "name": "unicode-ident",
       "version": "1.0.26",
       "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
@@ -606,6 +614,14 @@
       "license": "MIT",
       "evidence": "https://raw.githubusercontent.com/NixOS/nixpkgs/c7def046b9a883d46974757852106483d741586f/pkgs/by-name/jq/jq/package.nix",
       "scope": "pinned package metadata; not a complete binary closure audit"
+    },
+    {
+      "name": "inter",
+      "version": "4.1",
+      "nixpkgs_revision": "c7def046b9a883d46974757852106483d741586f",
+      "license": "OFL-1.1",
+      "evidence": "https://github.com/rsms/inter/blob/v4.1/LICENSE.txt",
+      "scope": "share/fonts/truetype/Inter.ttc; the glyph coverage that //replacement/ui_font:faces draws from it is linked into firmware; terms in third_party/licenses/Inter-OFL-1.1.txt"
     },
     {
       "name": "unicorn",

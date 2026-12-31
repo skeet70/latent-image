@@ -2,14 +2,16 @@
 //! points and stop at the R4F guard's refusals.
 
 use crate::frame_capture::CapturedFrame;
-use crate::guest::{DialTurn, GpioKey, MenuState, ModeDialPosition, ModeDialWindow, PhysicalShutterPosition, Press, RouteKey, ShutterStage, set_adc};
+use crate::guest::{HDMI_CONNECTOR, DialTurn, GpioKey, MenuState, ModeDialPosition, ModeDialWindow, PhysicalShutterPosition, Press, RouteKey, ShutterStage, set_adc};
 use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
-use crate::sd_host::{Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
+use crate::sd_host::{CardPull, Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
+use fujimod_emulator_devices::exr2::irq::InterruptController;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
+use fujimod_emulator_devices::parts::hdmi_sink::Television;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
@@ -250,6 +252,25 @@ pub struct Machine {
 
 pub fn instructions(session: &Session) -> u64 {
     session.board.instruction_counts().iter().sum()
+}
+
+impl AsMut<Machine> for Machine {
+    fn as_mut(&mut self) -> &mut Machine { self }
+}
+
+/// What the interrupts of each core did to each other since the reset or the restored checkpoint: the most lines in service at
+/// once, `[interrupted, taken, count]` and, for each line, `[line, ticks, since, behind]` of its longest wait while enabled.
+pub fn interrupt_nesting(machine: &Machine) -> Result<serde_json::Value, String> {
+    ["irq0", "irq1"].into_iter().map(|name| {
+        machine.session.board.inspect_device::<InterruptController, _>(machine.session.node(name)?, |controller| {
+            let nesting = controller.nesting();
+            Ok(serde_json::json!({
+                "deepest": nesting.deepest,
+                "interrupted": nesting.pairs.iter().map(|((outer, taken), count)| (outer, taken, count)).collect::<Vec<_>>(),
+                "longest_waits": nesting.longest_waits.iter().map(|(line, wait)| (line, wait.ticks, wait.since, wait.behind)).collect::<Vec<_>>(),
+            }))
+        })
+    }).collect()
 }
 
 impl Machine {
@@ -621,6 +642,15 @@ impl Machine {
         self.gpio_press(key, GpioReleaseKey::DialPush, pulse)
     }
 
+    /// Lets go of the sub-command dial's push, which the boot gesture holds from the reset on. The scanner takes no turn while it is held.
+    pub fn release_dial_push(&mut self, settle: Hold) -> Result<(), String> {
+        self.require_running()?;
+        let key = self.document.firmware.dial_push(&self.session)?;
+        self.session.gpio(&self.document.gpio.0, key.port, key.pin, !key.pressed_high)?;
+        self.hold(settle);
+        self.require_running()
+    }
+
     pub fn play(&mut self, pulse: KeyPulse) -> Result<Latch, String> {
         self.require_running()?;
         let key = self.document.firmware.play(&self.session)?;
@@ -642,6 +672,26 @@ impl Machine {
         let status = self.session.board.inspect_capability::<dyn SerialStatus, _>(node,
             |serial| serial.status_value(POWER_SWITCH.route, POWER_SWITCH.register))?;
         self.session.serial_status_input(POWER_SWITCH.node, POWER_SWITCH.route, POWER_SWITCH.register, status | POWER_SWITCH.off)
+    }
+
+    /// Plugs `television` in, detection pin included, before the guest's next instruction.
+    pub fn attach_television(&mut self, television: &Television) -> Result<(), String> {
+        self.require_running()?;
+        self.session.hdmi_attach(HDMI_CONNECTOR.sink, HDMI_CONNECTOR.transmitter, television)?;
+        self.set_hdmi_detect(true)
+    }
+
+    /// Takes the cable out; without one it only raises the detection pin.
+    pub fn detach_television(&mut self) -> Result<(), String> {
+        self.require_running()?;
+        self.session.hdmi_connection(HDMI_CONNECTOR.sink, HDMI_CONNECTOR.transmitter, false)?;
+        self.set_hdmi_detect(false)
+    }
+
+    fn set_hdmi_detect(&mut self, cable: bool) -> Result<(), String> {
+        let detect = HDMI_CONNECTOR.detect;
+        self.session.gpio(&self.document.gpio.0, detect.port, detect.pin, !cable)?;
+        self.apply_due_inputs()
     }
 
     /// Whether core 0 is at the stock power-off terminal and that address holds `b .`.
@@ -1057,6 +1107,25 @@ impl Machine {
             self.session.gpio(&gpio.0, detect.port, detect.pin, true)?;
         }
         Ok(())
+    }
+
+    pub fn pull_card(&mut self, pull: CardPull) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.pull(pull))
+    }
+
+    /// Whether a declared pull has not happened yet.
+    pub fn card_pull_pending(&self) -> Result<bool, String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.inspect_device::<SdHost, _>(node, |host| Ok(host.pull_pending()))
+    }
+
+    /// Puts a pulled card back and lowers card detect.
+    pub fn return_card(&mut self) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.push_back())?;
+        let Contacts { gpio, detect, .. } = self.card_contacts()?;
+        self.session.gpio(&gpio.0, detect.port, detect.pin, false)
     }
 
     /// Drives the SD host's write-protect pad.

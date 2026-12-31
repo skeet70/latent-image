@@ -1,0 +1,6 @@
+{
+  "unit": "clock_chip",
+  "summary": "The hardware-free part of the owned clock and power unit: the companion chip's transactions, the calendar, the start rules and the power switch. A crate without unsafe code that no image links; it presents no stock shape.",
+  "classification": "module",
+  "rows": []
+}

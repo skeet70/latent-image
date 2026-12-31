@@ -39,7 +39,6 @@ import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import qualified StockStack as SS
 import System.Directory (canonicalizePath, removeFile)
-import System.Environment (getArgs)
 import System.FilePath ((</>))
 
 check :: IORef Int -> String -> Bool -> IO ()
@@ -88,7 +87,7 @@ sha256 = J.String . T.pack . SHA.sha256Hex . SHA.sha256
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, heapPaths, datPath, scratchPath) <- case arguments of
     encoder : rebuild : decoder : rest | length rest == 32 ->
       pure (encoder, rebuild, decoder, take 28 rest, take 2 (drop 28 rest), rest !! 30, rest !! 31)

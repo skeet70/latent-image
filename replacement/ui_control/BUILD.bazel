@@ -1,0 +1,68 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "ui_control",
+    out = "arm/libui_control.rlib",
+    data = _MODULES,
+    rlib_deps = {
+        "input": "//replacement/input:arm",
+        "settings_table": "//replacement/settings_table:arm",
+        "ui_drawing": "//replacement/ui_drawing:arm",
+        "ui_screens": "//replacement/ui_screens:arm",
+    },
+    visibility = ["//visibility:public"],
+)
+
+_HOST_CRATES = {
+    "input": "//replacement/input:host",
+    "settings_table": "//replacement/settings_table:host",
+    "ui_drawing": "//replacement/ui_drawing:host",
+    "ui_screens": "//replacement/ui_screens:host",
+}
+_HOST_DEPS = _HOST_CRATES.values()
+_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C debug-assertions=on " + "".join([
+    "--extern %s=$(location %s) -Ldependency=$$(dirname $(location %s)) " % (crate, label, label)
+    for crate, label in _HOST_CRATES.items()
+])
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs"] + _MODULES + _HOST_DEPS,
+    outs = ["libui_control.rlib"],
+    cmd = _HOST_RUSTC + "--crate-name=ui_control --crate-type=rlib $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "control-tests-build",
+    testonly = True,
+    srcs = ["tests/control.rs", ":host"] + _HOST_DEPS,
+    outs = ["control-tests-bin"],
+    cmd = _HOST_RUSTC + "-C linker=$(location @lab_clang//:bin/clang) --extern ui_control=$(location :host) --test $(location tests/control.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "control-tests",
+    srcs = [":control-tests-build"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

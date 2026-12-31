@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Stages the FIFO guard on the S2 display image (owned) and on its stock-role twin (full stock twin).
+# Stages the FIFO guard on the S2 display image (owned) and on its stock-role twin (full stock twin), into bundle/ of the
+# result. Usage: chain-s2b.sh S2T_BUNDLE/owned [VARIANT]
 set -euo pipefail
-in=private-data/scratch/S2Bounds/inputs/c-s2t/owned
-variant=${1:-}
-out=private-data/scratch/S2Bounds/inputs/c-s2b$variant
+in=$1 variant=${2:-}
 stage=bazel-bin/replacement/root_task/stage-root-telemetry
 g=bazel-bin/replacement/persistence_guard
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
+out=$r/bundle
 sha256sum "$stage" "$g/guard-s2$variant.bin" "$g/guard-s2$variant.symbols" "$g/guard-s2$variant.elf" "$in/ffboot.bin" "$in/stock-role-ffboot.bin" > "$r/inputs.sha256"
-rm -rf "$out"; mkdir -p "$out/owned" "$out/stock"
+mkdir -p "$out/owned"
 for role in owned stock; do
   parent=$in/ffboot.bin; [[ $role == stock ]] && parent=$in/stock-role-ffboot.bin
   mkdir -p "$w/$role" "$r/$role"

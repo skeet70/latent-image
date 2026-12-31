@@ -122,22 +122,6 @@ name = "fujimod-xm1-time-observer"
 path = "src/time_observer.rs"
 
 [[bin]]
-name = "fujimod-xm1-startup-oracle"
-path = "src/startup_oracle.rs"
-
-[[bin]]
-name = "fujimod-xm1-calculation-oracle"
-path = "src/calculation_oracle.rs"
-
-[[bin]]
-name = "fujimod-xm1-message-replay"
-path = "src/message_replay.rs"
-
-[[bin]]
-name = "fujimod-xm1-time-oracle"
-path = "src/time_oracle.rs"
-
-[[bin]]
 name = "fujimod-xm1-preservation-control"
 path = "src/preservation_control.rs"
 
@@ -159,20 +143,13 @@ path = "src/device_stores_main.rs"
 scoped-watch = []
 
 # build-support/fujimod-xm1.nix places FujiMod's source at ../fujimod.
-[[bin]]
-name = "fujimod-xm1-loader-services-oracle"
-path = "src/loader_services_oracle.rs"
-
-[[bin]]
-name = "fujimod-xm1-loader-start-oracle"
-path = "src/loader_start_oracle.rs"
-
 [dependencies]
 fujimod-catalog = { path = "../fujimod/crates/catalog" }
 fujimod-emulator = { path = "../fujimod/crates/emulator" }
 fujimod-emulator-cpu = { path = "../fujimod/crates/emulator-cpu" }
 fujimod-emulator-cpu-unicorn = { path = "../fujimod/crates/emulator-cpu-unicorn" }
 fujimod-emulator-devices = { path = "../fujimod/crates/emulator-devices" }
+fujimod-emulator-imaging = { path = "../fujimod/crates/emulator-imaging" }
 fujimod-emulator-ip = { path = "../fujimod/crates/emulator-ip" }
 fujimod-emulator-exr2-codecs = { path = "../fujimod/crates/emulator-exr2-codecs" }
 fujimod-emulator-exr2-system = { path = "../fujimod/crates/emulator-exr2-system" }

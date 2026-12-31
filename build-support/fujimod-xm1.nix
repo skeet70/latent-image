@@ -14,25 +14,29 @@ let
       IMAGE_BASE = "imageBase"; IMAGE_LIMIT = "imageLimit"; RECORD_FLASH = "recordFlash";
       RECORD_BLOCKS = "recordBlocks"; BLOCK_BYTES = "blockBytes"; HEADER_BYTES = "headerBytes"; RECORD_MAGIC = "recordMagic";
     }));
-  craneSource = builtins.fetchTarball {
-    url = "https://github.com/ipetkov/crane/archive/32daa78aa882b7a43c508d1d5a5ad18a7968d731.tar.gz";
-    sha256 = "06y3dvs9ms4c70r2ia50k77650yrihc09jibqbqrzly23dn42s4m";
-  };
-  craneLib = (import craneSource { inherit pkgs; }).overrideToolchain fujimod.passthru.toolchain;
+  craneLib = import ./crane.nix { inherit pkgs; inherit (fujimod.passthru) toolchain; };
   # `builtins.path` hashes this tree at evaluation, so an edited crate gets a new store path and
   # the derivation rebuilds. A caller-supplied `sha256` would be skipped while its store path
   # exists; the recorded identity is the path Nix computes.
   crate = builtins.path {
     path = ../emulation/fujimod-xm1;
     name = "fujimod-xm1-source";
+    filter = path: type: !(builtins.elem (pkgs.lib.removePrefix "${checkpointModelRoot}/" (toString path)) [ "target" "tests" ]);
+  };
+  crateWithTests = builtins.path {
+    path = ../emulation/fujimod-xm1;
+    name = "fujimod-xm1-tests-source";
     filter = path: type: builtins.baseNameOf path != "target";
   };
+  hostOnly = builtins.filter (line: line != "" && builtins.substring 0 1 line != "#")
+    (pkgs.lib.splitString "\n" (builtins.readFile ../emulation/fujimod-xm1-host-only.txt));
+  checkpointModelRoot = toString ../emulation/fujimod-xm1;
+  # Cargo.toml enters the id without its targets, through `manifest` below.
   checkpointModel = builtins.path {
     path = ../emulation/fujimod-xm1;
     name = "fujimod-xm1-checkpoint-model";
-    filter = path: type: !(builtins.elem (builtins.baseNameOf path) [
-      "target" "tests" "ram_push.rs" "composed_startup.rs" "toggle.rs"
-    ]);
+    filter = path: type: !(builtins.elem (pkgs.lib.removePrefix "${checkpointModelRoot}/" (toString path))
+      ([ "target" "tests" "Cargo.toml" ] ++ map (source: "src/${source}") hostOnly));
   };
   cargoLock = ../emulation/fujimod-xm1/Cargo.lock;
   nativeTarget = "fujimod-xm1-native-case";
@@ -80,42 +84,56 @@ let
     '';
     doCheck = false;
   });
-in
-# //emulation:fujimod-xm1-tests runs every exported test harness; the crate
-# has no doctests.
-craneLib.mkCargoDerivation (common // {
-  src = workspace crate;
-  pname = common.pname + pkgs.lib.optionalString nativeOnly "-native";
-  postPatch = pkgs.lib.optionalString nativeOnly ''
-    cp ${nativeManifest} Cargo.toml
-  '';
-  outputs = [ "out" "tests" ];
-  cargoArtifacts = deps;
-  doInstallCargoArtifacts = false;
-  XM1_CRATE_SOURCE_PATH = "${crate}";
-  XM1_CHECKPOINT_MODEL_ID = builtins.hashString "sha256" (builtins.toJSON {
-    engine = "${fujimod}";
-    owned = "${checkpointModel}";
-    build = builtins.readFile ./fujimod-xm1.nix;
-    inherit features target;
+  sdk = common // {
+    cargoArtifacts = deps;
+    doInstallCargoArtifacts = false;
+    postPatch = pkgs.lib.optionalString nativeOnly ''
+      cp ${nativeManifest} Cargo.toml
+    '';
+    XM1_CRATE_SOURCE_PATH = "${crate}";
+    # The engine part is the patched source and toolchain this crate compiles, not the engine
+    # package with its check phase.
+    XM1_CHECKPOINT_MODEL_ID = builtins.hashString "sha256" (builtins.toJSON {
+      engine = { source = "${fujimod.src}"; toolchain = "${fujimod.passthru.toolchain}"; };
+      owned = "${checkpointModel}";
+      manifest = removeAttrs manifest [ "bin" ];
+      build = builtins.readFile ./fujimod-xm1.nix;
+      inherit features target;
+    });
+  };
+  suffix = pkgs.lib.optionalString nativeOnly "-native";
+  # //emulation:fujimod-xm1-tests runs every exported test harness; the crate has no doctests.
+  tests = craneLib.mkCargoDerivation (sdk // {
+    pname = "${common.pname}-tests${suffix}";
+    src = workspace crateWithTests;
+    buildPhaseCargoCommand = ''
+      cargo test --no-run ${cargoFlags}${testFlags} --message-format json-render-diagnostics > test-artifacts.json
+    '';
+    installPhaseCommand = ''
+      mkdir -p $out/libexec/fujimod-xm1-tests
+      jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' test-artifacts.json \
+        | while read -r executable; do
+            cp "$executable" "$out/libexec/fujimod-xm1-tests/"
+            basename "$executable" >> "$out/libexec/fujimod-xm1-tests/manifest"
+          done
+      test -s $out/libexec/fujimod-xm1-tests/manifest
+    '';
   });
+in
+craneLib.mkCargoDerivation (sdk // {
+  pname = common.pname + suffix;
+  src = workspace crate;
   buildPhaseCargoCommand = ''
     cargo build ${cargoFlags}${binaryFlags} --message-format json-render-diagnostics > build-artifacts.json
-    cargo test --no-run ${cargoFlags}${testFlags} --message-format json-render-diagnostics > test-artifacts.json
   '';
   # store-path holds $out, so Bazel actions keyed on it change with the store path.
   installPhaseCommand = ''
-    mkdir -p $out/bin $out/share/fujimod-xm1 $tests/libexec/fujimod-xm1-tests
+    mkdir -p $out/bin $out/share/fujimod-xm1
     jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["bin"] and .profile.test == false) | .executable' build-artifacts.json \
       | while read -r executable; do cp "$executable" $out/bin/; done
     cp data/xm1-150.json $out/share/fujimod-xm1/
     printf '%s\n' "$out" > $out/share/fujimod-xm1/store-path
     printf '%s\n' "$XM1_CHECKPOINT_MODEL_ID" > $out/share/fujimod-xm1/checkpoint-model-id
-    jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' test-artifacts.json \
-      | while read -r executable; do
-          cp "$executable" "$tests/libexec/fujimod-xm1-tests/"
-          basename "$executable" >> "$tests/libexec/fujimod-xm1-tests/manifest"
-        done
-    test -s $tests/libexec/fujimod-xm1-tests/manifest
   '';
+  passthru = { inherit tests; };
 })

@@ -141,12 +141,15 @@ haskell_binary(
         ":vectors",
         ":journal-place",
         ":helper-check",
+        ":idle-park",
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
         ":root-image",
         ":render-update",
         ":settings",
+        ":kernel-numbers",
+        ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -421,6 +424,46 @@ haskell_library(
 )
 
 haskell_library(
+    name = "kernel-numbers",
+    srcs = ["Replacement/RootTask/KernelNumbers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_binary(
+    name = "check-kernel-numbers",
+    srcs = ["KernelNumbersMain.hs"],
+    main_file = "KernelNumbersMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "kernel-numbers-tests",
+    srcs = ["KernelNumbersTests.hs"],
+    args = ["$(location //replacement:kernel-numbers.tsv)"],
+    data = ["//replacement:kernel-numbers.tsv"],
+    main_file = "KernelNumbersTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", ":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "ui-units",
+    srcs = ["Replacement/RootTask/UiUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
     name = "render-update",
     srcs = ["Replacement/RootTask/RenderUpdate.hs"],
     src_strip_prefix = ".",
@@ -615,6 +658,14 @@ haskell_test(
 )
 
 haskell_library(
+    name = "idle-park",
+    srcs = ["Replacement/RootTask/IdlePark.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
     name = "held-loops",
     srcs = ["Replacement/RootTask/HeldLoops.hs"],
     src_strip_prefix = ".",
@@ -780,6 +831,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )
