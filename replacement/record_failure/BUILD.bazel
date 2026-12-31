@@ -13,7 +13,10 @@ _IMAGES = [
         name = name + "-rust",
         src = "lib.rs",
         crate_name = "xm1_record_failure",
-        data = ["//replacement/trace/wire:src/lib.rs"],
+        data = [
+            "//replacement/trace/wire:src/lib.rs",
+            "//replacement/witness:src/channel.rs",
+        ],
         rustc_flags = flags,
     )
     for name, _, flags in _IMAGES
@@ -39,6 +42,7 @@ xm1_rust_host_test(
     data = [
         "tests.rs",
         "//replacement/trace/wire:src/lib.rs",
+        "//replacement/witness:src/channel.rs",
     ],
 )
 

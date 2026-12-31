@@ -19,7 +19,8 @@ SECTIONS
   }
 }
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "the failure routine has writable statics")
-ASSERT(__record_failure_end <= 0x7000, "the failure routine exceeds its 4 KiB")
+/* The faults' stack grows down from 0x6fe0, their cells lie above it. */
+ASSERT(__record_failure_end <= 0x6c00, "the failure routine reaches the faults' stack")
 
 xm1_record_wait_done = 0x202c;
 xm1_record_release_pads_and_power = 0x1de8;

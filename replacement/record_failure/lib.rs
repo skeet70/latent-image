@@ -12,6 +12,11 @@ mod wire;
 mod tests;
 
 #[cfg(xm1_started)]
+#[path = "../witness/src/channel.rs"]
+#[allow(dead_code)]
+mod channel;
+
+#[cfg(xm1_started)]
 use wire::witness_progress;
 
 const TIMER: u32 = 0xfff9_1000;
@@ -28,6 +33,17 @@ const PEER_CELL: u32 = 0x4002_0004;
 const PEER_PENDING: u32 = 0x22b;
 #[cfg(xm1_started)]
 const PEER_FAULTS: u32 = witness_progress::ALIAS | witness_progress::FAULTS_B;
+
+/// The witness's fault frame of an exception in a boot record: core 0's, then core 1's. Erased space until then.
+#[cfg(xm1_started)]
+const RECORD_FAULTS: [u32; 2] = [0x4000_6fe0, 0x4000_6ff0];
+/// `code::MARKER` of the witness's page, and the bits above `code::CORE1`, which a record's code word leaves clear.
+#[cfg(xm1_started)]
+const FAULT_MARKER: u32 = 1 << 11;
+#[cfg(xm1_started)]
+const FAULT_CLEAR: u32 = !0x1fff;
+#[cfg(xm1_started)]
+const FRAME_HALF_BIT: u32 = milliseconds(100);
 
 /// Pad writes carry a write mask in the upper half. Pin 2 low lights the lamp.
 const LAMP_LIT: u32 = 0x0004_0000;
@@ -60,6 +76,9 @@ pub enum Failure {
     PeerFaulted = 7,
     #[cfg(xm1_started)]
     FirstTaskMissing = 8,
+    /// The blinks are followed by the fault's frame.
+    #[cfg(xm1_started)]
+    RecordFault = 9,
 }
 
 pub trait Registers {
@@ -222,6 +241,7 @@ impl SwitchWatch {
         self.off_since.is_some_and(|since| now.wrapping_sub(since) >= SWITCH_OFF_HOLD)
     }
 
+    #[cfg_attr(xm1_started, inline(never))]
     fn off_within(&mut self, registers: &mut impl Registers, clock: &mut Clock, period: u32) -> bool {
         let start = clock.now(registers);
         while clock.since(registers, start) < period {
@@ -235,14 +255,57 @@ impl SwitchWatch {
 
 #[cfg(xm1_started)]
 pub fn meeting_failure(registers: &mut impl Registers) -> Failure {
+    if record_fault(registers).is_some() {
+        return Failure::RecordFault;
+    }
     match registers.read(PEER_FAULTS) & 0xffff {
         0 => Failure::MeetingMissed,
         _ => Failure::PeerFaulted,
     }
 }
 
+#[cfg(xm1_started)]
+fn record_fault(registers: &mut impl Registers) -> Option<[u32; 3]> {
+    for cell in RECORD_FAULTS {
+        let code = registers.read(cell);
+        if code & FAULT_MARKER != 0 && code & FAULT_CLEAR == 0 {
+            return Some([code, registers.read(cell + 4), registers.read(cell + 8)]);
+        }
+    }
+    None
+}
+
+/// What core 0 reports when core 1's record has not ended in time.
+#[cfg(xm1_started)]
+pub fn peer_failure(registers: &mut impl Registers) -> Failure {
+    match record_fault(registers) {
+        Some(_) => Failure::RecordFault,
+        None => Failure::PeerMissing,
+    }
+}
+
+/// Whether the switch ended the report while the frame of a record's fault was sent.
+#[cfg(xm1_started)]
+fn frame_until_off(registers: &mut impl Registers, clock: &mut Clock, switch: &mut SwitchWatch, failure: Failure) -> bool {
+    if failure != Failure::RecordFault {
+        return false;
+    }
+    let Some(words) = record_fault(registers) else { return false };
+    if switch.off_within(registers, clock, CODE_GAP) {
+        return true;
+    }
+    for slot in 0..channel::slots(words.len() as u32) {
+        let word = channel::position(slot).and_then(|(word, _, _)| words.get(word as usize)).map_or(0, |word| *word);
+        registers.write(LAMP_PAD, if channel::lit(word, slot) { LAMP_LIT } else { LAMP_DARK });
+        if switch.off_within(registers, clock, FRAME_HALF_BIT) {
+            return true;
+        }
+    }
+    false
+}
+
 macro_rules! blink_until_off {
-    ($registers:ident, $failure:expr) => {
+    ($registers:ident, $failure:expr $(, $then:ident)?) => {
         let mut clock = Clock::start($registers);
         let mut switch = SwitchWatch { polled: 0, off_since: None };
         'reporting: loop {
@@ -250,7 +313,8 @@ macro_rules! blink_until_off {
             if switch.off_within($registers, &mut clock, CODE_GAP) {
                 break;
             }
-            for _ in 0..$failure as u32 {
+            let failure = $failure;
+            for _ in 0..failure as u32 {
                 for (lamp, period) in [(LAMP_LIT, BLINK_HALF), (LAMP_DARK, BLINK_HALF)] {
                     $registers.write(LAMP_PAD, lamp);
                     if switch.off_within($registers, &mut clock, period) {
@@ -258,6 +322,9 @@ macro_rules! blink_until_off {
                     }
                 }
             }
+            $(if $then($registers, &mut clock, &mut switch, failure) {
+                break;
+            })?
         }
         $registers.write(LAMP_PAD, LAMP_DARK);
     };
@@ -271,7 +338,7 @@ pub fn report(registers: &mut impl Registers, failure: Failure) {
 /// Asks for the failure again before every group of blinks.
 #[cfg(xm1_started)]
 pub fn report<R: Registers>(registers: &mut R, failure: impl Fn(&mut R) -> Failure) {
-    blink_until_off!(registers, failure(registers));
+    blink_until_off!(registers, failure(registers), frame_until_off);
 }
 
 pub fn wait_for_peer(registers: &mut impl Registers) -> Result<(), Failure> {
@@ -287,7 +354,7 @@ pub fn wait_for_peer(registers: &mut impl Registers) -> Result<(), Failure> {
 #[cfg(not(test))]
 mod target {
     #[cfg(xm1_started)]
-    use super::meeting_failure;
+    use super::{meeting_failure, peer_failure};
     use super::{report, wait_for_peer, Failure, Registers};
     use core::ptr::{read_volatile, write_volatile};
 
@@ -367,6 +434,12 @@ mod target {
         stop(known!(Failure::FirstTaskMissing))
     }
 
+    #[cfg(xm1_started)]
+    #[no_mangle]
+    extern "C" fn xm1_record_fault() -> ! {
+        stop(known!(Failure::RecordFault))
+    }
+
     #[no_mangle]
     extern "C" fn xm1_record_wait_for_peer() {
         #[cfg(not(xm1_started))]
@@ -375,7 +448,7 @@ mod target {
         }
         #[cfg(xm1_started)]
         if wait_for_peer(&mut Device).is_err() {
-            stop(|_| Failure::PeerMissing)
+            stop(peer_failure)
         }
     }
 

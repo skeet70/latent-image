@@ -4,6 +4,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/channel.rs"])
+
 _SOURCES = glob(["src/**/*.rs"], exclude = ["src/lib.rs"])
 
 # The shared owned panic, for every owned unit's `#[panic_handler]`.

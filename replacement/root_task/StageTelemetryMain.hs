@@ -3334,13 +3334,33 @@ lockWaitChanges parent = do
 
 -- | The records' failure routine at `0x6000` for the reviewed one of PL1. Refused: another routine in the image.
 failureChanges :: B.ByteString -> B.ByteString -> Either String [Guards.Change]
-failureChanges routine parent = do
+failureChanges = routineChanges ((== "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb") . sha . wholeWords . B.dropWhileEnd (== 0xff))
+  where wholeWords bytes = bytes <> B.replicate (negate (B.length bytes) `mod` 4) 0xff
+
+-- | Both records' undefined, abort and reserved vectors to the failure routine, and the routine for the parent's @old@ one.
+stageColdRecordFaults :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRecordFaults oldPath newPath bootPath sysPath twinPath = do
+  old <- H.readRegular 0x1000 oldPath
+  new <- H.readRegular 0x1000 newPath
+  let changes parent = (<>) <$> routineChanges (== old <> B.replicate (0x1000 - B.length old) 0xff) new parent <*> recordVectorChanges parent
+  stageInPlace "cold-record-faults-sd.json" ["failure_routine_sha256" .= sha new, "old_failure_routine_sha256" .= sha old] changes bootPath sysPath twinPath
+
+-- | The targets behind the vectors of record 1 and record 2, whose table core 1 runs as a copy.
+recordVectorChanges :: B.ByteString -> Either String [Guards.Change]
+recordVectorChanges parent = do
+  let changes = [ Guards.Change (record + slot) (loops + stock) entry
+                | (entry, (record, loops, slot, stock)) <- zip [0x6020, 0x6024 ..]
+                    [ (record, loops, slot, stock) | (record, loops) <- [(0, 0), (0x10000, 0x3fff0000)]
+                    , (slot, stock) <- [(0x24, 0x4c), (0x2c, 0x50), (0x30, 0x58), (0x34, 0x60)] ] ]
+  unless (all (\(Guards.Change at old _) -> U.word32At parent (fromIntegral at) == old) changes) (Left "the records' vectors are not stock's")
+  pure changes
+
+routineChanges :: (B.ByteString -> Bool) -> B.ByteString -> B.ByteString -> Either String [Guards.Change]
+routineChanges holds routine parent = do
   let (start, room) = (0x6000, 0x1000)
       held = B.take room (B.drop start parent)
       padded = routine <> B.replicate (room - B.length routine) 0xff
-      reviewed = B.dropWhileEnd (== 0xff) held
-  unless (sha (reviewed <> B.replicate (negate (B.length reviewed) `mod` 4) 0xff) == "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb")
-    (Left "the image does not hold the reviewed failure routine")
+  unless (holds held) (Left "the image does not hold the reviewed failure routine")
   pure [Guards.Change (fromIntegral (start + at)) old new | at <- [0, 4 .. room - 4], let old = U.word32At held at; new = U.word32At padded at, old /= new]
 
 -- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
@@ -4299,6 +4319,7 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldLoaderServicesB loader elf root parentBoot parentSys twin
   ["cold-loader-start", loader, failure, oldVectors, newVectors, oldService, newService, elf, root, parentBoot, parentSys, twin] ->
     stageColdLoaderStart loader failure (oldVectors, newVectors) (oldService, newService) elf root parentBoot parentSys twin
+  ["cold-record-faults", old, new, parentBoot, parentSys, twin] -> stageColdRecordFaults old new parentBoot parentSys twin
   ["cold-peer-start", loader, oldA, oldB, newA, newB, elf, root, parentBoot, parentSys, twin] ->
     stageColdPeerStart loader (oldA, oldB) (newA, newB) elf root parentBoot parentSys twin
   ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4428,6 +4449,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors-control (exit-stale-it | core0-exit-hang | core1-exit-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-loader-start LOADER_A FAILURE_BIN OLD_VECTORS_A_ELF NEW_VECTORS_A_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF LOADER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-record-faults OLD_FAILURE_BIN NEW_FAILURE_BIN PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-peer-start LOADER_B OLD_VECTORS_A_ELF OLD_VECTORS_B_ELF NEW_VECTORS_A_ELF NEW_VECTORS_B_ELF PEER_START_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

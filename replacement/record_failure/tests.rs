@@ -1,4 +1,4 @@
-use super::{meeting_failure, report, wait_for_peer, Failure, Registers};
+use super::{channel, meeting_failure, peer_failure, report, wait_for_peer, Failure, Registers};
 
 const TICKS_PER_MS: u64 = 188;
 
@@ -11,6 +11,8 @@ struct Camera {
     first_transfer: Option<u64>,
     peer_done: Option<u64>,
     peer_fault: Option<u64>,
+    /// The two cores' record faults. Erased space reads as ones.
+    record_faults: [[u32; 3]; 2],
     link: Link,
     off: Vec<(u64, u64)>,
     /// The tick timer's prescale and reload, 30,000 counts of 3 MHz, in place of the boot records'.
@@ -36,6 +38,7 @@ impl Camera {
             first_transfer: None,
             peer_done: Some(0),
             peer_fault: None,
+            record_faults: [[u32::MAX; 3]; 2],
             link: Link::Answers,
             off: vec![],
             ticking: false,
@@ -86,6 +89,8 @@ impl Registers for Camera {
                 _ => 0x22b,
             },
             0x40b2_064c => u32::from(self.peer_fault.is_some_and(|fault| self.tick >= fault)),
+            0x4000_6fe0..0x4000_6fec => self.record_faults[0][(address as usize - 0x4000_6fe0) / 4],
+            0x4000_6ff0..0x4000_6ffc => self.record_faults[1][(address as usize - 0x4000_6ff0) / 4],
             0xfff8_4050 => u32::from(self.transfer),
             0xfff8_404c => if self.transfer && self.link != Link::NeverCompletes { 0x200 } else { 0 },
             0xfff8_4058 => match self.link {
@@ -146,6 +151,48 @@ fn a_fault_of_core_1_turns_code_6_into_7() {
     let groups = camera.blinks(meeting_failure);
     assert_eq!(groups[..2], [6, 6]);
     assert_eq!(groups[4], 7, "{groups:?}");
+}
+
+/// The words of the first frame after the first group of blinks. Every half-bit is one write.
+fn first_frame(camera: &Camera) -> Vec<u32> {
+    let half = 100 * TICKS_PER_MS;
+    let sync = camera.lamp.windows(2).position(|pair| pair[0].1 && pair[1].1 && pair[1].0 - pair[0].0 < half + half / 4).unwrap();
+    let frame = &camera.lamp[sync..sync + channel::slots(3) as usize];
+    assert!(frame.windows(2).all(|pair| (pair[1].0 - pair[0].0).abs_diff(half) < half / 50));
+    let bit = |slot: u32| frame[slot as usize].1;
+    (0..3)
+        .map(|word| {
+            let first = channel::SYNC + channel::WORD_SLOTS * word;
+            let bits: Vec<bool> = (0..33)
+                .map(|bit_index| {
+                    let (one, two) = (bit(first + 2 * bit_index), bit(first + 2 * bit_index + 1));
+                    assert_ne!(one, two, "word {word} bit {bit_index}");
+                    one
+                })
+                .collect();
+            let value = bits[..32].iter().fold(0, |value, one| value << 1 | u32::from(*one));
+            assert_eq!(bits[32], value.count_ones() % 2 == 1, "parity of word {word}");
+            value
+        })
+        .collect()
+}
+
+#[test]
+fn a_record_fault_sends_its_place_after_nine_blinks() {
+    let mut camera = Camera { record_faults: [[0x0c00, 0x3488, 0x1f30], [u32::MAX; 3]], ..Camera::new() };
+    let groups = camera.blinks(|_| Failure::RecordFault);
+    assert_eq!(groups[0], 9);
+    assert_eq!(first_frame(&camera), [0x0c00, 0x3488, 0x1f30]);
+}
+
+#[test]
+fn a_fault_in_core_1s_record_is_not_a_missing_core_1() {
+    let mut faulted = Camera { peer_done: None, record_faults: [[u32::MAX; 3], [0x1b00, 0x1_2ad4, 0x1_1d34]], ..Camera::new() };
+    assert_eq!(peer_failure(&mut faulted), Failure::RecordFault);
+    assert_eq!(meeting_failure(&mut faulted), Failure::RecordFault);
+    assert_eq!(faulted.blinks(peer_failure)[0], 9);
+    assert_eq!(first_frame(&faulted), [0x1b00, 0x1_2ad4, 0x1_1d34]);
+    assert_eq!(peer_failure(&mut Camera { peer_done: None, ..Camera::new() }), Failure::PeerMissing);
 }
 
 #[test]
