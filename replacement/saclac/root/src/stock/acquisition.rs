@@ -14,6 +14,7 @@ use xm1_focus_measurement_round::pipeline::{HistoryStatistics, PipelineWord, Sta
 use xm1_focus_measurement_round::profile::GridCell;
 use xm1_focus_measurement_round::record::TraceMark;
 use xm1_focus_measurement_round::stock::{SNAPSHOT_BYTES, S1_SAMPLE_BYTES};
+use xm1_saclac_interface::bytes::put;
 use xm1_saclac_interface::calc::{AcquisitionGrid, SharedAddress};
 use xm1_saclac_interface::stock::round_acquisition::{SelectionRegion, LIVE_REGION, S1_REGION};
 use xm1_saclac_interface::stock::StockCallbackWord;
@@ -46,12 +47,12 @@ impl Packed for u8 {
 
 impl Packed for u16 {
     fn get(bytes: &[u8], at: usize) -> Self { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }
-    fn put(&self, bytes: &mut [u8], at: usize) { bytes[at..at + 2].copy_from_slice(&self.to_le_bytes()) }
+    fn put(&self, bytes: &mut [u8], at: usize) { put(bytes, at, self.to_le_bytes()) }
 }
 
 impl Packed for u32 {
     fn get(bytes: &[u8], at: usize) -> Self { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) }
-    fn put(&self, bytes: &mut [u8], at: usize) { bytes[at..at + 4].copy_from_slice(&self.to_le_bytes()) }
+    fn put(&self, bytes: &mut [u8], at: usize) { put(bytes, at, self.to_le_bytes()) }
 }
 
 /// A flag kept as a word.

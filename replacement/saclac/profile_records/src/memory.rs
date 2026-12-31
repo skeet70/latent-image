@@ -4,6 +4,8 @@
 
 use core::marker::PhantomData;
 
+use xm1_saclac_interface::bytes::put;
+
 use crate::field::Value;
 use crate::stock::layout::{RECORD_BYTES, REGISTRY_BYTES, SHARED_BYTES};
 
@@ -31,6 +33,7 @@ pub(crate) enum Block {
 }
 
 impl Block {
+    #[inline(always)]
     const fn bytes(self) -> usize {
         match self {
             Block::Registry => REGISTRY_BYTES,
@@ -50,6 +53,7 @@ pub struct Location<T> {
 }
 
 impl<T: Value> Location<T> {
+    #[inline(always)]
     pub(crate) const fn new(block: Block, offset: u16) -> Self {
         assert!(offset as usize + T::BYTES <= block.bytes(), "location outside its block");
         assert!(offset as usize % T::ALIGN == 0, "misaligned location");
@@ -96,44 +100,55 @@ pub trait Memory {
 
     fn read_bytes<const N: usize>(&self, at: Location<[u8; N]>) -> [u8; N] {
         let mut bytes = [0; N];
-        let mut index = 0;
-        while index < N {
-            let offset = at.offset + index as u16;
-            match unit(offset as usize, N - index) {
-                Unit::Word => {
-                    bytes[index..index + 4].copy_from_slice(&self.read_u32(Location::new(at.block, offset)).to_le_bytes());
-                    index += 4;
-                }
-                Unit::Half => {
-                    bytes[index..index + 2].copy_from_slice(&self.read_u16(Location::new(at.block, offset)).to_le_bytes());
-                    index += 2;
-                }
-                Unit::Byte => {
-                    bytes[index] = self.read_u8(Location::new(at.block, offset));
-                    index += 1;
-                }
-            }
-        }
+        read_span(self, at.block, at.offset, &mut bytes);
         bytes
     }
 
-    fn write_bytes<const N: usize>(&mut self, at: Location<[u8; N]>, bytes: [u8; N]) {
-        let mut index = 0;
-        while index < N {
-            let offset = at.offset + index as u16;
-            match unit(offset as usize, N - index) {
-                Unit::Word => {
-                    self.write_u32(Location::new(at.block, offset), u32::from_le_bytes([bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3]]));
-                    index += 4;
-                }
-                Unit::Half => {
-                    self.write_u16(Location::new(at.block, offset), u16::from_le_bytes([bytes[index], bytes[index + 1]]));
-                    index += 2;
-                }
-                Unit::Byte => {
-                    self.write_u8(Location::new(at.block, offset), bytes[index]);
-                    index += 1;
-                }
+    fn write_bytes<const N: usize>(&mut self, at: Location<[u8; N]>, bytes: [u8; N]) { write_span(self, at.block, at.offset, &bytes); }
+}
+
+/// The place of one `unit` of a checked span.
+const fn part<T>(block: Block, offset: usize) -> Location<T> { Location { block, offset: offset as u16, value: PhantomData } }
+
+#[inline(never)]
+fn read_span<M: Memory + ?Sized>(memory: &M, block: Block, offset: u16, into: &mut [u8]) {
+    let mut index = 0;
+    while index < into.len() {
+        let at = offset as usize + index;
+        match unit(at, into.len() - index) {
+            Unit::Word => {
+                put(into, index, memory.read_u32(part(block, at)).to_le_bytes());
+                index += 4;
+            }
+            Unit::Half => {
+                put(into, index, memory.read_u16(part(block, at)).to_le_bytes());
+                index += 2;
+            }
+            Unit::Byte => {
+                put(into, index, [memory.read_u8(part(block, at))]);
+                index += 1;
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn write_span<M: Memory + ?Sized>(memory: &mut M, block: Block, offset: u16, bytes: &[u8]) {
+    let mut index = 0;
+    while index < bytes.len() {
+        let at = offset as usize + index;
+        match unit(at, bytes.len() - index) {
+            Unit::Word => {
+                memory.write_u32(part(block, at), u32::from_le_bytes([bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3]]));
+                index += 4;
+            }
+            Unit::Half => {
+                memory.write_u16(part(block, at), u16::from_le_bytes([bytes[index], bytes[index + 1]]));
+                index += 2;
+            }
+            Unit::Byte => {
+                memory.write_u8(part(block, at), bytes[index]);
+                index += 1;
             }
         }
     }

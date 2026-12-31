@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{*, bytes::put};
 
 pub mod area_measurement;
 pub mod calculation_result;
@@ -644,9 +644,9 @@ impl Encoded {
 
     fn put(&mut self, offset: usize, value: &[u8]) { self.bytes[offset..offset + value.len()].copy_from_slice(value); }
 
-    fn word(&mut self, offset: usize, value: u32) { self.put(offset, &value.to_le_bytes()); }
+    fn word(&mut self, offset: usize, value: u32) { put(&mut self.bytes, offset, value.to_le_bytes()); }
 
-    fn halfword(&mut self, offset: usize, value: u16) { self.put(offset, &value.to_le_bytes()); }
+    fn halfword(&mut self, offset: usize, value: u16) { put(&mut self.bytes, offset, value.to_le_bytes()); }
 }
 
 /// X-M1 1.50: the primary statistics buffer the window calculation reads, as 0xf3a564..0xf3a73c names it.

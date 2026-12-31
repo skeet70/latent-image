@@ -53,6 +53,7 @@ pub fn record_handle(handle: Handle) -> RecordHandle {
     record_handle_from_a2(word)
 }
 
+#[inline(always)]
 const fn address<T: Value>(at: Location<T>) -> usize {
     let base = match at.block() {
         Block::Registry => REGISTRY,

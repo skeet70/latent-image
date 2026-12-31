@@ -6,6 +6,7 @@
 //! 0x87/0x88 (S1 0x9b/0x9c) completions point at, and the tables posted to imgdc 0x3f2c, 0x3f2d
 //! and 0x3f45.
 
+use crate::bytes::put;
 use crate::calc::{AcquisitionGrid, SharedAddress};
 use crate::round_acquisition::{
     AcquisitionRequest, AcquisitionResult, ChangeNotice, FocusTable, PrimaryLevels, RestoredSetting, SavedExposure,
@@ -13,8 +14,8 @@ use crate::round_acquisition::{
     SelectionSetting, SelectionTable, SelectionWindow, ShotRecordLevels,
 };
 
-fn put_word(bytes: &mut [u8], offset: usize, value: u32) { bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes()); }
-fn put_half(bytes: &mut [u8], offset: usize, value: u16) { bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes()); }
+fn put_word(bytes: &mut [u8], offset: usize, value: u32) { put(bytes, offset, value.to_le_bytes()); }
+fn put_half(bytes: &mut [u8], offset: usize, value: u16) { put(bytes, offset, value.to_le_bytes()); }
 fn word(bytes: &[u8], offset: usize) -> u32 { u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]) }
 fn half(bytes: &[u8], offset: usize) -> u16 { u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) }
 fn halves<const N: usize>(bytes: &[u8], offset: usize) -> [u16; N] { core::array::from_fn(|index| half(bytes, offset + 2 * index)) }

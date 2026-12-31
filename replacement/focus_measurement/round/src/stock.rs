@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use xm1_saclac_interface::bytes::put;
+
 use crate::lanes::{Lane, Lanes, Selection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,18 +364,17 @@ pub const HISTORY_CLEARED_ENTRIES: usize = 6;
 /// the levels from the half-word banks at 0x5ffee518, the last word from 0x5ffee514.
 pub fn history_entry_bytes(entry: &crate::history::HistoryEntry) -> [u8; HISTORY_ENTRY_BYTES] {
     let mut bytes = [0; HISTORY_ENTRY_BYTES];
-    let mut put = |offset: usize, value: &[u8]| bytes[offset..offset + value.len()].copy_from_slice(value);
     let statistics = entry.statistics();
-    put(0, &u32::from(entry.written()).to_le_bytes());
+    put(&mut bytes, 0, u32::from(entry.written()).to_le_bytes());
     for (base, bank) in [(4, &statistics.banks[1]), (0x104, &statistics.banks[0])] {
-        for (cell, value) in bank.iter().enumerate() { put(base + cell * 4, &value.to_le_bytes()); }
+        for (cell, value) in bank.iter().enumerate() { put(&mut bytes, base + cell * 4, value.to_le_bytes()); }
     }
-    put(0x204, &entry.cell_levels()[0].to_le_bytes());
-    put(0x206, &entry.cell_levels()[1].to_le_bytes());
-    put(0x208, &entry.exposure().to_le_bytes());
-    put(0x20a, &entry.reference_level().to_le_bytes());
-    for (index, word) in entry.retained().iter().enumerate() { put(0x20c + index * 4, &word.0.to_le_bytes()); }
-    put(0x224, &statistics.word.0.to_le_bytes());
+    put(&mut bytes, 0x204, entry.cell_levels()[0].to_le_bytes());
+    put(&mut bytes, 0x206, entry.cell_levels()[1].to_le_bytes());
+    put(&mut bytes, 0x208, entry.exposure().to_le_bytes());
+    put(&mut bytes, 0x20a, entry.reference_level().to_le_bytes());
+    for (index, word) in entry.retained().iter().enumerate() { put(&mut bytes, 0x20c + index * 4, word.0.to_le_bytes()); }
+    put(&mut bytes, 0x224, statistics.word.0.to_le_bytes());
     bytes
 }
 

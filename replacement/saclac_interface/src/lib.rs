@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod area_measurement;
+pub mod bytes;
 pub mod calc;
 pub mod calculation;
 pub mod capture_job;

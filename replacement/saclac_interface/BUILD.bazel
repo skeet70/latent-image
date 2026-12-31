@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 SOURCES = [
     "src/area_measurement.rs",
+    "src/bytes.rs",
     "src/calc.rs",
     "src/calculation.rs",
     "src/capture_job.rs",
