@@ -11,6 +11,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
+    out = "arm/libxm1_raw_conversion.rlib",
     rlib_deps = {"xm1_develop_settings": _SETTINGS + ":arm", "xm1_raw_file": _RAW_FILE + ":arm"},
 )
 

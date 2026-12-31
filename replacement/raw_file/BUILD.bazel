@@ -7,6 +7,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_raw_file",
+    out = "arm/libxm1_raw_file.rlib",
 )
 
 xm1_rust_host_rlib(
