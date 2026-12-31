@@ -13,26 +13,34 @@ pub enum Press {
     Single,
     /// The full press for a burst or a bracket.
     Series,
+    /// The full press of a mode whose pictures this unit does not follow.
+    Special,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Meaning {
     Pressed(Press, RequestId),
-    Released,
-    /// The interface asks the task to stop recording.
-    Stop(RequestId),
+    /// With a number, the interface waits for its end.
+    Released(Option<RequestId>),
+    /// Any other request whose end the interface waits for, the stop among them.
+    Request(RequestId),
     /// The power task asks for the task's part of a switch-off. It comes twice.
     PowerPart,
     Picture(Input),
     Other,
 }
 
-/// Requests with another key take no picture.
 const FULL_PRESS: u32 = 0x87;
+/// The interface sends it after every failed picture, and the stop only after its end.
+const WITHOUT_PICTURE: u32 = 0x40;
+
+/// The interface numbers its requests to this task in this range.
+const REQUEST_NUMBERS: core::ops::Range<u32> = 0x2000..0x3000;
 
 impl Message<'_> {
     fn word(&self, index: usize) -> Option<u32> { self.payload.get(index).copied() }
     fn number(&self, index: usize) -> Option<RequestId> { self.word(index).map(RequestId) }
+    fn request(&self, index: usize) -> Option<RequestId> { self.word(index).filter(|number| REQUEST_NUMBERS.contains(number)).map(RequestId) }
 
     pub fn meaning(&self) -> Meaning { self.parsed().unwrap_or(Meaning::Other) }
 
@@ -40,10 +48,18 @@ impl Message<'_> {
         let frame = |event| Some(Meaning::Picture(Input::Frame(event)));
         match self.code {
             0x204 => Some(Meaning::Pressed(Press::Half, self.number(3)?)),
-            0x206 if self.word(0)? == FULL_PRESS => Some(Meaning::Pressed(Press::Single, self.number(6)?)),
+            0x206 => {
+                let number = self.number(6)?;
+                Some(match self.word(0)? {
+                    FULL_PRESS => Meaning::Pressed(Press::Single, number),
+                    WITHOUT_PICTURE => Meaning::Request(number),
+                    _ => Meaning::Pressed(Press::Special, number),
+                })
+            }
             0x207 => Some(Meaning::Pressed(Press::Series, self.number(6)?)),
-            0x205 | 0x20a => Some(Meaning::Released),
-            0x201 => Some(Meaning::Stop(self.number(4)?)),
+            0x205 => Some(Meaning::Released(self.request(0))),
+            0x20a => Some(Meaning::Released(None)),
+            0x200..=0x213 => Some(Meaning::Request(self.request(self.payload.len().checked_sub(1)?)?)),
             0x13e7 => Some(Meaning::PowerPart),
             0x134f => frame(FrameEvent::Accepted),
             0x1351 => frame(FrameEvent::ExposureSent),

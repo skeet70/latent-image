@@ -7,8 +7,9 @@ use crate::message::{Meaning, Message, Press};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Notice {
+    /// The interface ignores the end of a request that was not accepted.
+    Accepted = 0x837,
     Refused = 0x838,
-    /// A picture was saved, or the task has stopped.
     Done = 0x816,
     Failed = 0x906,
 }
@@ -26,7 +27,6 @@ pub enum Restart {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Machine {
-    PowerPart = 4,
     SinglePicture = 20,
     HalfPress = 21,
     Release = 77,
@@ -57,13 +57,6 @@ pub enum Wait {
     For(u32),
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct WatchLimits {
-    pub picture: Limits,
-    /// Stock's own answer to a stop, after a picture was given up.
-    pub stop: Ticks,
-}
-
 /// The states of `HalfPress`, `Release` and `Focus` in which a full press has been recorded.
 const RECORDED: [u16; 3] = [9, 0, 7];
 
@@ -77,31 +70,19 @@ pub struct Counts {
     pub late_ends: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StockAnswer {
-    Stop { number: RequestId, until: Tick },
-    PowerPart { until: Tick },
-}
-
 #[derive(Debug)]
 pub struct Watch {
     sequence: Sequence,
-    stop: Ticks,
     /// A full press that stock has not begun yet.
     pressed: Option<RequestId>,
-    /// A half press was refused, so its release is kept too.
-    release_kept: bool,
     given_up: Option<RequestId>,
-    /// The stop this unit answered in stock's place.
-    stop_answered: Option<RequestId>,
-    awaited: Option<StockAnswer>,
     counts: Counts,
 }
 
 impl Watch {
-    pub const fn new(limits: WatchLimits) -> Self {
+    pub const fn new(limits: Limits) -> Self {
         let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0 };
-        Self { sequence: Sequence::new(limits.picture), stop: limits.stop, pressed: None, release_kept: false, given_up: None, stop_answered: None, awaited: None, counts }
+        Self { sequence: Sequence::new(limits), pressed: None, given_up: None, counts }
     }
 
     pub const fn counts(&self) -> Counts { self.counts }
@@ -120,10 +101,8 @@ impl Watch {
             let shutter = task.shutter();
             if let Some(actions) = self.sequence.expire(now, shutter) { self.act(actions, task); }
         }
-        self.answer_for_stock(now, task);
-        let awaited = self.awaited.map(|awaited| match awaited { StockAnswer::Stop { until, .. } | StockAnswer::PowerPart { until } => until.left(now) });
-        match [self.sequence.deadline().map(|due| due.left(now)), awaited].into_iter().flatten().reduce(u32::min) {
-            Some(left) => Wait::For(left),
+        match self.sequence.deadline() {
+            Some(due) => Wait::For(due.left(now)),
             None => Wait::Forever,
         }
     }
@@ -132,8 +111,7 @@ impl Watch {
     pub fn message(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
         let meaning = message.meaning();
         match self.sequence.admits() {
-            Err(Refusal::Fault(Fault::NoRawFrame)) => self.answer_alone(meaning, task),
-            Err(Refusal::Fault(_)) => self.after_a_fault(meaning, task),
+            Err(Refusal::Fault(_)) => self.answer_alone(meaning, task),
             Ok(()) | Err(Refusal::Busy) => self.while_sound(meaning, task),
         }
     }
@@ -143,12 +121,11 @@ impl Watch {
         if code == Notice::Refused as u16 {
             if self.pressed == Some(number) { self.pressed = None; }
         } else if code == Notice::Done as u16 || code == Notice::Failed as u16 {
-            if [self.given_up, self.stop_answered].contains(&Some(number)) {
+            if self.given_up == Some(number) {
                 self.counts.late_ends = self.counts.late_ends.saturating_add(1);
                 return false;
             }
             self.sequence.take(Input::EndedByStock(number), now);
-            if matches!(self.awaited, Some(StockAnswer::Stop { number: stop, .. }) if stop == number) { self.awaited = None; }
         }
         true
     }
@@ -161,7 +138,7 @@ impl Watch {
                 if task.next_name() != NextName::Free { return self.refuse(id, task); }
                 self.pressed = Some(id);
             }
-            Meaning::Released => self.pressed = None,
+            Meaning::Released(_) => self.pressed = None,
             Meaning::Picture(input) => {
                 let now = task.now();
                 if let Some(actions) = self.sequence.take(input, now) { self.act(actions, task); }
@@ -171,59 +148,25 @@ impl Watch {
         Verdict::ToStock
     }
 
-    /// Stock's handlers would send to Task 43, so none of them runs again.
+    /// Stock's picture stays open after a fault, and until it ends stock refuses the stop. The interface repeats a refused
+    /// stop at once and without end.
     fn answer_alone(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
         match meaning {
             Meaning::Pressed(_, id) => return self.refuse(id, task),
-            Meaning::Stop(number) => task.notify(Notice::Done, number),
+            Meaning::Request(number) | Meaning::Released(Some(number)) => {
+                task.notify(Notice::Accepted, number);
+                task.notify(Notice::Done, number);
+            }
             Meaning::PowerPart => task.answer_power_part(),
-            Meaning::Released | Meaning::Picture(_) | Meaning::Other => self.counts.withheld = self.counts.withheld.saturating_add(1),
+            Meaning::Released(None) | Meaning::Picture(_) | Meaning::Other => self.counts.withheld = self.counts.withheld.saturating_add(1),
         }
         Verdict::Kept
-    }
-
-    fn after_a_fault(&mut self, meaning: Meaning, task: &mut impl Task) -> Verdict {
-        let now = task.now();
-        match meaning {
-            Meaning::Pressed(press, id) => {
-                self.release_kept |= press == Press::Half;
-                return self.refuse(id, task);
-            }
-            Meaning::Released if self.release_kept => {
-                self.release_kept = false;
-                return Verdict::Kept;
-            }
-            Meaning::Picture(Input::Frame(_)) => {
-                self.counts.withheld = self.counts.withheld.saturating_add(1);
-                return Verdict::Kept;
-            }
-            Meaning::Stop(number) => self.awaited = Some(StockAnswer::Stop { number, until: now.after(self.stop) }),
-            Meaning::PowerPart => self.awaited = Some(StockAnswer::PowerPart { until: now.after(self.stop) }),
-            _ => {}
-        }
-        Verdict::ToStock
     }
 
     fn refuse(&mut self, id: RequestId, task: &mut impl Task) -> Verdict {
         self.counts.refused = self.counts.refused.saturating_add(1);
         task.notify(Notice::Refused, id);
         Verdict::Kept
-    }
-
-    fn answer_for_stock(&mut self, now: Tick, task: &mut impl Task) {
-        match self.awaited {
-            Some(StockAnswer::Stop { number, until }) if until.left(now) == 0 => {
-                self.awaited = None;
-                self.stop_answered = Some(number);
-                task.notify(Notice::Done, number);
-            }
-            Some(StockAnswer::PowerPart { .. }) if task.state(Machine::PowerPart) == IDLE => self.awaited = None,
-            Some(StockAnswer::PowerPart { until }) if until.left(now) == 0 => {
-                self.awaited = None;
-                task.answer_power_part();
-            }
-            _ => {}
-        }
     }
 
     /// Stock carries out everything else.

@@ -4,7 +4,7 @@ use core::ptr::{read_volatile, write_volatile};
 use xm1_picture_sequence::{FaultPathLimits, Limits, NextName, RequestId, ShutterWord, Tick, Ticks};
 
 use crate::message::Message;
-use crate::watch::{Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::watch::{Machine, Notice, Restart, Task, Verdict, Wait, Watch};
 
 const KERNEL_TICK: *const u32 = 0x400c_0800 as *const u32;
 const MACHINE_STATES: *const u16 = 0x0154_5850 as *const u16;
@@ -51,12 +51,9 @@ const fn ticks(count: u32) -> Ticks {
 }
 
 /// From stock's emulated shots. ST1's readings replace them (`limits.md`).
-const DESK_LIMITS: WatchLimits = WatchLimits {
-    picture: match Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(500), ticks(151), ticks(300), ticks(500), ticks(100)) {
-        Ok(limits) => limits,
-        Err(_) => panic!("the limits contradict each other"),
-    },
-    stop: ticks(200),
+const DESK_LIMITS: Limits = match Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(500), ticks(151), ticks(300), ticks(500), ticks(100)) {
+    Ok(limits) => limits,
+    Err(_) => panic!("the limits contradict each other"),
 };
 
 /// Root admits one measured exposure, shorter than a frame.

@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{Machine, Meaning, Message, Notice, Press, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::{Machine, Meaning, Message, Notice, Press, Restart, Task, Verdict, Wait, Watch};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -32,24 +32,23 @@ fn lines(recording: &str) -> impl Iterator<Item = Line> + '_ {
 
 fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 
-/// Made up: taking 200, live view 100, file 1000, free space 50, end 40, stop 30.
-fn limits() -> WatchLimits {
-    let picture = Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40));
-    WatchLimits { picture: picture.expect("ordered limits"), stop: ticks(30) }
+/// Made up: taking 200, live view 100, file 1000, free space 50, end 40.
+fn limits() -> Limits {
+    Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sent { Notice(Notice, RequestId), PowerPart }
 use Sent::PowerPart;
 
-struct Recording { now: Tick, next_name: NextName, single_picture: u16, power_part: u16, sent: Vec<Sent>, restart: Option<Restart> }
+struct Recording { now: Tick, next_name: NextName, single_picture: u16, sent: Vec<Sent>, restart: Option<Restart> }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
     fn shutter(&mut self) -> ShutterWord { ShutterWord::Clear }
     fn state(&mut self, machine: Machine) -> u16 {
-        match machine { Machine::SinglePicture => self.single_picture, Machine::PowerPart => self.power_part, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
+        match machine { Machine::SinglePicture => self.single_picture, Machine::HalfPress => 9, Machine::Release => 0, Machine::Focus => 7 }
     }
     fn notify(&mut self, notice: Notice, number: RequestId) { self.sent.push(Sent::Notice(notice, number)); }
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
@@ -60,7 +59,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), next_name: NextName::Free, single_picture: 0, power_part: 0, sent: vec![], restart: None };
+        let task = Recording { now: Tick(1000), next_name: NextName::Free, single_picture: 0, sent: vec![], restart: None };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -124,7 +123,7 @@ fn stock_codes(notice: SequenceNotice) -> &'static [u16] {
 #[test]
 fn the_sequence_gives_stock_s_notices_in_stock_s_order() {
     for recording in RECORDINGS {
-        let mut sequence = Sequence::new(limits().picture);
+        let mut sequence = Sequence::new(limits());
         let (mut ours, mut stocks) = (vec![], vec![]);
         for line in lines(recording) {
             match line {
@@ -167,45 +166,43 @@ fn a_sound_picture_and_a_sound_stop_are_left_to_stock() {
 }
 
 #[test]
-fn without_a_raw_frame_nothing_reaches_stock_and_the_stop_is_answered_at_once() {
+fn after_a_fault_nothing_reaches_stock_and_the_stop_is_answered_at_once() {
+    for mut camera in [Camera::without_raw_frame(), Camera::without_file()] {
+        for late in [0x1378, 0x137e, 0x13a4] { assert_eq!(camera.receive(late, &[2]), Verdict::Kept); }
+        assert_eq!((camera.half_press(), camera.press(NEXT), camera.release()), (Verdict::Kept, Verdict::Kept, Verdict::Kept));
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, RequestId(0x22c1)), Sent::Notice(Notice::Refused, NEXT), Sent::Notice(Notice::Accepted, RequestId(0x2301)), Sent::Notice(Notice::Done, RequestId(0x2301))]);
+        assert_eq!(camera.stop(), Verdict::Kept);
+        assert_eq!(camera.sent(), [Sent::Notice(Notice::Accepted, STOP), Sent::Notice(Notice::Done, STOP)]);
+        assert_eq!((camera.power_part(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
+        assert_eq!(camera.sent(), [PowerPart, PowerPart]);
+    }
+}
+
+#[test]
+fn after_a_fault_every_request_the_interface_waits_for_gets_its_end() {
+    // Codes, lengths and numbers as stock's interface builds them.
+    let requests: [(u16, usize, u32); 15] = [
+        (0x200, 5, 0x2001), (0x202, 2, 0x2081), (0x203, 4, 0x2401), (0x206, 7, 0x2382), (0x209, 5, 0x23c1), (0x209, 5, 0x2341), (0x20b, 4, 0x2241),
+        (0x20c, 2, 0x2341), (0x20d, 2, 0x2281), (0x20e, 6, 0x2181), (0x20e, 6, 0x21c1), (0x20e, 6, 0x2201), (0x20f, 2, 0x2101), (0x210, 3, 0x2441), (0x213, 3, 0x24c1),
+    ];
+    for (code, words, number) in requests {
+        let mut camera = Camera::without_raw_frame();
+        let mut payload = vec![0x8080_8080; words];
+        payload[0] = 0x40;
+        payload[words - 1] = number;
+        assert_eq!(camera.receive(code, &payload), Verdict::Kept);
+        assert_eq!(camera.sent(), [Notice::Accepted, Notice::Done].map(|notice| Sent::Notice(notice, RequestId(number))), "{code:x}");
+    }
     let mut camera = Camera::without_raw_frame();
-    for late in [0x1378, 0x137e, 0x13a4] { assert_eq!(camera.receive(late, &[2]), Verdict::Kept); }
-    assert_eq!((camera.half_press(), camera.press(NEXT), camera.release()), (Verdict::Kept, Verdict::Kept, Verdict::Kept));
-    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, RequestId(0x22c1)), Sent::Notice(Notice::Refused, NEXT)]);
-    assert_eq!(camera.stop(), Verdict::Kept);
-    assert_eq!(camera.sent(), [Sent::Notice(Notice::Done, STOP)]);
-    assert_eq!((camera.power_part(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
-    assert_eq!(camera.sent(), [PowerPart, PowerPart]);
-}
-
-#[test]
-fn a_stop_that_stock_answers_after_a_lost_file_gets_no_second_answer() {
-    let mut camera = Camera::without_file();
-    assert_eq!(camera.stop(), Verdict::ToStock);
-    camera.wait(20);
-    assert!(camera.stock_notices(Notice::Done, STOP));
-    camera.wait(100);
-    assert_eq!(camera.power_part(), Verdict::ToStock);
-    camera.task.power_part = 5;
-    camera.wait(20);
-    camera.task.power_part = 0;
-    camera.wait(100);
+    for (code, payload) in [(0x20a, &[0, 0][..]), (0x212, &[0xa2, 0, 0]), (0x209, &[0x87, 0, 0, 0, 0x8080_8080])] { camera.receive(code, payload); }
     assert_eq!(camera.sent(), []);
 }
 
 #[test]
-fn a_stop_that_stock_leaves_open_is_answered_once() {
+fn after_a_fault_a_full_press_of_another_mode_is_refused() {
     let mut camera = Camera::without_file();
-    camera.stop();
-    camera.wait(29);
-    assert_eq!(camera.sent(), []);
-    camera.wait(1);
-    assert_eq!(camera.sent(), [Sent::Notice(Notice::Done, STOP)]);
-    assert!(!camera.stock_notices(Notice::Done, STOP));
-    camera.power_part();
-    camera.task.power_part = 5;
-    camera.wait(30);
-    assert_eq!(camera.sent(), [PowerPart]);
+    assert_eq!(camera.receive(0x206, &[0x9a, 0, 0, 0, 0, 0, NEXT.0]), Verdict::Kept);
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT)]);
 }
 
 #[test]
@@ -231,13 +228,6 @@ fn a_picture_given_up_ends_once_for_the_interface() {
     assert!(!camera.stock_notices(Notice::Done, PICTURE));
     camera.wait(5000);
     assert_eq!(camera.sent(), []);
-}
-
-#[test]
-fn after_a_fault_a_press_is_refused_with_its_release() {
-    let mut camera = Camera::without_file();
-    assert_eq!((camera.half_press(), camera.press(NEXT), camera.release()), (Verdict::Kept, Verdict::Kept, Verdict::Kept));
-    assert_eq!(camera.release(), Verdict::ToStock);
 }
 
 #[test]
