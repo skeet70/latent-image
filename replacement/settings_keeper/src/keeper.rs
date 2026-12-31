@@ -1,5 +1,5 @@
 use xm1_settings_file::notes::{Notes, Tick, Urgency};
-use xm1_settings_file::record::Note;
+use xm1_settings_file::record::{Counter, Note};
 use xm1_settings_file::store::{Busy, MediumError, NotKept};
 use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
 use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
@@ -16,6 +16,9 @@ pub trait Body: Custom {
     fn ordinary(&self, id: PropertyId) -> StoredCode;
     /// Puts the values into the ordinary record and into the copies stock restores it from. The setter's hook does not see it.
     fn put(&mut self, settings: impl Iterator<Item = Note>);
+    /// The pair stock numbers from: the last picture's, and the lowest the next one may follow.
+    fn counter(&self) -> Counter;
+    fn put_counter(&mut self, counter: Counter);
     /// Tells the media task that something is asked for.
     fn tell_media(&mut self) -> bool;
     /// Has `Keeper::step` called in about a second.
@@ -40,6 +43,7 @@ pub struct Keeper<const N: usize> {
     table: &'static Table<N>,
     notes: Notes<N>,
     dial: Dial,
+    counter: Option<Counter>,
     /// The camera has started. What is read from now on is not applied.
     started: bool,
     late: bool,
@@ -48,7 +52,7 @@ pub struct Keeper<const N: usize> {
 
 impl<const N: usize> Keeper<N> {
     pub const fn new(table: &'static Table<N>) -> Self {
-        Self { table, notes: Notes::new(), dial: Dial::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
+        Self { table, notes: Notes::new(), dial: Dial::new(), counter: None, started: false, late: false, not_kept: Some(NotKept::Unread) }
     }
 
     /// Before the settings task takes its first message. It has the slots read and applies them.
@@ -79,9 +83,9 @@ impl<const N: usize> Keeper<N> {
         let _ = self.notes.setting(self.table, Note { id, code }, urgency, body.now());
     }
 
-    /// Whether the dial has come to C or left it since the last `step` that had the slots.
-    pub fn dial_moved(&self, body: &impl Body) -> bool {
-        self.dial.moved(body)
+    /// Whether the dial has come to C or left it, or a picture was taken, since the last `step` that had the slots.
+    pub fn has_news(&self, body: &impl Body) -> bool {
+        self.dial.moved(body) || self.counter.is_some_and(|counter| counter != body.counter())
     }
 
     /// Stock took the whole record back.
@@ -125,6 +129,9 @@ impl<const N: usize> Keeper<N> {
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
                 Answer::Read(answer) => {
                     if let Ok(slot) = store.read(answer) {
+                        if let Some(counter) = slot.counter().filter(|&counter| counter > body.counter()) {
+                            body.put_counter(counter);
+                        }
                         if self.started {
                             self.late = true;
                         } else {
@@ -135,6 +142,11 @@ impl<const N: usize> Keeper<N> {
                 }
             }
             let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
+            let counter = body.counter();
+            if let Some(last) = self.counter.replace(counter).filter(|&last| last != counter) {
+                let count = if last.folder == counter.folder { counter.file.saturating_sub(last.file).clamp(1, 255) } else { 1 };
+                self.notes.pictures_taken(counter, count as u8, now);
+            }
             self.dial.follow(&mut self.notes, store, body, busy.any(), now);
             let asks = store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
@@ -152,7 +164,7 @@ impl<const N: usize> Keeper<N> {
             self.not_kept = Some(NotKept::Overdue);
         }
         body.show(if card_moved { Some(NotKept::OtherCard) } else { self.not_kept.or(self.late.then_some(NotKept::TooLate)) });
-        if writes && self.notes.any() {
+        if writes && self.notes.waits() {
             body.wake_later();
         }
     }

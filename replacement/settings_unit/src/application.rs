@@ -16,7 +16,7 @@ const HALF_RELEASED: u32 = 0x87;
 const CARD_PIN: u32 = 0x11;
 const SWITCHED_ON: u32 = 0x06;
 const SWITCHED_OFF: u32 = 0x86;
-/// Auto power-off's time is up.
+/// Auto power-off's time is up. A screen may refuse to switch off.
 const IDLE_TOO_LONG: u32 = 0xa02;
 
 /// What stock's loop gives its receive.
@@ -88,7 +88,7 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
     // Stock's loop would start auto power-off's time again after each message of ours.
     loop {
         let this = application();
-        if WAKE.take() || this.keeper.dial_moved(&Camera) {
+        if WAKE.take() || this.keeper.has_news(&Camera) {
             this.keeper.step(&DESK, &mut Camera);
         }
         // The interface changes settings in its receive.

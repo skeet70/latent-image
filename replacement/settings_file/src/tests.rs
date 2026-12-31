@@ -307,12 +307,12 @@ fn a_cleared_entry_is_neither_default_nor_current() {
 fn the_counter_never_goes_back_and_is_written_after_twenty_pictures() {
     let mut camera = Camera::with_empty_card();
     for file in 1..=19 {
-        camera.notes.picture_taken(Counter { folder: 101, file }, START);
+        camera.notes.pictures_taken(Counter { folder: 101, file }, 1, START);
     }
     assert!(!camera.tick(later(5000)));
-    camera.notes.picture_taken(Counter { folder: 101, file: 20 }, later(5000));
+    camera.notes.pictures_taken(Counter { folder: 101, file: 20 }, 1, later(5000));
     assert!(camera.tick(later(6000)));
-    camera.notes.picture_taken(Counter { folder: 100, file: 999 }, later(6000));
+    camera.notes.pictures_taken(Counter { folder: 100, file: 999 }, 1, later(6000));
     assert!(camera.write(later(6000), FREE, true, |_, _| true));
     assert_eq!(camera.store.slot().unwrap().counter(), Some(Counter { folder: 101, file: 20 }));
 }

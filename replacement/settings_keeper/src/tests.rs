@@ -5,7 +5,7 @@ use crate::{Body, Custom, Desk, EntryName, Event, Keeper, Payload, Reply, Reques
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::raw::{Card, Raw, Transfer};
-use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, EntryIndex, Note, RECORD_BYTES};
+use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Counter, EntryIndex, Note, RECORD_BYTES};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_table::{exposure_compensation, film_simulation, white_balance, PropertyId, StoredCode, SETTINGS};
 
@@ -102,6 +102,7 @@ struct Hands {
     request: Option<Request>,
     reply: Option<Reply>,
     bank: Option<Shown>,
+    counter: Option<Counter>,
 }
 
 /// The first of a payload's 40 bytes; the others are 0.
@@ -126,6 +127,8 @@ impl Body for Hands {
     fn holds(&self) -> Busy { self.holds }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.ordinary.get(&id).copied().unwrap_or(StoredCode(0)) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.applied.extend(settings) }
+    fn counter(&self) -> Counter { self.counter.unwrap_or(FROM_STOCK) }
+    fn put_counter(&mut self, counter: Counter) { self.counter = Some(counter) }
     fn tell_media(&mut self) -> bool {
         self.told += usize::from(!self.deaf);
         !self.deaf
@@ -526,6 +529,8 @@ impl Body for Closing<'_, '_> {
     fn holds(&self) -> Busy { self.hands.holds() }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.hands.ordinary(id) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
+    fn counter(&self) -> Counter { self.hands.counter() }
+    fn put_counter(&mut self, counter: Counter) { self.hands.put_counter(counter) }
     fn tell_media(&mut self) -> bool { self.hands.tell_media() }
     fn wake_later(&mut self) { self.hands.wake_later() }
     fn sleep(&mut self) {
@@ -620,7 +625,7 @@ impl Session<'_> {
         if to_custom {
             self.hands.in_use = self.hands.custom;
         }
-        if self.keeper.dial_moved(&self.hands) {
+        if self.keeper.has_news(&self.hands) {
             self.step();
         }
     }
@@ -785,4 +790,56 @@ fn a_request_during_a_write_is_served_after_it() {
     assert_eq!(session.hands.reply, None);
     session.second(true);
     assert_eq!(session.hands.reply, Some(Reply::Done));
+}
+
+impl Session<'_> {
+    fn shoot(&mut self, count: u16) {
+        let last = self.hands.counter();
+        self.hands.counter = Some(Counter { file: last.file + count, ..last });
+        if self.keeper.has_news(&self.hands) {
+            self.step();
+        }
+    }
+}
+
+const FROM_STOCK: Counter = Counter { folder: 101, file: 1087 };
+
+fn started_with(medium: &RefCell<Medium>, stock: Counter) -> Session<'_> {
+    let mut session = Session::new(medium);
+    session.hands.counter = Some(stock);
+    session.mount();
+    session.start();
+    session
+}
+
+#[test]
+fn the_number_goes_on_after_the_pictures_were_moved_off_the_card() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    session.shoot(3);
+    assert_eq!((card.borrow().writes, session.hands.wakes), (0, 0));
+    session.switch_off(1);
+    assert_eq!(card.borrow().writes, 1);
+    // Stock starts with its old number again, because its chip is not written.
+    assert_eq!(started_with(&card, FROM_STOCK).hands.counter(), Counter { folder: 101, file: 1090 });
+}
+
+#[test]
+fn twenty_pictures_are_written_without_switching_off() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    session.shoot(8);
+    session.shoot(12);
+    (0..12).for_each(|_| session.second(true));
+    assert_eq!((card.borrow().writes, session.hands.wakes), (1, 0));
+}
+
+#[test]
+fn a_number_stock_brings_that_is_higher_is_kept() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    session.shoot(1);
+    session.switch_off(1);
+    let ahead = Counter { folder: 102, file: 2005 };
+    assert_eq!(started_with(&card, ahead).hands.counter(), ahead);
 }

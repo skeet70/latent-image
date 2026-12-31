@@ -1,7 +1,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_settings_file::notes::Tick;
-use xm1_settings_file::record::Note;
+use xm1_settings_file::record::{Counter, Note};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_keeper::{Body, Custom, Payload, Reply, Request, Shown};
 use xm1_settings_table::{PropertyId, StoredCode};
@@ -15,6 +15,8 @@ const RECORD_BYTES: u32 = 0x1c2;
 const NAMED_COPY: u32 = 0x0096_ce26;
 const PREVIOUS: u32 = 0x0089_ec00;
 const RECORD_BODY: u32 = RECORD + 0x10;
+/// The header's live copy: file number, folder number.
+const HEADER: u32 = 0x409c_281c;
 /// The record a value belongs to: 0 for C's own.
 const ORDINARY: u32 = 1;
 
@@ -143,6 +145,18 @@ impl Body for Camera {
         unsafe { xm1_stock_save_record(RECORD_BODY) };
         copy_record(NAMED_COPY);
         copy_record(PREVIOUS);
+    }
+
+    fn counter(&self) -> Counter {
+        unsafe { Counter { folder: stock(HEADER + 2), file: stock(HEADER) } }
+    }
+
+    /// Without stock's setters, which also write the clock chip.
+    fn put_counter(&mut self, counter: Counter) {
+        unsafe {
+            write_volatile((HEADER + 2) as *mut u16, counter.folder);
+            write_volatile(HEADER as *mut u16, counter.file);
+        }
     }
 
     fn tell_media(&mut self) -> bool {
