@@ -1,0 +1,91 @@
+{
+  "unit": "live_view",
+  "summary": "The steady live view of task 48 behind branches at its stock entries.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "live_view-01",
+      "shim": "Seven branches at stock's entries: four message handlers and three interrupt callbacks",
+      "kind": "stock-ABI export",
+      "other_side": "task 48's message tables and the start and stop of live view; its start and restart call the readout's start through this unit",
+      "owned": "no",
+      "removal": "half press, shot and start of live view are owned; the code then moves to its own stock extents or stays in the closed range",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/live_view/image.ld",
+          "requirement": "`image.ld` places a branch at each entry and the code in `[0x13e1770, 0x13e2f70)`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "live_view-02",
+      "shim": "The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's functions",
+      "owned": "no",
+      "removal": "the controller, the picture plane and the kernel interface are linked in one image with this unit",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/live_view/image.ld",
+          "requirement": "The link script gives the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "live_view-03",
+      "shim": "Thirteen branches of stock's live view that this unit calls under its own conditions",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's live view",
+      "owned": "no",
+      "removal": "each branch is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/live_view/image.ld",
+          "requirement": "`Unwritten` in `src/live.rs` names them; the link script gives the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "live_view-04",
+      "shim": "Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's live view",
+      "owned": "no",
+      "removal": "stock's live view is gone",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/live_view/image.ld",
+          "requirement": "`src/state.rs` keeps stock's layout; its offsets are checked at compile time."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

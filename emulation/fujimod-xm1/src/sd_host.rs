@@ -429,6 +429,8 @@ pub struct SdHost {
     /// CMD18 commands accepted.
     reads: u64,
     pulled: bool,
+    /// Put back and not yet selected: the card leaves commands for a selected card unanswered. No checkpoint holds it.
+    returned: bool,
     failing: Option<Failing>,
     pull: Option<CardPull>,
     write_fault: Option<WriteFault>,
@@ -469,6 +471,7 @@ impl SdHost {
             faults: Vec::new(),
             reads: 0,
             pulled: false,
+            returned: false,
             failing: None,
             pull: None,
             write_fault: None,
@@ -493,6 +496,7 @@ impl SdHost {
             return Err("only a pulled card can be put back".into());
         }
         self.pulled = false;
+        self.returned = true;
         self.state = CardState::Idle;
         self.block_length = 512;
         self.bus_width = 1;
@@ -807,6 +811,11 @@ impl SdHost {
             return self.fail_after_latency(cx, COMMAND_TIMEOUT);
         }
         let argument = self.regs.word(8);
+        self.returned &= self.state != CardState::Transfer;
+        if self.returned && matches!(word >> 24 & 0x3f, 12 | 13 | 17 | 18 | 25) {
+            self.accept(word);
+            return self.fail_after_latency(cx, COMMAND_TIMEOUT);
+        }
         let mut request = self.plan(word, argument)?;
         let data = !matches!(request.data, Data::None);
         if data && self.regs.get(0x34) & 2 == 0
@@ -1828,6 +1837,10 @@ mod tests {
             assert!(rig.host.pulled() && !rig.host.pull_pending());
             rig.write(0x32, 2, 0xffff).unwrap();
             assert_eq!(rig.read_sector(), 0x8000);
+            rig.host.push_back().unwrap();
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.read_sector(), 0x8000);
+            assert_eq!(rig.read(0x32, 2), 1);
         }
     }
 

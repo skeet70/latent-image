@@ -88,6 +88,7 @@ main = do
         , refused "a changed word of loader B that no earlier stage owns" Families (put parent (0xd4000, le 0))
         , refused "a used word of the bank" Families (put parent (0xb35ffc, le 1))
         , refused "a used word of the pages" Families (put parent (0xb24ffc, le 1))
+        , ("domain B is owned after KD3b alone", map (isLeft . domainBOwned) [parent, after, final] == [True, True, False])
         , refused "KD3b without KD3a" Scheduler parent
         , refused "KD3b over another KD3a body" Scheduler (put after (0xb2bc04, le 0))
         , refused "KD3b twice" Scheduler final

@@ -1,0 +1,35 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "probe-rust",
+    src = "probe.rs",
+    crate_name = "xm1_exposure_probe",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_exposure": "//replacement/exposure",
+        "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry",
+    },
+    rlib_search_deps = [
+        "//replacement/saclac/shared",
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)
+
+xm1_rust_elf(
+    name = "probe",
+    rust_staticlib = ":probe-rust",
+    entry = "xm1_compare",
+    link_script = "//replacement/native_cohort:probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
+)
+
+haskell_binary(
+    name = "compare",
+    srcs = ["CompareMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "CompareMain.hs",
+    deps = ["//host:base", "//replacement/native_cohort"],
+)

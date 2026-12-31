@@ -2,7 +2,7 @@ module Main (main) where
 
 import qualified ArmElf as E
 import Control.Monad (unless)
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (isInfixOf, sort)
@@ -89,7 +89,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -100,6 +100,9 @@ main = do
   check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
   check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
   check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  let image5 = code [9, 9, 1, 2, 3, 4, 9]
+      placed5 = unitPlaced unit {unitImage = Image5, unitCode = [(0xbf1a08, 0xbf1a18)], unitEntries = [0xbf1a08]} image5 (linked [text 0xbf1a08 8])
+  check "a unit of image 5 takes that image's stock" ([(at, held) | Placed at held _ <- either (const []) id placed5] == [(0xbf1a08, code [1, 2, 3, 4])])
   let guarded = unit {unitGuarded = [Change 0x61c40c 2 7]}
       bootWith word = B.replicate 0x61c400 0 <> code [9, 9, 1, word, 3, 4, 9]
       publish word = unitPlaced guarded image4 (linked [text 0x61c408 8]) >>= (`placeOver` bootWith word)
@@ -120,8 +123,19 @@ main = do
       held = startStock (clearEnd 0xaca400) startImage4
       wordOf at bytes = B.take 4 (B.drop (fromIntegral (at - 0x61c400 :: Word32)) bytes)
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
-  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentImage4, twinImage4]] == replicate 2 (Right (code [0xe30b2800])))
-  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentImage4, twinImage4]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
+  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  let entered = [0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
+      gates = [0x10327b8, 0x1032a98]
+      reach kind to at = kind .|. (((to - at - 8) `shiftR` 2) .&. 0xffffff)
+      viewed words' = E.Elf 0 (section 1 6 0x13e1770 0 4 : [section 1 2 at offset 4 | ((at, _), offset) <- zip words' [4, 8 ..]]) [] [] (code (ret : map snd words'))
+      inside' = [(at, reach 0xea000000 0x13e1770 at) | at <- entered] ++ [(at, reach 0xeb000000 0x13e1770 at) | at <- gates]
+      views = liveViewPlaced (B.replicate 0x500000 0) . viewed
+      without at = [word | word@(at', _) <- inside', at' /= at]
+  check "the live view takes its range, its entries and its two calls" (fmap (map placedStart) (views inside') == Right (0x13e1770 : entered ++ gates))
+  check "a live view without one of its entries or calls is refused" (all (isLeft . views . without) (entered ++ gates))
+  check "a live view whose readout starts outside its range is refused"
+    (all (\at -> isLeft (views ((at, reach 0xeb000000 0x102e2a4 at) : without at)) && isLeft (views ((at, reach 0xeb000000 0x13e2f70 at) : without at))) gates)
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

@@ -15,6 +15,7 @@ module Replacement.RootTask.DomainB
   , SafetyRun (..)
   , safetyRuns
   , domainBChanges
+  , domainBOwned
   , strayReferences
   ) where
 
@@ -92,6 +93,12 @@ pageMagics step = case step of
   Families -> [(0xb24600, 0x31425048), (0xb24800, 0x31424b54), (0xb24900, 0x3142434c), (0xb24a00, 0x31425254), (0xb24a40, 0x31435254), (0xb24b00, 0x31425943), (0xb24c00, 0x31435943)]
   Scheduler -> [(0xb24d00, 0x31424353), (0xb24e00, 0x31425344)]
   Interrupts -> [(0xb24f00, 0x31424349)]
+
+-- | Refuses an image one of whose domain B pages is unused: that unit is stock's.
+domainBOwned :: B.ByteString -> Either String ()
+domainBOwned image = case [at | step <- [Families, Scheduler], (at, magic) <- pageMagics step, wordAt image at /= magic] of
+  [] -> Right ()
+  at : _ -> Left ("domain B is stock's: " ++ hex at ++ " holds no page of KD3a and KD3b")
 
 -- | What the bank holds where no body is: `udf`, undefined in ARM and in Thumb state.
 filler :: Word32
@@ -284,8 +291,8 @@ strayReferences boot links runs = [(site, target) | (site, word, target) <- name
     shotRecord = 0xdbf58
     -- A word of a table of random words, 900,000 in a table of round numbers, codes in two tables of codes and pointers, the
     -- size of a 416 by 208 buffer of 10 bytes a pixel, a coefficient in a table of signed ones, a table's value, and the bit
-    -- mask 0x41110 twice.
-    numbers = [(0x12e9a88, 0x43404), (0x11f64fc, 0x41110), (0x11f6534, 0x41110), (0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9fd0, 0xd3008), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (0xd94754, 0xd3008), (0xe4953c, 0xd3400), (0x10a6ad4, 0xd30dc)]
+    -- mask 0x41110 twice; an entry of a table of codes and values, in stock's image and in the bank's copy.
+    numbers = [(0x12e9a88, 0x43404), (0x11f64fc, 0x41110), (0x11f6534, 0x41110), (0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9fd0, 0xd3008), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (0xd94754, 0xd3008), (0xe4953c, 0xd3400), (0x10a6ad4, 0xd30dc), (0x62f5f8, 0x42608), (0xb03524, 0x42608)]
     inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
     extents = concat [pieces (unit, span') | (unit, span') <- runs]
     pieces (unit, (low, high)) =
