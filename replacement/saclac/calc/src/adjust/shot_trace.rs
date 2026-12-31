@@ -313,10 +313,10 @@ fn limit_target(ports: &mut (impl LimitPorts + ProfileAccess), record: RecordHan
             alternate: profile.read::<u8, _>(record, &group_00::AT_004B) != 0,
             variant: profile.read::<u8, _>(record, &group_00::AT_0066) != 0,
             unmeasured: levels.unmeasured,
-            threshold: Selection::threshold_of(profile.read(record, &group_00::AT_0020)),
+            threshold: Selection::threshold_of(profile.read(record, &group_00::APERTURE)),
             auxiliary: profile.header(record, SharedHeaderByte::At46) != 0,
         },
-        class: u32::from(profile.read::<u8, _>(record, &group_00::AT_0032)),
+        class: u32::from(profile.read::<u8, _>(record, &group_00::DRIVE)),
         reference: lens_reference,
         policy: levels.policy,
         armed: profile.header(record, SharedHeaderByte::At63) != 0,
@@ -329,7 +329,7 @@ fn limit_target(ports: &mut (impl LimitPorts + ProfileAccess), record: RecordHan
         profile: u32::from(profile.read::<u8, _>(record, &group_00::AT_0044)),
         fixed_upper: false,
         capture_profile: levels.curve,
-        minimum: profile.read(record, &group_00::AT_0024),
+        minimum: profile.read(record, &group_00::AUTO_ISO_DEFAULT),
     };
     exposure_limits::limits(ports, &request).target
 }

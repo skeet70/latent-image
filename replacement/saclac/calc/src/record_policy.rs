@@ -4,7 +4,7 @@
 use xm1_saclac_interface::RecordHandle;
 use xm1_saclac_profile_records::stock::record::{group_00, group_05};
 use xm1_saclac_profile_records::stock::shared::group_41;
-use xm1_saclac_profile_records::{Index, IntervalTracking, MeasurementSelection, SharedHeaderByte};
+use xm1_saclac_profile_records::{DriveMode, Index, IntervalTracking, MeasurementSelection, SharedHeaderByte};
 
 use crate::adjust::focus_profile::level_band;
 use crate::exposure::levels::measured_level;
@@ -20,7 +20,7 @@ const SECONDARY_HALF_PRESS: u32 = 5;
 const ADJUSTMENT_HALF_PRESS: u32 = 6;
 
 /// The record kind whose mode position is the second of its table.
-const SECOND_POSITION_KIND: u8 = 5;
+const SECOND_POSITION_KIND: DriveMode = DriveMode(5);
 
 /// Entries of the record's shared lens table.
 const CURRENT_LENS_PAIR: Index<5> = Index::new(2).unwrap();
@@ -157,7 +157,7 @@ pub trait AdjustmentPosition {
 
 /// Hands the record's mode position to image 4 (0xf60e28).
 pub fn apply_mode_position(ports: &mut (impl ProfileAccess + Properties + AdjustmentPosition), record: RecordHandle) {
-    let kind = ports.profile().read(record, &group_00::AT_0032);
+    let kind = DriveMode(ports.profile().read(record, &group_00::DRIVE));
     let measured = measured_level(ports, record);
     let element = if kind == SECOND_POSITION_KIND { stock::SECOND_POSITION } else { stock::FIRST_POSITION };
     let position = position_terms(&ports.profile().read(record, &group_05::AT_016C_168.at(element)));

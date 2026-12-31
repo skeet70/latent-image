@@ -17,7 +17,7 @@ pub(crate) fn treatments(ports: &mut impl Ports, context: &ExposureContext) -> (
     let record = binding.record_handle();
     let mut profile = ports.profile();
     let inputs = TreatmentInputs {
-        active: u32::from(profile.read::<u8, _>(record, &group_00::AT_005D)),
+        active: u32::from(profile.read::<u8, _>(record, &group_00::FACE_DETECTION)),
         subjects: binding.subjects.count & 0xff,
         measurement_selection: profile.measurement_selection(record),
         scene: profile.selection_kind(record, binding.refinement_pass),

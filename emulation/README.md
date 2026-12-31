@@ -2880,6 +2880,8 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 ###### Declared turning of portrait photos
 
+`"sensor_supply_reads_back": true` in the run document lets the input of the sensor's supply pin (port 5 pin 7) follow its driven level. Stock then switches the sensor off for playback. A half press in SR+ then hangs in the emulator, so it is off by default; whether a camera's pin reads this way is not known.
+
 `"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
 
 ###### A lens on the lens port
