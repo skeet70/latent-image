@@ -165,6 +165,7 @@ const FILTERED: u32 = 14;
 const CONVERSION: u8 = 11;
 const BLOCK: u32 = 0x7004_2000;
 const BLOCK_END: usize = 0x1884;
+const SR_PLUS: u32 = 1;
 const DIAL: [u32; 6] = [0x1f, 0x21, 0x22, 0x23, 0x24, 0x25];
 
 static RECORDS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
@@ -236,8 +237,16 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
     } else {
         whole[0x1d3c..0x1d40].fill(0);
     }
-    let dial = if random.one_in(20) { random.below(64) } else { random.pick(&DIAL) };
-    whole[0x4b4..0x4b8].copy_from_slice(&dial.to_le_bytes());
+    let dial = match random.below(4) {
+        0 => random.pick(&DIAL),
+        1 => random.below(0x68),
+        _ => SR_PLUS,
+    };
+    let recognised = random.below(0x68);
+    let marks = random.below(0x1_0000) & if random.one_in(8) { 0xffff } else { 0xfbff };
+    for (at, value) in [(0x4b4, dial), (0x638, recognised), (0x710, marks)] {
+        whole[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
     let quarters = random.below(41);
     let filtered = random.one_in(2);
     stock.write_words(ADJUSTMENT_WORD, &[ADJUSTMENT]);
@@ -265,8 +274,8 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
     };
     let source = if drawn { "drawn" } else { "from a file" };
     match owned {
-        Ok(words) => Case { input: format!("{source}, dial {dial:#x}, converted {converted}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
-        Err(unknown) => Case { input: format!("{source}, dial {dial:#x}: {unknown:x?}"), owned: Err(()), stock: run() },
+        Ok(words) => Case { input: format!("{source}, dial {dial:#x}, recognised {recognised:#x}, marks {marks:#x}, converted {converted}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
+        Err(unknown) => Case { input: format!("{source}, dial {dial:#x}, recognised {recognised:#x}, marks {marks:#x}: {unknown:x?}"), owned: Err(()), stock: run() },
     }
 }
 

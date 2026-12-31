@@ -59,8 +59,8 @@ fn the_settings_laid_over_a_record_are_read_from_it() {
 
 #[test]
 fn what_has_no_counterpart_in_our_development_is_refused_with_its_place() {
-    // The Classic Chrome of a changed firmware, SR+, another scene and an effect among them.
-    for (at, value) in [(0x508, 13), (0x524, 5), (0x4bc, 26), (0x4b4, 1), (0x4b4, 2), (0x530, 1)] {
+    // The Classic Chrome of a changed firmware, a picture made of several exposures and an effect among them.
+    for (at, value) in [(0x508, 13), (0x524, 5), (0x4bc, 26), (0x4b4, 0x19), (0x530, 1)] {
         let mut record = plain();
         record[at] = value;
         let read = picture::settings(&record).map(drop).and_then(|()| picture::shot(&record).map(drop));

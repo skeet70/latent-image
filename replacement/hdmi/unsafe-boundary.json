@@ -1,0 +1,8 @@
+{
+  "source_roots": ["image"],
+  "boundary_files": [
+    {"path": "image/stock.rs", "reason": "The transmitter's registers, the retained kernel, timer, interrupt and UI entries, the driver's shared state, and the entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

@@ -3,7 +3,7 @@
 use xm1_develop_settings::{
     record::Conversion,
     settings::{Color, DynamicRange, FilmSimulation, HighlightTone, IsoSetting, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step},
-    shot::{Lens, LightSource, Noise, SceneTone, Sensitivity, Shot, Stops},
+    shot::{Lens, LightSource, Noise, Scene, SceneTone, Sensitivity, Shot, Stops},
 };
 use xm1_raw_file::{COEFFICIENT_BLOCK_BYTES, RECORD_BYTES};
 
@@ -84,15 +84,12 @@ pub fn settings(record: &[u8; RECORD_BYTES]) -> Result<PictureSettings, Unknown>
     })
 }
 
-/// Refuses a picture of a scene position, of SR+ or of an effect: each has coefficients of its own.
-fn ordinary(record: &Record) -> Result<(), Unknown> {
-    if !matches!(record.word(0x4b4), 0x1f | 0x21..=0x25) {
-        return Err(Unknown(0x4b4));
-    }
+/// Refuses a picture of an effect, which has coefficients of its own.
+fn scene(record: &Record) -> Result<Scene, Unknown> {
     if record.word(0x530) != 0 {
         return Err(Unknown(0x530));
     }
-    Ok(())
+    Scene::new(record.word(0x4b4), record.word(0x638), record.word(0x710) & 0x400 != 0).ok_or(Unknown(0x4b4))
 }
 
 /// `record` has its changes, `block` comes from the file.
@@ -109,12 +106,13 @@ const HEIGHT: usize = 30;
 
 pub fn shot(record: &[u8; RECORD_BYTES]) -> Result<Shot, Unknown> {
     let record = Record(record);
-    ordinary(&record)?;
+    let scene = scene(&record)?;
     let faces = usize::from(record.0[FACES]);
     if FACES + FACE_BYTES * faces > RECORD_BYTES {
         return Err(Unknown(FACES));
     }
     Ok(Shot {
+        scene,
         iso: record.iso(0x4bc)?,
         sensitivity: Sensitivity(record.half(0x2244)),
         sensor_sensitivity: Sensitivity(record.half(0x224c)),

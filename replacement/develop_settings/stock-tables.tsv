@@ -19,6 +19,6 @@ start	end	sha256	reader	content
 0xd67e64	0xd6893c	2d7e2554d98f097b37608daa402f833df8ca49cc320bfe24d4259b95f1e70068	output_coefficients.rs, sensor_template.rs	keys of matrices and tone curves by film
 0xd6911c	0xd69784	3ead49300e4410c4d884c1a8d58e7279c15b0a629edb25ed1f31ee532b74282e	output_coefficients.rs, sensor_template.rs	keys of the noise coefficients
 0xd69b68	0xd69c10	ab0ea621b49748f7c1f4e84902c1d9f234148df198704ac8c36ebcfa5d30862e	output_coefficients.rs	keys of the threshold gains
-0xd6a4c0	0xd6ae18	e39bf6856a2a24eb23cf4b51861f38317a360d8cd160de6c8d488c2e00e3da08	output_coefficients.rs, sensor_template.rs	keys of the gain curves by film, highlight and shadow tone
+0xd6a4be	0xd6ae18	85d2ee8fdc3d2ec9d3417c652b8c47a9000cbb4d78ff45c49204dedae3633410	output_coefficients.rs, sensor_template.rs	keys of the gain curves by film, highlight and shadow tone; the first column of the first stage is the halfword before them, the end of stock code
 0xd77ad4	0xd77f60	ce9bb6cf80a2182807bda176a0b35bca44ddf76862c5681eff36d5abbdff04ff	sensor_template.rs	stage switches by pass
 0xd797a4	0xd79890	ab0f1f69fed283b802232016965589167e7be9465329afe78c8dd1811ac04cef	record.rs, sensor_descriptor.rs	groups of the light sources

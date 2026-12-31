@@ -9,6 +9,8 @@ const _: () = assert!(witness_progress::HALF_BIT == witness_progress::BASE + cor
 const _: () = assert!(witness_progress::CORE1_FAULT_STEP == witness_progress::CORE1 + core1::FAULT_STEP);
 const _: () = assert!(witness_progress::FAULTS_B == witness_progress::BASE + core0::FAULT_B);
 const _: () = assert!(witness_progress::LAMP_OWNER == witness_progress::BASE + core0::OWNER && owner::LEAF == 0 && owner::CORE0 == witness_progress::LAMP_OWNER_CORE0);
+const _: () = assert!(witness_progress::LAMP_PHASE == witness_progress::BASE + core0::PHASE);
+const _: () = assert!(matches!(witness_progress::LAMP_IDLE_PHASES, [phase::CALIBRATION_WAIT, phase::QUIET, phase::STEADY]));
 
 pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");
 

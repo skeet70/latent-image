@@ -1,0 +1,6 @@
+{
+  "unit": "bounded_wait",
+  "summary": "A wait for a device that ends on the kernel's tick timer, for the clock and ADC drivers.",
+  "classification": "module",
+  "rows": []
+}

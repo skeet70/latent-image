@@ -1,21 +1,21 @@
 {
   "unit": "live_view",
-  "summary": "The steady live view of task 48 behind branches at its stock entries.",
+  "summary": "Live view, half press and shot of task 48 behind branches at their stock entries.",
   "classification": "reference-only",
   "rows": [
     {
       "id": "live_view-01",
-      "shim": "Seven branches at stock's entries: four message handlers and three interrupt callbacks",
+      "shim": "Twenty-three branches at stock's entries: message handlers and interrupt callbacks",
       "kind": "stock-ABI export",
-      "other_side": "task 48's message tables and the start and stop of live view; its start and restart call the readout's start through this unit",
+      "other_side": "task 48's message tables; stock's restart calls the readout's start through this unit",
       "owned": "no",
-      "removal": "half press, shot and start of live view are owned; the code then moves to its own stock extents or stays in the closed range",
+      "removal": "task 48's message tables are owned",
       "state": "required",
       "evidence": [
         {
           "kind": "reference-only",
           "contract": "replacement/live_view/image.ld",
-          "requirement": "`image.ld` places a branch at each entry and the code in `[0x13e1770, 0x13e2f70)`."
+          "requirement": "`image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`."
         }
       ],
       "predicates": {
@@ -47,7 +47,7 @@
     },
     {
       "id": "live_view-03",
-      "shim": "Thirteen branches of stock's live view that this unit calls under its own conditions",
+      "shim": "Branches of stock's live view that this unit calls under its own conditions",
       "kind": "trampoline into retained stock",
       "other_side": "stock's live view",
       "owned": "no",

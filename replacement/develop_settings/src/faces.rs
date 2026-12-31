@@ -1,6 +1,6 @@
-//! Whether a picture is developed with its faces measured, for a shot in P, S, A or M.
+//! Whether a picture is developed with its faces measured.
 
-use crate::{record::StockData, settings::FilmSimulation, shot::LightSource};
+use crate::{record::StockData, settings::FilmSimulation, shot::{LightSource, Scene}};
 
 /// Stock's code for the flash of a shot, `+0x718`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub struct SensorWindow(pub u8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaceShot {
+    pub scene: Scene,
     /// The menu's face detection, `+0x5a0`.
     pub detection: bool,
     pub found: u16,
@@ -38,7 +39,22 @@ pub struct Measured {
     pub raw: bool,
 }
 
+/// How a scene decides, by its class in `0xd79890`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Not in light that hides skin.
+    ByLight,
+    Any,
+    /// Only where the configuration allows it.
+    Allowed,
+    EveryExposure,
+    /// Also with the menu's face detection off.
+    Always,
+}
+
 mod key {
+    pub const ALLOWED: u32 = 0x794e;
+    pub const ALLOWED_RECOGNISED: u32 = 0x7952;
     pub const FLASH_WINDOW: u32 = 0x8300;
     pub const FIRST_FLASH: u32 = 0x871f;
     pub const FILM: u32 = 0xa63e;
@@ -49,8 +65,27 @@ mod key {
 
 impl FaceShot {
     pub fn measured(&self, stock: &impl StockData) -> Measured {
-        let raw = self.detection && self.found != 0 && self.first_exposure && !self.combined_readout && stock.configured(self.permission(stock)) == 1;
-        Measured { picture: raw && !hides_skin(self.light), raw }
+        let rule = self.rule(stock);
+        let wanted = if !self.detection { rule == Rule::Always && self.first_exposure } else {
+            !self.combined_readout && match rule {
+                Rule::EveryExposure => true,
+                Rule::Allowed => self.first_exposure && stock.configured(key::ALLOWED) != 0,
+                Rule::ByLight | Rule::Any | Rule::Always => self.first_exposure,
+            }
+        };
+        let raw = wanted && self.found != 0 && stock.configured(self.permission(stock)) == 1;
+        Measured { picture: raw && !(rule == Rule::ByLight && hides_skin(self.light)), raw }
+    }
+
+    fn rule(&self, stock: &impl StockData) -> Rule {
+        match self.scene.code() {
+            0x02..=0x04 | 0x1f | 0x21..=0x25 => Rule::ByLight,
+            0x0f => Rule::EveryExposure,
+            0x1a => Rule::Always,
+            0x13 | 0x53 => Rule::Allowed,
+            0x38 | 0x39 | 0x5c | 0x5d if stock.configured(key::ALLOWED_RECOGNISED) != 0 => Rule::Allowed,
+            _ => Rule::Any,
+        }
     }
 
     fn permission(&self, stock: &impl StockData) -> u32 {

@@ -1,6 +1,6 @@
 //! The record that the coefficient tables are read by, in stock's layout.
 
-use crate::{settings::{IsoSetting, PictureSettings}, shot::{LightSource, Pass, Sensitivity, Shot}};
+use crate::{settings::{IsoSetting, PictureSettings}, shot::{LightSource, Pass, Scene, Sensitivity, Shot}};
 
 /// Data of the owner's camera that no image of ours carries.
 pub trait StockData {
@@ -161,9 +161,9 @@ impl Record {
         Self {
             stages: [0; 55],
             _dc: [0; 2],
-            kind: 1,
+            kind: shot.scene.number(),
             effect: 0,
-            scene_recognised: 0,
+            scene_recognised: u32::from(matches!(shot.scene, Scene::Recognised(_))),
             reduction_quarters: pass.reduction.quarters(),
             sensitivity_band: band(shot.sensitivity, stock),
             _f8: 2,

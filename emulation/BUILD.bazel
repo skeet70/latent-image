@@ -2346,6 +2346,7 @@ cc_binary(
 haskell_test(
     name = "recovery-bootstrap-audit-tests",
     size = "small",
+    timeout = "eternal",  # waits for a slot of the host
     srcs = ["RecoveryBootstrapAuditTests.hs"],
     args = ["$(rootpath :recovery-bootstrap-engine)"],
     data = [":recovery-bootstrap-engine"],
@@ -4266,6 +4267,7 @@ haskell_binary(
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
         "//replacement/modal_runtime:task-records-lib",
+        "//replacement/root_task:read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

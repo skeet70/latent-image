@@ -1014,6 +1014,10 @@ impl Run<'_> {
     fn step(&mut self, budget: u64, stock_until: Option<u64>, frame: Option<FrameRef>) -> Result<(), String> {
         let (target, until) = match (&self.inputs.schedule, frame) {
             (None, _) | (Some(_), Some(_)) => (self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?, stock_until),
+            // The pad script's steps, which follow the schedule and carry their own times.
+            (Some(Schedule { ticks, .. }), None) if self.points.len() >= ticks.len() && stock_until.is_some() => {
+                (self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?, stock_until)
+            }
             (Some(Schedule { ticks, frames, .. }), None) => {
                 let index = self.points.len();
                 require(frames.get(index).is_some_and(Option::is_none), "the stock route has a frame-aligned press here")?;

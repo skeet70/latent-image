@@ -1,4 +1,4 @@
-use crate::{pool, services::{Placement, Plane, Readout, Reducing, Services, Size}, state::*};
+use crate::{pool, services::{Placement, Plane, Readout, Reducing, Services, Size, Watcher}, state::*};
 use xm1_image_messages::LiveViewOperation;
 
 /// Parts of the live view that stock's code still runs.
@@ -19,10 +19,34 @@ pub trait Unwritten {
     fn feed_second_output(&self);
     /// `0x1035aa0`.
     fn start_focus_window(&self);
-    /// `0x102fc44`.
-    fn paired_second_field(&self);
-    /// `0x10301a4`.
-    fn finish_stop(&self);
+    /// `0x10332ac`.
+    fn finish_press_stop(&self);
+    /// `0x10301a4`, for the movie's phases.
+    fn finish_movie_stop(&self);
+    /// `0x10321b0`.
+    fn stop_contrast(&self);
+    /// `0x1037a60`.
+    fn clear_overlay(&self);
+    /// `0x10393b4`.
+    fn clear_overlay_counts(&self);
+    /// `0xf4ebf0`.
+    fn stop_scene_search(&self);
+    /// `0xf4ec04`.
+    fn reset_scene_search_inputs(&self);
+    /// `0x105182c`.
+    fn stop_scaler_job(&self);
+    /// `0x1035e20`.
+    fn abandon_scaler(&self);
+    /// `0x10369c4`.
+    fn resume_scaler(&self);
+    /// `0x1036518`.
+    fn restart_scaler(&self);
+    /// `0x103c618`.
+    fn reset_process(&self);
+    /// `0x103c91c`.
+    fn prepare_process(&self);
+    /// `0x1042c38`.
+    fn clear_frame_memory(&self);
     /// `0x103743c`.
     fn draw_overlay(&self);
     /// `0x1035f6c`.
@@ -33,6 +57,8 @@ pub trait Unwritten {
     fn place_movie_picture(&self) -> bool;
     /// `0x1031664`.
     fn reduce_movie_frame(&self);
+    /// `0x740b18`.
+    fn release_movie_aperture(&self);
 }
 
 pub struct LiveView<'a, S> {
@@ -53,8 +79,7 @@ pub struct FaceSearch {
     pub skip_once: crate::Shared<u8>,
 }
 
-const STOP_ON_REDUCTION: u16 = 0x800;
-const FRAME: Size = Size { height: 480, width: 640 };
+pub(crate) const FRAME: Size = Size { height: 480, width: 640 };
 
 impl<S: Services + Unwritten> LiveView<'_, S> {
     /// The sensor began a frame's first field. In an interrupt.
@@ -76,12 +101,9 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         match state.phase.get() {
             Phase::STARTING | Phase::RUNNING => {
                 state.rotating.set(1);
-                for buffers in [&state.frame_buffers[..], &state.display_buffers[..]] {
-                    self.services.critical(|| pool::turn(buffers, state.keep_fields.get() == 1, state.first_fields.get(), state.second_fields.get()));
-                }
-                state.rotating.set(0);
+                self.turn_pools();
             }
-            Phase::PAIRED => {}
+            Phase::STOPPING => {}
             _ => return,
         }
         self.services.post_from_interrupt(LiveViewOperation::LiveFrameSecond);
@@ -91,13 +113,9 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     pub fn display_signal(&self) {
         match self.state.phase.get() {
             Phase::STARTING | Phase::RUNNING => {
-                self.turn_display();
-                if self.state.process.get() != Process::C || self.state.process_ready.get() != 0 {
-                    self.place_picture();
-                    self.send_changes();
-                }
+                self.follow_display();
             }
-            Phase::PAIRED => {}
+            Phase::STOPPING => {}
             _ => return,
         }
         self.services.post_from_interrupt(LiveViewOperation::LiveDisplaySignal);
@@ -134,15 +152,14 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         let state = self.state;
         if state.fields.get() == 0 { return; }
         match state.phase.get() {
-            Phase::PAIRED => self.services.paired_second_field(),
+            Phase::STOPPING => self.come_to_rest(),
             phase @ (Phase::STARTING | Phase::RUNNING) => {
-                if state.process.get() == Process::C { self.services.count_process(); }
-                if self.process_due() { self.services.run_process(); }
+                self.advance_process();
                 if phase == Phase::STARTING { state.seconds.set(state.seconds.get().wrapping_add(1)); }
                 self.reduce_newest();
-                if phase == Phase::STARTING && state.seconds.get() == 1 { self.services.start_display_signals(); }
-                if state.second_output.get() == 1 && (state.movie.get() != 1 || state.movie_width.get() == FRAME.width) { self.services.feed_second_output(); }
-                if phase == Phase::STARTING && state.focus_window.get() != 0 && state.scaler_busy.get() == 0 { self.services.start_focus_window(); }
+                if phase == Phase::STARTING && state.seconds.get() == 1 { self.services.start_display_signals(Watcher::Live); }
+                self.fill_second_output();
+                if phase == Phase::STARTING { self.open_focus_window(); }
             }
             _ => {}
         }
@@ -158,7 +175,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
                 self.answer(&state.second_change, &self.callbacks.second_changed);
             }
             Phase::STARTING => {
-                if state.process.get() == Process::C { state.placed.set(1); } else if state.placed.get() != 1 && state.blank.get() != 1 { return; }
+                if state.settings.process.get() == Process::C { state.placed.set(1); } else if state.placed.get() != 1 && state.picture.blank.get() != 1 { return; }
                 if state.contrast.get() == Contrast::STARTED || state.display_ready.get() != 1 { return; }
                 state.phase.set(Phase::RUNNING);
                 self.services.call(self.callbacks.started.get(), 0);
@@ -171,9 +188,9 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         let state = self.state;
         state.reducing.set(0);
         let requests = state.stop_requests.get();
-        if requests & STOP_ON_REDUCTION != 0 {
-            state.stop_requests.set(requests & !STOP_ON_REDUCTION);
-            if requests & !STOP_ON_REDUCTION == 0 { self.services.finish_stop(); }
+        if requests.has(StopRequests::REDUCTION) {
+            state.stop_requests.set(requests.without(StopRequests::REDUCTION));
+            if state.stop_requests.get() == StopRequests::NONE { self.finish_stop(); }
             return;
         }
         if self.overlay_due() { self.services.draw_overlay(); }
@@ -183,13 +200,9 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     }
 
     /// Gives the sensor the buffers and settings of the frame that begins.
-    fn aim_sensor(&self) {
+    pub(crate) fn aim_sensor(&self) {
         let (state, services) = (self.state, &self.services);
-        let given = if state.skip_field.get() == 1 { BufferState::FILLED } else { BufferState::FILLING };
-        let next = |buffers| services.critical(|| pool::next(buffers, state.first_fields.get() > state.second_fields.get().wrapping_add(1), given));
-        let (frame, display) = (next(&state.frame_buffers), next(&state.display_buffers));
-        if state.skip_field.get() == 1 { state.skip_field.set(0); }
-        let (Some((_, frame)), Some((display_index, display))) = (frame, display) else { return };
+        let Some((frame, display_index, display)) = self.next_buffers() else { return };
         if state.size_change.get() == Progress::WANTED {
             self.change_readout(|readout| {
                 (readout.frame, readout.display) = self.picture_sizes();
@@ -199,28 +212,20 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
         self.change_readout(|readout| {
             readout.mode = state.read_mode.get();
-            readout.window = [state.read_window[0].get(), state.read_window[1].get()];
+            readout.window = [state.output.window[0].get(), state.output.window[1].get()];
         });
         self.follow_aperture();
         let (read, shown) = self.change_readout(|readout| {
             services.stamp(readout);
-            readout.output_flags = state.output_flags.get();
+            readout.output_flags = state.picture.output_flags.get();
             (readout.frame, readout.display)
         });
 
-        let mut frame_address = frame.address.get();
-        if frame_address != 0 && read.width == FRAME.width {
-            // A frame of fewer lines lies in the middle of its buffer.
-            frame_address = frame_address.wrapping_add((FRAME.height.wrapping_sub(read.height) >> 1).wrapping_mul(2 * FRAME.width));
-        }
-        services.set_targets(frame_address, display.address.get());
-        frame.width.set(FRAME.width);
-        frame.height.set(FRAME.height);
-        display.width.set(shown.width);
-        display.height.set(shown.height);
+        services.set_targets(first_line(frame, read), display.address.get());
+        note_sizes(frame, display, shown);
         let mode = services.sensor_mode();
         state.sensor_mode.set(mode);
-        if let (Some(time), Some(slot)) = (services.frame_time(mode), state.frame_times.get(display_index)) { slot.set(time); }
+        self.note_frame_time(display_index, mode);
 
         if state.size_change.get() == Progress::SENT {
             state.size_change.set(Progress::IDLE);
@@ -228,24 +233,47 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
     }
 
-    fn picture_sizes(&self) -> (Size, Size) {
-        const DISPLAY: Size = Size { height: 480, width: 720 };
-        const LOW_DISPLAY: Size = Size { height: 405, width: 720 };
+    /// The buffers for the exposure that comes next, the display's with its index.
+    pub(crate) fn next_buffers(&self) -> Option<(&Buffer, usize, &Buffer)> {
+        let (state, services) = (self.state, &self.services);
+        let given = self.given();
+        let next = |buffers| services.critical(|| pool::next(buffers, state.first_fields.get() > state.second_fields.get().wrapping_add(1), given));
+        let (frame, display) = (next(&state.frame_buffers), next(&state.display_buffers));
+        self.end_skip();
+        let ((_, frame), (index, display)) = (frame?, display?);
+        Some((frame, index, display))
+    }
+
+    pub(crate) fn given(&self) -> BufferState { if self.state.skip_field.get() == 1 { BufferState::FILLED } else { BufferState::FILLING } }
+
+    pub(crate) fn end_skip(&self) { if self.state.skip_field.get() == 1 { self.state.skip_field.set(0); } }
+
+    pub(crate) fn note_frame_time(&self, display: usize, mode: SensorMode) {
+        if let (Some(time), Some(slot)) = (self.services.frame_time(mode), self.state.frame_times.get(display)) { slot.set(time); }
+    }
+
+    /// The pools after a second field.
+    pub(crate) fn turn_pools(&self) {
         let state = self.state;
-        match state.frame_size.get() {
-            FrameSize::WIDE_A | FrameSize::WIDE_B => (DISPLAY, DISPLAY),
-            size if size != FrameSize::SMALL_SECOND && state.movie.get() == 1 => match state.record_kind.get() {
-                4 | 8..=10 => (FRAME, DISPLAY),
-                6 => (Size { height: 720, width: 1280 }, LOW_DISPLAY),
-                _ => (Size { height: 1080, width: 1920 }, LOW_DISPLAY),
-            },
-            _ => (Size { height: 426, width: 640 }, DISPLAY),
+        for buffers in [&state.frame_buffers[..], &state.display_buffers[..]] {
+            self.services.critical(|| pool::turn(buffers, state.keep_fields.get() == 1, state.first_fields.get(), state.second_fields.get()));
+        }
+        state.rotating.set(0);
+    }
+
+    /// What the display's signal changes in both views.
+    #[inline(always)]
+    pub(crate) fn follow_display(&self) {
+        self.turn_display();
+        if self.state.settings.process.get() != Process::C || self.state.process_ready.get() != 0 {
+            self.place_picture();
+            self.send_changes();
         }
     }
 
     /// Not inlined: on the interrupt stack the callers' changes must not each hold their 200 bytes at once.
     #[inline(never)]
-    fn change_readout<R>(&self, change: impl FnOnce(&mut Readout) -> R) -> R {
+    pub(crate) fn change_readout<R>(&self, change: impl FnOnce(&mut Readout) -> R) -> R {
         let mut readout = self.services.readout();
         let result = change(&mut readout);
         self.services.set_readout(&readout);
@@ -254,7 +282,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     /// Not inlined, as `change_readout`.
     #[inline(never)]
-    fn follow_aperture(&self) {
+    pub(crate) fn follow_aperture(&self) {
         let services = &self.services;
         let mut exposure = services.exposure();
         exposure.aperture_index = services.aperture_index();
@@ -279,10 +307,10 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         let (state, services) = (self.state, &self.services);
         if let Some(shown) = services.critical(|| state.display_buffers.iter().position(|buffer| buffer.state.get() == BufferState::SHOWN)) {
             state.shown.set(shown as u16);
-            let placed = if state.movie.get() == 0 { services.place(&self.placement(shown)) } else { services.place_movie_picture() };
+            let placed = if state.channel.movie.get() == 0 { services.place(&self.placement(shown)) } else { services.place_movie_picture() };
             state.placed.set(u32::from(placed));
             if state.placements.get() == 0 { state.placements.set(1); }
-            let blank = state.blank.get() == 1;
+            let blank = state.picture.blank.get() == 1;
             if blank { state.placed.set(0); }
             services.set_picture_shown(placed && !blank);
             services.flush_display();
@@ -292,8 +320,8 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     fn send_changes(&self) {
         let (state, services) = (self.state, &self.services);
         if state.second_change.progress.get() == Progress::WANTED {
-            self.change_readout(|readout| readout.output_flags = state.output_flags.get());
-            services.set_picture_shown(state.blank.get() == 1);
+            self.change_readout(|readout| readout.output_flags = state.picture.output_flags.get());
+            services.set_picture_shown(state.picture.blank.get() == 1);
             services.flush_display();
             state.second_change.progress.set(Progress::SENT);
         }
@@ -303,9 +331,9 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     fn placement(&self, shown: usize) -> Placement {
         let state = self.state;
         // Stock's index runs on from the four small buffers into the display's.
-        let skipped = if state.frame_size.get() == FrameSize::SMALL_SECOND { 0 } else { state.small_buffers.len() };
+        let skipped = if state.view.frame_size.get() == FrameSize::SMALL_SECOND { 0 } else { state.small_buffers.len() };
         let (address, height, width) = state.small_buffers.iter().chain(&state.display_buffers).nth(skipped + shown).map_or((0, 0, 0), |buffer| (buffer.address.get(), buffer.height.get(), buffer.width.get()));
-        let margins = match state.aspect.get() {
+        let margins = match state.view.aspect.get() {
             Aspect::SIXTEEN_BY_NINE => [37, 38, 0, 0],
             Aspect::SQUARE => [0, 0, 120, 120],
             _ => [0; 4],
@@ -314,7 +342,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     }
 
     /// Two display signals after a change went out, its asker hears of it.
-    fn answer(&self, change: &Delayed, callback: &crate::Shared<Callback>) {
+    pub(crate) fn answer(&self, change: &Delayed, callback: &crate::Shared<Callback>) {
         if change.progress.get() != Progress::SENT { return; }
         if change.signals.get() == 2 {
             change.progress.set(Progress::IDLE);
@@ -334,11 +362,20 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     /// Whether an extra stage fills the display's buffers.
     fn processed(&self) -> bool {
-        match self.state.process.get() {
+        match self.state.settings.process.get() {
             Process::A | Process::B => !self.services.mode_is_extended(self.state.sensor_mode.get()),
             Process::C | Process::D => true,
             _ => false,
         }
+    }
+
+    pub(crate) fn advance_process(&self) {
+        if self.state.settings.process.get() == Process::C { self.services.count_process(); }
+        if self.process_due() { self.services.run_process(); }
+    }
+
+    pub(crate) fn open_focus_window(&self) {
+        if self.state.focus_window.get() != 0 && self.state.scaler_busy.get() == 0 { self.services.start_focus_window(); }
     }
 
     fn process_due(&self) -> bool {
@@ -346,10 +383,10 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         self.processed() && state.process_running.get() != 1 && state.process_locked.get() != 1 && state.stopping.get() == 0 && state.process_paused.get() == 0
     }
 
-    fn reduce_newest(&self) {
+    pub(crate) fn reduce_newest(&self) {
         let (state, services) = (self.state, &self.services);
-        if state.movie.get() != 0 { return services.reduce_movie_frame(); }
-        if state.reducing.get() == 1 || state.stopping.get() == 1 || matches!(state.record_kind.get(), 8..=10) { return; }
+        if state.channel.movie.get() != 0 { return services.reduce_movie_frame(); }
+        if state.reducing.get() == 1 || state.stopping.get() == 1 || matches!(state.view.record_kind.get(), 8..=10) { return; }
         let Some(source) = services.critical(|| pool::first(&state.frame_buffers, BufferState::NEWEST)) else { return };
         let Some(target) = services.critical(|| pool::begin_reduction(&state.reductions)) else { return };
         let [half, quarter, eighth, sixteenth, small] = &target.addresses;
@@ -363,15 +400,21 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         services.reduce(&reducing);
     }
 
+    pub(crate) fn fill_second_output(&self) {
+        let state = self.state;
+        let wanted = state.second_output.get() == 1 || matches!(state.phase.get(), Phase::METERED_STARTING | Phase::METERED_RUNNING);
+        if wanted && (state.channel.movie.get() != 1 || state.movie_width.get() == FRAME.width) { self.services.feed_second_output(); }
+    }
+
     fn overlay_due(&self) -> bool {
         let state = self.state;
         state.overlay_wanted.get() != 0 && state.stopping.get() == 0 && self.overlay_held.get() == 0
-            && matches!(state.phase.get(), Phase::STARTING | Phase::RUNNING | Phase::SCALED | Phase::SCALED_RUNNING)
+            && matches!(state.phase.get(), Phase::STARTING | Phase::RUNNING | Phase::METERED_STARTING | Phase::METERED_RUNNING)
     }
 
     fn faces_due(&self) -> bool {
-        if self.state.movie.get() != 0 { return false; }
-        let (wanted, running) = (self.state.faces.get() == 1, self.face_search.running.get());
+        if self.state.channel.movie.get() != 0 { return false; }
+        let (wanted, running) = (self.state.channel.faces.get() == 1, self.face_search.running.get());
         if !wanted {
             if running == 1 { self.face_search.skip_once.set(1); }
             return false;
@@ -383,4 +426,18 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
         true
     }
+}
+
+/// Where the first line of a picture of `read`'s size goes: a picture of fewer lines lies in the middle of its buffer.
+pub(crate) fn first_line(frame: &Buffer, read: Size) -> u32 {
+    let address = frame.address.get();
+    if address == 0 || read.width != FRAME.width { return address; }
+    address.wrapping_add((FRAME.height.wrapping_sub(read.height) >> 1).wrapping_mul(2 * FRAME.width))
+}
+
+pub(crate) fn note_sizes(frame: &Buffer, display: &Buffer, shown: Size) {
+    frame.width.set(FRAME.width);
+    frame.height.set(FRAME.height);
+    display.width.set(shown.width);
+    display.height.set(shown.height);
 }

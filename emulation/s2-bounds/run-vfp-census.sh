@@ -24,7 +24,7 @@ sha256sum "$s/NestWalk.hs" "$s/C1Walk.hs" host/firmware/VfpCensus.hs host/firmwa
   "$a/loader-40000.bin" "$a/loader-d0000.bin" >> "$r/inputs.txt"
 for stage in "${stages[@]}"; do sha256sum "${stage#*:}/ffboot.bin" >> "$r/inputs.txt"; done
 for tool in NestWalk C1Walk; do
-  ghc -XGHC2021 -Wall -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+  ghc -XGHC2021 -Wall -O1 -ibazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
     -outputdir "$w/build-$tool" -o "$w/$tool" "$s/$tool.hs" > "$r/build-$tool.log" 2>&1 || { tail -n 30 "$r/build-$tool.log"; exit 1; }
 done
 jq -sce 'map(if type=="array" then . else .carriers end)|add|map({start,bytes,owned_sha256})' \

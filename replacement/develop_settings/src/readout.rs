@@ -1,6 +1,6 @@
-//! What an exposure needs from its readout, and what follows from it, for a picture in P, S, A or M.
+//! What an exposure needs from its readout, and what follows from it, for a picture in P, S, A, M or SR+.
 
-use crate::{conditions::{DarkFrame, Drive, Files}, record::StockData};
+use crate::{conditions::{DarkFrame, Drive, Files}, record::StockData, shot::Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exposure { Picture, DarkFrame }
@@ -42,6 +42,7 @@ impl Lighting { const FLASH: Self = Self(0); }
 /// A picture that has been read out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadPicture {
+    pub scene: Scene,
     pub drive: Drive,
     pub files: Files,
     /// The faces in the picture's list.
@@ -54,6 +55,8 @@ pub struct ReadPicture {
     pub review_waits: bool,
 }
 
+/// Recognised scenes in which red eyes stay.
+const RED_EYES_STAY: [u8; 2] = [0x08, 0x49];
 const FACE_USE: u32 = 0xa440;
 const AFTER_FLASH: u8 = 2;
 const ALWAYS: u8 = 3;
@@ -61,7 +64,7 @@ const ALWAYS: u8 = 3;
 impl ReadPicture {
     /// `0xe75bf8`: whether the picture is searched for red eyes.
     pub fn red_eyes_searched(&self, stock: &impl StockData) -> bool {
-        self.drive == Drive::Single && self.files != Files::Raw && self.red_eye_removal && self.face_detection && self.faces != 0
+        !matches!(self.scene, Scene::Recognised(scene) if RED_EYES_STAY.contains(&scene.code())) && self.drive == Drive::Single && self.files != Files::Raw && self.red_eye_removal && self.face_detection && self.faces != 0
             && match stock.configured(FACE_USE) { AFTER_FLASH => self.lighting == Lighting::FLASH, ALWAYS => true, _ => false }
     }
 
