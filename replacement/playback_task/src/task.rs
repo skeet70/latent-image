@@ -69,6 +69,7 @@ pub enum Verdict {
 pub enum Notice {
     PreviewShown(Tag),
     Done(Tag),
+    CannotDisplay(Tag),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub trait Port {
 
     fn start_scaler(&mut self, start: Start, request: &ScaleRequest) -> Result<(), Refused>;
     fn start_turn(&mut self, start: Start, request: &ScaleRequest) -> Result<(), Refused>;
+    fn drawing_result(&self, device: Device) -> Result<(), DeviceError>;
     fn release_drawing(&mut self, device: Device);
     fn abort_drawing(&mut self, device: Device);
     fn complete(&mut self, edge: &EdgeCompletion);
@@ -112,6 +114,9 @@ pub trait Port {
     fn show(&mut self, buffer: BusAddress);
     fn notify(&mut self, notice: Notice);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceError;
 
 /// The device did not take the request and is free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,7 +339,8 @@ impl Task {
     fn report(&mut self, report: Report, port: &mut impl Port) {
         match report {
             Report::Shown { picture, image: Image::Preview, .. } if picture == self.picture => port.notify(Notice::PreviewShown(self.tag)),
-            Report::Shown { picture, .. } | Report::CannotDisplay(picture, _) if picture == self.picture => port.notify(Notice::Done(self.tag)),
+            Report::Shown { picture, .. } if picture == self.picture => port.notify(Notice::Done(self.tag)),
+            Report::CannotDisplay(picture, _) if picture == self.picture => port.notify(Notice::CannotDisplay(self.tag)),
             Report::Left => self.seat = Seat::Stock,
             _ => {}
         }
@@ -433,7 +439,11 @@ impl Task {
                 }
             }
             Message::Drawn(start) => {
-                if let Some(Drawing { request, device, .. }) = self.drawing.take_if(|drawing| drawing.start == start) {
+                if let Some(Drawing { request, device, .. }) = self.drawing.filter(|drawing| drawing.start == start) {
+                    if port.drawing_result(device).is_err() {
+                        return Some(Event::Answer(request, Answer::LimitReached));
+                    }
+                    self.drawing = None;
                     port.release_drawing(device);
                     return Some(Event::Answer(request, Answer::Drawn));
                 }

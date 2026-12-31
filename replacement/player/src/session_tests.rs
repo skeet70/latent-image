@@ -211,6 +211,7 @@ fn a_photo_that_cannot_be_read_after_its_preview_is_reported_and_the_next_one_wo
     camera.command(Command::Show(PictureId(1)));
     camera.until(|action| matches!(action, Action::Decode(_, _, Image::Photo, _)));
     camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(PictureId(1), Failure::Read(ReadFailure::NoCard)));
     camera.command(Command::Show(PictureId(2)));
     camera.settle();
@@ -329,6 +330,7 @@ fn a_damaged_picture_is_reported_and_the_next_one_works() {
     camera.command(Command::Show(FIRST));
     camera.until(is_photo_decode);
     camera.answer(Answer::Decoded(Err(DecodeFailure::Damaged)));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Decode(DecodeFailure::Damaged)));
     camera.command(Command::Show(SECOND));
     camera.settle();
@@ -341,7 +343,8 @@ fn a_picture_larger_than_the_decoder_s_memory_is_never_decoded() {
     camera.command(Command::Show(FIRST));
     let huge = Size::new(8000, 6000);
     camera.answer(Answer::Read(Ok(Header { photo: decoded(huge, huge), ..header() })));
-    assert!(camera.request.is_none());
+    assert!(!camera.request.as_ref().is_some_and(is_decode));
+    camera.settle();
     assert!(matches!(camera.last(), Report::CannotDisplay(FIRST, Failure::Request(_))));
 }
 
@@ -350,6 +353,7 @@ fn a_card_pulled_during_a_read_is_reported() {
     let mut camera = Camera::new();
     camera.command(Command::Show(FIRST));
     camera.answer(Answer::Read(Err(ReadFailure::NoCard)));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Read(ReadFailure::NoCard)));
 }
 
@@ -361,6 +365,7 @@ fn a_silent_decoder_that_resets_is_used_again() {
     camera.answer(Answer::LimitReached);
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Decoder))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::NoAnswer(Device::Decoder)));
     camera.command(Command::Show(FIRST));
     camera.settle();
@@ -374,6 +379,7 @@ fn camera_with_lost_decoder() -> Camera {
     camera.answer(Answer::LimitReached);
     camera.answer(Answer::Reset(Err(Lost)));
     assert!(camera.reports.contains(&Report::DeviceLost(Device::Decoder)));
+    camera.settle();
     camera
 }
 
@@ -382,7 +388,8 @@ fn a_lost_decoder_gets_no_further_request() {
     let mut camera = camera_with_lost_decoder();
     camera.command(Command::Show(SECOND));
     camera.answer(Answer::Read(Ok(header())));
-    assert!(camera.request.is_none());
+    assert!(!camera.request.as_ref().is_some_and(is_decode));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(SECOND, Failure::Unusable(Device::Decoder)));
 }
 
@@ -402,6 +409,7 @@ fn a_silent_scaler_is_reset() {
     camera.answer(Answer::LimitReached);
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Scaler))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::NoAnswer(Device::Scaler)));
 }
 
@@ -453,6 +461,7 @@ fn a_card_pulled_between_two_pieces_frees_the_waiting_decoder() {
     camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Decoder))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Read(ReadFailure::NoCard)));
 }
 

@@ -1,4 +1,4 @@
-use crate::{DecodeRequest, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
 use std::collections::VecDeque;
 use xm1_player::border::Frame;
 use xm1_player::pieces::PieceKind;
@@ -27,6 +27,7 @@ struct Devices {
     file_open: bool,
     decoder: bool,
     drawing: Option<Device>,
+    drawing_fails: bool,
     decoded: Vec<(u32, BusAddress, u32)>,
     shown: Vec<BusAddress>,
     notices: Vec<Notice>,
@@ -137,6 +138,10 @@ impl Port for Devices {
         unreachable!("the photo is upright")
     }
 
+    fn drawing_result(&self, _: Device) -> Result<(), DeviceError> {
+        if self.drawing_fails { Err(DeviceError) } else { Ok(()) }
+    }
+
     fn release_drawing(&mut self, device: Device) {
         assert_eq!(self.drawing.take(), Some(device));
     }
@@ -171,6 +176,7 @@ impl Camera {
             file_open: false,
             decoder: false,
             drawing: None,
+            drawing_fails: false,
             decoded: vec![],
             shown: vec![],
             notices: vec![],
@@ -214,6 +220,10 @@ impl Camera {
 
     fn settle(&mut self) {
         while self.step() {}
+    }
+
+    fn failed(&self, tag: u32) -> bool {
+        self.port.notices.last() == Some(&Notice::CannotDisplay(Tag(tag)))
     }
 
     fn done(&self, tag: u32) -> bool {
@@ -295,7 +305,8 @@ fn a_card_pulled_at_any_step_ends_on_a_notice_and_the_next_picture_works() {
                 camera.message(message);
             }
         }
-        assert!(camera.done(1), "{at}: {:?}", camera.port.notices);
+        let only_closing = at == 2 || at == 6;
+        assert!(if only_closing { camera.done(1) } else { camera.failed(1) }, "{at}: {:?}", camera.port.notices);
         camera.choose(2);
         camera.message(SHOW(2));
         camera.settle();
@@ -324,7 +335,7 @@ fn a_silent_device_ends_on_a_notice_and_the_next_picture_works() {
             }
             camera.message(end.unwrap_or(message));
         }
-        assert!(camera.done(1), "{silent}");
+        assert!(camera.failed(1), "{silent}");
         camera.choose(2);
         camera.message(SHOW(2));
         for _ in 0..4 {
@@ -335,6 +346,21 @@ fn a_silent_device_ends_on_a_notice_and_the_next_picture_works() {
         assert!(camera.done(2), "{silent}");
         assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(2))).count(), 1);
     }
+}
+
+#[test]
+fn a_device_that_reports_an_error_ends_on_a_notice_and_the_next_picture_works() {
+    let mut camera = Camera::new();
+    camera.port.drawing_fails = true;
+    camera.choose(1);
+    camera.message(SHOW(1));
+    camera.settle();
+    assert!(camera.failed(1), "{:?}", camera.port.notices);
+    camera.port.drawing_fails = false;
+    camera.choose(2);
+    camera.message(SHOW(2));
+    camera.settle();
+    assert!(camera.done(2));
 }
 
 #[test]

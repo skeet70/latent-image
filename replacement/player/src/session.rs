@@ -192,6 +192,8 @@ enum Work {
 enum Subject {
     Nothing,
     Picture { id: PictureId, header: Option<Header>, decoded: bool, zoom: Option<Zoom> },
+    /// The display is blanked before the failure is reported.
+    Failed { id: PictureId, failure: Failure },
     /// `cell` is `None` while the page is still blank.
     Page { cell: Option<usize>, header: Option<Header> },
 }
@@ -325,7 +327,7 @@ impl Player {
             Command::Output(display) => {
                 self.display = display;
                 self.wanted = match (self.wanted, self.subject) {
-                    (Wanted::Nothing, Subject::Picture { id, .. }) => Wanted::Picture(id),
+                    (Wanted::Nothing, Subject::Picture { id, .. } | Subject::Failed { id, .. }) => Wanted::Picture(id),
                     (Wanted::Nothing, Subject::Page { .. }) => Wanted::Page,
                     (Wanted::Zoom(_), Subject::Picture { id, .. }) => Wanted::Picture(id),
                     (wanted, _) => wanted,
@@ -429,9 +431,13 @@ impl Player {
         }
     }
 
-    #[inline(never)]
     fn start_page(&mut self, actions: &mut Actions) {
         self.subject = Subject::Page { cell: None, header: None };
+        self.draw_blank(actions);
+    }
+
+    #[inline(never)]
+    fn draw_blank(&mut self, actions: &mut Actions) {
         let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
         self.draw_step(Image::Preview, &blank, 0, actions);
     }
@@ -469,7 +475,7 @@ impl Player {
     fn picture(&self) -> Option<PictureId> {
         match self.subject {
             Subject::Nothing => None,
-            Subject::Picture { id, .. } => Some(id),
+            Subject::Picture { id, .. } | Subject::Failed { id, .. } => Some(id),
             Subject::Page { cell, .. } => self.cell(cell?).map(|(picture, _)| picture),
         }
     }
@@ -489,7 +495,11 @@ impl Player {
                     self.next_cell(cell, actions);
                 }
             }
-            _ => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
+            _ if failure == Failure::Display => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
+            _ => {
+                self.subject = Subject::Failed { id: picture, failure };
+                self.draw_blank(actions);
+            }
         }
     }
 
@@ -611,7 +621,7 @@ impl Player {
 
     fn header(&self) -> Option<Header> {
         match self.subject {
-            Subject::Nothing => None,
+            Subject::Nothing | Subject::Failed { .. } => None,
             Subject::Picture { header, .. } | Subject::Page { header, .. } => header,
         }
     }
@@ -676,6 +686,7 @@ impl Player {
         self.work = Work::Idle;
         match self.subject {
             Subject::Picture { id, zoom, .. } => actions.push(Action::Report(Report::Shown { picture: id, image, zoom })),
+            Subject::Failed { id, failure } => actions.push(Action::Report(Report::CannotDisplay(id, failure))),
             _ => actions.push(Action::Report(Report::PageShown)),
         }
         let photo_follows = image == Image::Preview && matches!(self.subject, Subject::Picture { .. });

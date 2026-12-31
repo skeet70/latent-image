@@ -1,6 +1,6 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
-use crate::{DecodeRequest, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
+use crate::{DecodeRequest, DeviceError, FileAnswer, FileHandle, Message, Notice, Port, Refused, Start, Tag, Task, Verdict, View};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_player::border::Frame;
@@ -43,6 +43,7 @@ unsafe extern "C" {
     fn player_copy_acquire() -> i32;
     fn player_copy_configure(words: *const [u32; 6]) -> i32;
     fn player_copy_start();
+    fn player_copy_result() -> u32;
     fn player_copy_abort();
     fn player_copy_release();
 
@@ -367,6 +368,14 @@ impl Port for Services {
         Ok(())
     }
 
+    fn drawing_result(&self, device: Device) -> Result<(), DeviceError> {
+        const FINISHED: u32 = 1;
+        match device {
+            Device::CopyEngine if unsafe { player_copy_result() } > FINISHED => Err(DeviceError),
+            _ => Ok(()),
+        }
+    }
+
     fn release_drawing(&mut self, device: Device) {
         unsafe {
             player_timer_cancel(self.timer);
@@ -414,6 +423,7 @@ impl Port for Services {
         let (code, tag) = match notice {
             Notice::PreviewShown(tag) => (0x820, tag),
             Notice::Done(tag) => (0x816, tag),
+            Notice::CannotDisplay(tag) => (0x90a, tag),
         };
         let mut packet = Packet([0; 19]);
         packet.0[0] = code;

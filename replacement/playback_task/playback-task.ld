@@ -24,6 +24,7 @@ player_scaler_release = 0x006df0c4;
 player_copy_acquire = 0x00da9824;
 player_copy_configure = 0x00da9914;
 player_copy_start = 0x00da98f4;
+player_copy_result = 0x00da9a60;
 player_copy_abort = 0x00da9868;
 player_copy_release = 0x00da9854;
 player_show = 0x01232274;
