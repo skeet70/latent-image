@@ -115,3 +115,5 @@
 104	root	1	0x400	cold-start-up-sd.json	0x69cdf8
 84	DRAW	14	0x400	cold-ui-measure-sd.json	-
 84	DRAW	14	0x400	cold-ui-measure-control-sd.json	-
+99	lswatch	4	0xc00	cold-lens-watch-sd.json	0x6c5924
+100	lensdata	5	0xc00	cold-lens-data-sd.json	0x6c08ac

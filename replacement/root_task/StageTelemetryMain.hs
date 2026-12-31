@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -3207,17 +3207,24 @@ stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath 
     pure ([], changes)) bootPath sysPath twinPath
 
 -- | A stage's report, its unit, the unit's stock image as the parent and the twin hold it, and the reports of the stages
--- the parent must come from, or `DomainBOwned`: KD3b in the parent itself.
+-- the parent must come from, or what the parent itself must hold: `DomainBOwned` KD3b, `LensDeadline` a fault path that
+-- stops a lens at its due tick and stays on.
 data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [Need]
 
-data Need = Report FilePath | DomainBOwned
+data Need = Report FilePath | DomainBOwned | LensDeadline
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldSerialExchange, coldLensWatch, coldLensLink, coldLensData, coldLensRequests, coldLensControl, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
 coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock [Report "cold-kernel-wrappers-sd.json"]
 coldSerialPort = ColdUnit "cold-serial-port-sd.json" InPlace.serialPort (const sameStock) []
+coldSerialExchange = ColdUnit "cold-serial-exchange-sd.json" InPlace.serialExchange (const sameStock) []
+coldLensWatch = ColdUnit "cold-lens-watch-sd.json" InPlace.lensWatch (const sameStock) [Report "cold-serial-exchange-sd.json"]
+coldLensLink = ColdUnit "cold-lens-link-sd.json" InPlace.lensLink (const sameStock) [Report "cold-lens-watch-sd.json"]
+coldLensData = ColdUnit "cold-lens-data-sd.json" InPlace.lensData (const sameStock) [Report "cold-lens-link-sd.json"]
+coldLensRequests = ColdUnit "cold-lens-requests-sd.json" InPlace.lensRequests (const sameStock) [Report "cold-lens-data-sd.json"]
+coldLensControl = ColdUnit "cold-lens-control-sd.json" InPlace.lensControl (const sameStock) [Report "cold-lens-requests-sd.json", LensDeadline]
 coldInput = ColdUnit "cold-input-sd.json" InPlace.input (const sameStock) []
 coldClocks = ColdUnit "cold-clocks-sd.json" InPlace.clocks (const sameStock) []
 coldAdc = ColdUnit "cold-adc-sd.json" InPlace.adc (const sameStock) []
@@ -3248,7 +3255,7 @@ sameStock :: B.ByteString -> Either String InPlace.Stock
 sameStock stock = Right (InPlace.Stock stock stock)
 
 -- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
--- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
+-- @rootPrefix@, whose lens policy the result keeps.
 stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUnit unit = stageColdUnitWith unit [] (const (Right []))
 
@@ -3271,9 +3278,11 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   forM_ needs $ \need -> case need of
     Report report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
     DomainBOwned -> checked (DomainB.domainBOwned parent)
-  root <- rootBody rootPrefix
+    LensDeadline -> H.ensure (SwitchOff.holdsLimits parent) "the parent holds no fault path with its limits, which has to stop a lens"
+  (policy, root) <- rootBody rootPrefix
+  admitsLens policy receipts parent
   H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
-    "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
+    "no receipt of the parent or of an image it was staged from names the given Root image"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
   either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentStock stock) parent)
   let inLoader = InPlace.unitImage unit `elem` [InPlace.LoaderA, InPlace.LoaderB]
@@ -3282,10 +3291,12 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
       -- A loader's addresses are small numbers, which data holds too.
       pointers = if inLoader then [] else InPlace.strayPointers unit parent
       names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
+      unread = InPlace.unreadNames unit parent
+  H.ensure (null unread) ("the parent still reaches what only the replaced code may: " ++ sites unread)
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
   H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
-  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
+  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= (policy == Lens.LensAbsentOnlyImage), "lens_by_layer" .= (policy == Lens.LensByLayerImage)] ++ placedFields placed ++ fields)
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
 -- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the lock wait that counts before the tick start too,
@@ -3354,16 +3365,25 @@ stageColdUnitUpdate reportName unit image4Path oldPath newPath bootPath sysPath 
         (InPlace.keepsStock [(InPlace.placedStart p, InPlace.placedStock p) | p <- placed] parent)
       InPlace.placeOver placed parent) bootPath sysPath twinPath
 
--- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
-rootBody :: FilePath -> IO B.ByteString
+-- | What an image must hold below a Root that posts to an attached lens: the units through which every order to the lens
+-- goes, with the travel's limits, and a fault path that stops a lens at its due tick.
+admitsLens :: Lens.LensPolicy -> [(FilePath, B.ByteString)] -> B.ByteString -> IO ()
+admitsLens policy receipts parent = when (policy == Lens.LensByLayerImage) $ do
+  forM_ ["serial-exchange", "lens-watch", "lens-link", "lens-data", "lens-requests", "lens-control"] $ \unit -> do
+    let report = "cold-" ++ unit ++ "-sd.json"
+    H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the Root drives an attached lens, and the parent has no " ++ report ++ " in its lineage")
+  H.ensure (SwitchOff.holdsLimits parent) "the Root drives an attached lens, and the parent holds no fault path that stops it"
+
+-- | The Root image a link prefix names, with its lens policy. Refused: a link with neither of the two camera policies.
+rootBody :: FilePath -> IO (Lens.LensPolicy, B.ByteString)
 rootBody prefix = do
   flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
   symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
   [start, end] <- forM ["__root_start", "__root_end"] $ \name -> F.symbolAddress <$> checked (F.lookupSymbol symbols name)
   let image = B.take (fromIntegral (end - start)) flat
   policy <- checked (Lens.lensPolicy start image [Lens.Marker (F.symbolName s) (F.symbolAddress s) (F.symbolSize s) | s <- symbols])
-  H.ensure (policy == Lens.LensAbsentOnlyImage) "the Root image is not lens_absent_only"
-  pure image
+  H.ensure (policy `elem` [Lens.LensAbsentOnlyImage, Lens.LensByLayerImage]) "the Root image is neither lens_absent_only nor one that drives through the lens layer"
+  pure (policy, image)
 
 -- | A stage receipt's image, its parent and the body it placed.
 data Receipt = Receipt String String (Maybe String)
@@ -4398,6 +4418,12 @@ main = getArgs >>= \args -> case args of
     stageColdPeerStart loader (oldA, oldB) (newA, newB) elf root parentBoot parentSys twin
   ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldSerialPort image4 elf root parentBoot parentSys twin
+  ["cold-serial-exchange", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldSerialExchange image4 elf root parentBoot parentSys twin
+  ["cold-lens-watch", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldLensWatch image4 elf root parentBoot parentSys twin
+  ["cold-lens-link", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldLensLink image4 elf root parentBoot parentSys twin
+  ["cold-lens-data", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldLensData image4 elf root parentBoot parentSys twin
+  ["cold-lens-requests", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldLensRequests image4 elf root parentBoot parentSys twin
+  ["cold-lens-control", image4, elf, root, parentBoot, parentSys, twin] -> stageColdUnit coldLensControl image4 elf root parentBoot parentSys twin
   ["cold-input", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldInput image4 elf root parentBoot parentSys twin
   ["cold-clocks", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4553,7 +4579,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-serial-exchange | cold-lens-watch | cold-lens-link | cold-lens-data | cold-lens-requests | cold-lens-control | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-clock-chip-sets-date CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

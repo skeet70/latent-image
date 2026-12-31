@@ -1,7 +1,7 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
-  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, replacedChanges, Armed (..), armedFaultChanges, armedTerminalChanges
+  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, replacedChanges, holdsLimits, Armed (..), armedFaultChanges, armedTerminalChanges
   ) where
 
 import Control.Monad (forM_, unless)
@@ -181,6 +181,10 @@ replacedChanges linked old oldState idle parent = do
   (occupied, changes) <- overIdleParkChanges linked idle base
   let words' = M.fromList [(changeAddress c, changeNew c) | c <- changes] `M.union` M.fromList before
   pure (changes, (occupied, [Change at (wordAt parent at) word | (at, word) <- M.toList words', word /= wordAt parent at]))
+
+-- | Whether the image holds a path with its limits, `xm1_witness_limits::STAGED`.
+holdsLimits :: B.ByteString -> Bool
+holdsLimits boot = B.length boot >= 0xb287f8 && wordAt boot 0xb287e4 == 0x534d494c
 
 withWords :: B.ByteString -> [(Word32, Word32)] -> B.ByteString
 withWords image = B.concat . go 0 . sortOn fst

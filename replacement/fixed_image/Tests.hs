@@ -69,6 +69,13 @@ main = do
   check "unmarked body admits no lens post" (policyOf [unrelated] == Right NoLensAdmission)
   check "emulator marker stamps emulator_only" (policyOf [unrelated, emulatorMarker] == Right EmulatorOnlyImage)
   check "lens-absent marker stamps lens_absent_only" (policyOf [absentMarker, unrelated] == Right LensAbsentOnlyImage)
+  let layerMarker at = Marker "XM1_LENS_BY_LAYER" (markerBase + at) 4
+      absentOff = Marker "XM1_LENS_ABSENT_ONLY" markerBase 4
+  check "a lens-absent link with the layer's marker off" (policyOf [absentMarker, layerMarker 0] == Right LensAbsentOnlyImage)
+  check "a link that drives an attached lens" (policyOf [absentOff, layerMarker 8] == Right LensByLayerImage)
+  check "both lens markers on refused" (isLeft (policyOf [absentMarker, layerMarker 8]))
+  check "both lens markers off refused" (isLeft (policyOf [absentOff, layerMarker 0]))
+  check "the layer's marker alone refused" (isLeft (policyOf [layerMarker 8]))
   check "both markers refused" (isLeft (policyOf [emulatorMarker, absentMarker]))
   check "repeated lens-absent marker refused" (isLeft (policyOf [absentMarker, absentMarker]))
   check "lens-absent marker word 0 refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" markerBase 4]))

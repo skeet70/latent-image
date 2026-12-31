@@ -26,6 +26,12 @@ module Replacement.RootTask.InPlace
   , timeServices
   , taskCreation
   , serialPort
+  , serialExchange
+  , lensWatch
+  , lensLink
+  , lensData
+  , lensRequests
+  , lensControl
   , input
   , clocks
   , adc
@@ -56,6 +62,7 @@ module Replacement.RootTask.InPlace
   , unitHeldStock
   , strayBranches
   , strayPointers
+  , unreadNames
   , stateNames
   , excluded
   , stagedFrom
@@ -207,12 +214,12 @@ stockBase Image5 = 0xbf1a00
 
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
--- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
--- hold none of @unitExcludes@.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch]}
+-- are the words that name its code past its entries, or read as a branch there, and stay: site and address. @unitUnread@ is
+-- stock code and tables that only the replaced code called or read. The parent may hold none of @unitExcludes@.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers, unitUnread :: [(Word32, Word32)], unitExcludes :: [Branch]}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitUnread = [], unitExcludes = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -221,6 +228,51 @@ timeServices = bare
   , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
   , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628]
   , unitPointers = [(0xd686cc, 0x69b660)] }
+
+-- | The ports' DMA exchange (`//replacement/serial_port:exchange-image`).
+serialExchange :: Unit
+serialExchange = bare
+  { unitCode = [(0x64c61c, 0x64d1f0)]
+  , unitEntries = [0x64c61c]
+  , unitUnread = [(0x7a22c4, 0x7a22d4)]
+  , unitPointers = [(0x64a37c, 0x64c784), (0x64a6a0, 0x64cd50)] }
+
+-- | The lens's supply, attachment and polling, task `0x63` (`//replacement/lens_watch:in-place-image`).
+lensWatch :: Unit
+lensWatch = bare
+  { unitCode = [(0x6c1858, 0x6c5a7c)]
+  , unitEntries = [0x6c2c08, 0x6c4ba4, 0x6c4bec, 0x6c4c24, 0x6c4c44, 0x6c4c68, 0x6c5768, 0x6c5808, 0x6c5870, 0x6c58d8, 0x6c5924, 0x6c59ac, 0x6c59ec, 0x6c5a54]
+  , unitUnread = [(0x7cd1a4, 0x7cd33c)]
+  , unitPointers = [(0x7a60f8, 0x6c2424), (0xb85d7c, 0x6c1eb0), (0xb88d6c, 0x6c4e94), (0x1090704, 0x6c4a80), (0x1093d90, 0x6c2880), (0x10c42a4, 0x6c4784)] }
+
+-- | The link to the lens, task `0x62`, with its driver (`//replacement/lens_link:in-place-image`).
+lensLink :: Unit
+lensLink = bare
+  { unitCode = [(0x6b7e38, 0x6b92cc), (0x6b94a0, 0x6b9f30), (0x6bda74, 0x6bf944)]
+  , unitEntries = [0x6b8194, 0x6b8284, 0x6b83b4, 0x6b94a0, 0x6b9c68]
+  , unitUnread = [(0x7cbe00, 0x7cbe9c), (0x7ccae0, 0x7cd15c)]
+  , unitPointers = [(0x7b9180, 0x7cce00), (0x7c9f80, 0x7ccfb0), (0x1089634, 0x6bed74)] }
+
+-- | The load of a lens's profile, task `0x64` (`//replacement/lens_data:in-place-image`).
+lensData :: Unit
+lensData = bare
+  { unitCode = [(0x6bf944, 0x6c0948), (0x6c1444, 0x6c149c), (0x6c1630, 0x6c176c), (0x6c6abc, 0x6c6b08)]
+  , unitEntries = [0x6c08ac, 0x6c1444, 0x6c1630, 0x6c16bc, 0x6c6abc]
+  , unitUnread = [(0x6c0a90, 0x6c0b48), (0x6c0c98, 0x6c13f0)]
+  , unitPointers = [(0x7d64fc, 0x6c0074), (0x7d69a8, 0x6c003c), (0x7e4c04, 0x6c00c4), (0x7e5658, 0x6c005c), (0x802e14, 0x6c074c), (0x803d68, 0x6c0048), (0xaec97c, 0x6c0048), (0xd691a8, 0x6c006c), (0x107017c, 0x6c006c), (0x1183dbc, 0x6c0064)] }
+
+-- | The questions and orders to the lens (`//replacement/lens_requests:in-place-image`).
+lensRequests :: Unit
+lensRequests = bare
+  { unitCode = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00), (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bce18), (0x6bceb8, 0x6bd334), (0x6bd45c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)]
+  , unitEntries = [0x6b9f30, 0x6ba3d8, 0x6ba44c, 0x6ba648, 0x6bad28, 0x6bafa0, 0x6bb050, 0x6bb128, 0x6bb53c, 0x6bbdc0, 0x6bbe60, 0x6bbfa0, 0x6bc050, 0x6bc0f8, 0x6bc184, 0x6bc538, 0x6bc61c, 0x6bc798, 0x6bc838, 0x6bc8d8, 0x6bca18, 0x6bcb44, 0x6bcbec, 0x6bcc78, 0x6bcd04, 0x6bcd90, 0x6bceb8, 0x6bcf44, 0x6bcfd0, 0x6bd088, 0x6bd140, 0x6bd1f8, 0x6bd2a8, 0x6bd45c, 0x6bd4e8, 0x6bd5b4, 0x6bd680, 0x6bd71c, 0x6bd8d0, 0x6bd934]
+  , unitUnread = [(0x6c0c98, 0x6c13f0)] }
+
+-- | What moves in the lens, with its limits (`//replacement/lens_control:in-place-image`).
+lensControl :: Unit
+lensControl = bare
+  { unitCode = [(0x75f078, 0x75f954), (0x75fcd0, 0x75fdf0), (0x762888, 0x764a24), (0x764a3c, 0x765544), (0x765bbc, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76a348), (0x76a3d8, 0x76b3ac), (0x76b3cc, 0x76b4ec), (0x76b50c, 0x76b544), (0x76b564, 0x76b8e0), (0x76b900, 0x76b9d8), (0x76b9f8, 0x76c16c), (0x76c188, 0x76c360), (0x76c39c, 0x76ceb4)]
+  , unitEntries = [0x75f078, 0x75f1e4, 0x75f300, 0x75f3f4, 0x75f4ec, 0x75f680, 0x75f728, 0x75f7a8, 0x75fcd0, 0x766228, 0x76631c, 0x76a1d8, 0x76a1ec, 0x76a20c, 0x76a224, 0x76a244, 0x76a258, 0x76a270, 0x76a290, 0x76a2b0, 0x76a2c8, 0x76a2dc, 0x76a2f8, 0x76a310, 0x76a328, 0x76a3d8, 0x76a42c, 0x76a490, 0x76a4a8, 0x76a5fc, 0x76a768, 0x76aab8, 0x76ac60, 0x76af94, 0x76b00c, 0x76b2d8, 0x76b3cc, 0x76b45c, 0x76b494, 0x76b4b4, 0x76b50c, 0x76b564, 0x76b8b4, 0x76b900, 0x76b9ac, 0x76b9f8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c318, 0x76c328, 0x76c338, 0x76c39c, 0x76c51c, 0x76c8f4, 0x76ca68, 0x76cbf0] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
@@ -447,8 +499,8 @@ strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayBranches unit boot =
   [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
   , Just target <- [branchTarget at (wordAt boot at)]
-  , inUnit target, target `notElem` unitEntries unit, (at, target) `notElem` unitPointers unit ]
-  where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+  , inUnit target, target `notElem` unitEntries unit, (at, target) `notElem` unitPointers unit, not (within (unitUnread unit) at) ]
+  where inUnit = within (unitCode unit)
 
 -- | What the image does at a branch of @unitExcludes@: site and effect.
 excluded :: Unit -> B.ByteString -> [(Word32, String)]
@@ -487,8 +539,18 @@ strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
   , named <- word : take 1 (addressPairs boot base at word)
-  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit ]
-  where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit, not (within (unitUnread unit) at) ]
+  where inCode = within (unitCode unit)
+
+-- | What outside the unit and its @unitUnread@ calls or names a place in the latter: site and address.
+unreadNames :: Unit -> B.ByteString -> [(Word32, Word32)]
+unreadNames unit boot =
+  [ (at, named) | not (null (unitUnread unit)), (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (within (unitCode unit ++ unitUnread unit) at)
+  , let word = wordAt boot at, named <- word : maybe id (:) (branchTarget at word) (take 1 (addressPairs boot base at word))
+  , within (unitUnread unit) named, (at, named) `notElem` unitPointers unit ]
+
+within :: [(Word32, Word32)] -> Word32 -> Bool
+within extents a = any (\(from, to) -> a >= from && a < to) extents
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
 -- parent's and its mark.
