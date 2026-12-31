@@ -3,7 +3,7 @@
 //! AUTO, the ISP unit's statistics grids and windows. Each operation names the session it was
 //! handed; another session is logged and the operation proceeds.
 
-use crate::driver::{check_session, refuse, Client, Event, Fault, Isp, Operation, Refusal, Register, SessionId, Unit};
+use crate::driver::{change, check_session, refuse, Client, Event, Fault, Isp, Operation, Refusal, Register, SessionId, Unit};
 
 const UNIT: Unit = Unit::Auto;
 
@@ -42,17 +42,14 @@ pub fn set_selectors<I: Isp>(isp: &mut I, caller: Caller, selectors: Selectors) 
     begin(isp, caller, SET_SELECTORS);
     let [first, second, third, fourth] = selectors.fields.map(u32::from);
     let fields = first & 7 | (second & 7) << 3 | (third & 3) << 8 | (fourth & 3) << 12;
-    let word = read(isp, SELECTORS) & 0xffff_ccc0 | fields;
-    write(isp, SELECTORS, word);
+    change(isp, Register::Auto(SELECTORS), |word| word & 0xffff_ccc0 | fields);
     let source = match selectors.source {
         Source::First => 0,
         Source::Second => 1,
         Source::Third => 2,
     };
-    let word = read(isp, SOURCE) & !3 | source;
-    write(isp, SOURCE, word);
-    let word = read(isp, SOURCE_ENABLE) & !1 | u32::from(selectors.source_enabled);
-    write(isp, SOURCE_ENABLE, word);
+    change(isp, Register::Auto(SOURCE), |word| word & !3 | source);
+    change(isp, Register::Auto(SOURCE_ENABLE), |word| word & !1 | u32::from(selectors.source_enabled));
 }
 
 /// One dimension of a grid: its start, 1..=16 blocks and a block size of 1..=512.
