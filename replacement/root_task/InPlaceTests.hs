@@ -89,7 +89,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitShares = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -125,7 +125,8 @@ main = do
   let pair at low high = applyChanges wide [Change at 0 low, Change (at + 4) 0 0xe1a00000, Change (at + 8) 0 high]
   check "another unit's name for the state is found by both addresses, in a word and in a pair"
     ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
-      == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []] )
+      == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []]
+      && null (stateNames unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c)) )
   check "another unit's pair that names code past the entries is found"
     ( map (strayPointers unit) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
       == [[(0xaf0008, 0x61c40c)], [], []] )

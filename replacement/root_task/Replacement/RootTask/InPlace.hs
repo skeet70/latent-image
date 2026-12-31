@@ -206,11 +206,11 @@ stockBase Image5 = 0xbf1a00
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
 -- are the words that name its code past its entries, or read as a branch there, and stay: site and address.
--- @unitTables@ are extents whose words may all do so. The parent may hold none of @unitExcludes@.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers, unitTables :: [(Word32, Word32)], unitExcludes :: [Branch]}
+-- @unitTables@ are extents whose words may all do so. @unitShares@ are the words of its state that code outside it names. The parent may hold none of @unitExcludes@.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries, unitShares :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers, unitTables :: [(Word32, Word32)], unitExcludes :: [Branch]}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitShares = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -276,6 +276,7 @@ clockChip :: Unit
 clockChip = bare
   { unitCode = [(0x656788, 0x656a34), (0x6a5634, 0x6a59b8), (0x6a59bc, 0x6a6124)]
   , unitState = [(0x89f814, 0x89f830)]
+  , unitShares = [0x89f824, 0x89f828] -- the start status for the journal, and the bus's completion flags
   , unitEntries = [ 0x656788, 0x6568ec, 0x6a5634, 0x6a564c, 0x6a5664, 0x6a567c, 0x6a5694, 0x6a56ac, 0x6a56dc, 0x6a570c, 0x6a5724, 0x6a5920, 0x6a59bc, 0x6a5be8
                   , 0x6a5c08, 0x6a5ce8, 0x6a5ed0, 0x6a5ff0, 0x6a602c, 0x6a6050, 0x6a6074, 0x6a60b4 ]
   , unitPointers = [(0xaf049c, 0x6a5c90), (0xaf04ac, 0x6a5b34), (0xaf0e5c, 0x6a5c90), (0xaf0e6c, 0x6a5b34), (0xaf0f1c, 0x6a5c00)] }
@@ -285,7 +286,7 @@ clockChip = bare
 lamps :: Unit
 lamps = bare
   { unitCode = [(0x69c77c, 0x69c9f8), (0x6a4660, 0x6a5634)]
-  , unitState = [(0x916560, 0x916624)]
+  , unitState = [(0x916560, 0x9165b0)]
   , unitEntries = [0x6a4c20, 0x6a4c94, 0x6a4d84, 0x6a561c]
   , unitPointers = [(0x7c96e8 + 56 * row + 8, 0x69c77c) | row <- [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13]]
       ++ zip [0x828538, 0x82853c ..] [0x6a4a8c, 0x6a4a70, 0x6a4a54, 0x6a4a38, 0x6a4a1c, 0x6a4a1c]
@@ -477,7 +478,7 @@ branchTarget at word
   where field = word .&. 0xffffff
 
 -- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
--- state by its cached or uncached address: site and address.
+-- state past @unitShares@ by its cached or uncached address: site and address.
 stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
 stateNames unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
@@ -485,7 +486,7 @@ stateNames unit boot =
   where
     inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
-    inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
+    inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit) && uncached a `notElem` map uncached (unitShares unit)
 
 -- | The addresses an A32 @movt@ in the image at @base@ makes with each @movw@ to its register in the 16 words before it, the
 -- nearest first. None for another word.

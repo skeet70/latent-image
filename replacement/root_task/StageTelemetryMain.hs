@@ -11,7 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
+import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
@@ -3281,10 +3281,10 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       -- A loader's addresses are small numbers, which data holds too.
       pointers = if inLoader then [] else InPlace.strayPointers unit parent
-      names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
+      names = InPlace.stateNames unit parent
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
-  H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
+  H.ensure (null names) ("the parent names the unit's state: " ++ sites names)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 

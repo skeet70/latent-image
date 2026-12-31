@@ -375,7 +375,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
+      "expected_sha256": "0f801ccb66de8c382c1e06efef1b40e779f795d17ba5dd09f21df90dccf59dff"
     },
     {
       "id": "//replacement/clock_chip:in-place-sets-clock-image",
@@ -403,7 +403,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "2abd067820affa2205bf5d8bbe700c92573cbf484c01a09e2e67f226b26d2551"
+      "expected_sha256": "3e32b2a8c7e7b508f35c33aefc3f31d0ac7ed78525d65e06efa435c4530cc8cb"
     },
     {
       "id": "//replacement/clocks:in-place-image",
