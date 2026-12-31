@@ -1355,7 +1355,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         eprintln!("injected SD faults: {faults:?}");
         machine.inject_read_faults(faults)?;
     }
-    // `XM1_SCANOUT_SD_WRITE_FAULTS=FIRST:COUNT:TIMES` fails the next TIMES writes that touch those sectors.
+    // `XM1_SCANOUT_SD_WRITE_FAULTS=FIRST:COUNT:TIMES[:silent]` fails the next TIMES writes that touch those sectors.
     if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_WRITE_FAULTS") {
         let fault = spec.parse::<fujimod_xm1::sd_host::WriteFault>()?;
         eprintln!("injected SD write fault: {fault:?}");
