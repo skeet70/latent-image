@@ -7,7 +7,6 @@ xm1_stock_current_task = 0x723cb8;
 xm1_stock_send = 0x72503c;
 xm1_stock_sensor_mode = 0xedb590;
 xm1_stock_mode_is_extended = 0xef6884;
-xm1_stock_frame_time = 0x1005f60;
 xm1_stock_get_readout = 0xed8b10;
 xm1_stock_set_readout = 0xed8b6c;
 xm1_stock_stamp_readout = 0xedb51c;
@@ -36,7 +35,7 @@ xm1_stock_step_scaler = 0x1035f6c;
 xm1_stock_search_faces = 0x1030ed4;
 xm1_stock_live_state = 0x16fec34;
 xm1_stock_live_callbacks = 0x16fe9bc;
-xm1_stock_overlay_held = 0x1703734;
+xm1_stock_overlay_held = 0x17037cc;
 xm1_stock_face_search = 0x170332c;
 
 SECTIONS

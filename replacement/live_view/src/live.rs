@@ -34,7 +34,7 @@ pub trait Unwritten {
 pub struct LiveView<'a, S> {
     pub state: &'a State,
     pub callbacks: &'a Callbacks,
-    /// Not 0 while an overlay is held back: stock's word at `0x1703734`.
+    /// Not 0 while an overlay is held back: stock's word at `0x17037cc`.
     pub overlay_held: &'a crate::Shared<u32>,
     /// The face search's two flags at `0x170332c`.
     pub face_search: &'a FaceSearch,

@@ -19,10 +19,6 @@ const RAM_BYTES: usize = 0x2000000;
 const ALIAS: u32 = 0x40000000;
 const SHARED: (u32, usize) = (0x5ff00000, 0x100000);
 const DEVICES: (u32, usize) = (0xff000000, 0x1000000);
-/// A boot ROM routine that stock's overlay drawing calls; here it returns at once.
-const ROM_CALL: u32 = 0xfeb00020;
-/// The controls of the picture transform's channels, whose bit 0 says that a channel is at rest.
-const TRANSFORM_CONTROLS: [u32; 3] = [0xfff12000, 0xfff13000, 0xfff14000];
 const OWNED: (u32, usize) = (0x7000000, 0x40000);
 const END: u32 = 0x60000000;
 const CALLBACK: u32 = 0x60000100;
@@ -152,7 +148,7 @@ const CONTROLLER: [u32; 8] = [0x16995b8, 0x16995bc, 0x1699548, 0x1699558, 0x1699
 const CALLBACKS: [u32; 4] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04];
 /// The aperture position that the lens last reported. Without a lens it is 0.
 const APERTURE: u32 = 0x942b84;
-const HELD: u32 = 0x1703734;
+const HELD: u32 = 0x17037cc;
 const FACE_SEARCH: (u32, u32) = (0x170332c, 0x1703336);
 const BUFFER_STATES: [u32; 8] = [0, 1, 2, 3, 5, 6, 13, 27];
 const REDUCTION_STATES: [u32; 4] = [0, 13, 21, 23];
@@ -197,7 +193,7 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     if dice.below(3) == 0 { poke(STATE + 0x4bb0, &(dice.of(&[0, 1, 0x800, 0x801]) as u16).to_le_bytes()); }
     for callback in CALLBACKS { poke(callback, &dice.of(&[0, CALLBACK, CALLBACK]).to_le_bytes()); }
     poke(CALLBACKS[0], &CALLBACK.to_le_bytes());
-    if dice.below(3) == 0 { poke(HELD, &dice.of(&[0, 1]).to_le_bytes()); }
+    if dice.below(2) == 0 { poke(HELD, &dice.of(&[0, 0, 1]).to_le_bytes()); }
     poke(FACE_SEARCH.0, &dice.of(&[0, 1, 2]).to_le_bytes());
     poke(FACE_SEARCH.1, &[dice.below(2) as u8]);
     event.before = before;
@@ -220,10 +216,8 @@ impl Context {
 
 unsafe fn load(offset: u64, _: u32, data: *mut c_void) -> u64 {
     let (_, state, _) = unsafe { Context::of(data) };
-    let address = DEVICES.0 + offset as u32;
-    let value = u32::from(TRANSFORM_CONTROLS.contains(&address));
-    state.effects.push(Effect::Register { address, write: false, value });
-    u64::from(value)
+    state.effects.push(Effect::Register { address: DEVICES.0 + offset as u32, write: false, value: 0 });
+    0
 }
 unsafe fn store(offset: u64, _: u32, value: u64, data: *mut c_void) {
     let (_, state, _) = unsafe { Context::of(data) };
@@ -282,7 +276,6 @@ impl<'a> Guest<'a> {
         cpu.map_zeroed(u64::from(SHARED.0), SHARED.1, 7)?;
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
         cpu.map_zeroed(u64::from(OWNED.0), OWNED.1, 7)?;
-        cpu.map_zeroed(u64::from(ROM_CALL & !0xfff), 0x1000, 7)?;
         for (address, bytes) in inputs.stock.iter().chain(&inputs.recording.memory) { cpu.write_memory(u64::from(*address), bytes)?; }
         if owned {
             let link = inputs.link.as_ref().ok_or("no owned link")?;
@@ -290,7 +283,7 @@ impl<'a> Guest<'a> {
         }
         if let Some(Mutation { address, word, .. }) = mutation { put(&*cpu, address, &[word])?; }
         let services = Service::ALL.into_iter().collect::<BTreeMap<_, _>>();
-        for entry in services.keys().chain([&END, &ROM_CALL]) { put(&*cpu, *entry, &[RETURN])?; }
+        for entry in services.keys().chain([&END]) { put(&*cpu, *entry, &[RETURN])?; }
         let context = Box::new(Context { cpu: &raw const *cpu, state: UnsafeCell::default(), services });
         let data = (&raw const *context).cast_mut().cast::<c_void>();
         unsafe {
