@@ -1,8 +1,7 @@
 # What may name a place where an image puts code over traps. A stage refuses everything else.
-# Sites from start to end, exclusive; what they name: an address, any, or code; the reason. A pointer that nothing uses any more is
-# listed for itself. In a range marked code, which is Thumb code of ours, only the constants it loads and its register pairs count.
+# Sites from start to end, exclusive; what they name: an address or any; the reason. A pointer that nothing uses any more is
+# listed for itself. A row for `linked` is for a value anywhere in our own links, whose code moves with every build.
 # start	end	names	reason
-0xb3e000	0xbd14a0	code	text of the owned Root
 0xf1277c	0xf128f8	any	action table of state machine 12: only the dispatcher at 0xefca6c reads it, and nothing enters that
 0x78211c	0x782120	0xfa0254	text
 0x7a7940	0x7a7944	0xf35000	a value for the register named before it
@@ -16,10 +15,10 @@
 0x7ea308	0x7ea30c	0xf6bd48	a table of signed 16-bit numbers
 0x8167c0	0x8167c4	0xfa00f0	a table of 16-bit numbers
 0x85840c	0x858410	0x12e109c	a table of bytes
-0xb3e000	0xbd14a0	0x456a0	an offset in the recording state
-0xb3e000	0xbd14a0	0x45694	an offset in the recording state
-0xb3e000	0xbd14a0	0x45688	an offset in the recording state
-0xbd14a0	0xbe45d8	0x12e13d0	a table in the data of the owned Root
+linked	linked	0x456a0	an offset in the recording state
+linked	linked	0x45694	an offset in the recording state
+linked	linked	0x45688	an offset in the recording state
+linked	linked	0x12e13d0	a table in the data of the owned Root
 0xbf4684	0xbf4688	0x12e8480	upper half of the double 1000000.0
 0xd69358	0xd6935c	0xfa00f8	a table of 16-bit numbers
 0xe3dd80	0xe3dd84	0x12e0104	a table of 16-bit numbers

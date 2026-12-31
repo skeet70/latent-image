@@ -149,6 +149,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":kernel-numbers",
+        ":address-names",
         ":place-words",
         ":ui-units",
         ":switch-off",
@@ -443,11 +444,27 @@ haskell_binary(
 )
 
 haskell_library(
+    name = "address-names",
+    srcs = ["Replacement/RootTask/AddressNames.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_test(
+    name = "address-names-tests",
+    srcs = ["AddressNamesTests.hs"],
+    main_file = "AddressNamesTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":address-names", "//host:base", "//host:bytestring", "//host/firmware:bank-allowlist"],
+)
+
+haskell_library(
     name = "place-words",
     srcs = ["Replacement/RootTask/PlaceWords.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":in-place", ":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers"],
+    deps = [":address-names", ":in-place", ":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers"],
 )
 
 haskell_test(
@@ -457,7 +474,7 @@ haskell_test(
     data = ["place-words.tsv"],
     main_file = "PlaceWordsTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":place-words", "//host:base", "//host:bytestring"],
+    deps = [":address-names", ":place-words", "//host:base", "//host:bytestring", "//host/firmware:bank-allowlist"],
 )
 
 haskell_test(
@@ -554,6 +571,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":address-names",
         ":nand-guards",
         ":witness-placement",
         "//host:base",
@@ -628,6 +646,7 @@ haskell_test(
     data = _IN_PLACE_UNITS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":address-names",
         ":in-place",
         ":nand-guards",
         "//host:base",

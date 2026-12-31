@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (filterM, foldM, forM, forM_, unless)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -37,6 +37,7 @@ import qualified Replacement.PlainOverlay.Unit as Overlay
 import qualified Replacement.PropertyService.Artifact as Property
 import qualified Replacement.PropertyService.Placement as Property
 import qualified Replacement.Record5Staging as Record5
+import qualified Replacement.RootTask.AddressNames as Names
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.DomainB as DomainB
@@ -71,10 +72,10 @@ import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
 import qualified Replacement.Witness.HeldLoops as HeldLoops
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
@@ -3279,6 +3280,7 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   parent <- H.readRegular 0x2000000 bootPath
   twin <- H.readRegular 0x2000000 twinPath
   receipts <- parentLineage (takeDirectory bootPath)
+  links <- map snd <$> knownLinks bootPath
   forM_ (InPlace.excluded unit parent) $ \(at, does) -> H.failH ("the parent's branch at 0x" ++ showHex at (" " ++ does))
   forM_ needs $ \need -> case need of
     Report report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
@@ -3291,11 +3293,11 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
   either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentStock stock) parent)
   let inLoader = InPlace.unitImage unit `elem` [InPlace.LoaderA, InPlace.LoaderB]
-      strays = InPlace.strayBranches unit parent
+      strays = InPlace.strayBranches unit links parent
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       -- A loader's addresses are small numbers, which data holds too.
-      pointers = if inLoader then [] else InPlace.strayPointers unit parent
-      names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
+      pointers = if inLoader then [] else InPlace.strayPointers unit links parent
+      names = InPlace.stateNames unit links parent \\ InPlace.stateNames unit [] twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
   H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
@@ -4209,7 +4211,8 @@ withFields value _ = value
 -- | Writes FFBOOT and FFSYS to the work directory and the reports to the work and result directories. Each of the two
 -- also gets `lineage/`: the parent FFBOOT's directory's `*-sd.json` reports other than the stock-role twin's
 -- (`stock-role-*`), named by their digest's first 16 hex digits and the report name, and the files of that
--- directory's `lineage/`.
+-- directory's `lineage/`. The work directory gets `links/` too: the parent's links and this command's, of each of which
+-- @boot@ holds at least half.
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
@@ -4219,7 +4222,8 @@ writeColdStage parentBoot sys boot reports = do
       refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
   H.ensure (null refused) (unlines refused)
   accepted <- checked . PlaceWords.parseRows =<< readFile "replacement/root_task/place-words.tsv"
-  let stray = PlaceWords.refusals accepted parent boot
+  links <- knownLinks parentBoot
+  let stray = PlaceWords.refusals accepted (map snd links) parent boot
   H.ensure (null stray) (unlines stray)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
@@ -4230,10 +4234,23 @@ writeColdStage parentBoot sys boot reports = do
   lineage <- parentLineage (takeDirectory parentBoot)
   B.writeFile (work </> "ffboot.bin") boot
   B.writeFile (work </> "ffsys.bin") sys
+  createDirectoryIfMissing False (work </> "links")
+  forM_ (M.toList (M.fromList [(sha bytes, bytes) | (bytes, link) <- links, Names.mostlyHeld boot link])) $ \(digest, bytes) -> B.writeFile (work </> "links" </> take 16 digest <.> "elf") bytes
   forM_ [work, result] $ \directory -> do
     mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode (withUnread value) <> "\n")) reports
     createDirectoryIfMissing False (directory </> "lineage")
     mapM_ (\(name, bytes) -> B.writeFile (directory </> "lineage" </> name) bytes) lineage
+
+-- | The ELF files in `links/` beside an FFBOOT, and those among this command's arguments, each a file or a prefix of one.
+knownLinks :: FilePath -> IO [(B.ByteString, Names.Link)]
+knownLinks bootPath = do
+  let beside = takeDirectory bootPath </> "links"
+      link path = (\bytes -> (,) bytes . Names.readLink <$> E.parseElf bytes) <$> H.readRegular 0x4000000 path
+  present <- doesDirectoryExist beside
+  names <- if present then filter ((== ".elf") . takeExtension) . sort <$> listDirectory beside else pure []
+  arguments <- getArgs
+  given <- filterM doesFileExist (arguments ++ map (<.> "elf") arguments)
+  (++) <$> forM names (\name -> link (beside </> name) >>= checked) <*> (rights <$> mapM link given)
 
 parentLineage :: FilePath -> IO [(FilePath, B.ByteString)]
 parentLineage directory = do
