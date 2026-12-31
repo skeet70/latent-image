@@ -369,12 +369,23 @@ fn a_command_before_the_last_answer_has_gone_halts() {
 }
 
 #[test]
+fn a_program_that_starts_while_an_old_answer_waits_gets_a_new_session() {
+    for left_behind in [command(0x1004, 9, &[]), command(0x1009, 9, &[1]), command(0x100a, 9, &[1]), command(0x1003, 9, &[])] {
+        let mut bench = Bench::open();
+        bench.packet(&left_behind);
+        bench.transaction = 0;
+        assert_eq!(bench.ask(0x1002, &[2]).code, 0x2001);
+        assert_eq!(bench.ask(0x1004, &[]).code, 0x2001);
+    }
+}
+
+#[test]
 fn a_cancel_keeps_the_session_and_a_reset_ends_it() {
     let mut bench = Bench::open();
     bench.packet(&command(0x1009, 9, &[1]));
-    bench.session.broken_off(Some(Transaction(8)));
+    assert!(!bench.session.broken_off(Some(Transaction(8))));
     assert_ne!(bench.session.sent(&mut bench.to), Step::Nothing);
-    bench.session.broken_off(Some(Transaction(9)));
+    assert!(bench.session.broken_off(Some(Transaction(9))));
     assert_eq!(bench.session.sent(&mut bench.to), Step::Nothing);
     assert_eq!(bench.ask(0x1004, &[]).code, 0x2001);
     bench.session.broken_off(None);

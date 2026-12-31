@@ -199,7 +199,7 @@ pub enum Step {
     Nothing,
     /// The front of the buffer goes to the computer.
     Send { bytes: usize },
-    /// Get ready, make the list, then `opened`.
+    /// Drop what is on its way to the computer, get ready, make the list, then `opened`.
     Open,
     /// Go back to live view, and send the front of the buffer.
     Close { bytes: usize },
@@ -281,15 +281,18 @@ impl Session {
     }
 
     /// The computer broke off, or the bus went. A session survives only a cancel.
-    pub fn broken_off(&mut self, cancelled: Option<Transaction>) {
+    ///
+    /// `false`: the cancelled transaction is not the last one, and what is under way goes on.
+    pub fn broken_off(&mut self, cancelled: Option<Transaction>) -> bool {
         match cancelled {
-            Some(transaction) if transaction != self.transaction => {}
+            Some(transaction) if transaction != self.transaction => return false,
             Some(_) => {
                 self.phase = Phase::Idle;
                 self.unwanted = None;
             }
             None => *self = Self::new(),
         }
+        true
     }
 
     /// `packet` came on the bulk endpoint, whose packets have `longest` bytes.
@@ -309,6 +312,11 @@ impl Session {
             }
         }
         match head.and_then(|head| head.command(packet)) {
+            // The program that waited for the last answer is gone. Halted, libgphoto2 2.5.34 loses 8 seconds before it resets.
+            Some(command) if self.phase != Phase::Idle && command.code == Operation::OpenSession as u16 => {
+                *self = Self::new();
+                self.command(&command, camera, battery, card, to)
+            }
             Some(command) if self.phase == Phase::Idle => {
                 self.bad_packets = 0;
                 self.command(&command, camera, battery, card, to)

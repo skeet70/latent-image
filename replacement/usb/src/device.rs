@@ -152,7 +152,7 @@ pub enum TransferState {
 }
 
 impl TransferState {
-    const fn code(self) -> u16 {
+    pub const fn code(self) -> u16 {
         match self {
             Self::Ready => 0x2001,
             Self::Busy => 0x2019,
