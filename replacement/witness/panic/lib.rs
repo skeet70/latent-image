@@ -66,6 +66,7 @@ pub enum Unit {
     Television = 0x36,
     Calendar = 0x37,
     KeySounds = 0x38,
+    MovieMachine = 0x3f,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

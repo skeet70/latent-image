@@ -1,0 +1,158 @@
+{
+  "unit": "movie_machine",
+  "summary": "The handlers of the recording task's machine that records a clip, in stock's table.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "movie_machine-01",
+      "shim": "The handlers in `src/entries.rs`, by their words in stock's table at `0xe6bc28`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's machine of the recording task, at 0xe83104",
+      "owned": "partly",
+      "removal": "the owned recording task runs the machine",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/movie_machine:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_movie_machine_requested",
+            "xm1_movie_machine_status_then_pictures",
+            "xm1_movie_machine_status_then_stop",
+            "xm1_movie_machine_ended",
+            "xm1_movie_machine_view_runs",
+            "xm1_movie_machine_view_runs_at_the_end",
+            "xm1_movie_machine_arrived",
+            "xm1_movie_machine_arrived_at_the_end",
+            "xm1_movie_machine_started",
+            "xm1_movie_machine_started_at_the_end",
+            "xm1_movie_machine_coded",
+            "xm1_movie_machine_coded_at_the_end",
+            "xm1_movie_machine_rest_then_empty",
+            "xm1_movie_machine_stopped",
+            "xm1_movie_machine_closed",
+            "xm1_movie_machine_emptied",
+            "xm1_movie_machine_view_has_stopped",
+            "xm1_movie_machine_view_is_asked_to_end",
+            "xm1_movie_machine_last_view",
+            "xm1_movie_machine_numbered",
+            "xm1_movie_machine_status_then_rest"
+          ],
+          "contract": "replacement/movie_machine/in-place.ld",
+          "requirement": "The result is 1 when the clip has ended, otherwise 0."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "movie_machine-02",
+      "shim": "The requests in `src/requests.rs` and the writer's answers in `src/answers.rs`, at their stock addresses",
+      "kind": "stock-ABI export",
+      "other_side": "stock's shot control at 0xdddecc, 0xdddf48 and 0xdddf6c, and the clip writer",
+      "owned": "partly",
+      "removal": "the owned shot control and clip writer call them as Rust",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/movie_machine:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_movie_begin",
+            "xm1_movie_end",
+            "xm1_movie_end_from_inside",
+            "xm1_movie_answer_closed",
+            "xm1_movie_answer_stopped",
+            "xm1_movie_answer_coded",
+            "xm1_movie_answer_opened",
+            "xm1_movie_answer_started"
+          ],
+          "contract": "replacement/movie_machine/in-place.ld",
+          "requirement": "Each sends one message to the recording task."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "movie_machine-03",
+      "shim": "The calls in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "kernel 0x723a14, 0x723cb8, 0x72503c, the recording task's functions in 0xe4e744 to 0xef97f4, the clip writer's entries in 0x11d886c to 0x11d8b78, and 0x72d334, 0x11d5850, 0x11db3bc, 0x11dbe40",
+      "owned": "partly",
+      "removal": "the owned recording task, image path and clip writer give these as Rust",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/movie_machine:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_11d5850",
+            "xm1_stock_all_is_marked",
+            "xm1_stock_ask_exposure",
+            "xm1_stock_ask_for_pictures",
+            "xm1_stock_ask_view",
+            "xm1_stock_buffers_are_done",
+            "xm1_stock_clear_marks",
+            "xm1_stock_clear_picture_settings",
+            "xm1_stock_clear_tags",
+            "xm1_stock_copy_message",
+            "xm1_stock_e6dff8",
+            "xm1_stock_e6e014",
+            "xm1_stock_e87404",
+            "xm1_stock_end_other_work",
+            "xm1_stock_fill_tags",
+            "xm1_stock_forget_work",
+            "xm1_stock_frame_place",
+            "xm1_stock_is_empty",
+            "xm1_stock_is_first_picture",
+            "xm1_stock_limit_was_reached",
+            "xm1_stock_mark",
+            "xm1_stock_no_notice",
+            "xm1_stock_no_notice_text",
+            "xm1_stock_open_work",
+            "xm1_stock_post",
+            "xm1_stock_post_failed",
+            "xm1_stock_prepare_view",
+            "xm1_stock_prepare_writer",
+            "xm1_stock_recording_task",
+            "xm1_stock_release_buffer",
+            "xm1_stock_request_empty",
+            "xm1_stock_request_rest",
+            "xm1_stock_select_work",
+            "xm1_stock_selected_view",
+            "xm1_stock_set_ending",
+            "xm1_stock_set_priority",
+            "xm1_stock_settings",
+            "xm1_stock_stop",
+            "xm1_stock_stop_view",
+            "xm1_stock_take_recording_post",
+            "xm1_stock_this_task",
+            "xm1_stock_use_view",
+            "xm1_stock_was_last_picture",
+            "xm1_stock_watch_work",
+            "xm1_stock_writer_close",
+            "xm1_stock_writer_code",
+            "xm1_stock_writer_open",
+            "xm1_stock_writer_start",
+            "xm1_stock_writer_stop",
+            "xm1_stock_writer_thumbnail"
+          ],
+          "contract": "replacement/movie_machine/in-place.ld",
+          "requirement": "Each entry at its stock address."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 //! Stock functions in Unicorn, over a copy of the camera's memory.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 type ReadDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, *mut c_void) -> u64;
@@ -27,6 +28,7 @@ unsafe extern "C" {
     fn uc_reg_write(engine: *mut c_void, register: c_int, value: *const c_void) -> c_int;
     fn uc_reg_read(engine: *mut c_void, register: c_int, value: *mut c_void) -> c_int;
     fn uc_emu_start(engine: *mut c_void, begin: u64, until: u64, microseconds: u64, instructions: usize) -> c_int;
+    fn uc_hook_add(engine: *mut c_void, hook: *mut usize, kind: c_int, callback: *const c_void, data: *mut c_void, begin: u64, end: u64, ...) -> c_int;
     fn uc_strerror(error: c_int) -> *const c_char;
 }
 
@@ -35,6 +37,7 @@ const LR: c_int = 10;
 const PC: c_int = 11;
 const SP: c_int = 12;
 const R0: c_int = 66;
+const HOOK_CODE: c_int = 4;
 
 /// Reaching it ends a call.
 pub(crate) const RETURN: u32 = 0x03ff_fff0;
@@ -70,10 +73,51 @@ pub(crate) struct Suspended {
     stack: u32,
 }
 
+/// A function that Rust stands in for. The machine is a second name of the one that has the hook.
+struct Callee {
+    machine: ManuallyDrop<Stock>,
+    result: fn(&Stock) -> u32,
+}
+
+/// Which of a machine's instructions have run.
+#[derive(Default)]
+pub(crate) struct Coverage {
+    ranges: Vec<(u32, u32)>,
+    run: BTreeSet<u32>,
+}
+
+impl Coverage {
+    /// First and last instruction of each stretch.
+    pub(crate) fn not_run(&self) -> Vec<(u32, u32)> {
+        let mut stretches: Vec<(u32, u32)> = Vec::new();
+        for at in self.ranges.iter().flat_map(|&(begin, end)| (begin..end).step_by(4)).filter(|at| !self.run.contains(at)) {
+            match stretches.last_mut() {
+                Some((_, last)) if *last + 4 == at => *last = at,
+                _ => stretches.push((at, at)),
+            }
+        }
+        stretches
+    }
+}
+
 pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
+    callees: Vec<Box<Callee>>,
+    pub(crate) coverage: Rc<RefCell<Coverage>>,
+}
+
+unsafe extern "C" fn enter_callee(_: *mut c_void, _: u64, _: u32, callee: *mut c_void) {
+    let callee = unsafe { &*callee.cast::<Callee>() };
+    let result = (callee.result)(&callee.machine);
+    for (register, value) in [(R0, result), (R0 + 1, !1), (R0 + 2, !2), (R0 + 3, !3), (R0 + 12, !12)] {
+        callee.machine.set(register, value);
+    }
+}
+
+unsafe extern "C" fn cover(_: *mut c_void, address: u64, _: u32, coverage: *mut c_void) {
+    unsafe { &*coverage.cast::<RefCell<Coverage>>() }.borrow_mut().run.insert(address as u32);
 }
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
@@ -97,7 +141,7 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), callees: Vec::new(), coverage: Rc::default() };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
@@ -134,6 +178,34 @@ impl Stock {
 
     pub fn take_writes(&self) -> Vec<DeviceWrite> {
         std::mem::take(&mut self.devices.borrow_mut().writes)
+    }
+
+    /// The function then is `result`, and leaves nothing else in the registers that a call may change.
+    pub fn stand_in(&mut self, function: u32, result: fn(&Stock) -> u32) {
+        self.write_words(function, &[0xe12f_ff1e]);
+        let machine = Stock { engine: self.engine, devices: self.devices.clone(), pages: Vec::new(), callees: Vec::new(), coverage: self.coverage.clone() };
+        let callee = Box::new(Callee { machine: ManuallyDrop::new(machine), result });
+        self.hook(function, function, enter_callee as *const c_void, (&raw const *callee).cast_mut().cast());
+        self.callees.push(callee);
+    }
+
+    /// The argument of the call that a stand-in answers.
+    pub fn argument(&self, index: u32) -> u32 {
+        match index {
+            0..4 => self.get(R0 + index as c_int),
+            _ => self.words(self.get(SP) + 4 * (index - 4), 1)[0],
+        }
+    }
+
+    /// [`crate::run_placed`] names the instructions of stock's `[begin, end)` that no case has run.
+    pub fn follow(&self, begin: u32, end: u32) {
+        self.coverage.borrow_mut().ranges.push((begin, end));
+        self.hook(begin, end - 4, cover as *const c_void, Rc::as_ptr(&self.coverage).cast_mut().cast());
+    }
+
+    fn hook(&self, begin: u32, end: u32, callback: *const c_void, data: *mut c_void) {
+        let mut hook = 0;
+        sound(unsafe { uc_hook_add(self.engine, &mut hook, HOOK_CODE, callback, data, begin.into(), end.into()) });
     }
 
     /// The function then only stores its first argument at `register`.

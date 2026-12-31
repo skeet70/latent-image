@@ -47,6 +47,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
 | `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
 | `//replacement/key_sounds:in-place-image` | Production | key_sounds | 1 | reported |
+| `//replacement/movie_machine:in-place-image` | Production | movie_machine | 3 | reported |
 | `//replacement/lamps:in-place-image` | Production | lamps | 2 | reported |
 | `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 | reported |
 | `//replacement/loader_orchestration:loader-a-orchestration-image` | Production | loader_orchestration | 3 | reported |
@@ -886,6 +887,18 @@ Classification: `module`. [Declarations](modal_runtime/shims.json).
 | `rb_modal_dispatch` export | C-ABI bridge between two owned units | power_lifecycle | yes | power links the dispatch crate directly and both sides compare with stock in one image | required | unestablished | `//host/firmware:bank-modal-elf-00c40000` (Export, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 1 symbols, 0 definite references); reference-only: `rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image; `//replacement/saclac:render-s2` (Export, 1 symbols, 0 definite references) |
 | `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue | callback registry for guest words | the retained prehook `0xd0cc68` and stock action/transition callbacks | no | every callback is owned | required | unestablished | `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 2 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 2 symbols, 0 definite references); reference-only: `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned; `//replacement/saclac:render-s2` (RetainedEntry, 2 symbols, 0 definite references) |
 | `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services | trampoline into retained stock | stock modal and bank services | no | those services are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); reference-only: `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned; `//replacement/saclac:render-s2` (Import, 4 symbols, 0 definite references) |
+
+## movie_machine
+
+The handlers of the recording task's machine that records a clip, in stock's table.
+
+Classification: `linked`. [Declarations](movie_machine/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The handlers in `src/entries.rs`, by their words in stock's table at `0xe6bc28` | stock-ABI export | stock's machine of the recording task, at 0xe83104 | partly | the owned recording task runs the machine | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 21 symbols, 0 definite references) |
+| The requests in `src/requests.rs` and the writer's answers in `src/answers.rs`, at their stock addresses | stock-ABI export | stock's shot control at 0xdddecc, 0xdddf48 and 0xdddf6c, and the clip writer | partly | the owned shot control and clip writer call them as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 8 symbols, 0 definite references) |
+| The calls in `src/stock.rs` | trampoline into retained stock | kernel 0x723a14, 0x723cb8, 0x72503c, the recording task's functions in 0xe4e744 to 0xef97f4, the clip writer's entries in 0x11d886c to 0x11d8b78, and 0x72d334, 0x11d5850, 0x11db3bc, 0x11dbe40 | partly | the owned recording task, image path and clip writer give these as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Import, 50 symbols, 0 definite references) |
 
 ## owned_menu
 

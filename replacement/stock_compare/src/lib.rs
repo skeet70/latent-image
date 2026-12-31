@@ -3,11 +3,13 @@
 mod stock;
 pub mod task;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::process::ExitCode;
+use std::rc::Rc;
 
-use stock::{Suspended, RETURN};
+use stock::{Coverage, Suspended, RETURN};
 pub use stock::{DeviceWrite, Fault, Stock};
 
 pub struct Random(u64);
@@ -59,7 +61,7 @@ pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -
     run_checks(checks, seed, wanted, |check| {
         let mut stock = Stock::new(&memory);
         prepare(&mut stock);
-        move |random| check(random, &stock)
+        (stock.coverage.clone(), move |random: &mut Random| check(random, &stock))
     })
 }
 
@@ -77,7 +79,7 @@ pub fn run_placed<Refusal: Debug>(checks: &[PlacedCheck<Refusal>], prepare: fn(&
         owned.place(&elf);
         prepare(&mut stock);
         prepare(&mut owned);
-        move |random| check(random, &stock, &owned)
+        (stock.coverage.clone(), move |random: &mut Random| check(random, &stock, &owned))
     })
 }
 
@@ -85,7 +87,7 @@ fn run_checks<Compare: Copy, Refusal: Debug, Run: FnMut(&mut Random) -> Case<Ref
     checks: &[(&'static str, Compare, u32)],
     seed: &str,
     wanted: &[String],
-    mut machine: impl FnMut(Compare) -> Run,
+    mut machine: impl FnMut(Compare) -> (Rc<RefCell<Coverage>>, Run),
 ) -> ExitCode {
     let seed: u64 = seed.parse().expect("SEED is a number");
     let wanted: BTreeMap<&str, u32> =
@@ -99,7 +101,7 @@ fn run_checks<Compare: Copy, Refusal: Debug, Run: FnMut(&mut Random) -> Case<Ref
             continue;
         }
         let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let mut run = machine(check);
+        let (coverage, mut run) = machine(check);
         let (mut equal, mut refused, mut both, mut wrong) = (0, 0, 0, 0);
         for _ in 0..count {
             let case = run(&mut random);
@@ -117,6 +119,11 @@ fn run_checks<Compare: Copy, Refusal: Debug, Run: FnMut(&mut Random) -> Case<Ref
         }
         println!("{name}: {count} cases, {equal} equal, {wrong} different, {both} refused by both, {refused} refused only by ours");
         different += wrong;
+        let not_run = coverage.borrow().not_run();
+        if !not_run.is_empty() {
+            println!("{name}: no case reached stock's {not_run:x?}");
+            different += 1;
+        }
     }
     ExitCode::from(u8::from(different != 0))
 }

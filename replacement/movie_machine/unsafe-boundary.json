@@ -1,0 +1,12 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The functions of stock's that the handlers call, and the message under way."},
+    {"path": "src/memory.rs", "reason": "The recording task's words, which stock's other parts share."},
+    {"path": "src/entries.rs", "reason": "The entries in stock's table."},
+    {"path": "src/requests.rs", "reason": "The entries that the recording's control calls."},
+    {"path": "src/answers.rs", "reason": "The entries that the clip writer calls."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
