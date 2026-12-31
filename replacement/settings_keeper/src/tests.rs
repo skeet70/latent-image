@@ -5,7 +5,7 @@ use crate::{Body, Custom, Desk, EntryName, Event, Keeper, Payload, Reply, Reques
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::raw::{Card, Raw, Transfer};
-use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, EntryIndex, Note, RECORD_BYTES};
+use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Counter, EntryIndex, Gains, Note, RECORD_BYTES};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_table::{exposure_compensation, film_simulation, white_balance, PropertyId, StoredCode, SETTINGS};
 
@@ -102,6 +102,10 @@ struct Hands {
     request: Option<Request>,
     reply: Option<Reply>,
     bank: Option<Shown>,
+    counter: Option<Counter>,
+    gains: [u16; 6],
+    /// What the camera works with: the ordinary values and C's.
+    taken_up: Option<(Vec<Note>, Values)>,
 }
 
 /// The first of a payload's 40 bytes; the others are 0.
@@ -126,6 +130,12 @@ impl Body for Hands {
     fn holds(&self) -> Busy { self.holds }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.ordinary.get(&id).copied().unwrap_or(StoredCode(0)) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.applied.extend(settings) }
+    fn take_up(&mut self) { self.taken_up = Some((self.applied.clone(), self.custom)) }
+    fn counter(&self) -> Counter { self.counter.unwrap_or(FROM_STOCK) }
+    fn put_counter(&mut self, counter: Counter) { self.counter = Some(counter) }
+    fn gains(&self) -> Gains { Gains(self.gains) }
+    fn put_gains(&mut self, gains: Gains) { self.gains = gains.0 }
+    fn new_card_number(&self) -> CardNumber { CardNumber(*b"ordinary") }
     fn tell_media(&mut self) -> bool {
         self.told += usize::from(!self.deaf);
         !self.deaf
@@ -142,7 +152,7 @@ impl Body for Hands {
 struct Session<'a> {
     desk: Desk,
     raw: Raw<Reader<'a>>,
-    keeper: Keeper<146>,
+    keeper: Keeper<{ SETTINGS.len() }>,
     hands: Hands,
 }
 
@@ -526,6 +536,12 @@ impl Body for Closing<'_, '_> {
     fn holds(&self) -> Busy { self.hands.holds() }
     fn ordinary(&self, id: PropertyId) -> StoredCode { self.hands.ordinary(id) }
     fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
+    fn take_up(&mut self) { self.hands.take_up() }
+    fn counter(&self) -> Counter { self.hands.counter() }
+    fn put_counter(&mut self, counter: Counter) { self.hands.put_counter(counter) }
+    fn gains(&self) -> Gains { self.hands.gains() }
+    fn put_gains(&mut self, gains: Gains) { self.hands.put_gains(gains) }
+    fn new_card_number(&self) -> CardNumber { self.hands.new_card_number() }
     fn tell_media(&mut self) -> bool { self.hands.tell_media() }
     fn wake_later(&mut self) { self.hands.wake_later() }
     fn sleep(&mut self) {
@@ -620,7 +636,7 @@ impl Session<'_> {
         if to_custom {
             self.hands.in_use = self.hands.custom;
         }
-        if self.keeper.dial_moved(&self.hands) {
+        if self.keeper.has_news(&self.hands) {
             self.step();
         }
     }
@@ -663,6 +679,7 @@ fn a_camera_switched_on_at_c_uses_the_entry_it_was_switched_off_with() {
     session.mount();
     session.start();
     assert_eq!(session.hands.custom, Values(2));
+    assert_eq!(session.hands.taken_up.as_ref().unwrap().1, Values(2));
     assert_eq!(session.choices(), (Some(entry(2)), Some(entry(1))));
     assert_eq!(session.hands.bank.unwrap().names[..3], [Some(name("Street")), Some(name("Street")), None]);
 }
@@ -785,4 +802,110 @@ fn a_request_during_a_write_is_served_after_it() {
     assert_eq!(session.hands.reply, None);
     session.second(true);
     assert_eq!(session.hands.reply, Some(Reply::Done));
+}
+
+impl Session<'_> {
+    fn shoot(&mut self, count: u16) {
+        let last = self.hands.counter();
+        self.hands.counter = Some(Counter { file: last.file + count, ..last });
+        if self.keeper.has_news(&self.hands) {
+            self.step();
+        }
+    }
+}
+
+const FROM_STOCK: Counter = Counter { folder: 101, file: 1087 };
+
+fn started_with(medium: &RefCell<Medium>, stock: Counter) -> Session<'_> {
+    let mut session = Session::new(medium);
+    session.hands.counter = Some(stock);
+    session.mount();
+    session.start();
+    session
+}
+
+#[test]
+fn the_number_goes_on_after_the_pictures_were_moved_off_the_card() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    session.shoot(3);
+    assert_eq!(card.borrow().writes, 0);
+    (0..3).for_each(|_| session.second(true));
+    assert_eq!((card.borrow().writes, session.hands.wakes), (1, 0));
+    // Stock starts with its old number again, because its chip is not written.
+    assert_eq!(started_with(&card, FROM_STOCK).hands.counter(), Counter { folder: 101, file: 1090 });
+}
+
+#[test]
+fn a_series_is_written_after_it_or_after_twenty_pictures() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    for _ in 0..10 {
+        session.shoot(1);
+        session.second(true);
+    }
+    assert_eq!(card.borrow().writes, 0);
+    for _ in 0..12 {
+        session.shoot(1);
+        session.second(true);
+    }
+    assert_eq!(card.borrow().writes, 1);
+}
+
+#[test]
+fn a_number_stock_brings_that_is_higher_is_kept() {
+    let card = prepared();
+    let mut session = started_with(&card, FROM_STOCK);
+    session.shoot(1);
+    session.switch_off(1);
+    let ahead = Counter { folder: 102, file: 2005 };
+    assert_eq!(started_with(&card, ahead).hands.counter(), ahead);
+}
+
+#[test]
+fn an_ordinary_card_keeps_this_sessions_changes_and_the_number_once_the_owner_says_so() {
+    let card = prepared();
+    card.borrow_mut().sectors.retain(|&at, _| at == 0);
+    let mut session = started_with(&card, FROM_STOCK);
+    assert_eq!(session.hands.sign, Some(NotKept::Unclaimed));
+    session.commit(FILM, VELVIA);
+    (0..12).for_each(|_| session.second(true));
+    assert_eq!(card.borrow().writes, 0);
+
+    session.hands.holds.pictures_open = true;
+    assert_eq!(session.ask(Request::KeepOnCard), Some(Reply::NotNow));
+    session.hands.holds.pictures_open = false;
+    assert_eq!(session.ask(Request::KeepOnCard), Some(Reply::Done));
+    (0..4).for_each(|_| session.second(true));
+    assert_eq!((session.hands.sign, session.hands.wakes), (None, 0));
+
+    let lower = Counter { folder: 100, file: 1 };
+    let next = started_with(&card, lower);
+    assert_eq!((next.hands.applied, next.hands.counter), (vec![Note { id: FILM, code: VELVIA }], Some(FROM_STOCK)));
+}
+
+#[test]
+fn a_measured_white_balance_is_kept_with_its_gains_and_a_new_measurement_replaces_them() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    for gains in [[300, 256, 400, 300, 256, 400], [310, 256, 390, 310, 256, 390]] {
+        session.commit(white_balance::ID, white_balance::CUSTOM);
+        // Stock stores what it measured after the choice.
+        session.hands.gains = gains;
+        assert!(session.keeper.has_news(&session.hands));
+        session.step();
+        (0..4).for_each(|_| session.second(true));
+        let next = Session::started(&card);
+        assert_eq!((next.hands.gains, next.hands.applied), (gains, vec![Note { id: white_balance::ID, code: white_balance::CUSTOM }]));
+    }
+}
+
+#[test]
+fn the_choice_of_a_measured_white_balance_without_a_measurement_is_not_applied() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    session.commit(white_balance::ID, white_balance::CUSTOM);
+    (0..4).for_each(|_| session.second(true));
+    assert_eq!(Session::started(&card).hands.applied, [Note { id: FILM, code: VELVIA }]);
 }
