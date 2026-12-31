@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, btree_map}, ffi::c_void, path::Path, process::ExitCode, ptr::NonNull};
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "live-view-replay KERNEL0 IMAGE4 IMAGE5 PLAIN PLAN_JSON RUN_JSON LINK_ELF|- OUTPUT_JSON";
+const USAGE: &str = "live-view-replay KERNEL0 IMAGE4 IMAGE5 PLAIN PLAN_JSON RUN_JSON LINK_ELF|- OUTPUT_JSON [INTERRUPT_ROUNDS]";
 
 const IMAGES: [(u32, &str); 4] = [
     (0x40000, "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882"),
@@ -24,16 +24,22 @@ const END: u32 = 0x60000000;
 const CALLBACK: u32 = 0x60000100;
 const STACK: u32 = 0x60020000;
 const STACK_BYTES: u32 = 0x10000;
+/// Between an interrupted call's stack and the callback's.
+const RED_ZONE: u32 = 0x400;
 const STATE: u32 = 0x16fec34;
 /// The task's received message, which a woken task fills before `Shown` returns.
 const MAILBOX: u32 = 0x16fea2c;
 /// Where stock marks a leaving display buffer when none was shown: index `0xffff` of a pool of seven.
 const OUTSIDE_POOL: u32 = 0x187ed14;
 const VARIATIONS: u64 = 200;
+/// The longest calls of each handler, each of another length.
+const INTERRUPTED_CASES: usize = 16;
+/// Of the handler alone. Each is one run.
+const INTERRUPTED_STEPS: usize = 3_000;
 const RETURN: u32 = 0xe12fff1e;
 /// Grants coprocessors 10 and 11 and sets FPEXC.EN, for stock's copies through the VFP registers.
 const ENABLE_VFP: [u32; 5] = [0xe3a0060f, 0xee010f50, 0xe3a00101, 0xeee80a10, RETURN];
-/// Stock's fatal stop and a wait for a device end here.
+/// Stock's fatal stop and a wait for a device end here. The processor's timer stopped 1 run in 200,000 at random.
 const INSTRUCTIONS: usize = 400_000;
 const START: u32 = 0x60000200;
 const TOKEN: u32 = 0x53;
@@ -60,7 +66,7 @@ impl Service {
         match self { Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::Callback => 1, _ => 0 }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 enum Effect { Service { service: Service, arguments: Vec<u32>, described: Vec<u32> }, Register { address: u32, write: bool, value: u32 } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -115,6 +121,10 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
     }
     Ok(Recording { digest: sha256(&bytes), memory, pieces, events })
 }
+
+/// What stock must do in a recording of running live view, two seconds at 10 frames.
+const EXPECTED_MESSAGES: [u32; 4] = [0x4019, 0x401a, 0x401b, 0x4053];
+const EXPECTED_POSTS: usize = 100;
 
 /// A deterministic source of choices.
 struct Dice(u64);
@@ -202,7 +212,13 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
 }
 
 #[derive(Default)]
-struct State { effects: Vec<Effect>, /// Each word written, with what it held before.
+struct State { effects: Vec<Effect>,
+    steps: usize,
+    /// Lets the interrupt into critical sections too.
+    unmasked: bool,
+    /// The step at which the run stops for an interrupt; a masked step puts it off.
+    interrupt_at: Option<usize>,
+    interrupted: bool, /// Each word written, with what it held before.
     written: BTreeMap<u32, u32>, executed: BTreeSet<u32>, critical: i32, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: UnsafeCell<State>, services: BTreeMap<u32, Service> }
 impl Context {
@@ -236,6 +252,13 @@ unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
     let (cpu, state, services) = unsafe { Context::of(data) };
     let pc = address as u32;
     state.executed.insert(pc);
+    state.steps += 1;
+    if (state.critical == 0 || state.unmasked) && state.interrupt_at.is_some_and(|step| step <= state.steps) {
+        state.interrupt_at = None;
+        state.interrupted = true;
+        let _ = cpu.stop();
+        return;
+    }
     let Some(service) = services.get(&pc) else { return };
     let mut answer = || -> Result<()> {
         let registers = [get(cpu, arm::CORE[0])?, get(cpu, arm::CORE[1])?, get(cpu, arm::CORE[2])?];
@@ -263,8 +286,8 @@ unsafe fn instruction(address: u64, _: u32, data: *mut c_void) {
 struct Mutation { address: u32, word: u32, fault: Fault }
 struct Inputs { stock: Vec<(u32, Vec<u8>)>, recording: Recording, link: Option<Elf> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
-struct Guest<'a> { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing, inputs: &'a Inputs, clean: BTreeMap<u32, u32> }
-#[derive(PartialEq)]
+struct Guest<'a> { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing, inputs: &'a Inputs, clean: BTreeMap<u32, u32>, steps: usize, unmasked: bool }
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Left { memory: Vec<(u32, u32)>, effects: Vec<Effect> }
 
 impl<'a> Guest<'a> {
@@ -295,24 +318,41 @@ impl<'a> Guest<'a> {
         set(&*cpu, arm::CPSR, 0x13)?;
         set(&*cpu, arm::CORE[14], END)?;
         cpu.run(Run { begin: u64::from(START), until: Some(u64::from(END)), watchdog_us: 1_000_000, instructions: None }).map_err(|error| format!("VFP: {error:?}"))?;
-        Ok(Self { cpu, context, _ram: ram, inputs, clean: BTreeMap::new() })
+        Ok(Self { cpu, context, _ram: ram, inputs, clean: BTreeMap::new(), steps: 0, unmasked: false })
     }
 
     /// Runs from the recorded memory. What earlier calls wrote is taken back first.
-    fn call(&mut self, event: &Event, entry: u32) -> Result<Left> {
+    fn call(&mut self, event: &Event, entry: u32) -> Result<Left> { Ok(self.call_interrupted(event, entry, None)?.0) }
+
+    /// As `call`, with the callback `interrupt.0` run to its end before step `interrupt.1`. Also says whether it ran.
+    fn call_interrupted(&mut self, event: &Event, entry: u32, interrupt: Option<(u32, usize)>) -> Result<(Left, bool)> {
         let cpu = &*self.cpu;
         for (address, word) in std::mem::take(&mut self.clean) { put(cpu, address, &[word])?; }
         for ((address, _), bytes) in self.inputs.recording.pieces.iter().zip(&event.before) { cpu.write_memory(u64::from(*address), bytes)?; }
         cpu.write_memory(u64::from(APERTURE), &event.aperture.to_le_bytes())?;
         let state = self.context.state.get_mut();
-        *state = State { executed: std::mem::take(&mut state.executed), ..State::default() };
+        *state = State { executed: std::mem::take(&mut state.executed), interrupt_at: interrupt.map(|(_, step)| step), unmasked: self.unmasked, ..State::default() };
         for index in 0..13 { set(cpu, arm::CORE[index], event.arguments.get(index).copied().unwrap_or(0))?; }
         set(cpu, arm::CPSR, 0x13)?;
         set(cpu, arm::CORE[13], STACK)?;
         set(cpu, arm::CORE[14], END)?;
-        let ran = cpu.run(Run { begin: u64::from(entry), until: Some(u64::from(END)), watchdog_us: 60_000_000, instructions: Some(INSTRUCTIONS) });
+        let run = |begin: u32| cpu.run(Run { begin: u64::from(begin), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(INSTRUCTIONS) });
+        let mut ran = run(entry);
+        let interrupted = self.context.state.get_mut().interrupted;
+        if let Some((callback, _)) = interrupt.filter(|_| interrupted && ran.is_ok()) {
+            let mut registers = Vec::new();
+            for register in arm::CORE.into_iter().chain([arm::CPSR]) { registers.push((register, get(cpu, register)?)); }
+            set(cpu, arm::CORE[13], registers[13].1 - RED_ZONE)?;
+            set(cpu, arm::CORE[14], END)?;
+            ran = run(callback);
+            if ran.is_ok() && get(cpu, arm::PC)? == END {
+                for (register, value) in &registers { set(cpu, *register, *value)?; }
+                ran = run(registers[15].1);
+            }
+        }
         let state = self.context.state.get_mut();
         self.clean = std::mem::take(&mut state.written);
+        self.steps = state.steps;
         if let Some(failure) = state.failure.take() { return Err(failure); }
         ran.map_err(|error| format!("{error:?} at {:#x}", get(cpu, arm::PC).unwrap_or(0)))?;
         let at = get(cpu, arm::PC)?;
@@ -321,7 +361,7 @@ impl<'a> Guest<'a> {
         if get(cpu, arm::CORE[13])? != STACK { return Err("returns with another stack pointer".into()); }
         let effects = std::mem::take(&mut state.effects);
         let memory = self.clean.keys().map(|address| Ok((*address, words(cpu, *address, 4)?[0]))).collect::<Result<Vec<_>>>()?;
-        Ok(Left { memory, effects })
+        Ok((Left { memory, effects }, interrupted))
     }
 
     /// What `address` held when `event` began.
@@ -357,7 +397,85 @@ struct Report {
     /// Calls in which stock marks a buffer outside its pool.
     outside_pool: usize,
     services: BTreeMap<String, usize>, registers: BTreeMap<String, usize>, messages: Vec<(usize, u32)>,
-    owned_differences: Vec<Difference>, unexecuted: Vec<u32>, faults: usize, noticed_on_the_recording: usize, unnoticed: Vec<Mutation>, passed: bool,
+    owned_differences: Vec<Difference>,
+    interrupted: Interrupted,
+    /// Pairs in which an interrupt inside our critical sections gives a result that stock never does.
+    noticed_without_masking: usize, unexecuted: Vec<u32>, faults: usize, noticed_on_the_recording: usize, unnoticed: Vec<Mutation>, passed: bool,
+}
+
+#[derive(Default, Serialize)]
+struct Interrupted { pairs: usize, runs: usize, results: usize, differences: Vec<Difference>,
+    /// The first stop of each pair, by role.
+    stops: Vec<String> }
+
+/// A call from recorded or varied memory and what stock's code leaves after it.
+struct Case { seed: Option<u64>, index: usize, event: Event, stock: Left, steps: usize }
+
+/// Each message handler with each interrupt callback run before every one of its instructions. A result of ours that no
+/// place in stock's handler gives is reported. `unmasked` lets the interrupt into our critical sections, which must show.
+fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], unmasked: bool) -> Result<Interrupted> {
+    const CALLBACKS: [u32; 3] = [0x1031ad4, 0x1031b78, 0x1031c54];
+    let mut longest: BTreeMap<Entry, Vec<&Case>> = BTreeMap::new();
+    for case in cases.iter().filter(|case| matches!(case.event.entry, Entry::Message(_)) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
+    for cases in longest.values_mut() {
+        cases.sort_by_key(|case| std::cmp::Reverse(case.steps));
+        cases.dedup_by_key(|case| case.steps);
+        cases.truncate(INTERRUPTED_CASES);
+    }
+    let chosen: Vec<_> = longest.values().flatten().flat_map(|case| CALLBACKS.map(|callback| (*case, callback))).collect();
+    let runs = on_threads(chosen.len(), |index| -> Result<(usize, usize, Option<Difference>, Vec<String>)> {
+        let (Case { seed, index: event_index, event, stock: plain, .. }, callback) = &chosen[index];
+        // `None`: the callback or the handler ends in stock's fatal stop.
+        let mut stops = Vec::new();
+        let mut results = |owned: bool| -> Result<(usize, BTreeSet<Option<(Vec<(u32, u32)>, Vec<Effect>)>>)> {
+            let mut guest = Guest::open(inputs, owned, None)?;
+            guest.unmasked = owned && unmasked;
+            let mut runs = 0;
+            let address = |stock: u32| if owned { entries[&stock] } else { stock };
+            let mut found = BTreeSet::new();
+            for step in 1..2 * INTERRUPTED_STEPS {
+                let (mut left, interrupted) = match guest.call_interrupted(event, address(event.entry.address()), Some((address(*callback), step))) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if !found.contains(&None) { stops.push(format!("{} event {event_index} seed {seed:?} {callback:#x} step {step}: {error}", if owned { "ours" } else { "stock" })); }
+                        found.insert(None);
+                        runs += 1;
+                        continue;
+                    }
+                };
+                if !interrupted {
+                    if !owned && left != *plain { return Err("an uninterrupted call gives another result".into()); }
+                    break;
+                }
+                for effect in &mut left.effects {
+                    if let Effect::Service { service: Service::ReduceFrame | Service::StartDisplaySignals, arguments, .. } = effect {
+                        if let Some((stock, _)) = entries.iter().find(|(_, owned)| **owned == arguments[0]) { arguments[0] = *stock; }
+                    }
+                }
+                let changed = left.memory.into_iter().filter(|(address, value)| *address != OUTSIDE_POOL && guest.before(*address, event) != Some(*value)).collect();
+                found.insert(Some((changed, left.effects)));
+                runs += 1;
+            }
+            Ok((runs, found))
+        };
+        let ((_, stock), (runs, owned)) = (results(false)?, results(true)?);
+        let extra = owned.difference(&stock).next().map(|result| {
+            let Some((memory, effects)) = result else { return Difference { event: *event_index, seed: *seed, entry: event.entry, what: format!("{callback:#x}: only ours stops") } };
+            let nearest = stock.iter().flatten().min_by_key(|(other, _)| memory.iter().filter(|word| !other.contains(word)).count() + other.iter().filter(|word| !memory.contains(word)).count());
+            let words = nearest.map(|(other, _)| (memory.iter().filter(|word| !other.contains(word)).collect::<Vec<_>>(), other.iter().filter(|word| !memory.contains(word)).collect::<Vec<_>>()));
+            Difference { event: *event_index, seed: *seed, entry: event.entry, what: format!("{callback:#x}: {} results, stock {}; ours alone and stock's nearest {words:x?}, {} effects", owned.len(), stock.len(), effects.len()) }
+        });
+        Ok((runs, owned.len(), extra, stops))
+    });
+    let mut report = Interrupted { pairs: chosen.len(), ..Interrupted::default() };
+    for run in runs {
+        let (runs, results, difference, stops) = run?;
+        report.runs += runs;
+        report.results += results;
+        report.differences.extend(difference);
+        report.stops.extend(stops);
+    }
+    Ok(report)
 }
 
 /// Stock's stage callback `0x1031a88` has no effect and no owned form.
@@ -366,7 +484,12 @@ const ENTRY_SYMBOLS: [(&str, u32); 8] = [("xm1_live_first_field", 0x1031ad4), ("
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [kernel0, image4, image5, plain, plan, run, link, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let (arguments, rounds) = match arguments.split_at_checked(8) {
+        Some((arguments, [])) => (arguments, None),
+        Some((arguments, [rounds])) => (arguments, Some(rounds.parse::<usize>().map_err(|error| error.to_string())?)),
+        _ => return Err(USAGE.into()),
+    };
+    let [kernel0, image4, image5, plain, plan, run, link, output] = arguments else { return Err(USAGE.into()) };
     let mut stock = Vec::new();
     for ((base, digest), path) in IMAGES.into_iter().zip([kernel0, image4, image5, plain]) {
         let bytes = read(Path::new(path))?;
@@ -388,7 +511,7 @@ fn report() -> Result<bool> {
     let mut report = Report { recording: inputs.recording.digest.clone(), ..Report::default() };
     let (events, pieces) = (&inputs.recording.events, &inputs.recording.pieces);
     let mut guest = Guest::open(&inputs, false, None)?;
-    let mut cases: Vec<(Option<u64>, usize, Event, Left)> = Vec::new();
+    let mut cases: Vec<Case> = Vec::new();
     for (index, event) in events.iter().enumerate() {
         *report.events.entry(format!("{:x?}", event.entry)).or_default() += 1;
         match guest.call(event, event.entry.address()) {
@@ -407,9 +530,13 @@ fn report() -> Result<bool> {
                         Effect::Register { address, write, .. } => *report.registers.entry(format!("{:x?} {} {address:#x}", event.entry, if *write { "write" } else { "read" })).or_default() += 1,
                     }
                 }
-                cases.push((None, index, event.clone(), left));
+                cases.push(Case { seed: None, index, event: event.clone(), stock: left, steps: guest.steps });
             }
         }
+    }
+    let sent: BTreeSet<u32> = report.messages.iter().map(|(_, operation)| *operation).collect();
+    if sent != BTreeSet::from(EXPECTED_MESSAGES) || report.messages.len() < EXPECTED_POSTS || report.changed_words == 0 {
+        return Err(format!("stock sent {} messages {sent:x?} in the recording; that is no running live view", report.messages.len()));
     }
     let originals = cases.len();
     for seed in 0..VARIATIONS * events.len() as u64 {
@@ -420,7 +547,7 @@ fn report() -> Result<bool> {
             Ok(left) => {
                 report.varied += 1;
                 report.outside_pool += usize::from(left.memory.iter().any(|(address, _)| *address == OUTSIDE_POOL));
-                cases.push((Some(seed), index, event, left));
+                cases.push(Case { seed: Some(seed), index, event, stock: left, steps: guest.steps });
             }
         }
     }
@@ -448,9 +575,16 @@ fn report() -> Result<bool> {
             }
         };
         let mut owned = Guest::open(&inputs, true, None)?;
-        for (seed, index, event, expected) in &cases {
-            if let Some(what) = compare(&mut owned, event, expected) { report.owned_differences.push(Difference { event: *index, seed: *seed, entry: event.entry, what }); }
+        for Case { seed, index, event, stock, .. } in &cases {
+            if let Some(what) = compare(&mut owned, event, stock) { report.owned_differences.push(Difference { event: *index, seed: *seed, entry: event.entry, what }); }
         }
+        if let Some(rounds) = rounds {
+            let rounds = (0..rounds).map(|_| Ok([interrupted(&inputs, &entries, &cases, false)?, interrupted(&inputs, &entries, &cases, true)?])).collect::<Result<Vec<_>>>()?;
+            write(Path::new(output), &serde_json::to_vec_pretty(&rounds).map_err(|error| error.to_string())?)?;
+            return Ok(true);
+        }
+        report.interrupted = interrupted(&inputs, &entries, &cases, false)?;
+        report.noticed_without_masking = interrupted(&inputs, &entries, &cases, true)?.differences.len();
         if report.owned_differences.is_empty() {
             let executed = &owned.context.state.get_mut().executed;
             let link: Vec<(u32, u32)> = inputs.link.iter().flat_map(|link| &link.sections)
@@ -461,13 +595,13 @@ fn report() -> Result<bool> {
             report.faults = faults.len();
             let noticed = on_threads(faults.len(), |index| {
                 let mut guest = Guest::open(&inputs, true, Some(faults[index])).ok()?;
-                cases.iter().position(|(_, _, event, expected)| compare(&mut guest, event, expected).is_some())
+                cases.iter().position(|case| compare(&mut guest, &case.event, &case.stock).is_some())
             });
             report.noticed_on_the_recording = noticed.iter().flatten().filter(|case| **case < originals).count();
             report.unnoticed = faults.iter().zip(noticed).filter(|(_, noticed)| noticed.is_none()).map(|(fault, _)| *fault).collect();
         }
     }
-    report.passed = report.stock_differs.is_empty() && report.stock_failures.is_empty() && report.owned_differences.is_empty();
+    report.passed = report.stock_differs.is_empty() && report.stock_failures.is_empty() && report.owned_differences.is_empty() && report.interrupted.differences.is_empty() && (inputs.link.is_none() || report.noticed_without_masking > 0);
     write(Path::new(output), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(report.passed)
 }
