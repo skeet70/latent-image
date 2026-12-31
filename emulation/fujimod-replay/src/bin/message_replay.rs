@@ -460,6 +460,8 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         let mut request = recorded.clone();
         let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
         let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
+        // Fields that no recording varies and no line below names.
+        for at in (0x00..0xe4).step_by(4) { if dice.once_in(12) { set(at, &word(dice.below(3))); } }
         set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
         // Every recorded call has time 0 in all of these.

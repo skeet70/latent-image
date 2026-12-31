@@ -3275,8 +3275,9 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
--- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the vector entries without core 0's switch, and the
--- file service whose journal reads the interrupt stack to its new end. The changed service ELF goes beside the image.
+-- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the lock wait that counts before the tick start too,
+-- the vector entries without core 0's switch, and the file service whose journal reads the interrupt stack to its new end.
+-- The changed service ELF goes beside the image.
 stageColdLoaderStart :: FilePath -> FilePath -> (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, newService) elfPath rootPrefix bootPath sysPath twinPath = do
   routine <- H.readRegular 0x1000 failurePath
@@ -3286,7 +3287,7 @@ stageColdLoaderStart loader failurePath (oldVectors, newVectors) (oldService, ne
   services <- mapM (checked . FS.bindColdFileService) serviceFiles
   let further parent = case (vectors, services) of
         ([was, is], [old, new]) -> concat <$> sequence
-          [ failureChanges routine parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
+          [ failureChanges routine parent, lockWaitChanges parent, Vectors.startedChanges was is parent, JournalPlace.updateService (fst InPlace.routingBody + 4) (mediaHooked parent) old new parent ]
         _ -> Left "two links of each"
   bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> further parent)
   patched <- checked (boundElf (last serviceFiles) (last services) bound)
@@ -3305,6 +3306,16 @@ stageColdPeerStart loader (oldA, oldB) (newA, newB) elfPath rootPrefix bootPath 
         [wasA, wasB, isA, isB] -> Vectors.peerStartedChanges (wasA, wasB) (isA, isB) parent
         _ -> Left "four links"
   stageColdUnitWith coldPeerStart ["vector_links_sha256" .= map sha files] further loader elfPath rootPrefix bootPath sysPath twinPath
+
+-- | The six words of `spin_stubs.rs` that read the timer count, by the ones that keep its low 15 bits.
+lockWaitChanges :: B.ByteString -> Either String [Guards.Change]
+lockWaitChanges parent = do
+  let changes = [ Guards.Change (at + 4 * index) old new
+                | (at, words') <- [(0xb2802c, [(0xe3012000, 0xe3e02a6f), (0xe34f2ff9, 0xe5922001), (0xe5922000, 0xe7ee2052)])
+                                  , (0xb28048, [(0xe301c000, 0xe3e0ca6f), (0xe34fcff9, 0xe59cc001), (0xe59cc000, 0xe7eec05c)])]
+                , (index, (old, new)) <- zip [0 ..] words' ]
+  unless (all (\(Guards.Change at old _) -> U.word32At parent (fromIntegral at) == old) changes) (Left "the image does not hold the lock wait's timer reads")
+  pure changes
 
 -- | The records' failure routine at `0x6000` for the reviewed one of PL1. Refused: another routine in the image.
 failureChanges :: B.ByteString -> B.ByteString -> Either String [Guards.Change]
