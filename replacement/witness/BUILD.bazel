@@ -20,6 +20,8 @@ _IMAGES = [
     ("witness-k-debug", "witness-k.ld"),
     ("witness-k-stream", "witness-k.ld"),
     ("witness-spin", "witness-spin.ld"),
+    # KD5a: core 0 waits for a held lock before the tick start too.
+    ("witness-spin-started", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
     ("witness-core1", "witness-core1.ld"),
 ]
@@ -37,6 +39,7 @@ _IMAGES = [
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
+                      (["--cfg", "xm1_witness_started"] if name.endswith("-started") else []) +
                       (["--cfg", "xm1_witness_core1"] if name.endswith("-core1") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
