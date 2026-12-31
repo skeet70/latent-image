@@ -125,6 +125,24 @@ pub fn sections(bytes: &[u8], extents: &[(u32, u32)]) -> Result<Vec<(u32, Vec<u8
     Ok(found)
 }
 
+/// The names of a 32-bit ELF with their addresses.
+pub fn symbols(bytes: &[u8]) -> Result<Vec<(String, u32)>> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).ok_or("short ELF");
+    let (table, count) = (word(32)? as usize, (word(48)? & 0xffff) as usize);
+    let mut found = Vec::new();
+    for header in (0..count).map(|index| table + 40 * index) {
+        if word(header + 4)? != 2 { continue; }
+        let (offset, size) = (word(header + 16)? as usize, word(header + 20)? as usize);
+        let names = word(table + 40 * word(header + 24)? as usize + 16)? as usize;
+        for symbol in (offset..offset + size).step_by(16) {
+            let name = bytes.get(names + word(symbol)? as usize..).ok_or("short ELF")?;
+            let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+            found.push((String::from_utf8_lossy(name).into_owned(), word(symbol + 4)?));
+        }
+    }
+    Ok(found)
+}
+
 /// The words at which the guest differs from a recording's dump of the emulator's memory at its end, with the guest's
 /// value and the dump's. `None` if the recording has no dump of one of the ranges.
 pub fn state_differences(cpu: &dyn Cpu, recording: &Path, ranges: &[(u32, usize)]) -> Result<Option<Vec<[u32; 3]>>> {

@@ -21,13 +21,20 @@ pub(crate) enum Progress { Refused, Over, GoesOn, NotMine }
 pub(crate) struct Machines([Shared<u16>; 17]);
 impl Machines {
     pub(crate) fn of(&self, start: Start) -> &Shared<u16> { let [_, _, _, _, _, _, _, _, new, again, ..] = &self.0; match start { Start::New => new, Start::Again => again } }
+    pub(crate) fn whole(&self) -> &Shared<u16> { let [whole, ..] = &self.0; whole }
+    pub(crate) fn driving(&self) -> &Shared<u16> { let [_, driving, ..] = &self.0; driving }
+    pub(crate) fn placing(&self) -> &Shared<u16> { let [_, _, placing, ..] = &self.0; placing }
+    pub(crate) fn combined(&self) -> &Shared<u16> { let [.., combined, _, _, _] = &self.0; combined }
+    pub(crate) fn clear(&self) { for word in &self.0 { word.set(0); } }
     pub(crate) fn of_focus(&self, request: FocusRequest) -> &Shared<u16> {
-        let [_, _, _, distance, limits, second, third, rate, _, _, first, _, _, _, _, _, scale] = &self.0;
+        let [_, _, _, distance, limits, second, third, rate, _, _, first, _, _, _, combined, span, scale] = &self.0;
         match request {
             FocusRequest::Distance => distance,
             FocusRequest::Rate => rate,
             FocusRequest::Limits => limits,
             FocusRequest::Scale => scale,
+            FocusRequest::Span => span,
+            FocusRequest::Combined(_) => combined,
             FocusRequest::Wanted(Place::First, _) => first,
             FocusRequest::Wanted(Place::Second, _) => second,
             FocusRequest::Wanted(Place::Third, _) => third,
@@ -49,6 +56,7 @@ pub(crate) enum Moving { Start, Focus, Aperture }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct Wanted(pub(crate) u32);
+impl Wanted { pub(crate) const NONE: Self = Self(u32::MAX); }
 
 /// A place of the focus with the zoom it was taken at.
 #[derive(Clone, Copy, Debug)]
