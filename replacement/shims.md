@@ -166,6 +166,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
@@ -807,6 +808,18 @@ Classification: `module`. [Declarations](owned_menu/shims.json).
 | `rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors | stock-ABI export | stock controller arms and frame snapshot callers | no | every controller arm and snapshot caller is owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 18 symbols, 0 definite references); reference-only: `rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned; `//replacement/saclac:render-s2` (Export, 6 symbols, 0 definite references) |
 | `rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs` | trampoline into retained stock | stock lifecycle, modal query, redraw, stage and transition services | no | those services are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 53 symbols, 0 definite references); reference-only: `rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned; `//replacement/saclac:render-s2` (Import, 7 symbols, 0 definite references) |
 | editor buffers, frame snapshots, mode/gate cells and slot tables | guest-memory layout view | stock readers of the editor and frame state | no | no stock code reads the editor or frame state | required | unestablished | reference-only: editor buffers, frame snapshots, mode/gate cells and slot tables. stock readers of the editor and frame state. no stock code reads the editor or frame state |
+
+## panel_task
+
+Task 34, the panel, at its stock entries.
+
+Classification: `reference-only`. [Declarations](panel_task/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The task's 13 entries at stock's addresses | stock-ABI export | the display code of `0x6c6d6c` to `0x6d2700` and the menus | no | their callers are owned | required | unestablished | reference-only: `panel.ld` places a branch at each entry. |
+| The task's block at `0x96bd58` | guest-memory layout view | the journal and the readers of the panel's state | no | the readers use the crate's getters | required | unestablished | reference-only: `Block` has stock's offsets. |
+| Kernel calls, configuration bytes, timers, the register write, the light and the television's switches | trampoline into retained stock | stock's services and drivers | no | the services and drivers are owned | required | unestablished | reference-only: The link script gives the addresses. |
 
 ## peer_wait_control
 

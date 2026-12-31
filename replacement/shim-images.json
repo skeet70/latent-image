@@ -3475,6 +3475,14 @@
       "reason": "Not in a frozen image. KD5a, in trial."
     },
     {
+      "id": "//replacement/panel_task:in-place-image",
+      "units": [
+        "panel_task"
+      ],
+      "contract": "replacement/panel_task/panel.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
       "id": "//replacement/calculation_messages:flicker-image",
       "units": [
         "calculation_messages"

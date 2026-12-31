@@ -21,6 +21,16 @@ xm1_rust_rlib(
     rustc_flags = ["--cfg", "'feature=\"library\"'", "--cfg", "'feature=\"panel\"'", "--extern", "calibration_liveview=$(location //replacement/calibration_liveview:libcalibration_liveview)"],
 )
 
+# The panel's rules without any stock binding, for `//replacement/panel_task`.
+xm1_rust_rlib(
+    name = "rules",
+    src = "src/lib.rs",
+    crate_name = "display_scanout",
+    data = core_sources + ["//replacement/calibration_liveview:libcalibration_liveview"],
+    rustc_flags = ["--cfg", "'feature=\"library\"'", "--extern", "calibration_liveview=$(location //replacement/calibration_liveview:libcalibration_liveview)"],
+    out = "rules/libdisplay_scanout.rlib",
+)
+
 xm1_rust_staticlib(
     name = "display-scanout-rust",
     src = "src/lib.rs",
