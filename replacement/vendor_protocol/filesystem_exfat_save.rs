@@ -100,23 +100,25 @@ fn in_use(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, clu
     Ok(byte[0] >> (bit % 8) & 1 != 0)
 }
 
-/// The clusters of a file, each of them in use by the bitmap, and how many of `runs` they fill. `None` if they lie in more
-/// pieces.
-pub fn runs_of(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, entry: &Entry, runs: &mut [Run]) -> Result<Option<usize>, CatalogError> {
-    let clusters = entry.size.0.div_ceil(u64::from(layout.cluster_sectors) * SECTOR as u64);
+/// The first clusters of a file, as many as lie in the pieces that `runs` can hold, each of them in use by the bitmap. Says how
+/// many pieces it filled, and `file` then holds the rest.
+pub(crate) fn next_runs(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, file: &mut Extent, runs: &mut [Run]) -> Result<usize, CatalogError> {
+    let cluster_bytes = u64::from(layout.cluster_sectors) * SECTOR as u64;
+    let clusters = file.bytes.div_ceil(cluster_bytes);
     if clusters > u64::from(layout.clusters) { return Err(CatalogError::CorruptEntry); }
-    let (mut cluster, mut count) = (entry.first_cluster, 0);
+    let (mut cluster, mut count) = (file.first, 0);
+    let mut rest = 0;
     for number in 1..=clusters {
-        if !in_use(io, layout, bitmap, cluster)? { return Err(CatalogError::CorruptChain); }
+        cluster_sector(layout, cluster)?;
         match count {
             1.. if runs[count - 1].end() == cluster.0 => runs[count - 1].count += 1,
             _ => {
-                let Some(run) = runs.get_mut(count) else { return Ok(None) };
+                let Some(run) = runs.get_mut(count) else { rest = file.bytes - (number - 1) * cluster_bytes; break };
                 *run = Run { first: cluster, count: 1 };
                 count += 1;
             }
         }
-        cluster = if entry.contiguous { Cluster(cluster.0 + 1) } else {
+        cluster = if !file.chained { Cluster(cluster.0 + 1) } else {
             match (next_cluster(io, layout, cluster)?, number == clusters) {
                 (Some(next), false) => next,
                 (None, true) => cluster,
@@ -124,7 +126,12 @@ pub fn runs_of(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation
             }
         };
     }
-    Ok(Some(count))
+    // The bits after the chain: the card holds one sector at a time.
+    for cluster in runs[..count].iter().flat_map(|run| run.first.0..run.end()) {
+        if !in_use(io, layout, bitmap, Cluster(cluster))? { return Err(CatalogError::CorruptChain); }
+    }
+    (file.first, file.bytes) = (cluster, rest);
+    Ok(count)
 }
 
 fn is_empty(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster) -> Result<bool, CatalogError> {
@@ -406,7 +413,7 @@ const TABLE: usize = 2;
 #[derive(Clone, Copy)]
 struct Place { cluster: Cluster, entry: u32, left: u64, chained: bool }
 
-struct Checked<'a, I> { io: &'a mut I, layout: &'a Layout, bitmap: ExfatAllocation, pages: &'a mut TablePages, held: [Option<Sector>; 3], bits: Option<(u32, Sector)> }
+pub(crate) struct Checked<'a, I> { io: &'a mut I, layout: &'a Layout, bitmap: ExfatAllocation, pages: &'a mut TablePages, held: [Option<Sector>; 3], bits: Option<(u32, Sector)> }
 impl<I: SectorIo> Checked<'_, I> {
     fn after(&mut self, cluster: Cluster) -> Result<Option<Cluster>, CatalogError> {
         cluster_sector(self.layout, cluster)?;
@@ -425,20 +432,20 @@ impl<I: SectorIo> Checked<'_, I> {
         self.bits = Some((bit / BITS, sector));
         Ok(self.pages.cached(self.io, BITMAP, sector, &mut self.held)?[(bit % BITS / 8) as usize] >> (bit % 8) & 1 != 0)
     }
-    /// Whether every cluster of a file is in use.
-    fn owned(&mut self, extent: Extent) -> Result<bool, CatalogError> {
+    /// Whether every cluster of a file passes.
+    pub(crate) fn all(&mut self, extent: Extent, mut passes: impl FnMut(&mut Self, Cluster) -> Result<bool, CatalogError>) -> Result<bool, CatalogError> {
         let cluster_bytes = u64::from(self.layout.cluster_sectors) * SECTOR as u64;
         let clusters = extent.bytes.div_ceil(cluster_bytes);
         if clusters > u64::from(self.layout.clusters) { return Ok(false); }
         let mut cluster = extent.first;
         for number in 1..=clusters {
-            if !self.used(cluster)? { return Ok(false); }
+            if !passes(self, cluster)? { return Ok(false); }
             if number == clusters { break; }
             cluster = if extent.chained { self.after(cluster)?.ok_or(CatalogError::CorruptChain)? } else { Cluster(cluster.0 + 1) };
         }
         Ok(true)
     }
-    fn next(&mut self, place: &mut Place) -> Result<Option<[u8; ENTRY]>, CatalogError> {
+    fn next(&mut self, place: &mut Place) -> Result<Option<([u8; ENTRY], EntryLocation)>, CatalogError> {
         let per = u32::from(self.layout.cluster_sectors) * (SECTOR / ENTRY) as u32;
         if place.left == 0 { return Ok(None); }
         if place.entry == per {
@@ -449,9 +456,10 @@ impl<I: SectorIo> Checked<'_, I> {
         let sector = Sector(cluster_sector(self.layout, place.cluster)?.0 + place.entry / (SECTOR / ENTRY) as u32);
         let mut entry = [0; ENTRY];
         entry.copy_from_slice(&self.pages.cached(self.io, ENTRIES, sector, &mut self.held)?[place.entry as usize % (SECTOR / ENTRY) * ENTRY..][..ENTRY]);
+        let offset = (place.entry as usize % (SECTOR / ENTRY) * ENTRY) as u16;
         place.entry += 1;
         place.left -= 1;
-        Ok(Some(entry))
+        Ok(Some((entry, EntryLocation { sector, offset })))
     }
 }
 
@@ -459,35 +467,54 @@ fn long(bytes: &[u8]) -> u64 { bytes.iter().rev().fold(0, |value, byte| value <<
 /// The extent in a stream entry, or in the entry of the bitmap or the up-case table.
 fn extent_in(entry: &[u8; ENTRY], chained: bool) -> Extent { Extent { first: Cluster(long(&entry[20..24]) as u32), bytes: long(&entry[24..32]), chained } }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Owner {
+    /// The root, the bitmap or the up-case table.
+    Volume,
+    Folder,
+    /// By the place of its first entry.
+    File(EntryLocation),
+}
+
 /// Whether the bitmap calls every cluster in use that a file, a folder or the volume itself owns. A bitmap sector torn by a
-/// supply cut fails here, and nothing else on the card tells of it. An entry set without its checksum counts as well.
+/// supply cut fails here, and nothing else on the card tells of it.
 #[inline(never)]
 pub(crate) fn check(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages) -> Result<bool, CatalogError> {
+    owners(io, layout, bitmap, pages, |card, _, extent| card.all(extent, |card, cluster| card.used(cluster)))
+}
+
+/// Whether everything on the card that owns clusters passes. An entry set without its checksum counts as well.
+#[inline(always)]
+pub(crate) fn owners<I: SectorIo>(io: &mut I, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages, mut passes: impl FnMut(&mut Checked<'_, I>, Owner, Extent) -> Result<bool, CatalogError>) -> Result<bool, CatalogError> {
     let mut card = Checked { io, layout, bitmap, pages, held: [None; 3], bits: None };
+    let cluster_bytes = u64::from(layout.cluster_sectors) * SECTOR as u64;
     // The root's length is its chain's.
-    let entries = u64::from(layout.clusters) * u64::from(layout.cluster_sectors) * (SECTOR / ENTRY) as u64;
-    let mut open = [Place { cluster: layout.root, entry: 0, left: entries, chained: true }; DEPTH];
-    let mut depth = 1;
-    let mut root = layout.root;
-    for _ in 0..layout.clusters {
-        if !card.used(root)? { return Ok(false); }
-        match card.after(root)? { Some(next) => root = next, None => break }
+    let mut root = Extent { first: layout.root, bytes: cluster_bytes, chained: true };
+    let mut last = layout.root;
+    while let Some(next) = card.after(last)? {
+        (last, root.bytes) = (next, root.bytes + cluster_bytes);
+        if root.bytes / cluster_bytes > u64::from(layout.clusters) { return Err(CatalogError::CorruptChain); }
     }
+    if !passes(&mut card, Owner::Volume, root)? { return Ok(false); }
+    let mut open = [Place { cluster: layout.root, entry: 0, left: root.bytes / ENTRY as u64, chained: true }; DEPTH];
+    let mut depth = 1;
     while depth != 0 {
-        let Some(entry) = card.next(&mut open[depth - 1])? else { depth -= 1; continue };
+        let Some((entry, at)) = card.next(&mut open[depth - 1])? else { depth -= 1; continue };
         match entry[0] {
             0 => depth -= 1,
-            0x81 | 0x82 => if !card.owned(extent_in(&entry, true))? { return Ok(false); },
+            0x81 | 0x82 => if !passes(&mut card, Owner::Volume, extent_in(&entry, true))? { return Ok(false); },
             FILE => {
                 let before = open[depth - 1];
-                let Some(stream) = card.next(&mut open[depth - 1])? else { continue };
+                let Some((stream, _)) = card.next(&mut open[depth - 1])? else { continue };
                 if stream[0] != STREAM {
                     open[depth - 1] = before;
                     continue;
                 }
                 let extent = extent_in(&stream, stream[1] & NO_CHAIN == 0);
-                if extent.first.0 != 0 && !card.owned(extent)? { return Ok(false); }
-                if entry[4] & FOLDER as u8 != 0 && extent.first.0 != 0 {
+                if extent.first.0 == 0 { continue; }
+                let folder = entry[4] & FOLDER as u8 != 0;
+                if !passes(&mut card, if folder { Owner::Folder } else { Owner::File(at) }, extent)? { return Ok(false); }
+                if folder {
                     if depth == DEPTH { return Ok(false); }
                     open[depth] = Place { cluster: extent.first, entry: 0, left: extent.bytes / ENTRY as u64, chained: extent.chained };
                     depth += 1;

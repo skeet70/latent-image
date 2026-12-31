@@ -1,6 +1,9 @@
 //! Checks a picture's cluster chain, and the whole card before a list.
 
-use crate::filesystem_catalog::{cluster_sector, next_cluster, CatalogError, Cursor};
+use crate::erase::Workspace;
+use crate::exfat;
+use crate::filesystem_catalog::{cluster_sector, next_cluster, CatalogError, Cursor, EXFAT};
+use crate::filesystem_exfat_save::Extent;
 use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
@@ -54,7 +57,7 @@ impl<'a> Marks<'a> {
         self.0.get(cluster.0 as usize / 8).is_some_and(|byte| byte >> (cluster.0 % 8) & 1 != 0)
     }
     /// Returns whether the mark is new.
-    fn set(&mut self, cluster: Cluster) -> bool {
+    pub(crate) fn set(&mut self, cluster: Cluster) -> bool {
         let new = !self.has(cluster);
         self.0[cluster.0 as usize / 8] |= 1 << (cluster.0 % 8);
         new
@@ -109,10 +112,10 @@ pub(crate) fn meets(io: &mut impl SectorIo, layout: &Layout, first: Cluster, mar
 }
 
 /// Ends at a damaged chain, on the camera's side and on the player's alike.
-pub fn head_digest(io: &mut impl SectorIo, layout: &Layout, first: Cluster, size: u32, page: &mut [u8; SECTOR]) -> Result<HeadDigest, Fault> {
-    let mut left = size.min(HeadDigest::BYTES) as usize;
+pub(crate) fn head_digest(io: &mut impl SectorIo, layout: &Layout, file: Extent, page: &mut [u8; SECTOR]) -> Result<HeadDigest, Fault> {
+    let mut left = file.bytes.min(HeadDigest::BYTES.into()) as usize;
     let mut digest = HeadDigest::START;
-    let mut cluster = Some(first);
+    let mut cluster = Some(file.first);
     while let Some(current) = cluster.filter(|current| left > 0 && valid(layout, *current)) {
         let start = cluster_sector(layout, current)?;
         for sector in 0..u32::from(layout.cluster_sectors) {
@@ -128,6 +131,7 @@ pub fn head_digest(io: &mut impl SectorIo, layout: &Layout, first: Cluster, size
             break;
         }
         cluster = match next_cluster(io, layout, current) {
+            _ if !file.chained => Some(Cluster(current.0 + 1)),
             Err(CatalogError::Io(_)) => return Err(Fault::Read),
             Err(_) => None,
             Ok(next) => next,
@@ -165,11 +169,16 @@ impl From<CatalogError> for CardFault {
 
 /// Whether every cluster is entered at most once, from another cluster or as the start of a file or folder.
 #[inline(never)]
-pub fn uncrossed(io: &mut impl SectorIo, layout: &Layout, memory: &mut [u8], page: &mut [u8; SECTOR]) -> Result<(), CardFault> {
-    if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR {
+pub fn uncrossed(io: &mut impl SectorIo, layout: &Layout, memory: &mut [u8], workspace: &mut Workspace) -> Result<(), CardFault> {
+    if layout.kind == FatKind::ExFat && !EXFAT || usize::from(layout.sector_bytes) != SECTOR {
         return Err(CardFault::Unsupported);
     }
     let mut marks = Marks::new(memory, layout).ok_or(CardFault::Memory)?;
+    if EXFAT && layout.kind == FatKind::ExFat { exfat::uncrossed(io, layout, &mut marks, &mut workspace.tables) } else { single_entries(io, layout, &mut marks, &mut workspace.page) }
+}
+
+#[inline(never)]
+fn single_entries(io: &mut impl SectorIo, layout: &Layout, marks: &mut Marks<'_>, page: &mut Page) -> Result<(), CardFault> {
     let mut held = None;
     for cluster in (2..layout.clusters + 2).map(Cluster) {
         let next = Cluster(entry(io, layout, cluster, page, &mut held)?);

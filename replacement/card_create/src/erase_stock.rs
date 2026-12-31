@@ -112,7 +112,7 @@ fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name:
         }
         Ask::CheckCard => {
             order.identity = Identity { insertions: from.card.0, ..Identity::NONE };
-            return uncrossed(card, from.layout, marks, workspace.page()).into();
+            return uncrossed(card, from.layout, marks, workspace).into();
         }
         Ask::Erase => DamagedChain::Refuse,
         Ask::EraseNameOnly => DamagedChain::EraseNameOnly,

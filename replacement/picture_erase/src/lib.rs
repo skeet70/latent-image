@@ -1,4 +1,4 @@
-//! Erases pictures from a FAT card: the name first, the clusters afterwards. No picture that keeps its name loses data to a
+//! Erases pictures from a card: the name first, the clusters afterwards. No picture that keeps its name loses data to a
 //! cut between two writes.
 
 #![no_std]
@@ -31,5 +31,6 @@ pub mod filesystem_writer;
 
 pub mod chain;
 pub mod erase;
+mod exfat;
 pub mod identity;
 pub mod order;

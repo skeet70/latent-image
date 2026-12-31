@@ -231,13 +231,37 @@ impl Disk {
         disk
     }
 
+    /// An exFAT volume of clusters of one sector: 2 and 3 are the bitmap, 4 is free, 5 the up-case table, 6 the root, which is empty.
+    pub fn exfat() -> Self {
+        let (clusters, fat_sectors) = (5000u32, 40);
+        let fat_start = PARTITION + 24;
+        let data_start = fat_start + fat_sectors;
+        let mut disk = Self {
+            kind: FatKind::ExFat, bytes: vec![0; (data_start + clusters) as usize * SECTOR], fat_start, fat_sectors, root_start: data_start + 4, data_start, cluster_sectors: 1,
+            clusters, files: Vec::new(), writes: Vec::new(), fault: None, stop: Stop::default(), insertions: 1, other_card: None, unreadable: None, before_last: None, dead: false,
+        };
+        let table = disk.sector_mut(0);
+        table[450] = 7;
+        put32(table, 454, PARTITION);
+        put32(table, 458, data_start + clusters - PARTITION);
+        table[510..].copy_from_slice(&[0x55, 0xaa]);
+        let boot = disk.sector_mut(PARTITION);
+        boot[..11].copy_from_slice(b"\xeb\x76\x90EXFAT   ");
+        for (at, value) in [(64, PARTITION), (72, data_start + clusters - PARTITION), (80, 24), (84, fat_sectors), (88, 24 + fat_sectors), (92, clusters), (96, 6), (100, 0x1234)] {
+            put32(boot, at, value);
+        }
+        (boot[108], boot[109], boot[110]) = (9, 0, 1);
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        disk
+    }
+
     pub fn sector(&self, sector: u32) -> &[u8] {
         &self.bytes[sector as usize * SECTOR..][..SECTOR]
     }
     pub fn sector_mut(&mut self, sector: u32) -> &mut [u8] {
         &mut self.bytes[sector as usize * SECTOR..][..SECTOR]
     }
-    fn cluster_at(&self, cluster: u32) -> usize {
+    pub fn cluster_at(&self, cluster: u32) -> usize {
         (self.data_start + (cluster - 2) * self.cluster_sectors) as usize * SECTOR
     }
     pub fn cluster_bytes(&self) -> usize {

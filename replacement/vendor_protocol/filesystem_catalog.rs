@@ -160,7 +160,8 @@ impl Cursor {
     pub(crate) fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
     /// A FAT folder's clusters.
     pub(crate) fn chain(first:Cluster)->Self { Self {cluster:Some(first),ended:false,..Self::NONE} }
-    fn directory(entry:&Entry)->Self { Self {cluster:Some(entry.first_cluster),fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:if entry.contiguous {Some(entry.size.0/32)}else{None},contiguous:entry.contiguous,ended:false} }
+    fn directory(entry:&Entry)->Self { Self::folder(entry.first_cluster,entry.size,entry.contiguous) }
+    pub(crate) fn folder(first:Cluster,size:FileSize,contiguous:bool)->Self { Self {remaining:if contiguous {Some(size.0/32)}else{None},contiguous,..Self::chain(first)} }
     pub(crate) fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
         let mut raw=[0;32];Ok(self.raw_into(io,layout,&mut raw)?.map(|location|(raw,location)))
     }
@@ -194,7 +195,7 @@ fn short_name(raw:&[u8;32],name:&mut EntryName) {
 }
 /// As [`next_entry`] for exFAT. One entry is held at a time, because a camera task's stack is small.
 #[inline(never)]
-fn next_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
+pub(crate) fn next_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
     let mut raw=[0;32];
     loop {
         let before=*cursor;
@@ -270,13 +271,21 @@ pub(crate) const EXFAT:bool=!cfg!(card_writer)||cfg!(card_exfat);
 /// The camera's photo writer takes no clip.
 pub(crate) const CLIPS:bool=!cfg!(card_writer)||cfg!(card_clips);
 /// What a search does with an exFAT entry set that contradicts itself.
-enum Damaged<'a> {
+pub(crate) enum Damaged<'a> {
     /// The set still owns its clusters and may hold the name.
     Refuse,
     Count(&'a mut u32),
 }
 fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
     if EXFAT && layout.kind==FatKind::ExFat {next_set(io,layout,cursor,damaged,entry)} else {read_entry(io,layout,cursor,entry)}
+}
+
+/// Where the other entries of an exFAT entry set lie, and how many there are.
+pub(crate) fn rest_of_set(io:&mut impl SectorIo,layout:&Layout,entry:&Entry,places:&mut [EntryLocation])->Result<usize,CatalogError> {
+    let mut cursor=entry.position;let (raw,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
+    let places=places.get_mut(..usize::from(raw[1])).ok_or(CatalogError::CorruptEntry)?;
+    for place in &mut *places {(_,*place)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;}
+    Ok(places.len())
 }
 
 /// What a search for a name needs. A small task's stack cannot hold it.
