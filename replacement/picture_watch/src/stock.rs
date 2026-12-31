@@ -3,7 +3,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 use xm1_picture_sequence::{FaultPathLimits, Limits, NextName, RequestId, ShutterWord, Tick, Ticks};
 
-use crate::closing::{ClosingLimits, Part};
+use crate::closing::{ClosingLimits, Order, Route};
 use crate::message::Message;
 use crate::watch::{Devices, Machine, Notice, Restart, Task, Verdict, Wait, Watch, WatchLimits};
 
@@ -23,7 +23,12 @@ const LENS_CLOSED: u16 = 0x139a;
 /// Stock's callbacks: each posts its answer to the recording task, the first `0x13c5`, which nobody needs here.
 const LENS_FOLLOWED: u32 = 0xdf_6b48;
 const LIVE_VIEW_STOPPED: u32 = 0xde_fc10;
+const LENS_ENDED: u32 = 0xde_fb50;
+const LENS_CONTROL_ENDED: u32 = 0xde_fd88;
 const LENS_LINK_CLOSED: u32 = 0xde_8784;
+
+/// Task 43's own words for the end of the lens (`0xf151e8`).
+const LENS_END_WORDS: [*const u32; 2] = [0x0169_d054 as *const u32, 0x0169_d058 as *const u32];
 
 const UNITS_PER_TICK: u32 = 10;
 const FOREVER: u32 = u32::MAX;
@@ -56,6 +61,7 @@ extern "C" {
     static xm1_lost_devices: u32;
     fn xm1_stock_receive(queue: u32, message: *mut TaskMessage, timeout: u32) -> i32;
     fn xm1_stock_send(queue: u32, message: *const TaskMessage) -> i32;
+    fn xm1_stock_current_task() -> u32;
     fn xm1_stock_send_notice(notice: *const NoticeMessage) -> i32;
     #[cfg(not(xm1_beside_stock_root))]
     fn xm1_next_name_state() -> u32;
@@ -65,16 +71,21 @@ const fn ticks(count: u32) -> Ticks {
     match Ticks::new(count) { Some(ticks) => ticks, None => panic!("no time") }
 }
 
+const FAULT_PATH: FaultPathLimits = FaultPathLimits { shutter: ticks(100), unasked: ticks(6000), part: ticks(1500) };
+
 /// The lens drive's own 3 s (LENS1). Twice ST2's longest reading if that is more.
 const LENS_MOVEMENT: Ticks = ticks(300);
 
 /// From stock's emulated shots. ST1's readings replace them (`limits.md`).
 const DESK_LIMITS: WatchLimits = WatchLimits {
-    picture: match Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(500), ticks(151), ticks(300), ticks(500), ticks(100)) {
+    picture: match Limits::new(FAULT_PATH, ticks(500), ticks(151), ticks(300), ticks(500), ticks(100)) {
         Ok(limits) => limits,
         Err(_) => panic!("the limits contradict each other"),
     },
-    closing: ClosingLimits { live_view: ticks(200), lens_at_rest: LENS_MOVEMENT, lens: LENS_MOVEMENT, lens_link: ticks(100) },
+    closing: match ClosingLimits::new(FAULT_PATH, ticks(200), LENS_MOVEMENT, LENS_MOVEMENT, ticks(100), ticks(100)) {
+        Ok(limits) => limits,
+        Err(_) => panic!("the closing reaches the fault path's limit"),
+    },
 };
 
 /// Root admits one measured exposure, shorter than a frame.
@@ -88,7 +99,7 @@ const LOST: &[u16] = if cfg!(any(xm1_lose_raw, xm1_lose_half_press_end)) { &[0x1
     else if cfg!(xm1_lose_free_space) { &[0xac27] }
     else if cfg!(xm1_lose_end) { &[0x9334] }
     else if cfg!(xm1_lose_stop_answer) { &[0x136a, 0x139d] }
-    else if cfg!(xm1_lose_lens_answers) { &[0x136a, 0x139a, 0x13ea] }
+    else if cfg!(xm1_lose_lens_answers) { &[0x136a, 0x139a, 0x1395, 0x13ea] }
     else { &[] };
 
 struct RecordingTask;
@@ -122,16 +133,20 @@ impl Task for RecordingTask {
 
     fn lens_moves(&mut self) -> bool { LENS_MOVES.iter().any(|word| unsafe { read_volatile(*word) } != 0) }
 
-    fn release_lens(&mut self) { send(RECORDING_TASK, LENS_TASK, 0x4201, &[]) }
-
-    fn end(&mut self, part: Part) {
-        match part {
-            Part::LiveView => {
+    fn order(&mut self, order: Order) {
+        match order {
+            Order::StopLiveView => {
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b25, &[LENS_FOLLOWED, 0, 0]);
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b03, &[LIVE_VIEW_STOPPED, 3, 2, 0, 0, 0]);
             }
-            Part::Lens => send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, 15, 0, 0]),
-            Part::LensLink => send(RECORDING_TASK, LENS_WATCH_TASK, 0x7302, &[LENS_LINK_CLOSED, 0, 0, 0, 0, 0]),
+            Order::EndLens(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b05, &[LENS_ENDED, 15, 0]),
+            Order::EndLens(Route::Direct) => {
+                let [first, second] = LENS_END_WORDS.map(|word| unsafe { read_volatile(word) });
+                send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, first, second, 0]);
+            }
+            Order::EndLensControl(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b01, &[LENS_CONTROL_ENDED]),
+            Order::EndLensControl(Route::Direct) => send(RECORDING_TASK, LENS_TASK, 0x4201, &[]),
+            Order::CloseLensLink => send(RECORDING_TASK, LENS_WATCH_TASK, 0x7302, &[LENS_LINK_CLOSED, 0, 0, 0, 0, 0]),
         }
     }
 
@@ -156,7 +171,7 @@ fn send_notice(code: u16, number: RequestId) {
 
 #[repr(transparent)]
 struct Shared(UnsafeCell<Watch>);
-// SAFETY: only the recording task calls the two entries.
+// SAFETY: only the recording task gets past the two entries' first lines.
 unsafe impl Sync for Shared {}
 #[no_mangle]
 static xm1_picture_watch_state: Shared = Shared(UnsafeCell::new(Watch::new(DESK_LIMITS)));
@@ -188,6 +203,7 @@ unsafe extern "C" fn xm1_picture_watch_receive(queue: u32, message: *mut TaskMes
 #[no_mangle]
 extern "C" fn xm1_picture_watch_notice(code: u32, number: u32) -> i32 {
     let (code, number) = (code as u16, RequestId(number));
+    if unsafe { xm1_stock_current_task() } as u8 != RECORDING_TASK { send_notice(code, number); return 0; }
     if cfg!(xm1_lose_half_press_end) && code == Notice::Done as u16 && number.0 & 0xffc0 == 0x22c0 { return 0; }
     if watch().notice(code, number, RecordingTask.now()) { send_notice(code, number); }
     0

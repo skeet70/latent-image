@@ -5,7 +5,7 @@ const NEXT: RequestId = RequestId(0x2382);
 
 fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 
-fn fault_path(shutter: u32, unasked: u32) -> FaultPathLimits { FaultPathLimits { shutter: ticks(shutter), unasked: ticks(unasked) } }
+fn fault_path(shutter: u32, unasked: u32) -> FaultPathLimits { FaultPathLimits { shutter: ticks(shutter), unasked: ticks(unasked), part: ticks(1500) } }
 
 /// Made up: shutter 100, taking 200, live view 100, file 1000, free space 50, end 40.
 fn limits() -> Limits { Limits::new(fault_path(100, 1291), ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40)).expect("ordered limits") }

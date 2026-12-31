@@ -70,6 +70,7 @@ impl Message<'_> {
             0x13e7 => Some(Meaning::PowerPart),
             0x139d => Some(Meaning::Ended(Part::LiveView)),
             0x139a => Some(Meaning::Ended(Part::Lens)),
+            0x1395 => Some(Meaning::Ended(Part::LensControl)),
             0x13ea => Some(Meaning::Ended(Part::LensLink)),
             0x134f => frame(FrameEvent::Accepted),
             0x1351 => frame(FrameEvent::ExposureSent),

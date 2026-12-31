@@ -37,6 +37,8 @@ pub struct FaultPathLimits {
     pub shutter: Ticks,
     /// After a switch-off, from the shutter's word cleared to the stop of the recording task.
     pub unasked: Ticks,
+    /// From the last answer in a switch-off to the report that a part hangs.
+    pub part: Ticks,
 }
 
 #[derive(Clone, Copy, Debug)]

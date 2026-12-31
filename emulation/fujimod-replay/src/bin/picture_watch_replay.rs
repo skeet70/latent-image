@@ -33,6 +33,10 @@ const TICK: u32 = 0xc0800;
 const SHUTTER: u32 = 0xb20fc0;
 const STATES: u32 = 0x1545850;
 const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
+const LENS_END_WORDS: u32 = 0x169d054;
+/// Not what a run has shown, so that a recorded word is noticed.
+const LENS_WORDS: [u32; 2] = [0x51, 0x62];
+const CURRENT_TASK: u32 = 0x723cb8;
 
 const QUEUE: u32 = 3;
 const FOREVER: u32 = u32::MAX;
@@ -62,6 +66,8 @@ enum Step {
     NextName(u32),
     LostDevices(u32),
     LensMoves([u32; 2]),
+    /// Stock calls its notice function from another task.
+    NoticeFrom(u32, u16, u32),
     ReadRestart,
     /// Lens control calls back.
     LensClosed,
@@ -72,7 +78,7 @@ enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u
 struct Seen { effects: Vec<Effect>, waits: Vec<u32>, state: Vec<u32> }
 type Script = Vec<(Step, Vec<Effect>)>;
 
-struct State { lens_callback: Option<u32>, due: u32, event: Option<(u32, u16, Vec<u32>)>, next_name: u32, idle: bool, effects: Vec<Effect>, waits: Vec<u32>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
+struct State { task: u32, lens_callback: Option<u32>, due: u32, event: Option<(u32, u16, Vec<u32>)>, next_name: u32, idle: bool, effects: Vec<Effect>, waits: Vec<u32>, instructions: usize, lowest: u32, executed: BTreeSet<u32>, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, data: (u32, Vec<u8>), _context: Box<Context>, _ram: Backing }
@@ -117,6 +123,7 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
         }),
         SEND_NOTICE => get(cpu, arm::CORE[0]).and_then(|at| words(cpu, at, 8)).map(|notice| state.effects.push(Effect::Notice(notice[0], notice[1]))),
         NEXT_NAME => set(cpu, arm::CORE[0], state.next_name),
+        CURRENT_TASK => set(cpu, arm::CORE[0], state.task),
         _ => cpu.stop(),
     };
     if let Err(error) = done { fail(cpu, state, error); }
@@ -138,10 +145,10 @@ impl Guest {
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         for base in [0, UNCACHED] { unsafe { cpu.map_backing(u64::from(base), RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? }; }
         cpu.map_zeroed(u64::from(SCRATCH), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { lens_callback: None, due: 0, event: None, next_name: 1, idle: false, effects: Vec::new(), waits: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
+        let state = Box::new(UnsafeCell::new(State { task: QUEUE, lens_callback: None, due: 0, event: None, next_name: 1, idle: false, effects: Vec::new(), waits: Vec::new(), instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
-        let stubs = [RECEIVE, SEND, SEND_NOTICE, NEXT_NAME, AFTER_RECEIVE, END];
+        let stubs = [RECEIVE, SEND, SEND_NOTICE, NEXT_NAME, CURRENT_TASK, AFTER_RECEIVE, END];
         unsafe {
             for at in stubs.map(u64::from) { cpu.install_hook(Hook::Instruction { callback: stub, data, range: HookRange::Inclusive { begin: at, end: at } })?; }
             for (start, end) in EXTENTS { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })?; }
@@ -157,6 +164,7 @@ impl Guest {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
         for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0)] { put(&*self.cpu, address, &[value])?; }
+        put(&*self.cpu, LENS_END_WORDS, &LENS_WORDS)?;
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -196,6 +204,12 @@ impl Guest {
             Step::Message(code, payload) => self.receive(0, Some((0, *code, payload.clone())))?,
             Step::Status(status) => self.receive(0, Some((*status, 0, Vec::new())))?,
             Step::Notice(code, number) => self.call(NOTICE_ENTRY, [u32::from(*code), *number, 0])?,
+            Step::NoticeFrom(task, code, number) => {
+                self.state.get_mut().task = *task;
+                let called = self.call(NOTICE_ENTRY, [u32::from(*code), *number, 0]);
+                self.state.get_mut().task = QUEUE;
+                called?;
+            }
             Step::Wait(ticks) => self.receive(*ticks, None)?,
             Step::Machine(machine, value) => self.machine(*machine, *value)?,
             Step::LensClosed => {
@@ -234,7 +248,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
     let effects = match &step {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
-        Step::Notice(code, number) => vec![Effect::Notice(u32::from(*code), *number)],
+        Step::Notice(code, number) | Step::NoticeFrom(_, code, number) => vec![Effect::Notice(u32::from(*code), *number)],
         Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
@@ -255,35 +269,41 @@ fn with_machine(steps: impl IntoIterator<Item = Step>) -> Script {
 
 /// What a part answers, or that it stays silent for its limit.
 #[derive(Clone, Copy)]
-enum Parts { Answer, Silent, LensStaysInMotion }
+enum Parts { Answer, Silent, OnlyLiveViewAnswers, LensStaysInMotion }
 
-/// The link's limits in ticks: live view 200, a lens in motion 300, lens 300, lens link 100.
+/// The link's limits in ticks: live view 200, a lens in motion 300, lens 300, lens control 100, lens link 100.
 fn switch_off(live_view_runs: bool, parts: Parts) -> Script {
     let stop = Step::Message(0x201, vec![0xe6, 0x81, 0x22b, 0x81, 0x2041]);
     let (accepted, stopped) = (notice(ACCEPTED, 0x2041), notice(DONE, 0x2041));
     let live_view = || vec![Effect::Send(43, 0x2b03_3b25, vec![0xdf6b48, 0, 0]), Effect::Send(43, 0x2b03_3b03, vec![0xdefc10, 3, 2, 0, 0, 0])];
-    let lens = Effect::Send(50, LENS_END, vec![LENS_CALLBACK, 15, 0, 0]);
+    let by_sensor_task = live_view_runs && matches!(parts, Parts::Answer | Parts::OnlyLiveViewAnswers);
+    let lens = if by_sensor_task { Effect::Send(43, 0x2b03_3b05, vec![0xdefb50, 15, 0]) } else { Effect::Send(50, LENS_END, vec![LENS_CALLBACK, LENS_WORDS[0], LENS_WORDS[1], 0]) };
     let link = Effect::Send(99, 0x6303_7302, vec![0xde8784, 0, 0, 0, 0, 0]);
     let power = |phase| Step::Message(0x13e7, vec![phase, 0, 0xec6a50]);
     let answered = Effect::Send(2, 0x0203_93e7, Vec::new());
     let ends = |code: u16, words: usize, limit: u32, effects: Vec<Effect>| match parts {
         Parts::Answer => vec![(Step::Message(code, vec![0; words]), effects)],
-        Parts::Silent | Parts::LensStaysInMotion => vec![(Step::Wait(limit - 1), Vec::new()), (Step::Wait(1), effects)],
+        Parts::Silent | Parts::OnlyLiveViewAnswers | Parts::LensStaysInMotion => vec![(Step::Wait(limit - 1), Vec::new()), (Step::Wait(1), effects)],
     };
     let mut script = Vec::new();
     if live_view_runs {
         script.push((stop, [vec![accepted], live_view()].concat()));
-        script.extend(ends(0x139d, 5, 200, vec![stopped]));
+        if matches!(parts, Parts::OnlyLiveViewAnswers) { script.push((Step::Message(0x139d, vec![0; 5]), vec![stopped])); } else { script.extend(ends(0x139d, 5, 200, vec![stopped])); }
     } else {
         script.push((stop, vec![accepted, stopped]));
     }
     match parts {
         Parts::Answer => {
             for moves in [[1, 0], [0, 1]] { script.push(sound(Step::LensMoves(moves))); script.push(if moves[0] == 1 { (power(1), Vec::new()) } else { sound(Step::Wait(100)) }); }
-            script.extend([sound(Step::LensMoves([0, 0])), (Step::Wait(1), vec![lens]), sound(Step::LensClosed)]);
-            script.extend(ends(0x139a, 0, 300, vec![Effect::Send(50, 0x3203_4201, Vec::new()), link]));
+            script.extend([sound(Step::LensMoves([0, 0])), (Step::Wait(1), vec![lens])]);
+            if by_sensor_task {
+                script.push((Step::Message(0x139a, vec![0]), vec![Effect::Send(43, 0x2b03_3b01, vec![0xdefd88])]));
+                script.push((Step::Message(0x1395, Vec::new()), vec![link]));
+            } else {
+                script.extend([sound(Step::LensClosed), (Step::Message(0x139a, Vec::new()), vec![Effect::Send(50, 0x3203_4201, Vec::new()), link])]);
+            }
         }
-        Parts::Silent => {
+        Parts::Silent | Parts::OnlyLiveViewAnswers => {
             script.push((power(1), vec![lens]));
             script.extend(ends(0x139a, 0, 300, vec![link]));
         }
@@ -384,7 +404,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         script.extend(after_the_fault(true));
         all.push((name.into(), script));
     }
-    for (name, live_view_runs, parts) in [("no raw frame, silent parts", false, Parts::Silent), ("no file, silent parts", true, Parts::Silent), ("no raw frame, lens in motion", false, Parts::LensStaysInMotion)] {
+    for (name, live_view_runs, parts) in [("no raw frame, silent parts", false, Parts::Silent), ("no file, silent parts", true, Parts::Silent), ("no file, silent lens", true, Parts::OnlyLiveViewAnswers), ("no raw frame, lens in motion", false, Parts::LensStaysInMotion)] {
         let mut script = open();
         // Two other requests are under way, and one of them ends in time.
         script.splice(0..0, [0x22c1, 0x23c1].map(|number| sound(Step::Notice(ACCEPTED, number))));
@@ -401,6 +421,23 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     requests.push(stock(ACCEPTED, PICTURE));
     requests.extend([sound(Step::Wait(509)), (Step::Wait(1), [vec![notice(FAILED, PICTURE)], [0x2001, 0x22c1, 0x23c2].map(|number| notice(DONE, number)).to_vec()].concat())]);
     all.push(("requests of many kinds under way".into(), requests));
+
+    // Another task's notice changes nothing here: the picture is given up all the same, and only its own requests end.
+    let mut foreign = open();
+    foreign.extend([(ACCEPTED, 0x23c1), (DONE, PICTURE), (FAILED, PICTURE), (REFUSED, PICTURE)].map(|(code, number)| sound(Step::NoticeFrom(1, code, number))));
+    foreign.push(sound(Step::Wait(509)));
+    gone(&mut foreign);
+    foreign.push(sound(Step::NoticeFrom(43, DONE, 0x2041)));
+    all.push(("another task's notices".into(), foreign));
+
+    let mut control = open();
+    control.extend(events(&[0x1354, 0x135d, 0x13a4]));
+    control.extend([sound(Step::Wait(299)), (Step::Wait(1), vec![notice(FAILED, PICTURE)])]);
+    let through_43 = switch_off(true, Parts::Answer);
+    let silent = through_43.iter().position(|(step, _)| matches!(step, Step::Message(0x1395, _))).expect("task 43's last answer");
+    control.extend(through_43[..silent].iter().cloned());
+    control.extend([sound(Step::Wait(99)), (Step::Wait(1), through_43[silent].1.clone())]);
+    all.push(("lens control silent to task 43".into(), control));
 
     let mut late = open();
     late.extend(events(&[0x1354]));

@@ -4,6 +4,7 @@ ENTRY(xm1_picture_watch_receive)
 xm1_stock_receive = 0x725318;
 xm1_stock_send = 0x72503c;
 xm1_stock_send_notice = 0x72b680;
+xm1_stock_current_task = 0x723cb8;
 xm1_next_name_state = 0xf08f00;
 xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
 /* Zero for good, until //replacement/device_reset is linked with it. */

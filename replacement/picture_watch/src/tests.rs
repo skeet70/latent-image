@@ -1,6 +1,6 @@
 use xm1_picture_sequence::{Action, Ending, FaultPathLimits, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks};
 
-use crate::{ClosingLimits, Devices, Machine, Meaning, Message, Notice, Part, Press, Restart, Task, Verdict, Wait, Watch, WatchLimits};
+use crate::{ClosingLimits, ClosingOutlastsFaultPath, Devices, Machine, Meaning, Message, Notice, Order::{self, *}, Press, Restart, Route, Task, Verdict, Wait, Watch, WatchLimits};
 
 /// What stock's recording task received and told the interface in emulated shots, without its two notices about the live record.
 const RECORDINGS: [&str; 4] = [
@@ -32,15 +32,19 @@ fn lines(recording: &str) -> impl Iterator<Item = Line> + '_ {
 
 fn ticks(count: u32) -> Ticks { Ticks::new(count).expect("a positive time") }
 
+const FAULT_PATH: FaultPathLimits = FaultPathLimits { shutter: Ticks::new(100).unwrap(), unasked: Ticks::new(6000).unwrap(), part: Ticks::new(1500).unwrap() };
+
+fn closing(lens: Ticks) -> Result<ClosingLimits, ClosingOutlastsFaultPath> { ClosingLimits::new(FAULT_PATH, ticks(30), ticks(50), lens, ticks(10), ticks(20)) }
+
 /// Made up: taking 200, live view 100, file 1000, free space 50, end 40.
 fn limits() -> WatchLimits {
-    let picture = Limits::new(FaultPathLimits { shutter: ticks(100), unasked: ticks(6000) }, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40));
-    WatchLimits { picture: picture.expect("ordered limits"), closing: ClosingLimits { live_view: ticks(30), lens_at_rest: ticks(50), lens: ticks(60), lens_link: ticks(20) } }
+    let picture = Limits::new(FAULT_PATH, ticks(200), ticks(100), ticks(1000), ticks(50), ticks(40));
+    WatchLimits { picture: picture.expect("ordered limits"), closing: closing(ticks(60)).expect("a short closing") }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sent { Notice(Notice, RequestId), End(Part), LensReleased, PowerPart }
-use Sent::{End, LensReleased, PowerPart};
+enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
+use Sent::{PowerPart, To};
 
 struct Recording { now: Tick, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart> }
 
@@ -54,8 +58,7 @@ impl Task for Recording {
     }
     fn notify(&mut self, notice: Notice, number: RequestId) { self.sent.push(Sent::Notice(notice, number)); }
     fn lens_moves(&mut self) -> bool { self.lens_moves }
-    fn end(&mut self, part: Part) { self.sent.push(End(part)); }
-    fn release_lens(&mut self) { self.sent.push(LensReleased); }
+    fn order(&mut self, order: Order) { self.sent.push(To(order)); }
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
     fn ask_for_restart(&mut self, restart: Restart) { self.restart = Some(restart); }
 }
@@ -190,13 +193,15 @@ const STOPPED: Sent = Sent::Notice(Notice::Done, STOP);
 fn with_the_shutter_at_rest_live_view_the_lens_and_its_link_end_in_this_order() {
     let mut camera = Camera::without_file();
     camera.stop();
-    assert_eq!(camera.sent(), [ACCEPTED, End(Part::LiveView)]);
+    assert_eq!(camera.sent(), [ACCEPTED, To(StopLiveView)]);
     camera.receive(0x139d, &[0; 5]);
     assert_eq!(camera.sent(), [STOPPED]);
     camera.power_part();
-    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    assert_eq!(camera.sent(), [To(EndLens(Route::SensorTask))]);
     camera.receive(0x139a, &[]);
-    assert_eq!(camera.sent(), [LensReleased, End(Part::LensLink)]);
+    assert_eq!(camera.sent(), [To(EndLensControl(Route::SensorTask))]);
+    camera.receive(0x1395, &[]);
+    assert_eq!(camera.sent(), [To(CloseLensLink)]);
     camera.receive(0x13ea, &[]);
     assert_eq!(camera.sent(), [PowerPart]);
     camera.power_part();
@@ -205,12 +210,14 @@ fn with_the_shutter_at_rest_live_view_the_lens_and_its_link_end_in_this_order() 
 }
 
 #[test]
-fn without_a_raw_frame_live_view_is_left_alone_and_the_lens_still_ends() {
+fn without_a_raw_frame_the_lens_ends_without_task_43() {
     let mut camera = Camera::without_raw_frame();
     camera.stop();
     assert_eq!(camera.sent(), [ACCEPTED, STOPPED]);
     camera.power_part();
-    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    assert_eq!(camera.sent(), [To(EndLens(Route::Direct))]);
+    camera.receive(0x139a, &[]);
+    assert_eq!(camera.sent(), [To(EndLensControl(Route::Direct)), To(CloseLensLink)]);
 }
 
 #[test]
@@ -218,16 +225,35 @@ fn parts_that_do_not_answer_hold_the_switch_off_no_longer_than_their_limits() {
     let mut camera = Camera::without_file();
     camera.stop();
     camera.wait(29);
-    assert_eq!(camera.sent(), [ACCEPTED, End(Part::LiveView)]);
+    assert_eq!(camera.sent(), [ACCEPTED, To(StopLiveView)]);
     camera.wait(1);
     assert_eq!(camera.sent(), [STOPPED]);
     camera.power_part();
     camera.wait(59);
-    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    assert_eq!(camera.sent(), [To(EndLens(Route::Direct))]);
     camera.wait(20);
-    assert_eq!(camera.sent(), [End(Part::LensLink)]);
+    assert_eq!(camera.sent(), [To(CloseLensLink)]);
     camera.wait(1);
     assert_eq!(camera.sent(), [PowerPart]);
+}
+
+#[test]
+fn lens_control_that_does_not_answer_task_43_costs_its_limit() {
+    let mut camera = Camera::without_file();
+    camera.power_part();
+    camera.receive(0x139d, &[0; 5]);
+    camera.receive(0x139a, &[]);
+    assert_eq!(camera.sent(), [To(StopLiveView), To(EndLens(Route::SensorTask)), To(EndLensControl(Route::SensorTask))]);
+    camera.wait(9);
+    assert_eq!(camera.sent(), []);
+    camera.wait(1);
+    assert_eq!(camera.sent(), [To(CloseLensLink)]);
+}
+
+#[test]
+fn a_closing_that_reaches_the_fault_path_s_limit_is_refused() {
+    assert!(closing(ticks(1389)).is_ok());
+    assert_eq!(closing(ticks(1390)).err(), Some(ClosingOutlastsFaultPath));
 }
 
 #[test]
@@ -239,7 +265,7 @@ fn the_lens_gets_its_end_when_it_has_come_to_rest() {
     assert_eq!(camera.sent(), []);
     camera.task.lens_moves = false;
     camera.wait(1);
-    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    assert_eq!(camera.sent(), [To(EndLens(Route::Direct))]);
 }
 
 #[test]
@@ -250,16 +276,16 @@ fn a_lens_that_does_not_come_to_rest_gets_no_end_and_only_its_link_closes() {
     camera.wait(49);
     assert_eq!(camera.sent(), []);
     camera.wait(1);
-    assert_eq!(camera.sent(), [End(Part::LensLink)]);
+    assert_eq!(camera.sent(), [To(CloseLensLink)]);
 }
 
 #[test]
 fn a_switch_off_that_does_not_ask_the_interface_still_stops_live_view_first() {
     let mut camera = Camera::without_file();
     camera.power_part();
-    assert_eq!(camera.sent(), [End(Part::LiveView)]);
+    assert_eq!(camera.sent(), [To(StopLiveView)]);
     camera.receive(0x139d, &[0; 5]);
-    assert_eq!(camera.sent(), [End(Part::Lens)]);
+    assert_eq!(camera.sent(), [To(EndLens(Route::SensorTask))]);
 }
 
 #[test]

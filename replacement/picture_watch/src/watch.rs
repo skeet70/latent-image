@@ -4,7 +4,7 @@ use xm1_picture_sequence::{
     Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
 };
 
-use crate::closing::{Closing, ClosingLimits, Part, Shutter};
+use crate::closing::{Closing, ClosingLimits, Order, Shutter};
 use crate::message::{Meaning, Message, Press, REQUEST_NUMBERS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +57,7 @@ pub trait Task {
     fn state(&mut self, machine: Machine) -> u16;
     fn notify(&mut self, notice: Notice, number: RequestId);
     fn lens_moves(&mut self) -> bool;
-    fn end(&mut self, part: Part);
-    /// After the lens has answered its end.
-    fn release_lens(&mut self);
+    fn order(&mut self, order: Order);
     fn answer_power_part(&mut self);
     fn ask_for_restart(&mut self, restart: Restart);
 }
@@ -215,7 +213,7 @@ impl Watch {
             Meaning::Pressed(_, id) => return self.refuse(id, task),
             Meaning::Stop(number) => closing.stop(number, task),
             Meaning::PowerPart => closing.power_part(),
-            Meaning::Ended(part) => closing.ended(part, task),
+            Meaning::Ended(part) => closing.ended(part),
             Meaning::Request(number) | Meaning::Released(Some(number)) => {
                 task.notify(Notice::Accepted, number);
                 task.notify(Notice::Done, number);
