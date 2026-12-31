@@ -161,6 +161,16 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
 | The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
 | The lens link's log lines | written | never written (`lens_link`) | written |
+| A lens reports a page count outside 4 to 128 | takes any count; from 129 pages on it writes past the settings bank | takes the default profile (`lens_data`) | written |
+| A lens never ends its identification | asks every 10 ticks for good (`0x6c0690`) | takes the default profile after 10 seconds (`lens_data`) | written |
+| The lens watch does not confirm the pause within 5,000 ticks | sleeps without a limit (`0x6c0750`) | ends the load with the default profile (`lens_data`) | written |
+| The late answer to a lens page that was given up | counts as the first answer of the next load | is forgotten (`lens_data`) | written |
+| A profile read from the lens (request `0x7401`) | is kept in the flash memory at power-off (`0xec2d18`, `0xec4618`) | is not kept; the request is answered with success. A lens that stock never kept is read again after each start (`lens_data`) | written |
+| Requests of the lens service: `0x7400` with a purpose other than 0, `0x7403` to `0x7405` | are carried out | are refused (`lens_data`) | written |
+| The lens profile load's log lines | written | never written (`lens_data`) | written |
+| A request to the lens whose message cannot be posted | writes a log line, and the caller waits for good | ends with status 1 at its caller (`lens_requests`) | written |
+| The requests `0x7241` and `0x7242` (`0x6bb050`, `0x6bafa0`) | are sent | are never sent and end with status 1; `0x96b04c` and `0x96b050` count them and hold the last caller's task (`lens_requests`) | written |
+| `0x96b054` and `0x96b056` | unused | count the focus drives (`0x721d`) and aperture drives (`0x7222`) sent (`lens_requests`) | written |
 | The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
 | A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
 | A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
