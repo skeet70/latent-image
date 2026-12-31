@@ -32,7 +32,7 @@ impl Card for Fixture {
 const TAKEN: Taken = Taken { year: 2026, month: 12, day: 30, hour: 7, minute: 5, second: 9 };
 
 fn file(folder: u16, kind: Kind, name: &[u8; 12], bytes: u64) -> File {
-    File { folder: FolderIndex(folder), kind, name: *name, bytes, taken: TAKEN, thumbnail: (kind != Kind::Clip).then_some(9000) }
+    File { folder: FolderIndex(folder), kind, name: *name, bytes, taken: TAKEN, thumbnail: kind != Kind::Clip }
 }
 
 fn card() -> Fixture {

@@ -138,10 +138,6 @@ impl Gadget {
         self.sending.store(false, Ordering::SeqCst);
     }
 
-    pub fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
-    }
-
     /// Returns when the sending thread has let go of its transfer.
     pub fn stop_sending(&self) {
         self.stopping.store(true, Ordering::SeqCst);
@@ -177,7 +173,7 @@ impl Gadget {
     pub fn give(&self, data: &[u8], empty_packet: bool) -> Option<()> {
         let mut parts = data.chunks(MOST).peekable();
         while let Some(part) = parts.next() {
-            if self.stopping() {
+            if self.stopping.load(Ordering::SeqCst) {
                 return None;
             }
             let last = parts.peek().is_none();

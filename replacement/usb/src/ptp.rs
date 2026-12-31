@@ -2,7 +2,7 @@
 
 use crate::device::Transaction;
 
-const HEAD: usize = 12;
+pub(crate) const HEAD: usize = 12;
 
 const STORE: u32 = 0x0001_0001;
 const EVERYTHING: u32 = 0xffff_ffff;
@@ -93,6 +93,9 @@ impl Kind {
 
 const THUMBNAIL_KIND: u16 = 0x3808;
 
+/// Stands for the length in the list, which is made without opening a file. 0 would say that there is none.
+const LONGEST_THUMBNAIL: u32 = 0xffff;
+
 /// From 0 to 3, as stock's (`0xd82178`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -141,8 +144,8 @@ pub struct File {
     pub name: [u8; 12],
     pub bytes: u64,
     pub taken: Taken,
-    /// 160 x 120, in bytes.
-    pub thumbnail: Option<u32>,
+    /// May hold a picture of 160 x 120.
+    pub thumbnail: bool,
 }
 
 /// The list that was made when the session opened.
@@ -278,6 +281,11 @@ impl Session {
 
     pub const fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// From `Step::Open` to the end of the session.
+    pub const fn needs_camera(&self) -> bool {
+        self.open.is_some() || matches!(self.phase, Phase::Opening { .. })
     }
 
     /// The computer broke off, or the bus went. A session survives only a cancel.
@@ -425,7 +433,7 @@ impl Session {
                 Step::File(Part { file: index, from, bytes })
             }
             Operation::Thumbnail => match Object::read(first, card) {
-                Some(Object::File(index)) if card.file(index).is_some_and(|file| file.thumbnail.is_some()) => {
+                Some(Object::File(index)) if card.file(index).is_some_and(|file| file.thumbnail) => {
                     self.phase = Phase::Thumbnail;
                     Step::Thumbnail(index)
                 }
@@ -625,20 +633,16 @@ fn information<C: Card>(object: Object, card: &C, to: &mut Writer) {
         _ => None,
     };
     let bytes = file.map_or(0, |file| u32::try_from(file.bytes).unwrap_or(u32::MAX));
-    let thumbnail = file.and_then(|file| file.thumbnail);
     to.word(STORE);
     to.half(kind as u16);
     to.half(1);
     to.word(bytes);
-    match thumbnail {
-        Some(bytes) => {
-            to.half(THUMBNAIL_KIND);
-            to.words(&[bytes, 160, 120]);
-        }
-        None => {
-            to.half(0);
-            to.words(&[0; 3]);
-        }
+    if file.is_some_and(|file| file.thumbnail) {
+        to.half(THUMBNAIL_KIND);
+        to.words(&[LONGEST_THUMBNAIL, 160, 120]);
+    } else {
+        to.half(0);
+        to.words(&[0; 3]);
     }
     to.words(&[0; 3]);
     to.word(parent(object, card));
@@ -727,21 +731,38 @@ pub struct Piece {
 }
 
 /// Cuts a file's data into transfers from buffers of `buffer` bytes, a multiple of 512.
-pub fn pieces(part: Part, buffer: u32, packet: usize) -> impl Iterator<Item = Piece> {
-    let ends_full = (HEAD as u64 + u64::from(part.bytes)) % packet as u64 == 0;
-    let mut done = 0;
-    let mut head = true;
-    core::iter::from_fn(move || {
-        if !head && done == part.bytes {
+pub const fn pieces(part: Part, buffer: u32, packet: usize) -> Pieces {
+    let ends_full = (HEAD as u64 + part.bytes as u64) % packet as u64 == 0;
+    Pieces { from: part.from, left: part.bytes, head: true, ends_full, buffer }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pieces {
+    from: u32,
+    left: u32,
+    head: bool,
+    ends_full: bool,
+    buffer: u32,
+}
+
+impl Iterator for Pieces {
+    type Item = Piece;
+
+    fn next(&mut self) -> Option<Piece> {
+        if !self.head && self.left == 0 {
             return None;
         }
-        let bytes = (part.bytes - done).min(if head { FIRST_BYTES } else { buffer });
-        let piece = Piece { from: part.from + done, bytes, head, empty_packet: ends_full && done + bytes == part.bytes };
-        done += bytes;
-        head = false;
+        let bytes = self.left.min(if self.head { FIRST_BYTES } else { self.buffer });
+        let piece = Piece { from: self.from, bytes, head: self.head, empty_packet: self.ends_full && bytes == self.left };
+        self.from += bytes;
+        self.left -= bytes;
+        self.head = false;
         Some(piece)
-    })
+    }
 }
+
+/// The notice that the card is out.
+pub const STORE_REMOVED: [u8; 16] = [16, 0, 0, 0, 4, 0, 0x05, 0x40, 0, 0, 0, 0, 1, 0, 1, 0];
 
 /// Whether an answer of `bytes` ends with an empty packet.
 pub const fn ends_full(bytes: usize, packet: usize) -> bool {

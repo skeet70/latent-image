@@ -7,13 +7,20 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub mod copy;
 pub mod descriptors;
 pub mod device;
+pub mod list;
 pub mod port;
 pub mod ptp;
 pub mod readback;
+mod thumbnail;
 
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod device_tests;
 #[cfg(test)]
 mod ptp_tests;
+#[cfg(test)]
+mod thumbnail_tests;
