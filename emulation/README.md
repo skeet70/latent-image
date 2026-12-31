@@ -2870,6 +2870,16 @@ On the `s1-s2` route, select `--capture-second-filter-save-observation --windows
 
 `"second-filter-save-software-v2"` adds the still processor's result (#139). After the filter store it admits stock's START, `0x01000001` to `0xfff40004` from CPU0 PC `0x006747dc`, when the programmed output is 4896x3264 with rows of 9,984 bytes. After 1,000 board ticks it writes a declared picture to the programmed address, sets status bit 0 and raises interrupt 61. The picture, the delay and the status are choices of the scenario. With FINE + RAW stock sends `0x01000003` instead: the picture is then 4992x3264, and beside it the source samples are copied to the programmed RAW address, 4992x3288 packed 12-bit samples in rows of 7,680 bytes, which stock's RAF holds as they lie in memory. No noise reduction or defect correction is modeled, and a RAW result in any other sample format is refused. Each START needs its own filter store, so a run may hold several shots, and each shot gets another picture. Every other filter store and a START that differs stop the run with an error that names v2; the STARTs the still processor model already handles go to it unchanged. The receipt lists each START with its eleven programmed words and the digest of the picture as read back.
 
+For owned code that makes the two stores itself, `"second_filter_stores": [ADDRESS, ...]` and `"second_filter_starts": [ADDRESS, ...]` in the run document name the further instructions that may, as decimal numbers. Every other check stays, and the receipt lists them under `owned`.
+
+###### Declared face search without a face
+
+`"face_search_ticks": T` in the run document lets the face search end: T ticks after the store of 1 to `0xfff14004` the completion interrupt, stock's number 63 on line 47, is raised at the core that made it. The register bank keeps its words, so no face is reported. The time is a choice, not a measurement. `face_search` in the result of `observe-native-run` lists the starts, completions and acknowledgements, and every register read after a completion with its instruction and value. Without the field a search never ends, and stock's brackets and bursts stop after the first picture's sensor frame.
+
+###### Declared turning of portrait photos
+
+`"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh
@@ -2905,21 +2915,44 @@ A still needs a sensor in the run document: `sensor` and `sensor_period_ticks` o
 
 An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `{"hold": [KEY, MILLISECONDS]}`, `{"dial": "left"}` or `"right"` for one click of the sub-command dial, which first lets go of the push that the boot gesture holds, `{"choose": {"row": R, "property": P, "entry": E}}` for a row of the shooting menu, `{"choose-at": {"key": KEY, "property": P, "entry": E}}` for the editor a key opens, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`. The following ones declare a fault or drive the guest from outside:
 
-- `{"card-out": {"after-writes": N}}`: the card is gone once N more write commands have ended. `{"card-out": {"at-write-in": [FIRST, COUNT]}}`: in place of the first write command that touches those sectors. Its detect pad follows within 1 ms. `"card-in"` puts the same card back. `card-changes` is written either way.
-- `{"drop-interrupts": {"line": L, "count": N}}`: the next N requests of the interrupt line are lost. `lost_interrupts` in the result gives the tick, core and line of each.
+- `{"card-out": {"after-writes": N}}`: the card is gone once N more write commands have ended. `{"card-out": {"at-write-in": [FIRST, COUNT]}}`: in place of the first write command that touches those sectors. `"after-reads"` and `"at-read-in"` do the same for read commands. Its detect pad follows within 1 ms. `"card-in"` puts the same card back. `card-changes` is written either way.
+- `{"drop-interrupts": {"line": L, "count": N}}`: the next N requests of the interrupt line are lost. `lost_interrupts` in the result gives the tick, core and line of each. With a block's completion line this is a request that is never answered: 76 the JPEG decoder, 77 the encoder, 74 the warp, 59 the turning block.
 - `{"call": {"at": ADDRESS, "entry": ADDRESS, "arguments": [...]}}`: the task that next reaches `at` calls the A32 function `entry` once and then goes on at `at` with its own registers. The action ends with the call and gives r0. Choose an `at` that only the wanted task reaches.
 - `{"control-read": {"setup": "c049..."}}`: a USB control request with a data stage to the host, as eight setup bytes. The answer is the data or `refused`.
 - `{"cable-out": {"cause": true}}`: takes the USB cable out; with `cause` the controller also sets bit 46 of its three cause registers. `"stick-usb-channels"`: a started USB DMA channel neither finishes nor stops.
 
+- `{"scene": "course.json"}`: from the next live frame on, the statistics block measures a declared brightness. The file is `{"level_zero": [R, G, B, G], "steps": [{"frame": 0, "level": 0}, {"frame": 60, "level": 0, "until_frame": 90, "to": -100}]}`: every cell's sum at level 0, then levels in 1/100 EV from the given frame on; the second form is a ramp. The level does not follow the exposure the guest sets. `scene_start` gives the first frame's index and tick.
+- `{"trace": {"sites": {"0x6ce930": "select"}, "reads": {"0x6ce930": [{"register": 1, "offset": 0, "bytes": 24}]}, "thin": {"select": {"first": 10, "every": 100}}}}`: `trace-posts`, and a row of `sites` for every arrival of a core at one of the addresses: tick, core, label, r0, r1, the memory read at fixed addresses, the memory read through registers, r2, r3, sp, lr. A read is `[ADDRESS, BYTES]`, `{"sp": OFFSET, "bytes": N}`, `{"register": R, "offset": O, "bytes": N, "indirect": false}`, `{"message": R, "offset": O, "most": N}` for a kernel message of the length its header gives, or `{"pointer": ADDRESS, "bytes": N}`. A site may have none. `thin` limits the reads of a label, not its rows. All traces of a run together hold 200,000 arrivals.
+- `{"write-fault": {"first": SECTOR, "count": N, "times": T}}`: the next T writes that touch the sectors end in the data CRC error; the sectors before the first one are stored.
+- `"count-fetches"` and `"end-fetch-count"`: count the instruction fetches in `[0x40000, 0x1500000)` between them. `fetch-counts.json` holds `[window, core, pc, count]`, as `scanout-pair` writes it.
+- `{"flash": "raised"}` or `"lowered"`: moves the flash's switch.
+- `{"pad": {"port": 0, "pin": 9, "high": false}}`: the input pad has this level from here on.
+
 `{"masked-time": {"ticks": T, "slice_ticks": S}}` runs T ticks in slices of S and lists, per core, the longest stretches with IRQ masked. `"watch": [[ADDRESS, BYTES], ...]` in the plan lists every access to those physical addresses in `watched`, instruction fetches included.
 
+`interrupts` in the result has one entry per core: `deepest`, the most lines in service at once from the outermost on; `interrupted`, rows of the interrupted line, the taken line and how often; `longest_waits`, for each line the ticks it stood pending and enabled at most, since when, and the line in service then. Time with interrupts masked counts.
+
+With `"statistics_overruns_lost": true` in the plan a live statistics record that completes while the guest still holds an earlier one is lost, and `lost_statistics` lists the ticks. Without it such a record stops the run.
+
 With `"supply_stays": true` in the plan the board stays supplied after the guest releases the power hold; `supply_ends` lists the ticks at which it would have gone off. Without it the run ends 100,000 ticks after the release.
+
+#### Recording a stock shot
+
+`emulation/stock-shot.sh SDK FFBOOT PLAN DOCUMENT NAME`, from a worktree with `//recovery:prepare-sd-boot-card` and `//emulation:emulator-slot` built, boots FFBOOT with a card of three photos and opens its own managed run. The run's `result` holds `native-run.json`, a frame for each sample, the files the run left in `DCIM` and `fsck.txt`. Below, `S` is `private-data/scratch/Trunk/shot`; run with `XM1_SHOT_INPUTS=S`, the directory with the photos, the NAND scenario and the loader files of the card.
+
+- SDK: the readback build, `build-support/fujimod-xm1-enable-readback.nix`. The default build takes no photo.
+- FFBOOT for stock: `private-data/scratch/RootSize/inputs/root1-2-90c96ab5/all-stock-ffboot.bin`. DOCUMENT: `S/run-v2-sensor.json`.
+- PLAN: `S/count-jpeg.json` for a FINE shot, `S/count-raw.json` for FINE + RAW. Live view stands 8 s after the vector; the plan then sets the quality and SHOOT WITHOUT LENS through the menu and presses at 31 s. The JPEG shot takes about 2 minutes of host time, the RAW shot 4, each with less than 3 GB.
+- Both plans count the executed code in three windows: 0 is a second of live view, 1 the half press, 2 from the full press past the closed file. `jq -r '.[]|@tsv' fetch-counts.json` and `awk -f emulation/executed-functions.awk FUNCTIONS COUNTS` give the executed bytes per function.
+- To record calls, add a `trace` action; to look at memory, add ranges to a sample.
+
+What such a run does not show: the lens and the exposure loop are not modelled, the sensor frame is a declared ramp, the development engine is a software model without noise reduction, and the time a device takes is declared.
 
 However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
 
 ### Memory limit of a full run
 
-The default of 3 GiB is right for PLAY, menu and session runs. An older checkout defaults to 8 GiB; set `XM1_EMULATOR_MEMORY_MAX=3G` there. Measured on 2026-12-30: a PLAY run holds 0.61 GB of its own after 35 minutes, and its cgroup's peak of 5 to 6 GB is page cache of the card image, which fills whatever limit is set. PLAY runs of APP1b, MENU1 and KD2 passed with 3 GB. A shot run (`observe-native-run`) passed with 2,560 MB. The swap limit stays at its default of 8 GiB.
+The default of 2 GiB is right for PLAY, menu and session runs. An older checkout defaults to 3 or 8 GiB; set `XM1_EMULATOR_MEMORY_MAX=2G` there. Measured on 2026-12-30: a PLAY run holds 0.61 GB of its own after 35 minutes, and its cgroup's peak of 5 to 6 GB is page cache of the card image, which fills whatever limit is set. PLAY runs of APP1b, MENU1 and KD2 passed with 3 GB. A shot run (`observe-native-run`) passed with 2,560 MB. The swap limit stays at its default of 8 GiB.
 
 ### Trajectory variants on FujiMod
 
@@ -3391,4 +3424,6 @@ Trace sites also retain the group-status consumer's caller, raw region-read entr
 ## Display scanout pair
 
 `//emulation:scanout-pair` (`emulation/fujimod-xm1/src/scanout_pair.rs`) observes the twelve published scanout entries of the fixed-bank image on the natural no-card route. `stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT` and `owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT` each run one role in an emulator slot; the owned role replays the stock receipt's route ticks. Each checkpoint binds to a presented frame, and the last one also to a point with no observed call open: the stock role takes up to 64 one-million-instruction wait steps until that holds and records the count, and the owned role takes the same count (`scanout_pair_route.rs`). `check STOCK_DIR OWNED_DIR REPORT_JSON` compares the roles per execution context on read entry words, written words and route checkpoints, and checks each role's laws. `qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON` also requires both defect controls refused on their laws. The [scanout report](../reports/display-render-contracts/scanout.md#pair-method) defines the projection, rule and laws; `//emulation:fujimod-xm1-tests` covers them on synthetic calls.
+
+`XM1_SCANOUT_EVENTS=PATH` names a JSON list of things that happen once in a run: `{"hold-lock": {"core": 1, "at": ADDRESS, "tag": 17, "ms": 3000}}` stores the tag in the global lock when the core arrives at the address with the lock free, and 0 after `ms`, or never without it; `{"interrupt": {"core": 0, "at": ADDRESS, "line": L, "arrival": K}}` raises the line at the K-th arrival; `{"sample": {"after_ms": M, "channel": 5, "sample": 550}}` changes a converter channel M milliseconds after the vector. The receipt's `events` gives the tick of each. `XM1_SCANOUT_LIMIT=MILLISECONDS` ends the run as incomplete that long after the vector and keeps the receipt and the memory windows. The receipt's `interrupts` is the table that native runs write. A lock that is to stay held needs a tag such as `0x21` or `0x22`: a core takes `0x11` or `0x12` in its vector as its own and frees it early.
 

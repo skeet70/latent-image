@@ -9,6 +9,7 @@ use crate::run::RunDocument;
 use crate::sd_host::{CardPull, Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
+use fujimod_emulator_devices::exr2::irq::InterruptController;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
 use fujimod_emulator_devices::parts::hdmi_sink::Television;
 use serde::{Deserialize, Serialize};
@@ -255,6 +256,21 @@ pub fn instructions(session: &Session) -> u64 {
 
 impl AsMut<Machine> for Machine {
     fn as_mut(&mut self) -> &mut Machine { self }
+}
+
+/// What the interrupts of each core did to each other since the reset or the restored checkpoint: the most lines in service at
+/// once, `[interrupted, taken, count]` and, for each line, `[line, ticks, since, behind]` of its longest wait while enabled.
+pub fn interrupt_nesting(machine: &Machine) -> Result<serde_json::Value, String> {
+    ["irq0", "irq1"].into_iter().map(|name| {
+        machine.session.board.inspect_device::<InterruptController, _>(machine.session.node(name)?, |controller| {
+            let nesting = controller.nesting();
+            Ok(serde_json::json!({
+                "deepest": nesting.deepest,
+                "interrupted": nesting.pairs.iter().map(|((outer, taken), count)| (outer, taken, count)).collect::<Vec<_>>(),
+                "longest_waits": nesting.longest_waits.iter().map(|(line, wait)| (line, wait.ticks, wait.since, wait.behind)).collect::<Vec<_>>(),
+            }))
+        })
+    }).collect()
 }
 
 impl Machine {

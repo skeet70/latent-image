@@ -3,7 +3,7 @@
 //! `faults` breaks one word at a time of the link, or of stock where there is no link.
 use fujimod_emulator_cpu::{Cpu, Exit, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, state_differences, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ffi::c_void, path::{Path, PathBuf}, process::ExitCode, ptr::NonNull};
 
@@ -26,6 +26,8 @@ const ANALOG: u32 = 0xfff8a000;
 const ANALOG_RESULTS: u32 = 0xfff8a030;
 /// Stock's reader of an analog result, which tasks outside the driver call too.
 const ANALOG_READER: std::ops::Range<u32> = 0x6495b8..0x649624;
+/// The clock unit, whose calls a recording may hold too.
+const CLOCK_UNIT: std::ops::Range<u32> = 0x649624..0x64a614;
 /// The ports as the first boot record sampled them.
 const PORT_MIRROR: u32 = 0xa0000;
 const CONFIGURATION_POINTER: u32 = 0x96ca50;
@@ -1267,6 +1269,7 @@ fn recorded(rows: &[Row], hits: &[Hit]) -> Result<Recording> {
                 let index = push(&mut recording.calls, Action::Call { entry, arguments });
                 if [EARLY_START, START, SCAN].contains(&entry) { target = Some(index); }
             },
+            pc if CLOCK_UNIT.contains(&pc) => {}
             other => return Err(format!("an unknown watched instruction {other:#x}")),
         }
     }
@@ -1317,7 +1320,9 @@ fn configuration(directory: &Path) -> Result<Vec<u8>> {
 
 #[derive(Default, Serialize)]
 struct Report { image4: String, link: Option<String>, configuration: String, scenarios: usize, steps: usize, posts: usize, failures: Vec<Failure>, stock: Costs, owned: Costs,
-    releases: Releases, recording: Vec<Replayed>, interrupted: Vec<Interrupted>, faults: usize, missed: Vec<Mutation>, passed: bool }
+    releases: Releases, recording: Vec<Replayed>,
+    /// Words of stock's state after the recording that differ from the emulator's: address, native, emulator.
+    state_differences: Option<Vec<[u32; 3]>>, interrupted: Vec<Interrupted>, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -1340,6 +1345,7 @@ fn report() -> Result<bool> {
         let (seen, mut stock_replay) = replay(&mut guests.0, None, &stock_images, &calls)?;
         stock_replay.rows = sha256(&bytes);
         let complete = stock_replay.failure.is_none();
+        if complete { report.state_differences = state_differences(&*guests.0.cpu, &directory, &STATE)?; }
         report.recording.push(stock_replay);
         if let Some(owned) = guests.1.as_mut().filter(|_| complete) { report.recording.push(replay(owned, Some(&seen), &owned_images, &calls)?.1); }
     }

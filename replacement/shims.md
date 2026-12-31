@@ -67,6 +67,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
 | `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
@@ -110,7 +111,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-high` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
-| `//replacement/ui_test_screen:ui-test-screen` | ui_test_screen | Emulator-only test screen. Its staged image is refused as a parent. |
+| `//replacement/ui_interface:ui-interface` | ui_interface | The owned interface, staged for the emulator only. Its image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
@@ -330,6 +331,18 @@ Classification: `module`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## closed_requests
+
+Stock's requests into Wi-Fi and the search database, refused at their stock entries.
+
+Classification: `linked`. [Declarations](closed_requests/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One entry per refused request at its stock address, by `entries.S` and `closed-requests.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | no owned task makes the requests and their stock callers are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Export, 4 symbols, 0 definite references) |
+| `closed_service_result` at 0xdba464 by `closed-requests.ld` | trampoline into retained stock | stock's store of a service's result | partly | the refused services have no stock caller | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Import, 1 symbols, 0 definite references) |
+| `xm1_refused`, six counts at 0x13eb3f8 by `closed-requests.ld` | guest-memory layout view | the read over USB that checks which refusals ran | no | the refusals are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Layout, 1 symbols, 0 definite references) |
 
 ## completion_delay
 
@@ -1474,6 +1487,15 @@ Classification: `module`. [Declarations](trace/shims.json).
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
 
+## ui_commit
+
+Decides which of the display's two buffers is drawn, when it is shown and when the old one is free. Portable; the display, the frame lock and the frame interrupt come in through a trait.
+
+Classification: `module`. [Declarations](ui_commit/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_control
 
 The owned interface's screen changes: which screen is up and what a key, a dial or the shutter button does there. It presents no stock shape and names no stock address.
@@ -1492,6 +1514,33 @@ Classification: `module`. [Declarations](ui_drawing/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## ui_interface
+
+The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](ui_interface/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_measure
+
+Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+
+Classification: `module`. [Declarations](ui_measure/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_panel
+
+The camera's side of `ui_commit`: stock's frame lock, front byte, display hand-off and commit callbacks, the driver's register, and the answer to stock's frame requests while the owned screens are up.
+
+Classification: `module`. [Declarations](ui_panel/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_screens
 
 State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.
@@ -1501,11 +1550,11 @@ Classification: `module`. [Declarations](ui_screens/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-## ui_test_screen
+## ui_session
 
-An emulator-only screen hooked into stock's frame step `0x6d7920` and key event entry `0x6a1c50`. The stager refuses its image as a parent, so no composition carries these hooks.
+The owned interface between its input, its screens and the display: when it takes the display from stock, what it shows and what it asks of stock's application task. It presents no stock shape and names no stock address.
 
-Classification: `module`. [Declarations](ui_test_screen/shims.json).
+Classification: `module`. [Declarations](ui_session/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |

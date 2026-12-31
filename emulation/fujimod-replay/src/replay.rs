@@ -1,5 +1,7 @@
 //! What the replays of owned drivers against stock share: guest words, a link's sections and one-word faults.
+use crate::files::read;
 use fujimod_emulator_cpu::{Cpu, Register};
+use std::path::Path;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 pub const UNDEFINED: u32 = 0xe7f0def0;
@@ -65,4 +67,19 @@ pub fn sections(bytes: &[u8], extents: &[(u32, u32)]) -> Result<Vec<(u32, Vec<u8
         }
     }
     Ok(found)
+}
+
+/// The words at which the guest differs from a recording's dump of the emulator's memory at its end, with the guest's
+/// value and the dump's. `None` if the recording has no dump of one of the ranges.
+pub fn state_differences(cpu: &dyn Cpu, recording: &Path, ranges: &[(u32, usize)]) -> Result<Option<Vec<[u32; 3]>>> {
+    let mut found = Vec::new();
+    for (address, bytes) in ranges {
+        let file = recording.join(format!("windows/000-{:08x}.bin", address | 0x4000_0000));
+        if !file.exists() { return Ok(None); }
+        let dump = read(&file)?;
+        if dump.len() != *bytes { return Ok(None); }
+        let dumped = dump.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+        found.extend(words(cpu, *address, *bytes)?.into_iter().zip(dumped).zip((*address..).step_by(4)).filter(|((ours, dumped), _)| ours != dumped).map(|((ours, dumped), at)| [at, ours, dumped]));
+    }
+    Ok(Some(found))
 }

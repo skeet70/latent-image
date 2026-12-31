@@ -2,7 +2,7 @@
 //! must be stock's. Without an answer from the AV clock the owned one runs alone. `faults` breaks one word at a time of the owned link.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, state_differences, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -20,6 +20,8 @@ const AV_CLOCK: usize = 0x48 / 4;
 const TIMER: u32 = 0xfff91000;
 const TIMER_RELOAD: u32 = 30_000;
 const TIMER_STEP: u32 = 211;
+/// The owned unit's limit, 100 ms.
+const AV_WAIT: u32 = 300_000;
 /// The handle allocator's counter, which other drivers advance too.
 const LAST_HANDLE: u32 = 0x9c2804;
 const KEEP_GATES_OPEN: (u32, u32) = (0x89e810, 0x19790515);
@@ -48,12 +50,12 @@ const UNMASK: u32 = 0x4257c;
 #[derive(Clone, Copy, Debug, Serialize)]
 enum Ready { After(u32), Never }
 #[derive(Clone, Copy, Debug, Serialize)]
-enum Step { Call { entry: u32, arguments: [u32; 3] }, CloseGate(usize), Foreign { word: usize, value: u32 }, KeepGatesOpen, LastHandle(u32), Ready(Ready) }
+enum Step { Call { entry: u32, arguments: [u32; 3] }, CloseGate(usize), Foreign { word: usize, value: u32 }, KeepGatesOpen, LastHandle(u32), Ready(Ready), StopTimer }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Seen { result: u32, output: u32, stores: Vec<(u32, u32)>, halted: bool }
 
-struct State { registers: [u32; 0x400], ready: Ready, polls: u32, clock: u32, stores: Vec<(u32, u32)>, depth: u32, instructions: usize, lowest: u32, executed: BTreeSet<u32>, halted: bool, failure: Option<String> }
+struct State { registers: [u32; 0x400], ready: Ready, polls: u32, clock: u32, clock_step: u32, stores: Vec<(u32, u32)>, depth: u32, instructions: usize, lowest: u32, executed: BTreeSet<u32>, halted: bool, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32 }
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _contexts: Vec<Box<Context>>, _ram: Backing, handles: [u32; 47] }
@@ -69,7 +71,7 @@ unsafe fn load(offset: u64, size: u32, data: *mut c_void) -> u64 {
     if size != 4 { fail(cpu, state, format!("reads {size} bytes of {:#x}", base + offset as u32)); }
     let word = offset as usize / 4;
     if base == TIMER {
-        if word == 0 { state.clock = (state.clock + TIMER_STEP) % TIMER_RELOAD; }
+        if word == 0 { state.clock = (state.clock + state.clock_step) % TIMER_RELOAD; }
         return u64::from(if word == 0 { state.clock } else { TIMER_RELOAD });
     }
     if state.depth == 0 { fail(cpu, state, format!("reads register {offset:#x} outside the critical section")); }
@@ -124,7 +126,7 @@ impl Guest {
         let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
         for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { registers: [0; 0x400], ready: Ready::After(0), polls: 0, clock: 0, stores: Vec::new(), depth: 0, instructions: 0, lowest: STACK,
+        let state = Box::new(UnsafeCell::new(State { registers: [0; 0x400], ready: Ready::After(0), polls: 0, clock: 0, clock_step: TIMER_STEP, stores: Vec::new(), depth: 0, instructions: 0, lowest: STACK,
             executed: BTreeSet::new(), halted: false, failure: None }));
         let mut contexts: Vec<Box<Context>> = [0, CLOCKS, TIMER].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         let stubs = [ENTER, LEAVE, MASK, UNMASK, END];
@@ -153,7 +155,7 @@ impl Guest {
         put(&*self.cpu, LAST_HANDLE, &[0])?;
         let state = self.state.get_mut();
         for (index, register) in state.registers.iter_mut().enumerate() { *register = if index == AV_CLOCK { 0x0023_0000 } else { 0x9e37_79b9u32.wrapping_mul(index as u32 + 1) }; }
-        (state.ready, state.polls, state.clock) = (Ready::After(3), 0, 29_500);
+        (state.ready, state.polls, state.clock, state.clock_step) = (Ready::After(3), 0, 29_500, TIMER_STEP);
         self.handles = [0; 47];
         Ok(())
     }
@@ -171,6 +173,7 @@ impl Guest {
             Step::KeepGatesOpen => { put(cpu, KEEP_GATES_OPEN.0, &[KEEP_GATES_OPEN.1])?; return Ok(nothing); }
             Step::LastHandle(handle) => { put(cpu, LAST_HANDLE, &[handle])?; return Ok(nothing); }
             Step::Ready(ready) => { state.ready = ready; return Ok(nothing); }
+            Step::StopTimer => { state.clock_step = 0; return Ok(nothing); }
         };
         put(cpu, OUTPUT, &[0x5a5a5a5a])?;
         set(cpu, arm::CPSR, 0x13)?;
@@ -249,15 +252,23 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 /// The owned unit alone: stock would wait here for ever. The steps, what each must do, and the telemetry after it.
-fn not_ready() -> Vec<(Step, Seen, [u32; 6])> {
+fn not_ready() -> Vec<Vec<(Step, Seen, [u32; 6])>> {
     let seen = |result, stores: &[u32], halted| Seen { result, output: 0x5a5a5a5a, stores: stores.iter().map(|value| (CLOCKS + 4 * AV_CLOCK as u32, *value)).collect(), halted };
     let nothing = || Seen { result: 0, output: 0, stores: Vec::new(), halted: false };
     let (on, off) = (0x1023_0000, 0x0023_0000);
-    // A wait's last poll is the first after 30,000 counts, of which each look at the timer gains `TIMER_STEP`.
-    let looks = 30_000u32.div_ceil(TIMER_STEP);
+    // A wait's last poll is the first after `AV_WAIT` counts, of which each look at the timer gains `TIMER_STEP`.
+    let looks = AV_WAIT.div_ceil(TIMER_STEP);
     let telemetry = |waits, failed: bool, sensor, display| [0x314b4c43, waits, if failed { looks * TIMER_STEP } else { 0 }, if failed { looks + 1 } else { u32::from(waits != 0) }, sensor, display];
-    vec![
-        (call(START, [0; 3]), seen(0, &[], false), telemetry(0, false, 0, 0)),
+    let start = || (call(START, [0; 3]), seen(0, &[], false), telemetry(0, false, 0, 0));
+    let refused = vec![start(), (call(AV, [2, 1, 0]), seen(0, &[], true), telemetry(0, false, 0, 0))];
+    let stopped = vec![
+        start(),
+        (Step::Ready(Ready::Never), nothing(), telemetry(0, false, 0, 0)),
+        (Step::StopTimer, nothing(), telemetry(0, false, 0, 0)),
+        (call(AV, [0, 1, 0]), seen(NOT_READY, &[on, off], false), [0x314b4c43, 1, 0, 1_001, 1, 0]),
+    ];
+    let never = vec![
+        start(),
         (Step::Ready(Ready::After(0)), nothing(), telemetry(0, false, 0, 0)),
         (call(AV, [1, 1, 0]), seen(0, &[on], false), telemetry(1, false, 0, 0)),
         (call(AV, [1, 0, 0]), seen(0, &[off], false), telemetry(1, false, 0, 0)),
@@ -268,10 +279,10 @@ fn not_ready() -> Vec<(Step, Seen, [u32; 6])> {
         // The sensor's request is gone, so the display's is the last.
         (call(AV, [1, 1, 0]), seen(0, &[on], false), telemetry(4, true, 2, 0)),
         (call(AV, [1, 0, 0]), seen(0, &[off], false), telemetry(4, true, 2, 0)),
-        (call(AV, [2, 1, 0]), seen(-30i32 as u32, &[], false), telemetry(4, true, 2, 0)),
         (Step::Ready(Ready::Never), nothing(), telemetry(4, true, 2, 0)),
         (call(AV, [1, 1, 0]), seen(0, &[on, off], true), telemetry(5, true, 2, 1)),
-    ]
+    ];
+    vec![never, stopped, refused]
 }
 
 #[derive(Default, Serialize)]
@@ -309,6 +320,8 @@ fn recorded(rows: &[Row], hits: &[Hit]) -> Result<Vec<Recorded>> {
         let Some(hit) = hit else { break };
         taken = hit.extra_rows;
         let entry = hit.pc & !ALIAS;
+        // A recording may watch other units too.
+        if !UNIT.iter().any(|(start, end)| (*start..*end).contains(&entry)) { continue; }
         if hit.core != 0 { return Err(format!("core {} calls {entry:#x}", hit.core)); }
         if entry == OPENED { calls.last_mut().ok_or("a handle before the first call")?.handle = Some(hit.registers[2]); continue; }
         // A level that performance requests is a call of its own inside the unit.
@@ -337,7 +350,9 @@ fn replay(guest: &mut Guest, calls: &[Recorded]) -> Result<Option<String>> {
 }
 
 #[derive(Default, Serialize)]
-struct Report { image4: String, link: Option<String>, scenarios: usize, calls: usize, stores: usize, recorded_calls: usize, recording: Vec<Option<String>>, failures: Vec<String>, stock: Costs, owned: Costs,
+struct Report { image4: String, link: Option<String>, scenarios: usize, calls: usize, stores: usize, recorded_calls: usize, recording: Vec<Option<String>>,
+    /// Words of stock's state after the recording that differ from the emulator's: address, native, emulator.
+    state_differences: Option<Vec<[u32; 3]>>, failures: Vec<String>, stock: Costs, owned: Costs,
     faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn run_all(guest: &mut Guest, scenario: &Scenario, costs: &mut Costs) -> Result<Vec<Seen>> {
@@ -349,15 +364,18 @@ fn run_all(guest: &mut Guest, scenario: &Scenario, costs: &mut Costs) -> Result<
     }).collect()
 }
 fn fails_not_ready(guest: &mut Guest) -> Result<Option<String>> {
-    guest.reset()?;
-    for (index, (step, expected, telemetry)) in not_ready().into_iter().enumerate() {
-        match guest.run(step) {
-            Err(error) => return Ok(Some(format!("not ready, step {index}: {error}"))),
-            Ok(seen) if seen != expected => return Ok(Some(format!("not ready, step {index}: {seen:x?} for {expected:x?}"))),
-            Ok(_) => {}
+    for (case, steps) in not_ready().into_iter().enumerate() {
+        guest.reset()?;
+        for (index, (step, expected, telemetry)) in steps.into_iter().enumerate() {
+            let place = format!("not ready, case {case}, step {index}");
+            match guest.run(step) {
+                Err(error) => return Ok(Some(format!("{place}: {error}"))),
+                Ok(seen) if seen != expected => return Ok(Some(format!("{place}: {seen:x?} for {expected:x?}"))),
+                Ok(_) => {}
+            }
+            let found = words(&*guest.cpu, STATE.0, 24)?;
+            if found != telemetry { return Ok(Some(format!("{place}: telemetry {found:x?} for {telemetry:x?}"))); }
         }
-        let found = words(&*guest.cpu, STATE.0, 24)?;
-        if found != telemetry { return Ok(Some(format!("not ready, step {index}: telemetry {found:x?} for {telemetry:x?}"))); }
     }
     Ok(None)
 }
@@ -390,6 +408,7 @@ fn report() -> Result<bool> {
         let calls = recorded(&rows, &hits)?;
         report.recorded_calls = calls.len();
         for guest in std::iter::once(&mut stock_guest).chain(owned_guest.as_mut()) { report.recording.push(replay(guest, &calls)?); }
+        report.state_differences = state_differences(&*stock_guest.cpu, &directory, &[STATE])?;
     }
 
     let all = scenarios();

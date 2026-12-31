@@ -3,13 +3,9 @@
 //! property tables give for the menu's values.
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::bridge::{read, sha256, write};
-use linked_unit::{fault, Elf, Fault};
+use fujimod_replay::{files::{read, sha256, write}, linked_unit::{fault, Elf, Fault}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull, sync::atomic::{AtomicU64, Ordering}};
-
-#[path = "linked_unit.rs"]
-mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "develop-settings-oracle [conditions] KERNEL0 IMAGE4 IMAGE5 PLAIN PAYLOAD DEVELOP_ELF COMPARE_ELF TABLES OUTPUT_JSON [NATIVE_RUN LABEL]...";
