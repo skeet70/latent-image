@@ -31,12 +31,13 @@ switchWindows :: [RouteWindow]
 switchWindows = [RouteWindow 0 stateWord 4 "screen state", RouteWindow 1 switchWord 4 "power chip register 0x60"]
 
 -- A camera whose words depend on its time. The transfer that starts at or
--- after `gone` fails, and so does every later one. A wrong echo comes from the
--- round that starts at or after `garbled`.
-data Body = Body { gate :: Word8, word :: Int -> Word64 -> Int, gone :: Word64, garbled :: Word64 }
+-- after `gone` fails, and so does every later one; one at or after `stuck`
+-- never comes back. Replies at or after `garbled` have a wrong echo. The PC's
+-- clock fails at `broken`; Ctrl-C comes in the transfer at `interrupted`.
+data Body = Body { gate :: Word8, word :: Int -> Word64 -> Int, gone :: Word64, garbled :: Word64, stuck :: Word64, broken :: Word64, interrupted :: Word64 }
 
 stock :: Body
-stock = Body 1 (\_ _ -> 0) maxBound maxBound
+stock = Body 1 (\_ _ -> 0) maxBound maxBound maxBound maxBound maxBound
 
 data Run = Run { outcome :: Either SomeException WatchResult, sent :: [P.Transfer], released :: Int, cues :: [Int] }
 
@@ -69,7 +70,9 @@ run body seconds dir = do
       transfer packet _ = do
         time <- readIORef now
         when (time >= gone body) (throwIO (ProviderFailure (-4) 0 [] ""))
+        when (time >= stuck body) (throwIO (ProviderUnreturned 6000))
         writeIORef now (time + ms 2)
+        when (time == interrupted body) (throwIO UserInterrupt)
         modifyIORef' packets (++[packet])
         case packet of
           P.ControlWrite _ _ _ _ bytes -> announced bytes >> pure (length bytes,[])
@@ -78,7 +81,7 @@ run body seconds dir = do
       api = UsbApi (\_ -> pure ()) (\_ -> pure [device]) (\_ _ -> pure ()) (\_ _ -> pure ()) transfer
         (\_ _ -> modifyIORef' cleanup (+1)) (\_ -> modifyIORef' cleanup (+1)) (\_ -> modifyIORef' cleanup (+1))
       watch = either error id (mkWordWatch switchWindows seconds)
-  result <- try (runWatchRam watch (length <$> readIORef packets >>= \count -> modifyIORef' cue (++[count])) (Clock (readIORef now)) api dir)
+  result <- try (runWatchRam watch (length <$> readIORef packets >>= \count -> modifyIORef' cue (++[count])) (Clock (readIORef now >>= \time -> if time >= broken body then ioError (userError "the PC's clock failed") else pure time)) api dir)
   Run result <$> readIORef packets <*> readIORef cleanup <*> readIORef cue
 
 type Round = (Int,Int,Word64,[(String,Word64,String)])
@@ -130,6 +133,30 @@ main = do
     partial <- roundsOf part
     check ("a round cut in the middle keeps the word it has: "++show partial)
       ([length samples | (_,_,_,samples) <- partial] == [2,1] && either (const False) ((== 1) . watchRounds) (outcome cut))
+
+    early <- run stock { gone = ms 24 } 20 (root </> "early")
+    rejects "a camera gone in the first round" "native transfer status -4" early
+    check "no cue without a complete round" (null (cues early))
+
+    hung <- run stock { stuck = ms 46 } 20 (root </> "hung")
+    check ("a transfer that never comes back is its own end: "++either displayException show (outcome hung))
+      (case outcome hung of
+        Right result@(WatchResult 1 (CallOutstanding _) _) -> "call outstanding, cut the supply" `isInfixOf` watchRamResultLine result
+        _ -> False)
+    check "nothing enters the provider after it" (released hung == 0)
+
+    let refused = root </> "refused"
+    denied <- run stock { garbled = ms 46 } 20 refused
+    rejects "a wrong reply in the middle of a round" "echoed address/length" denied
+    kept <- roundsOf refused
+    check ("the round keeps the word before the wrong reply: "++show kept) ([length samples | (_,_,_,samples) <- kept] == [2,1])
+
+    faulty <- run stock { broken = ms 46 } 20 (root </> "faulty")
+    check ("a fault of the PC is no failed read: "++either displayException show (outcome faulty))
+      (either (("the PC's clock failed" `isInfixOf`) . displayException) (const False) (outcome faulty))
+
+    stopped <- run stock { interrupted = ms 46 } 20 (root </> "stopped")
+    rejects "Ctrl-C in a transfer" "user interrupt" stopped
 
     let long = root </> "long"
     timed <- run stock 1 long
