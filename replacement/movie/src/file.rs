@@ -191,16 +191,14 @@ impl<'a> Header<'a> {
         &to[..length]
     }
 
-    /// [`LENGTH_SECTOR`] when the index of the first `seconds` counts. `first` is the beginning of the data.
-    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES]) -> [u8; SECTOR] {
+    /// Puts [`LENGTH_SECTOR`] into `to` as it is when the index of the first `seconds` counts. `first` is the beginning of the data.
+    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES], to: &mut [u8; SECTOR]) {
         let index = index_bytes(self.format, seconds);
         let end = if seconds < self.seconds { self.piece(seconds) } else { self.end };
         self.bytes[MDAT..][..4].copy_from_slice(&(end - index - MDAT as u32).to_be_bytes());
-        let mut sector = [0; SECTOR];
-        let (front, data) = sector.split_at_mut(SECTOR - FIRST_DATA_BYTES);
+        let (front, data) = to.split_at_mut(SECTOR - FIRST_DATA_BYTES);
         front.copy_from_slice(&self.bytes[LENGTH_SECTOR..]);
         data.copy_from_slice(first);
-        sector
     }
 
     /// `None` if no second is complete. `tags` is the camera's Exif block.

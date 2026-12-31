@@ -153,7 +153,7 @@ fn record(format: Format, stream: &[u8], sound: &[u8], mut cut: impl FnMut(&[u8]
                 }
                 Work::Commit => named = file.len(),
                 Work::WriteLength { seconds } => {
-                    file[LENGTH_SECTOR..][..SECTOR].copy_from_slice(&clip.length_sector(seconds, &first));
+                    clip.length_sector(seconds, &first, (&mut file[LENGTH_SECTOR..][..SECTOR]).try_into().unwrap());
                     indexed = seconds;
                 }
                 Work::WriteHeader => {

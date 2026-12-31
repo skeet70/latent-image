@@ -138,7 +138,8 @@ impl<'a> Bench<'a> {
                     self.write();
                 }
                 Command::WriteLength { seconds } => {
-                    let sector = self.clip.length_sector(seconds, &[0; FIRST_DATA_BYTES]);
+                    let mut sector = [0; SECTOR];
+                    self.clip.length_sector(seconds, &[0; FIRST_DATA_BYTES], &mut sector);
                     self.file.put(LENGTH_SECTOR, &sector);
                     self.write();
                 }

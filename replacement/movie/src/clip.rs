@@ -362,8 +362,8 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     }
 
     /// For [`Command::WriteLength`]. `first` is the beginning of the first second's sound.
-    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES]) -> [u8; SECTOR] {
-        self.header.length_sector(seconds, first)
+    pub fn length_sector(&mut self, seconds: u32, first: &[u8; FIRST_DATA_BYTES], to: &mut [u8; SECTOR]) {
+        self.header.length_sector(seconds, first, to);
     }
 
     /// For [`Command::WriteHeader`] and what follows it.

@@ -273,8 +273,8 @@ fn run(indexes: Indexes, pictures: u32, prepare: impl FnOnce(&mut Lab)) -> Run {
     let lab = bench.0.clone();
     lab.borrow_mut().memory = vec![0; MEMORY];
     prepare(&mut lab.borrow_mut());
-    let (mut header, mut index) = (vec![0; HEADER_BYTES], vec![0; 0x2_0000]);
-    let mut task: Task<Bench, SLOTS> = Task::open(bench, Opening {
+    let (mut header, mut index, mut sector) = (vec![0; HEADER_BYTES], vec![0; 0x2_0000], [0; SECTOR]);
+    let mut task: Task<Bench, SLOTS> = Task::new(bench, Opening {
         format: Format::new(Size::Hd, Rate::Thirty).unwrap(),
         limit: 17_879,
         banks: BANKS,
@@ -282,11 +282,13 @@ fn run(indexes: Indexes, pictures: u32, prepare: impl FnOnce(&mut Lab)) -> Run {
         ring: RING,
         header: (&mut header[..]).try_into().unwrap(),
         index: &mut index,
+        sector: &mut sector,
         indexes,
         most_seconds: 1679,
         most_bytes: u32::MAX,
         created: CREATED,
     });
+    task.event(Event::Open);
     let (mut told, mut given) = (0, 0);
     let mut heard = 0;
     while !task.is_done() {

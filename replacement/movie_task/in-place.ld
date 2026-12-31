@@ -81,13 +81,13 @@ SECTIONS
   .close : { KEEP(*(.text.xm1_movie_task_close)) } > CLOSE
   .front : { *(.text.*7devices6follow* .text.*4tags* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
   .middle : { *(.text.*5sound* .text.*4clip* .text.*4card*) } > MIDDLE
-  .sound_front : { *(.text.*4taskINt*6follow*) } > SOUND_FRONT
+  .sound_front : { *(.text.*13engine_notice* .text.*7picture* .text.*6engine*) } > SOUND_FRONT
   .sound_end : { *(.text.*8messages7receive*) } > SOUND_END
   .sound_body : { *(.text.*4file*) } > SOUND_BODY
   .sound_body_data : { *(.rodata..L*) } > SOUND_BODY
-  .body : { *(.text.*4taskINt*5event* .text.*6engine*) } > BODY
+  .body : { *(.text.*4taskINt*) } > BODY
   .sound_start : { *(.text .text.*) } > SOUND_START
-  .sound_start_data : { *(.rodata .rodata.*) } > SOUND_START
+  .sound_end_data : { *(.rodata .rodata.*) } > SOUND_END
   .state : ALIGN(8) { *(.data.state) } > SOUND_END
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > SOUND_END
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

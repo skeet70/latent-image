@@ -99,6 +99,8 @@ pub struct Opening<'a> {
     pub header: &'a mut [u8; HEADER_BYTES],
     /// Room for [`index_bytes`](crate::file::index_bytes), and nothing with [`Indexes::None`].
     pub index: &'a mut [u8],
+    /// For [`CardWork::LengthSector`].
+    pub sector: &'a mut [u8; SECTOR],
     pub indexes: Indexes,
     pub most_seconds: u32,
     pub most_bytes: u32,
@@ -107,6 +109,8 @@ pub struct Opening<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event<'a> {
+    /// The answer to [`Question::Open`] follows when the sound runs.
+    Open,
     Start,
     Picture(Source),
     Stop,
@@ -149,8 +153,7 @@ pub struct Task<'a, D: Devices, const SLOTS: usize> {
     sets: Option<ParameterSets>,
     /// The beginning of the first second's sound.
     first: Option<[u8; FIRST_DATA_BYTES]>,
-    /// For [`CardWork::LengthSector`].
-    sector: [u8; SECTOR],
+    sector: &'a mut [u8; SECTOR],
     /// Goes back to the engine when the picture has been copied.
     bank: Option<Bank>,
     copying: bool,
@@ -163,11 +166,11 @@ pub struct Task<'a, D: Devices, const SLOTS: usize> {
 }
 
 impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
-    /// The answer to [`Question::Open`] follows when the sound runs.
-    pub fn open(mut devices: D, opening: Opening<'a>) -> Self {
-        let Opening { format, limit, banks, spill, ring, header, index, indexes, most_seconds, most_bytes, created } = opening;
+    /// [`Event::Open`] has to follow.
+    pub fn new(mut devices: D, opening: Opening<'a>) -> Self {
+        let Opening { format, limit, banks, spill, ring, header, index, sector, indexes, most_seconds, most_bytes, created } = opening;
         let engine = Engine::Ready(Coder::start(devices.engine(), format, limit, banks));
-        let mut task = Self {
+        Self {
             devices,
             clip: Clip::new(header, format, ring, most_seconds, most_bytes, indexes),
             format,
@@ -178,17 +181,15 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
             created,
             sets: None,
             first: None,
-            sector: [0; SECTOR],
+            sector,
             bank: None,
             copying: false,
             held: None,
-            open_asked: true,
+            open_asked: false,
             picture_asked: false,
             stop_asked: false,
             leaving: Leaving::No,
-        };
-        task.work();
-        task
+        }
     }
 
     /// The task has answered [`Question::Close`].
@@ -212,6 +213,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
 
     pub fn event(&mut self, event: Event) {
         match event {
+            Event::Open => self.open_asked = true,
             Event::Start => self.devices.make_thumbnail(),
             Event::Thumbnail => self.devices.answer(Question::Start, self.status()),
             Event::Picture(source) => self.picture(source),
@@ -280,8 +282,8 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
             },
             Command::Commit => self.devices.card(CardWork::Commit),
             Command::WriteLength { seconds } => {
-                self.sector = self.clip.length_sector(seconds, &self.first.unwrap_or([0; FIRST_DATA_BYTES]));
-                self.devices.card(CardWork::LengthSector(&self.sector));
+                self.clip.length_sector(seconds, &self.first.unwrap_or([0; FIRST_DATA_BYTES]), self.sector);
+                self.devices.card(CardWork::LengthSector(self.sector));
             }
             Command::StopDevices => self.stop_devices(),
             Command::WriteHeader | Command::Close | Command::Drop if self.leaving == Leaving::No => {
@@ -294,13 +296,14 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
                 let (header, data) = self.sector.split_at_mut(SECTOR - FIRST_DATA_BYTES);
                 header.copy_from_slice(&self.clip.beginning()[LENGTH_SECTOR..]);
                 data.copy_from_slice(&self.first.unwrap_or([0; FIRST_DATA_BYTES]));
-                self.devices.card(CardWork::LengthSector(&self.sector));
+                self.devices.card(CardWork::LengthSector(self.sector));
             }
             Command::Close => self.devices.card(CardWork::Close),
             Command::Drop => self.devices.card(CardWork::Drop),
         }
     }
 
+    #[inline(never)]
     fn close(&mut self, command: Command, created: FileTime, tags: &[u8]) {
         self.leaving = Leaving::Asked;
         if command != Command::WriteHeader {
@@ -312,6 +315,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         }
     }
 
+    #[inline(never)]
     fn picture(&mut self, source: Source) {
         self.picture_asked = true;
         let taken = self.clip.picture();
@@ -325,6 +329,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         };
     }
 
+    #[inline(never)]
     fn engine_notice(&mut self) {
         self.engine = match core::mem::replace(&mut self.engine, Engine::Off) {
             Engine::Coding(coding) => match coding.interrupt() {
@@ -347,6 +352,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         };
     }
 
+    #[inline(never)]
     fn engine_late(&mut self) {
         match core::mem::replace(&mut self.engine, Engine::Off) {
             Engine::Coding(coding) => {
@@ -358,6 +364,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         }
     }
 
+    #[inline(never)]
     fn record(&mut self, buffer: Part) {
         match &mut self.sound {
             Some(sound) => {
@@ -379,6 +386,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         }
     }
 
+    #[inline(never)]
     fn sound_piece(&mut self) {
         let Some(sound) = self.sound.take() else { return };
         match sound.interrupt() {
@@ -395,6 +403,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         }
     }
 
+    #[inline(never)]
     fn stop_devices(&mut self) {
         self.engine = match core::mem::replace(&mut self.engine, Engine::Off) {
             Engine::Ready(coder) => Engine::Finishing(coder.finish()),
@@ -409,6 +418,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
         }
     }
 
+    #[inline(never)]
     fn card_answered(&mut self, outcome: CardOutcome) {
         if self.clip.is_done() && self.leaving == Leaving::Asked {
             self.leaving = Leaving::Done;

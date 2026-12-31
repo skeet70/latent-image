@@ -1,9 +1,10 @@
 //! The entries of the writer, the interrupts and the timer. Each becomes a message to the task.
 use core::mem::MaybeUninit;
+use core::ptr::addr_of_mut;
 
 use xm1_movie::clip::{BusAddress, Part, Ring};
 use xm1_movie::engine::{Banks, Source};
-use xm1_movie::file::{FileTime, Indexes, HEADER_BYTES};
+use xm1_movie::file::{FileTime, Indexes, HEADER_BYTES, SECTOR};
 use xm1_movie::format::{Format, Rate, Size};
 use xm1_movie::task::{Event, Opening, Question, Status, Task};
 
@@ -64,6 +65,8 @@ struct Running { task: Task<'static, Camera, SLOTS>, engine_silent: u32, sound_s
 #[link_section = ".data.state"]
 static mut RUNNING: MaybeUninit<Running> = MaybeUninit::uninit();
 #[link_section = ".data.state"]
+static mut LENGTH_SECTOR: [u8; SECTOR] = [0; SECTOR];
+#[link_section = ".data.state"]
 static mut IS_RUNNING: bool = false;
 
 pub fn post(code: Code, first: u32) { unsafe { xm1_stock_machine_post(MACHINE, code as u32, first, 0, 0) } }
@@ -100,9 +103,8 @@ unsafe extern "C" fn receive(machine: *const Machine) {
     let Some(code) = CODES.into_iter().find(|&code| code as u16 == message.code) else { return };
     let running = &raw mut RUNNING;
     if code == Code::Open {
-        (*running).write(open());
+        open(running, set_up());
         IS_RUNNING = true;
-        return;
     }
     if !IS_RUNNING { return; }
     let running = (*running).assume_init_mut();
@@ -120,7 +122,8 @@ unsafe extern "C" fn receive(machine: *const Machine) {
 impl Running {
     fn take(&mut self, code: Code, value: u32) {
         match code {
-            Code::Open | Code::First => {}
+            Code::Open => self.task.event(Event::Open),
+            Code::First => {}
             Code::Start => self.task.event(Event::Start),
             Code::Picture => {
                 let [latest, picture, written] = [0, 4, 8].map(|offset| BusAddress(read(Place::Picture.at() + offset)));
@@ -206,19 +209,29 @@ const fn rate_item(format: Format) -> u32 {
     }
 }
 
-fn open() -> Running {
+struct Setup { format: Format, limit: u16, seconds: u16, space: u32, timer: u32 }
+
+/// Stock's header planner takes 1,236 bytes of Task 29's 3,072 bytes of stack, so this runs before [`open`] has its frame.
+#[inline(never)]
+fn set_up() -> Setup {
     let format = format();
     let item = rate_item(format);
     // The longest clip stands 21 items before the rate value.
     let [limit, seconds] = [item, item - 21].map(|item| unsafe { xm1_stock_configuration_half(item) } as u16);
-    let [first, second] = [20, 28].map(|offset| Part { at: BusAddress(read(Place::Open.at() + offset)), bytes: read(Place::Open.at() + offset + 4) });
-    let header = read(Place::Open.at() + 44);
     let space = unsafe { xm1_stock_space_for_clip(0, read(Place::Open.at() + 4), 0) };
     tags::prepare(format, limit, seconds, space);
     devices::power_on();
     let mut timer = 0;
     unsafe { xm1_stock_timer_start(TICK_MILLISECONDS, 1, tick, &mut timer) };
-    let task = Task::open(Camera, Opening {
+    Setup { format, limit, seconds, space: u32::try_from(space).unwrap_or(u32::MAX), timer }
+}
+
+/// The work begins when this frame is gone.
+#[inline(never)]
+fn open(running: *mut MaybeUninit<Running>, Setup { format, limit, seconds, space, timer }: Setup) {
+    let [first, second] = [20, 28].map(|offset| Part { at: BusAddress(read(Place::Open.at() + offset)), bytes: read(Place::Open.at() + offset + 4) });
+    let header = read(Place::Open.at() + 44);
+    let task = Task::new(Camera, Opening {
         format,
         limit,
         banks: Banks { first, second },
@@ -226,10 +239,11 @@ fn open() -> Running {
         ring: RING,
         header: unsafe { &mut *(header as *mut [u8; HEADER_BYTES]) },
         index: &mut [],
+        sector: unsafe { &mut *addr_of_mut!(LENGTH_SECTOR) },
         indexes: Indexes::None,
         most_seconds: seconds.into(),
-        most_bytes: u32::try_from(space).unwrap_or(u32::MAX),
+        most_bytes: space,
         created: FileTime(0),
     });
-    Running { task, engine_silent: 0, sound_silent: 0, timer }
+    unsafe { (*running).write(Running { task, engine_silent: 0, sound_silent: 0, timer }) };
 }

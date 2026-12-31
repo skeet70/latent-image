@@ -51,6 +51,13 @@ static CLIP: LazyLock<Clip> = LazyLock::new(|| {
     Clip { sets, pictures, sounds, data: file[HEADER_BYTES..].to_vec() }
 });
 
+/// `Stock::call` starts here.
+const STACK_TOP: u32 = 0x701f_0000;
+/// Task 29's.
+const STACK_BYTES: u32 = 3072;
+/// Stock's writer takes up to 1,236. The rest is for the services that a stand-in answers here.
+const MOST_STACK: u32 = 1536;
+
 const NOTES: u32 = 0x7001_0000;
 const MESSAGE: u32 = 0x7003_0000;
 const REQUEST: u32 = 0x7003_1000;
@@ -207,7 +214,12 @@ impl<'a> Side<'a> {
     }
 
     fn call(&mut self, function: u32, arguments: &[u32]) -> u32 {
+        const UNTOUCHED: u8 = 0xa5;
+        self.machine.write(STACK_TOP - STACK_BYTES, &[UNTOUCHED; STACK_BYTES as usize]);
         let result = self.machine.call(function, arguments).unwrap_or_else(|fault| panic!("{function:#x}: {}", fault.0));
+        let stack = self.machine.bytes(STACK_TOP - STACK_BYTES, STACK_BYTES as usize);
+        let used = STACK_BYTES - stack.iter().position(|&byte| byte != UNTOUCHED).map_or(STACK_BYTES, |at| at as u32);
+        assert!(used <= MOST_STACK, "{function:#x} takes {used} bytes of stack");
         self.look();
         result
     }
