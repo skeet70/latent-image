@@ -1,5 +1,16 @@
 //! The blocks whose settings `xm1_saclac_imaging` makes. Root drives them too, through the same crate, so their session records
-//! stay where stock has them and in stock's form.
+//! stay where stock has them and in stock's form until Root uses these types: `0x820f30` output channels, `0x820f40`
+//! statistics, `0x820f88` levels. Every change is inside the cross-core critical section, by `driver::acquire` and
+//! `driver::release` alone:
+//!
+//! | Word | Changed by |
+//! | --- | --- |
+//! | holder | who begins or ends a session |
+//! | last operation | the same, and Root at each request, outside the critical section; only stock's log reads it |
+//! | active session | who begins one, and the holder who ends it |
+//! | next session | who begins one |
+//!
+//! A start-up or a stop leaves them alone. Nobody waits for a session: a second caller is refused and goes on without one.
 use crate::{Error, Handle, Telemetry, Waiting};
 use bounded_wait::{camera, Timer};
 use xm1_saclac_imaging::driver::{self, Client, Event, Exclusion, Fault, Isp, Operation, ParameterFault, Record, Refusal, Register, Unit};
