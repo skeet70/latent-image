@@ -261,12 +261,14 @@ impl Lens {
         self.speed = speed;
         let Some(movement) = self.moving.iter_mut().find(|movement| movement.group == Group::Focus && movement.due.is_some()) else { return };
         let place = movement.place(now);
+        self.record.movements.push(Movement { to: place, due: Some(now), ..movement.clone() });
         *movement = Movement { from: place, begin: now, due: Some(now + 1 + model.time(place, movement.to, speed)), ..movement.clone() };
     }
 
     fn stop_focus(&mut self, now: u64) {
         let Some(movement) = self.moving.iter_mut().find(|movement| movement.group == Group::Focus && movement.due.is_some()) else { return };
         let place = movement.place(now);
+        self.record.movements.push(Movement { to: place, due: Some(now), ..movement.clone() });
         *movement = Movement { from: place, to: place, begin: now, due: Some(now + FOCUS_STOPS), ..movement.clone() };
     }
 
