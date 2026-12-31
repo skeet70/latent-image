@@ -1,0 +1,90 @@
+{
+  "unit": "image_levels",
+  "summary": "The level block over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-levels-01",
+      "shim": "The `xm1_image_levels_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's facade over the image blocks at 0xd9ea5c to 0xda02d0 in image 5",
+      "owned": "partly",
+      "removal": "the facade is owned and uses the typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_levels:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_levels_acquire",
+            "xm1_image_levels_load_curves",
+            "xm1_image_levels_load_first_tables",
+            "xm1_image_levels_load_rotated",
+            "xm1_image_levels_load_second_tables",
+            "xm1_image_levels_read_gate",
+            "xm1_image_levels_read_gates",
+            "xm1_image_levels_read_mode",
+            "xm1_image_levels_read_output",
+            "xm1_image_levels_read_path",
+            "xm1_image_levels_release",
+            "xm1_image_levels_reset",
+            "xm1_image_levels_write_area",
+            "xm1_image_levels_write_block",
+            "xm1_image_levels_write_division",
+            "xm1_image_levels_write_extent",
+            "xm1_image_levels_write_first_stage",
+            "xm1_image_levels_write_format",
+            "xm1_image_levels_write_fourth_stage",
+            "xm1_image_levels_write_gate",
+            "xm1_image_levels_write_gates",
+            "xm1_image_levels_write_grade",
+            "xm1_image_levels_write_mode",
+            "xm1_image_levels_write_origin",
+            "xm1_image_levels_write_output",
+            "xm1_image_levels_write_pairs",
+            "xm1_image_levels_write_path",
+            "xm1_image_levels_write_points",
+            "xm1_image_levels_write_second_extent",
+            "xm1_image_levels_write_second_stage",
+            "xm1_image_levels_write_second_window",
+            "xm1_image_levels_write_third_stage",
+            "xm1_image_levels_write_window"
+          ],
+          "contract": "replacement/image_levels/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments, results and error codes; -255 for a reset or a stop the device does not answer; -30 for the reading of a sensor register."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-levels-02",
+      "shim": "The critical section in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0",
+      "owned": "partly",
+      "removal": "the driver links the kernel",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_levels:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_levels_enter_critical",
+            "xm1_image_levels_leave_critical"
+          ],
+          "contract": "replacement/image_levels/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

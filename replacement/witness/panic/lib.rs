@@ -50,6 +50,8 @@ pub enum Unit {
     TimeServices = 0x20,
     /// The start of the time services; the line is `xm1_time_services`'s step and status.
     TimeStart = 0x21,
+    SensorClocks = 0x22,
+    SensorSupply = 0x23,
     /// Image 4's start-up phases; the line is `xm1_startup_services`'s step and detail.
     StartUp = 0x24,
     /// The message, handle and delay wrappers.
@@ -59,6 +61,8 @@ pub enum Unit {
     FrameMeasurement = 0x28,
     /// Task 34, the panel.
     PanelTask = 0x2a,
+    WindowConverter = 0x2d,
+    DevelopmentDrivers = 0x2e,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,
@@ -68,6 +72,12 @@ pub enum Unit {
     Television = 0x36,
     Calendar = 0x37,
     KeySounds = 0x38,
+    ImageInput = 0x39,
+    ImageStatistics = 0x3a,
+    ImageLevels = 0x3b,
+    ImageOutputs = 0x3c,
+    ImagePage11 = 0x3d,
+    ImageParameters = 0x3e,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

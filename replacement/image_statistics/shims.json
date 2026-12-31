@@ -1,0 +1,106 @@
+{
+  "unit": "image_statistics",
+  "summary": "The statistics block over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-statistics-01",
+      "shim": "The `xm1_image_statistics_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's exposure and focus driver over the block at 0xd9e8b8 to 0xda0350 in image 5, and Root's start-up",
+      "owned": "partly",
+      "removal": "the driver over the block is owned and uses the typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_statistics:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_statistics_acquire",
+            "xm1_image_statistics_close_channel",
+            "xm1_image_statistics_interrupt",
+            "xm1_image_statistics_open_channel",
+            "xm1_image_statistics_read_colour_matrix",
+            "xm1_image_statistics_read_column_window",
+            "xm1_image_statistics_read_contrast_window",
+            "xm1_image_statistics_read_exposure_window",
+            "xm1_image_statistics_read_first_bank",
+            "xm1_image_statistics_read_first_grid",
+            "xm1_image_statistics_read_row_window",
+            "xm1_image_statistics_read_scaling",
+            "xm1_image_statistics_read_second_bank",
+            "xm1_image_statistics_read_second_grid",
+            "xm1_image_statistics_read_third_grid",
+            "xm1_image_statistics_read_weights",
+            "xm1_image_statistics_release",
+            "xm1_image_statistics_start_channel",
+            "xm1_image_statistics_start_up",
+            "xm1_image_statistics_stop_all",
+            "xm1_image_statistics_stop_channel",
+            "xm1_image_statistics_switch_parts",
+            "xm1_image_statistics_write_colour_matrix",
+            "xm1_image_statistics_write_column_window",
+            "xm1_image_statistics_write_contrast_count",
+            "xm1_image_statistics_write_contrast_threshold",
+            "xm1_image_statistics_write_contrast_window",
+            "xm1_image_statistics_write_exposure_count",
+            "xm1_image_statistics_write_exposure_window",
+            "xm1_image_statistics_write_first_bank",
+            "xm1_image_statistics_write_first_grid",
+            "xm1_image_statistics_write_point",
+            "xm1_image_statistics_write_row_window",
+            "xm1_image_statistics_write_scaling",
+            "xm1_image_statistics_write_second_bank",
+            "xm1_image_statistics_write_second_grid",
+            "xm1_image_statistics_write_selectors",
+            "xm1_image_statistics_write_third_grid",
+            "xm1_image_statistics_write_three",
+            "xm1_image_statistics_write_threshold_1",
+            "xm1_image_statistics_write_threshold_2",
+            "xm1_image_statistics_write_threshold_3",
+            "xm1_image_statistics_write_threshold_4",
+            "xm1_image_statistics_write_threshold_5",
+            "xm1_image_statistics_write_threshold_6",
+            "xm1_image_statistics_write_weights"
+          ],
+          "contract": "replacement/image_statistics/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments, results and error codes; -255 for a reset or a stop the device does not answer; -30 for the reading of a sensor register."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-statistics-02",
+      "shim": "The critical section, the handle allocator and the interrupt attachment in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20",
+      "owned": "partly",
+      "removal": "the driver links the kernel and the time services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_statistics:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_statistics_allocate_handle",
+            "xm1_image_statistics_attach_interrupt",
+            "xm1_image_statistics_detach_interrupt",
+            "xm1_image_statistics_enter_critical",
+            "xm1_image_statistics_leave_critical"
+          ],
+          "contract": "replacement/image_statistics/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
