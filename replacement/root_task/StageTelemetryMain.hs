@@ -3626,7 +3626,7 @@ stageCardSurvey elfPath bootPath sysPath twinPath = do
     ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
     changesOf bootPath sysPath twinPath
 
--- | Places the photo writer: ten first words of stock's filesystem and its code in Root's old code. The create of
+-- | Places the photo writer: eleven words of stock's filesystem and its code in Root's old code. The create of
 -- `card-create-image` has the same entries, so its image is no parent.
 stageCardPictures :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageCardPictures elfPath bootPath sysPath twinPath = do
@@ -3635,7 +3635,7 @@ stageCardPictures elfPath bootPath sysPath twinPath = do
   let push = 0xe92d48f0
       entries =
         [ (0x6faa38, push), (0x6ff000, push), (0x6ff138, push), (0x6ffb10, 0xe92d49f0), (0x6ffdcc, 0xe92d49f0), (0x6ffff4, 0xe92d4870)
-        , (0x701634, 0xe92d4ff0), (0x7018ec, 0xeb000b00), (0x7018fc, 0xeb001750), (0x703f94, 0xe52db004) ]
+        , (0x701634, 0xe92d4ff0), (0x7018ec, 0xeb000b00), (0x7018fc, 0xeb001750), (0x701e18, 0xe92d4df0), (0x703f94, 0xe52db004) ]
       sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
       (atEntries, bodies) = partition ((`elem` map fst entries) . fst) sections
       new at = fromMaybe 0 (E.wordAt elf at)
@@ -3643,8 +3643,8 @@ stageCardPictures elfPath bootPath sysPath twinPath = do
       changesOf boot = case [at | Guards.Change at old _ <- changes, Guards.wordAt boot at /= old] of
         at : _ -> Left ("the parent holds other code at 0x" ++ showHex at "")
         [] -> Right changes
-  H.ensure (sort atEntries == [(at, at + 4) | (at, _) <- entries]) "the link does not enter at stock's ten functions"
-  stageInPlaceListed (take 10) "cold-card-pictures-sd.json"
+  H.ensure (sort atEntries == [(at, at + 4) | (at, _) <- entries]) "the link does not enter at stock's eleven places"
+  stageInPlaceListed (take 11) "cold-card-pictures-sd.json"
     ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
     changesOf bootPath sysPath twinPath
 

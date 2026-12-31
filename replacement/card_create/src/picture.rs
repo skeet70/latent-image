@@ -36,6 +36,16 @@ impl<'a> Picture<'a> {
     }
 }
 
+/// The folder's name in `A:\DCIM\100_FUJI` or `A:\DCIM\100_FUJI\`, `None` for any other path.
+pub fn folder_below_dcim(path: &OpenPath) -> Option<&str> {
+    if !below_dcim(path.first_chunk()?) {
+        return None;
+    }
+    let name = core::str::from_utf8(path[8..].split(|byte| *byte == 0).next()?).ok()?;
+    let name = name.strip_suffix('\\').unwrap_or(name);
+    (!name.is_empty() && !name.contains('\\')).then_some(name)
+}
+
 pub struct Partner {
     bytes: [u8; 12],
     length: usize,

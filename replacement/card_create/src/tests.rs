@@ -123,6 +123,16 @@ fn path(text: &str) -> picture::OpenPath {
 }
 
 #[test]
+fn only_a_folder_directly_in_dcim_is_made_by_the_owned_writer() {
+    for folder in ["A:\\DCIM\\101_FUJI", "A:\\DCIM\\101_FUJI\\"] {
+        assert_eq!(picture::folder_below_dcim(&path(folder)), Some("101_FUJI"));
+    }
+    for other in ["A:\\DCIM", "A:\\DCIM\\", "A:\\DCIM\\101_FUJI\\X", "A:\\MISC\\101_FUJI"] {
+        assert_eq!(picture::folder_below_dcim(&path(other)), None, "{other}");
+    }
+}
+
+#[test]
 fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
     let taken = path("A:\\DCIM\\100_FUJI\\DSCF0001.JPG");
     let picture = picture::Picture::of(&taken).unwrap();

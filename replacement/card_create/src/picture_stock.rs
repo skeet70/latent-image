@@ -8,7 +8,7 @@ use crate::filesystem_permit::{Card, CardStop, Insertions};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_writer::{PictureWriter, SaveError, Stamp};
 use crate::filesystem_mount::MountError;
-use crate::picture::{OpenPath, Picture, Raw};
+use crate::picture::{folder_below_dcim, OpenPath, Picture, Raw};
 use crate::{creates, stock, Stem};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
@@ -36,6 +36,7 @@ extern "C" {
     fn picture_stock_close_named(index: u32, limit: u32, time: *const u8) -> u32;
     fn picture_stock_close_entry(index: u32, attributes: u32, created: *const u8, modified: *const u8) -> u32;
     fn picture_stock_release(index: u32) -> u32;
+    fn picture_stock_folder(path: *const OpenPath, entry: *mut u8, flags: u32) -> u32;
 }
 
 /// Holds the address of stock's volume records.
@@ -222,20 +223,53 @@ unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u
     open(volume, bytes, picture, index).map_or_else(|raw| raw as u32, |()| Raw::Done as u32)
 }
 
+/// Entered at 0x701e18: opens a folder and makes a missing one. `entry` takes what stock found.
+#[no_mangle]
+unsafe extern "C" fn xm1_picture_folder(path: *const OpenPath, entry: *mut u8, flags: u32) -> u32 {
+    let bytes = unsafe { &*path };
+    if let (Some(name), Ok(Some(volume))) = (folder_below_dcim(bytes), volume_for(bytes)) {
+        if let Err(raw) = make_folder(volume, name) {
+            return raw as u32;
+        }
+    }
+    unsafe { picture_stock_folder(path, entry, flags) }
+}
+
 #[inline(never)]
-fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Result<(), Raw> {
+fn make_folder(volume: Volume, name: &str) -> Result<(), Raw> {
+    may_write(volume)?;
+    // SAFETY: Task 28.
+    let (writer, mut card) = unsafe { parts(volume) };
+    let (insertions, layout) = mounted(&mut card)?;
+    let made = writer.create_folder(&mut card, insertions, layout, name, now().created);
+    settle(volume, writer);
+    match made {
+        Err(SaveError::NameTaken) => Ok(()),
+        made => Ok(made?),
+    }
+}
+
+/// Afterwards the card holds all that stock had to write.
+fn may_write(volume: Volume) -> Result<(), Raw> {
     if byte(volume.record() + FLAGS) & PROTECTED != 0 {
         return Err(Raw::WriteProtected);
     }
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(volume) };
-    if writer.is_open() || stock_writes() {
+    if unsafe { (*addr_of!(WRITER)).is_open() } || stock_writes() {
         return Err(Raw::TooManyOpen);
     }
     // SAFETY: no stock write is open.
     if unsafe { picture_write_caches() } != 0 {
         return Err(Raw::CachesNotWritten);
     }
+    Ok(())
+}
+
+#[inline(never)]
+fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Result<(), Raw> {
+    may_write(volume)?;
+    // SAFETY: Task 28.
+    let (writer, mut card) = unsafe { parts(volume) };
     let (insertions, layout) = mounted(&mut card)?;
     let stem = Stem::of(path.iter().copied());
     let partner = picture.partner();

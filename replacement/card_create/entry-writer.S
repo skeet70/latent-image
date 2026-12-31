@@ -12,6 +12,7 @@
     enter 6ffdcc, xm1_picture_close_named
     enter 6ffff4, xm1_picture_close
     enter 703f94, xm1_picture_release
+    enter 701e18, xm1_picture_folder
     enter 6faa38, picture_card_starts
 
 .section .text.create_search_calls,"ax",%progbits
@@ -36,6 +37,7 @@
     stock picture_stock_close_entry, picture_stock_close_entry_rest, push {r4, r5, r6, r7, r8, r11, lr}
     stock picture_stock_close_named, picture_stock_close_named_rest, push {r4, r5, r6, r7, r8, r11, lr}
     stock picture_stock_close, picture_stock_close_rest, push {r4, r5, r6, r11, lr}
+    stock picture_stock_folder, picture_stock_folder_rest, push {r4, r5, r6, r7, r8, r10, r11, lr}
     stock picture_stock_release, picture_stock_release_rest, str r11, [sp, #-4]!
 
 .section .text.picture_card_starts,"ax",%progbits

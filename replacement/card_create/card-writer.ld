@@ -20,6 +20,7 @@ picture_stock_close_entry_rest = 0x6ffb14;
 picture_stock_close_named_rest = 0x6ffdd0;
 picture_stock_close_rest = 0x6ffff8;
 picture_stock_release_rest = 0x703f98;
+picture_stock_folder_rest = 0x701e1c;
 picture_card_start_rest = 0x6faa3c;
 SECTIONS {
   .at_6faa38 0x6faa38 : { KEEP(*(.entry.6faa38)) }
@@ -31,12 +32,13 @@ SECTIONS {
   .at_701634 0x701634 : { KEEP(*(.entry.701634)) }
   .search_fat 0x7018ec : { KEEP(*(.text.create_search_calls)) }
   .search_exfat 0x7018fc : { KEEP(*(.text.create_search_calls_exfat)) }
+  .at_701e18 0x701e18 : { KEEP(*(.entry.701e18)) }
   .at_703f94 0x703f94 : { KEEP(*(.entry.703f94)) }
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
   .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.*)) }
-  .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*picture_stock7mounted*) *(.text.*17filesystem_tables*) }
-  .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text.*17filesystem_permit*) }
+  .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*picture_stock7mounted*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
+  .writer 0xf69c60 : { *(.text.*17filesystem_writer*) }
   .body 0xf9ed44 : { *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.got*) }
   .bss : { *(.bss*) *(COMMON) }
