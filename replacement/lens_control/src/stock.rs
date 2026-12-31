@@ -1,5 +1,6 @@
+use crate::aim::{Goal, Zoomed};
 use crate::drive::{Event, Focus, Lens, Mover, Order, Question, Rate, Services, Stop, Ticks, Travel, RATE_SHIFT};
-use crate::memory::{Answers, FIRST_SIDE, Memory, Movement, Movements, REST, Runtime};
+use crate::memory::{LastDrive, Answers, FIRST_SIDE, Memory, Movement, Movements, REST, Runtime};
 use crate::reading::Failed;
 use crate::request::{Command, Commands, Number, Pair};
 use crate::task::{self, Rooms, TaskServices};
@@ -33,6 +34,7 @@ type Sent = extern "C" fn(u32);
 type Called = extern "C" fn();
 
 extern "C" {
+    static xm1_lens_last_drive: LastDrive;
     static xm1_lens_runtime: Runtime;
     static xm1_lens_answers: Answers;
     static xm1_lens_movements: Movements;
@@ -82,7 +84,7 @@ extern "C" {
 }
 
 // SAFETY: stock never moves these, and every access goes through `Shared`.
-static MEMORY: Memory = unsafe { Memory { runtime: &xm1_lens_runtime, answers: &xm1_lens_answers, movements: &xm1_lens_movements, aperture_kind: &xm1_lens_aperture_kind } };
+static MEMORY: Memory = unsafe { Memory { last_drive: &xm1_lens_last_drive, runtime: &xm1_lens_runtime, answers: &xm1_lens_answers, movements: &xm1_lens_movements, aperture_kind: &xm1_lens_aperture_kind } };
 fn runtime() -> &'static Runtime { MEMORY.runtime }
 fn answers() -> &'static Answers { MEMORY.answers }
 fn lens(camera: &mut Camera) -> Lens<'_, Camera> { Lens { memory: &MEMORY, services: camera } }
@@ -181,9 +183,9 @@ impl Services for Camera {
         unsafe { xm1_lens_timer_start(ticks.0, 0, late, movement.timer.address()) };
     }
     fn cancel_timer(&mut self, timer: u32) { unsafe { xm1_lens_timer_cancel(timer) }; }
+    fn tick(&mut self) -> u32 { unsafe { read_volatile(TICK as *const u32) } }
     fn due(&mut self) -> NonZeroU32 {
-        let tick = unsafe { read_volatile(TICK as *const u32) };
-        ARMED | tick.wrapping_add(DRIVE_TICKS) & (EXPIRED - 1)
+        ARMED | self.tick().wrapping_add(DRIVE_TICKS) & (EXPIRED - 1)
     }
     fn arm(&mut self, due: Option<NonZeroU32>) { if !self.expired() { unsafe { write_volatile(DEADLINE as *mut u32, due.map_or(0, NonZeroU32::get)) }; } }
     fn expired(&mut self) -> bool { unsafe { read_volatile(DEADLINE as *const u32) & EXPIRED != 0 } }
@@ -398,8 +400,8 @@ extern "C" {
     fn xm1_lens_move_aperture();
     fn xm1_lens_end_request(request: u32, goes_on: u32);
     fn xm1_lens_forget_wait(wait: u32);
-    fn xm1_lens_note_aim(request: u32, wanted: Wanted);
-    fn xm1_lens_forget_aim();
+    fn xm1_lens_watch_zoom_by(value: u32);
+    fn xm1_lens_split_zoom(table: u32, zoom: *mut i32, part: *mut u16) -> u32;
     fn xm1_lens_note_zoom(unused: u32, wanted: Wanted);
     fn xm1_lens_zoom_first(wanted: Wanted) -> u32;
     fn xm1_lens_zoom_places() -> i32;
@@ -430,8 +432,22 @@ impl FocusServices for Camera {
         // SAFETY: the asker gave the function with its request.
         unsafe { core::mem::transmute::<usize, extern "C" fn(u32, u32, u32, u32)>(callback.0 as usize)(first, second, third, fourth) };
     }
-    fn note_aim(&mut self, request: u32, wanted: Wanted) { unsafe { xm1_lens_note_aim(request, wanted) }; }
-    fn forget_aim(&mut self) { unsafe { xm1_lens_forget_aim() }; }
+    fn place_of_scale(&mut self, scale: i32, wanted: Wanted, iris: u32) -> i16 { unsafe { places::xm1_lens_far_place(scale, 0, distance(wanted), 0, iris, 1) as i16 } }
+    fn place_at_zoom(&mut self, from: Zoomed, to: Zoomed, place: i16, wanted: Wanted) -> i16 {
+        let runtime = runtime();
+        let [first, third, second, fourth] = runtime.zoom_ends.each_ref().map(|end| i32::from(end.get()) as u32);
+        let [one, way] = runtime.zoom_words.each_ref().map(Shared::get);
+        unsafe {
+            places::xm1_lens_place_at_zoom(from.zoom as i32, from.table, to.zoom as i32, to.table, i32::from(place), first, second, third, fourth, one, way, places::xm1_lens_distance(wanted.0), 0,
+                places::xm1_lens_has_distance(wanted.0), places::xm1_lens_distance_width(wanted.0), runtime.iris.get(), places::xm1_lens_distance_kind(wanted.0), runtime.wants.address().cast_mut()) as i16
+        }
+    }
+    fn watch_zoom_by(&mut self, value: u32) { unsafe { xm1_lens_watch_zoom_by(value) }; }
+    fn split_zoom(&mut self, table: u32) -> (i32, u16) {
+        let (mut zoom, mut part) = (0, 0);
+        unsafe { xm1_lens_split_zoom(table, &mut zoom, &mut part) };
+        (zoom, part)
+    }
     fn note_zoom(&mut self, wanted: Wanted) { unsafe { xm1_lens_note_zoom(0, wanted) }; }
     fn zoom_first(&mut self, wanted: Wanted) -> bool { unsafe { xm1_lens_zoom_first(wanted) != 0 } }
     fn zoom_places(&mut self) -> i32 { unsafe { xm1_lens_zoom_places() } }
@@ -494,6 +510,9 @@ impl TaskServices for Camera {
     fn distance_kind(&mut self, wanted: Wanted) -> u32 { unsafe { places::xm1_lens_distance(wanted.0) } }
     fn tell_unknown(&mut self, watcher: Callback, unknown: u32) { self.answer(watcher, [unknown, 0, 0, 0]); }
 }
+/// For the machine of the zoom's watch, which is stock's.
+#[no_mangle]
+extern "C" fn xm1_lens_aim_at(number: u32, wanted: Wanted) { if let Some(goal) = Goal::of(number) { lens(&mut Camera).aim(goal, wanted); } }
 /// The task.
 #[no_mangle]
 extern "C" fn xm1_lens_control_task() -> ! { lens(&mut Camera).run() }

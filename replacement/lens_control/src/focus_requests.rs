@@ -1,4 +1,5 @@
 //! Requests `0x4204` to `0x4207`, `0x420b`, `0x420c` and `0x420f` to `0x4211`, which drive the focus, and the aperture that request `0x4213` moves along with a drive.
+use crate::aim::{Goal, Zoomed};
 use crate::drive::{Focus, Lens, Rate, RATE_SHIFT};
 use crate::shared::{Callback, Shared};
 use crate::start::{Moving, Progress, StartServices, Wanted, MOVED};
@@ -92,8 +93,21 @@ pub(crate) struct Jobs {
     /// Request `0x4217`.
     place_done: Shared<Callback>,
     place_asked: Shared<u8>,
+    unused_404: [Shared<u32>; 75],
+    zoom_watch: Shared<u32>,
+    unused_534: [Shared<u32>; 21],
+    /// Request `0x4220`.
+    picture_zoom: Shared<u32>,
+    picture_table: Shared<u32>,
+    picture_first: Shared<u32>,
 }
 impl Jobs {
+    pub(crate) fn wanted_scale(&self, request: u32) -> Option<i32> { self.wanted.get((request as usize).checked_sub(Place::First as usize)?).map(|job| job.scale.get()) }
+    pub(crate) fn combined_zoom(&self) -> Zoomed { Zoomed { zoom: self.combined.scale.get() as u32, table: self.combined.table.get() } }
+    pub(crate) fn limits_width(&self) -> u32 { self.limits.width.get() }
+    pub(crate) fn zoom_watch(&self) -> u32 { self.zoom_watch.get() }
+    /// With whether it is the first since the start.
+    pub(crate) fn picture_zoom(&self) -> (Zoomed, bool) { (Zoomed { zoom: self.picture_zoom.get(), table: self.picture_table.get() }, self.picture_first.get() == 1) }
     pub(crate) fn along_asked(&self) -> bool { self.along.get() == 1 }
     pub(crate) fn along_class(&self) -> u32 { self.along_class.get() }
     pub(crate) fn zoom_only(&self) -> bool { self.combined.zoom_only.get() == 1 }
@@ -111,6 +125,8 @@ impl Jobs {
 }
 const _: () = assert!(core::mem::offset_of!(Jobs, place_watcher) == 0x378);
 const _: () = assert!(core::mem::offset_of!(Jobs, place_asked) == 0x400);
+const _: () = assert!(core::mem::offset_of!(Jobs, zoom_watch) == 0x530);
+const _: () = assert!(core::mem::offset_of!(Jobs, picture_first) == 0x590);
 const _: () = assert!(core::mem::offset_of!(Jobs, wanted) == 0xb8);
 const _: () = assert!(core::mem::offset_of!(Jobs, distance) == 0x1ec);
 const _: () = assert!(core::mem::offset_of!(Jobs, rate) == 0x210);
@@ -224,9 +240,13 @@ pub(crate) trait FocusServices: StartServices {
     fn forget_wait(&mut self, wait: u32);
     fn answer(&mut self, callback: Callback, words: [u32; 4]);
     /// Writes down where the focus goes, for the calculations and the picture's data.
-    fn note_aim(&mut self, request: u32, wanted: Wanted);
-    /// Puts back what the last [`note_aim`](Self::note_aim) wrote over.
-    fn forget_aim(&mut self);
+    /// The place of a scale for a lens at rest.
+    fn place_of_scale(&mut self, scale: i32, wanted: Wanted, iris: u32) -> i16;
+    /// The place that belongs to `place` at another zoom.
+    fn place_at_zoom(&mut self, from: Zoomed, to: Zoomed, place: i16, wanted: Wanted) -> i16;
+    fn watch_zoom_by(&mut self, value: u32);
+    /// A zoom's place in the tables and its part between two of them.
+    fn split_zoom(&mut self, table: u32) -> (i32, u16);
     /// Tells the picture's data the zoom.
     fn note_zoom(&mut self, wanted: Wanted);
     fn zoom_first(&mut self, wanted: Wanted) -> bool;
@@ -331,7 +351,7 @@ impl<S: FocusServices> Lens<'_, S> {
             }
             Moved | Failed if moves => {
                 if event == Moved {
-                    if matches!(request, FocusRequest::Combined(_)) && halted { self.services.forget_aim(); }
+                    if matches!(request, FocusRequest::Combined(_)) && halted { self.forget_aim(); }
                     self.announce_drive(request, false);
                     match request {
                         FocusRequest::Limits | FocusRequest::Span => self.services.tell_aim(request.number()),
@@ -432,7 +452,7 @@ impl<S: FocusServices> Lens<'_, S> {
                 return Progress::Over;
             }
             if moves || self.stands_there(place, wanted) {
-                if place == Place::Third && self.services.picture_notes_aim() { self.services.note_aim(place as u32, wanted); }
+                if place == Place::Third && self.services.picture_notes_aim() { self.aim(Goal::Scale(place as u32), wanted); }
                 self.end_focus(request, End::Not);
                 return Progress::Over;
             }
@@ -553,10 +573,10 @@ impl<S: FocusServices> Lens<'_, S> {
                 (Focus { distance, rate, approach: FROM_EITHER_SIDE, side: 0, class, last }, MOVED_IN_SPAN)
             }
             FocusRequest::Combined(wanted) => {
-                self.services.note_aim(COMBINED, wanted);
+                self.aim(Goal::Combined, wanted);
                 let class = if self.services.zoom_first(wanted) { 3 } else { 1 };
                 let last = self.services.is_last();
-                (Focus { distance: runtime.aim.get().wrapping_sub(place), rate: Rate::NONE, approach: 0, side: 0, class, last }, MOVED_COMBINED)
+                (Focus { distance: runtime.aim.get().saturating_sub(place), rate: Rate::NONE, approach: 0, side: 0, class, last }, MOVED_COMBINED)
             }
             FocusRequest::Scale => {
                 let iris = runtime.iris.get();
@@ -567,7 +587,7 @@ impl<S: FocusServices> Lens<'_, S> {
                 (Focus { distance: target.wrapping_sub(place), rate: Rate::NONE, approach: FROM_EITHER_SIDE, side: 0, class: jobs.scale.class.get(), last }, MOVED_TO_SCALE)
             }
             FocusRequest::Wanted(which, wanted) => {
-                self.services.note_aim(which as u32, wanted);
+                self.aim(Goal::Scale(which as u32), wanted);
                 let last = self.services.is_last();
                 (Focus { distance: runtime.aim.get().wrapping_sub(place), rate: Rate::NONE, approach: 0, side: 0, class: 0, last }, MOVED)
             }

@@ -10,7 +10,12 @@ pub(crate) const OTHER_SIDE: u32 = 2;
 pub(crate) struct Runtime {
     pub(crate) zoom: Shared<u32>,
     pub(crate) zoom_table: Shared<u32>,
-    unused_08: [Shared<u32>; 5],
+    unused_08: [Shared<u32>; 2],
+    /// The goal before the last one.
+    pub(crate) last_zoom: Shared<u32>,
+    pub(crate) last_table: Shared<u32>,
+    pub(crate) last_aim: Shared<i16>,
+    unused_1a: Shared<u16>,
     pub(crate) zoom_read: Shared<u32>,
     pub(crate) zoom_table_read: Shared<u32>,
     /// Where a drive to a wanted place goes.
@@ -20,7 +25,18 @@ pub(crate) struct Runtime {
     /// 1 once a place has been worked out.
     pub(crate) aimed: Shared<u32>,
     pub(crate) wants: Shared<u32>,
-    unused_34: [Shared<u32>; 31],
+    unused_34: [Shared<u32>; 9],
+    /// Which way the zoom went last, for the picture's data.
+    pub(crate) way: Shared<u32>,
+    unused_5c: [Shared<u32>; 5],
+    pub(crate) turned_from: Shared<i32>,
+    /// The zoom has left that place by more than one.
+    pub(crate) turned: Shared<u32>,
+    pub(crate) zoom_words: [Shared<u32>; 2],
+    pub(crate) zoom_ends: [Shared<i16>; 4],
+    unused_88: [Shared<u32>; 4],
+    pub(crate) way_noted: Shared<u32>,
+    unused_9c: [Shared<u32>; 5],
     pub(crate) halted: Shared<u32>,
     unused_b4: [Shared<u32>; 2],
     /// The request whose wanted place the messages without a request of their own go with.
@@ -65,6 +81,9 @@ pub(crate) struct Runtime {
 const _: () = assert!(core::mem::offset_of!(Runtime, zoom_read) == 0x1c);
 const _: () = assert!(core::mem::offset_of!(Runtime, place) == 0xd4);
 const _: () = assert!(core::mem::offset_of!(Runtime, unknown) == 0xf4);
+const _: () = assert!(core::mem::offset_of!(Runtime, aim) == 0x24);
+const _: () = assert!(core::mem::offset_of!(Runtime, turned) == 0x74);
+const _: () = assert!(core::mem::offset_of!(Runtime, way_noted) == 0x98);
 const _: () = assert!(core::mem::offset_of!(Runtime, halted) == 0xb0);
 const _: () = assert!(core::mem::offset_of!(Runtime, kept_approach) == 0x11c);
 const _: () = assert!(core::mem::offset_of!(Runtime, iris) == 0x138);
@@ -122,4 +141,17 @@ pub(crate) struct Movements {
 }
 const _: () = assert!(core::mem::size_of::<Movements>() == 0x28);
 
-pub(crate) struct Memory { pub(crate) runtime: &'static Runtime, pub(crate) answers: &'static Answers, pub(crate) movements: &'static Movements, pub(crate) aperture_kind: &'static Shared<u32> }
+/// The last focus drive, for whoever reads the camera's memory afterwards. It lies where stock's tables kept the events of its machines, `0x955e68`.
+#[repr(C)]
+pub(crate) struct LastDrive {
+    pub(crate) from: Shared<i16>,
+    pub(crate) to: Shared<i16>,
+    /// In ticks of 10 ms.
+    pub(crate) ordered: Shared<u32>,
+    pub(crate) ended: Shared<u32>,
+    pub(crate) drives: Shared<u32>,
+    pub(crate) refused: Shared<u32>,
+}
+const _: () = assert!(core::mem::size_of::<LastDrive>() <= 0x22);
+
+pub(crate) struct Memory { pub(crate) last_drive: &'static LastDrive, pub(crate) runtime: &'static Runtime, pub(crate) answers: &'static Answers, pub(crate) movements: &'static Movements, pub(crate) aperture_kind: &'static Shared<u32> }

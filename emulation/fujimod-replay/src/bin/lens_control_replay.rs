@@ -11,7 +11,7 @@ const USAGE: &str = "lens-control-replay IMAGE4 ELF CAPTURE OUTPUT_JSON";
 
 const IMAGE4: u32 = 0x61c400;
 /// The task with its machines, and what moves.
-const OWNED: [(u32, u32); 5] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const OWNED: [(u32, u32); 6] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x768cd0, 0x769318), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const RAM_BYTES: usize = 0x1000000;
 const END: u32 = 0x60000000;
 /// Guest code that hands the lens's answers to a waiting task.
@@ -113,8 +113,8 @@ const TASK: u32 = 0x75fe54;
 const MESSAGE: u32 = 0x972ea4;
 const WHOLE: u32 = 0x75e838;
 const LEFT_OUT: [u32; 7] = [0x15, 0x16, 0x18, 0x19, 0x1a, 0x1c, 0x1d];
-/// Writes down where a drive to a wanted place goes.
-const NOTE_AIM: u32 = 0x768da0;
+/// Writes down where the focus goes, by the number of who asks.
+const AIM_AT: u32 = 0x768da0;
 /// The places that are as good as the wanted one, and the way within the limits of request `0x420f`.
 const GOOD_PLACES: u32 = 0x74bd64;
 const WAY_IN_LIMITS: u32 = 0x74baf4;
@@ -128,7 +128,7 @@ const MOVE_APERTURE: u32 = 0x76d884;
 const ENDS_REQUEST: [u32; 2] = [0x76736c, 0x767200];
 /// Stock's note of a request that does not fit. Ours makes none.
 const MISFIT: u32 = 0x7420b4;
-const SERVICES: [u32; 57] = [RECEIVE, GOES_ALONE[2], NOTE_ZOOM, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOES_ALONE[0], GOES_ALONE[1], NOTE_AIM, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MOVE_APERTURE, ENDS_REQUEST[1], MISFIT, SAME_LENS, AIM, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], MOVES_TOGETHER, ANNOUNCE[0], ANNOUNCE[1], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM,
+const SERVICES: [u32; 56] = [RECEIVE, GOES_ALONE[2], NOTE_ZOOM, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOES_ALONE[0], GOES_ALONE[1], GOOD_PLACES, WAY_IN_LIMITS, TOLD, MOVE_APERTURE, ENDS_REQUEST[1], MISFIT, SAME_LENS, AIM, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], MOVES_TOGETHER, ANNOUNCE[0], ANNOUNCE[1], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM,
     ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154];
 
 /// The states of the machines of requests `0x4202` and `0x4203`, and the requests with their askers.
@@ -157,6 +157,8 @@ const FOCUS_MACHINES: [Machine; 9] = [
 const NOT_MINE: u32 = 0x60;
 /// The machines above them, by slot. The first one's states 4, 7 and 14 come from `0x766e08` and `0x765584`, which always say 1, and from `0x767538`, which always says 0, its state 15 from requests that ours leaves out, the third one's state 5 from `0x7665b0`, which never says 4.
 const UPPER: [(usize, &[u32]); 4] = [(0, &[0, 1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13]), (1, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]), (2, &[0, 1, 2, 3, 4]), (13, &[0, 1])];
+/// Who asks for a goal, and a number that asks for none. Stock's `0x2a` is for a drive it never makes.
+const GOALS: [u32; 9] = [4, 5, 6, 7, 0xf, 0x1e, 0x20, 0x54, 8];
 /// Every event that means something to one of the machines, with one that means nothing.
 const DRIVING: [u32; 15] = [0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x12, 5, 0x39, 0x3a, 0x13, 0x45, 0x46, 0x33];
 const PLACING: [u32; 8] = [4, 6, 7, 9, 0x33, 0x38, 0x40, 0x45];
@@ -179,7 +181,7 @@ const PLAIN: [u32; 37] = [0x76a1d8, 0x76a1ec, 0x76a20c, 0x76a224, 0x76a244, 0x76
     0x76a768, 0x76aab8, 0x76af94, 0x76b00c, 0x76b45c, 0x76b494, 0x76b4b4, 0x76b50c, 0x76b8b4, 0x76b9ac, 0x76b9f8, 0x76be84, 0x76bfb0, 0x76c188, 0x76c328, 0x76c338, 0x76c39c, 0x76a5fc, 0x76c318];
 const READINGS: [u32; 6] = [0x76be84, 0x76be84, 0x76bfb0, 0x76c188, 0x76c39c, 0x76a42c];
 /// Entries whose result stock leaves to chance.
-const NOTHING: [u32; 14] = [TASK, 0x76a1d8, 0x76a244, 0x76a2c8, 0x76a3d8, 0x76a42c, 0x76aab8, 0x76b00c, 0x76b2d8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c338];
+const NOTHING: [u32; 15] = [AIM_AT, TASK, 0x76a1d8, 0x76a244, 0x76a2c8, 0x76a3d8, 0x76a42c, 0x76aab8, 0x76b00c, 0x76b2d8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c338];
 /// Requests stock can make and the camera never does. Ours only calls the asker back.
 const REFUSED: [u32; 2] = [0x76c8f4, 0x76ca68];
 
@@ -377,11 +379,6 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
             if number < 33 && words(cpu, JOBS + 44 * number, 4)?[0] == 0 { put(cpu, JOBS + 44 * number + 8, &vec![0xa5a5_a5a5; bytes as usize / 4])?; }
             put(cpu, header, &[0x4200 + number | 0x4400_0000, bytes, to])?;
             answer(0)
-        }
-        NOTE_AIM => {
-            let asked = [argument(0)?, argument(1)?];
-            state.effects.push(Effect::Announce(at, asked));
-            put(cpu, RUNTIME + 0x24, &[(lens.place >> 3 ^ asked[1]) & 0xffff | asked[0] << 16])
         }
         // Stock's own tables ask it too.
         GOOD_PLACES if !MINE.contains(&get(cpu, arm::CORE[14])?) => set(cpu, arm::CORE[15], NESTED),
@@ -619,7 +616,12 @@ fn case(index: usize) -> Case {
     for at in [0x104, 0x108, 0x10c] { words.push((RUNTIME + at, random.below(2))); }
     words.push((APERTURE_KIND, random.pick(&[0, 1, 2, 10])));
     words.push((RUNTIME, if random.one_in(2) { 0 } else { random.below(8) }));
-    for at in [4, 0x1c, 0x20] { words.push((RUNTIME + at, random.below(8))); }
+    for at in [4, 0x20] { words.push((RUNTIME + at, random.below(8) << 16 | random.below(3))); }
+    words.push((RUNTIME + 0x1c, random.below(8)));
+    // The goal before the last one, and the zoom since.
+    words.extend([(RUNTIME + 0x24, random.below(0x1_0000)), (RUNTIME + 0x58, random.below(0x100)), (RUNTIME + 0x70, random.below(8)), (RUNTIME + 0x74, random.below(2)), (RUNTIME + 0x78, random.below(3)), (RUNTIME + 0x7c, random.below(3)), (RUNTIME + 0x98, random.below(0x100))]);
+    for at in [0x80, 0x84] { words.push((RUNTIME + at, random.below(0x40).wrapping_sub(0x20) & 0xffff | random.below(0x40) << 16)); }
+    words.extend([(JOBS + 0x588, random.below(8)), (JOBS + 0x58c, random.below(8) << 16 | random.below(3)), (JOBS + 0x590, random.below(2)), (JOBS + 0x530, random.below(3))]);
     words.push((CONTEXT, random.below(2) << 8));
     words.push((VERSION, random.pick(&[0, 0xa1a2, 0xffff, 0x2525]) << 16));
     words.push((NEW, random.below(3) | random.below(2) << 16));
@@ -689,9 +691,10 @@ fn case(index: usize) -> Case {
             let approach = random.below(3);
             let other = random.below(0x60);
             let rate = if random.one_in(2) { random.below(0x1_0000) } else { argument };
-            let (entry, arguments) = match random.below(105) {
+            let (entry, arguments) = match random.below(112) {
                 45..=74 => (WHOLE, [event(&mut random), random.below(0x21), argument, argument, argument, argument, argument, argument]),
-                75.. => {
+                105.. => (AIM_AT, [random.pick(&GOALS), random.below(0x21), argument, argument, argument, argument, argument, argument]),
+                75..=104 => {
                     let number = event(&mut random);
                     (TASK, [if LEFT_OUT.contains(&number) { 2 } else { number }, 4 * random.pick(&[0, 1, 2, 5, 9, 9, 9]), argument, argument, argument, argument, argument, argument])
                 }
@@ -788,6 +791,26 @@ impl Open {
         let drive = drive(outcome)?;
         self.pin.filter(|pin| *pin != drive && drive != START && outcome.effects.contains(&Effect::AwaitRelease(true)))
     }
+}
+/// What a session reads after a focus drive: where from and to, when, and how many went out or were refused.
+const LAST_DRIVE: u32 = 0x955e68;
+fn noted_drive(guest: &Guest, before: &[u32], tick: u32, step: Step, expected: &Outcome, counts: &mut Counts) -> Result<()> {
+    let now = words(&*guest.cpu, LAST_DRIVE, 20)?;
+    let direct = matches!(step, Step::Call { entry: FOCUS_BY | FOCUS_AT_RATE, .. });
+    let sent = expected.effects.iter().find_map(|effect| match effect { Effect::Post { request: 0x721d, commands, .. } => Some(commands[2] >> 16), _ => None });
+    match sent {
+        Some(target) => {
+            counts.add("a focus drive is noted");
+            let wanted = [target << 16 | expected.runtime[0xd4 / 4] & 0xffff, tick, before[3].wrapping_add(1)];
+            if [now[0], now[1], now[3]] != wanted { return Err(format!("notes the drive {now:x?}, not {wanted:x?}")); }
+        }
+        None => {
+            if now[..2] != before[..2] || now[3] != before[3] { return Err(format!("notes a drive that is none: {now:x?} after {before:x?}")); }
+            if direct && now[4] != before[4].wrapping_add(1) { return Err("does not count a refused drive".into()); }
+        }
+    }
+    if now[2] != before[2] && now[2] != tick { return Err(format!("notes the end {:x} at {tick:x}", now[2])); }
+    Ok(())
 }
 fn drive(outcome: &Outcome) -> Option<usize> { outcome.effects.iter().find_map(|effect| match effect { Effect::Post { request, .. } => drives(*request), _ => None }) }
 /// Stock's functions that tell the task of a focus drive's end, with their messages.
@@ -911,7 +934,8 @@ struct Report { image4: String, elf: String, capture: String, cases: usize, step
     ways_in: Vec<String>, executed: usize, not_executed: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
 const CASES: usize = 72_000;
 /// What stock has to have done for the comparison to count.
-const CONDITIONS: [&str; 36] = [
+const CONDITIONS: [&str; 37] = [
+    "a focus drive is noted",
     "focus within the travel", "focus beyond the travel", "76cbf0 sends 721d", "76b564 sends 721d", "76c51c sends 7222", "76b2d8 sends 7218", "76b3cc sends 721e", "76af94 sends 721f", "76b00c sends 721f",
     "76c51c watches the aperture", "76c51c reports 80042800", "76c51c reports 80022800", "76cbf0 reports 80022800", "76b2d8 reports 80012800", "76c51c calls back", "76cbf0 calls back", "76b564 calls back", "76b2d8 sends 424c",
     "a movement waits for its turn", "a watched aperture fails", "a lens without a travel", "75f680 sends 7218", "75f680 sends 721d", "75f680 sends 424c", "75f728 sends 7218", "75f728 calls back", "76c8f4 calls back", "76ca68 calls back", "76c39c asks 1", "iris", "released calls back", "released sends 424c", "at rest calls back", "76be84 asks 5", "76bfb0 asks 3", "76c188 asks 3",
@@ -980,6 +1004,7 @@ fn compare(guest: &mut Guest, case: &Case, stock: &[Known], counts: &mut Counts)
             }
             expected
         });
+        let noted = match words(&*guest.cpu, LAST_DRIVE, 20) { Ok(noted) => noted, Err(error) => return Some((index, error.to_string())) };
         let ours = match guest.step(*step, lens) { Ok(ours) => ours, Err(error) => return Some((index, error)) };
         if matches!(step, Step::Call { entry, .. } if *entry == START_AGAIN || by_machine(*entry)) && known.travel.is_none() && known.outcome.as_ref().and_then(drive) == Some(0) {
             counts.add("a start without a travel");
@@ -992,6 +1017,7 @@ fn compare(guest: &mut Guest, case: &Case, stock: &[Known], counts: &mut Counts)
             for (name, ours, expected) in [("state", &ours.runtime, &expected.runtime), ("answers", &ours.answers, &expected.answers)] {
                 if let Some(at) = (0..ours.len()).find(|at| ours[*at] != expected[*at]) { return Some((index, format!("{name}+{:x}: {:x}, not {:x}", 4 * at, ours[at], expected[at]))); }
             }
+            if let Err(error) = noted_drive(guest, &noted, tick, *step, expected, counts) { return Some((index, error)); }
             if known.travels_nowhere(*step) { counts.add("a lens without a travel"); return None; }
             let own = std::mem::take(&mut guest.state.get_mut().own);
             if let Err(error) = guarded(guest, &own, tick, known, expected, &mut open, *step) { return Some((index, error)); }

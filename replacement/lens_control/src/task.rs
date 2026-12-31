@@ -1,4 +1,5 @@
 //! Lens control's task: takes the messages, reads the lens after a movement, and passes each event to the requests under way.
+use crate::aim::Goal;
 use crate::drive::Lens;
 use crate::focus_requests::{AlongEvent, FocusEvent, FocusRequest, FocusServices, Group, Place};
 use crate::shared::{Callback, Shared};
@@ -29,6 +30,8 @@ impl Event {
     pub(crate) const APERTURE: Self = Self(0x13);
     pub(crate) const WATCH: Self = Self(0x14);
     pub(crate) const READ_PLACE: Self = Self(0x17);
+    pub(crate) const ZOOM_WATCH: Self = Self(0x1e);
+    pub(crate) const PICTURE_ZOOM: Self = Self(0x20);
     pub(crate) const FIRST_READING: Self = Self(0x31);
     pub(crate) const FOCUS_MOVED: Self = Self(0x33);
     pub(crate) const RATE_MOVED: Self = Self(0x34);
@@ -228,7 +231,10 @@ impl<S: TaskServices> Lens<'_, S> {
     #[inline(never)]
     pub(crate) fn whole_event(&mut self, event: Event, wanted: Wanted) -> Progress {
         use Whole::*;
-        if matches!(event.0, 0x1e | 0x20) { self.services.note_aim(event.0, wanted); return Progress::Refused; }
+        if matches!(event, Event::ZOOM_WATCH | Event::PICTURE_ZOOM) {
+            self.aim(if event == Event::ZOOM_WATCH { Goal::ZoomWatch } else { Goal::Zoom }, wanted);
+            return Progress::Refused;
+        }
         if event.left_out() { self.services.refuse_left_out(event); return Progress::GoesOn; }
         let Some(state) = Whole::read(self.services.machines().whole().get()) else { return Progress::Refused };
         match event {
