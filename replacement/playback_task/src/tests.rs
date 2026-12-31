@@ -51,7 +51,6 @@ struct Devices {
     /// The digest the worker finds is not that of the shown file.
     changed: bool,
     worker: bool,
-    pairs: bool,
     orders: Vec<(u32, Ask)>,
     answer: Option<Answer>,
 }
@@ -166,7 +165,7 @@ impl Port for Devices {
     }
 
     fn found(&mut self) -> (u32, Name) {
-        (self.path, Name { kind: Kind(if self.pairs { 5 } else { 1 }), ..name(self.path) })
+        (self.path, name(self.path))
     }
 
     fn erases(&self) -> bool {
@@ -364,7 +363,6 @@ impl Camera {
             trouble: vec![],
             changed: false,
             worker: true,
-            pairs: false,
             orders: vec![],
             answer: None,
         };
@@ -908,11 +906,7 @@ fn a_picture_that_may_not_go_stays() {
     assert_eq!(refusal(|camera| camera.port.changed = true), Why::Changed);
     assert_eq!(refusal(|camera| camera.port.worker = false), Why::NotInImage);
     assert_eq!(refusal(|camera| camera.own(1, Command::Page(Grid::Nine, 0))), Why::NotNow);
-    assert_eq!(refusal(|camera| {
-        camera.port.pairs = true;
-        camera.own(1, Command::Step(0));
-        camera.settle();
-    }), Why::NotInImage);
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::Pair))), Why::NotInImage);
     assert_eq!(refusal(|camera| camera.own(1, Command::Step(1))), Why::NotNow);
 }
 
@@ -958,6 +952,7 @@ fn erasing_all_ends_at_the_first_trouble() {
         (Ask::Erase, Answer::ErasedSpaceKept, Why::CardError, 20),
         (Ask::Erase, Answer::ErasedCardClosed, Why::CardDamaged, 20),
         (Ask::Identify, Answer::ReadFailed, Why::CardError, 21),
+        (Ask::Identify, Answer::Pair, Why::NotInImage, 21),
     ] {
         let mut camera = Camera::entered(7);
         camera.port.trouble.push((20, ask, answer));

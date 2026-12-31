@@ -94,7 +94,8 @@ impl From<Failure> for Reason {
     }
 }
 
-/// The low bits of the byte at `+0x7c` of stock's picture record: 1 a JPEG, 4 a RAF, both for a pair.
+/// The low bits of the byte at `+0x7c` of stock's picture record: 1 a JPEG, 4 a RAF. A pair is
+/// one picture and has the kind of its JPEG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Kind(pub u8);
@@ -107,12 +108,6 @@ pub struct Name {
     /// Eight characters, a point and three more; zero behind the end.
     pub text: [u8; 12],
     pub kind: Kind,
-}
-
-impl Kind {
-    pub fn is_pair(self) -> bool {
-        self.0 & 5 == 5
-    }
 }
 
 impl Name {

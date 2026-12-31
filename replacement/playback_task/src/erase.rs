@@ -45,7 +45,7 @@ impl From<Answer> for Why {
             Answer::Changed => Self::Changed,
             Answer::ChainDamaged | Answer::CardClosed | Answer::ErasedCardClosed | Answer::FolderDamaged | Answer::TableDamaged => Self::CardDamaged,
             Answer::CardGone => Self::CardGone,
-            Answer::Unsupported => Self::NotInImage,
+            Answer::Unsupported | Answer::Pair => Self::NotInImage,
             Answer::FileOpen => Self::Saving,
             Answer::ReadFailed | Answer::NotErased | Answer::Identified | Answer::CardSound | Answer::Erased | Answer::ErasedSpaceKept => Self::CardError,
         }
@@ -188,17 +188,13 @@ impl Erase {
         }
     }
 
-    /// `None`: the file service found nothing.
-    pub fn found(&mut self, is_pair: Option<bool>) -> Next {
+    pub fn found(&mut self, found: bool) -> Next {
         let Step::Finding(place) = self.step else { return Next::Nothing };
-        match is_pair {
-            Some(false) => {
-                self.step = Step::Identifying(place);
-                Next::Order(Ask::Identify)
-            }
-            Some(true) => self.end(Stage::EndedEarly, Why::NotInImage),
-            None => self.end(Stage::EndedEarly, Why::CardError),
+        if !found {
+            return self.end(Stage::EndedEarly, Why::CardError);
         }
+        self.step = Step::Identifying(place);
+        Next::Order(Ask::Identify)
     }
 
     /// `is_shown`: the identity the worker found is that of the file on the display.

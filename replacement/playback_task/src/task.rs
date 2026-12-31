@@ -524,8 +524,7 @@ impl Task {
                 self.erase_next(next, port);
             }
             (Message::File(answer), _) if self.erase.is_finding() => {
-                let pair = answer.is_ok().then(|| port.found().1.kind.is_pair());
-                let next = self.erase.found(pair);
+                let next = self.erase.found(answer.is_ok());
                 self.erase_next(next, port);
             }
             (Message::FilesListed, _) if self.erase.is_working() => self.listed_anew(port),
@@ -647,7 +646,7 @@ impl Task {
 
     fn ask_to_erase(&mut self, number: Tag, target: Target, port: &mut impl Port) {
         let shown = self.grid.is_none() && self.shown.is_some() && matches!(self.state.screen, Screen::Photo | Screen::CannotDisplay);
-        let why = if !port.erases() || target == Target::Shown && self.state.name.kind.is_pair() {
+        let why = if !port.erases() {
             Why::NotInImage
         } else if !self.player.is_idle() || target == Target::Shown && !shown {
             Why::NotNow
