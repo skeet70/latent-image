@@ -735,7 +735,8 @@ fn exposures(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, tak
     let recorded = guest.get(RECEIVED + 0xc, 0xec)?;
     let statistics = u32::from_le_bytes(recorded[0x14..0x18].try_into().unwrap());
     let feature = dice.below(FEATURES);
-    let faces = if dice.once_in(2) { 0 } else { dice.below(11) };
+    // Stock counts in the low half, but looks for faces in the whole word.
+    let faces = if dice.once_in(2) { 0 } else if dice.once_in(12) { 0x1_0000 } else { dice.below(11) };
     let bits = 4 + dice.below(24);
     guest.bytes(LEVELS.0, &(0..0x850).map(|_| dice.word() as u8).collect::<Vec<_>>())?;
     for (at, count) in [(LEVELS.0 + 0x850, 256), (FACE_CLASSES, 10)] { guest.bytes(at, &(0..count).map(|_| dice.below(3) as u8).collect::<Vec<_>>())?; }
@@ -766,7 +767,7 @@ fn exposures(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, tak
         guest.bytes(RECEIVED + 0xc, &payload)?;
         guest.put(statistics, &(0..1024).map(|_| if dice.once_in(60) { 0 } else { dice.word() % (1 << bits) }).collect::<Vec<_>>())?;
         guest.put(MADE_UP_FACES, &(0..20).map(|_| 1 + dice.below(400)).collect::<Vec<_>>())?;
-        guest.put(MADE_UP_FACES + 0x100, &(0..40).flat_map(|_| [dice.word() >> dice.below(20), if dice.once_in(3) { dice.below(200) } else { 0 }]).collect::<Vec<_>>())?;
+        guest.put(MADE_UP_FACES + 0x100, &(0..40).flat_map(|_| if dice.once_in(12) { [0, 0] } else { [dice.word() >> dice.below(20), if dice.once_in(3) { dice.below(200) } else { 0 }] }).collect::<Vec<_>>())?;
         if !take(format!("stream {seed}, call {call}"), guest.call(images.message)?) { return Ok(false); }
     }
     Ok(true)
@@ -814,12 +815,20 @@ const CORRECTION_KEYS: [(u32, u32); 7] = [(0x6394, 0x6395), (0x64bc, 0x6535), (0
 const TARGET_COUNT: u32 = 0x4a23;
 const PRESS_FACES: u32 = 0x5ff1_0000;
 
+/// From how many whole stops above a face a cell counts, and up to how many: close enough together for cells beyond both.
+const HIGHLIGHTS: u32 = 0x749f;
+fn highlights(guest: &Guest, dice: &mut Dice) -> Result<()> {
+    if dice.once_in(2) { guest.bytes(BANK + HIGHLIGHTS, &[dice.below(3) as u8, 1 + dice.below(4) as u8])?; }
+    Ok(())
+}
+
 /// A half press's levels, with and without faces, in each way of metering and each program.
 fn corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
     let recorded = guest.get(RECEIVED + 0xc, 0xec)?;
     for (from, to) in CORRECTION_KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
     if !dice.once_in(3) {
         for (from, to) in CORRECTION_KEYS { if !dice.once_in(3) { guest.bytes(BANK + from, &(from..to).map(|_| if dice.once_in(6) { dice.word() as u8 } else { dice.below(40) as u8 }).collect::<Vec<_>>())?; } }
+        highlights(guest, dice)?;
         guest.bytes(BANK + TARGET_COUNT, &[dice.below(3) as u8])?;
         guest.bytes(BANK + TARGET_COUNT + 1, &[0; 8].map(|_| dice.below(12) as u8))?;
         for shift in [0x656d, 0x656f] { guest.bytes(BANK + shift, &dice.around(0, 60).to_le_bytes())?; }
@@ -885,6 +894,7 @@ fn live_corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u
     if !dice.once_in(3) {
         guest.bytes(BANK + 0x6601, &(0..0x113).flat_map(|_| dice.around(0, 60).to_le_bytes()).collect::<Vec<_>>())?;
         guest.bytes(BANK + 0x7401, &(0x7401..0x74a6).map(|_| if dice.once_in(6) { dice.word() as u8 } else { dice.below(40) as u8 }).collect::<Vec<_>>())?;
+        highlights(guest, dice)?;
     }
     // Each kind of coloured cell: its value and its saturation or hue, most and least; then whether the program corrects.
     for (from, to) in [(0x653b, 0x653f), (0x6543, 0x6547), (0x654b, 0x6551), (0x6567, 0x6568)] { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
@@ -980,7 +990,7 @@ fn recorded(name: &str, pieces: usize, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>
 fn recorded_ends(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> { recorded(&format!("{}-end", message.site), message.ends.len(), path) }
 
 #[derive(Serialize)]
-struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, past_tones: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
+struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, past_tones: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, stock_unexecuted: Vec<u32>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -1178,10 +1188,12 @@ fn report() -> Result<bool> {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
     })?.concat();
     let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
+    // Of the replaced extents: what no call reached is not compared.
+    let stock_unexecuted = message.extents.iter().flat_map(|(from, to)| (*from..*to).step_by(4)).filter(|address| !seen[0].executed.contains(address)).collect();
     let stopped = stock.iter().filter(|left| !left.returned).count();
     let passed = differences.is_empty() && index == stock.len() && strays[0] == strays[1];
     let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, past_tones: lengthened.iter().filter(|past| **past).count(), stopped, stock_stops: seen[0].stops.clone(), differences, strays,
-        stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
+        stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, stock_unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
 }
