@@ -143,6 +143,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
 | Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
 | Message `0x3d01`: configuration `0xe8` bits 3 and 11, the text dump and two log lines | written to the log when the bits are set | never written (`frame_measurement`) | written |
+| Message `0x3c0c`: configuration `0x11400` bits 1 and 2 | bit 1 writes the detector's status on the screen; bit 2 finds the brighter rows by 16-bit levels instead of the sums. Body B has 1 in the byte | neither bit is read (`calculation_messages`) | written |
+| Message `0x3c0e`: configuration `0xa8` bit 7 | writes a diagnostic record (`0xfb22e0` to `0xfb2358`). Body B has 0 in the byte | has no code for it (`calculation_messages`) | written |
 | Message `0x3c00`, the evaluation at the half press: a grid other than 16 by 16 | is followed | 16 by 16 is always taken. No recorded call and no call of Root's sends another | written |
 | Message `0x3c00`: more than 10 faces | reads and writes past its tables | takes 10 | written |
 | Message `0x3c00`: a divisor wraps to 0 | divides by 0 | divides by 1 | written |
