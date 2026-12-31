@@ -1158,7 +1158,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "4cb968084afba99a03784c8d0c1983ab528cad51784bab56417ab86b333f361d"
+      "expected_sha256": "2b68e74466c7f398eefc262076274fcb3f6fdd06e393a4cb69b3a3a29bac5f2f"
     },
     {
       "id": "//replacement/loader_orchestration:loader-a-orchestration-image",
@@ -2145,6 +2145,29 @@
         "xm1_serial_wait"
       ],
       "expected_sha256": "90572b0c4ab080e960beb9b438b423849637bee978d049a8556f9a305486fbfb"
+    },
+    {
+      "id": "//replacement/serial_port:exchange-image",
+      "elf": "replacement/serial_port/exchange-image.elf",
+      "units": [
+        "serial_port"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/serial_port/exchange.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_serial_dma_close",
+        "xm1_serial_dma_finish",
+        "xm1_serial_dma_program",
+        "xm1_serial_dma_start",
+        "xm1_serial_dma_stop",
+        "xm1_serial_mask",
+        "xm1_serial_table",
+        "xm1_serial_unmask"
+      ],
+      "expected_sha256": "dc2dfb94762a1c4a5d29bb0cace138c7e9f56299fd06873c666827e7f6bd289b"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-image",
@@ -3178,6 +3201,300 @@
         "xm1_spin_head_vector_claim"
       ],
       "expected_sha256": "80bdca00bed1ad140174966611413182baf6a0d1fb871c0a2d3a095824d8e544"
+    },
+    {
+      "id": "//replacement/lens_link:in-place-image",
+      "elf": "replacement/lens_link/in-place-image.elf",
+      "units": [
+        "lens_link"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_link/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_commands",
+        "xm1_lens_current_task",
+        "xm1_lens_driver_states",
+        "xm1_lens_driver_steps",
+        "xm1_lens_enter_critical",
+        "xm1_lens_leave_critical",
+        "xm1_lens_link_states",
+        "xm1_lens_link_steps",
+        "xm1_lens_port_close",
+        "xm1_lens_port_exchange",
+        "xm1_lens_port_open",
+        "xm1_lens_port_start",
+        "xm1_lens_port_stop",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_registers",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_request_level",
+        "xm1_lens_ring",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_task_memory",
+        "xm1_lens_timer_close",
+        "xm1_lens_timer_open",
+        "xm1_lens_timer_start",
+        "xm1_lens_timer_stop",
+        "xm1_lens_version",
+        "xm1_lens_words"
+      ],
+      "expected_sha256": "0c2cbac63da71fe6a61e4516c9d585beb02328a89f5603f16089950995dc185e"
+    },
+    {
+      "id": "//replacement/lens_power:compare-image",
+      "elf": "replacement/lens_power/compare-image.elf",
+      "units": [
+        "lens_power"
+      ],
+      "classification": "qualification",
+      "contracts": [
+        "replacement/lens_power/compare.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_power_delay",
+        "xm1_lens_power_mask",
+        "xm1_lens_power_unmask"
+      ],
+      "expected_sha256": "23b535aea7ca3ea57ad5304b7f6dee34c1cb0c2c823ecf18bdcfaad1bc98b0cf"
+    },
+    {
+      "id": "//replacement/lens_control:in-place-image",
+      "elf": "replacement/lens_control/in-place-image.elf",
+      "units": [
+        "lens_control"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_control/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_aim",
+        "xm1_lens_along",
+        "xm1_lens_announce",
+        "xm1_lens_announce_end",
+        "xm1_lens_answers",
+        "xm1_lens_aperture_kind",
+        "xm1_lens_ask_aperture",
+        "xm1_lens_ask_iris",
+        "xm1_lens_ask_place",
+        "xm1_lens_ask_switches",
+        "xm1_lens_ask_unknown",
+        "xm1_lens_ask_zoom",
+        "xm1_lens_class_goes_alone",
+        "xm1_lens_current_task",
+        "xm1_lens_distance",
+        "xm1_lens_distance_kind",
+        "xm1_lens_distance_width",
+        "xm1_lens_end_request",
+        "xm1_lens_far_place",
+        "xm1_lens_finish",
+        "xm1_lens_focus_context",
+        "xm1_lens_forget_events",
+        "xm1_lens_forget_iris",
+        "xm1_lens_forget_value",
+        "xm1_lens_forget_wait",
+        "xm1_lens_forget_wants",
+        "xm1_lens_forget_zoom",
+        "xm1_lens_good_places",
+        "xm1_lens_has_distance",
+        "xm1_lens_hold_pin",
+        "xm1_lens_iris",
+        "xm1_lens_iris_first",
+        "xm1_lens_iris_next",
+        "xm1_lens_iris_ready",
+        "xm1_lens_jobs",
+        "xm1_lens_keep_place",
+        "xm1_lens_keep_zoom",
+        "xm1_lens_kept_lens",
+        "xm1_lens_kind_goes_alone",
+        "xm1_lens_machines",
+        "xm1_lens_mask",
+        "xm1_lens_move_aperture",
+        "xm1_lens_movements",
+        "xm1_lens_moves_together",
+        "xm1_lens_no_distance",
+        "xm1_lens_note_aim",
+        "xm1_lens_notify",
+        "xm1_lens_order_class",
+        "xm1_lens_phase",
+        "xm1_lens_place_at_zoom",
+        "xm1_lens_place_for_scale",
+        "xm1_lens_program_version",
+        "xm1_lens_range",
+        "xm1_lens_runtime",
+        "xm1_lens_same_lens",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_slept",
+        "xm1_lens_stop_group",
+        "xm1_lens_stop_index",
+        "xm1_lens_stop_number",
+        "xm1_lens_take_request",
+        "xm1_lens_tell_stage",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_travel",
+        "xm1_lens_unmask",
+        "xm1_lens_wait_at_rest",
+        "xm1_lens_wait_events",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_wanted_place",
+        "xm1_lens_watch_iris",
+        "xm1_lens_watch_value",
+        "xm1_lens_watch_values",
+        "xm1_lens_watch_zoom",
+        "xm1_lens_way",
+        "xm1_lens_way_in_limits",
+        "xm1_lens_zoom_has_parts",
+        "xm1_lens_zoom_index",
+        "xm1_lens_zoom_known",
+        "xm1_lens_zoom_parts",
+        "xm1_lens_zoom_table"
+      ],
+      "expected_sha256": "68182c59bbb3ee7ab1627e09ed6d5bf3b9a316bff132659071c2383fc45654fa"
+    },
+    {
+      "id": "//replacement/lens_data:in-place-image",
+      "elf": "replacement/lens_data/in-place-image.elf",
+      "units": [
+        "lens_data"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_data/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_page_count",
+        "xm1_lens_copy",
+        "xm1_lens_current_task",
+        "xm1_lens_data_directory",
+        "xm1_lens_data_loading",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_forget_events",
+        "xm1_lens_leave_critical",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_pause_polling",
+        "xm1_lens_prepare_calibration",
+        "xm1_lens_profile_unreadable",
+        "xm1_lens_public",
+        "xm1_lens_read_default_profile",
+        "xm1_lens_read_directory",
+        "xm1_lens_read_stored_profile",
+        "xm1_lens_receive",
+        "xm1_lens_refresh_calibration",
+        "xm1_lens_resume_polling",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_settings_address",
+        "xm1_lens_start_task",
+        "xm1_lens_use_new_tables",
+        "xm1_lens_wait_events"
+      ],
+      "expected_sha256": "4ae22b10cecb6aa3b0cd73a598613a185bf6baf26095877070ae3e8cdb40be37"
+    },
+    {
+      "id": "//replacement/lens_requests:in-place-image",
+      "elf": "replacement/lens_requests/in-place-image.elf",
+      "units": [
+        "lens_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_requests/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_current_task",
+        "xm1_lens_moves",
+        "xm1_lens_program_version",
+        "xm1_lens_send"
+      ],
+      "expected_sha256": "eee6ab8bff7252d21da177f5f17125e13fbb75acc79ca13b333cd92636cccbfe"
+    },
+    {
+      "id": "//replacement/lens_watch:in-place-image",
+      "elf": "replacement/lens_watch/in-place-image.elf",
+      "units": [
+        "lens_watch"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_watch/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_accepted",
+        "xm1_lens_ask_7202",
+        "xm1_lens_ask_7207",
+        "xm1_lens_ask_7208",
+        "xm1_lens_ask_7209",
+        "xm1_lens_ask_720c",
+        "xm1_lens_ask_720d",
+        "xm1_lens_ask_720e",
+        "xm1_lens_ask_720f",
+        "xm1_lens_ask_7210",
+        "xm1_lens_ask_7211",
+        "xm1_lens_ask_7214",
+        "xm1_lens_ask_7215",
+        "xm1_lens_ask_7216",
+        "xm1_lens_ask_7217",
+        "xm1_lens_ask_725c",
+        "xm1_lens_ask_close",
+        "xm1_lens_ask_open",
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_resume",
+        "xm1_lens_ask_suspend",
+        "xm1_lens_boot_power",
+        "xm1_lens_camera_page",
+        "xm1_lens_class",
+        "xm1_lens_current_task",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_error_event",
+        "xm1_lens_forget_class",
+        "xm1_lens_forget_value",
+        "xm1_lens_give_page",
+        "xm1_lens_hold_pin",
+        "xm1_lens_key",
+        "xm1_lens_last",
+        "xm1_lens_leave_critical",
+        "xm1_lens_mask",
+        "xm1_lens_named",
+        "xm1_lens_note_error",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_public",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_second_page",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_start_task",
+        "xm1_lens_stop_stabilizer",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_unmask",
+        "xm1_lens_use_tables",
+        "xm1_lens_version",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_watch_memory",
+        "xm1_lens_watch_value"
+      ],
+      "expected_sha256": "e1dea2954a0512938fb28bd26814c1208b00ff81e40a8c89072bfcfaab9886ed"
     },
     {
       "id": "//replacement/loader_services:loader-a",

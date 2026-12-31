@@ -1,0 +1,468 @@
+//! Requests `0x4204` to `0x4206`, `0x420b`, `0x420c`, `0x420f` and `0x4211`, which drive the focus, and the aperture that request `0x4213` moves along with a drive.
+use crate::drive::{Focus, Lens, Rate, RATE_SHIFT};
+use crate::shared::{Callback, Shared};
+use crate::start::{Moving, Progress, StartServices, Wanted, MOVED};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group { Rest, Moves, Unknown }
+impl Group { pub(crate) fn of(word: u32) -> Self { match word { 0 => Self::Rest, 1 => Self::Moves, _ => Self::Unknown } } }
+
+/// Of requests `0x4204` to `0x4206`.
+#[repr(C)]
+pub(crate) struct WantedJob { done: Shared<Callback>, unused_04: Shared<u32>, scale: Shared<i32>, unused_0c: [Shared<u32>; 8] }
+#[repr(C)]
+struct DistanceJob {
+    done: Shared<Callback>,
+    distance: Shared<i16>,
+    unused_06: Shared<u16>,
+    approach: Shared<u32>,
+    unused_0c: Shared<u32>,
+    side: Shared<u32>,
+    class: Shared<u32>,
+    last: Shared<u32>,
+}
+#[repr(C)]
+struct RateJob {
+    open: Shared<u32>,
+    unused_04: Shared<u32>,
+    done: Shared<Callback>,
+    distance: Shared<i16>,
+    unused_0e: Shared<u16>,
+    rate: Shared<u32>,
+    approach: Shared<u32>,
+    unused_18: Shared<u32>,
+    side: Shared<u32>,
+    class: Shared<u32>,
+    last: Shared<u32>,
+    unused_28: Shared<u32>,
+    /// Request `0x420d` and its rate.
+    change: Shared<u32>,
+    unused_30: Shared<u32>,
+    new_rate: Shared<u32>,
+}
+#[repr(C)]
+pub(crate) struct LimitsJob {
+    done: Shared<Callback>,
+    toward: Shared<u32>,
+    pub(crate) scale: Shared<u32>,
+    unused_0c: Shared<u32>,
+    low: Shared<i16>,
+    high: Shared<i16>,
+    side: Shared<u32>,
+    class: Shared<u32>,
+    unused_1c: Shared<u32>,
+    pub(crate) width: Shared<u32>,
+}
+#[repr(C)]
+struct ScaleJob { done: Shared<Callback>, scale: Shared<i32>, class: Shared<u32> }
+/// What the requests gave, stock's `0x95dc24`.
+#[repr(C)]
+pub(crate) struct Jobs {
+    unused_000: [Shared<u32>; 46],
+    wanted: [WantedJob; 3],
+    unused_13c: [Shared<u32>; 44],
+    distance: DistanceJob,
+    unused_208: [Shared<u32>; 2],
+    rate: RateJob,
+    unused_248: [Shared<u32>; 21],
+    limits: LimitsJob,
+    unused_2c0: [Shared<u32>; 13],
+    scale: ScaleJob,
+    unused_300: [Shared<u32>; 17],
+    /// 0 without an aperture along with the drive.
+    along: Shared<u32>,
+    unused_348: Shared<u32>,
+    along_done: Shared<Callback>,
+    unused_350: [Shared<u32>; 4],
+    along_class: Shared<u32>,
+}
+const _: () = assert!(core::mem::offset_of!(Jobs, wanted) == 0xb8);
+const _: () = assert!(core::mem::offset_of!(Jobs, distance) == 0x1ec);
+const _: () = assert!(core::mem::offset_of!(Jobs, rate) == 0x210);
+const _: () = assert!(core::mem::offset_of!(Jobs, limits) == 0x29c);
+const _: () = assert!(core::mem::offset_of!(Jobs, scale) == 0x2f4);
+const _: () = assert!(core::mem::offset_of!(Jobs, along) == 0x344);
+const _: () = assert!(core::mem::offset_of!(Jobs, along_class) == 0x360);
+
+/// Requests `0x4204`, `0x4205` and `0x4206`, each to a place that the calculations want.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Place { First = 4, Second, Third }
+impl Place { fn of(self, jobs: &Jobs) -> &WantedJob { let [first, second, third] = &jobs.wanted; match self { Self::First => first, Self::Second => second, Self::Third => third } } }
+/// `Limits` keeps the focus between two places, `Scale` goes to a place of the scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusRequest { Distance, Rate, Limits, Scale, Wanted(Place, Wanted) }
+impl FocusRequest {
+    pub(crate) const fn number(self) -> u32 { match self { Self::Distance => 0xb, Self::Rate => 0xc, Self::Limits => 0xf, Self::Scale => 0x11, Self::Wanted(place, _) => place as u32 } }
+    /// What each value of the machine's word means.
+    fn states(self) -> &'static [Option<State>] {
+        use Stage::*;
+        const fn on(stage: Stage) -> Option<State> { Some(State { stage, halted: false }) }
+        const fn off(stage: Stage) -> Option<State> { Some(State { stage, halted: true }) }
+        match self {
+            Self::Distance | Self::Rate => &const { [on(Rest), on(Waits), on(ApertureFirst), off(Waits), off(ApertureFirst), on(MovesApertureNext), on(Moves)] },
+            Self::Limits => &const { [on(Rest), on(MovesApertureNext), on(Moves)] },
+            Self::Scale => &const { [on(Rest), on(Waits), on(Moves), off(Moves), on(MovesApertureNext), off(MovesApertureNext)] },
+            Self::Wanted(Place::First, _) => &const { [on(Rest), None, None, None, on(MovesApertureNext), None, on(Waits), on(ApertureFirst), on(Moves)] },
+            Self::Wanted(..) => &const { [on(Rest), on(Waits), on(ApertureFirst), on(MovesApertureNext), on(Moves)] },
+        }
+    }
+}
+
+/// 1 while the aperture along with a drive moves. Stock's `0x95b39c`.
+#[repr(transparent)]
+pub(crate) struct Along(Shared<u16>);
+impl Along {
+    fn moves(&self) -> bool { self.0.get() != 0 }
+    pub(crate) fn clear(&self) { self.0.set(0); }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AlongEvent { Asks, Begins, Asked, Moved, Stops }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusEvent {
+    Asks, Asked, Halts, NewRate, Moved, Failed, ApertureAsked, ApertureMoved, Stops,
+    /// Request `0x4204` without one of the two kinds of distance it knows.
+    AskedForNothing,
+    /// Stock's events `0x24` and `0x2a`, for an aperture that moves before request `0x4204`. Stock never lets it.
+    ApertureBefore, ApertureSeen,
+    Other,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage { Rest, Waits, ApertureFirst, MovesApertureNext, Moves }
+/// `halted`: the drive stops as soon as it began, or has been stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct State { stage: Stage, halted: bool }
+
+/// How a request ended, for its asker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End { Moved, Not }
+/// The word of a lens that shows no movement: which of its groups give no value.
+const ZOOM_UNKNOWN: u32 = 2;
+const FOCUS_UNKNOWN: u32 = 1;
+const APERTURE_UNKNOWN: u32 = 4;
+/// Stock's functions that tell the task of a drive's end, for requests `0x420c`, `0x420f` and `0x4211`.
+const MOVED_AT_RATE: Callback = Callback(0x76_ee7c);
+const MOVED_TO_LIMIT: Callback = Callback(0x76_ef04);
+const MOVED_TO_SCALE: Callback = Callback(0x76_ef74);
+const FROM_EITHER_SIDE: u32 = 2;
+
+pub(crate) trait FocusServices: StartServices {
+    fn jobs(&self) -> &'static Jobs;
+    fn along(&self) -> &'static Along;
+    fn zoom(&self) -> Group;
+    fn focus(&self) -> Group;
+    fn aperture(&self) -> Group;
+    /// Whether the group moves or has moved since the lens was last at rest.
+    fn focus_moved(&self) -> bool;
+    fn aperture_moved(&self) -> bool;
+    /// Whether the lens moves its focus in this class whatever its aperture does.
+    fn class_goes_alone(&mut self, class: u32) -> bool;
+    /// The same by stock's number for a kind of drive.
+    fn kind_goes_alone(&mut self, kind: u32) -> bool;
+    fn move_aperture(&mut self);
+    fn end_request(&mut self, request: u32);
+    fn forget_wait(&mut self, wait: u32);
+    fn answer(&mut self, callback: Callback, words: [u32; 3]);
+    /// Writes down where the focus goes, for the calculations and the picture's data.
+    fn note_aim(&mut self, place: Place, wanted: Wanted);
+    fn picture_notes_aim(&mut self) -> bool;
+    fn tell_aim(&mut self, request: u32);
+    /// The range of places that are as good as the wanted one.
+    fn good_places(&mut self, scale: i32, wanted: Wanted) -> (i16, i16);
+    /// How far to go within the limits, and the approach.
+    fn way_in_limits(&mut self, job: &LimitsJob, toward: u32) -> (i16, u32);
+}
+
+impl<S: FocusServices> Lens<'_, S> {
+    #[inline(never)]
+    pub(crate) fn along_event(&mut self, event: AlongEvent) -> Progress {
+        let along = self.services.along();
+        let halted = &self.memory.runtime.halted;
+        let goes_on = |goes_on: bool| if goes_on { Progress::GoesOn } else { Progress::Over };
+        match event {
+            AlongEvent::Asks => goes_on(along.moves()),
+            AlongEvent::Begins => goes_on(along.moves() || halted.get() == 1),
+            AlongEvent::Asked if along.moves() => Progress::GoesOn,
+            AlongEvent::Asked if self.services.aperture() == Group::Rest => {
+                along.0.set(1);
+                self.services.announce(Moving::Aperture, true);
+                self.services.move_aperture();
+                Progress::GoesOn
+            }
+            AlongEvent::Asked => { self.end_along(); Progress::Over }
+            AlongEvent::Moved => {
+                if along.moves() {
+                    self.services.announce_end(Moving::Aperture, true);
+                    self.end_along();
+                    along.clear();
+                }
+                Progress::Over
+            }
+            AlongEvent::Stops => {
+                if halted.get() == 1 { halted.set(0); }
+                Progress::Over
+            }
+        }
+    }
+    #[inline(never)]
+    fn end_along(&mut self) {
+        let job = self.services.jobs();
+        if job.along.get() == 0 { return; }
+        self.services.end_request(APERTURE_ALONG);
+        self.services.forget_wait(10);
+        self.memory.runtime.halted.set(0);
+        if let Some(done) = job.along_done.get().given() { self.services.call(done); }
+    }
+
+    fn set(&self, request: FocusRequest, stage: Stage, halted: bool) {
+        let state = Some(State { stage, halted });
+        if let Some(word) = request.states().iter().position(|known| *known == state) { self.services.machines().of_focus(request).set(word as u16); }
+    }
+    #[inline(never)]
+    pub(crate) fn focus_event(&mut self, request: FocusRequest, event: FocusEvent) -> Progress {
+        use FocusEvent::*;
+        let word = self.services.machines().of_focus(request).get();
+        let Some(State { stage, halted }) = request.states().get(usize::from(word)).copied().flatten() else { return Progress::Refused };
+        let waits = matches!(stage, Stage::Waits | Stage::ApertureFirst);
+        let moves = matches!(stage, Stage::MovesApertureNext | Stage::Moves);
+        match event {
+            Other if matches!(request, FocusRequest::Wanted(Place::Second, _)) && stage == Stage::MovesApertureNext => Progress::Refused,
+            Other => Progress::NotMine,
+            ApertureSeen => Progress::GoesOn,
+            Asks => if waits { Progress::GoesOn } else { Progress::Over },
+            Asked if stage == Stage::Rest => self.begin_focus(request),
+            AskedForNothing if stage == Stage::Rest => { self.end_focus(request, End::Not); Progress::Over }
+            Halts => {
+                match stage {
+                    Stage::Rest => return Progress::Over,
+                    Stage::Waits if request == FocusRequest::Scale => {
+                        self.end_focus(request, End::Not);
+                        self.set(request, Stage::Rest, false);
+                        return Progress::Over;
+                    }
+                    _ if waits => self.set(request, stage, true),
+                    _ if request == FocusRequest::Scale => if !halted { self.hold(); self.set(request, stage, true); },
+                    _ => self.hold(),
+                }
+                Progress::GoesOn
+            }
+            NewRate => {
+                let job = &self.services.jobs().rate;
+                let shift = self.services.setting(RATE_SHIFT);
+                match stage {
+                    Stage::Rest => return Progress::Over,
+                    _ if moves => self.change_rate(Rate::scaled(job.new_rate.get(), shift)),
+                    _ if !halted && job.open.get() != 0 && job.change.get() != 0 => job.rate.set(job.new_rate.get()),
+                    _ => {}
+                }
+                Progress::GoesOn
+            }
+            Moved | Failed if moves => {
+                if event == Moved {
+                    self.announce_drive(request, false);
+                    match request {
+                        FocusRequest::Limits => self.services.tell_aim(request.number()),
+                        FocusRequest::Wanted(Place::First | Place::Second, wanted) if !self.services.has_distance(wanted) => self.services.tell_aim(request.number()),
+                        _ => {}
+                    }
+                }
+                self.end_focus(request, if halted { End::Not } else { End::Moved });
+                if stage == Stage::MovesApertureNext && (event == Moved || self.goes_alone(request)) { self.along_event(AlongEvent::Asked); }
+                self.set(request, Stage::Rest, false);
+                Progress::Over
+            }
+            ApertureAsked if stage == Stage::Rest => { self.end_along(); Progress::GoesOn }
+            ApertureAsked if stage == Stage::Waits => {
+                let along = self.along_event(AlongEvent::Asked);
+                if request == FocusRequest::Scale { return along; }
+                if along == Progress::Over { return self.drive(request, halted); }
+                self.set(request, Stage::ApertureFirst, halted);
+                along
+            }
+            ApertureAsked if stage == Stage::Moves => self.aperture_while_moving(request, halted),
+            ApertureMoved if waits => { self.along_event(AlongEvent::Moved); self.drive(request, halted) }
+            ApertureMoved if stage == Stage::Moves => { self.along_event(AlongEvent::Moved); Progress::GoesOn }
+            Stops => {
+                self.along_event(AlongEvent::Stops);
+                if stage != Stage::Waits { return Progress::GoesOn; }
+                if self.along_event(AlongEvent::Asks) == Progress::Over { return self.drive(request, halted); }
+                if request != FocusRequest::Scale { self.set(request, Stage::ApertureFirst, halted); }
+                Progress::GoesOn
+            }
+            Asked | AskedForNothing | Moved | Failed | ApertureAsked | ApertureMoved | ApertureBefore => Progress::Refused,
+        }
+    }
+    #[inline(never)]
+    fn goes_alone(&mut self, request: FocusRequest) -> bool {
+        let jobs = self.services.jobs();
+        match request {
+            FocusRequest::Distance => self.services.class_goes_alone(jobs.distance.class.get()),
+            FocusRequest::Rate => self.services.class_goes_alone(jobs.rate.class.get()),
+            FocusRequest::Limits | FocusRequest::Scale => self.services.kind_goes_alone(5),
+            FocusRequest::Wanted(Place::First, _) => self.services.kind_goes_alone(9),
+            FocusRequest::Wanted(Place::Second, _) => self.services.kind_goes_alone(3),
+            FocusRequest::Wanted(Place::Third, _) => self.services.kind_goes_alone(10),
+        }
+    }
+    /// A drive of the calculations' own, which waits for no aperture.
+    fn calculated(&self, request: FocusRequest) -> bool {
+        let jobs = self.services.jobs();
+        match request { FocusRequest::Distance => matches!(jobs.distance.class.get(), 9 | 10), FocusRequest::Rate => matches!(jobs.rate.class.get(), 9 | 10), _ => false }
+    }
+    #[inline(never)]
+    fn announce_drive(&mut self, request: FocusRequest, begins: bool) {
+        let asked = !self.calculated(request);
+        if begins { self.services.announce(Moving::Focus, asked); } else { self.services.announce_end(Moving::Focus, asked); }
+    }
+    #[inline(never)]
+    fn end_focus(&mut self, request: FocusRequest, end: End) {
+        self.services.end_request(request.number());
+        if request == FocusRequest::Distance || request == FocusRequest::Rate || matches!(request, FocusRequest::Wanted(..)) {
+            if matches!(request, FocusRequest::Wanted(Place::First, _)) { self.services.forget_wait(8); }
+            self.services.forget_wait(9);
+        }
+        let jobs = self.services.jobs();
+        let moved = u32::from(end == End::Moved);
+        let done = match request { FocusRequest::Distance => &jobs.distance.done, FocusRequest::Rate => &jobs.rate.done, FocusRequest::Limits => &jobs.limits.done, FocusRequest::Scale => &jobs.scale.done, FocusRequest::Wanted(place, _) => &place.of(jobs).done };
+        let Some(done) = done.get().given() else { return };
+        let mut unknown = 0;
+        for (group, bit) in [(self.services.zoom(), ZOOM_UNKNOWN), (self.services.focus(), FOCUS_UNKNOWN), (self.services.aperture(), APERTURE_UNKNOWN)] { if group == Group::Unknown { unknown |= bit; } }
+        match request {
+            FocusRequest::Scale => self.services.answer(done, [0, unknown, moved]),
+            FocusRequest::Wanted(..) => self.services.answer(done, [0, moved, unknown]),
+            _ => self.services.call(done),
+        }
+    }
+
+    fn begin_focus(&mut self, request: FocusRequest) -> Progress {
+        // Stock tells the asker of `0x4211` of a drive that is not needed as of one that is done.
+        let not_needed = if request == FocusRequest::Scale { End::Moved } else { End::Not };
+        if let FocusRequest::Wanted(place, wanted) = request {
+            let moves = self.services.focus() == Group::Moves;
+            let zoom = self.memory.runtime.zoom.get();
+            if self.services.focus() == Group::Unknown || self.services.zoom() == Group::Unknown || !self.services.zoom_known(zoom) {
+                self.end_focus(request, End::Not);
+                return Progress::Over;
+            }
+            if moves || self.stands_there(place, wanted) {
+                if place == Place::Third && self.services.picture_notes_aim() { self.services.note_aim(place, wanted); }
+                self.end_focus(request, End::Not);
+                return Progress::Over;
+            }
+        } else if self.services.focus() != Group::Rest || self.services.zoom() == Group::Unknown {
+            self.end_focus(request, not_needed);
+            return Progress::Over;
+        }
+        let alone = self.goes_alone(request);
+        let free = self.along_event(AlongEvent::Begins) == Progress::Over;
+        if alone { return self.go(request, false); }
+        let calculated = request == FocusRequest::Limits || self.calculated(request);
+        if !free && calculated || free && self.aperture_lost() {
+            self.end_focus(request, not_needed);
+            return Progress::Over;
+        }
+        let waits_for_along = match request { FocusRequest::Distance => !calculated, FocusRequest::Rate => true, _ => false };
+        if !free || waits_for_along && self.services.jobs().along.get() == 1 {
+            self.set(request, Stage::Waits, false);
+            return Progress::GoesOn;
+        }
+        self.go(request, false)
+    }
+    #[inline(never)]
+    fn aperture_while_moving(&mut self, request: FocusRequest, halted: bool) -> Progress {
+        if self.goes_alone(request) {
+            let along = self.along_event(AlongEvent::Asked);
+            return match request {
+                FocusRequest::Limits | FocusRequest::Scale => Progress::GoesOn,
+                _ if along == Progress::GoesOn => Progress::GoesOn,
+                FocusRequest::Wanted(Place::First, _) => { self.set(request, Stage::Rest, false); Progress::Refused }
+                _ => Progress::Refused,
+            };
+        }
+        let refused = matches!(self.services.jobs().along_class.get(), 5 | 6 | 8 | 9) || request != FocusRequest::Scale && self.services.focus() == Group::Rest && self.services.focus_moved();
+        if refused { self.end_along(); } else { self.set(request, Stage::MovesApertureNext, halted); }
+        Progress::GoesOn
+    }
+    /// The aperture stands where it was sent and has not gone back to rest.
+    fn aperture_lost(&self) -> bool { self.services.aperture() == Group::Rest && self.services.aperture_moved() }
+    #[inline(never)]
+    fn drive(&mut self, request: FocusRequest, halted: bool) -> Progress {
+        if !self.aperture_lost() { return self.go(request, halted); }
+        self.set(request, Stage::Rest, false);
+        self.end_focus(request, if request == FocusRequest::Scale { End::Moved } else { End::Not });
+        Progress::Over
+    }
+    #[inline(never)]
+    fn go(&mut self, request: FocusRequest, halted: bool) -> Progress {
+        self.set(request, Stage::Moves, false);
+        self.announce_drive(request, true);
+        let (order, done) = self.order(request);
+        self.focus(&order, done);
+        if request == FocusRequest::Scale { self.services.tell_aim(request.number()); }
+        if halted { self.hold(); }
+        Progress::GoesOn
+    }
+    #[inline(never)]
+    fn stands_there(&mut self, place: Place, wanted: Wanted) -> bool {
+        let scale = place.of(self.services.jobs()).scale.get();
+        let (low, high) = self.services.good_places(scale, wanted);
+        (low..=high).contains(&self.memory.runtime.place.get())
+    }
+    #[inline(never)]
+    fn order(&mut self, request: FocusRequest) -> (Focus, Callback) {
+        let runtime = self.memory.runtime;
+        let jobs = self.services.jobs();
+        let place = runtime.place.get();
+        let asked = |last: u32, services: &mut S| match last { 0 => false, 1 => true, _ => services.is_last() };
+        match request {
+            FocusRequest::Distance => {
+                let job = &jobs.distance;
+                let last = asked(job.last.get(), self.services);
+                (Focus { distance: job.distance.get(), rate: Rate::NONE, approach: job.approach.get(), side: job.side.get(), class: job.class.get(), last }, MOVED)
+            }
+            FocusRequest::Rate => {
+                let job = &jobs.rate;
+                let last = asked(job.last.get(), self.services);
+                let rate = Rate::scaled(job.rate.get(), self.services.setting(RATE_SHIFT));
+                (Focus { distance: job.distance.get(), rate, approach: job.approach.get(), side: job.side.get(), class: job.class.get(), last }, MOVED_AT_RATE)
+            }
+            FocusRequest::Limits => {
+                let job = &jobs.limits;
+                let (low, high, toward) = (job.low.get(), job.high.get(), job.toward.get());
+                let (target, approach, done) = match toward {
+                    0 if place < low => (low, FROM_EITHER_SIDE, MOVED),
+                    1 if place > high => (high, FROM_EITHER_SIDE, MOVED),
+                    _ => {
+                        let (distance, approach) = self.services.way_in_limits(job, toward);
+                        let target = place.wrapping_add(distance);
+                        let target = match toward {
+                            0 if place >= high => place,
+                            1 if place <= low => place,
+                            0 => target.min(high),
+                            1 => target.max(low),
+                            _ => target,
+                        };
+                        (target, approach, MOVED_TO_LIMIT)
+                    }
+                };
+                let last = self.services.is_last();
+                (Focus { distance: target.wrapping_sub(place), rate: Rate::NONE, approach, side: job.side.get(), class: job.class.get(), last }, done)
+            }
+            FocusRequest::Scale => {
+                let iris = runtime.iris.get();
+                let target = self.services.place_for_scale(jobs.scale.scale.get(), iris);
+                runtime.scaled_place.set(target);
+                runtime.scaled_iris.set(iris);
+                let last = self.services.is_last();
+                (Focus { distance: target.wrapping_sub(place), rate: Rate::NONE, approach: FROM_EITHER_SIDE, side: 0, class: jobs.scale.class.get(), last }, MOVED_TO_SCALE)
+            }
+            FocusRequest::Wanted(which, wanted) => {
+                self.services.note_aim(which, wanted);
+                let last = self.services.is_last();
+                (Focus { distance: runtime.aim.get().wrapping_sub(place), rate: Rate::NONE, approach: 0, side: 0, class: 0, last }, MOVED)
+            }
+        }
+    }
+}
+const APERTURE_ALONG: u32 = 0x13;

@@ -16,6 +16,7 @@ import Emulation.Mutation (Variant (..), VariantOutcome (..))
 import Emulation.NativeObservation
 import Emulation.OwnedCase
 import Emulation.Sha256 (sha256, sha256Hex)
+import Numeric (showHex)
 import System.Directory (removeDirectoryRecursive)
 import System.FilePath ((</>))
 
@@ -458,7 +459,7 @@ makeCase image elf role externals c = CaseSpec
   , caseExpectedMemory = []
   , caseIgnoredMemory = []
   , caseCp14Identity = Nothing
-  , caseKernel = Just (KernelCase plainLimit stop Nothing Nothing Nothing [] [] Nothing Nothing)
+  , caseKernel = Just (KernelCase plainLimit stop Nothing Nothing Nothing [] [] Nothing (Just (ProvenanceRows 16384)))
   }
   where
     guest = GuestAddress . fromIntegral
@@ -522,6 +523,24 @@ ringRecords observation = case lookup (RegionId "ring") (nativeMemory observatio
                      in (readWordAt bytes at, readWordAt bytes (at + 4), readWordAt bytes (at + 8), readWordAt bytes (at + 12), readWordAt bytes (at + 16))
      in [one index | index <- [0 .. count - 1]]
 
+-- Every write to the pin block, in order. Nothing for a truncated log.
+pinWrites :: NativeObservation -> Maybe [(Word32, Word32)]
+pinWrites observation =
+  (\events -> [(address, fromIntegral value) | OrderedWrite (Write at _) (WriteValue value) <- events
+                                             , let address = fromIntegral (guestAddress at)
+                                             , address >= mmioBase, address < mmioBase + 0x400])
+    <$> (nativeKernel observation >>= observedOrder)
+
+pinDifference :: Maybe [(Word32, Word32)] -> Maybe [(Word32, Word32)] -> [String]
+pinDifference (Just stock) (Just owned) =
+  ["mmio writes: " ++ show agreed ++ " equal, then stock " ++ shown stock ++ ", owned " ++ shown owned | stock /= owned]
+  where
+    agreed = length (takeWhile id (zipWith (==) stock owned))
+    shown writes = case drop agreed writes of
+      (address, value) : _ -> showHex address (" = " ++ showHex value (" (" ++ show (length writes) ++ " writes)"))
+      [] -> "ends (" ++ show (length writes) ++ " writes)"
+pinDifference _ _ = ["mmio writes unrecorded"]
+
 compareResult :: Case -> NativeObservation -> NativeObservation -> [String]
 compareResult c stock owned =
   [label ++ " status " ++ show (nativeStatus o) ++ " pc " ++ show (registerValue o Pc) | (label, o) <- roles, nativeStatus o /= expectedStatus label] ++
@@ -530,6 +549,7 @@ compareResult c stock owned =
   ["actor state" | B.take 4 (regionBytesOf stock (RegionId "actor")) /= B.take 4 (regionBytesOf owned (RegionId "actor"))] ++
   ["message buffer" | B.take 0x24 (B.drop 4 (regionBytesOf stock (RegionId "actor"))) /= B.take 0x24 (B.drop 4 (regionBytesOf owned (RegionId "actor")))] ++
   ["mmio" | regionBytesOf stock (RegionId "mmio") /= regionBytesOf owned (RegionId "mmio")] ++
+  pinDifference (pinWrites stock) (pinWrites owned) ++
   ["serial transmit" | regionBytesOf stock (RegionId "tx") /= regionBytesOf owned (RegionId "tx")] ++
   ["expected shared" | Just expected <- [cExpectShared c], B.take 16 (regionBytesOf stock (RegionId "shared")) /= B.concat (map word expected)] ++
   ["expected state" | Just expected <- [cExpectState c], readWordAt (regionBytesOf stock (RegionId "actor")) 0 /= expected]
@@ -548,6 +568,7 @@ controls c stock owned =
   ["shared negative control" | null (compareResult c (mutateRegion (RegionId "shared") 0 stock) owned)] ++
   ["state negative control" | null (compareResult c (mutateRegion (RegionId "actor") 0 stock) owned)] ++
   ["mmio negative control" | null (compareResult c (mutateRegion (RegionId "mmio") 0 stock) owned)] ++
+  ["mmio write negative control" | Just writes@(_ : _) <- [pinWrites stock], null (pinDifference (Just (drop 1 writes)) (pinWrites owned))] ++
   ["transmit negative control" | null (compareResult c (mutateRegion (RegionId "tx") 0 stock) owned)]
 
 -- The reply family composes the wire decode with the actor. The reply bytes run through the stock

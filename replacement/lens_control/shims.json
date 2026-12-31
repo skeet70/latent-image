@@ -1,0 +1,267 @@
+{
+  "unit": "lens_control",
+  "summary": "What moves in the lens, with its limits, and the readings after a movement, over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lens_control-01",
+      "shim": "The entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "the state machines of stock's lens control",
+      "owned": "no",
+      "removal": "the state machines are owned and give the typed orders",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_control:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_lens_absent",
+            "xm1_lens_along_event",
+            "xm1_lens_always",
+            "xm1_lens_aperture_group",
+            "xm1_lens_aperture_index",
+            "xm1_lens_aperture_moved_at_all",
+            "xm1_lens_aperture_moves",
+            "xm1_lens_aperture_number",
+            "xm1_lens_aperture_settled",
+            "xm1_lens_aperture_to",
+            "xm1_lens_at_rate",
+            "xm1_lens_began",
+            "xm1_lens_begin",
+            "xm1_lens_begin_iris",
+            "xm1_lens_begin_zoom",
+            "xm1_lens_by_distance",
+            "xm1_lens_change_rate",
+            "xm1_lens_clear",
+            "xm1_lens_end_iris",
+            "xm1_lens_end_zoom",
+            "xm1_lens_focus_7241",
+            "xm1_lens_focus_7242",
+            "xm1_lens_focus_at_rate",
+            "xm1_lens_focus_by",
+            "xm1_lens_focus_group",
+            "xm1_lens_focus_moved",
+            "xm1_lens_focus_moved_at_all",
+            "xm1_lens_focus_settled",
+            "xm1_lens_forget_along",
+            "xm1_lens_forget_state",
+            "xm1_lens_hold",
+            "xm1_lens_hold_again",
+            "xm1_lens_into_limits",
+            "xm1_lens_nothing_76a20c",
+            "xm1_lens_nothing_76a258",
+            "xm1_lens_nothing_76a2f8",
+            "xm1_lens_nothing_76a310",
+            "xm1_lens_place",
+            "xm1_lens_read_place",
+            "xm1_lens_read_unknown",
+            "xm1_lens_report_start",
+            "xm1_lens_same_76a1d8",
+            "xm1_lens_same_76a244",
+            "xm1_lens_same_76a2c8",
+            "xm1_lens_same_76a5fc",
+            "xm1_lens_start_again",
+            "xm1_lens_start_new",
+            "xm1_lens_stop_reached",
+            "xm1_lens_switch_100",
+            "xm1_lens_switch_104",
+            "xm1_lens_to_first",
+            "xm1_lens_to_scale",
+            "xm1_lens_to_second",
+            "xm1_lens_to_third",
+            "xm1_lens_wait_for_rest",
+            "xm1_lens_zoom",
+            "xm1_lens_zoom_group",
+            "xm1_lens_zoom_moved_at_all"
+          ],
+          "contract": "replacement/lens_control/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_control-02",
+      "shim": "Kernel services and timers in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "mask 0x42574, unmask 0x4257c, timer_start 0x69b328, timer_cancel 0x69b7a4, current_task 0x723cb8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, send 0x72503c",
+      "owned": "partly",
+      "removal": "the unit links the kernel and timer crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_control:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_current_task",
+            "xm1_lens_forget_events",
+            "xm1_lens_mask",
+            "xm1_lens_notify",
+            "xm1_lens_send",
+            "xm1_lens_timer_cancel",
+            "xm1_lens_timer_start",
+            "xm1_lens_unmask",
+            "xm1_lens_wait_events"
+          ],
+          "contract": "replacement/lens_control/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_control-03",
+      "shim": "The questions, pin 0.7 and the watched values in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "hold_pin 0x6b8194, wait_for_edge 0x6b8284, watch_value 0x6c5b54, forget_value 0x6c5bd8, ask_place 0x744388, ask_aperture 0x7443e4, ask_switches 0x7448d0, iris_ready 0x744b00, watch_zoom 0x744b20, forget_zoom 0x744b64, watch_iris 0x744b84, forget_iris 0x744bc0, iris 0x744be0, ask_zoom 0x744c48, ask_unknown 0x744c6c, ask_iris 0x744c90, wait_at_rest 0x744cb4",
+      "owned": "partly",
+      "removal": "the link and the watch take typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_control:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_ask_aperture",
+            "xm1_lens_ask_iris",
+            "xm1_lens_ask_place",
+            "xm1_lens_ask_switches",
+            "xm1_lens_ask_unknown",
+            "xm1_lens_ask_zoom",
+            "xm1_lens_forget_iris",
+            "xm1_lens_forget_value",
+            "xm1_lens_forget_zoom",
+            "xm1_lens_hold_pin",
+            "xm1_lens_iris",
+            "xm1_lens_iris_ready",
+            "xm1_lens_wait_at_rest",
+            "xm1_lens_wait_for_edge",
+            "xm1_lens_watch_iris",
+            "xm1_lens_watch_value",
+            "xm1_lens_watch_zoom"
+          ],
+          "contract": "replacement/lens_control/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_control-04",
+      "shim": "The lens's tables and settings in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "setting 0x69f8fc, phase 0x6c5b44, program_version 0x6c6744, zoom_has_parts 0x746018, focus_context 0x746054, stop_group 0x7467a4, stop_index 0x746804, stop_number 0x746834, order_class 0x748018, zoom_known 0x74a214, zoom_table 0x74a740, travel 0x74b05c, keep_zoom 0x767ac8, iris_first 0x768788, iris_next 0x7687f8, zoom_parts 0x7689c0, zoom_index 0x76d9c8, take_request 0x767ae4, forget_wants 0x768938, moves_together 0x768bbc, tell_stage 0x766804, announce 0x7677c0, announce_end 0x767830, watch_values 0x767eac, finish 0x76d5e0, keep_place 0x768040, aim 0x766fc4, same_lens 0x744ce0, way 0x76dad4, place_for_scale 0x74a76c, wanted_place 0x7670c0, far_place 0x748730, no_distance 0x7503ec, distance 0x74f9a4, has_distance 0x74fa2c, distance_width 0x74e648, distance_kind 0x74fc64, place_at_zoom 0x74bdd4, range 0x74b5fc",
+      "owned": "no",
+      "removal": "the rest of lens control is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_control:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_aim",
+            "xm1_lens_announce",
+            "xm1_lens_announce_end",
+            "xm1_lens_class_goes_alone",
+            "xm1_lens_distance",
+            "xm1_lens_distance_kind",
+            "xm1_lens_distance_width",
+            "xm1_lens_end_request",
+            "xm1_lens_far_place",
+            "xm1_lens_finish",
+            "xm1_lens_focus_context",
+            "xm1_lens_forget_wait",
+            "xm1_lens_forget_wants",
+            "xm1_lens_good_places",
+            "xm1_lens_has_distance",
+            "xm1_lens_iris_first",
+            "xm1_lens_iris_next",
+            "xm1_lens_keep_place",
+            "xm1_lens_keep_zoom",
+            "xm1_lens_kind_goes_alone",
+            "xm1_lens_move_aperture",
+            "xm1_lens_moves_together",
+            "xm1_lens_no_distance",
+            "xm1_lens_note_aim",
+            "xm1_lens_order_class",
+            "xm1_lens_phase",
+            "xm1_lens_place_at_zoom",
+            "xm1_lens_place_for_scale",
+            "xm1_lens_program_version",
+            "xm1_lens_range",
+            "xm1_lens_same_lens",
+            "xm1_lens_setting",
+            "xm1_lens_stop_group",
+            "xm1_lens_stop_index",
+            "xm1_lens_stop_number",
+            "xm1_lens_take_request",
+            "xm1_lens_tell_stage",
+            "xm1_lens_travel",
+            "xm1_lens_wanted_place",
+            "xm1_lens_watch_values",
+            "xm1_lens_way",
+            "xm1_lens_way_in_limits",
+            "xm1_lens_zoom_has_parts",
+            "xm1_lens_zoom_index",
+            "xm1_lens_zoom_known",
+            "xm1_lens_zoom_parts",
+            "xm1_lens_zoom_table"
+          ],
+          "contract": "replacement/lens_control/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_control-05",
+      "shim": "`Runtime`, `Answers`, `Movements`, `Machines`, `Jobs`, `Along` and the place kept in sleep over stock's memory, and the fault path's word `0x40b20fc4`",
+      "kind": "guest-memory layout view",
+      "other_side": "the state machines of stock's lens control; the fault path of `replacement/witness`",
+      "owned": "partly",
+      "removal": "the unit has storage of its own and arms the fault path by its interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_control:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_along",
+            "xm1_lens_answers",
+            "xm1_lens_aperture_kind",
+            "xm1_lens_jobs",
+            "xm1_lens_kept_lens",
+            "xm1_lens_machines",
+            "xm1_lens_movements",
+            "xm1_lens_runtime",
+            "xm1_lens_slept"
+          ],
+          "contract": "replacement/lens_control/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
