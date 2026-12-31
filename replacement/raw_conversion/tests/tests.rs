@@ -57,14 +57,26 @@ fn the_settings_laid_over_a_record_are_read_from_it() {
 }
 
 #[test]
-fn a_record_of_another_firmware_names_what_is_unknown() {
-    // 13 is the Classic Chrome of a changed firmware.
-    for (at, value) in [(0x508, 13), (0x524, 5), (0x4bc, 26)] {
+fn what_has_no_counterpart_in_our_development_is_refused_with_its_place() {
+    // The Classic Chrome of a changed firmware, SR+, another scene and an effect among them.
+    for (at, value) in [(0x508, 13), (0x524, 5), (0x4bc, 26), (0x4b4, 1), (0x4b4, 2), (0x530, 1)] {
         let mut record = plain();
         record[at] = value;
         let read = picture::settings(&record).map(drop).and_then(|()| picture::shot(&record).map(drop));
         assert_eq!(read, Err(Unknown(at)));
     }
+}
+
+#[test]
+fn a_conversion_carries_the_push_and_the_block_of_the_file() {
+    let mut changes = with(WhiteBalance::Auto);
+    changes.push = Push::new(-2).unwrap();
+    let mut record = plain();
+    changes.apply(&TAKEN, &mut record);
+    let conversion = picture::conversion(&record, &[7; 57]).unwrap();
+    assert_eq!((conversion.push, conversion.block), (-2, [7; 57]));
+    record[0x1d3c..0x1d40].copy_from_slice(&10u32.to_le_bytes());
+    assert_eq!(picture::conversion(&record, &[7; 57]), Err(Unknown(0x1d3c)));
 }
 
 #[test]

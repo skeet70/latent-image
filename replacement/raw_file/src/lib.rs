@@ -93,6 +93,8 @@ pub fn black_level(directory: &[u8; DIRECTORY_BYTES]) -> Result<Black, Refusal> 
     Ok(Black(levels))
 }
 
+pub const COEFFICIENT_BLOCK_BYTES: usize = 57;
+
 /// The record's pieces in the file.
 struct Piece {
     record: usize,
@@ -120,6 +122,7 @@ impl<'a> Saved<'a> {
     /// The last digit differs between firmwares, and stock reads them all.
     const VERSION: u8 = 1;
     const PIECES_BYTES: usize = 0x23a4;
+    const COEFFICIENT_BLOCK: usize = 0x53f8;
 
     pub fn find(block: &'a [u8; TAG_BLOCK_BYTES]) -> Result<Self, Refusal> {
         if big(block, 0) != Self::TAGS {
@@ -143,13 +146,18 @@ impl<'a> Saved<'a> {
         if version[3] != Self::VERSION {
             return Err(Refusal::OtherVersion);
         }
-        let saved = Self(rest.get(..Self::PIECES_BYTES).ok_or(Refusal::Damaged)?);
+        let saved = Self(rest.get(..Self::COEFFICIENT_BLOCK + COEFFICIENT_BLOCK_BYTES).ok_or(Refusal::Damaged)?);
         // The record's own word for the length that stock wrote.
         const LENGTH: usize = 0x19ac - 0x714 + 0x2f0;
         if little(saved.0, LENGTH) as usize != version.len() + Self::PIECES_BYTES {
             return Err(Refusal::Damaged);
         }
         Ok(saved)
+    }
+
+    /// What stock selects the coefficients of a conversion with, besides the record.
+    pub fn coefficient_block(&self) -> &'a [u8; COEFFICIENT_BLOCK_BYTES] {
+        self.0[Self::COEFFICIENT_BLOCK..][..COEFFICIENT_BLOCK_BYTES].try_into().unwrap()
     }
 
     /// Every byte outside the pieces stays as it is.

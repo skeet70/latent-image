@@ -13,12 +13,14 @@ const BLOCK: u32 = 0x7001_0000;
 const RECORD: u32 = 0x7002_0000;
 const END: u32 = 0x7003_0000;
 const REFUSED: u32 = 3;
+const READER: (u32, u32) = (0x00eb_f680, 0x00eb_f880);
 
 fn prepare(stock: &mut Stock) {
     // Current task and diagnostic text.
     for call in [0x0072_3cb8, 0x0072_6658] {
         stock.answer(call, 0);
     }
+    stock.cover(READER.0, READER.1);
 }
 
 fn restore(random: &mut Random, stock: &Stock) -> Case {

@@ -1,10 +1,13 @@
 //! What our development takes from a picture's record.
 
 use xm1_develop_settings::{
+    record::Conversion,
     settings::{Color, DynamicRange, FilmSimulation, HighlightTone, IsoSetting, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step},
     shot::{Lens, LightSource, Noise, SceneTone, Sensitivity, Shot, Stops},
 };
-use xm1_raw_file::RECORD_BYTES;
+use xm1_raw_file::{COEFFICIENT_BLOCK_BYTES, RECORD_BYTES};
+
+use crate::Push;
 
 /// The place in the record that holds a value our development has no meaning for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +84,24 @@ pub fn settings(record: &[u8; RECORD_BYTES]) -> Result<PictureSettings, Unknown>
     })
 }
 
+/// Refuses a picture of a scene position, of SR+ or of an effect: each has coefficients of its own.
+fn ordinary(record: &Record) -> Result<(), Unknown> {
+    if !matches!(record.word(0x4b4), 0x1f | 0x21..=0x25) {
+        return Err(Unknown(0x4b4));
+    }
+    if record.word(0x530) != 0 {
+        return Err(Unknown(0x530));
+    }
+    Ok(())
+}
+
+/// `record` has its changes, `block` comes from the file.
+pub fn conversion(record: &[u8; RECORD_BYTES], block: &[u8; COEFFICIENT_BLOCK_BYTES]) -> Result<Conversion, Unknown> {
+    let record = Record(record);
+    let push = i8::try_from(record.word(0x1d3c) as i32).ok().and_then(Push::new).ok_or(Unknown(0x1d3c))?;
+    Ok(Conversion { push: push.0, kind: record.0[0x188c], block: *block })
+}
+
 /// The faces' count, their first entry and an entry's length; the height lies at `HEIGHT` in it.
 const FACES: usize = 0x1b74;
 const FACE_BYTES: usize = 44;
@@ -88,6 +109,7 @@ const HEIGHT: usize = 30;
 
 pub fn shot(record: &[u8; RECORD_BYTES]) -> Result<Shot, Unknown> {
     let record = Record(record);
+    ordinary(&record)?;
     let faces = usize::from(record.0[FACES]);
     if FACES + FACE_BYTES * faces > RECORD_BYTES {
         return Err(Unknown(FACES));

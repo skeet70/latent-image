@@ -82,6 +82,9 @@ pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -
             }
         }
         println!("{name}: {count} cases, {equal} equal, {wrong} different, {both} refused by both, {refused} refused only by ours");
+        for (from, to) in stock.unreached() {
+            println!("  not reached: {from:#x} to {to:#x}");
+        }
         different += wrong;
     }
     ExitCode::from(u8::from(different != 0))

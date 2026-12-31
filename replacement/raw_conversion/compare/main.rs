@@ -10,7 +10,7 @@ use stock_compare::{Check, Random, Stock};
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
 use xm1_develop_settings::{record::{LightRow, Record, StockData}, shot::{Pass, Reduction}};
 use xm1_raw_conversion::{picture, Changes, ColorSpace, Orientation, Push, Shift, Taken, Temperature, WhiteBalance};
-use xm1_raw_file::RECORD_BYTES;
+use xm1_raw_file::{COEFFICIENT_BLOCK_BYTES, RECORD_BYTES};
 
 type Case = stock_compare::Case<()>;
 
@@ -18,6 +18,8 @@ const CHECKS: [Check<()>; 2] = [("changes", changes, 3000), ("development", deve
 
 const RECORD: u32 = 0x7002_0000;
 const WHOLE_RECORD: usize = 0x3280;
+/// The page's words, their way into the record, and the collector.
+const REPLACED: [(u32, u32); 3] = [(0x0125_46a8, 0x0125_4f78), (0x00eb_f880, 0x00eb_fd78), (0x00e5_5918, 0x00e5_5dc8)];
 const CHOICES: u32 = 0x7003_0000;
 const SOURCE: u32 = 0x7003_1000;
 const EXIF: u32 = 0x7003_2000;
@@ -29,6 +31,9 @@ const EXIF_LINKS: [usize; 2] = [0x19a8, 0x19b0];
 fn prepare(stock: &mut Stock) {
     // The time of the conversion.
     stock.answer(0x00ea_a7b0, 0);
+    for (from, to) in REPLACED {
+        stock.cover(from, to);
+    }
 }
 
 fn step(random: &mut Random) -> Step {
@@ -130,6 +135,11 @@ const ADJUSTMENT_WORD: u32 = 0x0096_ca50;
 const LIGHT_SOURCES: u32 = 0x00d7_97a4;
 /// The operation of a filtered picture. Another one is not filtered.
 const FILTERED: u32 = 14;
+/// The mode of a conversion, and where the reader leaves the end of the file's block.
+const CONVERSION: u8 = 11;
+const BLOCK: u32 = 0x7004_2000;
+const BLOCK_END: usize = 0x1884;
+const DIAL: [u32; 6] = [0x1f, 0x21, 0x22, 0x23, 0x24, 0x25];
 
 static RECORDS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     let bytes = std::env::var_os("RAW_RECORDS").map_or_else(Vec::new, |path| std::fs::read(path).expect("RAW_RECORDS is readable"));
@@ -174,9 +184,10 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
             }
         }
     }
-    // A still picture that is no scene of its own.
-    whole[0x78..0x7c].fill(0);
-    whole[0x4b4..0x4b8].copy_from_slice(&(0x21 + random.below(4)).to_le_bytes());
+    let converted = random.one_in(2);
+    whole[0x78..0x7c].copy_from_slice(&u32::from(if converted { CONVERSION } else { 0 }).to_le_bytes());
+    whole[BLOCK_END..BLOCK_END + 4].copy_from_slice(&BLOCK.to_le_bytes());
+    let block: [u8; COEFFICIENT_BLOCK_BYTES] = core::array::from_fn(|_| random.below(256) as u8);
     let changed = !random.one_in(8) || drawn;
     if changed {
         let film = random.pick(&FilmSimulation::ALL);
@@ -196,8 +207,11 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
         };
         let record: &mut [u8; RECORD_BYTES] = (&mut whole[..RECORD_BYTES]).try_into().unwrap();
         changes.apply(&Taken { orientation: Orientation::Level, dates: [[0; 20]; 2] }, record);
-        whole[0x4b4..0x4b8].copy_from_slice(&0x21u32.to_le_bytes());
+    } else {
+        whole[0x1d3c..0x1d40].fill(0);
     }
+    let dial = if random.one_in(20) { random.below(64) } else { random.pick(&DIAL) };
+    whole[0x4b4..0x4b8].copy_from_slice(&dial.to_le_bytes());
     let quarters = random.below(41);
     let filtered = random.one_in(2);
     stock.write_words(ADJUSTMENT_WORD, &[ADJUSTMENT]);
@@ -205,12 +219,16 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
     let owned = picture::settings(record).and_then(|settings| {
         let shot = picture::shot(record)?;
         let pass = Pass { noise_reduction: filtered, reduction: Reduction(quarters << 10) };
-        let parameters = Record::new(&settings, &shot, &pass, &Camera(stock));
+        let mut parameters = Record::new(&settings, &shot, &pass, &Camera(stock));
+        if converted {
+            parameters = parameters.converted(&picture::conversion(record, &block)?);
+        }
         // SAFETY: `Record` is `repr(C)`, 0x244 bytes, without padding.
         Ok(unsafe { core::mem::transmute::<Record, [u32; PARAMETER_BYTES / 4]>(parameters) }.to_vec())
     });
     let run = || {
         stock.write(RECORD, &whole);
+        stock.write(BLOCK + 0x14c, &block);
         stock.write_words(PARAMETERS, &[0; PARAMETER_BYTES / 4]);
         stock.write_words(PACKET, &[0; 0x61]);
         stock.call(0x00e5_5918, &[RECORD, PARAMETERS, PACKET, if filtered { FILTERED } else { 8 }, 0])?;
@@ -221,8 +239,8 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
     };
     let source = if drawn { "drawn" } else { "from a file" };
     match owned {
-        Ok(words) => Case { input: format!("{source}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
-        Err(unknown) => Case { input: format!("{source}: {unknown:x?}"), owned: Err(()), stock: run() },
+        Ok(words) => Case { input: format!("{source}, dial {dial:#x}, converted {converted}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
+        Err(unknown) => Case { input: format!("{source}, dial {dial:#x}: {unknown:x?}"), owned: Err(()), stock: run() },
     }
 }
 

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 type ReadDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, *mut c_void) -> u64;
 type WriteDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, u64, *mut c_void);
+type Execute = unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void);
 
 #[link(name = "unicorn")]
 unsafe extern "C" {
@@ -27,10 +28,12 @@ unsafe extern "C" {
     fn uc_reg_write(engine: *mut c_void, register: c_int, value: *const c_void) -> c_int;
     fn uc_reg_read(engine: *mut c_void, register: c_int, value: *mut c_void) -> c_int;
     fn uc_emu_start(engine: *mut c_void, begin: u64, until: u64, microseconds: u64, instructions: usize) -> c_int;
+    fn uc_hook_add(engine: *mut c_void, hook: *mut usize, kind: c_int, call: Execute, data: *mut c_void, begin: u64, end: u64, ...) -> c_int;
     fn uc_strerror(error: c_int) -> *const c_char;
 }
 
 const ARM: c_int = 1;
+const EVERY_INSTRUCTION: c_int = 4;
 const LR: c_int = 10;
 const PC: c_int = 11;
 const SP: c_int = 12;
@@ -66,6 +69,7 @@ pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
+    extents: Vec<Box<Extent>>,
 }
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
@@ -81,6 +85,17 @@ unsafe extern "C" fn write_device(_: *mut c_void, offset: u64, _: c_uint, value:
     devices.writes.push(write);
 }
 
+/// A piece of stock's code and which of its words have run.
+struct Extent {
+    from: u32,
+    ran: RefCell<Vec<bool>>,
+}
+
+unsafe extern "C" fn mark(_: *mut c_void, at: u64, _: u32, extent: *mut c_void) {
+    let extent = unsafe { &*extent.cast::<Extent>() };
+    extent.ran.borrow_mut()[(at as u32 - extent.from) as usize / 4] = true;
+}
+
 fn sound(error: c_int) {
     assert_eq!(error, 0, "{}", unsafe { CStr::from_ptr(uc_strerror(error)) }.to_string_lossy());
 }
@@ -89,7 +104,7 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), extents: Vec::new() };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
@@ -103,6 +118,30 @@ impl Stock {
         let data = (&raw const *page).cast_mut().cast();
         sound(unsafe { uc_mmio_map(self.engine, base.into(), PAGE as usize, Some(read_device), data, Some(write_device), data) });
         self.pages.push(page);
+    }
+
+    /// Marks what runs from `from` to `to`, exclusive. Has to be here before the first call.
+    pub fn cover(&mut self, from: u32, to: u32) {
+        let extent = Box::new(Extent { from, ran: RefCell::new(vec![false; (to - from) as usize / 4]) });
+        let mut hook = 0;
+        let data = (&raw const *extent).cast_mut().cast();
+        sound(unsafe { uc_hook_add(self.engine, &mut hook, EVERY_INSTRUCTION, mark, data, from.into(), u64::from(to) - 1) });
+        self.extents.push(extent);
+    }
+
+    /// The runs of covered words that never ran, constants between the code among them.
+    pub fn unreached(&self) -> Vec<(u32, u32)> {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for extent in &self.extents {
+            for (index, _) in extent.ran.borrow().iter().enumerate().filter(|(_, ran)| !**ran) {
+                let at = extent.from + 4 * index as u32;
+                match runs.last_mut() {
+                    Some((_, end)) if *end == at => *end = at + 4,
+                    _ => runs.push((at, at + 4)),
+                }
+            }
+        }
+        runs
     }
 
     pub fn set_register(&self, address: u32, value: u32) {
