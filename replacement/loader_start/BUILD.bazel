@@ -74,3 +74,9 @@ xm1_rust_host_test(
     crate_name = "xm1_loader_start",
     data = _MODULES,
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
