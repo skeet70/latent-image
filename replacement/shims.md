@@ -69,6 +69,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/closed_diagnostics:closed-diagnostics-image` | Production | closed_diagnostics | 1 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
+| `//replacement/kernel_objects:objects-image` | Production | kernel_objects | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
 | `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
@@ -366,7 +367,7 @@ Classification: `linked`. [Declarations](closed_diagnostics/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | the stock callers are gone | required | unestablished | `//replacement/closed_diagnostics:closed-diagnostics-image` (Export, 24 symbols, 0 definite references) |
+| One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | the stock callers are gone | required | unestablished | `//replacement/closed_diagnostics:closed-diagnostics-image` (Export, 23 symbols, 0 definite references) |
 
 ## closed_requests
 
@@ -674,6 +675,18 @@ Classification: `linked`. [Declarations](kernel_install/shims.json).
 | `xm1_kernel_install` and `xm1_kernel_install_entry` in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock phase entry and installer callers | no | the phase entry and installer callers are owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_kernel_cache` retained service | trampoline into retained stock | the stock cache-maintenance helper | no | cache maintenance is owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
+
+## kernel_objects
+
+Image 4's kernel wrappers for task control, semaphores, queues and cyclic callbacks, in the stock extents they replace.
+
+Classification: `linked`. [Declarations](kernel_objects/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The 21 wrapper entries, each at its stock address by `objects.ld` | stock-ABI export | stock's callers in images 4 and 5, and owned units that link the stock addresses | partly | every caller uses the kernel's typed interface | required | unestablished | `//replacement/kernel_objects:objects-image` (Export, 21 symbols, 0 definite references) |
+| Copy, fill, critical section, log, error report, lock and stack release in `src/stock.rs` | trampoline into retained stock | image 4's `0x722054`, `0x7221c8`, `0x7235d8`, `0x7236b0`, `0x723398`; loader A's `0x41a34`, `0x415a0`, `0x427d4`, `0x427fc`; task creation's `0x726098` | partly | the wrappers link the owned services | required | unestablished | `//replacement/kernel_objects:objects-image` (Import, 10 symbols, 0 definite references) |
+| Stock's tables of classes, areas, queues and callbacks, read and written in place by `src/stock.rs` | guest-memory layout view | the start-up phases, which clear them, and stock's readers | partly | the kernel owns the tables | required | unestablished | `//replacement/kernel_objects:objects-image` (Layout, 1 symbols, 0 definite references) |
 
 ## lens_transport
 

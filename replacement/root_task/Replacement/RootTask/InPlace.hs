@@ -22,6 +22,7 @@ module Replacement.RootTask.InPlace
   , timeServices
   , taskCreation
   , serialPort
+  , kernelObjects
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -240,6 +241,17 @@ kernelWrappers = bare
   , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318]
   , unitPointers = [(0xdad714, 0x657270)] -- the text "pre"
   }
+
+-- | The other kernel wrappers of image 4 (`//replacement/kernel_objects:objects-image`). `0x725840`, which only stock's
+-- start trace calls, has no entry.
+kernelObjects :: Unit
+kernelObjects = bare
+  { unitCode = [(0x72337c, 0x723398), (0x723470, 0x7235d8), (0x723acc, 0x723b84), (0x723efc, 0x723ffc), (0x724144, 0x724218)
+             , (0x724480, 0x724558), (0x7247ac, 0x724b68), (0x724cbc, 0x724f08), (0x725214, 0x725318), (0x725424, 0x7257a8)
+             , (0x725840, 0x72585c), (0x725b54, 0x725dd8), (0x72612c, 0x72627c), (0x7262cc, 0x726320), (0x728c60, 0x728d24)]
+  , unitEntries = [0x72337c, 0x723470, 0x723acc, 0x723efc, 0x723f7c, 0x724144, 0x724480, 0x7247ac, 0x724974, 0x724ad8
+                  , 0x724cbc, 0x724cdc, 0x725214, 0x725424, 0x7256c4, 0x725b54, 0x725b74, 0x725c6c, 0x72612c, 0x7262cc
+                  , 0x728c60] }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
 -- wrappers leave free.

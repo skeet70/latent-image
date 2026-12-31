@@ -1,0 +1,111 @@
+{
+  "unit": "kernel_objects",
+  "summary": "Image 4's kernel wrappers for task control, semaphores, queues and cyclic callbacks, in the stock extents they replace.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "kernel_objects-01",
+      "shim": "The 21 wrapper entries, each at its stock address by `objects.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's callers in images 4 and 5, and owned units that link the stock addresses",
+      "owned": "partly",
+      "removal": "every caller uses the kernel's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/kernel_objects:objects-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_cyclic_dispatch",
+            "xm1_cyclic_register",
+            "xm1_cyclic_unregister",
+            "xm1_dispatch_disable",
+            "xm1_dispatch_enable",
+            "xm1_flags_wait",
+            "xm1_message_poll",
+            "xm1_queue_area",
+            "xm1_queue_create",
+            "xm1_semaphore_create",
+            "xm1_semaphore_delete",
+            "xm1_semaphore_poll",
+            "xm1_set_error_callback",
+            "xm1_set_message_hook",
+            "xm1_stack_check",
+            "xm1_stream_start",
+            "xm1_task_priority",
+            "xm1_task_sleep",
+            "xm1_task_stack",
+            "xm1_task_terminate",
+            "xm1_task_wake"
+          ],
+          "contract": "replacement/kernel_objects/objects.ld",
+          "requirement": "Stock's arguments, results and error reports at the 21 addresses of `objects.ld`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "kernel_objects-02",
+      "shim": "Copy, fill, critical section, log, error report, lock and stack release in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "image 4's `0x722054`, `0x7221c8`, `0x7235d8`, `0x7236b0`, `0x723398`; loader A's `0x41a34`, `0x415a0`, `0x427d4`, `0x427fc`; task creation's `0x726098`",
+      "owned": "partly",
+      "removal": "the wrappers link the owned services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/kernel_objects:objects-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_copy",
+            "xm1_stock_error",
+            "xm1_stock_fill",
+            "xm1_stock_lock",
+            "xm1_stock_log",
+            "xm1_stock_mask",
+            "xm1_stock_note",
+            "xm1_stock_release_stack",
+            "xm1_stock_restore",
+            "xm1_stock_unlock"
+          ],
+          "contract": "replacement/kernel_objects/objects.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "kernel_objects-03",
+      "shim": "Stock's tables of classes, areas, queues and callbacks, read and written in place by `src/stock.rs`",
+      "kind": "guest-memory layout view",
+      "other_side": "the start-up phases, which clear them, and stock's readers",
+      "owned": "partly",
+      "removal": "the kernel owns the tables",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/kernel_objects:objects-image",
+          "kind": "layout",
+          "symbols": [
+            "xm1_queue_create"
+          ],
+          "contract": "replacement/kernel_objects/objects.ld",
+          "requirement": "The kernels' interface tables by `0x96bd20`; the tables at `0x7cad9c`, `0x93e6f4`, `0x409c3500`, `0x40a0f464`, `0x40a0f870`, `0x40a0fa50`, `0x40a0fc44`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

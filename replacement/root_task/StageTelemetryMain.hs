@@ -3246,6 +3246,17 @@ hookedLoader base loader = sameStock (B.concat (go base loader [hook | hook@(at,
     go _ rest [] = [rest]
     go at rest ((hook, word) : more) = let (before, after) = B.splitAt (fromIntegral (hook - at)) rest in before : U.putWord32 word : go (hook + 4) (B.drop 4 after) more
 
+-- | The other kernel wrappers of image 4, over stock with K1's task storage in it.
+stageKernelObjects :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageKernelObjects image4 elf storagePath symbolsPath root parentBoot parentSys twin = do
+  storage <- H.readRegular 0x10000 storagePath
+  symbols <- H.readRegular 0x10000 symbolsPath
+  artifact <- checked (TaskStorage.deriveArtifact storage symbols)
+  let (start, window) = TaskStorage.windowBytes artifact
+      withStorage stock = B.take at stock <> window <> B.drop (at + B.length window) stock where at = fromIntegral (start - 0x61c400)
+  stageColdUnit (ColdUnit "cold-kernel-objects-sd.json" InPlace.kernelObjects (const (sameStock . withStorage)) [Report "cold-closed-diagnostics-sd.json"])
+    image4 elf root parentBoot parentSys twin
+
 sameStock :: B.ByteString -> Either String InPlace.Stock
 sameStock stock = Right (InPlace.Stock stock stock)
 
@@ -3444,11 +3455,9 @@ stageTraps reportName runName fields fill besides datPath analysis piecesPath bo
   let images = [(label, base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5, Property.ScanPlain]]
   placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
   others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
-  receipts <- parentLineage (takeDirectory bootPath)
-  H.ensure (any (("-cold-vectors-sd.json" `isSuffixOf`) . fst) receipts
-      || or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]])
-    "no receipt of the parent names core 1's witness or both cores' owned vectors"
   parent <- H.readRegular 0x2000000 bootPath
+  hooks <- checked (mapM (\at -> (,) at <$> Guards.jump at Placement.core1Fault) core1FaultHooks)
+  H.ensure (all (\(at, word) -> Guards.wordAt parent at == word) hooks) "core 1's faults do not reach its witness in the parent"
   elves <- mapM (H.readRegular 0x4000000) links
   known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
   let runs = InPlace.trapRuns placed
@@ -3465,10 +3474,9 @@ stageTraps reportName runName fields fill besides datPath analysis piecesPath bo
     changesOf bootPath sysPath twinPath
   where head' = foldr const B.empty
 
--- | The units a domain B receipt links.
-newtype LinkedUnits = LinkedUnits [String]
-instance FromJSON LinkedUnits where
-  parseJSON = withObject "receipt" $ \o -> LinkedUnits <$> (o .: "links" >>= mapM (withObject "link" (.: "unit")))
+-- | The branches to core 1's fault report: the core gate's last word and loader B's fault hook.
+core1FaultHooks :: [Word32]
+core1FaultHooks = [Placement.coreGate + 0x30, 0xd0cf4]
 
 -- | The second composition's KD3b image.
 uiMeasureParent :: String
@@ -4307,6 +4315,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldTimeServices image4 elf root parentBoot parentSys twin
   ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldTaskCreation image4 elf root parentBoot parentSys twin
+  ["cold-kernel-objects", image4, elf, storage, symbols, root, parentBoot, parentSys, twin] ->
+    stageKernelObjects image4 elf storage symbols root parentBoot parentSys twin
   ["cold-kernel-wrappers", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldKernelWrappers image4 elf root parentBoot parentSys twin
   ["cold-start-up", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4451,7 +4461,8 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-kernel-objects CANONICAL_IMAGE4 UNIT_ELF TASK_STORAGE_BIN TASK_STORAGE_SYMBOLS ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"

@@ -2069,7 +2069,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "02dc2d80126030dd59abd63c863d5d5f3ac7b3dbfeeec7a60d51e1f0af941b68"
+      "expected_sha256": "fa089714d5f12e58f03a1350a119cc4c6b2f5d1564df56d3c8a04479018308ec"
     },
     {
       "id": "//replacement/closed_requests:closed-requests-image",
@@ -2086,6 +2086,31 @@
         "closed_service_result"
       ],
       "expected_sha256": "fe806a90265ec63de3e9b470eda8c9e8f585af21c388c50024526991d77e6f11"
+    },
+    {
+      "id": "//replacement/kernel_objects:objects-image",
+      "elf": "replacement/kernel_objects/objects-image.elf",
+      "units": [
+        "kernel_objects"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/kernel_objects/objects.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_copy",
+        "xm1_stock_error",
+        "xm1_stock_fill",
+        "xm1_stock_lock",
+        "xm1_stock_log",
+        "xm1_stock_mask",
+        "xm1_stock_note",
+        "xm1_stock_release_stack",
+        "xm1_stock_restore",
+        "xm1_stock_unlock"
+      ],
+      "expected_sha256": "ba68251896cc62b4bc69594b01e1c199e07908e0dadd4620156406c579c3741b"
     },
     {
       "id": "//replacement/startup_services:start-image",
