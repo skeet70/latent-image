@@ -2,6 +2,7 @@
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
   ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, armedFaultChanges, armedTerminalChanges
+  , FullStack (..), fullStackFaultChanges
   , hasSwitchOff
   ) where
 
@@ -208,6 +209,33 @@ armedFaultChanges boot = do
   where
     motorTimeout = 0xff3b3c
     code = 0xb35be0
+
+-- | Whether the full-stack fault finds the shutter's word armed: the switch-off, or the lamp's frame.
+data FullStack = Armed | Unarmed deriving (Eq, Show)
+
+-- | A control over an image of `RootImage.shotChanges`: in place of the timeout handler of motor A, the interrupt stack is
+-- filled down to `0x70000b00`, `sp` stands there, and a load from stock's no-access window aborts.
+fullStackFaultChanges :: FullStack -> B.ByteString -> Either String [Change]
+fullStackFaultChanges armed boot = do
+  toFault <- jump motorTimeout code
+  let arming =
+        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
+        , 0xe5810000, 0xf57ff04f ] -- str r0, [r1]; dsb
+      placed = zip [code, code + 4 ..] (0xf10c0080 -- cpsid i
+        : [word | armed == Armed, word <- arming] ++
+        [ 0xe1a0000d -- mov r0, sp
+        , 0xe3001b00, 0xe3471000 -- r1 = 0x70000b00
+        , 0xe5201004, 0xe1500001, 0x8afffffc -- str r1, [r0, #-4]!; cmp r0, r1; bhi the store
+        , 0xe1a0d001 -- mov sp, r1
+        , 0xe3a02000, 0xe3402145, 0xe5922000 ]) -- r2 = 0x01450000; ldr r2, [r2]
+  unless (wordAt boot motorTimeout == 0xe92d4800 && wordAt boot faultEntry /= 0) (Left "the image lacks the path or the motor's handler")
+  unless (wordAt boot 0x1964 == 0xe2477c03 && wordAt boot 0x1978 == 0xe2477c01) (Left "abort mode's stack does not start at 0x70000b00")
+  unless (all ((== filler) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+  pure (Change motorTimeout 0xe92d4800 toFault : [Change at filler word | (at, word) <- placed])
+  where
+    motorTimeout = 0xff3b3c
+    code = 0xb35b00
 
 -- | Over an image of `overIdleParkChanges`: the witness's test terminal arms the charger's class before its `svc`. Refused in an
 -- image with charger code, which would act on that word.

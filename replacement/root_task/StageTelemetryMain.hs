@@ -3859,6 +3859,8 @@ main = getArgs >>= \args -> case args of
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
   ["cold-switch-off-control", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" SwitchOff.armedFaultChanges parentBoot parentSys
+  ["cold-full-stack-control", "armed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Armed) boot sys
+  ["cold-full-stack-control", "unarmed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Unarmed) boot sys
   ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
   ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
@@ -3958,6 +3960,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry compare-terminal-start FFBOOT TERMINAL_FFBOOT"
       ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-full-stack-control (armed | unarmed) FFBOOT FFSYS"
        ,"       stage-root-telemetry cold-switch-off-control FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
