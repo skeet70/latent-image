@@ -34,8 +34,8 @@ const MOST_WORDS: usize = 16;
 #[repr(C)]
 pub struct TaskMessage {
     code: u16,
-    to: u8,
     from: u8,
+    to: u8,
     bytes: u32,
     payload: *const u32,
 }

@@ -47,6 +47,7 @@ const SERIES_DONE: u16 = 0x842;
 const FAILED: u16 = 0x906;
 /// Stands for the unit's own callback in the expected effects.
 const LENS_CALLBACK: u32 = 0x4c454e53;
+const LENS_END: u32 = 0x3203_4203;
 
 #[derive(Clone, Debug, Serialize)]
 enum Step {
@@ -88,7 +89,7 @@ fn receive(cpu: &dyn Cpu, state: &mut State) -> Result<()> {
     if (queue, message) != (QUEUE, MESSAGE) { return Err(format!("receives from {queue:#x} into {message:#x}")); }
     state.waits.push(timeout);
     if let Some((status, code, payload)) = state.event.take() {
-        put(cpu, MESSAGE, &[u32::from(code) | QUEUE << 16, payload.len() as u32 * 4, PAYLOAD])?;
+        put(cpu, MESSAGE, &[u32::from(code) | QUEUE << 24, payload.len() as u32 * 4, PAYLOAD])?;
         put(cpu, PAYLOAD, &payload)?;
         return set(cpu, arm::CORE[0], status);
     }
@@ -110,7 +111,7 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
         SEND => get(cpu, arm::CORE[0]).and_then(|queue| {
             let message = words(cpu, get(cpu, arm::CORE[1])?, 12)?;
             let mut payload = if message[1] == 0 { Vec::new() } else { words(cpu, message[2], message[1] as usize)? };
-            if message[0] >> 16 == 0x0332 && message[1] == 16 && state.lens_callback.is_none_or(|known| known == payload[0]) { state.lens_callback = Some(std::mem::replace(&mut payload[0], LENS_CALLBACK)); }
+            if message[0] == LENS_END && message[1] == 16 && state.lens_callback.is_none_or(|known| known == payload[0]) { state.lens_callback = Some(std::mem::replace(&mut payload[0], LENS_CALLBACK)); }
             state.effects.push(Effect::Send(queue, message[0], payload));
             Ok(())
         }),
@@ -235,7 +236,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) => vec![Effect::Notice(u32::from(*code), *number)],
         Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) => Vec::new(),
-        Step::LensClosed => vec![Effect::Send(3, 0x3203_139a, Vec::new())],
+        Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
     };
     (step, effects)
@@ -260,11 +261,11 @@ enum Parts { Answer, Silent, LensStaysInMotion }
 fn switch_off(live_view_runs: bool, parts: Parts) -> Script {
     let stop = Step::Message(0x201, vec![0xe6, 0x81, 0x22b, 0x81, 0x2041]);
     let (accepted, stopped) = (notice(ACCEPTED, 0x2041), notice(DONE, 0x2041));
-    let live_view = || vec![Effect::Send(43, 0x032b_3b25, vec![0xdf6b48, 0, 0]), Effect::Send(43, 0x032b_3b03, vec![0xdefc10, 3, 2, 0, 0, 0])];
-    let lens = Effect::Send(50, 0x0332_4203, vec![LENS_CALLBACK, 15, 0, 0]);
-    let link = Effect::Send(99, 0x0363_7302, vec![0xde8784, 0, 0, 0, 0, 0]);
+    let live_view = || vec![Effect::Send(43, 0x2b03_3b25, vec![0xdf6b48, 0, 0]), Effect::Send(43, 0x2b03_3b03, vec![0xdefc10, 3, 2, 0, 0, 0])];
+    let lens = Effect::Send(50, LENS_END, vec![LENS_CALLBACK, 15, 0, 0]);
+    let link = Effect::Send(99, 0x6303_7302, vec![0xde8784, 0, 0, 0, 0, 0]);
     let power = |phase| Step::Message(0x13e7, vec![phase, 0, 0xec6a50]);
-    let answered = Effect::Send(2, 0x0302_93e7, Vec::new());
+    let answered = Effect::Send(2, 0x0203_93e7, Vec::new());
     let ends = |code: u16, words: usize, limit: u32, effects: Vec<Effect>| match parts {
         Parts::Answer => vec![(Step::Message(code, vec![0; words]), effects)],
         Parts::Silent | Parts::LensStaysInMotion => vec![(Step::Wait(limit - 1), Vec::new()), (Step::Wait(1), effects)],
@@ -280,7 +281,7 @@ fn switch_off(live_view_runs: bool, parts: Parts) -> Script {
         Parts::Answer => {
             for moves in [[1, 0], [0, 1]] { script.push(sound(Step::LensMoves(moves))); script.push(if moves[0] == 1 { (power(1), Vec::new()) } else { sound(Step::Wait(100)) }); }
             script.extend([sound(Step::LensMoves([0, 0])), (Step::Wait(1), vec![lens]), sound(Step::LensClosed)]);
-            script.extend(ends(0x139a, 0, 300, vec![Effect::Send(50, 0x0332_4201, Vec::new()), link]));
+            script.extend(ends(0x139a, 0, 300, vec![Effect::Send(50, 0x3203_4201, Vec::new()), link]));
         }
         Parts::Silent => {
             script.push((power(1), vec![lens]));
