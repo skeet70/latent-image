@@ -183,7 +183,7 @@ impl FreeClusters {
     /// Why the volume has fewer free clusters than table 1 says.
     pub(crate) fn closed(&self) -> Option<TableError> { self.closed }
 
-    /// The next cluster that both tables call free, in table sectors that are equal in both. `pages` keeps the last sector
+    /// The next cluster that both tables call free, in table sectors that are equal in both. Ends at the first one that cannot be read. `pages` keeps the last sector
     /// between two calls.
     pub(crate) fn next(&mut self, io: &mut impl SectorIo, layout: &Layout, pages: &mut TablePages) -> Result<Option<Cluster>, TableError> {
         while self.next - 2 < layout.clusters {
@@ -195,6 +195,8 @@ impl FreeClusters {
             for page in place.page(layout)..=place.last_page(layout) {
                 if self.compared.is_none_or(|(compared, _)| compared != page) {
                     let result = read_equal(io, layout, page, pages);
+                    // A card that is out or no longer answers fails in every table sector.
+                    if let Err(error @ TableError::Read(_)) = result { return Err(error); }
                     self.closed = self.closed.or(result.err());
                     self.compared = Some((page, result.is_ok()));
                 }

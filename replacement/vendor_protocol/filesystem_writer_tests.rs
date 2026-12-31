@@ -248,6 +248,19 @@ fn a_picture_with_a_failed_write_gets_no_name() {
 }
 
 #[test]
+fn a_card_that_stops_answering_ends_the_picture_at_the_first_read() {
+    for kind in KINDS {
+        let (mut card, layout) = card(kind);
+        let mut writer = PictureWriter::new();
+        let mut io = Medium::new(&mut card, None);
+        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+        (io.dead, io.reads) = (true, 0);
+        assert_eq!(writer.write(&mut io, &[1; 3000]), Err(SaveError::Read), "{kind:?}");
+        assert_eq!(io.reads, 1);
+    }
+}
+
+#[test]
 fn nothing_is_written_to_a_card_put_in_during_a_save() {
     for kind in KINDS {
         for swapped_before_close in [false, true] {

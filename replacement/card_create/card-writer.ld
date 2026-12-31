@@ -36,7 +36,7 @@ SECTIONS {
   .at_703f94 0x703f94 : { KEEP(*(.entry.703f94)) }
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
-  .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.*)) }
+  .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }
   .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*picture_stock7mounted*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
   .writer 0xf69c60 : { *(.text.*17filesystem_writer*) }
   .body 0xf9ed44 : { *(.text*) *(.rodata*) }

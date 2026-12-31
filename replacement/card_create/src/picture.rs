@@ -25,6 +25,12 @@ impl<'a> Picture<'a> {
         (depth == 2 && (name.ends_with(".JPG") || name.ends_with(".RAF"))).then_some(Self { folder_path, folder, name })
     }
 
+    /// The numbers in `100_FUJI` and `DSCF0001.JPG`, 0 for one without digits.
+    pub fn number(&self) -> PictureNumber {
+        let digits = |text: &str, at: core::ops::Range<usize>| text.get(at).and_then(|digits| digits.parse().ok()).unwrap_or(0);
+        PictureNumber { folder: digits(self.folder, 0..3), file: digits(self.name, 4..8) }
+    }
+
     /// The picture's other file.
     pub fn partner(&self) -> Partner {
         let mut bytes = [0; 12];
@@ -53,6 +59,47 @@ pub struct Partner {
 impl Partner {
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PictureNumber {
+    pub folder: u32,
+    pub file: u32,
+}
+
+/// Why a picture was lost.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum Loss {
+    CardFull = 1,
+    CardLocked = 2,
+    CardRemoved = 3,
+    WriteFailed = 4,
+    CardNeedsCheck = 5,
+    Other = 6,
+}
+
+impl Loss {
+    /// `None` for a result after which the caller takes another name or folder.
+    pub fn of(raw: u32) -> Option<Self> {
+        const NO_CARD: u32 = Raw::NoCard as u32;
+        const READ_FAILED: u32 = Raw::ReadFailed as u32;
+        const WRITE_FAILED: u32 = Raw::WriteFailed as u32;
+        const PROTECTED: u32 = Raw::WriteProtected as u32;
+        const TAKEN: u32 = Raw::NameTaken as u32;
+        const FULL: u32 = Raw::CardFull as u32;
+        const CHECK: u32 = Raw::CardNeedsCheck as u32;
+        const UNUSABLE: u32 = Raw::FolderUnusable as u32;
+        Some(match raw {
+            TAKEN | UNUSABLE => return None,
+            FULL => Self::CardFull,
+            PROTECTED => Self::CardLocked,
+            NO_CARD => Self::CardRemoved,
+            READ_FAILED | WRITE_FAILED => Self::WriteFailed,
+            CHECK => Self::CardNeedsCheck,
+            _ => Self::Other,
+        })
     }
 }
 

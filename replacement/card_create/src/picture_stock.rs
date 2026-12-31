@@ -8,7 +8,7 @@ use crate::filesystem_permit::{Card, CardStop, Insertions};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_writer::{PictureWriter, SaveError, Stamp};
 use crate::filesystem_mount::MountError;
-use crate::picture::{folder_below_dcim, OpenPath, Picture, Raw};
+use crate::picture::{folder_below_dcim, Loss, OpenPath, Picture, PictureNumber, Raw};
 use crate::{creates, stock, Stem};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
@@ -51,6 +51,9 @@ const PROTECTED: u8 = 0x10;
 /// Holds the address of stock's open files.
 const FILES: u32 = 0x8f_c880;
 const FILE_COUNT: u32 = 0x94_4468;
+/// The card driver's words: the card has power, and its transfers are to end.
+const CARD_POWERED: u32 = 0x94_129c;
+const CARD_ABORT: u32 = 0x91_660c;
 const OPEN_COUNT: u32 = 0x93_a914;
 const FILE_BYTES: u32 = 0xe00;
 const FILE_STATE: usize = 0x188;
@@ -66,6 +69,22 @@ static mut PAGE: Page = Page::new();
 #[export_name = "picture_card_stop"]
 static mut STOP: CardStop = CardStop::new();
 /// Starts of a card. One that was put in anew takes no command before its start.
+/// The last picture that got no name, for the screen. `count` changes last.
+#[repr(C)]
+struct LostPictures {
+    count: u32,
+    folder: u32,
+    file: u32,
+    /// [`Loss`], 0 before the first.
+    reason: u32,
+}
+#[link_section = ".state.lost"]
+#[export_name = "picture_lost"]
+static mut LOST: LostPictures = LostPictures { count: 0, folder: 0, file: 0, reason: 0 };
+/// The open picture, until its loss is reported.
+#[link_section = ".state.current"]
+static mut CURRENT: Option<PictureNumber> = None;
+
 #[link_section = ".state.cards"]
 static mut CARDS: u32 = 0;
 /// Stock's index of the file that is ours, or 0.
@@ -215,12 +234,49 @@ unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u
     let bytes = unsafe { &*path };
     let stock = || unsafe { stock::xm1_create_open(path.cast(), mode, index, word) };
     let Some(picture) = Picture::of(bytes).filter(|_| creates(mode as u8)) else { return stock() };
-    let volume = match volume_for(bytes) {
-        Ok(Some(volume)) => volume,
-        Ok(None) => return stock(),
-        Err(state) => return state,
+    let opened = match volume_for(bytes) {
+        Ok(Some(volume)) => open(volume, bytes, picture, index).map_err(|raw| raw as u32),
+        Ok(None) => return match stock() {
+            0 => 0,
+            raw => {
+                lost(picture.number(), raw);
+                raw
+            }
+        },
+        Err(state) => Err(state),
     };
-    open(volume, bytes, picture, index).map_or_else(|raw| raw as u32, |()| Raw::Done as u32)
+    match opened {
+        Ok(()) => {
+            // SAFETY: Task 28.
+            unsafe { CURRENT = Some(picture.number()) };
+            Raw::Done as u32
+        }
+        Err(raw) => {
+            lost(picture.number(), raw);
+            raw
+        }
+    }
+}
+
+fn lost(number: PictureNumber, raw: u32) {
+    // SAFETY: it reads stock's words. A transfer to a card that is out ends in an error like any other.
+    let out = unsafe { picture_volume_state(0) } == Raw::NoCard as u32 || byte(CARD_POWERED) == 0 || load(CARD_ABORT) != 0;
+    let Some(reason) = Loss::of(if out { Raw::NoCard as u32 } else { raw }) else { return };
+    // SAFETY: Task 28 alone writes it.
+    unsafe {
+        let lost = addr_of_mut!(LOST);
+        write_volatile(addr_of_mut!((*lost).folder), number.folder);
+        write_volatile(addr_of_mut!((*lost).file), number.file);
+        write_volatile(addr_of_mut!((*lost).reason), reason as u32);
+        write_volatile(addr_of_mut!((*lost).count), (*lost).count.wrapping_add(1));
+    }
+}
+/// Reports the open picture, once.
+fn current_lost(raw: u32) {
+    // SAFETY: Task 28.
+    if let Some(number) = unsafe { (*addr_of_mut!(CURRENT)).take() } {
+        lost(number, raw);
+    }
 }
 
 /// Entered at 0x701e18: opens a folder and makes a missing one. `entry` takes what stock found.
@@ -332,7 +388,11 @@ unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u3
         let (writer, mut card) = unsafe { parts(Volume(0)) };
         match writer.write(&mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
             Ok(()) => (Raw::Done, length),
-            Err(error) => (error.into(), 0),
+            Err(error) => {
+                let result = Raw::from(error);
+                current_lost(result as u32);
+                (result, 0)
+            }
         }
     };
     unsafe { raw.write(result as u32) };
@@ -363,7 +423,11 @@ fn finish(index: u32, limit: Option<u32>, stamp: Stamp) -> u32 {
     // The name lies in no table.
     drop_caches();
     forget(index);
-    result.map_or_else(|error| Raw::from(error) as u32, |()| Raw::Done as u32)
+    let raw = result.map_or_else(|error| Raw::from(error) as u32, |()| Raw::Done as u32);
+    if raw != Raw::Done as u32 {
+        current_lost(raw);
+    }
+    raw
 }
 fn forget(index: u32) {
     // SAFETY: stock's release frees the record that the open marked.
@@ -414,6 +478,9 @@ unsafe extern "C" fn xm1_picture_release(index: u32) -> u32 {
 unsafe extern "C" fn xm1_picture_card_starts() {
     unsafe {
         write_volatile(addr_of_mut!(CARDS), cards().0.wrapping_add(1));
+        if (*addr_of!(WRITER)).is_open() {
+            current_lost(Raw::NoCard as u32);
+        }
         (*addr_of_mut!(WRITER)).release();
     }
 }

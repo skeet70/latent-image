@@ -138,7 +138,16 @@ fn only_a_still_picture_in_a_folder_of_dcim_goes_to_the_owned_writer() {
     let picture = picture::Picture::of(&taken).unwrap();
     assert_eq!((picture.folder_path, picture.folder, picture.name), ("A:\\DCIM\\100_FUJI", "100_FUJI", "DSCF0001.JPG"));
     assert_eq!(picture.partner().as_str(), "DSCF0001.RAF");
+    assert_eq!(picture.number(), picture::PictureNumber { folder: 100, file: 1 });
     for other in ["A:\\DCIM\\100_FUJI\\DSCF0001.MOV", "A:\\DCIM\\DSCF0001.JPG", "A:\\DCIM\\100_FUJI\\X\\DSCF0001.JPG", "A:\\MISC\\100_FUJI\\DSCF0001.JPG", "A:\\DCIM", ""] {
         assert_eq!(picture::Picture::of(&path(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn a_taken_name_or_an_unusable_folder_loses_no_picture() {
+    use picture::{Loss, Raw};
+    for (raw, loss) in [(Raw::NameTaken, None), (Raw::FolderUnusable, None), (Raw::CardFull, Some(Loss::CardFull)), (Raw::WriteProtected, Some(Loss::CardLocked)), (Raw::NoCard, Some(Loss::CardRemoved)), (Raw::WriteFailed, Some(Loss::WriteFailed)), (Raw::CardNeedsCheck, Some(Loss::CardNeedsCheck)), (Raw::TooManyOpen, Some(Loss::Other))] {
+        assert_eq!(Loss::of(raw as u32), loss, "{raw:?}");
     }
 }
