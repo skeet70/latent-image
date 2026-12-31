@@ -1,17 +1,17 @@
 use super::shared::{Address32, ByteOffset};
-use super::sensor_backend::{mode_record, runtime, STILL, SensorConfiguration, SensorFeatures, SensorMode, SensorRequest};
+use super::sensor_backend::{mode_record, runtime, Programmed, STILL, SensorConfiguration, SensorFeatures, SensorMode, SensorRequest};
 use super::sensor_requests::{byte, clear, copy, store, word};
 
 unsafe extern "C" {
     fn image_operation_divide_fault(value: u32) -> !;
     fn xm1_pipeline_sensor_program_mode(features: SensorFeatures, fields: *const OrientationParameters);
     fn xm1_pipeline_sensor_program_offsets(fields: *const OffsetParameters);
-    fn xm1_pipeline_sensor_program_bounds(features: SensorFeatures, fields: *const BoundsParameters);
-    fn xm1_pipeline_sensor_program_addresses(fields: Address32);
-    fn xm1_pipeline_sensor_program_color(first: Address32, second: Address32, third: Address32);
+    fn xm1_pipeline_sensor_program_bounds(features: SensorFeatures, fields: *const BoundsParameters) -> Programmed;
+    fn xm1_pipeline_sensor_program_addresses(fields: Address32) -> Programmed;
+    fn xm1_pipeline_sensor_program_color(first: Address32, second: Address32, third: Address32) -> Programmed;
     fn xm1_pipeline_sensor_program_extra(value: u32);
-    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32);
-    fn xm1_pipeline_sensor_program_padding(first: Address32, second: Address32, third: Address32);
+    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32) -> Programmed;
+    fn xm1_pipeline_sensor_program_padding(first: Address32, second: Address32, third: Address32) -> Programmed;
 }
 
 pub(super) fn divide(numerator: u32, denominator: u32) -> u32 {
@@ -66,12 +66,12 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_program_configuration(request: Sens
         width: divide(unsafe { word(request.0, 12) }.wrapping_mul(10), unsafe { word(configuration.0, 0) }), height: unsafe { word(request.0, 16) },
     };
     if unsafe { word(Address32(0x14cdd64), 0x18) } != 1 { bounds.width = bounds.width.wrapping_sub(1); bounds.height = bounds.height.wrapping_sub(1); }
-    unsafe { xm1_pipeline_sensor_program_bounds(features, &bounds); xm1_pipeline_sensor_program_addresses(configuration.0.offset(ByteOffset(0x88))); }
+    unsafe { xm1_pipeline_sensor_program_bounds(features, &bounds).or_refuse(); xm1_pipeline_sensor_program_addresses(configuration.0.offset(ByteOffset(0x88))).or_refuse(); }
     let mut windows = [Address32(0); 3];
     for (index, (channel, parameters)) in [(0x94,0xb8),(0x98,0xdc),(0x9c,0x100)].into_iter().enumerate() {
         if unsafe { word(configuration.0, channel) } != 0 { windows[index] = configuration.0.offset(ByteOffset(parameters)); }
     }
-    unsafe { xm1_pipeline_sensor_program_color(windows[0], windows[1], windows[2]) };
+    unsafe { xm1_pipeline_sensor_program_color(windows[0], windows[1], windows[2]).or_refuse() };
     if extra.0 != 0 { unsafe { xm1_pipeline_sensor_program_extra(word(extra, 4)) }; }
     let mut first = core::mem::MaybeUninit::uninit();
     let mut second = core::mem::MaybeUninit::uninit();
@@ -84,8 +84,8 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_program_configuration(request: Sens
     let fourth = unsafe { color_filter(configuration, record, 0xd4, 0x98, 0x40, &mut fourth) };
     let fifth = unsafe { color_filter(configuration, record, 0xf8, 0x9c, 0x4c, &mut fifth) };
     unsafe {
-        xm1_pipeline_sensor_program_filters(first, second, third, fourth, fifth, word(record, 0x54));
-        xm1_pipeline_sensor_program_padding(configuration.0.offset(ByteOffset(0x150)), configuration.0.offset(ByteOffset(0x15c)), configuration.0.offset(ByteOffset(0x168)));
+        xm1_pipeline_sensor_program_filters(first, second, third, fourth, fifth, word(record, 0x54)).or_refuse();
+        xm1_pipeline_sensor_program_padding(configuration.0.offset(ByteOffset(0x150)), configuration.0.offset(ByteOffset(0x15c)), configuration.0.offset(ByteOffset(0x168))).or_refuse();
     }
     0
 }

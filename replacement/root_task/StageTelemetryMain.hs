@@ -3417,7 +3417,11 @@ stageColdPhotoFile image4Path image5Path plainPath linkPaths bootPath sysPath tw
     _ -> H.failH "the file takes six links"
   stageInPlace "cold-photo-file-sd.json" ["elf_sha256" .= map sha inputs] (PictureUnits.saveChanges stock links) bootPath sysPath twinPath
 
--- | The photo's development over an image that holds its file. @facadePath@ is that image's save facade.
+-- | The first word of `//replacement/development_drivers`' first body: stock's drivers give no answer that development could read.
+developmentDrivers :: (Word32, Word32)
+developmentDrivers = (0x00674a4c, 0xe92d48f0)
+
+-- | The photo's development over an image that holds its file and the register drivers. @facadePath@ is that image's save facade.
 stageColdDevelopment :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdDevelopment image4Path image5Path plainPath facadePath elfPath entriesPath bootPath sysPath twinPath = do
   stock <- pictureStock image4Path image5Path plainPath
@@ -3427,7 +3431,8 @@ stageColdDevelopment image4Path image5Path plainPath facadePath elfPath entriesP
   table <- H.readRegular 0x100000 entriesPath
   entries <- checked (PictureUnits.parseEntries table)
   stageInPlace "cold-development-sd.json" ["elf_sha256" .= sha linked, "entries_sha256" .= sha table, "entries" .= length entries]
-    (PictureUnits.developmentChanges stock facade elf entries) bootPath sysPath twinPath
+    (\parent -> if Guards.wordAt parent (fst developmentDrivers) == snd developmentDrivers then PictureUnits.developmentChanges stock facade elf entries parent
+      else Left "the parent does not hold development's register drivers") bootPath sysPath twinPath
 
 pictureStock :: FilePath -> FilePath -> FilePath -> IO PictureUnits.StockCode
 pictureStock image4Path image5Path plainPath = PictureUnits.StockCode <$> canonicalImage4 image4Path <*> canonicalImage5 image5Path <*> canonicalPlain plainPath

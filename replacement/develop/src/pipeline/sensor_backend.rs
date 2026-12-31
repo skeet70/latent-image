@@ -39,7 +39,7 @@ unsafe extern "C" {
     fn xm1_pipeline_image_wait_reserved(resource: u32, timeout: u32) -> i32;
     fn xm1_pipeline_image_signal_reserved(resource: u32) -> i32;
     fn strip_cache_sync(address: u32, count: u32);
-    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32);
+    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32) -> Programmed;
     fn xm1_pipeline_sensor_build_configuration(request: SensorRequest, configuration: SensorConfiguration) -> i32;
     fn xm1_pipeline_sensor_configure_channels(request: SensorRequest, configuration: SensorConfiguration) -> i32;
     fn xm1_pipeline_sensor_update_center(vertical: u32, horizontal: u32);
@@ -50,6 +50,18 @@ pub(super) fn mode_record(mode: SensorMode) -> Address32 { MODES.offset(ByteOffs
 pub(super) unsafe fn runtime(mode: SensorMode) -> SensorRuntime { SensorRuntime(Address32(unsafe { word(mode_record(mode), 0) })) }
 
 pub(super) const STILL: ResetLine = ResetLine::StillPrimary;
+
+/// A register driver's answer: 1 when a value does not fit its field. It has written nothing then.
+#[must_use]
+#[repr(transparent)]
+pub(super) struct Programmed(u32);
+impl Programmed {
+    pub(super) fn or_refuse(self) {
+        if self.0 == 1 {
+            STILL.refuse();
+        }
+    }
+}
 
 unsafe fn clock_selection(features: SensorFeatures) -> u32 {
     let table = Address32(0x7c2d50);
@@ -143,7 +155,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_sensor_wait(mode: SensorMode) -> i32
         let mode = SensorMode(word(state.0, 0x20));
         let stopped = xm1_pipeline_sensor_stop(mode);
         if stopped == Reset::Ready && word(state.0, 0x374) != 0 {
-            xm1_pipeline_sensor_program_filters(Address32(0xda5298), Address32(0xda5298), Address32(0xda52a8), Address32(0xda52a8), Address32(0xda52a8), word(mode_record(mode), 0x54));
+            xm1_pipeline_sensor_program_filters(Address32(0xda5298), Address32(0xda5298), Address32(0xda52a8), Address32(0xda52a8), Address32(0xda52a8), word(mode_record(mode), 0x54)).or_refuse();
         }
         release_interrupts(state);
     }

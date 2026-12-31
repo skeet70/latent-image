@@ -1,5 +1,6 @@
 //! Runs `//replacement/develop:develop-image` alone, with a device that never completes: each operation must end without a
-//! result, mark its device as silent and not start it again.
+//! result, mark its device as silent and not start it again. And with a register driver that answers 1: the still processor's
+//! operation must be refused.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_replay::{files::{read, sha256, write}, linked_unit::Elf, replay::{get, put, set, words}};
@@ -40,8 +41,19 @@ const TRIALS: [Trial; 6] = [
     Trial { device: "conversion", silent: 7, operation: "motion_primary", start: "conversion_begin", arguments: &[0x190_0000, LIST, 0x184_0000, 1], stack: &[], memory: &[(0x190_04b4, &[0x1a]), PLANES, (LIST, &[SOURCE, SOURCE, SOURCE])] },
 ];
 
+/// The still processor's setters of parameters, each with those of its drivers that answer.
+const SETTERS: [(&str, &[u32]); 2] = [
+    ("xm1_pipeline_sensor_configure_filters", &[0x689298, 0x6893f4, 0x68949c, 0x689604, 0x6899fc, 0x689fe8, 0x68ae24]),
+    ("xm1_pipeline_sensor_configure_runtime_filters", &[0x68b858, 0x68bab0, 0x68bd4c]),
+];
+/// Where a request names its parameters.
+const PARAMETERS: std::ops::Range<u32> = 0xc4..0xec;
+const PARAMETER_BYTES: u32 = 0x180_0000;
+/// Of the still processor, whether its operation is refused.
+const REFUSED: u32 = 24;
+
 #[derive(Default)]
-struct State { registers: BTreeMap<u32, u32>, waited: Vec<(u32, i32)>, started: usize, begin: u32, wait: u32, task: u32, failure: Option<String> }
+struct State { refusing: u32, answered: bool, registers: BTreeMap<u32, u32>, waited: Vec<(u32, i32)>, started: usize, begin: u32, wait: u32, task: u32, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const RefCell<State> }
 
 unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a RefCell<State>) {
@@ -56,7 +68,11 @@ unsafe fn stock(address: u64, _: u32, data: *mut c_void) {
     let address = address as u32;
     let answered = if address == state.begin { state.started += 1; Ok(()) } else if address == state.wait {
         get(cpu, arm::CORE[0]).and_then(|mask| get(cpu, arm::CORE[2]).map(|limit| state.waited.push((mask, limit as i32)))).and_then(|()| set(cpu, arm::CORE[0], TIMED_OUT as u32))
-    } else { set(cpu, arm::CORE[0], if address == state.task { TASK } else { 0 }) };
+    } else {
+        let refuses = address == state.refusing;
+        state.answered |= refuses;
+        set(cpu, arm::CORE[0], if address == state.task { TASK } else { refuses.into() })
+    };
     if let Err(error) = answered { state.failure.get_or_insert(error); let _ = cpu.stop(); }
 }
 
@@ -70,9 +86,13 @@ fn stock_entry(code: &[u32]) -> Option<u32> {
 #[derive(Serialize)]
 struct Row { device: &'static str, waits: Vec<(u32, i32)>, results: [Option<u32>; 2], starts: [usize; 2], silent: [u32; 11], holds: bool, stopped_at: Option<String> }
 
-fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
-    let symbol = |name: &str| elf.symbols.get(name).copied().ok_or(format!("no symbol {name}"));
-    let operation = |name: &str| symbol(&format!("xm1_pipeline_image_{name}"));
+/// The CPU drops first: its hooks and mappings point into the other fields.
+struct Guest { cpu: Box<dyn Cpu>, state: Box<RefCell<State>>, _context: Box<Context>, _ram: Backing }
+
+fn symbol(elf: &Elf, name: &str) -> Result<u32> { elf.symbols.get(name).copied().ok_or(format!("no symbol {name}")) }
+fn operation(elf: &Elf, name: &str) -> Result<u32> { symbol(elf, &format!("xm1_pipeline_image_{name}")) }
+
+fn open(images: [&[u8]; 2], elf: &Elf, start: &str) -> Result<Guest> {
     let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
     let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
     unsafe { cpu.map_backing(0, RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? };
@@ -89,9 +109,9 @@ fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
     }
     entries.sort_unstable();
     entries.dedup();
-    let wait = operation("wait_all")?;
-    let task = operation("current_task")?;
-    let begin = operation(trial.start)?;
+    let wait = operation(elf, "wait_all")?;
+    let task = operation(elf, "current_task")?;
+    let begin = operation(elf, start)?;
     let state = Box::new(RefCell::new(State { wait, task, begin, ..State::default() }));
     let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
     let data = (&raw mut *context).cast();
@@ -100,7 +120,37 @@ fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
         unsafe { cpu.install_hook(Hook::Instruction { callback: stock, data, range: HookRange::Inclusive { begin: u64::from(at), end: u64::from(at) } })? };
         put(&*cpu, at, &[RETURN])?;
     }
-    let silent = symbol("xm1_develop_silent_devices")?;
+    Ok(Guest { cpu, state, _context: context, _ram: ram })
+}
+
+#[derive(Serialize)]
+struct Refusal { driver: u32, answered: bool, refused: u32, holds: bool }
+/// Each driver answers 1 in turn; with none of them the operation stays admitted.
+fn refusals(images: [&[u8]; 2], elf: &Elf) -> Result<Vec<Refusal>> {
+    let mut rows = Vec::new();
+    for (setter, drivers) in SETTERS {
+        for &driver in [0].iter().chain(drivers) {
+            let guest = open(images, elf, "copy_start")?;
+            let cpu = &*guest.cpu;
+            guest.state.borrow_mut().refusing = driver;
+            for at in PARAMETERS.step_by(4) { put(cpu, REQUEST + at, &[PARAMETER_BYTES])?; }
+            for (register, value) in arm::CORE.iter().zip([REQUEST, LIST]) { set(cpu, *register, value)?; }
+            set(cpu, arm::CPSR, 0x13)?;
+            set(cpu, arm::CORE[13], STACK)?;
+            set(cpu, arm::CORE[14], END)?;
+            cpu.run(Run { begin: u64::from(symbol(elf, setter)?), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(3_000_000) }).map_err(|error| format!("{setter}: {error:?}"))?;
+            let refused = words(cpu, symbol(elf, "xm1_develop_reset_records")? + REFUSED, 4)?[0];
+            let answered = guest.state.borrow().answered;
+            let ended = get(cpu, arm::CORE[15])? == END;
+            rows.push(Refusal { driver, answered, refused, holds: ended && answered == (driver != 0) && refused == u32::from(driver != 0) });
+        }
+    }
+    Ok(rows)
+}
+
+fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
+    let Guest { cpu, state, _context, _ram } = open(images, elf, trial.start)?;
+    let silent = symbol(elf, "xm1_develop_silent_devices")?;
     let (mut results, mut starts, mut stopped_at) = ([None; 2], [0; 2], None);
     for turn in 0..2 {
         for (address, words) in trial.memory { put(&*cpu, *address, words)?; }
@@ -110,7 +160,7 @@ fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
         set(&*cpu, arm::CORE[13], STACK)?;
         set(&*cpu, arm::CORE[14], END)?;
         state.borrow_mut().started = 0;
-        let run = cpu.run(Run { begin: u64::from(operation(trial.operation)?), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(3_000_000) });
+        let run = cpu.run(Run { begin: u64::from(operation(elf, trial.operation)?), until: Some(u64::from(END)), watchdog_us: 0, instructions: Some(3_000_000) });
         if let Some(failure) = state.borrow_mut().failure.take() { return Err(failure); }
         let at = get(&*cpu, arm::CORE[15])?;
         starts[turn] = state.borrow().started;
@@ -126,7 +176,7 @@ fn trial(images: [&[u8]; 2], elf: &Elf, trial: &Trial) -> Result<Row> {
 }
 
 #[derive(Serialize)]
-struct Report { link: String, rows: Vec<Row> }
+struct Report { link: String, rows: Vec<Row>, refusals: Vec<Refusal> }
 fn report() -> Result<bool> {
     let [image4, image5, link, output]: [String; 4] = std::env::args().skip(1).collect::<Vec<_>>().try_into().map_err(|_| USAGE)?;
     let images = [read(&PathBuf::from(image4))?, read(&PathBuf::from(image5))?];
@@ -134,8 +184,10 @@ fn report() -> Result<bool> {
     let elf = Elf::parse(&bytes)?;
     let rows = TRIALS.iter().map(|one| trial([&images[0], &images[1]], &elf, one)).collect::<Result<Vec<_>>>()?;
     for row in &rows { println!("{}: {}, starts {:?}, results {:?}, waits {:?}{}", row.device, if row.holds { "holds" } else { "FAILS" }, row.starts, row.results, row.waits, row.stopped_at.as_ref().map_or(String::new(), |at| format!(", stopped at {at}"))); }
-    let holds = rows.iter().all(|row| row.holds);
-    write(&PathBuf::from(output), &serde_json::to_vec_pretty(&Report { link: sha256(&bytes), rows }).map_err(|error| error.to_string())?)?;
+    let refusals = refusals([&images[0], &images[1]], &elf)?;
+    println!("drivers that refuse: {} of {} rows hold", refusals.iter().filter(|row| row.holds).count(), refusals.len());
+    let holds = rows.iter().all(|row| row.holds) && refusals.iter().all(|row| row.holds);
+    write(&PathBuf::from(output), &serde_json::to_vec_pretty(&Report { link: sha256(&bytes), rows, refusals }).map_err(|error| error.to_string())?)?;
     Ok(holds)
 }
 
