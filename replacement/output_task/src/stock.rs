@@ -47,8 +47,9 @@ extern "C" {
     fn xm1_stock_current_task() -> u32;
     fn xm1_stock_send(queue: u32, message: *const Message) -> i32;
     fn xm1_stock_receive(queue: u32, message: *const Received, timeout: i32) -> i32;
-    fn xm1_stock_lock();
-    fn xm1_stock_unlock();
+    /// Masks interrupts and answers what `xm1_stock_unlock` takes back.
+    fn xm1_stock_lock() -> u32;
+    fn xm1_stock_unlock(mask: u32);
     fn xm1_stock_switch_clock(clock: u32, enabled: u32) -> i32;
     fn xm1_stock_reply(command: u32, value: u32) -> i32;
     fn xm1_stock_submit(operation: *const Operation, token: *mut u32) -> i32;
@@ -75,11 +76,11 @@ pub fn completion(address: u32) -> Option<Completion> { unsafe { transmute::<usi
 
 pub fn start_clock() { unsafe { xm1_stock_switch_clock(1, 1) }; }
 
-pub fn change_clock(mask: u32, value: u32) {
+pub fn change_clock(field: u32, value: u32) {
     unsafe {
-        xm1_stock_lock();
-        write_volatile(CLOCK_REGISTER, read_volatile(CLOCK_REGISTER) & !mask | value);
-        xm1_stock_unlock();
+        let mask = xm1_stock_lock();
+        write_volatile(CLOCK_REGISTER, read_volatile(CLOCK_REGISTER) & !field | value);
+        xm1_stock_unlock(mask);
     }
 }
 
@@ -94,7 +95,7 @@ pub fn commit(value: u32) -> i32 { unsafe { xm1_stock_commit(value) } }
 
 pub fn switch_panel(panel: Panel) { unsafe { xm1_stock_switch_panel(panel as u32, report_panel) }; }
 
-pub fn format(configuration: &'static [Cell<u32>; 6]) { unsafe { xm1_stock_format(configuration.as_ptr(), report_format) }; }
+pub fn format(configuration: &'static [Cell<u32>; 7]) { unsafe { xm1_stock_format(configuration.as_ptr(), report_format) }; }
 
 pub fn set_route(route: u32) { unsafe { xm1_stock_set_route(route) }; }
 pub fn enable(enabled: bool) { unsafe { xm1_stock_enable(enabled.into()) }; }

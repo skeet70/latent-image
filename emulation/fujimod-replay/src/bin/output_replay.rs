@@ -31,9 +31,10 @@ const SUBMIT: u32 = 0x6c7318;
 const PANEL: u32 = 0x6d15d4;
 const FORMAT: u32 = 0x6cf4e4;
 const COMMIT: u32 = 0x6d16c8;
+const LOCK: u32 = 0x42574;
 /// Services whose arguments are all there is to compare, with how many each reads.
-const PLAIN: [(u32, usize); 10] =
-    [(0x724f08, 1), (0x72612c, 1), (0x42574, 0), (0x4257c, 0), (0x649ab0, 2), (0x6dcb60, 2), (0x6d1300, 1), (0x6d136c, 1), (0x6d1134, 1), (0x6d1294, 1)];
+const PLAIN: [(u32, usize); 9] =
+    [(0x724f08, 1), (0x72612c, 1), (0x4257c, 1), (0x649ab0, 2), (0x6dcb60, 2), (0x6d1300, 1), (0x6d136c, 1), (0x6d1134, 1), (0x6d1294, 1)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Entry { Create, Delete, Switch, Commit, Reply, Configure, Choose, Renew, Mode, Nothing }
@@ -131,6 +132,10 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         }
         COMPLETION => { state.effects.push(Effect::Completion(argument(0)?)); return Ok(()); }
         CURRENT => return answer(0x21),
+        LOCK => {
+            state.effects.push(Effect::Call(pc, Vec::new()));
+            return answer(state.clock.wrapping_mul(0x9e37_79b1) ^ state.effects.len() as u32);
+        }
         SEND => {
             let message = words(cpu, argument(1)?, 12)?;
             let mut payload = words(cpu, message[2], message[1] as usize)?;
@@ -165,7 +170,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
             return answer(0);
         }
         FORMAT => {
-            state.effects.push(Effect::Call(pc, words(cpu, argument(0)?, 24)?));
+            state.effects.push(Effect::Call(pc, words(cpu, argument(0)?, 28)?));
             state.callbacks.push_back(argument(1)?);
             return answer(0);
         }
@@ -205,7 +210,7 @@ impl Guest {
             entry = task;
         }
         if let Some((address, word)) = images.mutation { put(&*cpu, address, &[word])?; }
-        let services = [QUEUE_CREATE, TASK_CREATE, CURRENT, SEND, RECEIVE, SUBMIT, PANEL, FORMAT, COMMIT, COMPLETION, END];
+        let services = [QUEUE_CREATE, TASK_CREATE, CURRENT, SEND, RECEIVE, SUBMIT, PANEL, FORMAT, COMMIT, LOCK, COMPLETION, END];
         for service in services.into_iter().chain(PLAIN.map(|(entry, _)| entry)) { put(&*cpu, service, &[RETURN])?; }
         let state = Box::new(UnsafeCell::new(State { effects: Vec::new(), messages: VecDeque::new(), callbacks: VecDeque::new(), received: 0, clock: 0,
             refusals: Random(1), refuses: false, halt: None, lowest: u32::MAX, executed: BTreeSet::new(), failure: None }));

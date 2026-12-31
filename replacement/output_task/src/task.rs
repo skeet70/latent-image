@@ -23,8 +23,8 @@ pub struct State {
     /// Whether the panel comes on at the end of the running switch.
     shows: Cell<bool>,
     completion: Cell<Option<Completion>>,
-    /// The configuration and one word more, which the formatter reads.
-    requested: [Cell<u32>; 6],
+    /// The six words of a request, and the seventh that the formatter reads: 0, as in stock.
+    requested: [Cell<u32>; 7],
     committed: Cell<u32>,
     pub selection: Selection,
 }
@@ -36,7 +36,7 @@ pub fn turn(state: &'static State) {
     if operation == operation::REPLY { stock::reply(word(0)); }
     match (state.waiting.get(), operation) {
         (Waiting::Nothing, operation::SWITCH) => {
-            for (kept, received) in state.requested.iter().zip(&state.received.words) { kept.set(received.get()); }
+            for (kept, received) in state.requested.iter().zip(&state.received.words[..6]) { kept.set(received.get()); }
             state.completion.set(state.received.completion.get());
             begin(state, word(7));
         }
@@ -59,7 +59,7 @@ pub fn turn(state: &'static State) {
 
 /// Kind 1 leaves the panel off, 2 only turns it on, every other one does both around the change.
 fn begin(state: &State, kind: u32) {
-    let [_, _, route, enabled, scan, last] = state.requested.each_ref().map(Cell::get);
+    let [_, _, route, enabled, scan, last, _] = state.requested.each_ref().map(Cell::get);
     if kind == 2 { return show(state); }
     state.shows.set(kind != 1);
     state.waiting.set(Waiting::PanelOff);
