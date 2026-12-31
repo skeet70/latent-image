@@ -44,7 +44,7 @@ fn lens_base(ports: &mut impl Ports, record: RecordHandle) -> u16 {
 fn metered(ports: &mut impl Ports, record: RecordHandle) -> (i16, u16) {
     let (level, reference) = {
         let profile = ports.profile();
-        let level = match profile.read(record, &group_00::METERING) {
+        let level = match Metering(profile.read(record, &group_00::METERING)) {
             Metering::SPOT => &group_01::AT_0094,
             Metering::AVERAGE => &group_01::AT_0092,
             _ => &group_01::AT_00A8,
@@ -148,13 +148,13 @@ pub fn build_input(ports: &mut impl Ports, context: &mut ExposureContext, area: 
         record_20: profile.read(record, &group_00::APERTURE),
         record_24: profile.read(record, &group_00::AUTO_ISO_DEFAULT),
         record_26: profile.read(record, &group_00::AT_0026),
-        record_32: u32::from(profile.read(record, &group_00::DRIVE)),
+        record_32: u32::from(profile.read::<u8, _>(record, &group_00::DRIVE)),
         record_33: profile.read(record, &group_00::AT_0033),
-        record_34: u32::from(profile.read(record, &group_00::FILES)),
+        record_34: u32::from(profile.read::<u8, _>(record, &group_00::FILES)),
         record_3d: u32::from(profile.read::<u8, _>(record, &group_00::AT_003D)),
         record_3e: u32::from(profile.read::<u8, _>(record, &group_00::AT_003E)),
-        record_43: u32::from(profile.read(record, &group_00::METERING)),
-        record_45: u32::from(profile.read(record, &group_00::ISO_CHOICE)),
+        record_43: u32::from(profile.read::<u8, _>(record, &group_00::METERING)),
+        record_45: u32::from(profile.read::<u8, _>(record, &group_00::ISO_CHOICE)),
         record_4b: u32::from(profile.read::<u8, _>(record, &group_00::AT_004B)),
         record_51: u32::from(profile.read::<u8, _>(record, &group_00::AT_0051)),
         record_5b: u32::from(profile.read::<u8, _>(record, &group_00::AT_005B)),

@@ -6,9 +6,7 @@
 
 use crate::field::{ChangeBank, ChangeBit, RecordArray, RecordField, RecordRead, RecordWrite, Unread, Unwritten};
 use crate::handle::AccessGroup;
-use crate::values::{
-    ColorSetting, DriveMode, FilmSimulation, FlashMode, FocusMode, IntervalTracking, IsoChoice, ManualFocusAssist, MeasurementSelection, Metering, NoiseReduction, PeakingLevel, ShotFiles, WhiteBalance,
-};
+use crate::values::{IntervalTracking, MeasurementSelection};
 
 /// Access group 0. The change-tracked header the staged record is applied to field by field, and the record
 /// words around it.
@@ -82,20 +80,23 @@ pub mod group_00 {
     /// Written by 0x74e6d4.
     pub const AT_0031: RecordField<u8, Unread, RecordWrite> = RecordField::new(0x31, Unread, RecordWrite::Granted(AccessGroup::at(0)), Some(ChangeBit::new(ChangeBank::First, 1)));
 
+    /// The drive mode, `DriveMode`: 0 single, 1 continuous, 2 exposure bracketing, 12 film simulation bracketing, 13 dynamic range bracketing, 14 ISO bracketing.
     /// Read by 0x74e7f0; written by 0x74e834.
-    pub const DRIVE: RecordField<DriveMode> = RecordField::grouped(0x32, 0, Some(ChangeBit::new(ChangeBank::First, 2)));
+    pub const DRIVE: RecordField<u8> = RecordField::grouped(0x32, 0, Some(ChangeBit::new(ChangeBank::First, 2)));
 
     /// Read by 0x74e878; written by 0x74e8bc.
     pub const AT_0033: RecordField<u8> = RecordField::grouped(0x33, 0, Some(ChangeBit::new(ChangeBank::First, 47)));
 
+    /// The files a shot leaves: 1 JPEG, 2 raw, 3 both; 4 and 6 for request values no menu gives.
     /// Read by 0x74eba8; written by 0x74ebec.
-    pub const FILES: RecordField<ShotFiles> = RecordField::grouped(0x34, 0, Some(ChangeBit::new(ChangeBank::First, 6)));
+    pub const FILES: RecordField<u8> = RecordField::grouped(0x34, 0, Some(ChangeBit::new(ChangeBank::First, 6)));
 
     /// Read by 0x74ece4; written by 0x74ed28.
     pub const AT_0035: RecordField<u8> = RecordField::grouped(0x35, 0, Some(ChangeBit::new(ChangeBank::First, 58)));
 
+    /// The color setting: 0 for 0, 2 for +2, 3 for +1, 4 for -1, 5 for -2.
     /// Read by 0x74ed6c; written by 0x74edb0.
-    pub const COLOR: RecordField<ColorSetting> = RecordField::grouped(0x36, 0, Some(ChangeBit::new(ChangeBank::First, 8)));
+    pub const COLOR: RecordField<u8> = RecordField::grouped(0x36, 0, Some(ChangeBit::new(ChangeBank::First, 8)));
 
     /// The sharpness setting plus 2.
     /// Read by 0x74edf4; written by 0x74ee38.
@@ -115,8 +116,9 @@ pub mod group_00 {
     /// Read by 0x74f014; written by 0x74f058.
     pub const SHADOW_TONE: RecordField<u8> = RecordField::grouped(0x3b, 0, Some(ChangeBit::new(ChangeBank::First, 51)));
 
+    /// The film simulation, `FilmSimulation`: 0 Provia, 1 Astia, 3 Velvia, 4 monochrome, 5 sepia.
     /// Read by 0x74f09c; written by 0x74f0e0.
-    pub const FILM_SIMULATION: RecordField<FilmSimulation> = RecordField::grouped(0x3c, 0, Some(ChangeBit::new(ChangeBank::First, 12)));
+    pub const FILM_SIMULATION: RecordField<u8> = RecordField::grouped(0x3c, 0, Some(ChangeBit::new(ChangeBank::First, 12)));
 
     /// Read by 0x74f124; written by 0x74f168.
     pub const AT_003D: RecordField<u8> = RecordField::grouped(0x3d, 0, Some(ChangeBit::new(ChangeBank::First, 13)));
@@ -124,8 +126,9 @@ pub mod group_00 {
     /// Read by 0x74f1f0; written by 0x74f234.
     pub const AT_003E: RecordField<u8> = RecordField::grouped(0x3e, 0, Some(ChangeBit::new(ChangeBank::Second, 9)));
 
+    /// The flash mode, `FlashMode`: 0 auto, 1 forced, 2 suppressed, 3 slow, 5 rear. A second request word can force 6 or 7, whose meaning no menu shows.
     /// Read by 0x74f1ac; written by 0x74f278.
-    pub const FLASH_MODE: RecordField<FlashMode> = RecordField::grouped(0x3f, 0, Some(ChangeBit::new(ChangeBank::First, 14)));
+    pub const FLASH_MODE: RecordField<u8> = RecordField::grouped(0x3f, 0, Some(ChangeBit::new(ChangeBank::First, 14)));
 
     /// Read by 0x74f2bc; written by 0x74f300.
     pub const AT_0040: RecordField<u8> = RecordField::grouped(0x40, 0, Some(ChangeBit::new(ChangeBank::First, 53)));
@@ -136,23 +139,27 @@ pub mod group_00 {
     /// Read by 0x74f3cc; written by 0x74f410.
     pub const AT_0042: RecordField<u8> = RecordField::grouped(0x42, 0, Some(ChangeBit::new(ChangeBank::Second, 6)));
 
+    /// The metering, `Metering`: 0 multi, 1 spot, 2 average.
     /// Read by 0x74f564; written by 0x74f5a8.
-    pub const METERING: RecordField<Metering> = RecordField::grouped(0x43, 0, Some(ChangeBit::new(ChangeBank::First, 17)));
+    pub const METERING: RecordField<u8> = RecordField::grouped(0x43, 0, Some(ChangeBit::new(ChangeBank::First, 17)));
 
     /// Read by 0x74f784; written by 0x74f7c8.
     pub const AT_0044: RecordField<u8> = RecordField::grouped(0x44, 0, Some(ChangeBit::new(ChangeBank::First, 21)));
 
+    /// How the ISO is chosen: 2 a set ISO or auto up to 1600, 4 auto up to 400, 3 up to 800, 1 up to 3200, 0 up to 6400.
     /// Read by 0x750034; written by 0x750078.
-    pub const ISO_CHOICE: RecordField<IsoChoice> = RecordField::grouped(0x45, 0, Some(ChangeBit::new(ChangeBank::First, 33)));
+    pub const ISO_CHOICE: RecordField<u8> = RecordField::grouped(0x45, 0, Some(ChangeBit::new(ChangeBank::First, 33)));
 
     /// Written by 0x74f9e8.
     pub const AT_0046: RecordField<u8, Unread, RecordWrite> = RecordField::new(0x46, Unread, RecordWrite::Granted(AccessGroup::at(0)), Some(ChangeBit::new(ChangeBank::First, 24)));
 
+    /// The focus mode: 0 manual, 1 multi, 2 area, 6 continuous.
     /// Written by 0x74fa70.
-    pub const FOCUS_MODE: RecordField<FocusMode, Unread, RecordWrite> = RecordField::new(0x47, Unread, RecordWrite::Granted(AccessGroup::at(0)), Some(ChangeBit::new(ChangeBank::First, 25)));
+    pub const FOCUS_MODE: RecordField<u8, Unread, RecordWrite> = RecordField::new(0x47, Unread, RecordWrite::Granted(AccessGroup::at(0)), Some(ChangeBit::new(ChangeBank::First, 25)));
 
+    /// The white balance: 0 auto, 1 fine, 2 shade, 3 to 5 fluorescent 1 to 3, 6 incandescent.
     /// Read by 0x74fcec; written by 0x74fdb8.
-    pub const WHITE_BALANCE: RecordField<WhiteBalance> = RecordField::grouped(0x48, 0, Some(ChangeBit::new(ChangeBank::First, 29)));
+    pub const WHITE_BALANCE: RecordField<u8> = RecordField::grouped(0x48, 0, Some(ChangeBit::new(ChangeBank::First, 29)));
 
     /// The white balance shift toward red plus 9.
     /// Read by 0x74fdfc; written by 0x74fe40.
@@ -183,8 +190,9 @@ pub mod group_00 {
     /// Read by 0x75060c; written by 0x750650.
     pub const AT_0051: RecordField<u8> = RecordField::grouped(0x51, 0, Some(ChangeBit::new(ChangeBank::First, 40)));
 
+    /// The noise reduction setting: 0 for 0, 1 for -2, 2 for -1, 3 for +1, 4 for +2.
     /// Read by 0x750694; written by 0x7506d8.
-    pub const NOISE_REDUCTION: RecordField<NoiseReduction> = RecordField::grouped(0x52, 0, Some(ChangeBit::new(ChangeBank::First, 41)));
+    pub const NOISE_REDUCTION: RecordField<u8> = RecordField::grouped(0x52, 0, Some(ChangeBit::new(ChangeBank::First, 41)));
 
     /// Read by 0x7507a4; written by 0x7507e8.
     pub const AT_0053: RecordField<u8> = RecordField::grouped(0x53, 0, Some(ChangeBit::new(ChangeBank::First, 56)));
@@ -203,11 +211,13 @@ pub mod group_00 {
     /// Read by 0x758d78; written by 0x758dbc.
     pub const ADAPTER_DISTORTION: RecordField<u8> = RecordField::grouped(0x57, 0, Some(ChangeBit::new(ChangeBank::Second, 11)));
 
+    /// The aid in manual focus: 0 none, 1 peaking.
     /// Read by 0x7590b8; written by 0x7590fc.
-    pub const MANUAL_FOCUS_ASSIST: RecordField<ManualFocusAssist> = RecordField::grouped(0x58, 0, Some(ChangeBit::new(ChangeBank::Second, 18)));
+    pub const MANUAL_FOCUS_ASSIST: RecordField<u8> = RecordField::grouped(0x58, 0, Some(ChangeBit::new(ChangeBank::Second, 18)));
 
+    /// The strength of focus peaking: 0 low, 1 high.
     /// Read by 0x759140; written by 0x759184.
-    pub const FOCUS_PEAKING_LEVEL: RecordField<PeakingLevel> = RecordField::grouped(0x59, 0, Some(ChangeBit::new(ChangeBank::Second, 19)));
+    pub const FOCUS_PEAKING_LEVEL: RecordField<u8> = RecordField::grouped(0x59, 0, Some(ChangeBit::new(ChangeBank::Second, 19)));
 
     /// Read by 0x7591c8; written by 0x75920c.
     pub const AT_005A: RecordField<u8> = RecordField::grouped(0x5a, 0, Some(ChangeBit::new(ChangeBank::Second, 20)));
@@ -833,32 +843,32 @@ pub static CHANGE_TRACKED: [Tracked; 84] = [
     Tracked::Selection(group_00::MEASUREMENT_SELECTION.writer()),
     Tracked::U8(group_00::AT_0031.writer()),
     Tracked::U16(group_00::AT_002E.writer()),
-    Tracked::U8(group_00::DRIVE.byte_writer()),
+    Tracked::U8(group_00::DRIVE.writer()),
     Tracked::U8(group_00::AT_0033.writer()),
     Tracked::U16(group_00::AT_0026.writer()),
     Tracked::U16(group_00::ISO_BRACKET_STEP.writer()),
     Tracked::U8(group_00::AT_005B.writer()),
     Tracked::U8(group_00::AT_005C.writer()),
     Tracked::U8(group_00::FACE_DETECTION.writer()),
-    Tracked::U8(group_00::FILES.byte_writer()),
+    Tracked::U8(group_00::FILES.writer()),
     Tracked::U32(group_00::AT_0000.writer()),
     Tracked::U8(group_00::AT_0035.writer()),
-    Tracked::U8(group_00::COLOR.byte_writer()),
+    Tracked::U8(group_00::COLOR.writer()),
     Tracked::U8(group_00::SHARPNESS.writer()),
     Tracked::U8(group_00::AT_0038.writer()),
     Tracked::U8(group_00::AT_0039.writer()),
     Tracked::U8(group_00::HIGHLIGHT_TONE.writer()),
     Tracked::U8(group_00::SHADOW_TONE.writer()),
-    Tracked::U8(group_00::FILM_SIMULATION.byte_writer()),
+    Tracked::U8(group_00::FILM_SIMULATION.writer()),
     Tracked::U8(group_00::AT_003D.writer()),
     Tracked::U8(group_00::AT_003E.writer()),
-    Tracked::U8(group_00::FLASH_MODE.byte_writer()),
+    Tracked::U8(group_00::FLASH_MODE.writer()),
     Tracked::I16(group_00::FLASH_COMPENSATION.writer()),
     Tracked::U8(group_00::AT_005E.writer()),
     Tracked::U8(group_00::AT_0040.writer()),
     Tracked::U8(group_00::AT_0041.writer()),
     Tracked::U8(group_00::AT_0042.writer()),
-    Tracked::U8(group_00::METERING.byte_writer()),
+    Tracked::U8(group_00::METERING.writer()),
     Tracked::I16(group_00::EXPOSURE_COMPENSATION.writer()),
     Tracked::U32(group_00::AT_0014.writer()),
     Tracked::I16(group_00::SHUTTER_SPEED.writer()),
@@ -867,18 +877,18 @@ pub static CHANGE_TRACKED: [Tracked; 84] = [
     Tracked::I16(group_00::ISO_SPEED.writer()),
     Tracked::I16(group_00::AUTO_ISO_DEFAULT.writer()),
     Tracked::U8(group_00::AT_0046.writer()),
-    Tracked::U8(group_00::FOCUS_MODE.byte_writer()),
+    Tracked::U8(group_00::FOCUS_MODE.writer()),
     Tracked::Bytes8(group_00::AT_0004.writer()),
     Tracked::U8(group_00::AT_005F.writer()),
     Tracked::U8(group_00::AT_0060.writer()),
     Tracked::U8(group_00::AT_0061.writer()),
     Tracked::U16(group_00::FOCUS_AREA_PERCENT.writer()),
-    Tracked::U8(group_00::WHITE_BALANCE.byte_writer()),
+    Tracked::U8(group_00::WHITE_BALANCE.writer()),
     Tracked::U8(group_00::WHITE_BALANCE_SHIFT_RED.writer()),
     Tracked::U8(group_00::WHITE_BALANCE_SHIFT_BLUE.writer()),
     Tracked::Bytes6(group_00::AT_000E.writer()),
     Tracked::U16(group_00::COLOR_TEMPERATURE.writer()),
-    Tracked::U8(group_00::ISO_CHOICE.byte_writer()),
+    Tracked::U8(group_00::ISO_CHOICE.writer()),
     Tracked::U8(group_00::AT_004B.writer()),
     Tracked::U8(group_00::AT_004C.writer()),
     Tracked::U8(group_00::AT_004D.writer()),
@@ -888,7 +898,7 @@ pub static CHANGE_TRACKED: [Tracked; 84] = [
     Tracked::U8(group_00::AT_0063.writer()),
     Tracked::U8(group_00::AT_0065.writer()),
     Tracked::U8(group_00::AT_0051.writer()),
-    Tracked::U8(group_00::NOISE_REDUCTION.byte_writer()),
+    Tracked::U8(group_00::NOISE_REDUCTION.writer()),
     Tracked::U8(group_00::AT_0064.writer()),
     Tracked::U8(group_00::AT_0066.writer()),
     Tracked::U8(group_00::RAW_WANTED.writer()),
@@ -906,8 +916,8 @@ pub static CHANGE_TRACKED: [Tracked; 84] = [
     Tracked::U8(group_00::AT_006D.writer()),
     Tracked::U8(group_00::AT_0070.writer()),
     Tracked::U8(group_00::AT_006E.writer()),
-    Tracked::U8(group_00::MANUAL_FOCUS_ASSIST.byte_writer()),
-    Tracked::U8(group_00::FOCUS_PEAKING_LEVEL.byte_writer()),
+    Tracked::U8(group_00::MANUAL_FOCUS_ASSIST.writer()),
+    Tracked::U8(group_00::FOCUS_PEAKING_LEVEL.writer()),
     Tracked::U8(group_00::AT_0056.writer()),
     Tracked::U8(group_00::ADAPTER_DISTORTION.writer()),
     Tracked::Bytes4(group_00::AT_0072.writer()),

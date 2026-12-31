@@ -271,7 +271,7 @@ pub fn with_shake_reduction(ports: &mut (impl Properties + ProfileAccess), handl
     let (allowed, flash, at_0054, drive) = {
         let profile = ports.profile();
         let allowed = profile.read(handle, &group_00::AT_0065) != 0;
-        (allowed, profile.read(handle, &group_00::FLASH_MODE), profile.read(handle, &group_00::RAW_WANTED), profile.read(handle, &group_00::DRIVE))
+        (allowed, FlashMode(profile.read(handle, &group_00::FLASH_MODE)), profile.read(handle, &group_00::RAW_WANTED), DriveMode(profile.read(handle, &group_00::DRIVE)))
     };
     if !allowed || ports.property(stock::SHAKE_REDUCTION) == 0 || record_selected(ports, handle) {
         return flags;

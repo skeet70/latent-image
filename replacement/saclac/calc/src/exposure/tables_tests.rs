@@ -1,4 +1,3 @@
-use xm1_saclac_profile_records::IsoChoice;
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_profile_records::stock::record::group_00;
 
@@ -24,7 +23,7 @@ fn world() -> World {
     world.property_word(property::level_step(3), 300);
     world.property(property::DUMP_FIRST, 0x11);
     world.property(property::DUMP_SECOND, 0x22);
-    world.set(&group_00::ISO_CHOICE, IsoChoice(6));
+    world.set(&group_00::ISO_CHOICE, 6);
     world.put_u16(SharedAddress(LEVEL_TABLES), 0);
     world.put_u16(SharedAddress(LEVEL_TABLES + 2), 1000);
     world.put_u16(SharedAddress(LEVEL_TABLES + 4), -2000i16 as u16);

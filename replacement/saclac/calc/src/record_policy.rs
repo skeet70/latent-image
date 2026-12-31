@@ -157,7 +157,7 @@ pub trait AdjustmentPosition {
 
 /// Hands the record's mode position to image 4 (0xf60e28).
 pub fn apply_mode_position(ports: &mut (impl ProfileAccess + Properties + AdjustmentPosition), record: RecordHandle) {
-    let kind = ports.profile().read(record, &group_00::DRIVE);
+    let kind = DriveMode(ports.profile().read(record, &group_00::DRIVE));
     let measured = measured_level(ports, record);
     let element = if kind == SECOND_POSITION_KIND { stock::SECOND_POSITION } else { stock::FIRST_POSITION };
     let position = position_terms(&ports.profile().read(record, &group_05::AT_016C_168.at(element)));

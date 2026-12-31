@@ -1,6 +1,6 @@
 use xm1_saclac_profile_records::stock::record::{group_00, group_13};
 use xm1_saclac_profile_records::stock::shared::group_20;
-use xm1_saclac_profile_records::{MeasurementSelection, SharedHeaderByte, ShotFiles};
+use xm1_saclac_profile_records::{MeasurementSelection, SharedHeaderByte};
 
 use crate::adjust::result_dispatch::*;
 use crate::exposure::fakes::{handle, World};
@@ -13,7 +13,7 @@ fn a_selected_record_dispatches_by_its_kind_byte() {
     world.select(MeasurementSelection::Record);
     world.set(&group_00::AT_0067, 1);
     assert_eq!(result(&mut world), 5);
-    world.set(&group_00::FILES, ShotFiles(6));
+    world.set(&group_00::FILES, 6);
     assert_eq!(result(&mut world), 4);
 }
 

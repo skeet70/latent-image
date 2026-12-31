@@ -3,7 +3,7 @@
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_interface::RecordHandle;
 use xm1_saclac_profile_records::stock::record::group_00;
-use xm1_saclac_profile_records::{SharedHeaderByte, WhiteBalance};
+use xm1_saclac_profile_records::SharedHeaderByte;
 
 use crate::exposure::ports::{ImageReport, ProfileAccess, Properties, StockMemory};
 use crate::exposure::settings;
@@ -12,7 +12,7 @@ use crate::stock::finish as stock;
 /// The scene kind that takes the scene rate factor.
 const RATE_SCENE: u8 = 28;
 /// Record byte +0x48 that takes the scene rate factor.
-const RATE_RECORD_KIND: WhiteBalance = WhiteBalance(7);
+const RATE_RECORD_KIND: u8 = 7;
 const BANDS: usize = 4;
 
 /// Image 4's lens services the target selection reads.
@@ -102,7 +102,7 @@ pub fn target_selection(ports: &mut (impl Properties + ProfileAccess + ImageRepo
     let [first, upper] = stock::band_bounds(band).map(|id| settings::word(ports, id));
     let lower = first.min(upper);
     let rate = ports.geometry_value(query.position, query.lens_reference, query.control, query.lens_control, query.kind);
-    let scene_rate = ports.profile().header(record, SharedHeaderByte::At31) == RATE_SCENE || ports.profile().read(record, &group_00::WHITE_BALANCE) == RATE_RECORD_KIND;
+    let scene_rate = ports.profile().header(record, SharedHeaderByte::At31) == RATE_SCENE || ports.profile().read::<u8, _>(record, &group_00::WHITE_BALANCE) == RATE_RECORD_KIND;
     if scene_rate {
         factor = ports.property(stock::SCENE_RATE_FACTOR);
     }

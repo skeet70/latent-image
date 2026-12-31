@@ -316,7 +316,7 @@ fn limit_target(ports: &mut (impl LimitPorts + ProfileAccess), record: RecordHan
             threshold: Selection::threshold_of(profile.read(record, &group_00::APERTURE)),
             auxiliary: profile.header(record, SharedHeaderByte::At46) != 0,
         },
-        class: u32::from(profile.read(record, &group_00::DRIVE)),
+        class: u32::from(profile.read::<u8, _>(record, &group_00::DRIVE)),
         reference: lens_reference,
         policy: levels.policy,
         armed: profile.header(record, SharedHeaderByte::At63) != 0,

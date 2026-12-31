@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 
 use xm1_saclac_interface::stock::StockCallbackWord;
 
-use crate::field::{Setting, Value};
+use crate::field::Value;
 use crate::memory::{Location, Memory};
 
 /// A value stored as one unsigned scalar.
@@ -21,50 +21,6 @@ macro_rules! stored_as {
             fn encode(self, into: &mut [u8]) { $to(self).encode(into) }
         }
     )*};
-}
-
-/// Settings stored as one byte; a byte without a name is kept as it is.
-macro_rules! settings {
-    ($($(#[$doc:meta])* $name:ident { $($value:ident = $byte:literal),* $(,)? })*) => {$(
-        $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-        pub struct $name(pub u8);
-
-        impl $name { $(pub const $value: Self = Self($byte);)* }
-
-        impl From<$name> for u32 { fn from(setting: $name) -> Self { Self::from(setting.0) } }
-
-        impl Setting for $name {}
-
-        stored_as! { $name: u8, $name, |setting: $name| setting.0; }
-    )*};
-}
-
-settings! {
-    /// The drive mode.
-    DriveMode { SINGLE = 0, CONTINUOUS = 1, EXPOSURE_BRACKETING = 2, FILM_SIMULATION_BRACKETING = 12, DYNAMIC_RANGE_BRACKETING = 13, ISO_BRACKETING = 14 }
-    /// The files a shot leaves. The menus give 1 to 3; stock writes 4 and 6 for request values no menu gives, and its readers also ask for 7 to 10.
-    ShotFiles { JPEG = 1, RAW = 2, BOTH = 3 }
-    /// The film simulation.
-    FilmSimulation { PROVIA = 0, ASTIA = 1, VELVIA = 3, MONOCHROME = 4, SEPIA = 5 }
-    /// The metering.
-    Metering { MULTI = 0, SPOT = 1, AVERAGE = 2 }
-    /// How the ISO is chosen.
-    IsoChoice { AUTO_6400 = 0, AUTO_3200 = 1, SET_OR_AUTO_1600 = 2, AUTO_800 = 3, AUTO_400 = 4 }
-    /// The white balance.
-    WhiteBalance { AUTO = 0, FINE = 1, SHADE = 2, FLUORESCENT_1 = 3, FLUORESCENT_2 = 4, FLUORESCENT_3 = 5, INCANDESCENT = 6 }
-    /// The aid in manual focus. A reader also asks for 2, which no menu gives.
-    ManualFocusAssist { NONE = 0, PEAKING = 1 }
-    /// The flash mode. A second request word can force 6 or 7, whose meaning no menu shows.
-    FlashMode { AUTO = 0, FORCED = 1, SUPPRESSED = 2, SLOW = 3, REAR = 5 }
-    /// The focus mode.
-    FocusMode { MANUAL = 0, MULTI = 1, AREA = 2, CONTINUOUS = 6 }
-    /// The strength of focus peaking.
-    PeakingLevel { LOW = 0, HIGH = 1 }
-    /// The color setting.
-    ColorSetting { ZERO = 0, PLUS_2 = 2, PLUS_1 = 3, MINUS_1 = 4, MINUS_2 = 5 }
-    /// The noise reduction setting.
-    NoiseReduction { ZERO = 0, MINUS_2 = 1, MINUS_1 = 2, PLUS_1 = 3, PLUS_2 = 4 }
 }
 
 /// Bits 0, 1 and 2 of the word, which the measurement tick tests in that order (0xf328b0,
@@ -167,4 +123,26 @@ stored_as! {
     WindowStatus: u32, WindowStatus, |status: WindowStatus| status.0;
     WindowPosition: u32, WindowPosition::from_word, WindowPosition::word;
     StockCallbackWord: u32, StockCallbackWord, callback_word;
+}
+
+/// A setting's byte in the record. The fields stay plain bytes, so that all of them share one read function.
+macro_rules! settings {
+    ($($(#[$doc:meta])* $name:ident { $($value:ident = $byte:literal),* })*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub struct $name(pub u8);
+
+        impl $name { $(pub const $value: Self = Self($byte);)* }
+    )*};
+}
+
+settings! {
+    /// The drive mode.
+    DriveMode { SINGLE = 0, CONTINUOUS = 1, EXPOSURE_BRACKETING = 2, FILM_SIMULATION_BRACKETING = 12, DYNAMIC_RANGE_BRACKETING = 13, ISO_BRACKETING = 14 }
+    /// The film simulation.
+    FilmSimulation { PROVIA = 0, ASTIA = 1, VELVIA = 3, MONOCHROME = 4, SEPIA = 5 }
+    /// The metering.
+    Metering { MULTI = 0, SPOT = 1, AVERAGE = 2 }
+    /// The flash mode.
+    FlashMode { AUTO = 0, FORCED = 1, SUPPRESSED = 2, SLOW = 3, REAR = 5 }
 }

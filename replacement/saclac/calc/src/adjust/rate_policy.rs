@@ -161,7 +161,7 @@ pub fn policy_flag(ports: &mut (impl Properties + CaptureProfiles), selector_one
 /// Copies the snapshot's current halfwords over its previous ones, for a record with kind byte
 /// +0x34 of 8 to 10 whose snapshot is unlocked (0xfa80f4).
 pub fn rotate_snapshot(ports: &mut impl ProfileStore, record: RecordHandle) {
-    let kind = ports.profile().read(record, &group_00::FILES).0;
+    let kind: u8 = ports.profile().read(record, &group_00::FILES);
     if !(8..=10).contains(&kind) {
         return;
     }

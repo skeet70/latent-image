@@ -3,10 +3,9 @@
 //! records frames unchanged from the snapshot, and settles on the majority of the recording; the
 //! shot keeps the published scene group unless its change detectors find the frame changed.
 
-use xm1_saclac_profile_records::FilmSimulation;
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_interface::RecordHandle;
-use xm1_saclac_profile_records::stock::record::group_00;
+use xm1_saclac_profile_records::{stock::record::group_00, FilmSimulation};
 use xm1_saclac_profile_records::stock::shared::group_27;
 
 use super::detectors::{enabled, filter, frame_record, on_tripod, record_selected, switch, with_landscape, with_person, with_shake_reduction, CaptureChange, CaptureDetector, ChangeDetector, SceneGroup};
@@ -285,7 +284,7 @@ impl SceneRecognition {
         let option = switch(ports, handle, stock::PROMOTION_SWITCH[0]);
         let features = self.evaluation.features;
         let candidate = if option != 0 { with_landscape(ports, handle, &features, found.scene) } else { found.scene };
-        let film = ports.profile().read(handle, &group_00::FILM_SIMULATION);
+        let film = FilmSimulation(ports.profile().read(handle, &group_00::FILM_SIMULATION));
         let mut filtering = switch(ports, handle, stock::PROMOTION) != 0 && !matches!(film, FilmSimulation::MONOCHROME | FilmSimulation::SEPIA) && enabled(ports, candidate);
         if filtering {
             self.ready = true;

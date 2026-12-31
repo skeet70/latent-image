@@ -1,5 +1,5 @@
 use xm1_saclac_profile_records::stock::record::group_00;
-use xm1_saclac_profile_records::{IsoChoice, MeasurementSelection};
+use xm1_saclac_profile_records::MeasurementSelection;
 
 use crate::exposure::fakes::{handle, World};
 use crate::exposure::levels;
@@ -11,7 +11,7 @@ fn world() -> World {
     world.property_word(property::level_step(3), 300);
     world.property_word(property::TARGET_LEVEL, 640);
     world.set(&group_00::ISO_SPEED, 420);
-    world.set(&group_00::ISO_CHOICE, IsoChoice(6));
+    world.set(&group_00::ISO_CHOICE, 6);
     world.level_offsets.insert(1, 100);
     world
 }

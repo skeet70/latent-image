@@ -2,7 +2,7 @@ use std::vec::Vec;
 
 use xm1_saclac_profile_records::stock::record::{group_00, group_05};
 use xm1_saclac_profile_records::stock::shared::group_41;
-use xm1_saclac_profile_records::{Bytes, DriveMode, Index, IntervalTracking, MeasurementSelection, SharedHeaderByte};
+use xm1_saclac_profile_records::{Bytes, Index, IntervalTracking, MeasurementSelection, SharedHeaderByte};
 
 use crate::exposure::fakes::{handle, Headers, World};
 use crate::exposure::ports::{ProfileAccess, Properties, Property};
@@ -176,7 +176,7 @@ fn record_kind_5_takes_the_second_mode_position_and_a_measured_level_clears_the_
     let mut bench = bench();
     bench.world.set(&group_05::AT_016C_168.at(stock::FIRST_POSITION), position_element(7, [1, 0, 0, 0], [1, 1]));
     bench.world.set(&group_05::AT_016C_168.at(stock::SECOND_POSITION), position_element(8, [0, 0, 5, 0], [1, 1]));
-    bench.world.set(&group_00::DRIVE, DriveMode(5));
+    bench.world.set(&group_00::DRIVE, 5);
     bench.world.set(&group_00::ISO_SPEED, 120);
     apply_mode_position(&mut bench, handle());
     assert_eq!(bench.applied, [(8, 5, false)]);

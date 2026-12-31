@@ -1,5 +1,5 @@
 use xm1_saclac_profile_records::stock::record::group_00;
-use xm1_saclac_profile_records::{FlashMode, SharedHeaderByte};
+use xm1_saclac_profile_records::SharedHeaderByte;
 
 use crate::exposure::fakes::{handle, World};
 use crate::exposure::ports::ProfileAccess;
@@ -9,7 +9,7 @@ fn world(kind: u8, style: u8, flags: u16, withheld: bool) -> World {
     world.header(SharedHeaderByte::At31, kind);
     world.header(SharedHeaderByte::At46, 9);
     world.header(SharedHeaderByte::At63, u8::from(withheld));
-    world.set(&group_00::FLASH_MODE, FlashMode(style));
+    world.set(&group_00::FLASH_MODE, style);
     world.set(&group_00::AT_002E, flags);
     world
 }

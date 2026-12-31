@@ -1,4 +1,3 @@
-use xm1_saclac_profile_records::IsoChoice;
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_profile_records::stock::record::group_00;
 use xm1_saclac_profile_records::stock::shared::{group_14, group_27};
@@ -39,7 +38,7 @@ fn world() -> World {
     world.property_word(property::WEIGHT_LIMIT, 1000);
     world.property(property::window(property::WindowSource::Default).0, 50);
     world.property_word(property::level_step(3), 300);
-    world.set(&group_00::ISO_CHOICE, IsoChoice(6));
+    world.set(&group_00::ISO_CHOICE, 6);
     world
 }
 

@@ -22,8 +22,7 @@ pub use handle::{Access, AccessGroup, DeriveRefused, Handle, Scope, Serial, Slot
 pub use image::{Header, RecordImage};
 pub use memory::{Bytes, Location, Memory, RecordIndex};
 pub use values::{
-    CaptureBuffer, ColorSetting, DriveMode, FilmSimulation, FlashMode, FocusMode, IntervalTracking, IsoChoice, ManualFocusAssist, MeasurementSelection, Metering, NoiseReduction, OfferedMeasurements,
-    PeakingLevel, ShotFiles, StatisticsInUse, WhiteBalance, WindowPosition, WindowStatus,
+    CaptureBuffer, DriveMode, FilmSimulation, FlashMode, IntervalTracking, MeasurementSelection, Metering, OfferedMeasurements, StatisticsInUse, WindowPosition, WindowStatus,
 };
 pub use view::{CopyGranule, ProfileRecords, Refusal};
 
