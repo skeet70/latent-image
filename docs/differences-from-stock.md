@@ -207,6 +207,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Two focus drives nothing in the camera orders (`0x76c8f4`, `0x76ca68`) | drive the lens | only call the asker back (`lens_control`) | written |
 | The lens's test target from setting `0xa8` bit 5 (`0x772a8c`), the load test's hooks (`0x742064`, `0x76c428`), its log lines, and the refusal of calls from other tasks | exist | do not exist (`lens_control`) | written |
 | A lens order fails | has a word for each kind of order | keeps one word, `0x95b35c` (`lens_control`) | written |
+| The wait for the lens's pin is over before a movement's order has gone out (seen when the lens's link closes) | tells the asker that the movement is over, and sends the order all the same | tells the asker, and sends no order (`lens_control`) | written |
+| A service command for the lens comes (`0x4215`, `0x4216`, `0x4218` to `0x421a`, `0x421c`, `0x421d`) | carries it out | tells its asker at once that it is over, moves nothing (`lens_control`) | written |
 | The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
 | A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
 | A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
