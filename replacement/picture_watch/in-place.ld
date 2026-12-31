@@ -8,6 +8,7 @@ xm1_stock_current_task = 0x723cb8;
 xm1_next_name_state = 0xf08f00;
 xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
 xm1_picture_watch_busy_uncached = 0x40000000 + 0xf9c728;
+xm1_picture_watch_unsaved_uncached = 0x40000000 + 0xf9c730;
 xm1_picture_watch_saved_uncached = 0x40000000 + 0xf9c72c;
 /* Zero for good, until //replacement/device_reset is linked with it. */
 PROVIDE(xm1_lost_devices = 0xf9c724);
@@ -164,7 +165,7 @@ SECTIONS
   .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) *(.text.*7closing6permit*) *(.text.*3mem6memcpy*) } > OLD_LIVE_VIEW
   .text.old_requested_while_saving : { KEEP(*(.text.xm1_picture_machine_*)) *(.text.*xm1_picture_machine*) } > OLD_REQUESTED_WHILE_SAVING
   .text.old_end : { KEEP(*(.text.xm1_picture_watch_notice)) *(.text.*7picture*8Sequence6remove*) } > OLD_END
-  .text.old_saved_earlier : { *(.text.*xm1_picture_watch7closing*) } > OLD_SAVED_EARLIER
+  .text.old_saved_earlier : { *(.text.*xm1_picture_watch7closing*) *(.text.*5Watch12has_no_place*) } > OLD_SAVED_EARLIER
   .text : { KEEP(*(.text.xm1_picture_watch_receive)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
   .data : { *(.data .data.*) } > PIECE
   .restart : { FILL(0) . += 32; } > RESTART

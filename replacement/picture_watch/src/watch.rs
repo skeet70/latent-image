@@ -87,6 +87,8 @@ pub trait Task {
     fn ask_for_restart(&mut self, restart: Restart);
     /// Whether a full press is refused for the pictures under way.
     fn show_busy(&mut self, busy: bool);
+    /// The pictures taken that are not on the card yet.
+    fn show_unsaved(&mut self, pictures: u32);
     fn count_saved(&mut self);
     /// Its limit for a switch-off that has asked no part yet starts again.
     fn tell_fault_path_of_an_end(&mut self);
@@ -209,6 +211,8 @@ impl Watch {
         self.give_up(now, task);
         if let Some(closing) = &mut self.closing { closing.advance(now, task); }
         task.show_busy(self.sequence.admits() == Err(Refusal::Busy));
+        let not_begun = self.pressed.is_some() || matches!(self.hold, Hold::Until(_) | Hold::Ended);
+        task.show_unsaved(self.sequence.unsaved() + not_begun as u32);
         let held = match self.hold { Hold::Until(until) => Some(until), Hold::None | Hold::Ended | Hold::Overdue => None };
         match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()).into_iter().chain(held).min_by_key(|due| due.left(now)) {
             Some(due) => Wait::For(due.left(now)),

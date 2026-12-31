@@ -66,6 +66,8 @@ extern "C" {
     static mut xm1_picture_watch_restart_uncached: u32;
     /// 1 or 0, for the interface.
     static mut xm1_picture_watch_busy_uncached: u32;
+    /// For the interface, which must not erase meanwhile.
+    static mut xm1_picture_watch_unsaved_uncached: u32;
     /// Pictures saved since the start.
     static mut xm1_picture_watch_saved_uncached: u32;
     /// One byte for each driver, not zero when its device is lost: JPEG decoder, warp, copy engine, still processor. Read
@@ -191,6 +193,7 @@ impl Task for RecordingTask {
     fn answer_power_part(&mut self) { send(RECORDING_TASK, POWER_TASK, POWER_PART_DONE, &[]) }
 
     fn ask_for_restart(&mut self, restart: Restart) { unsafe { write_volatile(&raw mut xm1_picture_watch_restart_uncached, restart as u32) } }
+    fn show_unsaved(&mut self, pictures: u32) { unsafe { write_volatile(&raw mut xm1_picture_watch_unsaved_uncached, pictures) } }
     fn show_busy(&mut self, busy: bool) { unsafe { write_volatile(&raw mut xm1_picture_watch_busy_uncached, busy as u32) } }
     #[cfg(not(xm1_beside_stock_root))]
     fn tell_fault_path_of_an_end(&mut self) {

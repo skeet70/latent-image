@@ -46,7 +46,7 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, next_shot: NextShot, switching_off: bool, half_press_measures: bool, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, saved: u32, ends_told: u32 }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, next_shot: NextShot, switching_off: bool, half_press_measures: bool, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, unsaved: u32, saved: u32, ends_told: u32 }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
@@ -67,6 +67,7 @@ impl Task for Recording {
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
     fn ask_for_restart(&mut self, restart: Restart) { self.restart = Some(restart); }
     fn show_busy(&mut self, busy: bool) { self.busy = busy; }
+    fn show_unsaved(&mut self, pictures: u32) { self.unsaved = pictures; }
     fn count_saved(&mut self) { self.saved += 1; }
     fn tell_fault_path_of_an_end(&mut self) { self.ends_told += 1; }
 }
@@ -75,7 +76,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, next_shot: NextShot::Taken, switching_off: false, half_press_measures: true, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, saved: 0, ends_told: 0 };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, next_shot: NextShot::Taken, switching_off: false, half_press_measures: true, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, unsaved: 0, saved: 0, ends_told: 0 };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -212,6 +213,22 @@ fn the_interface_sees_a_picture_as_busy_until_it_has_ended_or_is_given_up() {
     assert!(!camera.task.busy);
     let lost = Camera::without_file();
     assert_eq!((lost.task.busy, lost.task.saved), (false, 0));
+}
+
+#[test]
+fn the_interface_sees_how_many_pictures_are_not_on_the_card() {
+    let mut camera = pressed_through();
+    assert_eq!(camera.task.unsaved, 1);
+    camera.stock_notices(Notice::Done, HALF);
+    handed_on(&mut camera);
+    up_to_live_view(&mut camera, PICTURE);
+    assert_eq!((camera.task.busy, camera.task.unsaved), (false, 1));
+    up_to_live_view(&mut camera, NEXT);
+    assert_eq!(camera.task.unsaved, 2);
+    for code in [0x136a, 0x9334] { camera.receive(code, &[PICTURE.0]); }
+    assert_eq!(camera.task.unsaved, 1);
+    camera.wait(100_000);
+    assert_eq!((camera.task.restart.is_some(), camera.task.unsaved), (true, 0));
 }
 
 #[test]

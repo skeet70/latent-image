@@ -341,6 +341,9 @@ impl Sequence {
         self.under_way().filter_map(|picture| match picture.phase.outcome() { Outcome::Lost(fault, file) => Some(GivenUp { id: picture.id, fault, file }), Outcome::Goes | Outcome::Ends(_) => None })
     }
 
+    /// Pictures whose files are not closed yet. A lost one does not count.
+    pub fn unsaved(&self) -> u32 { (self.under_way().count() - self.lost().count()) as u32 }
+
     /// Whether only lost pictures are left.
     pub fn is_lost(&self) -> bool { !self.is_at_rest() && self.under_way().all(|picture| matches!(picture.phase.outcome(), Outcome::Lost(..))) }
 
