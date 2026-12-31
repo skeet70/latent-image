@@ -16,8 +16,8 @@ xm1_exception_stock_identity = 0x427b8;
 xm1_exception_stock_try = 0x427d4;
 xm1_exception_stock_release = 0x427fc;
 xm1_exception_stock_log = 0x41668;
-/* witness-spin-vectors */
-xm1_spin_vector_wait = 0xb28020;
+/* vector-wait.ld */
+xm1_spin_vector_wait = 0xb285b8;
 xm1_vector_permit_wait = 0x724b68;
 xm1_vector_permit_signal = 0x724c00;
 xm1_vector_critical_enter = 0x7235d8;
@@ -53,3 +53,4 @@ SECTIONS {
 }
 
 ASSERT(SIZEOF(.forbidden) == 0, "unplaced code or writable data")
+ASSERT(xm1_vector_after_write == 0x459c8, "the journal writer's hook moved (cold-file-service.ld)")

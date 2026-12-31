@@ -1,5 +1,5 @@
 //! What the replays of owned drivers against stock share: guest words, a link's sections and one-word faults.
-use crate::bridge::read;
+use crate::files::read;
 use fujimod_emulator_cpu::{Cpu, Register};
 use std::path::Path;
 

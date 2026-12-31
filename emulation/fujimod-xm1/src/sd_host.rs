@@ -399,11 +399,11 @@ impl Registers {
     }
 }
 
-/// When a declared pull takes the card out: once this many write commands have ended, or in place of the first write command that
-/// touches a range of first sector and count.
+/// When a declared pull takes the card out: once this many write or read commands have ended, or in place of the first write or
+/// read command that touches a range of first sector and count.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum CardPull { AfterWrites(u32), AtWriteIn(u32, u32) }
+pub enum CardPull { AfterWrites(u32), AtWriteIn(u32, u32), AfterReads(u32), AtReadIn(u32, u32) }
 
 pub struct SdHost {
     options: Options,
@@ -478,8 +478,8 @@ impl SdHost {
 
     /// Takes the card out at `pull`. No checkpoint holds the declaration.
     pub fn pull(&mut self, pull: CardPull) -> Result<(), String> {
-        if self.pulled || !self.present()? || matches!(pull, CardPull::AfterWrites(0)) {
-            return Err("a card pull needs a card and a write".into());
+        if self.pulled || !self.present()? || matches!(pull, CardPull::AfterWrites(0) | CardPull::AfterReads(0)) {
+            return Err("a card pull needs a card and a command".into());
         }
         self.pull = Some(pull);
         Ok(())
@@ -855,7 +855,8 @@ impl SdHost {
                 self.preflight_write(*first, &source)?;
             }
         }
-        if let (Some(CardPull::AtWriteIn(low, count)), Data::Sectors { first, count: sectors, write: true }) = (self.pull, &request.data)
+        if let (Some(CardPull::AtWriteIn(low, count)), Data::Sectors { first, count: sectors, write: true })
+            | (Some(CardPull::AtReadIn(low, count)), Data::Sectors { first, count: sectors, write: false }) = (self.pull, &request.data)
             && *first < low.saturating_add(count) && low < first.saturating_add(*sectors) {
             self.pull = None;
             self.pulled = true;
@@ -1027,7 +1028,8 @@ impl SdHost {
         if matches!(request.command, 18 | 25) {
             self.regs.set(6, 0);
         }
-        if let (Some(CardPull::AfterWrites(left)), Data::Sectors { write: true, .. }) = (&mut self.pull, &request.data) {
+        if let (Some(CardPull::AfterWrites(left)), Data::Sectors { write: true, .. })
+            | (Some(CardPull::AfterReads(left)), Data::Sectors { write: false, .. }) = (&mut self.pull, &request.data) {
             *left -= 1;
             if *left == 0 {
                 self.pull = None;
@@ -1815,6 +1817,18 @@ mod tests {
             assert_eq!(rig.command(word, 0), 0x8000);
         }
         assert_eq!(rig.read(0x24, 4) & 1 << 16, 0);
+    }
+
+    #[test]
+    fn a_declared_pull_loses_the_card_after_a_read_or_in_place_of_one() {
+        for (pull, first) in [(CardPull::AfterReads(1), 3), (CardPull::AtReadIn(4, 2), 0x8000)] {
+            let mut rig = Rig::selected();
+            rig.host.pull(pull).unwrap();
+            assert_eq!(rig.read_sector(), first);
+            assert!(rig.host.pulled() && !rig.host.pull_pending());
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.read_sector(), 0x8000);
+        }
     }
 
     #[test]

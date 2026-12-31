@@ -54,7 +54,7 @@ pub struct Notes<const N: usize> {
     changes: u32,
     settled: Option<Tick>,
     deferred: Option<Tick>,
-    /// When the oldest change that is not stored was due first.
+    /// From when a change that is not stored counts as late.
     owed: Option<Tick>,
 }
 
@@ -161,14 +161,19 @@ impl<const N: usize> Notes<N> {
             Urgency::Deferred => (&mut self.deferred, now.after(DEFERRED)),
         };
         *deadline = Some(due);
-        self.owed.get_or_insert(due);
+        self.owed = Some(due);
     }
 
     pub fn due(&self, now: Tick) -> bool {
         [self.settled, self.deferred].into_iter().flatten().any(|deadline| now.reached(deadline))
     }
 
-    /// A change has been due for a minute, whatever holds its write.
+    /// Something is being taken, which holds the write.
+    pub fn capturing(&mut self, now: Tick) {
+        self.owed = self.owed.map(|_| now);
+    }
+
+    /// A change has been due for a minute since the last key and the last picture or clip.
     pub fn overdue(&self, now: Tick) -> bool {
         self.owed.is_some_and(|due| now.reached(due.after(OVERDUE)))
     }

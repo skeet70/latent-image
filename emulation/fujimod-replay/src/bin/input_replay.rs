@@ -3,7 +3,7 @@
 //! `faults` breaks one word at a time of the link, or of stock where there is no link.
 use fujimod_emulator_cpu::{Cpu, Exit, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, state_differences, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, state_differences, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ffi::c_void, path::{Path, PathBuf}, process::ExitCode, ptr::NonNull};
 

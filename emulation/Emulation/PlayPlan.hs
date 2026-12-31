@@ -126,7 +126,9 @@ guardedWindows sampleLog blockBytes =
 -- the enters without a handler itself.
 interruptWindows :: [Window]
 interruptWindows = schedulerWindows ++
-  [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler" ]
+  [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler"
+  -- `closed-requests.ld`'s counts, below KD4a.
+  , Window 0x013eb3f8 24 "CL1 refusal counts: search, network, service, key checks, last request, its caller" ]
 
 -- | KD3b's windows.
 schedulerWindows :: [Window]

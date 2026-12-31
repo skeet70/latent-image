@@ -2876,6 +2876,10 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 `"face_search_ticks": T` in the run document lets the face search end: T ticks after the store of 1 to `0xfff14004` the completion interrupt, stock's number 63 on line 47, is raised at the core that made it. The register bank keeps its words, so no face is reported. The time is a choice, not a measurement. `face_search` in the result of `observe-native-run` lists the starts, completions and acknowledgements, and every register read after a completion with its instruction and value. Without the field a search never ends, and stock's brackets and bursts stop after the first picture's sensor frame.
 
+###### Declared turning of portrait photos
+
+`"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh
@@ -2911,8 +2915,8 @@ A still needs a sensor in the run document: `sensor` and `sensor_period_ticks` o
 
 An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `{"hold": [KEY, MILLISECONDS]}`, `{"dial": "left"}` or `"right"` for one click of the sub-command dial, which first lets go of the push that the boot gesture holds, `{"choose": {"row": R, "property": P, "entry": E}}` for a row of the shooting menu, `{"choose-at": {"key": KEY, "property": P, "entry": E}}` for the editor a key opens, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`. The following ones declare a fault or drive the guest from outside:
 
-- `{"card-out": {"after-writes": N}}`: the card is gone once N more write commands have ended. `{"card-out": {"at-write-in": [FIRST, COUNT]}}`: in place of the first write command that touches those sectors. Its detect pad follows within 1 ms. `"card-in"` puts the same card back. `card-changes` is written either way.
-- `{"drop-interrupts": {"line": L, "count": N}}`: the next N requests of the interrupt line are lost. `lost_interrupts` in the result gives the tick, core and line of each.
+- `{"card-out": {"after-writes": N}}`: the card is gone once N more write commands have ended. `{"card-out": {"at-write-in": [FIRST, COUNT]}}`: in place of the first write command that touches those sectors. `"after-reads"` and `"at-read-in"` do the same for read commands. Its detect pad follows within 1 ms. `"card-in"` puts the same card back. `card-changes` is written either way.
+- `{"drop-interrupts": {"line": L, "count": N}}`: the next N requests of the interrupt line are lost. `lost_interrupts` in the result gives the tick, core and line of each. With a block's completion line this is a request that is never answered: 76 the JPEG decoder, 77 the encoder, 74 the warp, 59 the turning block.
 - `{"call": {"at": ADDRESS, "entry": ADDRESS, "arguments": [...]}}`: the task that next reaches `at` calls the A32 function `entry` once and then goes on at `at` with its own registers. The action ends with the call and gives r0. Choose an `at` that only the wanted task reaches.
 - `{"control-read": {"setup": "c049..."}}`: a USB control request with a data stage to the host, as eight setup bytes. The answer is the data or `refused`.
 - `{"cable-out": {"cause": true}}`: takes the USB cable out; with `cause` the controller also sets bit 46 of its three cause registers. `"stick-usb-channels"`: a started USB DMA channel neither finishes nor stops.

@@ -1,11 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StartupJournal
   (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..), StartupWrap (..)
-  , startupJournal, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
+  , startupJournal, startupAreaJournal, AreaCopy (..), areaCopies, CopyCheck (..), recordedCopies, copyCheck, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
 
 import Control.Monad (forM, unless, when)
-import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON (..), Result (..), ToJSON (..), Value (..), eitherDecodeStrict', fromJSON, object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
 import Data.Int (Int32, Int8)
@@ -23,9 +24,8 @@ import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordK
 import Replacement.FixedImage.Record (crc32)
 import SdBootCard (JournalSlot, readJournalSlots, slotFirstSector)
 
-slotBytes, crcAt, sampleEnd, traceOffset, traceWords, recordsOffset :: Int
+slotBytes, sampleEnd, traceOffset, traceWords, recordsOffset :: Int
 slotBytes = 4096
-crcAt = slotBytes - 4
 sampleEnd = 168
 traceOffset = sampleEnd
 traceWords = 14
@@ -34,6 +34,16 @@ recordsOffset = traceOffset + traceWords * 4 + 32
 seedTag, generationTag :: B.ByteString
 seedTag = "XM1JNL01BOOTJ001"
 generationTag = "XM1JNL01BOOTJ003"
+
+-- | What differs between a record in `xm1trace.bin` and one in the card area (`xm1_trace_wire::journal`).
+data Format = Format { formatTag :: B.ByteString, formatBytes, formatRequests :: Int }
+
+inFile, inArea :: Format
+inFile = Format generationTag slotBytes 24
+inArea = Format "XM1JNL01BOOTJ004" 4032 20
+
+formatCrcAt :: Format -> Int
+formatCrcAt format = formatBytes format - 4
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. In an STB1 block the S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the
@@ -141,31 +151,36 @@ readSlot card slot = do
   unless (B.length bytes == slotBytes) (Left "the card prefix does not contain the whole journal slot")
   pure bytes
 
-validCrc :: B.ByteString -> Bool
-validCrc bytes = wordAt bytes crcAt == crc32 (B.take crcAt bytes)
+validCrc :: Format -> B.ByteString -> Bool
+validCrc format bytes = wordAt bytes crcAt == crc32 (B.take crcAt bytes)
+  where crcAt = formatCrcAt format
 
 emptyPattern :: B.ByteString -> Bool
 emptyPattern bytes = and [B.all (== fromIntegral (0xa0 + index)) (B.take 512 (B.drop (512 * index) bytes))
   | index <- [0 .. 7 :: Int]]
 
-decodeSlot :: M.Map Word16 String -> B.ByteString -> StartupSlot
-decodeSlot sites bytes
-  | B.take 16 bytes == seedTag =
-      if validCrc bytes && wordAt bytes 16 == 1 && B.all (== 0) (B.take (crcAt - 20) (B.drop 20 bytes))
-        then SlotSeed else SlotInvalid "the seed slot's CRC, generation or body differs"
-  | B.take 16 bytes == generationTag = case decodeGeneration sites bytes of
+decodeSlot :: Format -> M.Map Word16 String -> B.ByteString -> StartupSlot
+decodeSlot format sites bytes
+  | B.take 16 bytes == seedTag = case wordAt bytes 16 of
+      _ | not (validCrc format bytes && B.all (== 0) (B.take (formatCrcAt format - 20) (B.drop 20 bytes))) -> seedDiffers
+      1 -> SlotSeed
+      0 | formatTag format /= generationTag -> SlotEmpty
+      _ -> seedDiffers
+  | B.take 16 bytes == formatTag format = case decodeGeneration format sites bytes of
       Right generation -> SlotGeneration generation
       Left reason -> SlotInvalid reason
   | emptyPattern bytes = SlotEmpty
-  | otherwise = SlotInvalid ("the tag " ++ show (B.take 16 bytes) ++ " is neither the seed nor BOOTJ003")
+  | otherwise = SlotInvalid ("the tag " ++ show (B.take 16 bytes) ++ " is neither the seed nor " ++ map (toEnum . fromEnum) (B.unpack (B.drop 8 (formatTag format))))
+  where seedDiffers = SlotInvalid "the seed slot's CRC, generation or body differs"
 
-decodeGeneration :: M.Map Word16 String -> B.ByteString -> Either String StartupGeneration
-decodeGeneration sites bytes = do
-  let generation = wordAt bytes 16
+decodeGeneration :: Format -> M.Map Word16 String -> B.ByteString -> Either String StartupGeneration
+decodeGeneration format sites bytes = do
+  let crcAt = formatCrcAt format
+      generation = wordAt bytes 16
       build = wordAt bytes 20
-  unless (validCrc bytes) (Left "the generation's CRC differs")
+  unless (validCrc format bytes) (Left "the generation's CRC differs")
   unless (generation >= 2 && generation <= 5) (Left ("generation " ++ show generation ++ " is not a journal generation"))
-  (ring, wrap, stateAt) <- decodeRing sites bytes
+  (ring, wrap, stateAt) <- decodeRing format sites bytes
   unless (stateAt + stateMinimumBytes <= crcAt && wordAt bytes stateAt `elem` [0x31425453, stateTableMagic])
     (Left "the startup-state block is absent or leaves the slot")
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
@@ -175,8 +190,8 @@ decodeGeneration sites bytes = do
   pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application trace ring wrap
     (map (wordAt bytes) [stateAt, stateAt + 4 .. crcAt - 4]))
 
-decodeRing :: M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap, Int)
-decodeRing sites bytes = do
+decodeRing :: Format -> M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap, Int)
+decodeRing format sites bytes = do
   let ringHeader = traceOffset + traceWords * 4
       recordSize = wordAt bytes ringHeader
       capacity = wordAt bytes (ringHeader + 4)
@@ -189,7 +204,7 @@ decodeRing sites bytes = do
       wrapFirst = wordAt bytes (wrapOffset + 8)
       wrapWritten = wordAt bytes (wrapOffset + 12)
       summary = wrapOffset + 16 + fromIntegral wrapCapacity * recordBytes
-      summaryEnd = summary + 8 + 24 * 16 + 64 * 12
+      summaryEnd = summary + 8 + formatRequests format * 16 + 64 * 12
   unless (recordSize == fromIntegral recordBytes) (Left "the ring record size differs")
   unless (capacity > 0 && capacity <= 512) (Left "the ring capacity leaves the slot")
   unless (stored <= capacity) (Left "the ring stores more records than its capacity")
@@ -197,7 +212,7 @@ decodeRing sites bytes = do
   unless (wrapCapacity > 0 && wrapCapacity <= 512) (Left "the wrapping ring's capacity leaves the slot")
   unless (wrapFirst <= wrapWritten && wrapWritten - wrapFirst <= wrapCapacity)
     (Left "the wrapping ring's first sequence or count leaves its capacity")
-  unless (summaryEnd + 16 <= crcAt) (Left "the ring summary leaves the slot")
+  unless (summaryEnd + 16 <= formatCrcAt format) (Left "the ring summary leaves the slot")
   let stack@(_, stackBytes, _, untouched) =
         (wordAt bytes summaryEnd, wordAt bytes (summaryEnd + 4), wordAt bytes (summaryEnd + 8), wordAt bytes (summaryEnd + 12))
   unless (untouched <= stackBytes) (Left "the stack's untouched bytes exceed its size")
@@ -214,7 +229,7 @@ decodeRing sites bytes = do
       Just _ -> pure (wrapFirst + fromIntegral index, record)
   let requestCount = fromIntegral (wordAt bytes summary)
       retainedCount = fromIntegral (wordAt bytes (summary + 4))
-  unless (requestCount <= 24 && retainedCount <= 64) (Left "the ring summary counts leave their table")
+  unless (requestCount <= formatRequests format && retainedCount <= 64) (Left "the ring summary counts leave their table")
   let resolution = D.emptyResolution { D.resolutionSites = sites }
       events = [toJSON (D.typedEvent resolution 0 "journal" (fromIntegral index) True record) | (index, record) <- records]
       wrapEvents = [(fromIntegral index, toJSON (D.typedEvent resolution 0 "wrap" (fromIntegral index) True record))
@@ -252,10 +267,78 @@ statusName generation = "generation-" ++ show generation
 -- | The newest valid generation @n@ in its slot with @n-1@ valid in the other, or a torn newest
 -- slot, or inconsistent.
 startupSlots :: M.Map Word16 String -> B.ByteString -> B.ByteString -> StartupRecovery
-startupSlots sites first second = result
+startupSlots sites first second = recoverSlots (decodeSlot inFile sites first) (decodeSlot inFile sites second)
+
+-- | The journal in the card area, from its slots' records ('CardArea.journalRecords').
+startupAreaJournal :: M.Map Word16 String -> (Maybe B.ByteString, Maybe B.ByteString) -> StartupRecovery
+startupAreaJournal sites (first, second) = recoverSlots (slot first) (slot second)
+  where slot = maybe (SlotInvalid "a sector is not ours") (decodeSlot inArea sites)
+
+-- | How a slot in the card area stands to the file's: images from the journal's copy on write each generation to both.
+data AreaCopy = CopyEqual | CopyMissing | CopyDiffers | CopyForeign deriving (Eq, Show)
+
+-- | The slots' copies, A then B, from the file's slots and the area's records.
+areaCopies :: (B.ByteString, B.ByteString) -> (Maybe B.ByteString, Maybe B.ByteString) -> [AreaCopy]
+areaCopies (fileA, fileB) (areaA, areaB) = [copyOf 1 fileA areaA, copyOf 0 fileB areaB]
   where
-    slotA = decodeSlot sites first
-    slotB = decodeSlot sites second
+    copyOf word file record = case record of
+      Nothing -> CopyForeign
+      Just bytes
+        | B.take 16 file /= generationTag -> if bytes == seedOf word then CopyEqual else CopyDiffers
+        | bytes == areaRecordOf file -> CopyEqual
+        | bytes == seedOf word -> CopyMissing
+        | otherwise -> CopyDiffers
+    seedOf word = sealed (seedTag <> B.singleton word <> B.replicate (formatCrcAt inArea - 17) 0)
+
+-- | What the newest record says of the copies before it: the generations written, and the one that ended them with its cause.
+recordedCopies :: StartupGeneration -> Maybe ([Word32], Maybe (Word32, String))
+recordedCopies newest = case stateJson (generationState newest) of
+  Object state | Just (Object record) <- KM.lookup "journal_copies" state -> do
+    written <- field "written" record
+    ended <- field "ended_at" record
+    cause <- field "ended_by" record
+    pure (written, (\n -> (n, cause)) <$> ended)
+  _ -> Nothing
+  where
+    field name record = KM.lookup name record >>= \value -> case fromJSON value of { Success one -> Just one; Error _ -> Nothing }
+
+-- | A generation up to the newest, what the newest record says of its copy, and what the area holds of it.
+data CopyCheck = CopyCheck { checkedGeneration :: Word32, checkedRecord, checkedSectors :: String } deriving (Eq, Show)
+
+instance ToJSON CopyCheck where
+  toJSON check = object ["generation" .= checkedGeneration check, "recorded" .= checkedRecord check, "sectors" .= checkedSectors check]
+
+-- | From the file's journal, the area's, and the slots' copies. The newest generation's own copy is made after its record.
+copyCheck :: ([Word32], Maybe (Word32, String)) -> Word32 -> StartupRecovery -> StartupRecovery -> [AreaCopy] -> [CopyCheck]
+copyCheck (written, ended) newest file area copies' = [CopyCheck n (recorded n) (sectors n) | n <- [2 .. newest]]
+  where
+    recorded n
+      | n == newest = "not in the record"
+      | n `elem` written = "written"
+      | Just (at, cause) <- ended, at == n = cause
+      | otherwise = "not tried"
+    sectors n = case slotOf n area of
+      SlotInvalid _ -> "unreadable"
+      SlotGeneration held
+        | generationNumber held > n -> "overwritten"
+        | generationNumber held == n, not (fileHolds n) || copies' !! (if even n then 1 else 0) == CopyEqual -> "equal"
+      _ -> "differs"
+    fileHolds n = case slotOf n file of { SlotGeneration held -> generationNumber held == n; _ -> False }
+    slotOf n = if even n then recoverySlotB else recoverySlotA
+
+-- | The record the camera derives for the area: the file's without the summary's last bytes.
+areaRecordOf :: B.ByteString -> B.ByteString
+areaRecordOf file = sealed (formatTag inArea <> B.drop 16 (B.take gapAt file) <> B.take (slotBytes - 4 - gapEnd) (B.drop gapEnd file))
+  where
+    gapEnd = recordsOffset + 52 * recordBytes + 16 + 7 * recordBytes + 8 + formatRequests inFile * 16 + 64 * 12
+    gapAt = gapEnd - (formatBytes inFile - formatBytes inArea)
+
+sealed :: B.ByteString -> B.ByteString
+sealed body = body <> B.pack [fromIntegral (crc32 body `shiftR` (8 * i)) | i <- [0 .. 3]]
+
+recoverSlots :: StartupSlot -> StartupSlot -> StartupRecovery
+recoverSlots slotA slotB = result
+  where
     result = case (slotA, slotB) of
       (SlotSeed, SlotEmpty) -> known "seed" 1 Nothing
       (SlotSeed, SlotGeneration generation) | generationNumber generation == 2 ->
@@ -357,7 +440,7 @@ stateJson block = object (
   ++ ["semaphore" .= semaphoreJson | holds semaphoreStateBytes]
   ++ ["flag" .= flagJson | holds flagStateBytes]
   ++ ["helper" .= helperJson | holds helperStateBytes]
-  ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
+  ++ ["own_first" .= (if table && null (inTable "own_first") then absent else ownFirstJson) | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
   ++ ["exception_words" .= exceptionJson (rowsWords p) | p <- inTable "exception_words"]
@@ -371,6 +454,9 @@ stateJson block = object (
   ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
   ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
   ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"]
+  ++ ["journal_copies" .= copiesJson (pageWord p 0) (pageWord p 4) | p <- inTable "journal_copies"]
+  ++ ["vectors" .= vectorsJson (pageWord p) | p <- inTable "vectors"]
+  ++ ["helper_check" .= absent | table, null (inTable "helper_check")]
   ++ [field | p <- inTable "helper_check", let word = C.checkWord (pageWord p 0), field <-
        [ "helper_check" .= object ["core0" .= checkHalf (C.checkCore0 word), "core1" .= checkHalf (C.checkCore1 word)]
        , "thumb_probe" .= maybe ("not run" :: String) (\passed -> if passed then "passed" else "failed") (C.checkThumb word) ]])
@@ -378,6 +464,8 @@ stateJson block = object (
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
     table = at 0 == stateTableMagic
+    -- The row's words may still be in the camera's memory.
+    absent = toJSON ("not in the journal" :: String)
     holds bytes = table || length block >= bytes `div` 4
     (gateChannelsAt, lastErrorAt, namedAt, gateWaitsAt, criticalAt) =
       if table then (0x370, 0x378, 0x37c, 0x39c, 0x3ec) else (0x3b0, 0x3b8, 0x400, 0x420, 0x550)
@@ -842,3 +930,31 @@ loadJournalSites :: FilePath -> IO (M.Map Word16 String)
 loadJournalSites path = do
   SiteTable rows <- either fail pure . eitherDecodeStrict' =<< B.readFile path
   pure (M.fromList [(site, name) | SiteRow site name <- rows])
+
+-- | `xm1_trace_wire::journal_area_progress`: the generations before this one, as the card area took them.
+-- | `xm1_trace_wire::vector_progress`, by the byte offset of its words.
+vectorsJson :: (Word32 -> Word32) -> Value
+vectorsJson word = object
+  [ "step" .= fromMaybe ("unknown " ++ show (word 0)) (lookup (word 0) steps)
+  , "core0" .= reached (word 4), "core1" .= reached (word 8), "it_returns" .= word 12 ]
+  where
+    steps = [(0, "not armed"), (1, "core 1 armed"), (2, "core 1 asked"), (3, "core 0 switched"), (4, "no worker of core 1 took the switch")]
+    stages = [(0, "none"), (1, "entered"), (2, "lock claimed"), (3, "handler returned"), (4, "exit reached")] :: [(Word32, String)]
+    reached 0 = object ["switched" .= False]
+    reached value = object ["switched" .= True, "stage" .= fromMaybe "unknown" (lookup (value .&. 0xf) stages)
+      , "depth" .= (value `shiftR` 4 .&. 0xf), "first_ended" .= (value .&. 0x100 == 0)]
+
+copiesJson :: Word32 -> Word32 -> Value
+copiesJson copies' failure = object
+  [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n]
+  , "ended_at" .= if failure == 0 then Nothing else Just generation
+  , "ended_by" .= if failure == 0 then "none" else "generation " ++ show generation ++ ", " ++ step ++ ": " ++ cause ]
+  where
+    generation = failure `shiftR` 8 .&. 0xff
+    status = failure `shiftR` 16 .&. 0x7fff
+    cause | not (testBit failure 31) = "not as expected, or four failed tries"
+          | status == 0 = "the volume changed"
+          | status == 0x4000 = "took longer than 2 s, may have failed"
+          | status .&. 0x7fc0 == 0x4000 = "took longer than 2 s, transfer status 0x" ++ showHex (status .&. 0x3f) ""
+          | otherwise = "transfer status 0x" ++ showHex status ""
+    step = case failure .&. 0xff of { 1 -> "sector 0"; 2 -> "marker"; 3 -> "the slot to write"; 4 -> "the file's record"; 5 -> "write"; other -> "step " ++ show other }
