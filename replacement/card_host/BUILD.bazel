@@ -9,7 +9,7 @@ _VARIANTS = {
 }
 
 [xm1_rust_staticlib(
-    name = "card-read-rust" + suffix,
+    name = "card-host-rust" + suffix,
     src = "src/lib.rs",
     crate_name = "xm1_card_host",
     rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
@@ -20,13 +20,16 @@ _VARIANTS = {
     rustc_flags = ["-C", "overflow-checks=off"] + flags,
 ) for suffix, flags in _VARIANTS.items()]
 
-# `stage-root-telemetry cold-card-read` places it.
+# `stage-root-telemetry cold-card-write` places it over the frozen link of the read alone.
 [xm1_rust_elf(
-    name = "card-read-image" + suffix,
-    rust_staticlib = ":card-read-rust" + suffix,
-    asm_srcs = ["entry.S"],
+    name = "card-host-image" + suffix,
+    rust_staticlib = ":card-host-rust" + suffix,
+    asm_srcs = [
+        "entry.S",
+        "entry-write.S",
+    ],
     entry = "card_entry_read",
-    link_script = "card-read.ld",
+    link_script = "card-host.ld",
     extra_ldflags = ["-Wl,--gc-sections"],
 ) for suffix in _VARIANTS]
 

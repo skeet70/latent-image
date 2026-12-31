@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::{exposure::ports::Placement, scene_recognition::SceneRecognition};
 use xm1_saclac_controllers::{children::{ChildOutcome, ChildRequest, Children}, layers::*, live_profile::{self, ConfigurationSource, ConfigurationValues, LiveProfile}, live_statistics_profile, replies::{Replies, ReplyCommand, Values}, s1_statistics_profile};
@@ -22,7 +22,6 @@ pub struct Layers<'a, M, R, E, P, I, T, S, X, A, C, D> {
     pub placement: &'a InPlaceCell<A>,
     pub shot: &'a InPlaceCell<ShotPorts<S, X>>,
     pub live_profile: &'a InPlaceCell<LiveProfile>,
-    pub live_record: &'a Cell<RecordHandle>,
     pub result_address: SharedAddress,
     pub extent: WindowExtent,
     pub children: &'a mut C,
@@ -75,7 +74,7 @@ services!(ProfileRecord {
     fn changed(&mut self, record: RecordHandle, change: Change) -> bool;
     fn read_block(&mut self, record: RecordHandle, block: Block, out: &mut [u32]);
     fn write_block(&mut self, record: RecordHandle, block: Block, words: &[u32]);
-    fn clear_selection(&mut self, record: RecordHandle);
+    fn mark_applied(&mut self, record: RecordHandle, profile: AppliedProfile);
     fn select_descriptor(&mut self, record: RecordHandle, descriptor: u32);
     fn set_descriptor_pair(&mut self, record: RecordHandle, first: u32, second: u32);
     fn notify_selection_owner(&mut self, record: RecordHandle);
@@ -279,7 +278,7 @@ implement!(s1_statistics_profile::Layers {
     fn parameters(&mut self) -> &mut Self { self }
     fn lens(&mut self) -> &mut Self { self }
     fn curve(&mut self) -> &mut Self { self }
-    fn live_statistics_record(&mut self) -> RecordHandle { self.live_record.get() }
+    fn live_statistics_record(&mut self) -> RecordHandle { self.services.borrow().live_record }
     fn report_results(&mut self, open: bool) { self.delivery.report_results(open); }
     fn lens_option(&mut self, record: RecordHandle) {
         let machine = {

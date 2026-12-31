@@ -19,7 +19,7 @@ exports_files([
 haskell_library(
     name = "evidence-record-lib",
     srcs = ["EvidenceRecord.hs"],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         "//host:aeson",
         "//host:base",

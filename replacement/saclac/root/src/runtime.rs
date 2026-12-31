@@ -90,7 +90,7 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
         let mut delivery = self.delivery.borrow_mut();
         let mut layers = Layers {
             services: self.services, geometry: self.geometry, recognition: self.recognition, placement: self.placement, shot: self.shot_ports,
-            live_profile: &self.profiles.live, live_record: &self.profiles.live_record, result_address: self.results,
+            live_profile: &self.profiles.live, result_address: self.results,
             extent: if branch == Branch::S1 { WindowExtent::S1 } else { WindowExtent::Live },
             children: &mut children, delivery: &mut *delivery,
         };

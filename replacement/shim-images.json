@@ -425,14 +425,14 @@
       "expected_sha256": "f0c516cd17fdfc21f30e43e7cdb1b611d1171071cfefc30acbfe6d73ca4467d9"
     },
     {
-      "id": "//replacement/card_host:card-read-image",
-      "elf": "replacement/card_host/card-read-image.elf",
+      "id": "//replacement/card_host:card-host-image",
+      "elf": "replacement/card_host/card-host-image.elf",
       "units": [
         "card_host"
       ],
       "classification": "production",
       "contracts": [
-        "replacement/card_host/card-read.ld"
+        "replacement/card_host/card-host.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -446,9 +446,10 @@
         "card_detach_interrupt",
         "card_set_events",
         "card_sleep",
+        "card_task_priority",
         "card_wait_events"
       ],
-      "expected_sha256": "9b98b19744c1332e5daef324b9f7c024e0585f1ac0564c0bf2699ddb7664dbbe"
+      "expected_sha256": "bc7f52f91455106d518239eb1f24e82cb371c2ff7bb0fbd92b37c3e76eb52153"
     },
     {
       "id": "//replacement/completion_delay:completion-delay-image",

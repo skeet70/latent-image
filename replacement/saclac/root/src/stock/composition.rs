@@ -30,7 +30,7 @@ const _: () = {
     }
 
     check_cell::<Shot>(9540);
-    check_cell::<Services<Guest, StockMemory, Stock, Peer>>(2812);
+    check_cell::<Services<Guest, StockMemory, Stock, Peer>>(2816);
     check_cell::<xm1_saclac_calc::exposure::context::ExposureContext>(6572);
     check_cell::<crate::measurement_runtime::MeasurementRuntime<'static, Guest, StockMemory, Stock, Peer, Isp, StockTables, ShotMemory, External>>(10888);
 };

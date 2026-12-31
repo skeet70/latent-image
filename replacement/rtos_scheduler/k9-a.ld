@@ -8,7 +8,7 @@ MEMORY {
   lists (rx) : ORIGIN = 0x43c48, LENGTH = 0x1d0
   prepare (rx) : ORIGIN = 0x43f70, LENGTH = 0x2c
   tail (rx) : ORIGIN = 0x44018, LENGTH = 0x19c
-  bank (rx) : ORIGIN = 0xb26000, LENGTH = 0x1000
+  bank (rx) : ORIGIN = 0xb26000, LENGTH = 0x800
 }
 
 xm1_rtos_scheduler_stock_raise_irq = 0x433e4;
@@ -77,5 +77,5 @@ ASSERT(xm1_rtos_scheduler_notify == 0x44018, "notify entry moved")
 ASSERT(__notify_body_end <= 0x44044, "notify body exceeds its stock extent")
 ASSERT(xm1_k9_veneer_requeue == 0x44044, "requeue veneer moved")
 ASSERT(xm1_k9_veneer_rotate == 0x44134, "rotate veneer moved")
-ASSERT(__k9_bank_end <= 0xb27000, "the K9 bank body leaves its run")
+ASSERT(__k9_bank_end <= 0xb26800, "the K9 bank body leaves its run")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data present")

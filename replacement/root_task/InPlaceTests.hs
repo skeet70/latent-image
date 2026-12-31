@@ -146,7 +146,7 @@ main = do
       placed <- concat <$> mapM linkSpins [numbering, playback, card]
       check ("numbering, playback or the sector read spins: " ++ show placed) (null placed)
       read' <- B.readFile card >>= either fail pure . E.parseElf
-      (spans, occupied) <- either fail pure (cardReadPlaced (B.replicate 0x100000 0) read')
+      (spans, occupied) <- either fail pure (cardWithWritePlaced (B.replicate 0x100000 0) read')
       check "the sector read's code lies in its extents and traps fill the rest" (and
         [ B.take 4 (B.drop (fromIntegral (at - placedStart s)) (placedOwned s)) == code [0xe7f0def0]
         | s <- spans, at <- [placedStart s, placedStart s + 4 .. placedStart s + fromIntegral (B.length (placedOwned s)) - 4]

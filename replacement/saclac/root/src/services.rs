@@ -27,6 +27,8 @@ pub struct Services<M, R, E, P> {
     pub(crate) pipeline: crate::shot_platform::PipelineState,
     /// Router-owned publication read synchronously by Shot while the S1 router is borrowed.
     pub(crate) s1_waiting: xm1_saclac_controllers::s1::Waiting,
+    /// The record of live view's latest controller event (stock's `0x16be01c`, written by `0xf30808`).
+    pub(crate) live_record: RecordHandle,
 }
 
 #[cfg(target_arch = "arm")]
@@ -36,12 +38,12 @@ impl<P> Services<xm1_saclac_shared::stock::Guest, xm1_saclac_profile_records::st
     pub(crate) unsafe fn initialize(slot: &mut core::mem::MaybeUninit<Self>, peers: impl FnOnce(&mut core::mem::MaybeUninit<P>),
         round_callbacks: crate::round_services::Callbacks,
     ) {
-        let _ = |value: &Self| { let Self { machine: _, stock: _, commands: _, records: _, entries: _, peers: _, acquisition: _, search: _, round_callbacks: _, pipeline: crate::shot_platform::PipelineState { restart: _, frame: _ }, s1_waiting: xm1_saclac_controllers::s1::Waiting { shot: _, capture: _, bridge: _, release: _ } } = value; };
+        let _ = |value: &Self| { let Self { machine: _, stock: _, commands: _, records: _, entries: _, peers: _, acquisition: _, search: _, round_callbacks: _, pipeline: crate::shot_platform::PipelineState { restart: _, frame: _ }, s1_waiting: xm1_saclac_controllers::s1::Waiting { shot: _, capture: _, bridge: _, release: _ }, live_record: _ } = value; };
         use xm1_saclac_profile_records::stock::{Stock as Entries, StockMemory};
         use xm1_saclac_shared::{place_field, place_fields, stock::Guest};
         unsafe {
             place_fields!(slot; machine = Guest, stock = Stock::new(Guest), commands = Commands::new(Stock::new(Guest)),
-                records = ProfileRecords::new(StockMemory), entries = Entries, round_callbacks = Some(round_callbacks));
+                records = ProfileRecords::new(StockMemory), entries = Entries, round_callbacks = Some(round_callbacks), live_record = NO_HANDLE);
             peers(place_field!(slot, peers));
             crate::acquisition::AcquisitionState::initialize(place_field!(slot, acquisition));
             xm1_saclac_search_bindings::State::initialize(place_field!(slot, search));
@@ -66,6 +68,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
             round_callbacks: None,
             pipeline: crate::shot_platform::PipelineState::default(),
             s1_waiting: xm1_saclac_controllers::s1::Waiting::default(),
+            live_record: NO_HANDLE,
         }
     }
 

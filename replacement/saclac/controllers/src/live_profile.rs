@@ -4,7 +4,7 @@
 //! requests, the conditions the controller branches on and the effects it asks for.
 
 use crate::layers::{
-    clear_words, Block, Change, Configuration, DisplayRecords, Field, Geometry, GeometryCheck, GeometryFlag, GeometryValue,
+    AppliedProfile, clear_words, Block, Change, Configuration, DisplayRecords, Field, Geometry, GeometryCheck, GeometryFlag, GeometryValue,
     LensControl, MirrorSources, Pipeline, ProfileRecord, RecordChannel, RecordMode, SharedHelpers,
 };
 use crate::live_view::{
@@ -287,13 +287,13 @@ impl LiveProfile {
         match command.kind {
             K::Command02 => {
                 self.primary_applied = true;
-                select(record, word(parameters, 2), layers);
+                select(record, AppliedProfile::Primary, word(parameters, 2), layers);
                 self.selection_mode = crate::live_mirror::primary(record, layers);
                 Application::Applied
             }
             K::Command03 => {
                 self.primary_applied = false;
-                select(record, word(parameters, 3), layers);
+                select(record, AppliedProfile::Secondary, word(parameters, 3), layers);
                 Application::Applied
             }
             K::Autofocus => crate::live_autofocus::apply(self, parameters, record, layers),
@@ -609,9 +609,9 @@ fn notify_selection(record: RecordHandle, layers: &mut impl Layers) {
     layers.geometry().reset_selection();
 }
 
-/// Clears the selection a profile command replaces and selects its descriptor.
-fn select(record: RecordHandle, descriptor: u32, layers: &mut impl Layers) {
-    layers.profile().clear_selection(record);
+/// Records which profile command applies and selects its descriptor.
+fn select(record: RecordHandle, profile: AppliedProfile, descriptor: u32, layers: &mut impl Layers) {
+    layers.profile().mark_applied(record, profile);
     if descriptor != u32::MAX { layers.profile().select_descriptor(record, descriptor); }
 }
 

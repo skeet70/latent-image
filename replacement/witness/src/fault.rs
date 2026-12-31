@@ -24,7 +24,7 @@ const _: () = assert!(core1::FAULT_STEP - core1::FAULT_FRAME == FRAME_TO_STEP &&
 const FRAME_R0: u32 = 0x00;
 const FRAME_R1: u32 = 0x04;
 const FRAME_SPSR: u32 = 0x34;
-const FRAME_PC: u32 = 0x3c;
+pub(crate) const FRAME_PC: u32 = 0x3c;
 const SPSR_THUMB: u32 = 1 << 5;
 /// The shared panic's `svc`, condition always.
 pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;

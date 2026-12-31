@@ -107,6 +107,14 @@ pub struct RunDocument {
     /// Ticks one turn of a picture takes in the block at `0xfff6f000`. Without it the block is absent.
     #[serde(default)]
     image_turn_ticks: Option<u64>,
+    /// The input of the sensor's supply pin, which stock reads at `0x1003020`, follows the driven level: an assumption from this
+    /// use, which no camera has shown. With it stock switches the sensor off for playback, and a half press in SR+ hangs
+    /// in the emulator. Without it the input reads 0, and stock switches the sensor on again at each start.
+    #[serde(default)]
+    sensor_supply_reads_back: bool,
+    /// A lens that answers on the lens port. Without it the port has the plan's own model.
+    #[serde(default)]
+    x_mount_lens: Option<crate::x_mount::Options>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -322,6 +330,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     }
     crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
     crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
+    crate::x_mount::install(&mut devices, &mut nodes, document.x_mount_lens.as_ref(), &document.gpio.0, &built.resources, &built.core_interrupts)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     // The catalog's peripheral list for this chip lacks the page.
@@ -359,9 +368,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         let old = cpu.coprocessor(register, None)?;
         cpu.coprocessor(register, Some(old | write.set_bits))?;
     }
-    // Stock reads the pin's input at 0x1003020 to learn whether the sensor has its supply. That it follows the driven level is
-    // an assumption from this use; no camera has shown it.
-    built.resources.pads(&document.gpio.0)?.feed_back(SENSOR_SUPPLY)?;
+    if document.sensor_supply_reads_back { built.resources.pads(&document.gpio.0)?.feed_back(SENSOR_SUPPLY)?; }
     Ok(Session {
         definition: serde_json::Value::Null,
         board,
@@ -379,10 +386,12 @@ mod tests {
     use super::*;
     use fujimod_emulator_devices::{Device, exr2::gpio::Gpio};
 
-    fn session(rom: &[u8]) -> Session {
+    fn session(rom: &[u8]) -> Session { session_of(include_bytes!("../data/xm1-150.json"), rom) }
+
+    fn session_of(document: &[u8], rom: &[u8]) -> Session {
         fujimod_emulator_exr2_board::register_board_builder();
         fujimod_emulator_models::register();
-        let document = RunDocument::parse(include_bytes!("../data/xm1-150.json")).unwrap();
+        let document = RunDocument::parse(document).unwrap();
         let update = ValidatedUpdate(vec![0xff; document.update_flash_offset + 2048]);
         open(&document, &update, rom).unwrap()
     }
@@ -417,15 +426,20 @@ mod tests {
     #[test]
     fn the_sensor_supply_reads_back_as_it_is_driven() {
         const PORT: u64 = 0xfff8_9140;
-        let mut session = session(&[0; 0x4000]);
-        let node = session.node("serial_gpio").unwrap();
-        for (written, read) in [(0x0080_0080, 0x80), (0x0080_0000, 0)] {
-            let input = session.board.device_input::<Gpio, _>(node, |gpio, cx| {
-                gpio.write(cx, PORT, 4, written);
-                Ok(gpio.read(cx, PORT + 0x14, 4))
-            });
-            assert_eq!(input.unwrap() & 0x80, read);
-        }
+        let mut plain: serde_json::Value = serde_json::from_slice(include_bytes!("../data/xm1-150.json")).unwrap();
+        let mut reads = |follows: bool| {
+            plain["sensor_supply_reads_back"] = follows.into();
+            let mut session = session_of(&serde_json::to_vec(&plain).unwrap(), &[0; 0x4000]);
+            let node = session.node("serial_gpio").unwrap();
+            [0x0080_0080, 0x0080_0000].map(|written| {
+                let input = session.board.device_input::<Gpio, _>(node, |gpio, cx| {
+                    gpio.write(cx, PORT, 4, written);
+                    Ok(gpio.read(cx, PORT + 0x14, 4))
+                });
+                input.unwrap() & 0x80
+            })
+        };
+        assert_eq!([reads(true), reads(false)], [[0x80, 0], [0, 0]]);
     }
 
     #[test]

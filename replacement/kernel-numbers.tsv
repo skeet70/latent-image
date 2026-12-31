@@ -107,6 +107,8 @@
 9	timer	3	0xc00	cold-time-services-sd.json	0x69c648
 42	soak	14	0x400	cold-root-image-sd.json	-
 43	saclac	5	0x1000	cold-root-image-sd.json	0xef8c90
+42	soak	14	0x400	cold-root-update-sd.json	-
+43	saclac	5	0x1000	cold-root-update-sd.json	0xef8c90
 60	loader	4	0xc00	root-startup-resident-sd.json	0x73b028
 60	loader	4	0xc00	root-startup-task60-sd.json	0x73b028
 60	loader	4	0xc00	cold-loader-sd.json	0x73b028

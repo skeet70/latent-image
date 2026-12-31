@@ -4,7 +4,7 @@
 use core::num::NonZeroU16;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
 pub struct Sector(pub u32);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SectorCount(pub u32);

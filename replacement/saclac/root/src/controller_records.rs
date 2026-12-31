@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use xm1_saclac_controllers::layers::{Block, Change, Field, LensSlot, ProfileRecord, Restarting};
+use xm1_saclac_controllers::layers::{AppliedProfile, Block, Change, Field, LensSlot, ProfileRecord, Restarting};
 use xm1_saclac_controllers::live_profile::UnknownSender;
 use xm1_saclac_interface::{stock::StockCallbackWord, RecordHandle};
 use xm1_saclac_profile_records::field::Index;
@@ -261,7 +261,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
         }
     }
 
-    fn clear_selection(&mut self, record: RecordHandle) { let _ = self.records.write_shared(record, &s::group_29::AT_079C, 0); }
+    fn mark_applied(&mut self, record: RecordHandle, profile: AppliedProfile) { let _ = self.records.write_shared(record, &s::group_29::AT_079C, u32::from(profile == AppliedProfile::Primary)); }
     fn select_descriptor(&mut self, record: RecordHandle, descriptor: u32) { let _ = self.records.write(record, &r::group_04::AT_0160_4, descriptor); }
     fn set_descriptor_pair(&mut self, record: RecordHandle, first: u32, second: u32) {
         let _ = self.records.write(record, &r::group_04::AT_0164, first);

@@ -20,7 +20,7 @@ filegroup(
         "//replacement/clock_chip:in-place-image.elf",
         "//replacement/clock_chip:in-place-sets-clock-image.elf",
         "//replacement/clocks:in-place-image.elf",
-        "//replacement/card_host:card-read-image.elf",
+        "//replacement/card_host:card-host-image.elf",
         "//replacement/completion_delay:completion-delay-image.elf",
         "//replacement/closed_requests:closed-requests-image.elf",
         "//replacement/critical_pair:critical-pair-image.elf",

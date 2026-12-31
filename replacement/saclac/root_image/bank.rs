@@ -18,6 +18,8 @@ mod task_stack;
 #[path = "../src/c1.rs"]
 #[allow(unsafe_code)]
 mod c1;
+#[allow(unsafe_code)]
+mod switch_off;
 
 /// The first return address on the frame chain outside `core`'s text (`core-text.sh`). A frame is the caller's frame
 /// pointer, then the return address.
@@ -52,6 +54,7 @@ pub(crate) fn fatal<const UNIT: u32>(line: u32) -> ! {
     // `xm1_root_fatal`.
     const { assert!(UNIT < 0x20) }
     unsafe extern "C" { fn xm1_root_fatal(unit: u32, line: u32) -> !; }
+    switch_off::on_panic(fatal::<UNIT> as fn(u32) -> ! as usize, line, false);
     unsafe { xm1_root_fatal(UNIT, line) }
 }
 
@@ -110,6 +113,8 @@ fn record_and_park(site: usize, line: u32) {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let line = info.location().map_or(0, |at| at.line());
-    if !masked_or_handler() { record_and_park(call_into_core(), line); }
+    let (site, parks) = (call_into_core(), !masked_or_handler());
+    switch_off::on_panic(site, line, parks);
+    if parks { record_and_park(site, line); }
     fatal::<{ xm1_witness_panic::Unit::SaclacRoot as u32 }>(line)
 }

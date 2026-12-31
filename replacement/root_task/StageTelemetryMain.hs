@@ -51,6 +51,7 @@ import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
+import qualified Replacement.RootTask.SwitchOff as SwitchOff
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
@@ -3567,6 +3568,25 @@ stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
       pure (occupied, changes))
     bootPath sysPath twinPath
 
+-- | Puts the sector read and write (`//replacement/card_host:card-host-image`) over the read alone and stock's write.
+stageColdCardWrite :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardWrite datPath analysis readPath elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  [readInput, input] <- mapM (H.readRegular 0x100000) [readPath, elfPath]
+  readElf <- checked (E.parseElf readInput)
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardHostPlaced (Settings.stockImage4 stock) readElf elf)
+  let (low, high) = InPlace.cardWriteExtent
+  stageColdChanges "cold-card-write-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input, "read_elf_sha256" .= sha readInput
+    , "runs" .= [object ["name" .= ("card-write" :: String), "start" .= low, "end" .= high]] ]
+    (\parent -> do
+      changes <- placeUnreferenced (\boot -> Settings.cardReadReferences mempty stock boot ++ Settings.cardWriteReferences mempty stock boot) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
+
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
@@ -3843,7 +3863,7 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
-  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (sha flat == RootImage.rootOneLinkDigest) "the link is not ROOT1's"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"
   H.ensure (("root_record", recordAt, 0x44) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
@@ -3950,14 +3970,96 @@ instance FromJSON ChangedSpans where
     rows <- o .: "changed_spans"
     ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
--- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is the pinned Root link's.
+-- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is ROOT1's link's.
 stageRootSoak :: RootImage.SoakPace -> FilePath -> FilePath -> FilePath -> IO ()
 stageRootSoak pace bootPath sysPath prefix = do
   flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
-  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (sha flat == RootImage.rootOneLinkDigest) "the link is not ROOT1's"
   symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
   let symbol name = (\s -> (F.symbolAddress s, F.symbolSize s)) <$> F.lookupSymbol symbols name
   stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart pace symbol flat) bootPath sysPath
+
+-- | Clears the test terminal's flag in the witness's block, so the image runs until the switch. The twin is the parent.
+stageColdTerminalOff :: FilePath -> FilePath -> IO ()
+stageColdTerminalOff bootPath sysPath =
+  stageColdChanges "cold-terminal-off-sd.json" TwinKeepsParent [] (\boot -> do
+    let at = witnessBlock + 0x0c
+        flags = U.word32At boot (fromIntegral at)
+    unless (flags .&. 4 /= 0) (Left "the image has no test terminal armed")
+    pure ([], [Guards.Change at flags (flags .&. complement 4)])) bootPath sysPath bootPath
+
+-- | An image whose start ends in the fault path's test entry (`RootImage.testStart`). The twin is the parent.
+stageColdRootTestStart :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootTestStart prefix bootPath sysPath = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path the test start enters"
+  stageColdChanges "cold-root-test-start-sd.json" TwinKeepsParent ["link_sha256" .= sha flat]
+    (\boot -> (,) [] <$> RootImage.testStart (flat, \name -> F.symbolAddress <$> F.lookupSymbol symbols name) boot) bootPath sysPath bootPath
+
+-- | Replaces the Root link an image holds by the pinned one. The twin is the parent.
+stageColdRootUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
+  old <- rootLink oldPrefix
+  new <- rootLink newPrefix
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha (fst new) == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
+  constants <- checked (snd new "__root_constants_end")
+  shot <- checked (RootImage.shotOf new)
+  limits <- if shot == RootImage.NoShot then pure [] else (\table -> ["shot_limits" .= shotLimits table]) <$> checked (RootImage.shotTable new)
+  let start = RootImage.imageStart
+      loaded = B.take (fromIntegral (constants - start)) (fst new)
+  stageColdChanges "cold-root-update-sd.json" TwinKeepsParent
+    (limits ++ [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
+    , "shot" .= (case shot of RootImage.NoShot -> "none"; RootImage.CameraShot -> "camera"; RootImage.EmulatorShot -> "emulator" :: String)
+    , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ])
+    (\boot -> (\update stock -> ([], update ++ stock)) <$> RootImage.rootUpdate old new boot <*> RootImage.shotChanges shot boot) bootPath sysPath bootPath
+
+shotLimits :: RootImage.ShotTable -> Value
+shotLimits table = object
+  [ "deadline_us" .= (10000 * RootImage.tableTicks table), "movement_us" .= RootImage.tableMovement table, "longest_drive_us" .= RootImage.tableDrive table
+  , "exposure_us" .= RootImage.tableExposure table, "frame_us" .= RootImage.tableFrame table, "following" .= RootImage.tableFollowing table ]
+
+-- | Prints where the image for the camera and its twin with the emulator's shot differ, and refuses any other difference.
+compareShotTwin :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+compareShotTwin bodyPrefix twinPrefix bodyPath twinPath = do
+  body <- rootLink bodyPrefix
+  twin <- rootLink twinPrefix
+  H.ensure (sha (fst body) == RootImage.linkDigest) "the body's link is not the pinned Root image"
+  bodyBoot <- H.readRegular 0x2000000 bodyPath
+  twinBoot <- H.readRegular 0x2000000 twinPath
+  parts <- checked (RootImage.twinDifferences Layout.imageBase body twin bodyBoot twinBoot)
+  held <- checked (RootImage.shotTable body)
+  sent <- checked (RootImage.shotTable twin)
+  L.putStr (encode (object
+    [ "body_ffboot_sha256" .= sha bodyBoot, "twin_ffboot_sha256" .= sha twinBoot
+    , "differences" .= [object ["part" .= name, "start" .= start, "end" .= end] | (name, start, end) <- parts]
+    , "refused_request_bytes" .= RootImage.refusedBytes held sent, "body_limits" .= shotLimits held, "twin_limits" .= shotLimits sent ]) <> "\n")
+
+-- | Prints the words in which start B, the image with the armed test terminal, differs from its image, and refuses a start B
+-- that is not that image with `SwitchOff.armedTerminalChanges`.
+compareTerminalStart :: FilePath -> FilePath -> IO ()
+compareTerminalStart imagePath terminalPath = do
+  image <- H.readRegular 0x2000000 imagePath
+  terminal <- H.readRegular 0x2000000 terminalPath
+  expected <- terminalChanges image >>= applyGuardChanges image
+  let words' = [at | at <- [0, 4 .. fromIntegral (B.length image) - 4], atOffset image at 4 /= atOffset terminal at 4]
+      others = length [() | (a, b) <- B.zip expected terminal, a /= b]
+  H.ensure (B.length image == B.length terminal && others == 0) (show others ++ " bytes of start B are not the image's with the armed terminal")
+  L.putStr (encode (object
+    [ "ffboot_sha256" .= sha image, "terminal_ffboot_sha256" .= sha terminal
+    , "differences" .= [object ["address" .= at, "image" .= U.word32At image (fromIntegral at), "terminal" .= U.word32At terminal (fromIntegral at)] | at <- words'] ]) <> "\n")
+  where terminalChanges image = withControlMarker image <$> checked (SwitchOff.armedTerminalChanges image)
+
+rootLink :: FilePath -> IO (B.ByteString, String -> Either String Word32)
+rootLink prefix = do
+  bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  pure (bytes, \name -> F.symbolAddress <$> F.lookupSymbol symbols name)
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -3983,15 +4085,48 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
+newtype IdleReport = IdleReport [(Word32, Word32, Word32)]
+
+instance FromJSON IdleReport where
+  parseJSON = withObject "idle stage report" $ \o ->
+    IdleReport <$> (o .: "patches" >>= mapM (withObject "patch" (\row -> (,,) <$> row .: "address" <*> row .: "old" <*> row .: "new")))
+
+-- | Puts the path that switches armed outputs off in an image with the K-form witness, or, given the idle stage's report, in
+-- front of that stage. Nothing arms it. The twin is the parent.
+stageColdSwitchOff :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdSwitchOff bootPath sysPath prefix idlePath = do
+  runs <- forM [minBound .. maxBound] $ \part ->
+    (,) part <$> H.readRegular (fromIntegral (SwitchOff.runSpace part)) (prefix ++ "-" ++ SwitchOff.runName part ++ ".bin")
+  idle <- traverse B.readFile idlePath
+  report <- traverse (either H.failH pure . eitherDecodeStrict') idle
+  let linked part = maybe B.empty id (lookup part runs)
+      changes = maybe (SwitchOff.switchOffChanges linked) (\(IdleReport rows) -> SwitchOff.overIdleParkChanges linked rows) report
+  stageColdChanges "cold-switch-off-sd.json" TwinKeepsParent
+    [ "state" .= [object ["start" .= start, "bytes" .= bytes] | (start, bytes) <- SwitchOff.stateBlocks]
+    , "idle_report_sha256" .= fmap sha idle
+    , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ]
+    changes bootPath sysPath bootPath
+
 -- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
-stageColdIdlePark :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdIdlePark bootPath sysPath linkedPath = do
+stageColdIdlePark :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdIdlePark bootPath sysPath linkedPath core1Path = do
   linked <- H.readRegular 0x200 linkedPath
+  core1 <- traverse (H.readRegular 0x40) core1Path
   parent <- sha <$> H.readRegular 0x2000000 bootPath
   name <- checked (maybe (Left "the parent is not one of the frozen images this stage takes") Right (lookup parent [(digest, title) | (title, digest) <- IdlePark.parents]))
   stageColdChanges "cold-idle-park-sd.json" TwinKeepsParent
-    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked]
-    (IdlePark.idleParkChanges linked) bootPath sysPath bootPath
+    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked, "core1_linked_sha256" .= fmap sha core1]
+    (IdlePark.idleParkChanges linked core1) bootPath sysPath bootPath
+
+-- | Fails unless the image holds the last stage as the staged image does.
+checkIdlePark :: FilePath -> FilePath -> IO ()
+checkIdlePark stagedPath imagePath = do
+  staged <- H.readRegular 0x2000000 stagedPath
+  image <- H.readRegular 0x2000000 imagePath
+  changed <- checked (IdlePark.idleParkChanged staged image)
+  let row (at, old, new) = "0x" ++ showHex at ": 0x" ++ showHex old " became 0x" ++ showHex new ""
+  H.ensure (null changed) ("the idle stage is changed at " ++ show (length changed) ++ " words\n" ++ unlines (map row (take 40 changed)))
+  putStrLn ("the idle stage of " ++ sha staged ++ " is intact in " ++ sha image)
 
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
@@ -4032,16 +4167,37 @@ stageColdNandGuardsControl control = stageChangesControl "cold-nand-guards-contr
 stageColdHelperCheckControl :: Check.Control -> FilePath -> FilePath -> IO ()
 stageColdHelperCheckControl control = stageChangesControl "cold-helper-check-control-sd.json" (Check.controlChanges control)
 
+withControlMarker :: B.ByteString -> [Guards.Change] -> [Guards.Change]
+withControlMarker parent = (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0])
+
 stageChangesControl :: FilePath -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> IO ()
 stageChangesControl reportName changesOf bootPath sysPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  changes <- (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0]) <$> checked (changesOf parent)
+  changes <- withControlMarker parent <$> checked (changesOf parent)
   boot <- applyGuardChanges parent changes
   writeColdStage bootPath sys boot [(reportName, object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
     , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
+
+-- | The numbering survey (`//replacement/card_reader:survey`) behind stock's scan of the card. Its other words replace traps.
+stageCardSurvey :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageCardSurvey elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  let entry = 0x719de0
+      sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
+      bodies = filter ((/= entry) . fst) sections
+      new at = fromMaybe 0 (E.wordAt elf at)
+      changes = Guards.Change entry 0xe92d4ff0 (new entry) : [Guards.Change at InPlace.bothTrap (new at) | (low, high) <- bodies, at <- [low, low + 4 .. high - 4]]
+      changesOf boot = case [at | Guards.Change at old _ <- changes, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent holds other code at 0x" ++ showHex at "")
+        [] -> Right changes
+  H.ensure (length bodies + 1 == length sections) "the survey does not enter at stock's scan"
+  stageInPlaceListed (take 1) "cold-card-survey-sd.json"
+    ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
+    changesOf bootPath sysPath twinPath
 
 -- | The checked RT1 with a spin of @loops@ turns between the boot clear and the call after it. The spin uses r12 and the
 -- flags. Its five words take the start of a fill run in loader A.
@@ -4407,10 +4563,12 @@ main = getArgs >>= \args -> case args of
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  ["cold-card-write", dat, analysis, readElf, elf, parentBoot, parentSys, twin] -> stageColdCardWrite dat analysis readElf elf parentBoot parentSys twin
   -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["cold-card-survey", elfPath, parentBoot, parentSys, twinBoot] -> stageCardSurvey elfPath parentBoot parentSys twinBoot
   ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
     elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
     let words' = [ at | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0
@@ -4440,12 +4598,29 @@ main = getArgs >>= \args -> case args of
   "cold-domain-b" : "kd4a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Interrupts loader parentBoot parentSys links
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
-  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores
+  ["cold-switch-off-control", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" (SwitchOff.armedFaultChanges SwitchOff.Shutter) parentBoot parentSys
+  ["cold-switch-off-control", "reset", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" (SwitchOff.armedFaultChanges SwitchOff.MotorReset) parentBoot parentSys
+  ["cold-idle-park-control", "motor-held-lock-reset", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLockReset) parentBoot parentSys
+  ["cold-full-stack-control", "armed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Armed) boot sys
+  ["cold-full-stack-control", "unarmed", boot, sys] -> stageChangesControl "cold-full-stack-control-sd.json" (SwitchOff.fullStackFaultChanges SwitchOff.Unarmed) boot sys
+  ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
+  ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
+  ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
+  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores Nothing
+  ["cold-idle-park", parentBoot, parentSys, stores, core1] -> stageColdIdlePark parentBoot parentSys stores (Just core1)
+  ["idle-park-check", stagedBoot, boot] -> checkIdlePark stagedBoot boot
+  ["cold-idle-park-control", "motor-held-domain-b", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldDomainB) parentBoot parentSys
   ["cold-idle-park-control", "motor-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorFault) parentBoot parentSys
   ["cold-idle-park-control", "drive-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.DriveFault) parentBoot parentSys
   ["cold-idle-park-control", "first-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.FirstStoreFault) parentBoot parentSys
   ["cold-idle-park-control", "last-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.LastStoreFault) parentBoot parentSys
+  ["cold-idle-park-control", "motor-held-lock-armed", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLockArmed) parentBoot parentSys
   ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
+  ["compare-shot-twin", bodyPrefix, twinPrefix, bodyBoot, twinBoot] -> compareShotTwin bodyPrefix twinPrefix bodyBoot twinBoot
+  ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
+  ["compare-terminal-start", boot, terminalBoot] -> compareTerminalStart boot terminalBoot
+  ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
+  ["cold-root-test-start", prefix, parentBoot, parentSys] -> stageColdRootTestStart prefix parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -4533,8 +4708,18 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
-      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN"
-      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock) FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
+       ,"       stage-root-telemetry cold-switch-off-control [reset] FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry compare-shot-twin BODY_LINK_PREFIX TWIN_LINK_PREFIX BODY_FFBOOT TWIN_FFBOOT"
+      ,"       stage-root-telemetry compare-terminal-start FFBOOT TERMINAL_FFBOOT"
+      ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-full-stack-control (armed | unarmed) FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
+      ,"       stage-root-telemetry idle-park-check STAGED_FFBOOT FFBOOT"
+      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock | motor-held-lock-armed | motor-held-lock-reset | motor-held-domain-b) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

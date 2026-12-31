@@ -69,7 +69,7 @@ const FILE_BYTES: u32 = 0xe00;
 const FILE_MODE: u32 = 0x84;
 const FREE: u32 = u32::MAX;
 
-fn writer_open() -> bool {
+pub(crate) fn writer_open() -> bool {
     // SAFETY: as for the volume records. Only Task 28 changes them.
     unsafe {
         let files = read_volatile(FILES as *const u32);
