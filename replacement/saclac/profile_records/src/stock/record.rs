@@ -194,8 +194,9 @@ pub mod group_00 {
     /// Read by 0x750694; written by 0x7506d8.
     pub const NOISE_REDUCTION: RecordField<u8> = RecordField::grouped(0x52, 0, Some(ChangeBit::new(ChangeBank::First, 41)));
 
+    /// 1 if long exposures get noise reduction: the menu setting, and always in mode 0x1d.
     /// Read by 0x7507a4; written by 0x7507e8.
-    pub const AT_0053: RecordField<u8> = RecordField::grouped(0x53, 0, Some(ChangeBit::new(ChangeBank::First, 56)));
+    pub const LONG_EXPOSURE_NR: RecordField<u8> = RecordField::grouped(0x53, 0, Some(ChangeBit::new(ChangeBank::First, 56)));
 
     /// 1 if a shot leaves a raw file.
     /// Read by 0x75071c; written by 0x750760.
@@ -902,7 +903,7 @@ pub static CHANGE_TRACKED: [Tracked; 84] = [
     Tracked::U8(group_00::AT_0064.writer()),
     Tracked::U8(group_00::AT_0066.writer()),
     Tracked::U8(group_00::RAW_WANTED.writer()),
-    Tracked::U8(group_00::AT_0053.writer()),
+    Tracked::U8(group_00::LONG_EXPOSURE_NR.writer()),
     Tracked::U8(group_00::AT_0055.writer()),
     Tracked::U8(group_00::AT_0067.writer()),
     Tracked::U16(group_00::AT_000C.writer()),
