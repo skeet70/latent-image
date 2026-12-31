@@ -1,3 +1,5 @@
+use crate::order::{self, Answer, Ask, Identity};
+use crate::{Progress, Stage, Target, Why};
 use crate::{CardFault, Choice, Command, DecodeRequest, DeviceError, Entry, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Numbering, Output, Port, Reason, Refused, Screen, Start, State, Tag, Task, View, ZoomKey, ZoomMarks};
 use std::collections::VecDeque;
 use xm1_player::border::Frame;
@@ -42,6 +44,16 @@ struct Devices {
     output: Output,
     mode: Option<Output>,
     visible: bool,
+    /// The files on the card, in the order of the places.
+    files: Vec<u32>,
+    /// What the worker answers for a file, if not that all is well.
+    trouble: Vec<(u32, Ask, Answer)>,
+    /// The digest the worker finds is not that of the shown file.
+    changed: bool,
+    worker: bool,
+    pairs: bool,
+    orders: Vec<(u32, Ask)>,
+    answer: Option<Answer>,
 }
 
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
@@ -98,6 +110,7 @@ impl Port for Devices {
     }
 
     fn list_files(&mut self, _: Numbering) -> bool {
+        self.pictures = self.pictures.min(self.files.len() as u32);
         if self.card.is_ok() {
             self.messages.push_back(Message::FilesListed);
         }
@@ -153,7 +166,35 @@ impl Port for Devices {
     }
 
     fn found(&mut self) -> (u32, Name) {
-        (self.path, name(self.path))
+        (self.path, Name { kind: Kind(if self.pairs { 5 } else { 1 }), ..name(self.path) })
+    }
+
+    fn erases(&self) -> bool {
+        self.worker
+    }
+
+    fn order(&mut self, ask: Ask) {
+        assert!(!self.file_open && !self.decoder && self.drawing.is_none(), "the worker's memory is in use");
+        let file = self.files[self.path as usize];
+        self.orders.push((file, ask));
+        let answer = self.trouble.iter().find(|(of, at, _)| (*of, *at) == (file, ask)).map_or(
+            match ask {
+                Ask::Identify => Answer::Identified,
+                Ask::CheckCard => Answer::CardSound,
+                Ask::Erase | Ask::EraseNameOnly => Answer::Erased,
+            },
+            |(.., answer)| *answer,
+        );
+        if answer.erased() {
+            self.files.remove(self.path as usize);
+        }
+        self.answer = Some(answer);
+        self.messages.push_back(Message::Ordered);
+    }
+
+    fn ordered(&self) -> (Option<Answer>, Identity) {
+        let head = order::digest(order::NO_BYTES, &self.head) ^ u32::from(self.changed);
+        (self.answer, Identity { bytes: FILE_BYTES, head, ..Identity::default() })
     }
 
     fn measure(&mut self, _: BusAddress, _: &MeasuredArea) -> u32 {
@@ -319,6 +360,13 @@ impl Camera {
             output: PANEL,
             mode: None,
             visible: false,
+            files: (0..25).collect(),
+            trouble: vec![],
+            changed: false,
+            worker: true,
+            pairs: false,
+            orders: vec![],
+            answer: None,
         };
         Self { task: Task::new(), port }
     }
@@ -807,4 +855,145 @@ fn stock_s_interface_gets_its_pages_too() {
     camera.message(SHOW(5));
     camera.settle();
     assert_eq!((camera.done(5), camera.port.decoded.last().unwrap().0), (true, 13));
+}
+
+/// The erase fields after `settle`.
+fn erase(camera: &mut Camera, number: u32, command: Command) -> Progress {
+    camera.own(number, command);
+    camera.settle();
+    camera.state().erase
+}
+fn stage(progress: Progress) -> (Stage, Why) {
+    (progress.stage, progress.why)
+}
+const THIS: Command = Command::Erase(Target::Shown);
+const ALL: Command = Command::Erase(Target::All);
+const YES: fn(u32) -> Command = |number| Command::EraseConfirmed(Tag(number));
+
+#[test]
+fn only_the_answer_to_its_own_question_erases_the_picture_on_the_display() {
+    let mut camera = Camera::entered(7);
+    assert_eq!(stage(erase(&mut camera, 1, THIS)), (Stage::Ask, Why::None));
+    assert_eq!(erase(&mut camera, 2, YES(9)).stage, Stage::Ask);
+    assert_eq!(erase(&mut camera, 3, Command::Step(1)), Progress::NONE);
+    assert_eq!(erase(&mut camera, 4, YES(1)).stage, Stage::None);
+    assert_eq!(camera.port.files.len(), 25);
+
+    erase(&mut camera, 5, THIS);
+    let end = erase(&mut camera, 6, YES(5));
+    assert_eq!((stage(end), end.pictures, end.erased), ((Stage::Done, Why::None), 1, 1));
+    assert!(camera.port.files.len() == 24 && !camera.port.files.contains(&8));
+    let state = camera.state();
+    assert_eq!((state.screen, state.pictures, state.place), (Screen::Photo, 24, 8));
+    assert_eq!(erase(&mut camera, 7, YES(5)).erased, 1);
+    assert_eq!(camera.port.files.len(), 24);
+}
+
+#[test]
+fn a_picture_that_may_not_go_stays() {
+    let refusal = |prepare: fn(&mut Camera)| {
+        let mut camera = Camera::entered(7);
+        prepare(&mut camera);
+        let mut progress = erase(&mut camera, 40, THIS);
+        if progress.stage == Stage::Ask {
+            progress = erase(&mut camera, 41, YES(40));
+        }
+        assert_eq!((progress.stage, camera.port.files.len()), (Stage::Refused, 25));
+        progress.why
+    };
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::Protected))), Why::Protected);
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Erase, Answer::SupplyLow))), Why::SupplyLow);
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::SupplyLow))), Why::SupplyLow);
+    assert_eq!(refusal(|camera| camera.port.changed = true), Why::Changed);
+    assert_eq!(refusal(|camera| camera.port.worker = false), Why::NotInImage);
+    assert_eq!(refusal(|camera| camera.own(1, Command::Page(Grid::Nine, 0))), Why::NotNow);
+    assert_eq!(refusal(|camera| {
+        camera.port.pairs = true;
+        camera.own(1, Command::Step(0));
+        camera.settle();
+    }), Why::NotInImage);
+    assert_eq!(refusal(|camera| camera.own(1, Command::Step(1))), Why::NotNow);
+}
+
+#[test]
+fn a_damaged_chain_takes_a_second_question() {
+    let mut camera = Camera::entered(7);
+    camera.port.trouble.push((7, Ask::Erase, Answer::ChainDamaged));
+    erase(&mut camera, 1, THIS);
+    assert_eq!(stage(erase(&mut camera, 2, YES(1))), (Stage::Ask, Why::CardDamaged));
+    assert_eq!(camera.port.files.len(), 25);
+    assert_eq!(erase(&mut camera, 3, YES(1)).stage, Stage::Done);
+    assert_eq!(camera.port.orders.last(), Some(&(7, Ask::EraseNameOnly)));
+}
+
+#[test]
+fn erasing_all_leaves_protected_pictures_and_counts_them() {
+    let mut camera = Camera::entered(7);
+    camera.port.trouble.extend([(3, Ask::Identify, Answer::Protected), (24, Ask::Identify, Answer::Protected)]);
+    let question = erase(&mut camera, 1, ALL);
+    assert_eq!((question.stage, question.pictures), (Stage::Ask, 25));
+    let end = erase(&mut camera, 2, YES(1));
+    assert_eq!((stage(end), end.erased, end.protected), ((Stage::Done, Why::None), 23, 2));
+    assert_eq!(camera.port.files, [3, 24]);
+    assert_eq!((camera.state().screen, camera.state().pictures), (Screen::Photo, 2));
+}
+
+#[test]
+fn erasing_all_of_an_ordinary_card_ends_without_pictures() {
+    let mut camera = Camera::entered(7);
+    erase(&mut camera, 1, ALL);
+    assert_eq!(erase(&mut camera, 2, YES(1)).erased, 25);
+    assert_eq!((camera.state().screen, camera.state().pictures), (Screen::NoPictures, 0));
+}
+
+#[test]
+fn erasing_all_ends_at_the_first_trouble() {
+    for (ask, answer, why, left) in [
+        (Ask::Erase, Answer::NotErased, Why::CardError, 21),
+        (Ask::Erase, Answer::ChainDamaged, Why::CardDamaged, 21),
+        (Ask::Erase, Answer::CardGone, Why::CardGone, 21),
+        (Ask::Erase, Answer::ErasedSpaceKept, Why::CardError, 20),
+        (Ask::Erase, Answer::ErasedCardClosed, Why::CardDamaged, 20),
+        (Ask::Identify, Answer::ReadFailed, Why::CardError, 21),
+    ] {
+        let mut camera = Camera::entered(7);
+        camera.port.trouble.push((20, ask, answer));
+        erase(&mut camera, 1, ALL);
+        let end = erase(&mut camera, 2, YES(1));
+        assert_eq!((stage(end), camera.port.files.len()), ((Stage::EndedEarly, why), left), "{answer:?}");
+        assert_eq!(end.erased, 25 - left as u32, "{answer:?}");
+    }
+    let mut camera = Camera::entered(7);
+    camera.port.trouble.push((7, Ask::CheckCard, Answer::ChainDamaged));
+    assert_eq!(stage(erase(&mut camera, 1, ALL)), (Stage::Refused, Why::CardDamaged));
+}
+
+#[test]
+fn stopping_and_leaving_wait_for_the_picture_in_work() {
+    for steps in 0..12 {
+        let mut camera = Camera::entered(7);
+        erase(&mut camera, 1, ALL);
+        camera.own(2, YES(1));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.own(3, Command::StopErasing);
+        camera.own(4, Command::Step(1));
+        camera.settle();
+        let end = camera.state().erase;
+        assert_eq!((stage(end), end.erased), ((Stage::EndedEarly, Why::Stopped), 25 - camera.port.files.len() as u32), "{steps}");
+        assert!(camera.port.files.len() >= 20, "{steps}");
+
+        let mut camera = Camera::entered(7);
+        erase(&mut camera, 1, ALL);
+        camera.own(2, YES(1));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.message(Message::Leave(Tag(9)));
+        let ordered = camera.port.orders.len();
+        camera.settle();
+        assert!(camera.done(9), "{steps}: {:?}", camera.port.notices);
+        assert!(camera.port.orders.len() <= ordered + 2, "{steps}");
+    }
 }

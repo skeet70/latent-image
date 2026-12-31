@@ -1,4 +1,3 @@
-use crate::erase::{Count, Deletion, End, Erase, Next};
 use crate::geometry::{Margins, Picture, PictureKind};
 use crate::pieces::PieceKind;
 use crate::request::EdgePadding;
@@ -615,28 +614,4 @@ fn a_new_output_draws_the_same_picture_again() {
     camera.command(Command::Output(Display::High { fill: false }));
     camera.settle();
     assert!(camera.shows(FIRST));
-}
-
-#[test]
-fn erasing_all_skips_protected_pictures_and_counts_them() {
-    let (mut erase, mut next) = Erase::start((0..3).map(PictureId));
-    while let Next::Delete(picture) = next {
-        next = erase.deleted(picture, if picture == PictureId(1) { Deletion::Protected } else { Deletion::Done });
-    }
-    assert_eq!(next, Next::Ended(End::Finished, Count { erased: 2, protected: 1 }));
-}
-
-#[test]
-fn erasing_stops_at_the_first_failure() {
-    let (mut erase, first) = Erase::start((0..3).map(PictureId));
-    assert_eq!(first, Next::Delete(PictureId(0)));
-    assert_eq!(erase.deleted(PictureId(0), Deletion::Done), Next::Delete(PictureId(1)));
-    assert_eq!(erase.deleted(PictureId(1), Deletion::Failed), Next::Ended(End::Failed(PictureId(1)), Count { erased: 1, protected: 0 }));
-}
-
-#[test]
-fn erasing_stops_between_two_pictures_when_asked() {
-    let (mut erase, _) = Erase::start((0..3).map(PictureId));
-    erase.stop();
-    assert_eq!(erase.deleted(PictureId(0), Deletion::Done), Next::Ended(End::Stopped, Count { erased: 1, protected: 0 }));
 }

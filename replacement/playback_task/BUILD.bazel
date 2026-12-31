@@ -8,7 +8,15 @@ xm1_rust_staticlib(
     name = "playback-task-rust",
     src = "src/lib.rs",
     crate_name = "xm1_playback_task",
-    data = ["src/devices.rs", "src/own.rs", "src/stock.rs", "src/task.rs", "//replacement/device_reset:device_reset.rs"],
+    data = [
+        "src/devices.rs",
+        "src/erase.rs",
+        "src/own.rs",
+        "src/stock.rs",
+        "src/task.rs",
+        "//replacement/device_reset:device_reset.rs",
+        "//replacement/picture_erase:src/order.rs",
+    ],
     rlib_deps = {"xm1_player": _PLAYER + ":arm"},
     rustc_flags = ["-C", "lto=fat"],
 )
@@ -26,7 +34,7 @@ xm1_rust_host_test(
     name = "tests",
     src = "src/lib.rs",
     crate_name = "xm1_playback_task",
-    data = ["src/own.rs", "src/task.rs", "src/tests.rs"],
+    data = ["src/erase.rs", "src/own.rs", "src/task.rs", "src/tests.rs", "//replacement/picture_erase:src/order.rs"],
     rlib_deps = {"xm1_player": _PLAYER + ":host"},
 )
 

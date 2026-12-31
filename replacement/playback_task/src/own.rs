@@ -1,5 +1,6 @@
 //! What the owned interface asks for, and the state it reads.
 
+use crate::erase::{Progress, Target};
 use crate::{Tag, ZoomKey, ZoomMarks};
 use xm1_player::session::{DecodeFailure, Failure, ReadFailure};
 use xm1_player::view::Grid;
@@ -15,6 +16,10 @@ pub enum Command {
     Single,
     Zoom(ZoomKey),
     Details(bool),
+    Erase(Target),
+    /// The number of the `Erase` command it answers.
+    EraseConfirmed(Tag),
+    StopErasing,
 }
 
 impl Command {
@@ -35,6 +40,13 @@ impl Command {
                 _ => return None,
             })),
             8 => Self::Details(argument != 0),
+            9 => Self::Erase(match argument {
+                0 => Target::Shown,
+                1 => Target::All,
+                _ => return None,
+            }),
+            10 => Self::EraseConfirmed(Tag(argument)),
+            11 => Self::StopErasing,
             _ => return None,
         })
     }
@@ -97,6 +109,12 @@ pub struct Name {
     pub kind: Kind,
 }
 
+impl Kind {
+    pub fn is_pair(self) -> bool {
+        self.0 & 5 == 5
+    }
+}
+
 impl Name {
     pub const NONE: Self = Self { folder: 0, file: 0, text: [0; 12], kind: Kind(0) };
 }
@@ -125,10 +143,14 @@ pub struct State {
     pub exif_bytes: u32,
     /// Four histograms of 256 words, luma, red, green and blue, then a bit for each blown pair of pixels; 0 for none.
     pub measured: u32,
+    /// Stays until the next command.
+    pub erase: Progress,
 }
 
+const _: () = assert!(core::mem::offset_of!(State, erase) + 8 == 0x58);
+
 /// Stock's code lies at the place in an image without the player.
-pub const VERSION: u32 = u32::from_le_bytes(*b"PLY1");
+pub const VERSION: u32 = u32::from_le_bytes(*b"PLY2");
 
 impl State {
     pub const NOTHING: Self = Self {
@@ -145,11 +167,12 @@ impl State {
         exif: 0,
         exif_bytes: 0,
         measured: 0,
+        erase: Progress::NONE,
     };
 
     /// A picture or a page starts to load.
     pub fn load(&mut self) {
-        *self = Self { command: self.command, screen: Screen::Loading, pictures: self.pictures, place: self.place, name: self.name, ..Self::NOTHING };
+        *self = Self { command: self.command, screen: Screen::Loading, pictures: self.pictures, place: self.place, name: self.name, erase: self.erase, ..Self::NOTHING };
     }
 }
 

@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 pub mod border;
-pub mod erase;
 pub mod geometry;
 pub mod measure;
 pub mod photo_file;

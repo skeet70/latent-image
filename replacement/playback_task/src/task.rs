@@ -5,6 +5,8 @@ use xm1_player::measure::MeasuredArea;
 use xm1_player::photo_file::{PhotoFile, Sampling, HEAD_BYTES};
 use xm1_player::pieces::{Piece, PieceKind};
 use xm1_player::request::EdgeCompletion;
+use crate::erase::{Erase, Next, Target, Why};
+use crate::order::{self, Answer as Erased, Ask};
 use crate::own::{Command as OwnCommand, Name, Numbered, Reason, Screen, State};
 use xm1_player::session::{Action, Answer, Command, DecodeFailure, Device, DisplayBuffer, Event, Image, Lost, Page, PictureId, Player, ReadFailure, Report, RequestNumber};
 use xm1_player::view::{Display, Grid, Step};
@@ -12,7 +14,7 @@ use xm1_player::zoom::{Direction, Zoom};
 use xm1_player::{BusAddress, Orientation, ScaleRequest, Size};
 
 pub const FILE_SOURCE: BusAddress = BusAddress(0x45fc_9c00);
-const PREVIEW_SOURCE: BusAddress = BusAddress(0x4678_0c00);
+pub const PREVIEW_SOURCE: BusAddress = BusAddress(0x4678_0c00);
 
 /// The interface's number for a command. The notice that ends the command repeats it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +91,8 @@ pub enum Message {
     /// From the owned interface.
     Own(Numbered),
     File(Result<FileAnswer, ReadFailure>),
+    /// The card's worker has answered an order.
+    Ordered,
     Decoded(Start),
     DecoderInputNeeded(Start),
     DecoderLimit(Start),
@@ -243,6 +247,12 @@ pub trait Port {
     fn read(&mut self, file: FileHandle, bytes: u32, target: BusAddress);
     fn close(&mut self, file: FileHandle, read: u32);
     fn head(&self, bytes: u32) -> &[u8];
+    /// The image has the worker that erases.
+    fn erases(&self) -> bool;
+    /// Gives an order for the picture of the path. Asks for `Ordered`.
+    fn order(&mut self, ask: Ask);
+    /// The worker's answer, and the identity it found.
+    fn ordered(&self) -> (Option<Erased>, order::Identity);
     fn copy_from_head(&mut self, offset: u32, bytes: u32, target: BusAddress);
 
     fn start_decoder(&mut self, start: Start, request: &DecodeRequest);
@@ -362,7 +372,13 @@ pub struct Task {
     picture: PictureId,
     file_bytes: u32,
     photo: Option<PhotoFile>,
+    /// Size and digest of the file on the display.
+    shown: Option<(u32, u32)>,
     file: Option<File>,
+    erase: Erase,
+    numbering: Numbering,
+    /// Stock's way out or another output, until the erase has ended.
+    later: Option<Message>,
     decoding: Option<(RequestNumber, Start)>,
     decoder_held: bool,
     drawing: Option<Drawing>,
@@ -404,7 +420,11 @@ impl Task {
             picture: PictureId(0),
             file_bytes: 0,
             photo: None,
+            shown: None,
             file: None,
+            erase: Erase::new(),
+            numbering: Numbering(0),
+            later: None,
             decoding: None,
             decoder_held: false,
             drawing: None,
@@ -423,6 +443,10 @@ impl Task {
 
     pub fn handle(&mut self, message: Message, port: &mut impl Port) {
         self.take(message, port);
+        if let Some(later) = self.later.take_if(|_| !self.erase.is_working()) {
+            self.take(later, port);
+        }
+        self.state.erase = self.erase.progress;
         if let (Visit::Leaving(tag, Exit::Devices), Seat::Free) = (self.visit, self.seat) {
             self.visit = Visit::Leaving(tag, Exit::Output);
             port.leave_output();
@@ -439,6 +463,7 @@ impl Task {
                 if let Some(display) = self.connect(entry.output, port) {
                     self.display = display;
                 }
+                self.numbering = entry.numbering;
                 port.open_catalog();
                 prepare_output(port);
                 port.notify(Notice::Entered);
@@ -486,6 +511,28 @@ impl Task {
                 }
             }
             (Message::Own(Numbered(number, command)), Visit::Inside) => self.obey(number, command, port),
+            (Message::Leave(_), _) if self.erase.is_working() => {
+                self.erase.stop();
+                if let Some(Message::Connect(tag, _)) = self.later.replace(message) {
+                    port.notify(Notice::CannotDisplay(tag));
+                }
+            }
+            (Message::Connect(..), _) if self.erase.is_working() && self.later.is_none() => self.later = Some(message),
+            (Message::Ordered, _) if self.erase.is_working() => {
+                let (answer, identity) = port.ordered();
+                let next = self.erase.answered(answer, self.shown == Some((identity.bytes, identity.head)));
+                self.erase_next(next, port);
+            }
+            (Message::File(answer), _) if self.erase.is_finding() => {
+                let pair = answer.is_ok().then(|| port.found().1.kind.is_pair());
+                let next = self.erase.found(pair);
+                self.erase_next(next, port);
+            }
+            (Message::FilesListed, _) if self.erase.is_working() => self.listed_anew(port),
+            (Message::Choose(tag, _) | Message::Show(tag, ..) | Message::Connect(tag, _), _) if self.erase.is_working() => {
+                self.refused = self.refused.saturating_add(1);
+                port.notify(Notice::CannotDisplay(tag));
+            }
             (Message::Leave(tag), Visit::Entering { .. } | Visit::Inside | Visit::Choosing(_) | Visit::Connecting(_)) => {
                 self.visit = Visit::Leaving(tag, Exit::Devices);
                 if self.seat == Seat::Ours {
@@ -565,7 +612,58 @@ impl Task {
         }
     }
 
+    fn erase_next(&mut self, next: Next, port: &mut impl Port) {
+        match next {
+            Next::Order(ask) => port.order(ask),
+            Next::Find(place) => port.find(place, false),
+            Next::ListAnew => {
+                self.shown = None;
+                self.state.screen = Screen::Loading;
+                if !port.list_files(self.numbering) {
+                    self.listed_anew(port);
+                }
+            }
+            Next::Nothing => {}
+        }
+    }
+
+    fn listed_anew(&mut self, port: &mut impl Port) {
+        self.erase.listed();
+        self.state.pictures = port.pictures();
+        match (self.state.pictures.checked_sub(1), self.grid) {
+            (None, _) => {
+                self.grid = None;
+                self.state = State { command: self.state.command, screen: Screen::NoPictures, ..State::NOTHING };
+            }
+            (Some(last), None) => self.single(self.state.place.min(last), port),
+            (Some(last), Some(grid)) => {
+                self.grid = None;
+                self.page(grid, self.state.place.min(last), port);
+            }
+        }
+    }
+
+    fn ask_to_erase(&mut self, number: Tag, target: Target, port: &mut impl Port) {
+        let shown = self.grid.is_none() && self.shown.is_some() && matches!(self.state.screen, Screen::Photo | Screen::CannotDisplay);
+        let why = if !port.erases() || target == Target::Shown && self.state.name.kind.is_pair() {
+            Why::NotInImage
+        } else if !self.player.is_idle() || target == Target::Shown && !shown {
+            Why::NotNow
+        } else {
+            let next = self.erase.ask(number, target, if target == Target::Shown { 1 } else { self.state.pictures });
+            return self.erase_next(next, port);
+        };
+        self.erase.refuse(why);
+    }
+
     fn obey(&mut self, number: Tag, command: OwnCommand, port: &mut impl Port) {
+        if self.erase.is_working() {
+            if command == OwnCommand::StopErasing {
+                self.state.command = number.0;
+                self.erase.stop();
+            }
+            return;
+        }
         // Stock's interface would wait for a picture that nobody shows any more.
         if let Some(tag) = self.owed.take() {
             port.notify(Notice::Done(tag));
@@ -579,7 +677,16 @@ impl Task {
             return;
         };
         let place = self.state.place.min(last);
+        if !matches!(command, OwnCommand::EraseConfirmed(_)) {
+            self.erase.cancel();
+        }
         match (command, self.grid) {
+            (OwnCommand::Erase(target), _) => self.ask_to_erase(number, target, port),
+            (OwnCommand::EraseConfirmed(asked), _) => {
+                let next = self.erase.confirm(asked);
+                self.erase_next(next, port);
+            }
+            (OwnCommand::StopErasing, _) => {}
             (OwnCommand::Page(grid, steps), _) | (OwnCommand::Step(steps), Some(grid)) => {
                 self.page(grid, place.saturating_add_signed(steps).min(last), port);
             }
@@ -676,14 +783,14 @@ impl Task {
     fn start(&mut self, action: Action, port: &mut impl Port) -> Option<Event> {
         match action {
             Action::Read(request, PictureId(picture)) if picture & OWN != 0 => {
-                self.photo = None;
+                (self.photo, self.shown) = (None, None);
                 self.file = Some(File { request, part: Part::Head, step: Reading::Finding });
                 port.find(picture & !OWN, self.grid.is_none());
                 None
             }
             Action::Read(request, _) => {
                 port.take_kept_path();
-                self.photo = None;
+                (self.photo, self.shown) = (None, None);
                 self.open(request, Part::Head, port)
             }
             Action::Decode(request, _, Image::Preview, _) => {
@@ -966,7 +1073,10 @@ impl Task {
         }
         let answer = match (part, result) {
             (Part::Head, Ok(())) => {
-                self.photo = PhotoFile::read(port.head(self.file_bytes.min(HEAD_BYTES)), self.file_bytes).ok();
+                let head = port.head(self.file_bytes.min(HEAD_BYTES));
+                self.photo = PhotoFile::read(head, self.file_bytes).ok();
+                let start = &head[..head.len().min(order::HEAD_BYTES as usize)];
+                self.shown = Some((self.file_bytes, order::digest(order::NO_BYTES, start)));
                 if let (None, Some((offset, bytes))) = (self.grid, self.photo.and_then(|photo| photo.exif)) {
                     (self.state.exif, self.state.exif_bytes) = (FILE_SOURCE.0 + offset, bytes);
                 }

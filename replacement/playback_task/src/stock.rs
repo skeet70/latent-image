@@ -1,12 +1,13 @@
 //! Stock's services under the player, and the hook in its receive loop. Addresses are X-M1 1.50.
 
 use crate::{CardFault, CardWord, Choice, Command, DecodeRequest, DeviceError, Entry, FileAnswer, FileHandle, Kind, Message, Name, Notice, Numbered, Numbering, Output, Port, Refused, Start, State, Tag, Task, View, ZoomKey, ZoomMarks, VERSION};
+use crate::order::{self, Answer, Ask, EraseOrder, Identity};
 use crate::devices::{copy_engine, scaler, Callback};
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU32, Ordering::{Relaxed, SeqCst}};
 use xm1_player::border::Frame;
 use xm1_player::measure::{BlownFrom, Channel, Histogram, MeasuredArea};
-use xm1_player::photo_file::Sampling;
+use xm1_player::photo_file::{Sampling, HEAD_BYTES};
 use xm1_player::pieces::PieceKind;
 use xm1_player::request::{EdgeCompletion, FilterTable, Turn};
 use xm1_player::session::{DecodeFailure, Device, DisplayBuffer, ReadFailure};
@@ -26,6 +27,9 @@ unsafe extern "C" {
     fn player_position(done: FileCallback, file: FileHandle, offset: u64, origin: u32);
     fn player_read(done: FileCallback, file: FileHandle, bytes: u32, target: BusAddress);
     fn player_close(done: FileCallback, file: FileHandle, read: u32, name: u32);
+    /// It reaches the worker that `player_erase_order` belongs to.
+    fn player_delete(done: StatusCallback, path: *const Path);
+    static mut player_erase_order: EraseOrder;
     fn player_file_information(file: FileHandle, information: *mut FileInformation) -> i32;
 
     fn player_decoder_initialize(requirements: *const Requirements);
@@ -313,9 +317,10 @@ enum OwnCode {
     OutputLeft = 0x14e6,
     OutputCleared = 0x14e7,
     OutputDark = 0x14e8,
+    Ordered = 0x14e9,
 }
 
-const OWN_CODES: [OwnCode; 19] = [
+const OWN_CODES: [OwnCode; 20] = [
     OwnCode::Decoded,
     OwnCode::DecoderInputNeeded,
     OwnCode::DecoderLimit,
@@ -335,6 +340,7 @@ const OWN_CODES: [OwnCode; 19] = [
     OwnCode::OutputLeft,
     OwnCode::OutputCleared,
     OwnCode::OutputDark,
+    OwnCode::Ordered,
 ];
 
 const PLAYBACK: u8 = 4;
@@ -451,6 +457,10 @@ extern "C" fn read(status: i32, _: u32) {
 
 extern "C" fn closed(status: i32, _: u32) {
     post(OwnCode::Closed, [status as u32, 0]);
+}
+
+extern "C" fn ordered(_: i32) {
+    post(OwnCode::Ordered, [0; 2]);
 }
 
 struct Services {
@@ -741,6 +751,29 @@ impl Port for Services {
         unsafe { core::slice::from_raw_parts(crate::FILE_SOURCE.0 as *const u8, bytes as usize) }
     }
 
+    fn erases(&self) -> bool {
+        unsafe { read_volatile(addr_of!(player_erase_order.present)) == order::PRESENT }
+    }
+
+    fn order(&mut self, ask: Ask) {
+        let memory = crate::FILE_SOURCE.0 + HEAD_BYTES;
+        unsafe {
+            let order = addr_of_mut!(player_erase_order);
+            write_volatile(addr_of_mut!((*order).answer), 0);
+            write_volatile(addr_of_mut!((*order).memory), memory);
+            write_volatile(addr_of_mut!((*order).memory_bytes), crate::PREVIEW_SOURCE.0 - memory);
+            write_volatile(addr_of_mut!((*order).ask), ask as u32);
+            player_delete(ordered, &self.path);
+        }
+    }
+
+    fn ordered(&self) -> (Option<Answer>, Identity) {
+        unsafe {
+            let order = addr_of!(player_erase_order);
+            (Answer::from_word(read_volatile(addr_of!((*order).answer))), read_volatile(addr_of!((*order).identity)))
+        }
+    }
+
     #[inline(never)]
     fn copy_from_head(&mut self, offset: u32, bytes: u32, target: BusAddress) {
         unsafe { copy_nonoverlapping((crate::FILE_SOURCE.0 + offset) as *const u8, target.0 as *mut u8, bytes as usize) };
@@ -1013,6 +1046,7 @@ impl Received {
                 OwnCode::CatalogOpened => Message::CatalogOpened,
                 OwnCode::FilesListed => Message::FilesListed,
                 OwnCode::OutputDark => Message::OutputDark,
+                OwnCode::Ordered => Message::Ordered,
                 OwnCode::OutputSettled => Message::OutputSettled,
                 OwnCode::OutputReady => Message::OutputReady,
                 OwnCode::Chosen => Message::Chosen(file_result(first, FileAnswer::Found).map(|_| ())),
@@ -1111,5 +1145,5 @@ pub unsafe extern "C" fn xm1_playback_task_dispatch() {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {}
+    unsafe { core::arch::asm!("udf #0", options(noreturn)) }
 }
