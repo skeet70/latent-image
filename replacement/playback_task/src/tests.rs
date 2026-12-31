@@ -688,6 +688,64 @@ fn the_exit_waits_for_every_device_and_playback_opens_again() {
     }
 }
 
+const TELEVISION: Output = Output { row: 6, resolution: 0xd5, fill: false };
+
+#[test]
+fn a_television_that_comes_gets_what_is_shown_and_the_next_picture() {
+    let mut camera = Camera::entered(3);
+    camera.choose(1);
+    camera.message(SHOW(4));
+    camera.settle();
+    camera.port.shown.clear();
+    camera.message(Message::Connect(Tag(5), TELEVISION));
+    camera.settle();
+    assert!(camera.done(5));
+    assert!(!camera.port.shown.is_empty());
+    camera.message(Message::Show(Tag(6), TELEVISION, View::OnePicture));
+    camera.settle();
+    assert!(camera.done(6));
+    camera.message(Message::Connect(Tag(7), PANEL));
+    camera.settle();
+    assert!(camera.done(7));
+    camera.message(SHOW(8));
+    camera.settle();
+    assert!(camera.done(8));
+}
+
+#[test]
+fn a_page_moves_to_the_television_with_its_selection() {
+    let mut camera = Camera::entered(10);
+    camera.own(1, Command::Page(Grid::Nine, 0));
+    camera.settle();
+    camera.own(2, Command::Step(3));
+    camera.settle();
+    let page = camera.state();
+    camera.port.shown.clear();
+    camera.message(Message::Connect(Tag(5), TELEVISION));
+    camera.settle();
+    assert_eq!(camera.state(), page);
+    assert!(!camera.port.shown.is_empty());
+}
+
+#[test]
+fn playback_can_be_left_while_the_output_changes() {
+    for steps in 0..4 {
+        let mut camera = Camera::entered(3);
+        camera.message(Message::Connect(Tag(5), TELEVISION));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.message(Message::Leave(Tag(9)));
+        camera.settle();
+        assert_eq!(camera.port.notices.iter().filter(|notice| **notice == Notice::Done(Tag(9))).count(), 1, "{steps}");
+        camera.enter(10);
+        camera.choose(1);
+        camera.message(SHOW(11));
+        camera.settle();
+        assert!(camera.done(11), "{steps}");
+    }
+}
+
 #[test]
 fn a_command_that_0_1_does_not_have_gets_an_answer_and_changes_nothing() {
     let mut camera = Camera::entered(3);

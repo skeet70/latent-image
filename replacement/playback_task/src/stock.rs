@@ -1010,14 +1010,15 @@ impl Received {
         const NUMBERING: usize = 25;
         const NAME: usize = 42;
         let tag = Tag(second);
+        let output = Output::named(self.words[CONNECTED], self.words[RESOLUTION], self.words[FILL]);
         match self.code {
             0x0100 => Message::Enter(Entry { tag, numbering: Numbering(if self.words[NUMBERING] <= 3 { self.words[NUMBERING] } else { 0 }) }),
             0x0101 => Message::Leave(tag),
             // It has no tag, so nobody waits.
             0x0102 => Message::Unknown,
             0x0103 => Message::Choose(tag, choice(self.words[WAY], self.words[STEP], BusAddress(self.words[NAME]))),
+            0x011b => Message::Connect(tag, output),
             0x0119 => {
-                let output = Output::named(self.words[CONNECTED], self.words[RESOLUTION], self.words[FILL]);
                 let view = if is_photo(unsafe { &*CHOSEN_PATH }) { view(self.words[VIEW]) } else { View::Other };
                 Message::Show(tag, output, view)
             }

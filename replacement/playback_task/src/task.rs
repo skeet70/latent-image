@@ -78,6 +78,8 @@ pub enum Message {
     Choose(Tag, Choice),
     Chosen(Result<(), ReadFailure>),
     Show(Tag, Output, View),
+    /// A television came or went.
+    Connect(Tag, Output),
     /// A command of stock's interface that 0.1 does not have.
     Refused(Tag),
     Leave(Tag),
@@ -328,6 +330,7 @@ enum Visit {
     Entering { entry: Entry, files: bool, output: bool },
     Inside,
     Choosing(Tag),
+    Connecting(Tag),
     Leaving(Tag, Exit),
 }
 
@@ -434,7 +437,7 @@ impl Task {
                 }
             }
             (Message::FilesListed, Visit::Entering { .. }) => self.arrive(true, false, port),
-            (Message::OutputSettled, Visit::Entering { .. }) => port.confirm_output(),
+            (Message::OutputSettled, Visit::Entering { .. } | Visit::Connecting(_)) => port.confirm_output(),
             (Message::OutputReady, Visit::Entering { .. }) => self.arrive(false, true, port),
             (Message::Choose(tag, choice), Visit::Inside) => {
                 port.choose(choice);
@@ -453,8 +456,23 @@ impl Task {
                 (Some(display), View::Zoom(key)) if self.seat == Seat::Ours => self.zoom_for_stock(tag, key, display, port),
                 _ => port.notify(Notice::CannotDisplay(tag)),
             },
+            (Message::Connect(tag, output), Visit::Inside) => match self.connect(output, port) {
+                Some(display) => {
+                    self.display = display;
+                    self.visit = Visit::Connecting(tag);
+                    port.prepare_output();
+                }
+                None => port.notify(Notice::CannotDisplay(tag)),
+            },
+            (Message::OutputReady, Visit::Connecting(tag)) => {
+                self.visit = Visit::Inside;
+                port.notify(Notice::Done(tag));
+                if self.seat == Seat::Ours {
+                    self.run(Event::Command(Command::Output(self.display)), port);
+                }
+            }
             (Message::Own(Numbered(number, command)), Visit::Inside) => self.obey(number, command, port),
-            (Message::Leave(tag), Visit::Entering { .. } | Visit::Inside | Visit::Choosing(_)) => {
+            (Message::Leave(tag), Visit::Entering { .. } | Visit::Inside | Visit::Choosing(_) | Visit::Connecting(_)) => {
                 self.visit = Visit::Leaving(tag, Exit::Devices);
                 if self.seat == Seat::Ours {
                     self.seat = Seat::Leaving;
@@ -470,7 +488,7 @@ impl Task {
                 self.own = false;
                 port.notify(Notice::Done(tag));
             }
-            (Message::Enter(Entry { tag, .. }) | Message::Choose(tag, _) | Message::Show(tag, ..) | Message::Refused(tag), _) => {
+            (Message::Enter(Entry { tag, .. }) | Message::Choose(tag, _) | Message::Show(tag, ..) | Message::Connect(tag, _) | Message::Refused(tag), _) => {
                 self.refused = self.refused.saturating_add(1);
                 port.notify(Notice::CannotDisplay(tag));
             }
