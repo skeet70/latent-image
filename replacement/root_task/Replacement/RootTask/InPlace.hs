@@ -49,6 +49,7 @@ module Replacement.RootTask.InPlace
   , imageSensorSupply
   , windowConverter
   , developmentDrivers
+  , timerChannels
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -498,6 +499,21 @@ developmentDrivers = bare
       , 0x68b7a8, 0x68b800, 0x68b858, 0x68bab0, 0x68bd4c, 0x68be84, 0x68ecf8, 0x68f5b0 ]
   , unitPointers = [ (0x1092f28, 0x689688), (0x12b68d4, 0x68a738)
       ] }
+
+-- | The pulse unit's and the periodic timers' drivers (`//replacement/timer_channels:in-place-image`). The pointers are pairs of
+-- numbers and texts in stock's tables, and words of the Root image's Thumb code.
+timerChannels :: Unit
+timerChannels = bare
+  { unitCode = [(0x64fbc4, 0x651400), (0x652b90, 0x652ce0), (0x654cc4, 0x655084), (0x655b28, 0x656788)]
+  , unitState = [(0x94446c, 0x9444cc), (0x955a00, 0x955ac4)]
+  , unitEntries =
+      [ 0x64fbc4, 0x64fcc0, 0x64fd68, 0x650738, 0x652b90, 0x654cc4, 0x655b28, 0x655c24, 0x655ccc, 0x655fe8, 0x656128, 0x656178
+      , 0x6561c8, 0x656218 ]
+  , unitPointers =
+      [ (0x7b5e98, 0x650000), (0x7d5d84, 0x64ff88), (0x7dd718, 0x64ffa8), (0x7e014c, 0x64ff38), (0x7e2c64, 0x64ffe8), (0x7e8134, 0x64ffa8)
+      , (0x7eab68, 0x64ff38), (0x812a50, 0x64ff60), (0xb7fbe4, 0x650c30), (0xb801a8, 0x6511f4), (0xd69170, 0x650064), (0xf595d0, 0x650540)
+      , (0xf595d4, 0x650548), (0xf595d8, 0x65054c), (0xf595dc, 0x650550), (0xf595e0, 0x650554), (0xf5a43c, 0x650fac), (0xf5a440, 0x6513b4)
+      , (0xf5a444, 0x6513b8), (0xf5a448, 0x6513bc), (0xfe6970, 0x650064), (0x12c5efc, 0x650418), (0x14285d0, 0x650004) ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The registers, retained kernel services, the owners behind the cross-core lock, owners' functions, and the C entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

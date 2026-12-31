@@ -33,6 +33,7 @@ pub(super) const BLOCK: Block = Block {
     record: None,
     calls: &[],
     reply: entered,
+    counts: None,
     silent: &[],
     memory: &[],
     // The session, the mark that raw frames are kept back, and image 5's zeros.

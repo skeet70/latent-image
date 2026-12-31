@@ -2776,6 +2776,26 @@
       "expected_sha256": "a0d281e179d9096d275cdff939e0da173e922745b86916e053b179500ea6d64a"
     },
     {
+      "id": "//replacement/timer_channels:in-place-image",
+      "elf": "replacement/timer_channels/in-place-image.elf",
+      "units": [
+        "timer_channels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/timer_channels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_timer_channels_allocate_handle",
+        "xm1_timer_channels_attach_interrupt",
+        "xm1_timer_channels_detach_interrupt",
+        "xm1_timer_channels_enter_critical",
+        "xm1_timer_channels_leave_critical"
+      ],
+      "expected_sha256": "a569a7346de6edc36c3ccb9e3c8d9a44283a824e43dcfa5ac866049272634462"
+    },
+    {
       "id": "//replacement/window_converter:in-place-image",
       "elf": "replacement/window_converter/in-place-image.elf",
       "units": [

@@ -37,6 +37,7 @@ pub(super) const UNIT: Block = Block {
     record: None,
     calls: &[(CONFIGURATION, 1), (AV_CLOCK, 2), (LEVEL, 3), (OPEN_GATE, 1), (CLOSE_GATE, 1)],
     reply,
+    counts: None,
     // Stock masks this core's interrupts where the owned unit takes the cross-core lock.
     silent: &[0x4_2574, 0x4_257c],
     memory: &[(GATE, 4)],
