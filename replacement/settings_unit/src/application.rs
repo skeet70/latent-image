@@ -16,6 +16,8 @@ const HALF_RELEASED: u32 = 0x87;
 const CARD_PIN: u32 = 0x11;
 const SWITCHED_ON: u32 = 0x06;
 const SWITCHED_OFF: u32 = 0x86;
+/// Auto power-off's time is up.
+const IDLE_TOO_LONG: u32 = 0xa02;
 
 /// What stock's loop gives its receive.
 #[repr(C)]
@@ -77,28 +79,31 @@ unsafe fn for_owner<T>(change: impl FnOnce() -> T) -> T {
 /// The application loop's receive, once the unit's place is open.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32 {
-    /// Any failure sends stock's loop round again.
-    const TAKEN: i32 = -1;
     let this = application();
     if !this.started {
         this.started = true;
         switch_on();
         this.keeper.start(&DESK, &mut Camera);
-    } else if WAKE.take() || this.keeper.dial_moved(&Camera) {
-        this.keeper.step(&DESK, &mut Camera);
     }
-    // The interface changes settings in its receive.
-    let result = for_owner(|| xm1_settings_parent_receive(request));
-    if result != 0 {
-        return result;
+    // Stock's loop would start auto power-off's time again after each message of ours.
+    loop {
+        let this = application();
+        if WAKE.take() || this.keeper.dial_moved(&Camera) {
+            this.keeper.step(&DESK, &mut Camera);
+        }
+        // The interface changes settings in its receive.
+        let result = for_owner(|| xm1_settings_parent_receive(request));
+        if result != 0 {
+            return result;
+        }
+        if *(*request).code != LOOK {
+            break;
+        }
+        bank::refuse_unknown();
+        application().keeper.step(&DESK, &mut Camera);
     }
     let this = application();
     match *(*request).code {
-        LOOK => {
-            bank::refuse_unknown();
-            this.keeper.step(&DESK, &mut Camera);
-            return TAKEN;
-        }
         HALF_PRESSED => DESK.half_pressed(true),
         HALF_RELEASED => DESK.half_pressed(false),
         CARD_PIN => {
@@ -106,7 +111,11 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
             look_after_change();
         }
         // Stock switches off once this task has the code.
-        SWITCHED_OFF => this.keeper.switched_off(&DESK, &mut Camera),
+        SWITCHED_OFF => {
+            this.keeper.write_now(&DESK, &mut Camera);
+            DESK.closing(true);
+        }
+        IDLE_TOO_LONG => this.keeper.write_now(&DESK, &mut Camera),
         SWITCHED_ON => DESK.closing(false),
         _ => {}
     }

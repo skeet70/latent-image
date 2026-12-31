@@ -551,7 +551,8 @@ impl Session<'_> {
     fn switch_off(&mut self, every: u32) {
         self.hands.slept = 0;
         let Session { desk, raw, keeper, hands } = self;
-        unsafe { keeper.switched_off(desk, &mut Closing { hands, desk, raw, every }) }
+        unsafe { keeper.write_now(desk, &mut Closing { hands, desk, raw, every }) }
+        desk.closing(true);
     }
 }
 

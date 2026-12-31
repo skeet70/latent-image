@@ -89,11 +89,11 @@ impl<const N: usize> Keeper<N> {
         self.notes.bank_restored(self.table, |id| body.ordinary(id), body.now());
     }
 
-    /// The switch was moved to off. Returns once every change is written, or the time is up. A write that failed is begun again at once.
+    /// The camera is about to switch off. Returns once every change is written, or the time is up. A write that failed is begun again at once.
     ///
     /// # Safety
     /// See `start`.
-    pub unsafe fn switched_off(&mut self, desk: &Desk, body: &mut impl Body) {
+    pub unsafe fn write_now(&mut self, desk: &Desk, body: &mut impl Body) {
         for _ in 0..CLOSING_TICKS {
             unsafe { self.look(desk, body, true) };
             if !desk.writing() {
@@ -101,7 +101,6 @@ impl<const N: usize> Keeper<N> {
             }
             body.sleep();
         }
-        desk.closing(true);
     }
 
     /// After each message and at each wake.
@@ -112,7 +111,7 @@ impl<const N: usize> Keeper<N> {
         unsafe { self.look(desk, body, false) }
     }
 
-    unsafe fn look(&mut self, desk: &Desk, body: &mut impl Body, switched_off: bool) {
+    unsafe fn look(&mut self, desk: &Desk, body: &mut impl Body, at_once: bool) {
         let now = body.now();
         let card_moved = desk.has_card_moved();
         let mut writes = !card_moved;
@@ -137,7 +136,7 @@ impl<const N: usize> Keeper<N> {
             }
             let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
             self.dial.follow(&mut self.notes, store, body, busy.any(), now);
-            let asks = store.begin(&mut self.notes, busy, now, switched_off).is_some();
+            let asks = store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
             if asks {
