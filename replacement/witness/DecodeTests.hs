@@ -4,6 +4,7 @@
 module Main (main) where
 
 import Control.Monad (unless)
+import Data.Bits (shiftL, (.&.), (.|.))
 import Data.List (isPrefixOf)
 import Data.Word (Word32)
 import Replacement.Witness.Camera
@@ -67,7 +68,13 @@ otherReadings :: [String]
 otherReadings =
   ["sector reads " ++ show word ++ " read " ++ show got | (word, want) <- reads', let got = lookup "sector_reads" (statusFields (replicate 13 0 ++ [word])), got /= Just want]
     ++ ["a wait's tag reads " ++ show got | let got = lookup "tag" (waitFields [0x0004ce92]), got /= Just "0x92"]
+    ++ ["panic " ++ show word ++ " reads " ++ show got | (word, want) <- panics, let got = faultCode word, got /= want]
   where
+    -- Units 0x3e, 0x41 and 0x5f, and a fault whose bits look like the second page's.
+    panics =
+      [ (panic 0x3e 205, FaultCode 28 2 0 False 0x3e 205), (panic 0x3f 0x132, FaultCode 28 2 0 False 0x41 200)
+      , (panic 0x3f 0x1fff, FaultCode 28 2 0 False 0x5f 1020), (panic 0x3f 0x132 + 0x200, FaultCode 28 4 0 False 0x3f 0x132) ]
+    panic unit line = line `shiftL` 19 .|. (unit .&. 0x1f) `shiftL` 14 .|. (unit .&. 0x20) `shiftL` 2 .|. 0xa1c
     reads' = [(0x00000003, "not present, or not entered"), (0x80000003, "none failed"), (0xff000003, "failed: 7 or more though the card was ready, 15 or more because it never became ready")]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
