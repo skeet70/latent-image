@@ -21,7 +21,9 @@ fn pending(registers: &mut [u32], planes: u32) {
 pub(super) const BLOCK: Block = Block {
     unit: [(0x65df68, 0x665224)],
     registers: 0xfff1_0000,
+    size: 0x1000,
     state: &[(0x94_31f8, 80)],
+    record: None,
     // The session, and the mark that raw frames are kept back.
     held: &[(0x82_0f20, &[6, 0x5b, 0xffff, 1]), (0x89_f6e0, &[0])],
     start_up: START_UP,

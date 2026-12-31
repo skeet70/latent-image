@@ -17,6 +17,7 @@ xm1_rust_staticlib(
         "image_blocks": "//replacement/image_blocks:arm",
         "xm1_witness_panic": "//replacement/witness:panic",
     },
+    rlib_search_deps = ["//replacement/saclac/imaging:imaging"],
 )
 
 xm1_rust_elf(

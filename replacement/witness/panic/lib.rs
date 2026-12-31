@@ -60,6 +60,8 @@ pub enum Unit {
     Adc = 0x33,
     ImageInput = 0x34,
     ImageStatistics = 0x35,
+    ImageLevels = 0x36,
+    ImageOutputs = 0x37,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

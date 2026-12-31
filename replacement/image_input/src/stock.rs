@@ -2,7 +2,7 @@ use crate::channels::{self, Board, Callback, Channel, Interrupt, Memory, MemoryW
 use crate::link::{Link, Transfer, TransferWords};
 use crate::planes::{Access, Area, Plane, PlaneWords, Update};
 use crate::registers::{Device, Register};
-use image_blocks::{flag, Error, Half, Handle, Waiting, Waits};
+use image_blocks::{flag, Error, Half, Handle, Telemetry, Waiting};
 use crate::routing::{self, DeliveredFormat, Monitor, Routing, SensorFormat, Sync as Synchronization};
 use crate::timing::{Generator, Mode, Period, PeriodWords, Slot};
 use crate::windows::{self, Frame, RegionControl, Window};
@@ -37,7 +37,7 @@ impl Timer for Camera {
     fn reload(&mut self) -> u32 { camera::reload() }
 }
 impl Waiting for Camera {
-    fn note(&mut self, act: impl FnOnce(&mut Waits)) { self.exclusively(|state| act(&mut state.telemetry.waits)) }
+    fn note(&mut self, act: impl FnOnce(&mut Telemetry)) { self.exclusively(|state| act(&mut state.telemetry)) }
 }
 impl Device for Camera {
     fn read(&mut self, register: Register) -> u32 { unsafe { read_volatile((REGISTERS + register.offset()) as *const u32) } }
@@ -74,7 +74,7 @@ fn answer(result: Result<(), Error>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            if error == Error::Argument { Camera.exclusively(|state| state.telemetry.refused = state.telemetry.refused.saturating_add(1)); }
+            if error == Error::Argument { Camera.note(Telemetry::refuse); }
             error as i32
         }
     }

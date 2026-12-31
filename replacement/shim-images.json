@@ -884,7 +884,44 @@
         "xm1_image_input_enter_critical",
         "xm1_image_input_leave_critical"
       ],
-      "expected_sha256": "e073ad5073d626921e6dc12927f9e78836aa3ed18e04fc79f08cfe770d6f687e"
+      "expected_sha256": "537670407f0ed1e45db32c0fabe8a12ea80533dd75d7cce342757cff90aec515"
+    },
+    {
+      "id": "//replacement/image_levels:in-place-image",
+      "elf": "replacement/image_levels/in-place-image.elf",
+      "units": [
+        "image_levels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_levels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_levels_enter_critical",
+        "xm1_image_levels_leave_critical"
+      ],
+      "expected_sha256": "605a63832fdb874beb8dcdb91f5df15cb7ac88a90457f03f445cac68fbbfafeb"
+    },
+    {
+      "id": "//replacement/image_outputs:in-place-image",
+      "elf": "replacement/image_outputs/in-place-image.elf",
+      "units": [
+        "image_outputs"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_outputs/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_outputs_allocate_handle",
+        "xm1_image_outputs_attach_interrupt",
+        "xm1_image_outputs_detach_interrupt",
+        "xm1_image_outputs_enter_critical",
+        "xm1_image_outputs_leave_critical"
+      ],
+      "expected_sha256": "7316b7cff558cc32a0b285bd6adbc35317bf1e1ad3d666bf8b40de9f85dc76d9"
     },
     {
       "id": "//replacement/image_statistics:in-place-image",
@@ -904,7 +941,7 @@
         "xm1_image_statistics_enter_critical",
         "xm1_image_statistics_leave_critical"
       ],
-      "expected_sha256": "7feff0bb80b491bee771161137d71ba245bb00709c261b7ab19af07193ecf221"
+      "expected_sha256": "c373a9bb90c95ba550d03e4bd4673b50972ee0742a832708ec8134aaa87ca160"
     },
     {
       "id": "//replacement/input_driver:in-place-image",

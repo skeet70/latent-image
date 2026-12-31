@@ -1,5 +1,5 @@
 use crate::registers::{Device, Register};
-use image_blocks::{Error, Half, Handle, Session, Waiting, Waits, at_most, await_device, field, flag, with};
+use image_blocks::{Error, Half, Handle, Session, Telemetry, Waiting, at_most, await_device, field, flag, with};
 
 /// One of the five channels that move data for the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,11 +205,6 @@ impl Output {
     }
 }
 
-/// What the block's requests and waits showed, read over USB.
-#[derive(Clone, Copy, Debug)]
-#[repr(C)]
-pub(crate) struct Telemetry { pub(crate) refused: u32, pub(crate) waits: Waits }
-
 #[repr(C)]
 pub(crate) struct State {
     pub(crate) telemetry: Telemetry,
@@ -221,7 +216,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) const fn new() -> Self {
         Self {
-            telemetry: Telemetry { refused: 0, waits: Waits::new() },
+            telemetry: Telemetry::new(),
             handles: [0; Channel::COUNT],
             interrupts: [0; Interrupt::COUNT],
             session: Session::new(),
@@ -266,7 +261,7 @@ pub(crate) trait Board: Device + Waiting {
     fn detach_interrupt(&mut self, handle: Handle);
 }
 
-/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry::waits` measures it.
+/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry` measures it.
 const LIMIT: u32 = 10;
 
 #[inline(never)]

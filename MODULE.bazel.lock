@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "E/IrBIru9etwJgBdAMOrVuRP/yZWTwGsoXiK+HUgiZE=",
+        "bzlTransitiveDigest": "1ra8Ds/AjcVuLMfI3wI0pd9CdAdK6z6hA6wejxZC2B8=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1192,7 +1192,9 @@
                 "@@//emulation:fujimod-replay/src/bin/adc_replay.rs": "//emulation:fujimod-replay/src/bin/adc_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/clock_replay.rs": "//emulation:fujimod-replay/src/bin/clock_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/input.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/input.rs",
+                "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/levels.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/levels.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/main.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/main.rs",
+                "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/outputs.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/serial_replay.rs": "//emulation:fujimod-replay/src/bin/serial_replay.rs",

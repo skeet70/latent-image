@@ -2,6 +2,8 @@
 //! the end of a wait for a block that never answers.
 #![no_std]
 
+pub mod imaging;
+
 use bounded_wait::{until, Timer};
 
 /// Stock's answers.
@@ -55,23 +57,25 @@ impl Session {
     }
 }
 
-/// The waits for a block: those it never ended, and the longest in counts of the tick timer and in polls. Read over USB.
+/// What a block's requests and waits showed: the refused requests, the waits that never ended, and the longest wait in counts
+/// of the tick timer and in polls. Read over USB.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
-pub struct Waits { pub lost: u32, pub longest: u32, pub longest_polls: u32 }
-impl Waits {
-    pub const fn new() -> Self { Self { lost: 0, longest: 0, longest_polls: 0 } }
+pub struct Telemetry { pub refused: u16, pub lost: u16, pub longest: u32, pub longest_polls: u32 }
+impl Telemetry {
+    pub const fn new() -> Self { Self { refused: 0, lost: 0, longest: 0, longest_polls: 0 } }
+    pub fn refuse(&mut self) { self.refused = self.refused.saturating_add(1); }
 }
 pub trait Waiting: Timer {
-    fn note(&mut self, act: impl FnOnce(&mut Waits));
+    fn note(&mut self, act: impl FnOnce(&mut Telemetry));
 }
 /// Waits at most `ticks` of 10 ms.
 pub fn await_device<W: Waiting>(waiting: &mut W, ticks: u32, ready: impl FnMut(&mut W) -> bool) -> Result<(), Error> {
     let waited = until(waiting, ticks, ready);
-    waiting.note(|waits| {
-        let took = match waited { Ok(took) => took, Err(took) => { waits.lost = waits.lost.saturating_add(1); took } };
-        waits.longest = waits.longest.max(took.counts);
-        waits.longest_polls = waits.longest_polls.max(took.polls);
+    waiting.note(|telemetry| {
+        let took = match waited { Ok(took) => took, Err(took) => { telemetry.lost = telemetry.lost.saturating_add(1); took } };
+        telemetry.longest = telemetry.longest.max(took.counts);
+        telemetry.longest_polls = telemetry.longest_polls.max(took.polls);
     });
     waited.map(|_| ()).map_err(|_| Error::Failed)
 }

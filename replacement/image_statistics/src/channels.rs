@@ -1,6 +1,6 @@
 use crate::settings::{read, write, CONTROL};
 use core::num::NonZeroU32;
-use image_blocks::{await_device, with, Error, Half, Handle, Session, Waiting, Waits};
+use image_blocks::{await_device, with, Error, Half, Handle, Waiting};
 use xm1_saclac_imaging::driver::Isp;
 
 const FORMAT: u16 = 0x880;
@@ -45,11 +45,10 @@ pub(crate) struct State {
     handles: [Handle; Channel::COUNT],
     /// 0 while neither channel has a caller to tell.
     interrupt: Handle,
-    pub(crate) session: Session,
     started: [bool; Channel::COUNT],
 }
 impl State {
-    pub(crate) const fn new() -> Self { Self { handles: [0; Channel::COUNT], interrupt: 0, session: Session::new(), started: [false; Channel::COUNT] } }
+    pub(crate) const fn new() -> Self { Self { handles: [0; Channel::COUNT], interrupt: 0, started: [false; Channel::COUNT] } }
     pub(crate) fn channel(&self, handle: Handle) -> Result<Channel, Error> {
         Channel::ALL.into_iter().find(|channel| handle != 0 && self.handles[channel.index()] == handle).ok_or(Error::Handle)
     }
@@ -65,14 +64,6 @@ impl State {
     }
 }
 
-/// What the block's requests and waits showed, read over USB.
-#[derive(Clone, Copy, Debug)]
-#[repr(C)]
-pub(crate) struct Telemetry { pub(crate) refused: u32, pub(crate) waits: Waits }
-impl Telemetry {
-    pub(crate) const fn new() -> Self { Self { refused: 0, waits: Waits::new() } }
-}
-
 /// The address of a caller's function, never 0.
 pub(crate) type Callback = NonZeroU32;
 /// The block with its interrupt and its state.
@@ -84,7 +75,7 @@ pub(crate) trait Board: Isp + Waiting {
     fn detach_interrupt(&mut self, handle: Handle);
 }
 
-/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry::waits` measures it.
+/// 100 ms, in ticks of 10 ms. No time has been measured on a camera; `Telemetry` measures it.
 const LIMIT: u32 = 10;
 /// The same for the interrupt, which holds up every other one.
 const ACKNOWLEDGE_LIMIT: u32 = 1;
@@ -152,7 +143,7 @@ pub(crate) fn serve(board: &mut impl Board) -> [Option<Callback>; Channel::COUNT
     let callbacks = Channel::ALL.map(|channel| board.callback(channel));
     for channel in Channel::ALL {
         channel.acknowledge(board);
-        // `Waits::lost` counts a channel that keeps its mark. Its caller hears of the end all the same.
+        // `Telemetry::lost` counts a channel that keeps its mark. Its caller hears of the end all the same.
         let _ = await_device(board, ACKNOWLEDGE_LIMIT, |board| channel.acknowledged(board));
     }
     callbacks

@@ -27,6 +27,8 @@ module Replacement.RootTask.InPlace
   , adc
   , imageInput
   , imageStatistics
+  , imageLevels
+  , imageOutputs
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -269,12 +271,13 @@ imageInput = Unit
   -- and 1,276 of Task 47's. Task 48 left 2,092, and the interrupt stack ends 3,444 below the deepest call of the unit.
   , unitStack = [StackLimit [0x662e48] 246, StackLimit [at | at <- unitEntries imageInput, at /= 0x662e48] 638] }
 
--- | The statistics block (`//replacement/image_statistics:in-place-image`), with the telemetry in the session's words. The
--- pointers are the text "peg". The stacks are `imageInput`'s: the first task runs the start-up, Task 47 the rest.
+-- | The statistics block (`//replacement/image_statistics:in-place-image`). Root drives this block and the next two as well, so
+-- their session records stay stock's. The pointers are the text "peg". The stacks are `imageInput`'s: the first task runs the
+-- start-up, Task 47 the rest.
 imageStatistics :: Unit
 imageStatistics = Unit
   { unitCode = [(0x676054, 0x67c3e0)]
-  , unitState = [(0x956690, 0x9566ac), (0x820f40, 0x820f50)]
+  , unitState = [(0x956690, 0x9566ac)]
   , unitEntries = [ 0x676054, 0x676104, 0x676254, 0x676344, 0x67647c, 0x6768f8, 0x676c18, 0x677014, 0x6771b0, 0x6774cc, 0x677698, 0x6777a4, 0x677888, 0x6783b0
                   , 0x678754, 0x6788e8, 0x6789b4, 0x678dc4, 0x678f60, 0x6792b4, 0x679490, 0x6798a0, 0x679a3c, 0x679c60, 0x679eac, 0x679fb0, 0x67a26c, 0x67a384
                   , 0x67a640, 0x67a80c, 0x67a930, 0x67aa54, 0x67ab78, 0x67ac9c, 0x67adc0, 0x67aee4, 0x67b08c, 0x67b194, 0x67b3ec, 0x67b510, 0x67b634, 0x67b73c
@@ -283,6 +286,33 @@ imageStatistics = Unit
   , unitPointers = [(0xe49994, 0x676570), (0xe49aac, 0x676570)]
   , unitExcludes = []
   , unitStack = [StackLimit [0x676054] 246, StackLimit [at | at <- unitEntries imageStatistics, at /= 0x676054] 638] }
+
+-- | The level block (`//replacement/image_levels:in-place-image`). The pointers are the text "tch". The stack is `imageInput`'s for Task 47.
+imageLevels :: Unit
+imageLevels = Unit
+  { unitCode = [(0x684eb4, 0x688e7c)]
+  , unitState = []
+  , unitEntries = [ 0x684eb4, 0x685004, 0x685100, 0x685208, 0x6852ec, 0x6853d0, 0x6854b4, 0x685598, 0x6856cc, 0x68577c, 0x6858e0, 0x685a84, 0x685b94, 0x685dd0
+                  , 0x68604c, 0x686308, 0x686560, 0x68661c, 0x6866d4, 0x686904, 0x686b54, 0x686e10, 0x6873b8, 0x687474, 0x68752c, 0x6879a8, 0x687ef0, 0x687fc8
+                  , 0x688098, 0x6882f4, 0x688730, 0x6889f0, 0x688c44 ]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0x781e14, 0x686374), (0x13cdf68, 0x686374), (0x13ce05c, 0x686374), (0x13ce24c, 0x686374)]
+  , unitExcludes = []
+  , unitStack = [StackLimit (unitEntries imageLevels) 638] }
+
+-- | The output channels' block (`//replacement/image_outputs:in-place-image`). The pointer is one of the three-byte numbers
+-- `imageInput` has too. The stack is its limit for Task 47 and the interrupts.
+imageOutputs :: Unit
+imageOutputs = Unit
+  { unitCode = [(0x671aa8, 0x6742cc)]
+  , unitState = [(0x95ca48, 0x95ca68)]
+  , unitEntries = [ 0x671aa8, 0x671bf8, 0x671cc0, 0x671e50, 0x671eec, 0x672044, 0x6720d8, 0x6721e8, 0x6722ec, 0x6724a8, 0x6725e0, 0x67266c, 0x672830, 0x672a50
+                  , 0x672b2c, 0x672c84, 0x672fcc, 0x6730b4, 0x6732f0, 0x6734d4, 0x6736b4, 0x67395c, 0x673a6c, 0x673af8, 0x673b90, 0x673c28, 0x673db8, 0x673f1c
+                  , 0x674254, 0x674290 ]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0xbda810, 0x673c00)]
+  , unitExcludes = []
+  , unitStack = [StackLimit (unitEntries imageOutputs) 638] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

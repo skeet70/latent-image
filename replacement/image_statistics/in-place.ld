@@ -1,6 +1,6 @@
 /* The statistics block over stock's bodies in `[0x676054, 0x67c3e0)`, each entry's body at its stock address, what they
-   share behind six of them, their state in stock's `[0x956690, 0x9566ac)` and their telemetry in the session's
-   words at `0x820f40`. */
+   share behind six of them, their state in stock's `[0x956690, 0x9566ac)` and their telemetry at the
+   end. The session stays in stock's record at `0x820f40`. */
 ENTRY(xm1_image_statistics_start_up)
 
 xm1_image_statistics_enter_critical = 0x7235d8;
@@ -57,9 +57,9 @@ MEMORY
   CLOSE_CHANNEL (rx) : ORIGIN = 0x67b800, LENGTH = 0x67b878 - 0x67b800
   START_CHANNEL (rx) : ORIGIN = 0x67b878, LENGTH = 0x67ba44 - 0x67b878
   STOP_CHANNEL (rx) : ORIGIN = 0x67ba44, LENGTH = 0x67bfdc - 0x67ba44
-  INTERRUPT (rx) : ORIGIN = 0x67bfdc, LENGTH = 0x67c3e0 - 0x67bfdc
+  INTERRUPT (rx) : ORIGIN = 0x67bfdc, LENGTH = 0x67c3d4 - 0x67bfdc
   STATE (rw) : ORIGIN = 0x956690, LENGTH = 0x9566ac - 0x956690
-  TELEMETRY (rw) : ORIGIN = 0x820f40, LENGTH = 0x820f50 - 0x820f40
+  TELEMETRY (rwx) : ORIGIN = 0x67c3d4, LENGTH = 0x67c3e0 - 0x67c3d4
 }
 
 SECTIONS
@@ -117,7 +117,7 @@ SECTIONS
   .channels : { *(.text.*8channels*) } > WRITE_THIRD_GRID
   .shared : { *(.text .text.* .rodata .rodata.*) } > SHARED
   .state (NOLOAD) : { *(.bss.state) } > STATE
-  .telemetry (NOLOAD) : { *(.bss.telemetry) } > TELEMETRY
+  .telemetry : { *(.data.telemetry) } > TELEMETRY
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > SHARED
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
