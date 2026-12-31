@@ -41,9 +41,9 @@ impl Camera {
         let mut graph = DeviceGraph::new();
         let controller = graph.register(CONTROLLER, 0x1000, Box::new(controller)).unwrap();
         let gpio = graph.register(PINS, 0x41c, Box::new(gpio)).unwrap();
-        let channel = graph.register(SEND, 0x40, Box::<Words>::default()).unwrap();
+        graph.register(SEND, 0x40, Box::<Words>::default()).unwrap();
         let port = graph.register(PORT, 0x20, Box::<Words>::default()).unwrap();
-        let mut nodes = BTreeMap::from([("irq0", controller), ("gpio", gpio), (CHANNEL_NODE, channel), (PORT_NODE, port)].map(|(name, id)| (name.to_owned(), id)));
+        let mut nodes = BTreeMap::from([("irq0", controller), ("gpio", gpio), (PORT_NODE, port)].map(|(name, id)| (name.to_owned(), id)));
         let mut options = json!({"data": {"path": "synthetic", "sha256": ""}, "values": {"32": 0x301}, "travel": [-72, 435], "top_speed": 11400, "attached": true});
         change(&mut options);
         let statistics = StatisticsFrames::new(vec![StatisticsSpan { destination: 2, offset: 0, bytes: vec![9; 16] }]).unwrap();

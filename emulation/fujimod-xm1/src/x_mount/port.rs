@@ -7,6 +7,7 @@ pub(crate) const PORT: u64 = 0xfff8_4080;
 pub(crate) const PORT_BYTES: u64 = 0x24;
 const CHANNELS: [u64; 2] = [0xfff0_2080, 0xfff0_20c0];
 pub(crate) const CHANNEL_BYTES: u64 = 0x40;
+pub(crate) const TRANSMIT_CHANNEL: u64 = CHANNELS[0];
 pub(crate) const RECEIVE_CHANNEL: u64 = CHANNELS[1];
 
 const CONTROL: u64 = 0;

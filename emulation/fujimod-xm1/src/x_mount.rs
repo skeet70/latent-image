@@ -21,7 +21,7 @@ use fujimod_emulator_exr2_plan::{CoreInterrupts, Resources};
 use contrast::{Contrast, ContrastOutput};
 use fujimod_emulator_imaging::scene::StatisticsFrames;
 use lens::{Lens, Place};
-use port::{CHANNEL_BYTES, PORT, PORT_BYTES, RECEIVE_CHANNEL, Register, SerialPort};
+use port::{CHANNEL_BYTES, PORT, PORT_BYTES, RECEIVE_CHANNEL, Register, SerialPort, TRANSMIT_CHANNEL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -30,8 +30,6 @@ use std::path::PathBuf;
 use wire::{CommandId, Page, PageHeader};
 
 const NAME: &str = "x-mount-lens";
-/// Owns DMA channel 2, which the boot loader's serial program also uses.
-const CHANNEL_NODE: &str = "power_peripherals";
 const PORT_NODE: &str = "lens_serial";
 const CORE: usize = 0;
 /// The receive channel's row 3 in stock's table `0x7c9124`.
@@ -340,7 +338,8 @@ pub(crate) fn install(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usiz
 fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Options, data: Vec<u8>, board: Board) -> Result<(), String> {
     if options.travel[0] >= options.travel[1] { return Err("a lens's travel goes from its first place to a later one".into()); }
     let node = |name: &str| nodes.get(name).copied().ok_or_else(|| format!("the lens needs the node {name}"));
-    let (id, port) = (node(CHANNEL_NODE)?, node(PORT_NODE)?);
+    // The boot loader's serial program uses the same channel.
+    let (id, port) = (graph.at(TRANSMIT_CHANNEL)?, node(PORT_NODE)?);
     graph.nodes[port].mappings.clear();
     let windows = [Mapping { base: PORT, size: PORT_BYTES }, Mapping { base: RECEIVE_CHANNEL, size: CHANNEL_BYTES }];
     validate_mappings(&windows, graph.nodes.iter().flat_map(|node| &node.mappings))?;
