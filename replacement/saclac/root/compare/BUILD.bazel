@@ -1,0 +1,104 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("//replacement/saclac:bank.bzl", "BANK_ARM_SEARCH_DEPS")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "probe-rust",
+    src = "radial.rs",
+    data = ["//replacement/saclac/root:src/stock/geometry_radial.rs"],
+    crate_name = "xm1_radial_probe",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry",
+        "xm1_saclac_shared": "//replacement/saclac/shared",
+    },
+    rlib_search_deps = [
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)
+
+xm1_rust_elf(
+    name = "probe",
+    rust_staticlib = ":probe-rust",
+    entry = "xm1_compare",
+    link_script = "//replacement/native_cohort:probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
+)
+
+haskell_binary(
+    name = "compare",
+    srcs = ["RadialMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "RadialMain.hs",
+    deps = ["//host:base", "//replacement/native_cohort"],
+)
+
+xm1_rust_staticlib(
+    name = "limits-probe-rust",
+    src = "limits.rs",
+    crate_name = "xm1_limits_probe",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_saclac_config": "//replacement/saclac/config",
+        "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:bindings",
+        "xm1_saclac_shared": "//replacement/saclac/shared",
+    },
+    rlib_search_deps = [
+        "//replacement/focus_measurement/round",
+        "//replacement/saclac/calc",
+        "//replacement/saclac/controllers",
+        "//replacement/saclac/focus_search:focus-search",
+        "//replacement/saclac/profile_geometry",
+        "//replacement/saclac/profile_records",
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)
+
+xm1_rust_elf(
+    name = "limits-probe",
+    rust_staticlib = ":limits-probe-rust",
+    entry = "xm1_compare",
+    link_script = "//replacement/native_cohort:probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
+)
+
+haskell_binary(
+    name = "limits-compare",
+    srcs = ["LimitsMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "LimitsMain.hs",
+    deps = ["//host:base", "//replacement/native_cohort"],
+)
+
+_INPUTS_DEPS = {
+    "xm1_calibration_core": "//replacement/calibration_core:libxm1_calibration_core",
+    "xm1_power_lifecycle": "//replacement/power_lifecycle:arm-core-fixed-bank",
+    "xm1_saclac_config": "//replacement/saclac/config:config",
+    "xm1_saclac_shared": "//replacement/saclac/shared:shared",
+    "xm1_shot_sequence": "//replacement/shot_sequence:shot-sequence",
+    "xm1_vendor_protocol": "//replacement/vendor_protocol:core-arm-fixed-bank",
+}
+
+xm1_rust_staticlib(
+    name = "limits-inputs-probe-rust",
+    src = "limits.rs",
+    data = ["//replacement/saclac/root:src/calibration_inputs.rs"],
+    crate_name = "xm1_limits_inputs_probe",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "root_inputs"],
+    dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
+    rlib_deps = _INPUTS_DEPS,
+    rlib_search_deps = [label for label in BANK_ARM_SEARCH_DEPS if label not in _INPUTS_DEPS.values()] + [
+        "//replacement/kernel:arm",
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)
+
+xm1_rust_elf(
+    name = "limits-inputs-probe",
+    rust_staticlib = ":limits-inputs-probe-rust",
+    entry = "xm1_compare",
+    link_script = "//replacement/native_cohort:probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
+)
