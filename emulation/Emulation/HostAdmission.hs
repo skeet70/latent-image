@@ -649,13 +649,17 @@ emptyCgroup fd = (do
   `catchIOError` \problem -> if cgroupGone problem then pure True else ioError problem
 
 sameInvocationActive :: ScopeIdentity -> IO Bool
-sameInvocationActive (ScopeIdentity scope expected cgroup) = do
-  ended <- withOriginalCgroup cgroup (pure True) emptyCgroup
-  if ended then pure False else do
-    state <- scopeIdentityState scope
-    case state of
-      ScopeIdentityActive invocation _ | invocation == expected -> pure True
-      _ -> ioError (userError "populated original cgroup no longer has its recorded scope invocation")
+sameInvocationActive (ScopeIdentity scope expected cgroup) = go (100 :: Int)
+  where
+    go tries = do
+      ended <- withOriginalCgroup cgroup (pure True) emptyCgroup
+      if ended then pure False else do
+        state <- scopeIdentityState scope
+        case state of
+          ScopeIdentityActive invocation _ | invocation == expected -> pure True
+          -- The scope can end between the two looks.
+          _ | tries > 1 -> threadDelay 50000 >> go (tries - 1)
+          _ -> ioError (userError "populated original cgroup no longer has its recorded scope invocation")
 
 reapScope :: ScopeIdentity -> IO ()
 reapScope owner@(ScopeIdentity (ScopeName unit) _ cgroup) =
