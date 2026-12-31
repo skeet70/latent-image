@@ -1,6 +1,6 @@
 //! The menu: groups of settings, and a list of rows in each.
 
-use crate::state::{AutomaticProgram, Settings, Shooting};
+use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting};
 use crate::values::{Aspect, Choice, ImageFormat, ImageSize, Stops};
 use crate::stored::{Change, Stored};
 use settings_table::{self as table, PropertyId, StoredCode};
@@ -24,6 +24,8 @@ pub enum Group {
 pub enum Line {
     Setting(Row),
     Clock,
+    /// The bank at C.
+    Bank,
 }
 
 /// A setting with a list of values.
@@ -67,6 +69,8 @@ pub enum RowLocked {
     Automatic(AutomaticProgram),
     /// A raw file has one size.
     RawOnly,
+    /// No place keeps the bank.
+    NoBank,
 }
 
 /// How AUTO and SR+ treat a setting, from stock's table `0x79944c`.
@@ -124,7 +128,7 @@ impl Group {
             Self::Flash => "Strength, red eyes",
             Self::Lens => "Lenses on an adapter",
             Self::Display => "Guidelines, sunlight",
-            Self::Camera => "Date, power",
+            Self::Camera => "Date, settings at C",
         }
     }
     pub const fn lines(self) -> &'static [Line] {
@@ -146,7 +150,7 @@ impl Group {
             Self::Flash => &[Setting(Row::FlashStrength), Setting(Row::RedEye), Setting(Row::SaveOriginal)],
             Self::Lens => &[Setting(Row::ShootWithoutLens), Setting(Row::AdapterLens)],
             Self::Display => &[Setting(Row::Guidelines), Setting(Row::Sunlight)],
-            Self::Camera => &[Line::Clock, Setting(Row::AutoPowerOff)],
+            Self::Camera => &[Line::Clock, Line::Bank, Setting(Row::AutoPowerOff)],
         }
     }
     fn index(self) -> usize {
@@ -179,6 +183,7 @@ impl Line {
         match self {
             Self::Setting(row) => row.specification().name,
             Self::Clock => "DATE AND TIME",
+            Self::Bank => "SETTINGS AT C",
         }
     }
 }
@@ -358,6 +363,10 @@ pub enum MenuFocus {
     Editing(Row, StoredCode),
     /// The time it would set.
     Clock(ClockField, DateTime),
+    /// The list of the bank's entries.
+    Bank(BankSlot),
+    /// What it would do with an entry.
+    BankAction(BankSlot, BankAction),
 }
 
 /// The menu with the values of the open group.
@@ -365,6 +374,7 @@ pub enum MenuFocus {
 pub struct Menu {
     pub focus: MenuFocus,
     lines: [Option<LineState>; Self::MOST_LINES],
+    pub(crate) bank: Option<Bank>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -377,17 +387,22 @@ pub(crate) struct LineState {
 impl Menu {
     const MOST_LINES: usize = 8;
 
-    pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, get: impl Fn(PropertyId) -> StoredCode) -> Self {
+    pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, get: impl Fn(PropertyId) -> StoredCode) -> Self {
         let lines = match focus {
-            MenuFocus::Group(_) | MenuFocus::Clock(..) => &[],
+            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) => &[],
             MenuFocus::Line(line) => line.group().lines(),
             MenuFocus::Editing(row, _) => Line::Setting(row).group().lines(),
         };
         let state = |line: Line| match line {
             Line::Setting(row) => LineState { line, value: row.word(get(row.property())), locked: row.locked(settings) },
             Line::Clock => LineState { line, value: clock.map(date), locked: None },
+            Line::Bank => LineState {
+                line,
+                value: bank.filter(|bank| !bank.is_empty()).map(|bank| bank.name(bank.current()).into()),
+                locked: bank.is_none().then_some(RowLocked::NoBank),
+            },
         };
-        Self { focus, lines: core::array::from_fn(|index| lines.get(index).copied().map(state)) }
+        Self { focus, lines: core::array::from_fn(|index| lines.get(index).copied().map(state)), bank }
     }
     pub(crate) fn lines(&self) -> impl Iterator<Item = LineState> + '_ {
         self.lines.iter().flatten().copied()

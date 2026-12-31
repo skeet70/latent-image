@@ -38,6 +38,8 @@ pub trait Body {
     /// `None` for a date the clock cannot hold.
     fn clock(&self) -> Option<DateTime>;
     fn live(&self) -> LiveExposure;
+    /// `None` where nothing keeps the bank at C.
+    fn bank(&self) -> Option<Bank>;
     /// `None` while the lens reports none.
     fn distance(&self) -> Option<DistanceMarks>;
     /// A count of stock's record, by the index of `frames_word`.
@@ -69,20 +71,22 @@ pub struct Session {
 enum Program {
     Dial(ExposureMode),
     Automatic(AutomaticProgram),
+    /// That of the bank's entry.
+    Custom,
 }
 
-/// How a position's values are read. `None` where stock's screens stay: C waits for the bank (#236). At a position with the notice nothing is shown of the values.
-const fn program(mode: ModePosition) -> Option<Program> {
-    use Program::{Automatic, Dial};
+/// How a position's values are read. At a position with the notice nothing is shown of the values.
+const fn program(mode: ModePosition) -> Program {
+    use Program::{Automatic, Custom, Dial};
     match mode {
         ModePosition::Program | ModePosition::Advanced | ModePosition::Scene | ModePosition::Portrait | ModePosition::Landscape
-        | ModePosition::Sport => Some(Dial(ExposureMode::Program)),
-        ModePosition::Shutter => Some(Dial(ExposureMode::ShutterPriority)),
-        ModePosition::Aperture => Some(Dial(ExposureMode::AperturePriority)),
-        ModePosition::Manual => Some(Dial(ExposureMode::Manual)),
-        ModePosition::Auto => Some(Automatic(AutomaticProgram::Auto)),
-        ModePosition::SrAuto => Some(Automatic(AutomaticProgram::SceneRecognition)),
-        ModePosition::Custom => None,
+        | ModePosition::Sport => Dial(ExposureMode::Program),
+        ModePosition::Shutter => Dial(ExposureMode::ShutterPriority),
+        ModePosition::Aperture => Dial(ExposureMode::AperturePriority),
+        ModePosition::Manual => Dial(ExposureMode::Manual),
+        ModePosition::Auto => Automatic(AutomaticProgram::Auto),
+        ModePosition::SrAuto => Automatic(AutomaticProgram::SceneRecognition),
+        ModePosition::Custom => Custom,
     }
 }
 
@@ -104,6 +108,7 @@ fn focus_area(body: &impl Body) -> FocusArea {
 fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
     let request = match command {
         Command::Apply(value, effect) => match (value, Editor::open(settings, value.tile())) {
+            (Editor::Bank(slot), _) => Some(Request::UseEntry(slot)),
             (Editor::Shutter(to), _) => Some(Request::SetShutter(to.code())),
             (Editor::Aperture(to), Some(Editor::Aperture(from))) => distance(from, to).map(Request::StepAperture),
             _ => {
@@ -123,6 +128,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
             RowChange::Property(change) => Request::Commit(change),
             RowChange::Shape(size, aspect) => Request::SetPictureShape(size, aspect),
         }),
+        Command::ChangeBank(slot, action) => Some(Request::ChangeBank(slot, action)),
         Command::SetClock(time) => Some(Request::SetClock(time)),
         Command::OpenPlayback => Some(Request::OpenPlayback),
         Command::OpenMenu => Some(Request::OpenMenu),
@@ -194,7 +200,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
             let card = fault.map_or(CardStatus::Frames(frames), CardStatus::Fault);
             Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
         }
-        View::Menu(focus) => Screen::Menu(Menu::read(focus, settings, body.clock(), |property| body.property(property))),
+        View::Menu(focus) => Screen::Menu(Menu::read(focus, settings, body.clock(), body.bank(), |property| body.property(property))),
         View::FocusArea(area) => Screen::FocusArea(area),
         View::NotInThisVersion(position) => Screen::NotInThisVersion(position),
         View::DialUnknown => Screen::DialUnknown,
@@ -211,7 +217,7 @@ impl Session {
     pub fn next_refresh(&self, body: &impl Body, now: Tick) -> Option<u32> {
         match &self.controller {
             Some(controller) => Some(controller.next_poll(now).unwrap_or(REFRESH_TICKS).min(REFRESH_TICKS)),
-            None => (body.stock_screen() == StockScreen::Shooting && body.mode().and_then(program).is_some()).then_some(REFRESH_TICKS),
+            None => (body.stock_screen() == StockScreen::Shooting && body.mode().is_some()).then_some(REFRESH_TICKS),
         }
     }
 
@@ -231,7 +237,7 @@ impl Session {
         }
         let Some(settings) = self.settings(body) else { return };
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), clock: body.clock(), stored: &|property| body.property(property) };
+        let camera = Camera { settings: &settings, focus_area: focus_area(body), clock: body.clock(), bank: body.bank(), stored: &|property| body.property(property) };
         let command = controller.handle(event, &camera, || snapshot(body.mode()));
         if let Some(command) = command {
             perform(body, &settings, command);
@@ -307,12 +313,13 @@ impl Session {
     /// The settings at the dial's position, after replacing what this version leaves out. `None` where stock's screens
     /// stay or a replacement did not take.
     fn settings(&mut self, body: &mut impl Body) -> Option<Settings> {
-        let program = body.mode().and_then(program)?;
+        let program = body.mode().map(program)?;
         for _ in 0..REPLACEMENTS {
             let get = |property| body.property(property);
             let read = match program {
                 Program::Dial(mode) => Settings::read(mode, body.live(), get),
                 Program::Automatic(program) => Settings::read_automatic(program, body.live(), get),
+                Program::Custom => Settings::read_custom(body.bank().filter(|bank| !bank.is_empty())?, body.live(), get)?,
             };
             match read {
                 Ok(settings) => {

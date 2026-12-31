@@ -6,6 +6,7 @@ use settings_table::{flash_mode, focus_area_size, image_size, PropertyId, Stored
 use ui_screens::{Aspect, Change, DateTime, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
+use crate::bank;
 use crate::message::{wake_interface, CHANGED};
 
 /// A stock code and its tick, to the interface's task.
@@ -88,7 +89,7 @@ fn set_picture_shape(size: ImageSize, aspect: Aspect) {
     unsafe { xm1_stock_commit(image_size::ID.0.into(), row) };
 }
 
-fn count_refusal() {
+pub fn count_refusal() {
     REFUSED.store(REFUSED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
 }
 
@@ -201,6 +202,8 @@ impl Application {
                 Request::StepAperture(steps) => step_aperture(steps),
                 Request::ShiftProgram(steps) => shift_program(steps),
                 Request::SetClock(time) => set_clock(time),
+                Request::UseEntry(slot) => bank::ask(bank::Verb::Use, slot),
+                Request::ChangeBank(slot, action) => bank::ask(action.into(), slot),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
                 Request::OpenMenu => self.due = [Some(StockCode::MENU_PRESSED), Some(StockCode::MENU_RELEASED)],
             }

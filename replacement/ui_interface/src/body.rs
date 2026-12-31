@@ -3,10 +3,10 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
+use ui_screens::{Bank, BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
-use crate::{application, message::wake_application};
+use crate::{application, bank, message::wake_application};
 
 /// Stock's record of the exposure and the counts, which its record task keeps.
 const LIVE: u32 = 0x0094_32a0;
@@ -92,6 +92,9 @@ impl Body for Xm1 {
                 flash: if xm1_stock_input_is_on(FLASH_RAISED) { Lever::Raised } else { Lever::Lowered },
             }
         }
+    }
+    fn bank(&self) -> Option<Bank> {
+        bank::read()
     }
     fn distance(&self) -> Option<DistanceMarks> {
         /// Where stock keeps the address of its live view's record.

@@ -1,4 +1,4 @@
-//! The state of UI1's screens and their layout as display lists.
+//! The state of the owned screens and their layout as display lists.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 

@@ -32,7 +32,11 @@ pub fn wake_interface() {
 }
 
 pub fn wake_application() {
-    let mut posted = Posted { code: CHANGED.into(), argument: 0, more: [0; 17] };
+    post_to_application(CHANGED.into());
+}
+
+pub fn post_to_application(code: u32) {
+    let mut posted = Posted { code, argument: 0, more: [0; 17] };
     let message = Message {
         code: 0,
         sender: INTERFACE_TASK,

@@ -12,7 +12,7 @@ pub use shutter::{ShutterCommands, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -28,6 +28,7 @@ pub enum Command {
     /// A row of the menu and its new code.
     Set(Row, StoredCode),
     SetClock(DateTime),
+    ChangeBank(BankSlot, BankAction),
     OpenPlayback,
     /// Stock's menu, for what the owned screens do not have yet.
     OpenMenu,
@@ -39,6 +40,8 @@ pub struct Camera<'a> {
     pub focus_area: FocusArea,
     /// `None` if the clock was never set.
     pub clock: Option<DateTime>,
+    /// `None` where nothing keeps it.
+    pub bank: Option<Bank>,
     pub stored: &'a dyn Fn(PropertyId) -> StoredCode,
 }
 
@@ -279,6 +282,14 @@ impl Controller {
                 self.place = Place::Menu(MenuFocus::Editing(row, row.moved(code, steps)));
                 None
             }
+            (Place::Menu(MenuFocus::Bank(slot)), _) => {
+                self.place = Place::Menu(MenuFocus::Bank(slot.along(steps)));
+                None
+            }
+            (Place::Menu(MenuFocus::BankAction(slot, action)), _) => {
+                self.place = Place::Menu(MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, steps)));
+                None
+            }
             (Place::Menu(MenuFocus::Clock(field, time)), dial) => {
                 self.place = Place::Menu(match dial {
                     Dial::Sub => MenuFocus::Clock(field.along(steps), time),
@@ -382,6 +393,21 @@ impl Controller {
                 const NEVER_SET: DateTime = match DateTime::new(27, 1, 1, 12, 0, 0) { Some(time) => time, None => panic!("a date") };
                 MenuFocus::Clock(ClockField::Year, camera.clock.unwrap_or(NEVER_SET))
             }
+            (MenuFocus::Line(Line::Bank), Key::MenuOk | Key::SubDial) => match camera.bank {
+                Some(bank) => MenuFocus::Bank(bank.current()),
+                None => focus,
+            },
+            (MenuFocus::Bank(slot), Key::Up) => MenuFocus::Bank(slot.along(-1)),
+            (MenuFocus::Bank(slot), Key::Down) => MenuFocus::Bank(slot.along(1)),
+            (MenuFocus::Bank(slot), Key::MenuOk | Key::SubDial) => MenuFocus::BankAction(slot, BankAction::Save),
+            (MenuFocus::Bank(_), Key::DispBack) => MenuFocus::Line(Line::Bank),
+            (MenuFocus::BankAction(slot, action), Key::Left | Key::Up) => MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, -1)),
+            (MenuFocus::BankAction(slot, action), Key::Right | Key::Down) => MenuFocus::BankAction(slot, action.moved(camera.bank.as_ref()?, slot, 1)),
+            (MenuFocus::BankAction(slot, action), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Bank(slot));
+                return Some(Command::ChangeBank(slot, action));
+            }
+            (MenuFocus::BankAction(slot, _), Key::DispBack) => MenuFocus::Bank(slot),
             (MenuFocus::Line(line), Key::DispBack) => MenuFocus::Group(line.group()),
             (MenuFocus::Clock(field, time), Key::Left) => MenuFocus::Clock(field.along(-1), time),
             (MenuFocus::Clock(field, time), Key::Right) => MenuFocus::Clock(field.along(1), time),

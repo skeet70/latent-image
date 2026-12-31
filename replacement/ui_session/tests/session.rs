@@ -32,6 +32,7 @@ struct Camera {
     fault: Option<Fault>,
     clock: Option<DateTime>,
     distance: Option<DistanceMarks>,
+    bank: Option<Bank>,
     stock_draws: u32,
     buffers: [Pixels; 2],
     front: BufferIndex,
@@ -43,15 +44,24 @@ struct Camera {
 
 const DRIVE: u16 = 0x1b1;
 const AUTO_FLASH: u16 = 0x1ef;
+/// 1 is S and 3 is P.
+const CUSTOM_PROGRAM: u16 = 0xe9;
 const IMAGE_SIZE: u16 = 0xf6;
 const ASPECT: u16 = 0xf9;
 const WHITE_BALANCE: u16 = 0xed;
 const SHUTTER_PRIORITY: u16 = 0x1ce;
 
+fn bank(current: BankSlot) -> Bank {
+    let mut names = [None; Bank::CAPACITY];
+    names[0] = Some(ui_drawing::Short::default());
+    names[3] = Some(ui_drawing::Short::default());
+    Bank::new(names, Some(current), None)
+}
+
 impl Camera {
     fn new(mode: ModePosition) -> Self {
         Self {
-            properties: SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).chain([(AUTO_FLASH, StoredCode(0))]).collect(),
+            properties: SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).chain([(AUTO_FLASH, StoredCode(0)), (CUSTOM_PROGRAM, StoredCode(1))]).collect(),
             mode,
             stock: StockScreen::Shooting,
             burst_stays: false,
@@ -60,6 +70,7 @@ impl Camera {
             focus_rectangle: true,
             fault: None,
             distance: None,
+            bank: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
             stock_draws: 0,
             buffers: [blank(), blank()],
@@ -146,6 +157,9 @@ impl Body for Camera {
     fn live(&self) -> LiveExposure {
         LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised }
     }
+    fn bank(&self) -> Option<Bank> {
+        self.bank
+    }
     fn distance(&self) -> Option<DistanceMarks> {
         self.distance
     }
@@ -184,6 +198,11 @@ impl Body for Camera {
                 self.properties.insert(ASPECT, aspect.code());
             }
             Request::SetClock(time) => self.clock = Some(time),
+            Request::UseEntry(slot) => {
+                self.bank = self.bank.map(|_| bank(slot));
+                self.properties.insert(CUSTOM_PROGRAM, StoredCode(if slot.index() == 0 { 1 } else { 3 }));
+            }
+            Request::ChangeBank(..) => {}
             Request::OpenPlayback => self.stock = StockScreen::Other,
             Request::OpenMenu => self.stock = StockScreen::Other,
         }
@@ -280,6 +299,24 @@ fn auto_shows_the_chosen_exposure_only_while_the_button_is_held() {
     let focusing = seen(StockScreen::Focusing);
     assert!(seen(StockScreen::HalfPressed) != focusing, "no exposure after metering");
     assert!(seen(StockScreen::Shooting) == idle, "an old exposure stays");
+}
+
+#[test]
+fn c_belongs_to_the_interface_once_the_bank_has_an_entry() {
+    let mut bench = Bench::new(ModePosition::Custom);
+    assert_eq!(bench.camera.screens, Screens::default());
+    bench.camera.bank = Some(Bank::new([None; Bank::CAPACITY], None, None));
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::default());
+    bench.camera.bank = Some(bank(BankSlot::new(0).expect("a place")));
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
+    let first = bench.camera.panel().clone();
+    bench.press(Key::Q);
+    bench.send(InputKind::Turn { dial: Dial::Main, direction: Direction::Right, steps: NonZeroU8::new(1).expect("a step") });
+    bench.press(Key::Q);
+    assert_eq!(bench.camera.bank.map(|bank| bank.current()), BankSlot::new(3));
+    assert!(bench.camera.panel() != &first);
 }
 
 #[test]

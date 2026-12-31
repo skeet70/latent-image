@@ -41,7 +41,30 @@ impl Settings {
     }
 }
 
+impl ExposureMode {
+    /// The program of C's entry, a code of property `0xe9`. Its other codes are positions this version leaves out.
+    fn at_custom(code: StoredCode) -> Option<Self> {
+        Some(match code.0 {
+            0 => Self::AperturePriority,
+            1 => Self::ShutterPriority,
+            2 => Self::Manual,
+            3 => Self::Program,
+            _ => return None,
+        })
+    }
+}
+
 impl Settings {
+    /// At C stock's properties are those of the entry in use. `None` for an entry with a program this version leaves out.
+    pub fn read_custom(bank: Bank, live: LiveExposure, get: impl Fn(PropertyId) -> StoredCode) -> Option<Result<Self, Change>> {
+        const PROGRAM: PropertyId = PropertyId(0xe9);
+        let mode = ExposureMode::at_custom(get(PROGRAM))?;
+        Some(Self::read(mode, live, get).map(|settings| match settings.shooting {
+            Shooting::Dial(exposure) => Self { shooting: Shooting::Custom { bank, exposure }, ..settings },
+            Shooting::Custom { .. } | Shooting::Automatic { .. } => settings,
+        }))
+    }
+
     /// Stock's table `0x79944c` allows one value of each other setting here, and gives the two programs flash modes of
     /// their own.
     pub fn read_automatic(program: AutomaticProgram, live: LiveExposure, get: impl Fn(PropertyId) -> StoredCode) -> Result<Self, Change> {

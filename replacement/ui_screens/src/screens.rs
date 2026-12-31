@@ -564,6 +564,14 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
             clock(list, field, time);
             "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: change   \u{b7}   OK: set the clock   \u{b7}   BACK: cancel"
         }
+        MenuFocus::Bank(slot) => {
+            bank_entries(list, menu.bank, slot, None);
+            "\u{25b2} \u{25bc} or a dial: move   \u{b7}   OK: save, choose or clear   \u{b7}   BACK: menu"
+        }
+        MenuFocus::BankAction(slot, action) => {
+            bank_entries(list, menu.bank, slot, Some(action));
+            "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: do it   \u{b7}   BACK: cancel"
+        }
     };
     list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint);
 }
@@ -582,6 +590,32 @@ fn clock(list: &mut DisplayList, focused: ClockField, time: DateTime) {
         list.text(at(centre, rect.top + 30), Align::Middle, CAPTION, SECONDARY, field.name());
         list.text(at(centre, rect.top + 82), Align::Middle, ITEM, if field == focused { ACCENT } else { TEXT }, field.value(time));
         if field == focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+}
+
+fn bank_entries(list: &mut DisplayList, bank: Option<Bank>, focused: BankSlot, action: Option<BankAction>) {
+    menu_title(list, Line::Bank.name());
+    let Some(bank) = bank else { return };
+    for slot in (0..Bank::CAPACITY as u8).filter_map(BankSlot::new) {
+        let rect = Rect::new(16, 56 + i16::from(slot.index()) * 54, 688, 48);
+        let is_filled = bank.is_filled(slot);
+        let (state, colour) = match action.filter(|_| slot == focused) {
+            Some(BankAction::Save) if is_filled => ("REPLACE BY THE VALUES IN USE", ACCENT),
+            Some(BankAction::Save) => ("SAVE THE VALUES IN USE", ACCENT),
+            Some(BankAction::MakeDefault) => ("LOAD WHEN THE DIAL COMES TO C", ACCENT),
+            Some(BankAction::Clear) => ("CLEAR", FAULT),
+            None if !is_filled => ("EMPTY", UNAVAILABLE),
+            None if bank.default() == Some(slot) => ("LOADED AT C", SECONDARY),
+            None => ("", SECONDARY),
+        };
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at(36, rect.top + 31), Align::Start, ROW, if is_filled { TEXT } else { UNAVAILABLE }, bank.name(slot));
+        list.text(at(684, rect.top + 31), Align::End, ROW, colour, state);
+        if slot == focused {
             list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
         } else {
             list.nothing();
@@ -645,6 +679,7 @@ fn row_locked_words(reason: RowLocked) -> &'static str {
     match reason {
         RowLocked::Automatic(AutomaticProgram::Auto) => "Set by AUTO. Turn the mode dial to P, S, A or M to choose it.",
         RowLocked::Automatic(AutomaticProgram::SceneRecognition) => "Set by SR+. Turn the mode dial to P, S, A or M to choose it.",
+        RowLocked::NoBank => "This card keeps no settings.",
         RowLocked::RawOnly => "Raw pictures always have the full size.",
     }
 }

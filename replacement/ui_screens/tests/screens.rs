@@ -98,7 +98,7 @@ fn every_choice_of_every_editor_fits() {
 #[test]
 fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
     let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
-    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock => None });
+    let rows = Group::ALL.iter().flat_map(|group| group.lines()).filter_map(|line| match *line { Line::Setting(row) => Some(row), Line::Clock | Line::Bank => None });
     for row in rows {
         let setting = SETTINGS.get(row.property()).expect("a setting of the table");
         let mut code = row.moved(StoredCode(u16::MAX), 0);

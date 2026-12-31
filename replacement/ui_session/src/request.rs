@@ -1,5 +1,5 @@
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Aspect, Change, Counter, DateTime, FocusArea, ImageSize, Stored};
+use ui_screens::{Aspect, BankAction, BankSlot, Change, Counter, DateTime, FocusArea, ImageSize, Stored};
 
 /// What the interface asks stock's application task to do, where stock's own menus change the settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +15,9 @@ pub enum Request {
     SetFocusArea(FocusArea),
     SetPictureShape(ImageSize, Aspect),
     SetClock(DateTime),
+    /// Loads an entry of the bank at C.
+    UseEntry(BankSlot),
+    ChangeBank(BankSlot, BankAction),
     OpenPlayback,
     OpenMenu,
 }
@@ -28,6 +31,10 @@ const APERTURE: u32 = 5;
 const SHIFT: u32 = 6;
 const SHAPE: u32 = 7;
 const CLOCK: u32 = 8;
+const USE_ENTRY: u32 = 9;
+const SAVE_ENTRY: u32 = 10;
+const DEFAULT_ENTRY: u32 = 11;
+const CLEAR_ENTRY: u32 = 12;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -41,6 +48,11 @@ impl Request {
             }
             Self::SetPictureShape(size, aspect) => [SHAPE, u32::from(size.code().0) << 16 | u32::from(aspect.code().0)],
             Self::SetClock(time) => [CLOCK, time.counter().seconds()],
+            Self::UseEntry(slot) => [USE_ENTRY, slot.index().into()],
+            Self::ChangeBank(slot, action) => {
+                let kind = match action { BankAction::Save => SAVE_ENTRY, BankAction::MakeDefault => DEFAULT_ENTRY, BankAction::Clear => CLEAR_ENTRY };
+                [kind, slot.index().into()]
+            }
             Self::OpenPlayback => [PLAYBACK, 0],
             Self::OpenMenu => [MENU, 0],
         }
@@ -63,6 +75,10 @@ impl Request {
             }
             SHAPE => Self::SetPictureShape(ImageSize::from_code(StoredCode((word >> 16) as u16))?, Aspect::from_code(StoredCode(word as u16))?),
             CLOCK => Self::SetClock(Counter::new(word)?.into()),
+            USE_ENTRY => Self::UseEntry(BankSlot::new(word as u8)?),
+            SAVE_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::Save),
+            DEFAULT_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::MakeDefault),
+            CLEAR_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::Clear),
             PLAYBACK => Self::OpenPlayback,
             MENU => Self::OpenMenu,
             _ => return None,

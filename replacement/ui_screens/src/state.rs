@@ -61,37 +61,79 @@ pub enum ExcludedPosition {
     Advanced,
 }
 
-/// The names of the bank's entries and the one in use.
+/// The entries of the bank at C. An entry without settings has no name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bank {
-    names: [Short; Self::CAPACITY],
-    length: u8,
+    names: [Option<Short>; Self::CAPACITY],
     current: BankSlot,
+    /// What the dial loads when it comes to C.
+    default: Option<BankSlot>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BankSlot(u8);
 
+impl BankSlot {
+    /// From 0.
+    pub const fn new(index: u8) -> Option<Self> {
+        if (index as usize) < Bank::CAPACITY { Some(Self(index)) } else { None }
+    }
+    pub const fn index(self) -> u8 {
+        self.0
+    }
+    /// It ends at the first and the last place.
+    pub fn along(self, steps: i8) -> Self {
+        Self(self.0.saturating_add_signed(steps).min(Bank::CAPACITY as u8 - 1))
+    }
+    fn number(self) -> Short {
+        Short::default().text("C").number(u32::from(self.0) + 1)
+    }
+}
+
+/// What the menu does with an entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BankAction {
+    /// The values in use.
+    Save,
+    MakeDefault,
+    Clear,
+}
+
 impl Bank {
     pub const CAPACITY: usize = 7;
 
-    /// `current` counts from 0. `None` for an entry that is not there, or more names than the bank holds.
-    pub fn new(entries: &[Short], current: u8) -> Option<Self> {
-        let mut names = [Short::default(); Self::CAPACITY];
-        names.get_mut(..entries.len())?.copy_from_slice(entries);
-        (usize::from(current) < entries.len()).then_some(Self { names, length: entries.len() as u8, current: BankSlot(current) })
+    /// An empty name becomes the entry's number. A `current` without settings becomes the first entry with some.
+    pub fn new(names: [Option<Short>; Self::CAPACITY], current: Option<BankSlot>, default: Option<BankSlot>) -> Self {
+        let mut bank = Self { names, current: BankSlot(0), default };
+        for (index, name) in (0..).zip(&mut bank.names) {
+            if let Some(name) = name.as_mut().filter(|name| name.as_str().is_empty()) {
+                *name = BankSlot(index).number();
+            }
+        }
+        bank.current = current.filter(|slot| bank.is_filled(*slot)).or_else(|| bank.slots().next()).unwrap_or(BankSlot(0));
+        bank
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slots().next().is_none()
     }
     pub const fn current(&self) -> BankSlot {
         self.current
     }
-    pub(crate) fn slots(&self) -> impl ExactSizeIterator<Item = BankSlot> + Clone {
-        (0..self.length).map(BankSlot)
+    pub(crate) fn default(&self) -> Option<BankSlot> {
+        self.default
+    }
+    pub fn is_filled(&self, slot: BankSlot) -> bool {
+        self.names[usize::from(slot.0)].is_some()
+    }
+    /// The entries with settings.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = BankSlot> + Clone + '_ {
+        (0..Self::CAPACITY as u8).map(BankSlot).filter(|slot| self.is_filled(*slot))
     }
     pub(crate) fn entries(&self) -> impl Iterator<Item = (BankSlot, Short)> + Clone + '_ {
         self.slots().map(|slot| (slot, self.name(slot)))
     }
     pub(crate) fn name(&self, slot: BankSlot) -> Short {
-        self.names[usize::from(slot.0)]
+        self.names[usize::from(slot.0)].unwrap_or_else(|| slot.number())
     }
 }
 

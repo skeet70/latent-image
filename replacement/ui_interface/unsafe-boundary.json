@@ -6,6 +6,10 @@
       "reason": "Stock's application receive and the calls that change its settings."
     },
     {
+      "path": "src/bank.rs",
+      "reason": "The bank at C in the settings unit's state."
+    },
+    {
       "path": "src/body.rs",
       "reason": "Stock's live values, properties and frame request."
     },

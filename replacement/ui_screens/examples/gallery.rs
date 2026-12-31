@@ -30,8 +30,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ..unmetered.clone()
     };
     let blocked = |fault| LiveView { readiness: Readiness::Blocked(fault), ..live.clone() };
-    let names = ["Portra", "Street B&W", "Evening", "Velvia hike"].map(|name| Short::default().text(name));
-    let bank = Bank::new(&names, 1).expect("an entry of the bank");
+    let bank = bank();
     let custom = Shooting::Custom {
         bank,
         exposure: Exposure::AperturePriority { shutter: Some(speed("1/250")), aperture: Aperture::named("F5.6"), compensation: stops(1) },
@@ -107,6 +106,9 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("menu-image", menu(&settings, MenuFocus::Line(Line::Setting(Row::Color)))),
         ("menu-image-end", menu(&settings, MenuFocus::Line(Line::Setting(Row::DateStamp)))),
         ("menu-camera", menu(&settings, MenuFocus::Line(Line::Clock))),
+        ("menu-bank", menu(&settings, MenuFocus::Bank(BankSlot::new(1).expect("a place")))),
+        ("menu-bank-replace", menu(&settings, MenuFocus::BankAction(BankSlot::new(1).expect("a place"), BankAction::Save))),
+        ("menu-bank-default", menu(&settings, MenuFocus::BankAction(BankSlot::new(3).expect("a place"), BankAction::MakeDefault))),
         ("menu-clock", menu(&settings, MenuFocus::Clock(ClockField::Month, CLOCK))),
         ("menu-edit-auto-iso", menu(&settings, MenuFocus::Editing(Row::AutoIsoHighest, settings_table::auto_iso_maximum::ISO_3200))),
         ("menu-at-auto", menu(&automatic, MenuFocus::Line(Line::Setting(Row::FlashStrength)))),
@@ -122,5 +124,10 @@ const CLOCK: DateTime = match DateTime::new(26, 12, 30, 21, 5, 0) { Some(time) =
 /// The menu with stock's defaults.
 pub fn menu(settings: &Settings, focus: MenuFocus) -> Menu {
     use settings_table::{StoredCode, SETTINGS};
-    Menu::read(focus, settings, Some(CLOCK), |property| SETTINGS.get(property).and_then(|setting| setting.default).unwrap_or(StoredCode(1)))
+    Menu::read(focus, settings, Some(CLOCK), Some(bank()), |property| SETTINGS.get(property).and_then(|setting| setting.default).unwrap_or(StoredCode(1)))
+}
+
+fn bank() -> Bank {
+    let names = [Some("Portra"), Some("Street B&W"), Some(""), Some("Velvia hike"), None, None, None];
+    Bank::new(names.map(|name| name.map(|name| Short::default().text(name))), BankSlot::new(1), BankSlot::new(0))
 }

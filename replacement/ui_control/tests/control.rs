@@ -59,7 +59,7 @@ impl Bench {
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, clock: self.clock, stored: &|_| self.stored };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, clock: self.clock, bank: Some(bank()), stored: &|_| self.stored };
         let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
         Outcome { shutter, command }
     }
@@ -78,6 +78,14 @@ impl Bench {
     fn focused(&self) -> Option<Tile> {
         match self.view() { View::Control(focus) => Some(focus.tile()), _ => None }
     }
+}
+
+/// Entries at the first and the third place.
+fn bank() -> Bank {
+    let mut names = [None; Bank::CAPACITY];
+    names[0] = Some(Short::default().text("One"));
+    names[2] = Some(Short::default());
+    Bank::new(names, BankSlot::new(0), None)
 }
 
 fn exposure(thirds: i8) -> Option<Command> {
@@ -100,11 +108,11 @@ fn q_opens_the_control_screen_where_it_was_left() {
 
 #[test]
 fn at_c_q_and_one_turn_switch_the_bank_entry() {
-    let bank = Bank::new(&["One", "Two"].map(|name| Short::default().text(name)), 0).expect("a bank");
+    let bank = bank();
     let mut bench = Bench::new(Shooting::Custom { bank, exposure: aperture_priority() }, Snapshot { mode: Some(ModePosition::Custom), ..QUIET });
     bench.press(Key::Q);
     let command = bench.turn(Dial::Main, Direction::Right, 1);
-    assert_eq!(command, Some(Command::Apply(Editor::Bank(bank.stepped(bank.current(), 1)), Effect::Alone)));
+    assert_eq!(command, Some(Command::Apply(Editor::Bank(BankSlot::new(2).expect("a place")), Effect::Alone)));
     bench.send(InputKind::Mode(ModePosition::Aperture));
     assert_ne!(bench.focused(), Some(Tile::Bank));
 }
@@ -229,6 +237,27 @@ fn the_clock_is_set_on_ok_and_a_day_too_many_becomes_the_month_s_last() {
     bench.turn(Dial::Sub, Direction::Right, 9);
     bench.turn(Dial::Main, Direction::Right, 1);
     assert_eq!(bench.press(Key::MenuOk), Some(Command::SetClock(DateTime::new(27, 1, 31, 23, 0, 0).expect("a time"))));
+}
+
+#[test]
+fn an_empty_place_of_the_bank_can_only_be_filled() {
+    let mut bench = Bench::at_a();
+    let place = |index| BankSlot::new(index).expect("a place");
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    for key in [Key::MenuOk, Key::Down, Key::MenuOk] {
+        bench.press(key);
+    }
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Bank(place(0))));
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 9);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::ChangeBank(place(0), BankAction::Clear)));
+    bench.press(Key::Down);
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 9);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::ChangeBank(place(1), BankAction::Save)));
 }
 
 #[test]
