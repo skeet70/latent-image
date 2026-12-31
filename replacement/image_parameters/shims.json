@@ -1,0 +1,119 @@
+{
+  "unit": "image_parameters",
+  "summary": "The parameter registers over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-parameters-01",
+      "shim": "The `xm1_image_parameters_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's controller of the image pipeline at 0xedc5fc to 0xeef600 in image 5, stock's packer of all groups 0x693c94, and Root's packing of a configuration",
+      "owned": "partly",
+      "removal": "the pipeline controller and Root use `fields` and `parts`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_parameters:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_parameters_ask_first",
+            "xm1_image_parameters_choose_for",
+            "xm1_image_parameters_clear_done",
+            "xm1_image_parameters_mark_16",
+            "xm1_image_parameters_mark_17",
+            "xm1_image_parameters_mark_18",
+            "xm1_image_parameters_mark_19",
+            "xm1_image_parameters_mark_20",
+            "xm1_image_parameters_mark_21",
+            "xm1_image_parameters_mark_22",
+            "xm1_image_parameters_mark_23",
+            "xm1_image_parameters_mark_24",
+            "xm1_image_parameters_mark_25",
+            "xm1_image_parameters_mark_26",
+            "xm1_image_parameters_mark_27",
+            "xm1_image_parameters_mark_28",
+            "xm1_image_parameters_mark_29",
+            "xm1_image_parameters_mark_30",
+            "xm1_image_parameters_mark_last_30",
+            "xm1_image_parameters_pack_0",
+            "xm1_image_parameters_pack_1",
+            "xm1_image_parameters_pack_10",
+            "xm1_image_parameters_pack_11",
+            "xm1_image_parameters_pack_12",
+            "xm1_image_parameters_pack_13",
+            "xm1_image_parameters_pack_14",
+            "xm1_image_parameters_pack_2",
+            "xm1_image_parameters_pack_3",
+            "xm1_image_parameters_pack_4",
+            "xm1_image_parameters_pack_5",
+            "xm1_image_parameters_pack_6",
+            "xm1_image_parameters_pack_7",
+            "xm1_image_parameters_pack_8",
+            "xm1_image_parameters_pack_9",
+            "xm1_image_parameters_pack_done",
+            "xm1_image_parameters_release_parameters",
+            "xm1_image_parameters_release_uses",
+            "xm1_image_parameters_write_done"
+          ],
+          "contract": "replacement/image_parameters/in-place.ld",
+          "requirement": "Every entry stock callers and Root branch to, with stock's arguments. None has a result."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-parameters-02",
+      "shim": "Stock's copy of the registers, the use of the image blocks, and the bodies that compute the parts of a configuration, in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "register copy 0x14c6b24, use 0xda1b4c and 0xda1d48, choice 0xd64850, and the 21 bodies from 0xd6415c to 0xd663e0 in image 5",
+      "owned": "partly",
+      "removal": "the pipeline controller holds the copy, and live view's configuration is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_parameters:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_parameters_acquire",
+            "xm1_image_parameters_choose",
+            "xm1_image_parameters_compute_16",
+            "xm1_image_parameters_compute_17",
+            "xm1_image_parameters_compute_19a",
+            "xm1_image_parameters_compute_19b",
+            "xm1_image_parameters_compute_20a",
+            "xm1_image_parameters_compute_20b",
+            "xm1_image_parameters_compute_21",
+            "xm1_image_parameters_compute_22",
+            "xm1_image_parameters_compute_23",
+            "xm1_image_parameters_compute_24",
+            "xm1_image_parameters_compute_25",
+            "xm1_image_parameters_compute_26",
+            "xm1_image_parameters_compute_27",
+            "xm1_image_parameters_compute_28",
+            "xm1_image_parameters_compute_29a",
+            "xm1_image_parameters_compute_29b",
+            "xm1_image_parameters_compute_29c",
+            "xm1_image_parameters_compute_29d",
+            "xm1_image_parameters_compute_29e",
+            "xm1_image_parameters_compute_29f",
+            "xm1_image_parameters_compute_30",
+            "xm1_image_parameters_compute_last_30",
+            "xm1_image_parameters_release",
+            "xm1_image_parameters_snapshot"
+          ],
+          "contract": "replacement/image_parameters/in-place.ld",
+          "requirement": "The bodies at their stock entries, whichever code the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -90,7 +90,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"], unitStack = []}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -109,6 +109,10 @@ main = do
       publish word = unitPlaced guarded image4 (linked [text 0x61c408 8]) >>= (`placeOver` bootWith word)
   check "a guard's word is replaced with the unit's code" (publish 7 == Right [Change 0x61c408 1 ret, Change 0x61c40c 7 load, Change 0x61c410 3 0xe7f0def0, Change 0x61c414 4 0xe7f0def0])
   check "a parent without the guard is refused" (isLeft (publish 2) && isLeft (unitHeldStock guarded image4 (bootWith 2)))
+  let framed = (linked [text 0x61c408 8]) {E.elfBytes = code [0xe92d4010, 0xe8bd8010], E.elfSymbols = [E.Symbol "entry" 0x61c408 8 E.FunctionSymbol (E.InSection 0)]}
+      limitedTo most = unit {unitStack = [StackLimit [0x61c408] most]}
+  check "an entry that takes more stack than its limit is found" ([overLimit (limitedTo most) framed | most <- [8, 7]] == [Right [], Right [(0x61c408, 8)]])
+  check "a limit on an entry the link does not name is refused" (isLeft (overLimit (limitedTo 8) framed {E.elfSymbols = []}))
   let relying = unit {unitReliesOn = [(0x61c418, 0x61c41c)]}
       base = B.replicate 0x61c400 0 <> code [9, 9, 1, 2, 3, 4]
   check "a unit's stock surroundings are held" (unitHeldStock relying image4 (base <> code [9]) == Right () && isLeft (unitHeldStock relying image4 (base <> code [8])))

@@ -1,0 +1,90 @@
+{
+  "unit": "image_outputs",
+  "summary": "The output channels over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-outputs-01",
+      "shim": "The `xm1_image_outputs_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's facade over the image blocks at 0xd9e980 to 0xda0144 in image 5",
+      "owned": "partly",
+      "removal": "the facade is owned and uses the typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_outputs:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_outputs_acquire",
+            "xm1_image_outputs_close_channel",
+            "xm1_image_outputs_first_interrupt",
+            "xm1_image_outputs_load_table",
+            "xm1_image_outputs_open_channel",
+            "xm1_image_outputs_read_address",
+            "xm1_image_outputs_read_dimensions",
+            "xm1_image_outputs_read_geometry",
+            "xm1_image_outputs_read_nibbles",
+            "xm1_image_outputs_read_readback",
+            "xm1_image_outputs_read_second_offset",
+            "xm1_image_outputs_read_secondary_geometry",
+            "xm1_image_outputs_read_window",
+            "xm1_image_outputs_release",
+            "xm1_image_outputs_reset",
+            "xm1_image_outputs_reset_all",
+            "xm1_image_outputs_second_interrupt",
+            "xm1_image_outputs_set_bit16",
+            "xm1_image_outputs_start_channel",
+            "xm1_image_outputs_stop_channel",
+            "xm1_image_outputs_write_address",
+            "xm1_image_outputs_write_dimensions",
+            "xm1_image_outputs_write_first_offset",
+            "xm1_image_outputs_write_geometry",
+            "xm1_image_outputs_write_nibbles",
+            "xm1_image_outputs_write_readback",
+            "xm1_image_outputs_write_second_offset",
+            "xm1_image_outputs_write_secondary_geometry",
+            "xm1_image_outputs_write_third_offset",
+            "xm1_image_outputs_write_window"
+          ],
+          "contract": "replacement/image_outputs/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments, results and error codes; -255 for a reset or a stop the device does not answer; -30 for the reading of a sensor register."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-outputs-02",
+      "shim": "The critical section, the handle allocator and the interrupt attachment in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20",
+      "owned": "partly",
+      "removal": "the driver links the kernel and the time services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_outputs:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_outputs_allocate_handle",
+            "xm1_image_outputs_attach_interrupt",
+            "xm1_image_outputs_detach_interrupt",
+            "xm1_image_outputs_enter_critical",
+            "xm1_image_outputs_leave_critical"
+          ],
+          "contract": "replacement/image_outputs/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

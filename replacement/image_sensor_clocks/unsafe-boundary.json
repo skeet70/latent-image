@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The selections register, stock's clock services and critical section, and the C entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
