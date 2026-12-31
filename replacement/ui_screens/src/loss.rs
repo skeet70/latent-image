@@ -36,7 +36,7 @@ impl LossReason {
             Self::CardFull => "The card is full.",
             Self::CardLocked => "The card is locked.",
             Self::CardRemoved => "The card was taken out.",
-            Self::WriteError => "The card did not take the data.",
+            Self::WriteError => "Write error, or the card was taken out.",
             Self::CardNeedsCheck => "The card needs a check on a computer.",
             Self::Unknown => "The cause is not known.",
             Self::DevelopmentFailed => "The camera could not develop it.",

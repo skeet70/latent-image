@@ -47,8 +47,6 @@ unsafe extern "C" {
     /// Not 0 from a publication to its answer `0x837`, which only the receive at the start of a round of stock's loop
     /// takes as the end.
     static xm1_stock_holds_keys: AtomicU8;
-    /// The time to the automatic switch-off begins again.
-    fn xm1_stock_restart_power_off();
     /// Fills the cells from which the setters below take their value.
     fn xm1_stock_set_event(event: u32, value: u32, second: u32, third: u32, trigger: u32);
     fn xm1_stock_may_set_shutter(trigger: u32) -> u32;
@@ -271,9 +269,5 @@ pub unsafe extern "C" fn xm1_ui_application_receive(request: *const ReceiveReque
         EVENTS.push([code, at]);
         wake_interface();
     }
-    if route.stock {
-        return 0;
-    }
-    xm1_stock_restart_power_off();
-    TAKEN
+    if route.stock { 0 } else { TAKEN }
 }
