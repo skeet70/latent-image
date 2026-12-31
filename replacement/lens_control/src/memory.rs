@@ -13,9 +13,7 @@ pub(crate) struct Runtime {
     unused_08: [Shared<u32>; 5],
     pub(crate) zoom_read: Shared<u32>,
     pub(crate) zoom_table_read: Shared<u32>,
-    unused_24: [Shared<u32>; 35],
-    pub(crate) halted: Shared<u32>,
-    unused_b4: [Shared<u32>; 8],
+    unused_24: [Shared<u32>; 44],
     pub(crate) place: Shared<i16>,
     unused_d6: Shared<u16>,
     pub(crate) aperture: Shared<u32>,
@@ -32,30 +30,14 @@ pub(crate) struct Runtime {
     pub(crate) switch_108: Shared<u32>,
     /// The aperture may move while the focus does.
     pub(crate) together: Shared<u32>,
-    pub(crate) kept_place: Shared<i16>,
-    unused_112: Shared<u16>,
-    pub(crate) kept_zoom: Shared<i32>,
-    unused_118: Shared<u32>,
-    pub(crate) kept_approach: Shared<u32>,
-    unused_120: [Shared<u32>; 5],
+    unused_110: [Shared<u32>; 9],
     pub(crate) iris_side: Shared<u32>,
     pub(crate) iris: Shared<u32>,
-    unused_13c: Shared<u32>,
-    pub(crate) scaled_place: Shared<i16>,
-    unused_142: Shared<u16>,
-    pub(crate) scaled_iris: Shared<u32>,
-    /// The scale of the wanted distance.
-    pub(crate) scale: Shared<i32>,
-    unused_14c: Shared<u32>,
 }
 const _: () = assert!(core::mem::offset_of!(Runtime, zoom_read) == 0x1c);
 const _: () = assert!(core::mem::offset_of!(Runtime, place) == 0xd4);
 const _: () = assert!(core::mem::offset_of!(Runtime, unknown) == 0xf4);
-const _: () = assert!(core::mem::offset_of!(Runtime, halted) == 0xb0);
-const _: () = assert!(core::mem::offset_of!(Runtime, kept_approach) == 0x11c);
 const _: () = assert!(core::mem::offset_of!(Runtime, iris) == 0x138);
-const _: () = assert!(core::mem::size_of::<Runtime>() == 0x150);
-const _: () = assert!(core::mem::offset_of!(Runtime, scale) == 0x148);
 
 /// The lens's last answers. Stock's `0x95b304`.
 #[repr(C)]
