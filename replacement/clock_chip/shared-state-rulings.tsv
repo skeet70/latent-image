@@ -1,0 +1,2 @@
+from	to	kind	ruling	reason
+0x89f828	0x89f82f	B	read in place	the two-wire bus's completion flags, which its stock transfers clear before they start

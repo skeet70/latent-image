@@ -3210,12 +3210,20 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
 coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock [Report "cold-kernel-wrappers-sd.json"]
 coldSerialPort = ColdUnit "cold-serial-port-sd.json" InPlace.serialPort (const sameStock) []
+coldInput = ColdUnit "cold-input-sd.json" InPlace.input (const sameStock) []
+coldClocks = ColdUnit "cold-clocks-sd.json" InPlace.clocks (const sameStock) []
+coldAdc = ColdUnit "cold-adc-sd.json" InPlace.adc (const sameStock) []
+coldClockChip = ColdUnit "cold-clock-chip-sd.json" InPlace.clockChip (const sameStock) []
+coldLamps = ColdUnit "cold-lamps-sd.json" InPlace.lamps (const sameStock) []
+coldTelevision = ColdUnit "cold-television-sd.json" InPlace.television (const sameStock) []
+coldCalendar = ColdUnit "cold-calendar-sd.json" InPlace.calendar (const sameStock) []
+coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const sameStock) []
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
 -- Core 1 runs all three.
@@ -3257,6 +3265,7 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   parent <- H.readRegular 0x2000000 bootPath
   twin <- H.readRegular 0x2000000 twinPath
   receipts <- parentLineage (takeDirectory bootPath)
+  forM_ (InPlace.excluded unit parent) $ \(at, does) -> H.failH ("the parent's branch at 0x" ++ showHex at (" " ++ does))
   forM_ needs $ \need -> case need of
     Report report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
     DomainBOwned -> checked (DomainB.domainBOwned parent)
@@ -3265,13 +3274,15 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
     "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
   either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentStock stock) parent)
-  -- Stock data that reads as such a branch is in the twin too.
-  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
+  let inLoader = InPlace.unitImage unit `elem` [InPlace.LoaderA, InPlace.LoaderB]
+      strays = InPlace.strayBranches unit parent
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       -- A loader's addresses are small numbers, which data holds too.
-      pointers = if InPlace.unitImage unit `elem` [InPlace.LoaderA, InPlace.LoaderB] then [] else InPlace.strayPointers unit parent
+      pointers = if inLoader then [] else InPlace.strayPointers unit parent
+      names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
+  H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
     (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
@@ -4320,6 +4331,26 @@ main = getArgs >>= \args -> case args of
     stageColdPeerStart loader (oldA, oldB) (newA, newB) elf root parentBoot parentSys twin
   ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldSerialPort image4 elf root parentBoot parentSys twin
+  ["cold-input", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldInput image4 elf root parentBoot parentSys twin
+  ["cold-clocks", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldClocks image4 elf root parentBoot parentSys twin
+  ["cold-adc", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldAdc image4 elf root parentBoot parentSys twin
+  ["cold-clock-chip", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldClockChip image4 elf root parentBoot parentSys twin
+  ["cold-clock-chip-sets-date", image4, old, new, parentBoot, parentSys, twin] ->
+    stageColdUnitUpdate "cold-clock-chip-sets-date-sd.json" InPlace.clockChip image4 old new parentBoot parentSys twin
+  ["cold-lamps", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLamps image4 elf root parentBoot parentSys twin
+  ["cold-television", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldTelevision image4 elf root parentBoot parentSys twin
+  ["cold-calendar", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldCalendar image4 elf root parentBoot parentSys twin
+  ["cold-key-sounds", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldKeySounds image4 elf root parentBoot parentSys twin
+  ["cold-lamps-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.lampControls ->
+    stageChangesControl "cold-lamps-control-sd.json" (InPlace.lampControl control) parentBoot parentSys
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
@@ -4444,10 +4475,12 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-clock-chip-sets-date CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-time-services-update CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-lamps-control (status-frames | fault | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors VECTORS_A_ELF VECTORS_B_ELF VECTOR_WAIT_ELF OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-vectors-control (exit-stale-it | core0-exit-hang | core1-exit-hang) PARENT_FFBOOT PARENT_FFSYS"
