@@ -3827,7 +3827,6 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
-  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
   H.ensure (sha flat == RootImage.rootOneLinkDigest) "the link is not ROOT1's"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"

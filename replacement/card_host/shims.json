@@ -1,6 +1,6 @@
 {
   "unit": "card_host",
-  "summary": "The SD card's sector read over stock's body at 0x6f4910, with its interrupt handler and transfer in the file service's retired position and select workers.",
+  "summary": "The SD card's sector read and write over stock's bodies at 0x6f4910 and 0x6f45d4, with their interrupt handler and transfer in the file service's retired position and select workers.",
   "classification": "linked",
   "rows": [
     {
@@ -13,13 +13,13 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/card_host:card-read-image",
+          "image": "//replacement/card_host:card-host-image",
           "kind": "export",
           "symbols": [
             "card_entry_read",
             "xm1_card_read"
           ],
-          "contract": "replacement/card_host/card-read.ld",
+          "contract": "replacement/card_host/card-host.ld",
           "requirement": "Entered at 0x6f4910 with sector, count, buffer, clock selection and addressing; returns 0, or 6 or 11 as stock does."
         }
       ],
@@ -31,15 +31,15 @@
     },
     {
       "id": "card_host-02",
-      "shim": "Task, event, interrupt, cache, copy, delay and clock services in `src/stock.rs`",
+      "shim": "Task, event, interrupt, cache, copy, delay, task priority and clock services in `src/stock.rs`",
       "kind": "trampoline into retained stock",
-      "other_side": "current task 0x723cb8, events 0x724638, 0x724558 and 0x7243a8, interrupt attachment 0x64e918 and 0x64eb20, cache 0x42634, copy 0x722054, delays 0x6ee51c and 0x6ee3a8, card clock 0x6f42d4",
+      "other_side": "current task 0x723cb8, events 0x724638, 0x724558 and 0x7243a8, interrupt attachment 0x64e918 and 0x64eb20, cache 0x42634, copy 0x722054, delays 0x6ee51c and 0x6ee3a8, task priority 0x6fae80, card clock 0x6f42d4",
       "owned": "partly",
       "removal": "the read links the kernel, time and interrupt crates and the card's clock is owned",
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/card_host:card-read-image",
+          "image": "//replacement/card_host:card-host-image",
           "kind": "retained-import",
           "symbols": [
             "card_attach_interrupt",
@@ -52,9 +52,10 @@
             "card_detach_interrupt",
             "card_set_events",
             "card_sleep",
+            "card_task_priority",
             "card_wait_events"
           ],
-          "contract": "replacement/card_host/card-read.ld",
+          "contract": "replacement/card_host/card-host.ld",
           "requirement": "The services at their stock entries, whichever body the image holds there."
         }
       ],
@@ -68,15 +69,41 @@
       "id": "card_host-03",
       "shim": "The stock driver's words in `src/stock.rs`",
       "kind": "guest-memory layout view",
-      "other_side": "stock's card identification, writes and controller interrupts",
+      "other_side": "stock's card identification and controller interrupts",
       "owned": "no",
-      "removal": "the card's identification and writes are owned and the words move to the driver's own storage",
+      "removal": "the card's identification is owned and the words move to the driver's own storage",
       "state": "required",
       "evidence": [
         {
           "kind": "reference-only",
           "contract": "replacement/card_host/src/stock.rs",
           "requirement": "Card power 0x94129c, abort 0x91660c, waiting task 0x957054, capacity 0x957058, latched errors 0x974308, bounce buffer pointer 0x955dcc and card address 0x91654c, where stock reads and writes them."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "card_host-04",
+      "shim": "`card_entry_write` in `entry-write.S`, a branch to `xm1_card_write` in `src/stock.rs`",
+      "kind": "stock-ABI export",
+      "other_side": "the filesystem's sector write, its call at 0x6fa248",
+      "owned": "no",
+      "removal": "the filesystem's block layer calls the typed write",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/card_host:card-host-image",
+          "kind": "export",
+          "symbols": [
+            "card_entry_write",
+            "xm1_card_write"
+          ],
+          "contract": "replacement/card_host/card-host.ld",
+          "requirement": "Entered at 0x6f45d4 with sector, count, buffer, clock selection and addressing; returns 0, or 6 or 11 as stock does."
         }
       ],
       "predicates": {
