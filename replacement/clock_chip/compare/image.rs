@@ -122,7 +122,14 @@ fn kind_check(random: &mut Random, stock: &Stock, owned: &Stock) -> Case {
         machine.write_words(BOOT_RECORD, &[pins]);
         machine.write_words(BOOT_RECORD + 0xc0, &[status]);
     }
-    both(format!("status {status:#x} pins {pins:#x} again {again}"), stock, owned, |machine| machine.call(KIND, &[again]))
+    let mut case = both(format!("status {status:#x} pins {pins:#x} again {again}"), stock, owned, |machine| machine.call(KIND, &[again]));
+    // The start-up journal reads the status from the driver's state.
+    for (requests, machine) in [(&mut case.owned, owned), (&mut case.stock, stock)] {
+        if let Ok(requests) = requests {
+            requests.push(machine.words(0x0089_f824, 1));
+        }
+    }
+    case
 }
 
 /// Through stock's calendar, which takes its default for a year after 2050 and keeps the old date for other faults.

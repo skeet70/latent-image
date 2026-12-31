@@ -1110,6 +1110,15 @@ devenv shell -- host-build build //replacement/movie_machine:all
 bazel-bin/replacement/movie_machine/movie-machine-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/movie_machine/in-place-image.elf 7
 ```
 
+## The camera without sound
+
+`replacement/silent_sound:in-place-image` stands over stock's sound code in `[0x6e4a7c, 0x6ed350)`, around the key sounds. Each request gets its answer at once: the start, the release, the change of output, clips, the play list and the stream. A stream says "ready" and "stopped" and never "played a piece", so a caller that waits for its pieces waits forever; stock's service code at `0xdbc260` and `0xdbc41c` does. It is placed only together with the movie unit, because recording takes its sound from this code. The stage step is `cold-silent-sound`, after `cold-key-sounds`. `silent-sound-image-compare` compares the answers with stock's without its sound started.
+
+```sh
+devenv shell -- host-build build //replacement/silent_sound:all
+bazel-bin/replacement/silent_sound/silent-sound-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/silent_sound/in-place-image.elf 7
+```
+
 ## Calendar
 
 `replacement/calendar` (crate `xm1_calendar`) is the camera's clock with its task 8: once a second it reads the date from the companion chip through `replacement/clock_chip`'s entries, and it gives home and local time, the date as text, the time shown in seconds since 1900, 1904 or 2000, and a count of seconds since 1990 as text and back. `:in-place-image` puts it over stock's bodies in `[0x69d2e8, 0x69da38)` and `[0x6b0e74, 0x6b21e0)`; the stage step is `cold-calendar`. Stock sets the chip to the start of 2000 at the first reading past 2050. The owned clock does so once, after three such readings in a row, and never after a good date. `calendar-image-compare` runs stock's task and the image's through random dates, requests and settings.

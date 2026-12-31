@@ -1,0 +1,28 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_face_search",
+    out = "arm/libxm1_face_search.rlib",
+    data = _SOURCES,
+)
+
+stock_compare(
+    name = "face-search-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_face_search",
+    crate_sources = _SOURCES,
+    main = "compare/main.rs",
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json", "unsafe-boundary.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

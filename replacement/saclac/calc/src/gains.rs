@@ -85,8 +85,8 @@ pub fn default_calibration(ports: &mut (impl ProfileAccess + CaptureGains), seed
         let mut profile = ports.profile();
         GainRequest {
             mode: u32::from(profile.header(record, SharedHeaderByte::At31)),
-            variant: u32::from(profile.read(record, &group_00::AT_0048)),
-            custom_source: u32::from(profile.read(record, &group_00::AT_002A)),
+            variant: u32::from(profile.read(record, &group_00::WHITE_BALANCE)),
+            custom_source: u32::from(profile.read(record, &group_00::COLOR_TEMPERATURE)),
             bank: u32::from(profile.header(record, SharedHeaderByte::At46)),
             fixed,
             preset: if seed.variant_set == 0 { 0 } else { profile.read(record, &group_07::AT_01B0.at(FIRST_ELEMENT)) },

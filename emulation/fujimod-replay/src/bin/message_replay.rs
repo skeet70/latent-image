@@ -74,6 +74,10 @@ const COLOUR_WEIGHTS: (u32, u32) = (0x6535, 0x653b);
 const MODE_WEIGHTS: (u32, u32) = (0x6601, 0x6833);
 /// In the lens data: 1 turns the corrections by mode off, as in every recording.
 const MODE_WEIGHTS_OFF: u32 = 0x3e_0009;
+const MEASUREMENT_ANSWER: u32 = 0x16d_4200;
+/// The state's addresses of the areas and of the selected areas.
+const AREA_ADDRESSES: u32 = 0x146_0ac0;
+const GAINS: u32 = 0x146_06f0;
 /// The configuration of the correction for highlights: limits and values by scene.
 const HIGHLIGHT_KEYS: (u32, u32) = (0x4a70, 0x4ae0);
 /// Fields that every evaluation sets: its corrections, the comparison with the frame before, and the records behind the
@@ -407,6 +411,10 @@ fn measurements(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, 
     guest.bytes(RESULTS.0, &(RESULTS.0..RESULTS.1).map(|_| dice.word() as u8).collect::<Vec<_>>())?;
     for call in 0..CALLS {
         guest.bytes(REQUEST, &request(dice, call == 0))?;
+        // What the message writes in every call, mostly with the same value.
+        guest.bytes(MEASUREMENT_ANSWER, &(0..0x50).map(|_| dice.word() as u8).collect::<Vec<_>>())?;
+        guest.put(AREA_ADDRESSES, &[dice.word(), dice.word()])?;
+        guest.put(GAINS, &[dice.word(), dice.word()])?;
         if !dice.once_in(4) { statistics(guest, STATISTICS, dice)?; }
         if !take(format!("stream {seed}, call {call}"), guest.call(images.message)?) { return Ok(false); }
     }

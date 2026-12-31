@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "lib.rs",
+      "reason": "The tick timer's count and reload registers."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

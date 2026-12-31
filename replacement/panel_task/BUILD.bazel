@@ -1,0 +1,50 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_panel_task",
+    data = ["src/block.rs", "src/stock.rs", "src/task.rs"],
+    rlib_deps = {"display_scanout": "//replacement/display_scanout:rules"},
+    rlib_search_deps = ["//replacement/calibration_liveview:libcalibration_liveview"],
+    out = "arm/libxm1_panel_task.rlib",
+)
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "in_place.rs",
+    crate_name = "xm1_panel_task_in_place",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_panel_task": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+    rlib_search_deps = [
+        "//replacement/calibration_liveview:libcalibration_liveview",
+        "//replacement/display_scanout:rules",
+    ],
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_panel_create",
+    link_script = "panel.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

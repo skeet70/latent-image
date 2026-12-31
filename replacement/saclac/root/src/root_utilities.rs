@@ -35,7 +35,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Utilities<'_, M, R, E, P
                 machine.enter(0x74_0cf8, &[usize::from(value)]);
                 let value = self.services.borrow_mut().entries.header_byte(selected, SharedHeaderByte::At31);
                 machine.enter(0x74_0cc4, &[usize::from(value)]);
-                let value = self.services.borrow().field(selected, &record::group_00::AT_0022);
+                let value = self.services.borrow().field(selected, &record::group_00::ISO_SPEED);
                 machine.enter(0x74_0b80, &[value as i32 as usize]);
                 let value = self.services.borrow().field(selected, &record::group_00::AT_0044);
                 machine.enter(0x74_0bd4, &[usize::from(value)]);
@@ -47,7 +47,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Utilities<'_, M, R, E, P
             Utility::PrepareAutofocus => {
                 let notify = {
                     let services = self.services.borrow();
-                    machine.read_u32(0x95_4ddc) != 0 && [record::group_00::AT_0044.change(), record::group_00::AT_0047.change(), record::group_00::AT_0031.change()]
+                    machine.read_u32(0x95_4ddc) != 0 && [record::group_00::AT_0044.change(), record::group_00::FOCUS_MODE.change(), record::group_00::AT_0031.change()]
                         .into_iter().any(|bit| services.records.has_changes(handle, ChangeSet::of(bit.expect("selection flag change"))).unwrap_or(false))
                 };
                 if notify { self.notify_current(handle); }

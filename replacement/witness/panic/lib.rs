@@ -57,6 +57,10 @@ pub enum Unit {
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
+    /// Task 34, the panel.
+    PanelTask = 0x2a,
+    SilentSound = 0x2b,
+    FaceSearch = 0x2c,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,

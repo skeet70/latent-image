@@ -102,7 +102,7 @@ pub fn target_selection(ports: &mut (impl Properties + ProfileAccess + ImageRepo
     let [first, upper] = stock::band_bounds(band).map(|id| settings::word(ports, id));
     let lower = first.min(upper);
     let rate = ports.geometry_value(query.position, query.lens_reference, query.control, query.lens_control, query.kind);
-    let scene_rate = ports.profile().header(record, SharedHeaderByte::At31) == RATE_SCENE || ports.profile().read::<u8, _>(record, &group_00::AT_0048) == RATE_RECORD_KIND;
+    let scene_rate = ports.profile().header(record, SharedHeaderByte::At31) == RATE_SCENE || ports.profile().read::<u8, _>(record, &group_00::WHITE_BALANCE) == RATE_RECORD_KIND;
     if scene_rate {
         factor = ports.property(stock::SCENE_RATE_FACTOR);
     }

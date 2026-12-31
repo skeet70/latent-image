@@ -89,7 +89,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitShares = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -115,7 +115,8 @@ main = do
       naming at word = applyChanges wide [Change at 0 word]
   check "a pointer past the entries is found and a declared one passes"
     ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
-      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c))
+      && map (\table -> length (strayPointers unit {unitTables = [table]} (naming 0xaf0000 0x61c40c))) [(0xaf0000, 0xaf0004), (0xaf0004, 0xaf0010)] == [0, 1] )
   check "a branch past the entries is found and a declared one passes"
     ( map (strayBranches unit) [naming 0xaf0000 0xeaecb101, naming 0xaf0000 0xeaecb100] == [[(0xaf0000, 0x61c40c)], []]
       && null (strayBranches unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0xeaecb101)) )
@@ -124,7 +125,14 @@ main = do
   let pair at low high = applyChanges wide [Change at 0 low, Change (at + 4) 0 0xe1a00000, Change (at + 8) 0 high]
   check "another unit's name for the state is found by both addresses, in a word and in a pair"
     ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
-      == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []] )
+      == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []]
+      && null (stateNames unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c))
+      && null (stateNames unit {unitPointers = [(0xaf0000, 0x4090000c)]} (naming 0xaf0000 0x4090000c)) )
+  check "an older half for the same register names nothing"
+    (null (stateNames unit (applyChanges wide [Change 0xaf0000 0 0xe3003004, Change 0xaf0004 0 0xe3053004, Change 0xaf0008 0 0xe3443090])))
+  check "a name for the state in T32 is found"
+    ( map (stateNames unit) [applyChanges wide [Change 0xaf0000 0 0x030cf240, Change 0xaf0004 0 0x0390f2c0], applyChanges wide [Change 0xaf0000 0 0x040cf240, Change 0xaf0004 0 0x0390f2c0]]
+      == [[(0xaf0004, 0x90000c)], []] )
   check "another unit's pair that names code past the entries is found"
     ( map (strayPointers unit) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
       == [[(0xaf0008, 0x61c40c)], [], []] )

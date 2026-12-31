@@ -72,10 +72,10 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> PipelineReco
         StatisticsRecordValues {
             selection: u32::from(services.field(record, &r::group_00::AT_004C)),
             layout: services.shared(record, &s::group_27::AT_0740),
-            flags: [services.entries.header_byte(record, SharedHeaderByte::At63), services.field(record, &r::group_00::INTERVAL_TRACKING).0, services.field(record, &r::group_00::AT_006D), services.field(record, &r::group_00::AT_0058)],
+            flags: [services.entries.header_byte(record, SharedHeaderByte::At63), services.field(record, &r::group_00::INTERVAL_TRACKING).0, services.field(record, &r::group_00::AT_006D), services.field(record, &r::group_00::MANUAL_FOCUS_ASSIST)],
             area: services.field(record, &r::group_13::AT_20B8),
             extent: services.field(record, &r::group_13::AT_20B4),
-            sample_kind: services.field(record, &r::group_00::AT_0059),
+            sample_kind: services.field(record, &r::group_00::FOCUS_PEAKING_LEVEL),
         }
     }
     fn lens_value(&mut self, value: PipelineLens) -> u32 {

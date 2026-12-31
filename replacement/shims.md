@@ -76,6 +76,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
+| `//replacement/silent_sound:in-place-image` | Production | silent_sound | 1 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
@@ -177,6 +178,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
@@ -543,6 +545,15 @@ Classification: `linked`. [Declarations](exif_writer/shims.json).
 | `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 33 symbols, 0 definite references) |
 | Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 33 symbols, 0 definite references) |
 | `imports.ld` import stubs | trampoline into retained stock | the retained loader-A byte copy and the image-4 memcpy, strcpy, strncpy, strlen and memset | no | owned memory and string primitives replace them | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Import, 6 symbols, 0 definite references) |
+
+## face_search
+
+What the face search block is told and what its hits mean, compared with stock's sessions. No image links it yet.
+
+Classification: `module`. [Declarations](face_search/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## file_service
 
@@ -911,6 +922,18 @@ Classification: `module`. [Declarations](owned_menu/shims.json).
 | `rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors | stock-ABI export | stock controller arms and frame snapshot callers | no | every controller arm and snapshot caller is owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Export, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 18 symbols, 0 definite references); reference-only: `rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned; `//replacement/saclac:render-s2` (Export, 6 symbols, 0 definite references) |
 | `rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs` | trampoline into retained stock | stock lifecycle, modal query, redraw, stage and transition services | no | those services are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 53 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 53 symbols, 0 definite references); reference-only: `rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned; `//replacement/saclac:render-s2` (Import, 7 symbols, 0 definite references) |
 | editor buffers, frame snapshots, mode/gate cells and slot tables | guest-memory layout view | stock readers of the editor and frame state | no | no stock code reads the editor or frame state | required | unestablished | reference-only: editor buffers, frame snapshots, mode/gate cells and slot tables. stock readers of the editor and frame state. no stock code reads the editor or frame state |
+
+## panel_task
+
+Task 34, the panel, at its stock entries.
+
+Classification: `reference-only`. [Declarations](panel_task/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The task's 13 entries at stock's addresses | stock-ABI export | the display code of `0x6c6d6c` to `0x6d2700` and the menus | no | their callers are owned | required | unestablished | reference-only: `panel.ld` places a branch at each entry. |
+| The task's block at `0x96bd58` | guest-memory layout view | the journal and the readers of the panel's state | no | the readers use the crate's getters | required | unestablished | reference-only: `Block` has stock's offsets. |
+| Kernel calls, configuration bytes, timers, the register write, the light and the television's switches | trampoline into retained stock | stock's services and drivers | no | the services and drivers are owned | required | unestablished | reference-only: The link script gives the addresses. |
 
 ## peer_wait_control
 
@@ -1555,6 +1578,16 @@ Classification: `module`. [Declarations](shot_sequence/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `half_press_mode`, `half_press_notifications` and `abort_status` in `src/stock.rs` | guest-memory layout view | words +4 and +0x10 of the command-6 parameter block written by the retained command function `0xef8fa0`, and the capture status word at `0x169d380` | no | the half-press command producer and the capture status writer are owned | required | unestablished | reference-only: The task 43 half-press and live preparation and capture pipeline behind the saclac child contract. Its steps reach peers, records and replies through one `Ports` trait and narrow layer traits that its composition root binds; the crate itself links no stock symbol. Source/model boundary; not linked-image execution or removal acceptance. guest-memory layout view. |
 | `MeasurementProfiles::profile_extent`, bound to `0xef5d44` as `src/capture_stock.rs` names it in `MEASUREMENT_PROFILES` | trampoline into retained stock | the profile geometry's retained `0xef5d44`, which tasks 3 and 7 also reach | no | the profile geometry owns `0xef5d44` and `profile_extent` binds to its Rust function | required | unestablished | reference-only: Source/model boundary; not linked-image execution or removal acceptance. trampoline into retained stock. |
+
+## silent_sound
+
+Immediate answers over stock's sound code.
+
+Classification: `linked`. [Declarations](silent_sound/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, display output, UI, playback and service code | partly | no caller asks for a sound | required | unestablished | `//replacement/silent_sound:in-place-image` (Export, 24 symbols, 0 definite references) |
 
 ## startup_dispatch
 

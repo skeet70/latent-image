@@ -157,7 +157,7 @@ pub fn execute(state: &mut DeviceState, step: SequenceStep, runtime: &mut impl D
         SequenceStep::EnableAudio => { runtime.read_colour(); runtime.route(); runtime.audio_output(true); }
         SequenceStep::DisableAudio => { runtime.read_colour(); runtime.route(); runtime.audio_output(false); }
         SequenceStep::ProgramLevel => { runtime.read_colour(); runtime.route(); let outcome = program_level(state, runtime); if outcome == ProgrammingOutcome::Held { return outcome; } runtime.panel_control_write(0x80008000); }
-        SequenceStep::InitializePanel => { program(INITIAL_PROGRAM, runtime); program(&RESET_TAIL, runtime); runtime.delay(DelayTicks(84)); program(RESET_PROGRAM, runtime); if runtime.calibration(CalibrationKey(0xfb2)) != 0 { match runtime.timer_start(DelayTicks(500)) { Ok(token) => { state.timer = TimerToken(token); runtime.timer_store(state.timer); } Err(_) => { runtime.notify_error(); state.timer = TimerToken(0); runtime.timer_store(state.timer); } } } }
+        SequenceStep::InitializePanel => { program_registers(0, runtime); program(&RESET_TAIL, runtime); runtime.delay(DelayTicks(84)); reset_pin(runtime); if runtime.calibration(CalibrationKey(0xfb2)) != 0 { match runtime.timer_start(DelayTicks(500)) { Ok(token) => { state.timer = TimerToken(token); runtime.timer_store(state.timer); } Err(_) => { runtime.notify_error(); state.timer = TimerToken(0); runtime.timer_store(state.timer); } } } }
         SequenceStep::StopPanel => { if runtime.calibration(CalibrationKey(0xfb2)) != 0 && state.timer.0 != 0 { runtime.timer_cancel(state.timer.0); state.timer = TimerToken(0); runtime.timer_store(state.timer); } let data = runtime.calibration(CalibrationKey(0xeb6)); let _ = runtime.serial_write(PanelRegister(1), u16::from(data)); runtime.delay(DelayTicks(100)); }
         SequenceStep::Noop => (),
     }
@@ -166,18 +166,18 @@ pub fn execute(state: &mut DeviceState, step: SequenceStep, runtime: &mut impl D
 
 const fn op(ticks: u32, callback: Option<SequenceStep>, linked: bool) -> PlanStep { PlanStep { identifier: ticks, callback, linked } }
 use SequenceStep::*;
-const STOP: [PlanStep; 2] = [op(0, Some(SignalEvent4), false), op(0, Some(StopPanel), true)];
-const START: [PlanStep; 4] = [op(0, Some(SignalEvent4), false), op(0, Some(InitializePanel), true), op(0, Some(SignalEvent4), false), op(0, Some(ProgramLevel), true)];
-const DISABLE: [PlanStep; 4] = [op(0, Some(SignalEvent4), false), op(0, Some(DisablePanel), true), op(0, Some(SignalEvent4), false), op(0, Some(StopPanel), true)];
-const AUDIO_OFF: [PlanStep; 4] = [op(0, Some(GraphicEnable), true), op(0, Some(AudioGateOff), true), op(480, None, true), op(0, Some(DisableAudio), true)];
-const AUDIO_ON: [PlanStep; 3] = [op(0, Some(EnableAudio), true), op(0, Some(AudioGateOn), true), op(100, Some(GraphicDisable), true)];
-const BRIGHTNESS: [PlanStep; 2] = [op(0, Some(SignalEvent4), false), op(0, Some(ProgramLevel), true)];
-const DIGITAL_ON: [PlanStep; 3] = [op(0, Some(EnableHdmi), true), op(0, Some(GraphicDisable), true), op(0, Some(Noop), true)];
-const DIGITAL_OFF: [PlanStep; 4] = [op(0, Some(Noop), true), op(0, Some(GraphicEnable), true), op(11, None, true), op(0, Some(DisableHdmi), true)];
+static STOP: [PlanStep; 2] = [op(0, Some(SignalEvent4), false), op(0, Some(StopPanel), true)];
+static START: [PlanStep; 4] = [op(0, Some(SignalEvent4), false), op(0, Some(InitializePanel), true), op(0, Some(SignalEvent4), false), op(0, Some(ProgramLevel), true)];
+static DISABLE: [PlanStep; 4] = [op(0, Some(SignalEvent4), false), op(0, Some(DisablePanel), true), op(0, Some(SignalEvent4), false), op(0, Some(StopPanel), true)];
+static AUDIO_OFF: [PlanStep; 4] = [op(0, Some(GraphicEnable), true), op(0, Some(AudioGateOff), true), op(480, None, true), op(0, Some(DisableAudio), true)];
+static AUDIO_ON: [PlanStep; 3] = [op(0, Some(EnableAudio), true), op(0, Some(AudioGateOn), true), op(100, Some(GraphicDisable), true)];
+static BRIGHTNESS: [PlanStep; 2] = [op(0, Some(SignalEvent4), false), op(0, Some(ProgramLevel), true)];
+static DIGITAL_ON: [PlanStep; 3] = [op(0, Some(EnableHdmi), true), op(0, Some(GraphicDisable), true), op(0, Some(Noop), true)];
+static DIGITAL_OFF: [PlanStep; 4] = [op(0, Some(Noop), true), op(0, Some(GraphicEnable), true), op(11, None, true), op(0, Some(DisableHdmi), true)];
 #[derive(Clone, Copy)]
 enum Recipe { Empty, Start2, Start4, Stop, Disable2, Disable4, AudioOff3, AudioOff4, AudioOn1, AudioOn2, AudioOn3, Brightness, DigitalOn2, DigitalOn3, DigitalOff1, DigitalOff3, DigitalOff4, AudioPrimary, PrimaryEnable, Unbounded }
 use Recipe::*;
-fn recipe(current: u32, target: u32) -> (Recipe, Recipe) {
+const fn recipe(current: u32, target: u32) -> (Recipe, Recipe) {
     let primary = match (current, target) {
         (0, _) | (_, 12..=13) | (12.., _) => Empty,
         (1, 2) => Start2, (1, 3) => Start4, (1, 4 | 8) => AudioOff3, (1, 5 | 9) => AudioOff4, (1, 6) => Unbounded, (1, 10) => DigitalOff3, (1, 11) => DigitalOff4,
@@ -202,22 +202,32 @@ fn recipe(current: u32, target: u32) -> (Recipe, Recipe) {
     };
     (primary, secondary)
 }
-fn recipe_steps(recipe: Recipe) -> &'static [PlanStep] {
-    match recipe {
-        Empty | Unbounded => &[], Start2 => &START[..2], Start4 => &START, Stop => &STOP,
-        Disable2 => &DISABLE[..2], Disable4 => &DISABLE, AudioOff3 => &AUDIO_OFF[..3], AudioOff4 => &AUDIO_OFF,
-        AudioOn1 => &AUDIO_ON[..1], AudioOn2 => &AUDIO_ON[1..], AudioOn3 => &AUDIO_ON,
-        Brightness => &BRIGHTNESS, DigitalOn2 => &DIGITAL_ON[1..], DigitalOn3 => &DIGITAL_ON,
-        DigitalOff1 => &DIGITAL_ON[..1], DigitalOff3 => &DIGITAL_OFF[..3], DigitalOff4 => &DIGITAL_OFF,
-        AudioPrimary => &AUDIO_OFF[3..], PrimaryEnable => &DIGITAL_OFF[3..],
+/// `recipe` for every pair of states, which takes less code than its comparisons.
+static RECIPES: [[(Recipe, Recipe); 14]; 14] = {
+    let mut table = [[(Empty, Empty); 14]; 14];
+    let mut pair = 0;
+    while pair < 14 * 14 {
+        table[pair / 14][pair % 14] = recipe(pair as u32 / 14, pair as u32 % 14);
+        pair += 1;
     }
+    table
+};
+/// Every recipe's steps, in the order of `Recipe`.
+static STEPS: [&[PlanStep]; 20] = [
+    &[], START.split_at(2).0, &START, &STOP, DISABLE.split_at(2).0, &DISABLE, AUDIO_OFF.split_at(3).0, &AUDIO_OFF, AUDIO_ON.split_at(1).0, AUDIO_ON.split_at(1).1, &AUDIO_ON,
+    &BRIGHTNESS, DIGITAL_ON.split_at(1).1, &DIGITAL_ON, DIGITAL_ON.split_at(1).0, DIGITAL_OFF.split_at(3).0, &DIGITAL_OFF, AUDIO_OFF.split_at(3).1, DIGITAL_OFF.split_at(3).1, &[],
+];
+fn recipe_steps(recipe: Recipe) -> &'static [PlanStep] { STEPS.get(recipe as usize).copied().unwrap_or(&[]) }
+/// The two runs of steps from `current` to `target`, without the arrival that follows them.
+pub fn segments(current: u32, target: u32) -> Result<[&'static [PlanStep]; 2], PlanFault> {
+    let Some(&(first, second)) = RECIPES.get(current as usize).and_then(|row| row.get(target as usize)) else { return Err(PlanFault::InvalidTransition) };
+    if matches!(first, Unbounded) || matches!(second, Unbounded) { return Err(PlanFault::UnboundedStockCopy); }
+    Ok([recipe_steps(first), recipe_steps(second)])
 }
 pub fn plan(current: u32, target: u32) -> SequencePlan {
     let mut result = SequencePlan::empty();
-    if current >= 14 || target >= 14 { result.fault = Some(PlanFault::InvalidTransition); return result; }
-    let (first, second) = recipe(current, target);
-    if matches!(first, Unbounded) || matches!(second, Unbounded) { result.fault = Some(PlanFault::UnboundedStockCopy); return result; }
-    for segment in [recipe_steps(first), recipe_steps(second)] {
+    let segments = match segments(current, target) { Ok(segments) => segments, Err(fault) => { result.fault = Some(fault); return result; } };
+    for segment in segments {
         for step in segment { result.steps[result.count] = *step; result.count += 1; }
     }
     if result.count != 0 { result.steps[result.count] = op(0, Some(Complete(target as u8)), false); result.count += 1; }
@@ -225,21 +235,15 @@ pub fn plan(current: u32, target: u32) -> SequencePlan {
 }
 
 const INITIAL_REGISTERS: [u8; 81] = [1, 0, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 17, 18];
-const fn initial_program() -> [ProgrammingStep; 81] {
-    let mut result = [ProgrammingStep::Delay(ValueSource::Constant(1)); 81];
-    let mut index = 0;
-    while index < 81 {
-        let register = INITIAL_REGISTERS[index];
-        if index != 1 {
-            let key = if index == 0 { 0xeb6 } else if index == 2 { 0xeb7 } else if index == 3 { 0xeb8 } else if index < 16 { 0xeba + index as u32 - 4 } else if index < 79 { 0xece + index as u32 - 16 } else if index == 79 { 0xec6 } else { 0xec8 };
-            let source = if register == 3 { ValueSource::PanelPolarity } else { ValueSource::Calibration(CalibrationKey(key)) };
-            result[index] = ProgrammingStep::Write(PanelRegister(register), source);
-        }
-        index += 1;
-    }
-    result
+/// Step `index` of the initial program.
+fn initial_step(index: usize, register: u8) -> ProgrammingStep {
+    let key = match index { 0 => 0xeb6, 1 => return ProgrammingStep::Delay(ValueSource::Constant(1)), 2 => 0xeb7, 3 => return ProgrammingStep::Write(PanelRegister(register), ValueSource::PanelPolarity), 4..=15 => 0xeb6 + index as u32, 16..=78 => 0xebe + index as u32, 79 => 0xec6, _ => 0xec8 };
+    ProgrammingStep::Write(PanelRegister(register), ValueSource::Calibration(CalibrationKey(key)))
 }
-const INITIAL_PROGRAM: &[ProgrammingStep] = &initial_program();
+/// The initial program from step `first` on.
+fn program_registers(first: usize, runtime: &mut impl DeviceRuntime) {
+    for (index, register) in INITIAL_REGISTERS.iter().enumerate().skip(first) { program(&[initial_step(index, *register)], runtime); }
+}
 const RESET_TAIL: [ProgrammingStep; 9] = [
     ProgrammingStep::Delay(ValueSource::Constant(1)),
     ProgrammingStep::Write(PanelRegister(19), ValueSource::Calibration(CalibrationKey(0xeca))),
@@ -251,17 +255,8 @@ const RESET_TAIL: [ProgrammingStep; 9] = [
     ProgrammingStep::Delay(ValueSource::Constant(1)),
     ProgrammingStep::Write(PanelRegister(1), ValueSource::Calibration(CalibrationKey(0xeb5))),
 ];
-const fn reset_program() -> [ProgrammingStep; 89] {
-    let initial = initial_program();
-    let mut result = [ProgrammingStep::Delay(ValueSource::Constant(1)); 89];
-    let mut index = 0;
-    while index < 80 { result[index] = initial[index + 1]; index += 1; }
-    index = 0;
-    while index < 9 { result[index + 80] = RESET_TAIL[index]; index += 1; }
-    result
-}
-const RESET_PROGRAM: &[ProgrammingStep] = &reset_program();
-pub fn reset_pin(runtime: &mut impl DeviceRuntime) { program(RESET_PROGRAM, runtime); }
+/// The initial program from its first wait on, and the tail.
+pub fn reset_pin(runtime: &mut impl DeviceRuntime) { program_registers(1, runtime); program(&RESET_TAIL, runtime); }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HdmiFeature { Video, Audio }
@@ -480,7 +475,7 @@ pub(crate) mod native {
     pub unsafe extern "C" fn xm1_scanout_panel_device_transfer(register: i16, value: u16) -> i32 { NativeDeviceRuntime.serial_write(PanelRegister(register as u8), value) }
     #[no_mangle]
     pub unsafe extern "C" fn xm1_scanout_panel_device_initialize_program() {
-        program(INITIAL_PROGRAM, &mut NativeDeviceRuntime);
+        program_registers(0, &mut NativeDeviceRuntime);
         program(&RESET_TAIL, &mut NativeDeviceRuntime);
     }
     #[no_mangle]
