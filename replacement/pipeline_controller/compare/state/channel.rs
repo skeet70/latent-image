@@ -13,7 +13,7 @@ use xm1_saclac_profile_geometry::{
     face_search::{FaceExposure, FacePicture},
     ports::{StockCode, StockData},
     profile::{ProfileHandle, Profiles},
-    stock::{StatusSnapshot, StockTables},
+    stock::{Parameters, StatusSnapshot, StockTables},
 };
 
 use crate::{
@@ -163,7 +163,20 @@ pub enum Action {
     CompleteFaceSearch,
     CancelFaceSearch,
     CompleteCancel,
+    AspectSum,
+    LevelReached,
+    LimitClass,
+    LineLength,
+    HoldOutput,
+    ReleaseOutput,
+    ReadParameters,
+    ReadStatus,
+    SensorMode,
+    CommitDisplay,
+    BeginDisplay,
 }
+
+fn answered(value: u32) { record::bytes(&value.to_le_bytes(), &[0; 4]); }
 
 /// The parts of stock's 24-byte record that 0xeed6f0 writes.
 const STILL_RECORD_BYTES: usize = 24;
@@ -174,7 +187,7 @@ const REFUSED: u32 = 0x86;
 fn standing(action: Action) -> [u32; 3] {
     let places: [usize; 3] = match action {
         Action::StartPrimary => [0x4, 0x4, 0xac4],
-        Action::StartDisplay | Action::PrepareDisplay | Action::StartPreparedDisplay => [0x100, 0x2fc, 0xabc],
+        Action::StartDisplay | Action::PrepareDisplay | Action::StartPreparedDisplay | Action::BeginDisplay => [0x100, 0x2fc, 0xabc],
         Action::StartReadoutPair => [0x300, 0x4fc, 0xabc],
         _ => [0x500, 0x84c, 0xac4],
     };
@@ -184,7 +197,7 @@ fn standing(action: Action) -> [u32; 3] {
 fn running(action: Action, request: &Request) -> [u32; 3] {
     let stages = |lowest: u32| (request.buffers[0] != 0) as u32 * lowest | (request.buffers[1] != 0) as u32 * lowest * 2;
     let second = match action {
-        Action::StartDisplay => stages(0x100),
+        Action::StartDisplay | Action::BeginDisplay => stages(0x100),
         Action::StartReadoutPair => stages(0x400),
         Action::PrepareDisplay => 0,
         _ => 1,
@@ -195,7 +208,7 @@ fn running(action: Action, request: &Request) -> [u32; 3] {
 /// The intended difference: a refused start reports it, leaves nothing running and lets the next start succeed. `None`
 /// when the refused call was none that a start needs. For a prepared pair the next start is not tried.
 pub fn refusal_holds(action: Action, request: &Request, refused: u32) -> Option<bool> {
-    if refused == 0 || !matches!(action, Action::Start | Action::StartPrimary | Action::StartDisplay | Action::StartReadoutPair | Action::PrepareDisplay | Action::StartPreparedDisplay) {
+    if refused == 0 || !matches!(action, Action::Start | Action::StartPrimary | Action::StartDisplay | Action::StartReadoutPair | Action::PrepareDisplay | Action::StartPreparedDisplay | Action::BeginDisplay) {
         return None;
     }
     record::begin(refused);
@@ -312,6 +325,46 @@ pub fn on_stock(action: Action, request: &Request) {
             enter(0xeebb28)(0, 0, 0, 0, 0, 0, 0, 0);
             0
         }
+        Action::AspectSum => {
+            answered(enter(0xedb140)(request.parts, request.payloads, request.present, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::LevelReached => {
+            // The flag, then the reading.
+            let mut left = Aligned([request.parts as u8, 0, 0, 0]);
+            let flag = left.0.as_mut_ptr();
+            enter(0xedb19c)(flag as u32, flag as u32 + 1, 0, 0, 0, 0, 0, 0);
+            answered(u32::from_le_bytes(left.0));
+            0
+        }
+        Action::LimitClass => {
+            answered(enter(0xedb208)(request.parts, request.payloads, request.present, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::LineLength => {
+            answered(enter(0xef68bc)(request.parts, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::HoldOutput => enter(0xee40e8)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::ReleaseOutput => enter(0xee4128)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::ReadParameters => {
+            let mut left = Aligned([0u8; Parameters::BYTES]);
+            enter(0xed8af4)(&mut left as *mut _ as u32, 0, 0, 0, 0, 0, 0, 0);
+            record::bytes(&left.0, &[0; Parameters::BYTES]);
+            0
+        }
+        Action::ReadStatus => {
+            let mut left = Aligned([0u8; StatusSnapshot::BYTES]);
+            enter(0xed8b10)(&mut left as *mut _ as u32, 0, 0, 0, 0, 0, 0, 0);
+            record::bytes(&left.0, &[0; StatusSnapshot::BYTES]);
+            0
+        }
+        Action::SensorMode => {
+            answered(enter(0xedb590)(0, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::CommitDisplay => enter(0xeeb5b4)(request.parts, 0, 0, 0, 0, 0, 0, 0),
+        Action::BeginDisplay => enter(0xed9864)(request.buffers[0], request.buffers[1], request.completion, request.parts, 0, 0, 0, 0),
     };
     record::returned(code);
 }
@@ -417,6 +470,42 @@ pub fn on_port(action: Action, request: &Request) {
             controller.complete_cancel();
             Ok(())
         }
+        Action::AspectSum => {
+            answered(controller.aspect_sum(ProfileHandle(request.parts), request.payloads as i16, request.present as i16) as i32 as u32);
+            Ok(())
+        }
+        Action::LevelReached => {
+            let (level, reached) = controller.level_reached();
+            answered(reached as u32 | (level as u32) << 8);
+            Ok(())
+        }
+        Action::LimitClass => {
+            answered(controller.limit_class(request.parts, request.payloads as i16, request.present as i16));
+            Ok(())
+        }
+        Action::LineLength => {
+            answered(controller.line_length(request.parts));
+            Ok(())
+        }
+        Action::HoldOutput => controller.hold_output_stage(),
+        Action::ReleaseOutput => {
+            controller.release_output_stage();
+            Ok(())
+        }
+        Action::ReadParameters => {
+            record::bytes(controller.parameters().bytes(), &[0; Parameters::BYTES]);
+            Ok(())
+        }
+        Action::ReadStatus => {
+            record::bytes(controller.status_snapshot().bytes(), &[0; StatusSnapshot::BYTES]);
+            Ok(())
+        }
+        Action::SensorMode => {
+            answered(controller.sensor_mode().0);
+            Ok(())
+        }
+        Action::CommitDisplay => controller.apply_display_configuration(StockCode(request.parts)),
+        Action::BeginDisplay => controller.begin_display(&request.pictures(), StockCode(request.completion), request.parts),
     };
     record::returned(status_code(status));
 }

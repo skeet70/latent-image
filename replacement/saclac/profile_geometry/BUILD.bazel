@@ -3,6 +3,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_te
 package(default_visibility = ["//visibility:public"])
 
 _SOURCES = [
+    "src/controller/capture_queries.rs",
     "src/controller/changes.rs",
     "src/controller/channel.rs",
     "src/controller/crop.rs",

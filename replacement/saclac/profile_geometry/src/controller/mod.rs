@@ -3,6 +3,7 @@
 //! The DCF controller: its lifecycle, the operations stock starters run on the image pipeline,
 //! and the parameter refresh that keeps their pipeline configuration current.
 
+pub mod capture_queries;
 pub mod changes;
 pub mod channel;
 pub mod crop;

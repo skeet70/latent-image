@@ -64,7 +64,7 @@ main = getArgs >>= \arguments -> case arguments of
           observed <- runRoleWithin (Limits 4000000 10000) runner (output </> label) (code elf) image (Owned "owned" elf) (map scenario rows)
           unless (all (not . null . observationRunnerStatus) observed) (fail (label ++ ": the runner refused a case, see its report"))
           pure (map outcome observed)
-        cohort = [0 .. 43] :: [Word32]
+        cohort = [0 .. 46] :: [Word32]
     results <- run "compare" probe cohort
     good <- forM (zip cohort results) $ \(row, result) -> case result of
       Stopped status -> False <$ putStrLn ("STOPPED row " ++ show row ++ " " ++ status)

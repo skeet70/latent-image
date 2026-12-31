@@ -38,6 +38,8 @@ data Switch = BeginFrame | Initialize | Open | Close | StartController | StopCon
 data Live = StartDisplay | ChangeDisplay | StopDisplayAfterFrame | StopDisplay | FirstPicture | SecondPicture | PlacePicture | ShowPicture | ArmTracking | SecondScanSize | SetSelection
   | StartReadoutPair | StopReadoutPair | ReadoutPicture | WatchDisplay | ForgetDisplay | PrepareDisplay | StartPrepared
   | SetLevelGrid | SetLightLevel | ArmFaceSearch | SearchFaces | StillSearchLevels | CompleteFaceSearch | CancelFaceSearch | CompleteCancel
+  | AspectSum | LevelReached | LimitClass | LineLength | HoldOutput | ReleaseOutput
+  | ReadParameters | ReadStatus | SensorMode | CommitDisplay | BeginDisplay
   deriving (Eq, Show)
 
 liveEntry :: Live -> Word32
@@ -68,6 +70,17 @@ liveEntry entry = case entry of
   CompleteFaceSearch -> 0xeede5c
   CancelFaceSearch -> 0xeececc
   CompleteCancel -> 0xeebb28
+  AspectSum -> 0xedb140
+  LevelReached -> 0xedb19c
+  LimitClass -> 0xedb208
+  LineLength -> 0xef68bc
+  HoldOutput -> 0xee40e8
+  ReleaseOutput -> 0xee4128
+  ReadParameters -> 0xed8af4
+  ReadStatus -> 0xed8b10
+  SensorMode -> 0xedb590
+  CommitDisplay -> 0xeeb5b4
+  BeginDisplay -> 0xed9864
 
 -- | `SetService` is the probe's own step: it writes the geometry service's state.
 data Settings = SetService | Parameters | Status | Third !Action | Primary !Action | Controller !Switch | Live !Live deriving (Eq, Show)
@@ -93,6 +106,10 @@ required entry = case entry of
   Controller _ -> [Succeeds, Changes]
   Live StartDisplay -> operation Start
   Live StartPrepared -> operation Start
+  Live BeginDisplay -> operation Start
+  Live ReadParameters -> [Fills]
+  Live ReadStatus -> [Fills]
+  Live SensorMode -> [Fills]
   Live StartReadoutPair -> operation Start
   Live StopDisplay -> operation StopNow
   Live FirstPicture -> operation CompleteFrame
@@ -101,6 +118,10 @@ required entry = case entry of
   Live ShowPicture -> [Changes]
   Live ArmTracking -> [Fills]
   Live SecondScanSize -> [Fills]
+  Live AspectSum -> [Fills]
+  Live LevelReached -> [Fills]
+  Live LimitClass -> [Fills]
+  Live LineLength -> [Fills]
   Live StillSearchLevels -> [Succeeds, Fills, Changes]
   Live SetSelection -> [Changes]
   Live CompleteFaceSearch -> [Delivers, Changes]
@@ -143,7 +164,7 @@ stockCode :: [(String, Extent)]
 stockCode =
   [ ("copy", Extent 0x4357c 0x43620), ("word-divide", Extent 0x4d978 0x4db54), ("scan-limits", Extent 0x690924 0x690ce4)
   , ("configuration", Extent 0x69f8fc 0x6a0028), ("radial", Extent 0x6e30c4 0x6e3b38), ("text", Extent 0x721b04 0x72232c)
-  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
+  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x741ee0), ("interface-end", Extent 0x741f50 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
   , ("scan-limit-tables", Extent 0x824bc4 0x828094), ("logarithm", Extent 0x894778 0x8948dc), ("divide", Extent 0x897aec 0x89cb00), ("light-sources", Extent 0x940b00 0x940d00)
   , ("scan-take", Extent 0xd5d25c 0xd5d268), ("scan", Extent 0xd5d294 0xd5e1d4), ("scan-parts", Extent 0xd5e208 0xd6c000), ("scan-settings", Extent 0xd77590 0xd7a000), ("payloads", Extent 0xda0758 0xda2600)
   , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900), ("face-adjustments", Extent 0xf5ee68 0xf5f324)
@@ -168,6 +189,10 @@ outgoing =
   , (0x75e6d8, "xm1_record_reserve_region"), (0x75e704, "xm1_record_register_region"), (0x75e6f0, "xm1_record_release_region")
   , (0x6c7318, "xm1_record_watch_display"), (0x6c75f0, "xm1_record_forget_display")
   , (0x106636c, "xm1_record_search_faces"), (0x106638c, "xm1_record_query_areas"), (0x106639c, "xm1_record_cancel_search")
+  , (0x741ee0, "xm1_record_read_converter")
+  , (0x6cfed0, "xm1_record_display_quad"), (0x6cfe14, "xm1_record_display_channel"), (0x6d0000, "xm1_record_display_layout"), (0x6d1b24, "xm1_record_display_graphic")
+  , (0x6cffbc, "xm1_record_display_bits"), (0x6d0244, "xm1_record_display_selection"), (0x6d1520, "xm1_record_display_selected"), (0x6d0ee4, "xm1_record_display_colour")
+  , (0x6d01bc, "xm1_record_display_value"), (0x6cfcf4, "xm1_record_display_event")
   , (0x7235d8, "xm1_record_enter_critical"), (0x7236b0, "xm1_record_leave_critical") ]
 
 ramRegions :: [(String, Word32, Word32)]
@@ -560,6 +585,29 @@ main = getArgs >>= \arguments -> case arguments of
                 mode = index `mod` 36
                 adjustment = index `div` 3 `mod` 16
                 asking refused which = faceStep SearchFaces refused (kinds which) (pick 15 [0, 0, 1]) mode adjustment 0 (0x50000000 + index * 0x1000) ]
+        question which refused parts payloads present = Step (Live which) refused (words32le [parts, payloads, present, 0, 0, 0, 0, 0])
+        asks =
+          [ Trial ("asks-" ++ show (start :: Int) ++ "-" ++ show mode) state
+              ([Step Parameters 0 (putAt 0 (word mode) (putAt 0x10 (words32le [mode `mod` 3, 100, 100]) (recordOf Parameters state)))]
+                ++ [question AspectSum 0 mode (signed 4001 0) (signed 4001 1), question LineLength 0 (mode `mod` 9) 0 0]
+                ++ [question LimitClass 0 (mode `mod` 2) (fromIntegral level) limit | (level, limit) <- [(mode' * 60 - 300, signed 1500 2), (mode' * 37, signed 1500 3), (mode' * 29, 0xffff8000)]]
+                ++ [question LevelReached (oneOf [0x100, 0x1cb, 0x1cc, 0x1cd, 0x1ff, 1, 0x105] (mode + fromIntegral at)) flag 0 0 | (at, flag) <- zip [0 :: Int ..] [0, 1, 0, 1]])
+          | (start, state) <- zip [0 ..] (take 3 starts), mode <- [0 .. 35]
+          , let mode' = fromIntegral mode * 2 :: Int
+                signed range at = draws (mode * 71 + fromIntegral start * 13 + 7) !! at `mod` range - range `div` 2 ]
+        -- One picture as stock shows it, then every set of pending parts, and each call of the commit refused once.
+        commits =
+          [ Trial ("asks-commit-" ++ show pending ++ "-" ++ show refused) (patched state [(0x169b458, word pending), (0x169b45c, words32le (take 8 (draws (pending + 3)))), (0x169b480, word (pending * 7))])
+              [question CommitDisplay refused 0x1034000 0 0, question CommitDisplay 0 0x1034000 0 0, placed (drop 5 (draws (pending + 9))), live ShowPicture 0 (pending `mod` 2) [0, 0], question CommitDisplay 0 0x1034000 0 0, question CommitDisplay 0 0x1034000 0 0]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), (pending, refusals') <- [(pending, [0]) | pending <- [0, 1, 4, 5, 0x10, 0x11, 0x14, 0x40, 0x41, 0x55, 0x2a, 0x80]] ++ [(0x55, [1 .. 10])], refused <- refusals' ]
+        begins =
+          [ Trial ("display-begin-" ++ show option ++ "-" ++ show mode) state
+              ([Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), live BeginDisplay 0 option (pictureBuffers which mode), question ReadParameters 0 0 0 0, question ReadStatus 0 0 0 0, question SensorMode 0 0 0 0] ++ picturesDone which ++ [live StopDisplay 0 0 [0, 0], live BeginDisplay 0 (1 - min 1 option) (pictureBuffers which mode)])
+          | state <- take 1 (concatMap unstarted (take 1 starts)), option <- [0, 1, 7], mode <- [0 .. 35], let which = 1 + mode `mod` 3 ]
+        holds =
+          [ Trial ("asks-hold-" ++ show (start :: Int) ++ "-" ++ show (beside :: Int) ++ "-" ++ show refused) state
+              [question HoldOutput refused 0 0 0, question HoldOutput 0 0 0 0, question HoldOutput 0 0 0 0, started 0 1 (draws 5), question ReleaseOutput 0 0 0 0, question HoldOutput 0 0 0 0, shot StopAfterFrame, shot CompleteFrame, question ReleaseOutput 0 0 0 0, question ReleaseOutput 0 0 0 0]
+          | (start, recorded) <- zip [0 ..] (take 3 starts), (beside, state) <- zip [0 ..] (unstarted recorded), refused <- [0, 1, 2]]
         faceRefusals =
           [ Trial ("faces-refused-" ++ show source ++ "-" ++ show refused) state
               [ service 1 0 0 0 0 0 0, faceStep ArmFaceSearch 0 source 100 0 0 facesFound 0, faceStep SearchFaces refused 0 0 1 0 0 0x50000000, faceStep SearchFaces 0 0 0 1 0 0 0x50000000
@@ -595,7 +643,7 @@ main = getArgs >>= \arguments -> case arguments of
         -- FAULTS may name prefixes after a colon, with commas between them; then only the trials of those names run.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
         prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
-        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ readout ++ readoutRefusals ++ readoutClosed)
+        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
         differing a b = [at | (at, x, y) <- zip3 [stateAt, stateAt + 4 ..] (wordsOf a) (wordsOf b), x /= y]
     putStrLn (show (length calls) ++ " recorded calls with state, " ++ show (length distinct) ++ " distinct, " ++ show (length changing) ++ " change the state; " ++ show (length starts) ++ " starting states")
     results <- run "compare" probe trials

@@ -68,6 +68,11 @@ pub fn log2_offset(tables: &impl FractionTables, value: u32, offset: i16) -> i16
     }
 }
 
+/// log2(value) - offset in hundredths, -1000 for zero (0xee9a44).
+pub fn log2_offset_wide(tables: &impl FractionTables, value: u64, offset: i32) -> i32 {
+    centi_log2_wide(tables, value).map_or(-1000, |log| (log as i32).wrapping_sub(offset))
+}
+
 /// log10 of `value` (0xee996c).
 pub fn log10(log: &mut impl FloatLog, value: f32) -> f32 {
     let numerator = log.ln(value);
@@ -93,6 +98,18 @@ pub fn divide_away_from_zero(numerator: i32, denominator: i32) -> i32 {
 pub trait LinearTable {
     /// `index` is 1 to 199 and stands for the hundredths -99 to 99.
     fn hundredfold(&self, index: u8) -> u8;
+}
+
+/// 0xef7314.
+pub fn sort_ascending(mut values: &mut [i16]) {
+    while let Some((first, rest)) = values.split_first_mut() {
+        for other in rest.iter_mut() {
+            if *first > *other {
+                core::mem::swap(first, other);
+            }
+        }
+        values = rest;
+    }
 }
 
 /// 100 times two to the power of `level` hundredths (0xee9ab0).

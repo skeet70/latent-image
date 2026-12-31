@@ -198,6 +198,13 @@ impl<M: Memory, P: DisplayPorts, T: Tables> ProfileGeometry<M, P, T> {
         self.settle_display(accepted)
     }
 
+    /// 0xed9864. Stock takes the remainder geometry from a table whose 36 rows are 0 (0xef6668).
+    pub fn begin_display(&mut self, buffers: &PictureBuffers, completion: StockCode, scan_option: u32) -> Status {
+        self.memory.write_u32(field::REMAINDER_GEOMETRY, 0);
+        self.memory.write_u32(field::SCAN_OPTION, scan_option);
+        self.start_display(buffers, completion)
+    }
+
     /// 0xed95cc: all of `start_display` but the start of the pictures.
     pub fn prepare_display(&mut self, buffers: &PictureBuffers, completion: StockCode) -> Status {
         self.require_display_idle()?;

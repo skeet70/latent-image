@@ -213,6 +213,12 @@ impl<T: ProfileTables> Profiles<T> {
         runtime_quotient(value as u64 * (ratio.numerator as u64 * 4), ratio.divisor as u64)
     }
 
+    /// Across, then down (0xef64f4).
+    pub fn aspect_limits(&self, profile: ProfileHandle) -> [u16; 2] {
+        let [down, across] = self.class_of(profile).limits;
+        [across, down]
+    }
+
     /// 0xef6884.
     pub fn is_extended_class(&self, profile: ProfileHandle) -> bool { (9..=15).contains(&self.entry(profile).class.0) }
 

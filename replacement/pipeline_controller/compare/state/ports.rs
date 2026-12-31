@@ -530,7 +530,11 @@ impl OutputRoutes for StockPorts {
 }
 
 impl Interface for StockPorts {
-    fn read_adc_byte(&mut self, _: u32) -> AdcReading { unexpected() }
+    fn read_adc_byte(&mut self, channel: u32) -> AdcReading {
+        let mut value = Aligned([0u8; 4]);
+        let status = call(0x741ee0, [channel, to(&mut value)]);
+        AdcReading { status, value: unsafe { (&raw const value.0[0]).read_volatile() } }
+    }
     fn wait_ticks(&mut self, _: u32) { unexpected() }
     fn configure_task(&mut self, _: u32, _: u32) -> i32 { unexpected() }
 }
@@ -546,16 +550,16 @@ impl ProfileResources for StockPorts {
 }
 
 impl DisplayDriver for StockPorts {
-    fn write_selected_quad(&mut self, _: u32, _: Location) -> bool { unexpected() }
-    fn write_selected_channel(&mut self, _: u32, _: Location) -> bool { unexpected() }
-    fn apply_scale_layout(&mut self, _: Location) -> bool { unexpected() }
-    fn graphic_service(&mut self, _: u32) -> bool { unexpected() }
-    fn update_configuration_bits(&mut self, _: u32) -> bool { unexpected() }
-    fn forward_selection(&mut self, _: Location) -> bool { unexpected() }
-    fn apply_selected(&mut self, _: u32) -> bool { unexpected() }
-    fn set_selected_colour(&mut self, _: u32) { unexpected() }
-    fn forward_selected_value(&mut self, _: u32) -> bool { unexpected() }
-    fn on_selected_event(&mut self, _: StockCode) -> bool { unexpected() }
+    fn write_selected_quad(&mut self, channel: u32, values: Location) -> bool { call(0x6cfed0, [channel, at(values)]) == 0 }
+    fn write_selected_channel(&mut self, channel: u32, value: Location) -> bool { call(0x6cfe14, [channel, at(value)]) == 0 }
+    fn apply_scale_layout(&mut self, layout: Location) -> bool { call(0x6d0000, [at(layout)]) == 0 }
+    fn graphic_service(&mut self, value: u32) -> bool { call(0x6d1b24, [value]) == 0 }
+    fn update_configuration_bits(&mut self, value: u32) -> bool { call(0x6cffbc, [value]) == 0 }
+    fn forward_selection(&mut self, value: Location) -> bool { call(0x6d0244, [at(value)]) == 0 }
+    fn apply_selected(&mut self, value: u32) -> bool { call(0x6d1520, [value]) == 0 }
+    fn set_selected_colour(&mut self, rgb: u32) { call(0x6d0ee4, [rgb]); }
+    fn forward_selected_value(&mut self, value: u32) -> bool { call(0x6d01bc, [value]) == 0 }
+    fn on_selected_event(&mut self, callback: StockCode) -> bool { call(0x6cfcf4, [callback.0]) == 0 }
 }
 
 impl DumpFiles for StockPorts {

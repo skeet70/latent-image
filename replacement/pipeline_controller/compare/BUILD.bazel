@@ -86,6 +86,17 @@ _RECORDERS = [
     "query_areas",
     "faces",
     "cancelled",
+    "read_converter",
+    "display_quad",
+    "display_channel",
+    "display_layout",
+    "display_graphic",
+    "display_bits",
+    "display_selection",
+    "display_selected",
+    "display_colour",
+    "display_value",
+    "display_event",
 ]
 
 xm1_rust_elf(

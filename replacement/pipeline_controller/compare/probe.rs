@@ -24,6 +24,9 @@ enum Function {
     Log2Offset = 0xee9a78,
     DivideAwayFromZero = 0xee9ce8,
     SquareRoot = 0xee9c60,
+    Log2OffsetWide = 0xee9a44,
+    AspectLimits = 0xef64f4,
+    SortAscending = 0xef7314,
     Selector = 0xef4fd8,
     FullRectangle = 0xef5138,
     ClassLimit = 0xef5240,
@@ -76,7 +79,7 @@ enum Inputs {
     LongNumbers,
 }
 
-const COHORT: [(Function, Inputs); 44] = [
+const COHORT: [(Function, Inputs); 47] = [
     (Function::PipelineGroup, Inputs::AnyMode),
     (Function::QuadGroup, Inputs::AnyMode),
     (Function::Policy, Inputs::AnyMode),
@@ -121,6 +124,9 @@ const COHORT: [(Function, Inputs); 44] = [
     (Function::ExtendedClass, Inputs::Modes),
     (Function::PairedMode, Inputs::Small),
     (Function::SquareRoot, Inputs::FewWords),
+    (Function::Log2OffsetWide, Inputs::LongNumbers),
+    (Function::AspectLimits, Inputs::Modes),
+    (Function::SortAscending, Inputs::WordPairs),
 ];
 
 const MODES: u32 = 36;
@@ -196,6 +202,19 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
             let status = into(function, a, &mut out);
             [status, out[0], 0, 0]
         }
+        Function::Log2OffsetWide => {
+            let entry: unsafe extern "C" fn(u32, u32, i32) -> u32 = core::mem::transmute(function as usize);
+            [entry(a, b, offset_of(a)), 0, 0, 0]
+        }
+        Function::AspectLimits => {
+            into(function, a, &mut out);
+            out
+        }
+        Function::SortAscending => {
+            let mut values = values_of(a, b);
+            two(function, values.as_mut_ptr() as u32, count_of(a));
+            halves(&values)
+        }
         Function::WideLog2 => {
             let entry: unsafe extern "C" fn(u32, u32, *mut u32) -> u32 = core::mem::transmute(function as usize);
             let status = entry(a, b, out.as_mut_ptr());
@@ -211,6 +230,17 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
         _ => [one(function, a), 0, 0, 0],
     }
 }
+
+const fn offset_of(word: u32) -> i32 { (word % 4001) as i32 - 2000 }
+
+const fn count_of(word: u32) -> u32 { word % 8 + 1 }
+
+fn values_of(a: u32, b: u32) -> [i16; 8] {
+    let mixed = [a, b, a ^ b.rotate_left(9), b.wrapping_add(a.rotate_left(17))];
+    core::array::from_fn(|index| (mixed[index / 2] >> (16 * (index % 2))) as i16)
+}
+
+fn halves(values: &[i16; 8]) -> Results { core::array::from_fn(|index| values[2 * index] as u16 as u32 | (values[2 * index + 1] as u16 as u32) << 16) }
 
 const NO_LOGARITHM: Results = [0x84, 0, 0, 0];
 
@@ -241,6 +271,18 @@ extern "C" fn xm1_owned(function: Function, a: u32, b: u32, out: &mut Results) {
         Function::Log2Offset => numeric::log2_offset(&tables, a, b as i16) as u32,
         Function::DivideAwayFromZero => numeric::divide_away_from_zero(a as i32, b as i32) as u32,
         Function::SquareRoot => numeric::whole_square_root(a as i32) as u32,
+        Function::Log2OffsetWide => numeric::log2_offset_wide(&tables, a as u64 | (b as u64) << 32, offset_of(a)) as u32,
+        Function::AspectLimits => {
+            let [across, down] = profiles.aspect_limits(mode);
+            across as u32 | (down as u32) << 16
+        }
+        Function::SortAscending => {
+            let mut values = values_of(a, b);
+            if let Some(chosen) = values.get_mut(..count_of(a) as usize) {
+                numeric::sort_ascending(chosen);
+            }
+            return *out = halves(&values);
+        }
         Function::Selector => profile::normalize_selector(a),
         Function::ClassLimit => profiles.class_limit(mode) as u32,
         Function::SelectionMultiplier => profiles.selection_multiplier(mode),

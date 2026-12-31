@@ -76,6 +76,17 @@ enum Entry {
     CompleteFaceSearch = 0xeede5c,
     CancelFaceSearch = 0xeececc,
     CompleteCancel = 0xeebb28,
+    AspectSum = 0xedb140,
+    LevelReached = 0xedb19c,
+    LimitClass = 0xedb208,
+    LineLength = 0xef68bc,
+    HoldOutput = 0xee40e8,
+    ReleaseOutput = 0xee4128,
+    ReadParameters = 0xed8af4,
+    ReadStatus = 0xed8b10,
+    SensorMode = 0xedb590,
+    CommitDisplay = 0xeeb5b4,
+    BeginDisplay = 0xed9864,
 }
 
 impl Entry {
@@ -124,6 +135,17 @@ impl Entry {
             Entry::CompleteFaceSearch => Some(Action::CompleteFaceSearch),
             Entry::CancelFaceSearch => Some(Action::CancelFaceSearch),
             Entry::CompleteCancel => Some(Action::CompleteCancel),
+            Entry::AspectSum => Some(Action::AspectSum),
+            Entry::LevelReached => Some(Action::LevelReached),
+            Entry::LimitClass => Some(Action::LimitClass),
+            Entry::LineLength => Some(Action::LineLength),
+            Entry::HoldOutput => Some(Action::HoldOutput),
+            Entry::ReleaseOutput => Some(Action::ReleaseOutput),
+            Entry::ReadParameters => Some(Action::ReadParameters),
+            Entry::ReadStatus => Some(Action::ReadStatus),
+            Entry::SensorMode => Some(Action::SensorMode),
+            Entry::CommitDisplay => Some(Action::CommitDisplay),
+            Entry::BeginDisplay => Some(Action::BeginDisplay),
         }
     }
 }

@@ -54,6 +54,8 @@ pub enum Entry {
     QueryAreas,
     FacesDelivered,
     Cancelled,
+    ReadConverter,
+    Display,
 }
 
 #[repr(C)]
@@ -294,6 +296,41 @@ unsafe extern "C" fn xm1_record_query_areas(code: u32, query: *const u32, answer
     }
     answer.cast::<u8>().write_volatile(asked.checked_sub(ASKED_AREAS).unwrap_or(1) as u8);
     0
+}
+
+macro_rules! display_entries {
+    ($($name:ident = $number:literal takes $($argument:ident),+;)*) => {
+        $(
+            #[no_mangle]
+            extern "C" fn $name($($argument: u32),+) -> u32 { note(Entry::Display, [$number, $($argument),+, 0], 0) }
+        )*
+    };
+}
+
+display_entries! {
+    xm1_record_display_layout = 3 takes a;
+    xm1_record_display_graphic = 4 takes a;
+    xm1_record_display_bits = 5 takes a;
+    xm1_record_display_selection = 6 takes a;
+    xm1_record_display_selected = 7 takes a;
+    xm1_record_display_colour = 8 takes a;
+    xm1_record_display_value = 9 takes a;
+    xm1_record_display_event = 10 takes a;
+}
+
+#[no_mangle]
+extern "C" fn xm1_record_display_quad(channel: u32, values: u32) -> u32 { note(Entry::Display, [1, channel, values], 0) }
+
+/// Stock leaves the first argument, 0, from the call before.
+#[no_mangle]
+extern "C" fn xm1_record_display_channel(channel: u32, value: u32) -> u32 { note(Entry::Display, [2, channel, value], 0) }
+
+/// Answers with the low byte of the step's number of the refused call.
+#[no_mangle]
+unsafe extern "C" fn xm1_record_read_converter(channel: u32, value: *mut u8) -> u32 {
+    let refused = note(Entry::ReadConverter, [channel, 0, 0], 0);
+    value.write(if refused == 0 { REFUSED as u8 } else { 0 });
+    refused
 }
 
 /// The completion that the judge hands to a face search.
