@@ -18,7 +18,7 @@ const PREVIOUS: u32 = 0x0089_ec00;
 const RECORD_BODY: u32 = RECORD + 0x10;
 /// The header's live copy: file number, folder number.
 const HEADER: u32 = 0x409c_281c;
-const GAINS: u32 = HEADER + 0x134;
+const GAINS: u32 = HEADER + 0x128;
 /// The record a value belongs to: 0 for C's own.
 const ORDINARY: u32 = 1;
 
@@ -27,6 +27,8 @@ unsafe extern "C" {
     fn xm1_stock_set(property: u32, code: u32, copy: u32, record: u32) -> u32;
     fn xm1_stock_load_record(body: u32) -> i32;
     fn xm1_stock_save_record(body: u32) -> i32;
+    fn xm1_stock_build_live(mode: u32, group: u32);
+    fn xm1_stock_send_live(parts: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
     fn xm1_stock_input_event(code: u32, argument: u32) -> i32;
 }
@@ -74,6 +76,17 @@ fn usb_session() -> bool {
 /// The media task looks again before it writes. The shutter button is the desk's to know.
 pub fn holds() -> Busy {
     Busy { pictures_open: pictures_open(), armed: armed(), half_pressed: false, usb_session: usb_session() }
+}
+
+/// Stock has built what the camera works with from the record as it was before.
+fn build_live() {
+    const MODE: u32 = 0x0095_6838;
+    const GROUP: u32 = 0x0095_1564;
+    const ALL: u32 = 0x7e;
+    unsafe {
+        xm1_stock_build_live(stock(MODE), stock(GROUP));
+        xm1_stock_send_live(ALL);
+    }
 }
 
 fn copy_record(to: u32) {
@@ -147,6 +160,7 @@ impl Body for Camera {
         unsafe { xm1_stock_save_record(RECORD_BODY) };
         copy_record(NAMED_COPY);
         copy_record(PREVIOUS);
+        build_live();
     }
 
     fn counter(&self) -> Counter {
