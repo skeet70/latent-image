@@ -207,8 +207,25 @@ fn pause<B: Bus>(bus: &mut B, ticks: u32) {
     fault::wait(bus, ticks.saturating_mul(TIMER_RELOAD));
 }
 
-/// Switches the outputs off and releases the hold. True on a camera that is still running, false when the other core has the
-/// path.
+/// Whether nothing but the motors' reset is armed and the path was taken for a fault, a panic or a stopped core 0.
+fn stays_on<B: Bus>(bus: &mut B) -> bool {
+    let cause = bus.load32(STATE + state::CAUSE) & (1 << state::FAULTED_SHIFT) - 1;
+    armed(bus) == 1 << state::MOTOR_RESET
+        && bus.load32(STATE + state::ARMED + 4 * state::MOTOR_RESET) & state::ARMED_BIT != 0
+        && (cause == Cause::Fault as u32 || cause == Cause::Panic as u32 || cause == Cause::Core0Stopped as u32)
+}
+
+/// On the core that finds the other's claim, before it parks: with the ports connected its last stores may have driven a motor.
+fn park<B: Bus>(bus: &mut B) {
+    let runs = bus.load32(STATE + state::RUNS);
+    if armed(bus) == 1 << state::MOTOR_RESET && runs & state::PARKED_BIT == 0 {
+        bus.store32(STATE + state::RUNS, runs | state::PARKED_BIT);
+        store_all(bus, &IDLE, 0);
+    }
+}
+
+/// Switches the outputs off and releases the hold, or if the camera `stays_on` sets them idle and stops the lens. True on a
+/// camera that is still running, false when the other core has the path.
 #[inline(always)]
 pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bool {
     let owner = core + 1 << state::OWNER_SHIFT;
@@ -216,6 +233,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
     let held = bus.load32(claim);
     let mut at = if held == 0 {
         if !bus.claim(claim, owner) {
+            park(bus);
             return false;
         }
         bus.store32(STATE + state::CAUSE, cause);
@@ -227,6 +245,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         step::IDLE
     } else {
         if held & !state::STEP_MASK != owner {
+            park(bus);
             return false;
         }
         let faulted = held & state::STEP_MASK;
@@ -234,11 +253,19 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         bus.store32(STATE + state::CAUSE, causes | 1 << state::FAULTED_SHIFT + faulted);
         (faulted + 1).min(step::BLINK)
     };
+    let stays_on = stays_on(bus);
     while at < step::BLINK {
         bus.store32(claim, owner | at);
         bus.dsb();
         match at {
             step::IDLE | step::IDLE_AGAIN => store_all(bus, &IDLE, 0),
+            step::WAIT => pause(bus, RELEASE_TICKS),
+            step::HOLD if stays_on => {
+                let held = bus.load32(POWER_HOLD);
+                bus.store32(STATE + state::HOLD, held);
+            }
+            step::DRIVE if stays_on => stop_lens(bus),
+            _ if stays_on => {}
             step::PORTS | step::PORTS_AGAIN => release_ports(bus),
             step::HOLD | step::HOLD_AGAIN => release_hold(bus),
             step::TIMERS => bus.store32(TIMERS, ALL_TIMERS_OFF),
@@ -248,7 +275,6 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
                     bus.store32(CLEANING, control & !1);
                 }
             }
-            step::WAIT => pause(bus, RELEASE_TICKS),
             _ => drive_low(bus),
         }
         at += 1;
@@ -399,17 +425,21 @@ static LENS_OFF_REST: [u32; 4] = [
 /// The word both halves of the lens stop clear a field in: 13.8's, then 13.5's.
 const LENS_SENSE: u32 = port(13) + SENSE;
 
-/// A lens drive past its tick, once. The word stays set, so no later drive is armed in this boot.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_entries.more")]
+fn stop_lens<B: Bus>(bus: &mut B) {
+    store_all(bus, &LENS_OFF, 0);
+    let sense = bus.load32(LENS_SENSE);
+    bus.store32(LENS_SENSE, sense & !0x0003_0000);
+    store_all(bus, &LENS_OFF_REST, 0);
+    let sense = bus.load32(LENS_SENSE);
+    bus.store32(LENS_SENSE, sense & !0x0000_0c00);
+}
+
+/// A lens drive past its tick, once. The word stays set, so no later drive is armed in this boot.
 fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
     if word & state::EXPIRED_BIT == 0 {
-        store_all(bus, &LENS_OFF, 0);
-        let sense = bus.load32(LENS_SENSE);
-        bus.store32(LENS_SENSE, sense & !0x0003_0000);
-        store_all(bus, &LENS_OFF_REST, 0);
-        let sense = bus.load32(LENS_SENSE);
-        bus.store32(LENS_SENSE, sense & !0x0000_0c00);
+        stop_lens(bus);
         bus.store32(STATE + state::ARMED + 4 * state::LENS, word | state::EXPIRED_BIT);
     }
 }
