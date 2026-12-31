@@ -61,7 +61,7 @@ const BALANCE_STATE: u32 = 0x16e_f820;
 /// What the first step sets anew.
 const SETTINGS: (u32, u32) = (0x7c, 0x158);
 const EVALUATION_BOUNDS: u32 = 0x16d_4760;
-/// Stock's live times are numbered from 0 to 30.
+/// Stock's live times are numbered from 0 to 30, and from 31 to 61 once more.
 const EXPOSURE_TIMES: u32 = 31;
 const EVALUATION_ANSWER: u32 = 0x16d_5420;
 /// The head of the table of entries, which each evaluation writes.
@@ -72,6 +72,13 @@ const HISTORIES: (u32, u32) = (0x146_0b46, 0x146_0da2);
 const HISTORY_SLOT: u32 = 0x146_0b44;
 /// Two numbers of weight tables in stock's colour correction, whose lookup has no end check.
 const COLOUR_WEIGHTS: (u32, u32) = (0x6535, 0x653b);
+/// The configuration of the correction for highlights: limits and values by scene.
+const HIGHLIGHT_KEYS: (u32, u32) = (0x4a70, 0x4ae0);
+/// Fields that every evaluation sets: its corrections, the comparison with the frame before, and the records behind the
+/// current record's number.
+const EVALUATED: [(u32, u32); 3] = [(0x146_07b4, 0x146_0808), (0x16d_4160, 0x16d_41dc), (0x16d_47a4, 0x16d_53fc)];
+/// The half press's own table: entries by kind and program, two bytes each.
+const OWN_ENTRIES: (u32, u32) = (0x171_7d54 + 344, 0x171_7d54 + 402);
 const FRAME_MODE: u32 = 0x146_0570;
 /// Frames in a row that were brighter, and darker, than `0x3d00`'s bounds.
 const CHANGED_FRAMES: u32 = 0x146_0708;
@@ -138,7 +145,7 @@ const CONTRAST: Message = Message {
     unset: Some((without_profile, &[(0x16d_54a4, 0x16d_54a8), (0x16d_551c, 0x16d_5520)])),
     dropped: None,
     callback: REQUEST + 0xe4,
-    streams: 60,
+    streams: 240,
     stream: evaluations,
 };
 
@@ -419,6 +426,8 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
     if dice.once_in(3) { for (from, to) in KEYS { guest.bytes(BANK + from, &(from..to).map(|_| dice.below(40) as u8).collect::<Vec<_>>())?; } }
     guest.bytes(BANK + COLOUR_WEIGHTS.0, &settings)?;
     guest.put(CONTRAST.callback, &[if dice.once_in(12) { 0 } else { CALLBACK }])?;
+    guest.bytes(BANK + HIGHLIGHT_KEYS.0, &(HIGHLIGHT_KEYS.0..HIGHLIGHT_KEYS.1).map(|_| dice.below(30) as u8).collect::<Vec<_>>())?;
+    guest.bytes(OWN_ENTRIES.0, &(OWN_ENTRIES.0..OWN_ENTRIES.1).map(|at| dice.below(if at % 2 == 0 { 8 } else { 3 }) as u8).collect::<Vec<_>>())?;
     let recorded = guest.get(REQUEST, 0xe4)?;
     let (middle, reach) = (dice.below(700) as i32 - 400, dice.of(&[5, 60, 300]));
     // Within the measured range: stock's colour table has no end check.
@@ -456,7 +465,13 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
         // Every recorded call has time 0 in all of these.
-        for at in [0x34, 0x44, 0xe0] { set(at, &word(dice.below(EXPOSURE_TIMES))); }
+        for at in [0x34, 0x44, 0xe0] {
+            let times = if dice.once_in(4) { 2 * EXPOSURE_TIMES } else { EXPOSURE_TIMES };
+            set(at, &word(dice.below(times)));
+        }
+        set(0xc8, &word(dice.of(&[0, 0, 1, 2])));
+        set(0xcc, &word(dice.of(&[0, 0, 1, 2])));
+        set(0x6c, &half(dice.of(&[0, 600, 200, 1200])));
         set(0x1c, &word(dice.of(&[0, 0, 1, 2])));
         set(0x28, &half(dice.of(&[0, 0, -100, 100])));
         set(0x5a, &[dice.below(4) as u8]);
@@ -488,6 +503,7 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         guest.bytes(REQUEST, &request)?;
         guest.bytes(CHANGED_FRAMES, &[dice.below(4) as u8, 0, dice.below(4) as u8, 0])?;
         for (address, bytes) in [(EVALUATION_ANSWER, 0x114), (ENTRIES, 0x58)] { guest.bytes(address, &(0..bytes).map(|_| dice.word() as u8).collect::<Vec<_>>())?; }
+        for (from, to) in EVALUATED { guest.bytes(from, &(from..to).map(|_| dice.word() as u8).collect::<Vec<_>>())?; }
         // How often it searched, and whether either end held it.
         guest.put(EVALUATION_ANSWER + 0xac, &[u32::from(dice.once_in(3))])?;
         guest.put(EVALUATION_ANSWER + 0xd4, &[u32::from(dice.once_in(5)), u32::from(dice.once_in(5))])?;
@@ -618,7 +634,7 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     for (word, pc) in &seen.unsupplied { println!("{word:#x} read at {pc:#x}"); }
     println!("{} ends compared", ends.len());
     for (word, calls) in &unlike { println!("{word:#x} differs from the recording in {} calls: {:?}", calls.len(), &calls[..calls.len().min(12)]); }
-    for (from, to) in seen.written.iter().filter(|(from, to)| *from < STUBS && !message.compared.iter().any(|(start, end)| from < end && to > start)) { println!("{from:#x} written, not compared"); }
+    for (from, _) in seen.written.iter().filter(|(from, to)| *from < STUBS && !message.compared.iter().any(|(start, end)| from < end && to > start)) { println!("{from:#x} written, not compared"); }
     let ran: Vec<u32> = seen.executed.iter().copied().filter(|address| *address < STUBS).collect();
     println!("configuration read: {}", seen.settings.iter().map(|word| format!("{:x}", word - BANK)).collect::<Vec<_>>().join(" "));
     for run in ran.chunk_by(|address, next| *next == address + 4) { println!("ran {:#x} to {:#x}", run[0], run[run.len() - 1] + 4); }
