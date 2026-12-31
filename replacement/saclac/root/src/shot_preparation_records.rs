@@ -13,7 +13,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
             Setting::ContextMode => u32::from(xm1_saclac_calc::profile::selection_code(services.entries.measurement_selection(self.record))),
             Setting::LensPolicy => u32::from(services.entries.header_byte(self.record, SharedHeaderByte::At47)),
             Setting::PrimarySubjects => u32::from(services.entries.header_byte(self.record, SharedHeaderByte::At61)),
-            Setting::SecondarySubjects => u32::from(services.field(self.record, &r::group_00::AT_005D)),
+            Setting::SecondarySubjects => u32::from(services.field(self.record, &r::group_00::FACE_DETECTION)),
             Setting::SelectionStyle => services.field(self.record, &r::group_13::AT_20B0_4),
             Setting::SelectionConfirmed => u32::from(services.field(self.record, &r::group_00::AT_0066)),
             Setting::SelectionKind => u32::from(services.field(self.record, &r::group_00::AT_004F)),

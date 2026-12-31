@@ -124,7 +124,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> CaptureRecor
         macro_rules! get { ($group:ident::$name:ident) => { services.field(record, &r::$group::$name) as u32 }; }
         macro_rules! shared { ($group:ident::$name:ident) => { services.shared(record, &s::$group::$name) as u32 }; }
         match field {
-            RecordField::ResourceKind => get!(group_00::DRIVE),
+            RecordField::ResourceKind => u32::from(services.field(record, &r::group_00::DRIVE)),
             RecordField::RemapMode => get!(group_00::AT_0064),
             RecordField::ReferenceFirstLimit => get!(group_00::EXPOSURE_COMPENSATION),
             RecordField::ReferenceSecondLimit => get!(group_00::SHUTTER_SPEED),
@@ -136,22 +136,22 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> CaptureRecor
             RecordField::SubjectKind => get!(group_00::AT_0051),
             RecordField::SubjectSource => u32::from(services.entries.header_byte(record, SharedHeaderByte::At31)),
             RecordField::SubjectArea => u32::from(services.entries.header_byte(record, SharedHeaderByte::At63)),
-            RecordField::SubjectsLocked => get!(group_00::FILES),
+            RecordField::SubjectsLocked => u32::from(services.field(record, &r::group_00::FILES)),
             RecordField::KeepsAllSubjects => u32::from(services.entries.header_byte(record, SharedHeaderByte::At61)),
             RecordField::SlotLock | RecordField::SecondaryLatch => get!(group_00::AT_0041),
-            RecordField::SecondaryMode | RecordField::SecondaryStyle => get!(group_00::AT_003F),
+            RecordField::SecondaryMode | RecordField::SecondaryStyle => u32::from(services.field(record, &r::group_00::FLASH_MODE)),
             RecordField::SecondaryBlocked => get!(group_00::AT_0040),
             RecordField::JobPrepared => shared!(group_14::AT_0890),
             RecordField::MapPresent => u32::from(services.field(record, &r::group_00::INTERVAL_TRACKING).0),
             RecordField::Layout => get!(group_00::AT_0000),
-            RecordField::SecondaryOption => get!(group_00::WHITE_BALANCE),
+            RecordField::SecondaryOption => u32::from(services.field(record, &r::group_00::WHITE_BALANCE)),
             RecordField::ProfileClass => shared!(group_27::AT_0740),
             RecordField::FrameFirst => get!(group_04::AT_0164),
             RecordField::FrameSecond => get!(group_04::AT_0168),
-            RecordField::PlacesItem => get!(group_00::AT_005D),
+            RecordField::PlacesItem => get!(group_00::FACE_DETECTION),
             RecordField::MeasurementOption => u32::from(services.entries.header_byte(record, SharedHeaderByte::At46)),
             RecordField::StatisticsWord | RecordField::IndexedSelection => services.records.chosen_word(record).unwrap_or(0),
-            RecordField::StatisticsByte => get!(group_00::FOCUS_PEAKING_LEVEL),
+            RecordField::StatisticsByte => u32::from(services.field(record, &r::group_00::FOCUS_PEAKING_LEVEL)),
             RecordField::At0014 => get!(group_00::AT_0014),
             RecordField::At001a => get!(group_00::FLASH_COMPENSATION),
             RecordField::At0022 => get!(group_00::ISO_SPEED),
@@ -159,18 +159,18 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> CaptureRecor
             RecordField::At002e => get!(group_00::AT_002E),
             RecordField::At0033 => get!(group_00::AT_0033),
             RecordField::At0035 => get!(group_00::AT_0035),
-            RecordField::At0036 => get!(group_00::COLOR),
+            RecordField::At0036 => u32::from(services.field(record, &r::group_00::COLOR)),
             RecordField::At0037 => get!(group_00::SHARPNESS),
             RecordField::At0038 => get!(group_00::AT_0038),
             RecordField::At0039 => get!(group_00::AT_0039),
             RecordField::At003a => get!(group_00::HIGHLIGHT_TONE),
             RecordField::At003b => get!(group_00::SHADOW_TONE),
-            RecordField::At003c => get!(group_00::FILM_SIMULATION),
+            RecordField::At003c => u32::from(services.field(record, &r::group_00::FILM_SIMULATION)),
             RecordField::At003d => get!(group_00::AT_003D),
             RecordField::At003e => get!(group_00::AT_003E),
             RecordField::At0042 => get!(group_00::AT_0042),
-            RecordField::At0043 => get!(group_00::METERING),
-            RecordField::At0045 => get!(group_00::ISO_CHOICE),
+            RecordField::At0043 => u32::from(services.field(record, &r::group_00::METERING)),
+            RecordField::At0045 => u32::from(services.field(record, &r::group_00::ISO_CHOICE)),
             RecordField::At0047 => u32::from(services.entries.header_byte(record, SharedHeaderByte::At47)),
             RecordField::At0049 => get!(group_00::WHITE_BALANCE_SHIFT_RED),
             RecordField::At004a => get!(group_00::WHITE_BALANCE_SHIFT_BLUE),
@@ -193,7 +193,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> CaptureRecor
             RecordField::CaptureSlotCount => { let _ = services.records.write_shared(record, &s::group_42::AT_09CC, value as u8); }
             RecordField::CaptureSlots => { let _ = services.records.write_shared(record, &s::group_42::AT_09D0, value); }
             RecordField::SlotLock => { let _ = services.records.write(record, &r::group_00::AT_0041, value as u8); }
-            RecordField::SecondaryStyle => { let _ = services.records.write(record, &r::group_00::AT_003F, value as u8); }
+            RecordField::SecondaryStyle => { let _ = services.records.write(record, &r::group_00::FLASH_MODE, xm1_saclac_profile_records::FlashMode(value as u8)); }
             RecordField::JobPrepared => { let _ = services.records.write_shared(record, &s::group_14::AT_0890, value); }
             _ => panic!("capture field has no writer"),
         }

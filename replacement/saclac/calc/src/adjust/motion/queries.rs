@@ -29,7 +29,7 @@ pub fn second_channel_available(ports: &mut impl ProfileAccess, record: RecordHa
         return false;
     }
     let refused = if profile.header(record, SharedHeaderByte::At47) == 0 {
-        profile.read(record, &group_00::AT_0067) != 0 || profile.read(record, &group_00::MANUAL_FOCUS_ASSIST) == 2
+        profile.read(record, &group_00::AT_0067) != 0 || profile.read(record, &group_00::MANUAL_FOCUS_ASSIST).0 == 2
     } else {
         profile.read(record, &group_00::AT_0070) != 0
     };

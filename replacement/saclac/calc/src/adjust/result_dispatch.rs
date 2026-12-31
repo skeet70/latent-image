@@ -40,7 +40,7 @@ impl ResultKind {
 
 pub fn second_result(ports: &mut impl ProfileAccess, record: RecordHandle) -> ResultKind {
     if ports.profile().measurement_selection(record) == MeasurementSelection::Record {
-        let kind: u8 = ports.profile().read(record, &group_00::FILES);
+        let kind = ports.profile().read(record, &group_00::FILES).0;
         return ResultKind::Selected { kind_six: kind == 6 };
     }
     let flagged: u8 = ports.profile().read(record, &group_00::AT_0067);

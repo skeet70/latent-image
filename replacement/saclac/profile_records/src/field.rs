@@ -61,6 +61,9 @@ signed_value! {
     i32 => u32;
 }
 
+/// A type of one byte that takes every value.
+pub trait Setting: Value {}
+
 impl<const N: usize> Value for [u8; N] {
     const BYTES: usize = N;
     const ALIGN: usize = 1;
@@ -199,6 +202,14 @@ impl<T: Value> RecordField<T> {
 impl<T, R> RecordField<T, R, RecordWrite> {
     /// The same field with its read gate dropped.
     pub const fn writer(&self) -> RecordField<T, Unread, RecordWrite> {
+        RecordField { offset: self.offset, read: Unread, write: self.write, change: self.change, value: PhantomData }
+    }
+
+    /// `writer` for a setting's byte, whatever its setting.
+    pub(crate) const fn byte_writer(&self) -> RecordField<u8, Unread, RecordWrite>
+    where
+        T: Setting,
+    {
         RecordField { offset: self.offset, read: Unread, write: self.write, change: self.change, value: PhantomData }
     }
 }

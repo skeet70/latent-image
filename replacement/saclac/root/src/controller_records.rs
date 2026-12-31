@@ -41,14 +41,14 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
         macro_rules! record { ($group:ident :: $field:ident) => { self.field(record, &r::$group::$field) as u32 }; }
         macro_rules! shared { ($group:ident :: $field:ident) => { self.shared(record, &s::$group::$field) as u32 }; }
         match field {
-            Field::ViewActive => record!(group_00::AT_005D),
+            Field::ViewActive => record!(group_00::FACE_DETECTION),
             Field::SceneKind => u32::from(self.entries.header_byte(record, SharedHeaderByte::At31)),
             Field::Selection => match self.entries.measurement_selection(record) {
                 xm1_saclac_profile_records::MeasurementSelection::Unselected => 0,
                 xm1_saclac_profile_records::MeasurementSelection::Record => 1,
                 xm1_saclac_profile_records::MeasurementSelection::Other(value) => u32::from(value),
             },
-            Field::SelectionNotifies => record!(group_00::DRIVE),
+            Field::SelectionNotifies => u32::from(self.field(record, &r::group_00::DRIVE)),
             Field::PreparationFirst => shared!(group_20::AT_0140),
             Field::PreparationSecond => shared!(group_20::AT_0144),
             Field::PreparationThird => shared!(group_20::AT_0148),
@@ -86,10 +86,10 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
             Field::DescriptorFirst => record!(group_04::AT_0164),
             Field::DescriptorSecond => record!(group_04::AT_0168),
             Field::FormatRatio => record!(group_00::AT_0000),
-            Field::FormatMode => record!(group_00::FILES),
+            Field::FormatMode => u32::from(self.field(record, &r::group_00::FILES)),
             Field::OutputFourth => record!(group_13::AT_20D0),
             Field::ExposureFirst => record!(group_00::AT_0035),
-            Field::ExposureSecond => record!(group_00::COLOR),
+            Field::ExposureSecond => u32::from(self.field(record, &r::group_00::COLOR)),
             Field::ExposureThird => record!(group_00::AT_0038),
             Field::ExposureSelected => record!(group_00::AT_003D),
             Field::ExposureSixth => record!(group_00::AT_0039),
@@ -101,12 +101,12 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
             Field::LensBase => shared!(group_27::AT_070E),
             Field::LensIndex => shared!(group_27::AT_071C),
             Field::LinearSource => shared!(group_27::AT_0716),
-            Field::Detail => record!(group_00::FOCUS_PEAKING_LEVEL),
+            Field::Detail => u32::from(self.field(record, &r::group_00::FOCUS_PEAKING_LEVEL)),
             Field::CaptureSecond => record!(group_00::AT_004C),
             Field::CaptureOptionFirst => record!(group_00::AT_005B),
             Field::IntervalTracking => u32::from(self.field(record, &r::group_00::INTERVAL_TRACKING).0),
             Field::CaptureOptionFourth => record!(group_00::AT_006D),
-            Field::CaptureOptionFifth => record!(group_00::MANUAL_FOCUS_ASSIST),
+            Field::CaptureOptionFifth => u32::from(self.field(record, &r::group_00::MANUAL_FOCUS_ASSIST)),
             Field::CapturePolicy => shared!(group_27::AT_0740),
             Field::StartHeader => u32::from(self.entries.header_byte(record, SharedHeaderByte::At61)),
             Field::CaptureView => record!(group_00::AT_2128),
@@ -127,10 +127,10 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
             Field::ExposureWord => shared!(group_26::AT_0218),
             Field::ExposureOffset => shared!(group_26::AT_0216),
             Field::ViewByte => record!(group_00::AT_0070),
-            Field::WindowFirst => record!(group_00::WHITE_BALANCE),
+            Field::WindowFirst => u32::from(self.field(record, &r::group_00::WHITE_BALANCE)),
             Field::WindowSecond => record!(group_00::COLOR_TEMPERATURE),
             Field::WindowThird => u32::from(self.entries.header_byte(record, SharedHeaderByte::At46)),
-            Field::WindowFourth => record!(group_00::AT_003F),
+            Field::WindowFourth => u32::from(self.field(record, &r::group_00::FLASH_MODE)),
             Field::WindowMode => record!(group_01::AT_0090_2),
             Field::ResultsTaken => record!(group_30::AT_20A4),
             Field::ResultsCount => record!(group_30::AT_1C90),
@@ -145,7 +145,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
             Field::DisplayModeByte => record!(group_00::AT_0071),
             Field::DisplayScanIndex => record!(group_00::ADAPTER_DISTORTION),
             Field::DisplayStatusByte => record!(group_00::AT_0068),
-            Field::DisplayOutput => record!(group_00::NOISE_REDUCTION),
+            Field::DisplayOutput => u32::from(self.field(record, &r::group_00::NOISE_REDUCTION)),
             Field::StopQueried | Field::Command17Second | Field::Command17Third | Field::PrepareSecond => panic!("controller read of a write-only field"),
         }
     }
@@ -201,7 +201,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
     fn changed(&mut self, record: RecordHandle, change: Change) -> bool {
         macro_rules! bit { ($field:ident) => { r::group_00::$field.change().expect("tracked header field") }; }
         let bit = match change {
-            Change::ViewGeometry => bit!(FOCUS_MODE), Change::AutofocusArea => bit!(AT_005D),
+            Change::ViewGeometry => bit!(FOCUS_MODE), Change::AutofocusArea => bit!(FACE_DETECTION),
             Change::AutofocusMode => bit!(AT_004F), Change::ModeDecides => bit!(MEASUREMENT_SELECTION),
             Change::SelectionMode => bit!(AT_0031), Change::SelectionOwner => bit!(AT_0063),
             Change::SelectionNotice => bit!(FILM_SIMULATION), Change::SelectionReset => bit!(INTERVAL_TRACKING),

@@ -1,7 +1,7 @@
 use std::vec::Vec;
 
 use xm1_saclac_profile_records::stock::record::{group_00, group_01, group_07};
-use xm1_saclac_profile_records::{Bytes, SharedHeaderByte};
+use xm1_saclac_profile_records::{Bytes, SharedHeaderByte, WhiteBalance};
 
 use crate::exposure::fakes::{handle, Headers, World};
 use crate::exposure::ports::{ProfileAccess, Properties, Property};
@@ -47,7 +47,7 @@ fn seed(variant_set: u32) -> CalibrationSeed { CalibrationSeed { record: handle(
 fn record_settings(selection: &mut Selection) {
     selection.world.header(SharedHeaderByte::At31, 5);
     selection.world.header(SharedHeaderByte::At46, 1);
-    selection.world.set(&group_00::WHITE_BALANCE, 3);
+    selection.world.set(&group_00::WHITE_BALANCE, WhiteBalance::FLUORESCENT_1);
     selection.world.set(&group_00::COLOR_TEMPERATURE, 0x1234);
     selection.world.set(&group_00::AT_000E, [0x10, 0, 0x20, 0, 0x30, 1]);
     selection.world.set(&group_07::AT_01B0.at(FIRST_ELEMENT), 2);

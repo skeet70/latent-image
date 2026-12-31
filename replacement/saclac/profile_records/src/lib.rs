@@ -21,7 +21,10 @@ pub use field::{ChangeBank, ChangeBit, ChangeSet, Index, RecordArray, RecordFiel
 pub use handle::{Access, AccessGroup, DeriveRefused, Handle, Scope, Serial, Slot, Tag};
 pub use image::{Header, RecordImage};
 pub use memory::{Bytes, Location, Memory, RecordIndex};
-pub use values::{CaptureBuffer, IntervalTracking, MeasurementSelection, OfferedMeasurements, StatisticsInUse, WindowPosition, WindowStatus};
+pub use values::{
+    CaptureBuffer, ColorSetting, DriveMode, FilmSimulation, FlashMode, FocusMode, IntervalTracking, IsoChoice, ManualFocusAssist, MeasurementSelection, Metering, NoiseReduction, OfferedMeasurements,
+    PeakingLevel, ShotFiles, StatisticsInUse, WhiteBalance, WindowPosition, WindowStatus,
+};
 pub use view::{CopyGranule, ProfileRecords, Refusal};
 
 #[cfg(test)]

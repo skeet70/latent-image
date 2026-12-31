@@ -1,7 +1,7 @@
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_profile_records::stock::record::group_00;
 use xm1_saclac_profile_records::stock::shared::group_29;
-use xm1_saclac_profile_records::SharedHeaderByte;
+use xm1_saclac_profile_records::{ManualFocusAssist, SharedHeaderByte};
 
 use crate::adjust::motion::fakes::Bench;
 use crate::adjust::motion::ports::Ticks;
@@ -37,7 +37,7 @@ fn the_second_channel_needs_the_shared_word_and_an_unrefused_record() {
     assert!(!second_channel_available(&mut World::default(), record));
     let refusals: [fn(&mut World); 4] = [
         |w| w.set(&group_00::AT_0067, 1),
-        |w| w.set(&group_00::MANUAL_FOCUS_ASSIST, 2),
+        |w| w.set(&group_00::MANUAL_FOCUS_ASSIST, ManualFocusAssist(2)),
         |w| w.set(&group_00::AT_003E, 1),
         |w| {
             w.header(SharedHeaderByte::At47, 1);

@@ -5,7 +5,7 @@
 use xm1_saclac_interface::{calc::SharedAddress, RecordHandle};
 use xm1_saclac_profile_records::stock::record::{group_00, group_04};
 use xm1_saclac_profile_records::stock::shared::{group_27, group_33};
-use xm1_saclac_profile_records::MeasurementSelection;
+use xm1_saclac_profile_records::{DriveMode, FlashMode, MeasurementSelection};
 
 use super::history::push_front;
 use super::ports::{DetectorPorts, Overlay, Steadiness, SubjectQuery, SubjectRequest};
@@ -268,15 +268,15 @@ pub fn enabled(ports: &mut impl Properties, scene: Scene) -> bool {
 /// Adds digital shake reduction to `flags` for a handheld frame whose level lies within the
 /// scene's bounds (0xf4b49c).
 pub fn with_shake_reduction(ports: &mut (impl Properties + ProfileAccess), handle: RecordHandle, features: &Features, scene: Scene, flags: SceneFlags) -> SceneFlags {
-    let (allowed, style, at_0054, at_0032) = {
+    let (allowed, flash, at_0054, drive) = {
         let profile = ports.profile();
         let allowed = profile.read(handle, &group_00::AT_0065) != 0;
-        (allowed, profile.read(handle, &group_00::AT_003F), profile.read(handle, &group_00::RAW_WANTED), profile.read(handle, &group_00::DRIVE))
+        (allowed, profile.read(handle, &group_00::FLASH_MODE), profile.read(handle, &group_00::RAW_WANTED), profile.read(handle, &group_00::DRIVE))
     };
     if !allowed || ports.property(stock::SHAKE_REDUCTION) == 0 || record_selected(ports, handle) {
         return flags;
     }
-    if matches!(style, 2 | 3 | 7) || at_0054 == 1 || at_0032 != 0 {
+    if matches!(flash, FlashMode::SUPPRESSED | FlashMode::SLOW | FlashMode(7)) || at_0054 == 1 || drive != DriveMode::SINGLE {
         return flags;
     }
     let (level, bounds) = match scene {
@@ -615,7 +615,7 @@ impl SceneRecognition {
     }
 
     fn subject_changed(&mut self, ports: &mut (impl ProfileAccess + SubjectQuery), handle: RecordHandle, noted: bool) -> bool {
-        if ports.profile().read(handle, &group_00::AT_005D) == 0 {
+        if ports.profile().read(handle, &group_00::FACE_DETECTION) == 0 {
             return false;
         }
         let present = self.query_subjects(ports, handle) != 0;

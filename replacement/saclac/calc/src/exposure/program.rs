@@ -263,7 +263,7 @@ pub fn build(ports: &mut impl Ports, context: &ExposureContext) -> Program {
             scene: ports.profile().selection_kind(record, refinement_pass),
             flags: ports.profile().selection_flags(record, refinement_pass),
         },
-        class: ports.profile().read(record, &group_00::FILES),
+        class: ports.profile().read(record, &group_00::FILES).0,
         unmeasured: levels.unmeasured,
         policy: levels.policy as u8,
         armed: ports.profile().header(record, SharedHeaderByte::At63) != 0,

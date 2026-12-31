@@ -147,7 +147,7 @@ fn trace(ports: &mut impl Ports, frame: SharedAddress, focus: &FocusResult, subj
 fn window(ports: &mut impl Ports, record_handle: RecordHandle) -> (i16, i16) {
     let selection = ports.profile().measurement_selection(record_handle);
     let alternate = ports.profile().read(record_handle, &group_13::AT_20D4);
-    let kind = ports.profile().read(record_handle, &group_00::FILES);
+    let kind = ports.profile().read(record_handle, &group_00::FILES).0;
     let base = settings::level_step(ports, 2).wrapping_add(200);
     let source = match (selection, kind) {
         (MeasurementSelection::Record, 6 | 7) => WindowSource::RecordExtended,

@@ -35,7 +35,7 @@ fn results_word(world: &mut MotionWorld, offset: u32, value: u32) { world.world.
 /// A record the scene treatment's second variant admits: an active subject comparison with a
 /// subject listed, class 1 and scene 1.
 fn treated(world: &mut MotionWorld) -> Lists {
-    world.world.set(&group_00::AT_005D, 1);
+    world.world.set(&group_00::FACE_DETECTION, 1);
     class(world, 1);
     world.world.header(SharedHeaderByte::At31, 1);
     Lists { subjects: 1, ..Lists::default() }

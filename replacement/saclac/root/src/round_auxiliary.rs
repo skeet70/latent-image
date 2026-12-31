@@ -70,7 +70,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
         AuxiliaryProfile {
             adjustment: RetainedWord(adjustment),
             words: [u32::from(services.field(record, &r::WHITE_BALANCE)), u32::from(services.field(record, &r::COLOR_TEMPERATURE)),
-                u32::from(services.entries.header_byte(record, SharedHeaderByte::At46)), u32::from(services.field(record, &r::AT_003F)), u32::from(services.field(record, &r::COLOR))].map(RetainedWord),
+                u32::from(services.entries.header_byte(record, SharedHeaderByte::At46)), u32::from(services.field(record, &r::FLASH_MODE)), u32::from(services.field(record, &r::COLOR))].map(RetainedWord),
             bytes: services.field(record, &r::AT_000E),
         }
     }
