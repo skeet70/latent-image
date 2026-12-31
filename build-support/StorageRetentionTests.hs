@@ -20,7 +20,7 @@ import Foreign.C.Types (CInt (..), CLong (..), CSize (..))
 import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
 import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesPathExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
-import System.Environment (getArgs, getEnvironment, getExecutablePath)
+import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>), splitDirectories, takeDirectory)
 import System.IO (hClose, hFlush, openTempFile, stdout)
@@ -407,7 +407,8 @@ runFixtures :: FilePath -> IO ()
 runFixtures argument = do
   executable <- canonicalizePath argument
   self <- getExecutablePath
-  base <- getTemporaryDirectory
+  -- The shell puts TMPDIR under private-data, which the tool protects.
+  base <- maybe getTemporaryDirectory canonicalizePath =<< lookupEnv "TEST_TMPDIR"
   now <- getPOSIXTime
   let old = now - 10 * 86400
       oldNanoseconds = floor (toRational old * 1_000_000_000) :: Integer
