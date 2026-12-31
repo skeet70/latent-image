@@ -166,6 +166,21 @@ pub enum ShotRefusal {
     DriveRuns,
 }
 
+impl ShotRefusal {
+    /// The cause from 1 in the high half, the request's byte in the low one.
+    pub const fn word(self) -> u32 {
+        match self {
+            Self::NotMeasured => 1 << 16,
+            Self::Armed => 2 << 16,
+            Self::Length => 3 << 16,
+            Self::Callbacks => 4 << 16,
+            Self::Request(at) => 5 << 16 | at as u32,
+            Self::Order => 6 << 16,
+            Self::DriveRuns => 7 << 16,
+        }
+    }
+}
+
 /// Stock's last commands to the shutter's drives (setters 0x1006f10 and 0x1007008).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DriveCommands { pub motor_a: u32, pub drive_b: u32 }
@@ -181,6 +196,8 @@ pub trait ShotState {
     fn run_ticks_left(&self) -> u32;
     fn wait_tick(&self);
     fn count_hold(&self);
+    /// Keeps `ShotRefusal::word`; the sender panics without it.
+    fn keep_refusal(&self, word: u32);
     fn armed(&self) -> bool;
     fn arm(&self, ticks: u32);
     fn disarm(&self);
@@ -210,6 +227,14 @@ fn hold_image_unit(state: &impl ShotState) -> Result<(), ShotRefusal> {
 
 #[inline]
 pub fn send(limits: Option<&ShotLimits>, state: &impl ShotState, operation: ImgDcOperation, payload: &[u8],
+    post: impl FnOnce() -> Result<(), PostError>) -> Result<(), PeerError> {
+    let sent = admit(limits, state, operation, payload, post);
+    if let Err(PeerError::Shot(refusal)) = &sent { state.keep_refusal(refusal.word()); }
+    sent
+}
+
+#[inline]
+fn admit(limits: Option<&ShotLimits>, state: &impl ShotState, operation: ImgDcOperation, payload: &[u8],
     post: impl FnOnce() -> Result<(), PostError>) -> Result<(), PeerError> {
     let still = still_sequence(PeerOperation::ImgDc(operation));
     let Some(limits) = limits else {

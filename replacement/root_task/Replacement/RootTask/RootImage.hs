@@ -172,7 +172,7 @@ taskStack = imageStart - 0x8000
 -- | What the USB read adds: the last message Task 43 staged, the image's CRC with its record, and core 1's exception
 -- record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("live_view_holds_and_position_inputs", 0xbf19b0, 12), ("core1_exception", 0x400df0d8, 0x44)]
+usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("shot_refusal_holds_and_position_inputs", 0xbf19ac, 16), ("core1_exception", 0x400df0d8, 0x44)]
 
 -- | Whose shot the link's Root sends (`XM1_ROOT_SHOT_SOURCE` in `saclac/root_image/switch_off.rs`).
 data Shot = NoShot | CameraShot | EmulatorShot deriving (Eq, Show)
@@ -215,7 +215,7 @@ rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
   where
     linked which bytes symbol = do
       size <- subtract imageStart <$> symbol "__root_end"
-      unless (size .&. 3 == 0 && fromIntegral size <= B.length bytes && size <= 0xbf19b0 - imageStart) (Left ("the " ++ which ++ " link does not fit"))
+      unless (size .&. 3 == 0 && fromIntegral size <= B.length bytes && size <= 0xbf19ac - imageStart) (Left ("the " ++ which ++ " link does not fit"))
       pure (B.take (fromIntegral size) bytes)
     -- Site, link bit, symbol, and whether every step publishes it.
     published =

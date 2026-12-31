@@ -31,6 +31,7 @@ const IMAGE_TASK: u32 = 47;
 unsafe extern "C" {
     static mut XM1_ROOT_POSITION_INPUTS: [u32; 2];
     static mut XM1_ROOT_LIVE_VIEW_HOLDS: u32;
+    static mut XM1_ROOT_SHOT_REFUSAL: u32;
     fn xm1_root_switch_off(address: u32, line: u32);
     fn xm1_kernel_running_task() -> u32;
 }
@@ -74,6 +75,9 @@ extern "C" fn xm1_root_count_hold() {
     let holds = &raw mut XM1_ROOT_LIVE_VIEW_HOLDS;
     unsafe { holds.write_volatile(holds.read_volatile().wrapping_add(1)); }
 }
+
+#[no_mangle]
+extern "C" fn xm1_root_keep_shot_refusal(word: u32) { unsafe { (&raw mut XM1_ROOT_SHOT_REFUSAL).write_volatile(word); } }
 
 /// Does not return while an output is armed, except for a task other than the image task.
 pub(crate) fn on_panic(address: usize, line: u32, parks: bool) {

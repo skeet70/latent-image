@@ -39,10 +39,11 @@ struct State {
     run_ticks: Cell<u32>,
     waited: Cell<u32>,
     holds: Cell<u32>,
+    refusal: Cell<u32>,
 }
 impl Default for State {
     fn default() -> Self {
-        Self { armed: Cell::default(), sent: Cell::default(), commands: Cell::new(REST), stops_in: Cell::default(), run_ticks: Cell::default(), waited: Cell::default(), holds: Cell::default() }
+        Self { armed: Cell::default(), sent: Cell::default(), commands: Cell::new(REST), stops_in: Cell::default(), run_ticks: Cell::default(), waited: Cell::default(), holds: Cell::default(), refusal: Cell::default() }
     }
 }
 impl ShotState for State {
@@ -54,6 +55,7 @@ impl ShotState for State {
         if self.stops_in.get() == Some(self.waited.get()) { self.commands.set(REST); }
     }
     fn count_hold(&self) { self.holds.set(self.holds.get() + 1); }
+    fn keep_refusal(&self, word: u32) { self.refusal.set(word); }
     fn armed(&self) -> bool { self.armed.get().is_some() }
     fn arm(&self, ticks: u32) { self.armed.set(Some(ticks)); }
     fn disarm(&self) { self.armed.set(None); }
@@ -283,4 +285,14 @@ fn a_table_that_cannot_be_right_is_refused() {
 fn a_drive_limit_keeps_half_of_the_longest_run_in_reserve() {
     let limits = ShotLimits::new(SHOT).unwrap();
     assert_eq!([4, 5].map(|ticks| limits.allows_drive_limit(ticks)), [false, true]);
+}
+
+#[test]
+fn a_refused_request_leaves_its_first_wrong_byte() {
+    let camera = Camera::measured();
+    let mut other = payload();
+    for at in [0x21, 0x40, 0x50] { other[4 * CALLBACKS + at] ^= 1; }
+    assert_eq!(camera.send_with(Request49, &other, Ok(())), Err(PeerError::Shot(ShotRefusal::Request(0x40))));
+    assert_eq!(camera.state.refusal.get(), 0x5_0040);
+    assert_eq!(camera.received(), []);
 }

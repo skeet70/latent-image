@@ -50,6 +50,10 @@ impl xm1_saclac_peers::shot::ShotState for Shutter {
         unsafe extern "C" { safe fn xm1_root_count_hold(); }
         xm1_root_count_hold();
     }
+    fn keep_refusal(&self, word: u32) {
+        unsafe extern "C" { safe fn xm1_root_keep_shot_refusal(word: u32); }
+        xm1_root_keep_shot_refusal(word);
+    }
     fn sent(&self) -> Option<usize> { usize::from(SENT.load(Relaxed)).checked_sub(1) }
     fn set_sent(&self, sent: usize) { SENT.store(sent as u8 + 1, Relaxed); }
 }
