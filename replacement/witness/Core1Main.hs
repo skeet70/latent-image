@@ -1,9 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | witness-core1-oracle RUNNER LOADER_B KD3A_FFBOOT KD3B_FFBOOT WORK RESULT
+-- | witness-core1-oracle RUNNER LOADER_B KD3A_FFBOOT KD3B_FFBOOT WORK RESULT [KD4C_FFBOOT]
 --
 -- Core 1's bounded waits and tick leaf as staged: domain B's vector at its two back-edges and its lock acquire, stock's in
 -- KD3a and K9's in KD3b, against stock loader B with the word free. The tick timer steps at each read; the other core's
--- release and core 0's tick are its stores at declared wraps.
+-- release and core 0's tick are its stores at declared wraps. With a KD4c image the wait its owned vector calls runs too.
 module Main (main) where
 
 import Control.Monad (unless)
@@ -25,7 +25,7 @@ import System.Exit (die, exitFailure)
 import System.FilePath ((</>))
 
 -- | `Watch` is core 0's tick entry, which looks at core 1's.
-data Site = Vector | VectorClaim | Acquire | OwnedAcquire | Tick | Watch deriving (Eq, Show, Enum, Bounded)
+data Site = Vector | VectorClaim | CalledVector | Acquire | OwnedAcquire | Tick | Watch deriving (Eq, Show, Enum, Bounded)
 
 data Release = Kept | FreedAt Int deriving (Eq, Show)
 
@@ -42,7 +42,7 @@ healthy = Entry 0x12 32 0
 -- | The tick timer once core 0's tick has started, and as the boot leaves it.
 data Timer = Ticking | Booting deriving (Eq, Show)
 
-data Images = Images {stockB, familiesImage, schedulerImage :: B.ByteString}
+data Images = Images {stockB, familiesImage, schedulerImage, vectorsImage :: B.ByteString}
 
 -- | ROOT1's stub on core 1's way out of a tick, `RootImage.core1Stub`; an image without it has trap fill there.
 core1Stub, exitStub :: Word32
@@ -77,6 +77,7 @@ taken :: Row -> Word32
 taken row = case rowSite row of
   Acquire -> 1
   OwnedAcquire -> waiter
+  CalledVector -> 0
   _ -> 0x12
 
 ga :: Word32 -> GuestAddress
@@ -151,13 +152,17 @@ spec images role label row =
   where
     tickTimer = mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly . le
     site = rowSite row
-    returns = acquires site || ticks site
-    image = if site == OwnedAcquire then schedulerImage images else familiesImage images
+    returns = acquires site || ticks site || site == CalledVector && role == Staged
+    image = case site of
+      OwnedAcquire -> schedulerImage images
+      CalledVector -> vectorsImage images
+      _ -> familiesImage images
     bytesAt at size = if role == Stock then stockB images else B.take size (B.drop (fromIntegral at) image)
     code name at size = mkRegion (RegionId name) (ga at) size ReadExecute (bytesAt at size)
     held = if role == Stock then 0 else rowHeld row
     entry = case site of
       Vector -> 0xd0258
+      CalledVector -> if role == Stock then 0xd0258 else 0xb2bbd8
       VectorClaim -> 0xd02a0
       Tick -> 0x982000
       Watch -> 0x982000
@@ -166,7 +171,7 @@ spec images role label row =
       ++ [TimerStore wrap (ga (lockOf site)) 0 | FreedAt wrap <- [rowRelease row], rowHeld row /= 0]
     functions =
       [(0xd0258, 0xd02a0), (0xd02a0, 0xd0368), (0xd0b58, 0xd0b5c), (0x982000, 0x982008), (0xd27b8, 0xd27d4), (0xd27d4, 0xd27fc), (0xd2828, 0xd2830), (0xd398c, 0xd39c8)]
-        ++ [span' | role == Staged, span' <- [(0x4b500, 0x4b518), (core1Stub, exitStub), (0xb2a000, 0xb2bc00), (0x40b58, 0x40b5c), (0xb25000, 0xb26000), (0xb28000, 0xb29c00)]]
+        ++ [span' | role == Staged, span' <- [(0x4b500, 0x4b518), (core1Stub, exitStub), (0xb2a000, 0xb2bbd8), (0xb2bbd8, 0xb2bc00), (0x40b58, 0x40b5c), (0xb25000, 0xb26000), (0xb28000, 0xb29c00)]]
     contexts = either error id (mapM (uncurry mkStackContext) ([(ga (stackTop - 0x200), ga stackTop), (ga (tcmTop - 0x200), ga tcmTop)] ++ [span' | role == Staged, span' <- [(ga 0xb29e00, ga 0xb2a000), (ga 0xb29c00, ga 0xb29e00)]]))
     initial = [(register, M.findWithDefault (0xa5a50000 + fromIntegral (fromEnum register)) register arguments) | register <- [R0 .. R12]]
       ++ [(Sp, if ticks site then tcmTop - 0x10 else stackTop), (Lr, waiter), (Cpsr, 0xd3)]
@@ -188,10 +193,10 @@ wanted row
       moves -> and [any (\move -> move > from && move <= from + 200) moves | from <- [0, 200 .. lastExpiry - 200]]
     lastExpiry = case rowRelease row of { FreedAt wrap -> wrap `div` 200 * 200; Kept -> maximum (200 : map (\move -> (move + 199) `div` 200 * 200) (rowTicksAt row)) }
 
-rows :: [(String, Row)]
-rows =
+rows :: [Site] -> [(String, Row)]
+rows vectors =
   [ (show site ++ "-" ++ name, Row site core held release moves owner running 0 0 Ticking healthy)
-  | site <- [Vector, VectorClaim, Acquire, OwnedAcquire]
+  | site <- [Vector, VectorClaim] ++ vectors ++ [Acquire, OwnedAcquire]
   , let holder = case site of { Acquire -> 0xb210d0; OwnedAcquire -> 0xb2c300; _ -> 0x11 }
   , (name, core, held, release, moves, owner, running) <-
       [ ("free", Core1, 0, Kept, [], 0, workerTask)
@@ -234,7 +239,7 @@ checks row staged stock subject =
     ++ (if ends row then
           ["register " ++ show register | register <- [R4 .. R11] ++ [Sp], registerValue stock register /= registerValue subject register]
           ++ ["cpsr control bits" | registerValue stock Cpsr .&. 0x1ff /= registerValue subject Cpsr .&. 0x1ff]
-          ++ ["r0" | not (ticks (rowSite row)), registerValue stock R0 /= registerValue subject R0]
+          ++ ["r0" | not (ticks (rowSite row) || rowSite row == CalledVector), registerValue stock R0 /= registerValue subject R0]
           ++ ["lock word " ++ hexWord32 lockWord | not (ticks (rowSite row)), lockWord /= taken row]
         else ["lock word " ++ hexWord32 lockWord | lockWord /= rowHeld row])
     ++ (if rowSite row == Watch then watchChecks else if failsOver then ["the lamp of a stopped core 0" | lamps /= [0x40000]] else case lamp of
@@ -286,18 +291,19 @@ checks row staged stock subject =
 main :: IO ()
 main = do
   args <- getArgs
-  (runner, paths, work, result) <- case args of
-    [r, b, k, s, w, o] -> pure (r, [b, k, s], w, o)
-    _ -> die "usage: witness-core1-oracle RUNNER LOADER_B KD3A_FFBOOT KD3B_FFBOOT WORK RESULT"
+  (runner, paths, work, result, vectors) <- case args of
+    [r, b, k, s, w, o] -> pure (r, [b, k, s, s], w, o, [])
+    [r, b, k, s, w, o, v] -> pure (r, [b, k, s, v], w, o, [CalledVector])
+    _ -> die "usage: witness-core1-oracle RUNNER LOADER_B KD3A_FFBOOT KD3B_FFBOOT WORK RESULT [KD4C_FFBOOT]"
   bytes <- mapM B.readFile paths
   images <- case bytes of
-    [b, k, s] -> pure (Images b k s)
+    [b, k, s, v] -> pure (Images b k s v)
     _ -> die "unreachable inputs"
   createDirectoryIfMissing True work
   let stockRow row = row {rowHeld = 0, rowTicksAt = []}
-  stockRuns <- writeBatch (work </> "stock") [spec images Stock (name ++ "-stock") (stockRow row) | (name, row) <- rows] >>= loadObservedBatch runner
-  stagedRuns <- writeBatch (work </> "staged") [spec images Staged name row | (name, row) <- rows] >>= loadObservedBatch runner
-  let verdicts = [(name, checks row (spec images Staged name row) stock subject) | ((name, row), (_, stock), (_, subject)) <- zip3 rows stockRuns stagedRuns]
+  stockRuns <- writeBatch (work </> "stock") [spec images Stock (name ++ "-stock") (stockRow row) | (name, row) <- rows vectors] >>= loadObservedBatch runner
+  stagedRuns <- writeBatch (work </> "staged") [spec images Staged name row | (name, row) <- rows vectors] >>= loadObservedBatch runner
+  let verdicts = [(name, checks row (spec images Staged name row) stock subject) | ((name, row), (_, stock), (_, subject)) <- zip3 (rows vectors) stockRuns stagedRuns]
       failed = [name | (name, _ : _) <- verdicts]
   mapM_ (\(name, failures) -> putStrLn (name ++ ": " ++ show failures)) [v | v@(_, _ : _) <- verdicts]
   putStrLn (show (length verdicts) ++ " rows, " ++ show (length failed) ++ " failures")

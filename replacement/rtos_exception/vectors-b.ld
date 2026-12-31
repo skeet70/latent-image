@@ -17,7 +17,7 @@ xm1_exception_stock_try = 0xd27d4;
 xm1_exception_stock_release = 0xd27fc;
 xm1_exception_stock_log = 0xd1668;
 /* vector-wait.ld */
-xm1_spin_vector_wait = 0xb285b8;
+xm1_spin_vector_wait = 0xb2bbd8;
 
 SECTIONS {
   .entries : {
