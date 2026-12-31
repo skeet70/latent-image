@@ -26,6 +26,7 @@ module Replacement.RootTask.InPlace
   , startUp
   , flickerDetector
   , panelTask
+  , loadedAreas
   , captureFloor
   , frameMeasurement
   , frameEvaluation
@@ -232,6 +233,17 @@ panelTask = bare
       , (0x7cf39c, 0x6d3954), (0x7cf3a8, 0x6d38e8), (0x7cf3b4, 0x6d4700), (0x7cf3c0, 0x6d38e8), (0x7cf3cc, 0x6d467c)
       , (0x7cf3d8, 0x6d38e8), (0x7cf3e4, 0x6d3c50), (0x7cf438, 0x6d399c), (0x7cf444, 0x6d3904), (0x7cf450, 0x6d37a4)
       , (0x7cf45c, 0x6d37b8), (0x7cf468, 0x6d3918), (0x7cf480, 0x6d39dc) ] }
+
+-- | Image 6's areas (`//replacement/loaded_areas:in-place-image`): Task 95 with its queue and calls, the two abort entries
+-- that let a task wait for an area, and the loader's step for image 6. The body of that step, `[0x6a9854, 0x6a9938)`, is the
+-- SD start's own and stays without a caller; it names the trap at `0x73b924`.
+loadedAreas :: Unit
+loadedAreas = bare
+  { unitCode = [(0x61c700, 0x61c8cc), (0x6a9844, 0x6a9854), (0x73b760, 0x73c0d4)]
+  , unitEntries = [0x6a9844, 0x73b7a0, 0x73b834, 0x73b924, 0x73bf64]
+  , unitGuarded = -- the SD start's
+      [ Change 0x6a9844 0xe92d48f0 0xe92d4800, Change 0x6a9848 0xe28db014 0xeb000001, Change 0x6a984c 0xe24dd008 0xe28fe0d8
+      , Change 0x6a9850 0xe3a00006 0xe8bd8800 ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

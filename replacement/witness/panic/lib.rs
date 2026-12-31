@@ -59,6 +59,8 @@ pub enum Unit {
     FrameMeasurement = 0x28,
     /// Task 34, the panel.
     PanelTask = 0x2a,
+    /// Image 6's areas.
+    LoadedAreas = 0x2e,
     SerialPort = 0x30,
 }
 

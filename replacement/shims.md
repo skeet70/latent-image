@@ -166,6 +166,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/loaded_areas:in-place-image` | loaded_areas | Not in a frozen image. A trial over KD5b. |
 | `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
@@ -678,6 +679,17 @@ Classification: `linked`. [Declarations](lens_transport/shims.json).
 | retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) | trampoline into retained stock | stock RTOS task, queue and IRQ services | no | the RTOS platform owns those services | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) |
 | `Callbacks` C-ABI struct and callback registration in `src/abi.rs` | callback registry for guest words | stock callers that pass function pointers and context words | no | callers use the typed completion sink | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. `Callbacks` C-ABI struct and callback registration in `src/abi.rs` |
 | `lens_actor_request`, `lens_actor_wake`, `lens_actor_timer`, `lens_actor_device_callback` and the fixed stock addresses in `src/actor_abi.rs`, built only with feature `native-actor` and placed by `native/actor.ld` | stock-ABI export | the native comparison harness, not stock firmware | no | the actor is compared with stock through its owned interface in a linked image | required | unestablished | `//replacement/lens_transport:actor` (Export, 4 symbols, 0 definite references) |
+
+## loaded_areas
+
+Image 6's areas on a start from the SD card.
+
+Classification: `reference-only`. [Declarations](loaded_areas/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The start, the two questions and the load command at stock's addresses | stock-ABI export | the start-up code, the menus and playback, Task 60 | no | their callers are owned | required | unestablished | reference-only: `areas.ld` holds the four entries at stock's addresses. |
+| The areas' table at `0x61c1b0` and their lists of starts | guest-memory layout view | stock's tasks in image 6 | no | the tasks are owned | required | unestablished | reference-only: `Area` has stock's offsets. |
 
 ## loader_orchestration
 

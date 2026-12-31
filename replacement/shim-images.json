@@ -3475,6 +3475,14 @@
       "reason": "Not in a frozen image. KD5a, in trial."
     },
     {
+      "id": "//replacement/loaded_areas:in-place-image",
+      "units": [
+        "loaded_areas"
+      ],
+      "contract": "replacement/loaded_areas/areas.ld",
+      "reason": "Not in a frozen image. A trial over KD5b."
+    },
+    {
       "id": "//replacement/panel_task:in-place-image",
       "units": [
         "panel_task"
