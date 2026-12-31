@@ -2069,7 +2069,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "fa089714d5f12e58f03a1350a119cc4c6b2f5d1564df56d3c8a04479018308ec"
+      "expected_sha256": "4b7965a6388a174b6ee180b2a506f2542da2b34c2876500bb7bbd96e178e375d"
     },
     {
       "id": "//replacement/closed_requests:closed-requests-image",

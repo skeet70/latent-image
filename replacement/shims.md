@@ -367,7 +367,7 @@ Classification: `linked`. [Declarations](closed_diagnostics/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | the stock callers are gone | required | unestablished | `//replacement/closed_diagnostics:closed-diagnostics-image` (Export, 23 symbols, 0 definite references) |
+| One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | the stock callers are gone | required | unestablished | `//replacement/closed_diagnostics:closed-diagnostics-image` (Export, 24 symbols, 0 definite references) |
 
 ## closed_requests
 

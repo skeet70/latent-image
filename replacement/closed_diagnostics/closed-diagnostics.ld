@@ -12,6 +12,7 @@ SECTIONS {
   .at_727ac0 0x727ac0 : { KEEP(*(.entry.727ac0)) }
   .at_727d78 0x727d78 : { KEEP(*(.entry.727d78)) }
   .at_727f24 0x727f24 : { KEEP(*(.entry.727f24)) }
+  .at_7280a0 0x7280a0 : { KEEP(*(.entry.7280a0)) }
   .at_7282c4 0x7282c4 : { KEEP(*(.entry.7282c4)) }
   .at_72834c 0x72834c : { KEEP(*(.entry.72834c)) }
   .at_72835c 0x72835c : { KEEP(*(.entry.72835c)) }

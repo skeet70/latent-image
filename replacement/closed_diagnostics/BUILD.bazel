@@ -13,7 +13,7 @@ xm1_rust_elf(
     rust_staticlib = ":closed-diagnostics-rust",
     entry = "xm1_closed_append_event",
     link_script = "closed-diagnostics.ld",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,xm1_closed_copy_to", "-Wl,-u,xm1_closed_copy_from", "-Wl,-u,xm1_closed_add_count", "-Wl,-u,xm1_closed_count_7", "-Wl,-u,xm1_closed_count_11", "-Wl,-u,xm1_closed_count_10", "-Wl,-u,xm1_closed_count_9", "-Wl,-u,xm1_closed_count_2", "-Wl,-u,xm1_closed_count_1", "-Wl,-u,xm1_closed_find_tail", "-Wl,-u,xm1_closed_initialize_records", "-Wl,-u,xm1_closed_find_second_tail", "-Wl,-u,xm1_closed_read_byte", "-Wl,-u,xm1_closed_report_status", "-Wl,-u,xm1_closed_initialize_trace", "-Wl,-u,xm1_closed_set_load_test", "-Wl,-u,xm1_closed_start_demo", "-Wl,-u,xm1_closed_debug_command", "-Wl,-u,xm1_closed_debug_event", "-Wl,-u,xm1_closed_storage_command", "-Wl,-u,xm1_closed_start_step", "-Wl,-u,xm1_closed_watch_keys"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,xm1_closed_copy_to", "-Wl,-u,xm1_closed_copy_from", "-Wl,-u,xm1_closed_add_count", "-Wl,-u,xm1_closed_count_7", "-Wl,-u,xm1_closed_count_11", "-Wl,-u,xm1_closed_count_10", "-Wl,-u,xm1_closed_count_9", "-Wl,-u,xm1_closed_count_2", "-Wl,-u,xm1_closed_count_1", "-Wl,-u,xm1_closed_find_tail", "-Wl,-u,xm1_closed_initialize_records", "-Wl,-u,xm1_closed_save_records", "-Wl,-u,xm1_closed_find_second_tail", "-Wl,-u,xm1_closed_read_byte", "-Wl,-u,xm1_closed_report_status", "-Wl,-u,xm1_closed_initialize_trace", "-Wl,-u,xm1_closed_set_load_test", "-Wl,-u,xm1_closed_start_demo", "-Wl,-u,xm1_closed_debug_command", "-Wl,-u,xm1_closed_debug_event", "-Wl,-u,xm1_closed_storage_command", "-Wl,-u,xm1_closed_start_step", "-Wl,-u,xm1_closed_watch_keys"],
 )
 
 filegroup(

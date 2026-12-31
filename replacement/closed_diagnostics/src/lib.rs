@@ -49,6 +49,7 @@ nothing! {
     xm1_closed_count_2 ".entry.727aa4"
     xm1_closed_count_1 ".entry.727ac0"
     xm1_closed_initialize_records ".entry.727f24"
+    xm1_closed_save_records ".entry.7280a0"
     xm1_closed_report_status ".entry.72835c"
     xm1_closed_initialize_trace ".entry.7284ec"
     xm1_closed_set_load_test ".entry.73ac2c"

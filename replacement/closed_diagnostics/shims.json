@@ -28,6 +28,7 @@
             "xm1_closed_count_1",
             "xm1_closed_find_tail",
             "xm1_closed_initialize_records",
+            "xm1_closed_save_records",
             "xm1_closed_find_second_tail",
             "xm1_closed_read_byte",
             "xm1_closed_report_status",
@@ -41,7 +42,7 @@
             "xm1_closed_watch_keys"
           ],
           "contract": "replacement/closed_diagnostics/closed-diagnostics.ld",
-          "requirement": "23 entries. 14 return nothing, five return 0, two return stock's refusal 2, two report an empty record store."
+          "requirement": "24 entries. 15 return nothing, five return 0, two return stock's refusal 2, two report an empty record store."
         }
       ],
       "predicates": {
