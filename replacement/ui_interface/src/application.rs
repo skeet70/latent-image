@@ -7,6 +7,7 @@ use ui_screens::{Aspect, Change, DateTime, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
 use crate::bank;
+use crate::player::Teller;
 use crate::message::{wake_interface, CHANGED};
 
 /// A stock code and its tick, to the interface's task.
@@ -19,11 +20,10 @@ static SCREENS: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_screens(screens: Screens) {
-    SCREENS.store(u32::from(screens.up) | u32::from(screens.shoots) << 1 | u32::from(screens.locked) << 2, Ordering::Relaxed);
+    SCREENS.store(screens.word(), Ordering::Relaxed);
 }
 fn screens() -> Screens {
-    let bits = SCREENS.load(Ordering::Relaxed);
-    Screens { up: bits & 1 != 0, shoots: bits & 2 != 0, locked: bits & 4 != 0 }
+    Screens::from_word(SCREENS.load(Ordering::Relaxed))
 }
 
 /// What stock's loop gives its receive.
@@ -183,9 +183,10 @@ struct Application {
     gate: Gate,
     /// Codes stock is to get as if a key had posted them.
     due: [Option<StockCode>; 2],
+    player: Teller,
 }
 
-static mut APPLICATION: Application = Application { gate: Gate::new(), due: [None; 2] };
+static mut APPLICATION: Application = Application { gate: Gate::new(), due: [None; 2], player: Teller::new() };
 
 impl Application {
     /// Carries out the interface's requests up to the next code for stock.
@@ -202,10 +203,12 @@ impl Application {
                 Request::StepAperture(steps) => step_aperture(steps),
                 Request::ShiftProgram(steps) => shift_program(steps),
                 Request::SetClock(time) => set_clock(time),
+                Request::Player(command) => self.player.tell(command),
                 Request::UseEntry(slot) => bank::ask(bank::Verb::Use, slot),
                 Request::ChangeBank(slot, action) => bank::ask(action.into(), slot),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
                 Request::OpenWhiteBalances => self.due = [Some(StockCode::RIGHT_PRESSED), Some(StockCode::RIGHT_RELEASED)],
+                Request::PushSubDial => self.due = [Some(StockCode::SUB_DIAL_PUSHED), Some(StockCode::SUB_DIAL_RELEASED)],
                 Request::OpenMenu | Request::PressOk => self.due = [Some(StockCode::MENU_PRESSED), Some(StockCode::MENU_RELEASED)],
             }
         }

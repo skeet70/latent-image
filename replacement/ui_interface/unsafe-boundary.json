@@ -20,6 +20,10 @@
     {
       "path": "src/message.rs",
       "reason": "Stock's message queues."
+    },
+    {
+      "path": "src/player.rs",
+      "reason": "The player's state and the EXIF block and counts it points to."
     }
   ],
   "boundary_items": [],

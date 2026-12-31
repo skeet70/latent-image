@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod edit;
+mod exif;
 mod fonts;
 mod live;
 mod menu;
+mod playback;
 mod reading;
 mod screens;
 mod state;
@@ -14,7 +16,9 @@ mod theme;
 mod values;
 
 pub use edit::Effect;
-pub use live::{frames_word, BatteryFlags, LiveExposure, SequenceStop, Warnings};
+pub use live::{frames_word, BatteryFlags, CardStop, LiveExposure, SequenceStop, Warnings};
+pub use exif::Exposed;
+pub use playback::*;
 pub use menu::{ClockField, Group, Line, Menu, MenuFocus, Row, RowChange, RowLocked};
 pub use reading::ExposureMode;
 pub use state::*;

@@ -6,6 +6,7 @@ use ui_screens::{Bank, BankAction, BankSlot};
 
 use crate::application::count_refusal;
 use crate::message::post_to_application;
+use crate::shared::Shared;
 
 /// `verb << 8 | entry`. 0 is free, and the unit frees it.
 const REQUEST: *mut u32 = 0x012f_8004 as *mut u32;
@@ -29,17 +30,16 @@ struct State {
     names: [[u8; NAME_BYTES]; Bank::CAPACITY],
 }
 
-/// `None` in an image without the unit, and until it has read the card.
-pub fn read() -> Option<Bank> {
+/// `Busy` while the unit writes, `Absent` in an image without it and until it has read the card.
+pub fn read() -> Shared<Bank> {
     const VERSION: u8 = 1;
-    const TRIES: usize = 3;
-    let state = (0..TRIES).find_map(|_| {
-        // SAFETY: the unit's state is plain memory in every image.
-        let (before, state, after) = unsafe { (read_volatile(SEQUENCE), read_volatile(STATE), read_volatile(SEQUENCE)) };
-        (before == after && before % 2 == 0).then_some(state)
-    })?;
+    // SAFETY: the unit's state is plain memory in every image.
+    let (before, state, after) = unsafe { (read_volatile(SEQUENCE), read_volatile(STATE), read_volatile(SEQUENCE)) };
     if state.version != VERSION {
-        return None;
+        return Shared::Absent;
+    }
+    if before != after || before % 2 != 0 {
+        return Shared::Busy;
     }
     let slot = |number: u8| number.checked_sub(1).and_then(BankSlot::new);
     let name = |index: usize| {
@@ -47,7 +47,7 @@ pub fn read() -> Option<Bank> {
         let length = bytes.iter().position(|byte| *byte == 0).unwrap_or(NAME_BYTES);
         (state.filled >> index & 1 != 0).then(|| Short::default().text(core::str::from_utf8(&bytes[..length]).unwrap_or("")))
     };
-    Some(Bank::new(core::array::from_fn(name), slot(state.current), slot(state.default)))
+    Shared::Read(Bank::new(core::array::from_fn(name), slot(state.current), slot(state.default)))
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +72,7 @@ impl From<BankAction> for Verb {
 pub fn ask(verb: Verb, slot: BankSlot) {
     // SAFETY: both words belong to the unit's callers while the request is free, and this task alone asks.
     unsafe {
-        if read().is_none() || read_volatile(REQUEST) != 0 {
+        if matches!(read(), Shared::Absent) || read_volatile(REQUEST) != 0 {
             return count_refusal();
         }
         write_volatile(NEW_NAME, [0; NAME_BYTES]);

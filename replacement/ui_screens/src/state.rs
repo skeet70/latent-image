@@ -1,4 +1,5 @@
 use crate::menu::Menu;
+use crate::playback::PlaybackScreen;
 use crate::values::*;
 use ui_drawing::Short;
 
@@ -7,6 +8,8 @@ pub enum Screen {
     LiveView(LiveView),
     Control(ControlScreen),
     Menu(Menu),
+    /// Over the player's pictures.
+    Playback(PlaybackScreen),
     /// Over live view.
     FocusArea(FocusArea),
     /// Over live view, while the self-timer runs.
@@ -78,7 +81,9 @@ pub enum ExcludedPosition {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bank {
     names: [Option<Short>; Self::CAPACITY],
+    /// The entry in use, or where the choice begins.
     current: BankSlot,
+    in_use: bool,
     /// What the dial loads when it comes to C.
     default: Option<BankSlot>,
 }
@@ -115,15 +120,17 @@ pub enum BankAction {
 impl Bank {
     pub const CAPACITY: usize = 7;
 
-    /// An empty name becomes the entry's number. A `current` without settings becomes the first entry with some.
+    /// An empty name becomes the entry's number. `current` is `None` while the values at C are those of no entry.
     pub fn new(names: [Option<Short>; Self::CAPACITY], current: Option<BankSlot>, default: Option<BankSlot>) -> Self {
-        let mut bank = Self { names, current: BankSlot(0), default };
+        let mut bank = Self { names, current: BankSlot(0), in_use: false, default };
         for (index, name) in (0..).zip(&mut bank.names) {
             if let Some(name) = name.as_mut().filter(|name| name.as_str().is_empty()) {
                 *name = BankSlot(index).number();
             }
         }
-        bank.current = current.filter(|slot| bank.is_filled(*slot)).or_else(|| bank.slots().next()).unwrap_or(BankSlot(0));
+        let current = current.filter(|slot| bank.is_filled(*slot));
+        bank.in_use = current.is_some();
+        bank.current = current.or_else(|| bank.slots().next()).unwrap_or(BankSlot(0));
         bank
     }
     pub fn is_empty(&self) -> bool {
@@ -131,6 +138,10 @@ impl Bank {
     }
     pub const fn current(&self) -> BankSlot {
         self.current
+    }
+    /// `None` while no entry is in use.
+    pub(crate) fn current_name(&self) -> Option<Short> {
+        self.in_use.then(|| self.name(self.current))
     }
     pub(crate) fn default(&self) -> Option<BankSlot> {
         self.default
@@ -234,8 +245,8 @@ pub enum Focus {
     Overlaid,
     /// SR+ chooses the place itself. A cross marks the centre, as stock does.
     Chosen,
-    /// With the lens's distance bar.
-    Manual { units: DistanceUnits, marks: Option<DistanceMarks> },
+    /// With the lens's distance bar, and a frame around the part that the magnifier shows.
+    Manual { area: FocusArea, magnified: bool, units: DistanceUnits, marks: Option<DistanceMarks> },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -79,8 +79,8 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("live-view-standard", Screen::LiveView(live.clone())),
         ("live-view-focus-locked", Screen::LiveView(locked)),
         ("live-view-auto", Screen::LiveView(LiveView { battery: Battery::Full, readiness: ready(Focus::Auto { area: FocusArea::CENTRE, state: FocusState::Idle }), ..auto })),
-        ("live-view-manual-focus", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { units: DistanceUnits::Feet, marks: DistanceMarks::new(62, 55, 74) }), ..live.clone() })),
-        ("live-view-manual-focus-no-distance", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { units: DistanceUnits::Meters, marks: None }), ..live.clone() })),
+        ("live-view-manual-focus", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { area: FocusArea::CENTRE, magnified: false, units: DistanceUnits::Feet, marks: DistanceMarks::new(62, 55, 74) }), ..live.clone() })),
+        ("live-view-manual-focus-no-distance", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { area: FocusArea::CENTRE, magnified: true, units: DistanceUnits::Meters, marks: None }), ..live.clone() })),
         ("live-view-unmetered", Screen::LiveView(unmetered)),
         ("live-view-custom-bank", Screen::LiveView(monochrome)),
         ("fault-card", Screen::LiveView(blocked(Fault::CardError))),
@@ -109,6 +109,20 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("menu-clock", menu(&settings, MenuFocus::Clock(ClockField::Month, CLOCK))),
         ("menu-edit-auto-iso", menu(&settings, MenuFocus::Editing(Row::AutoIsoHighest, settings_table::auto_iso_maximum::ISO_3200))),
         ("menu-at-auto", menu(&automatic, MenuFocus::Line(Line::Setting(Row::FlashStrength)))),
+        ("playback-details", played(PLAYING, PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("playback-histogram", played(PLAYING, PlaybackOverlay::Histogram, PlaybackDialog::None)),
+        ("playback-zoom", played(Playing { zoom: Zoom { level: 2, levels: 5, moves: [3, 1, 0, 4] }, ..PLAYING }, PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("playback-nine", played(on_page(PageSize::Nine, 279, [0b100, 0, 0, 0]), PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("playback-hundred", played(on_page(PageSize::Hundred, 200, [0, 1, 0, 0]), PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("playback-cannot-show", played(Playing { display: PlayerDisplay::CannotShow(PlayerReason::Damaged), ..PLAYING }, PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("playback-empty", played(Playing { display: PlayerDisplay::NoPictures, ..PLAYING }, PlaybackOverlay::Details, PlaybackDialog::None)),
+        ("erase-actions", played(erasing(EraseStage::None), PlaybackOverlay::Details, PlaybackDialog::Actions(PlaybackAction::ErasePicture))),
+        ("erase-one", played(erasing(EraseStage::Asking), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
+        ("erase-all", played(erasing(EraseStage::Asking), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
+        ("erase-working", played(erasing(EraseStage::Working), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
+        ("erase-protected", played(erasing(EraseStage::Refused(EraseReason::Protected)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, yes: false })),
+        ("erase-changed", played(erasing(EraseStage::Ended(EraseReason::Changed)), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
+        ("erase-done", played(erasing(EraseStage::Done), PlaybackOverlay::Details, PlaybackDialog::Question { action: PlaybackAction::EraseAll, yes: true })),
         ("focus-area", Screen::FocusArea(FocusArea::new(4, 2, AreaSize::Percent100).expect("a cell"))),
         ("self-timer", Screen::Countdown(SecondsLeft(9))),
         ("white-balance-aiming", Screen::WhiteBalance(WhiteBalanceStep::Aiming)),
@@ -134,4 +148,36 @@ pub fn menu(settings: &Settings, focus: MenuFocus) -> Menu {
 fn bank() -> Bank {
     let names = [Some("Portra"), Some("Street B&W"), Some(""), Some("Velvia hike"), None, None, None];
     Bank::new(names.map(|name| name.map(|name| Short::default().text(name))), BankSlot::new(1), BankSlot::new(0))
+}
+
+const PLAYING: Playing = Playing {
+    display: PlayerDisplay::Photo,
+    file: PictureFile { folder: 963, number: 95, jpeg: true, raw: true },
+    place: 283,
+    count: 412,
+    zoom: Zoom { level: 0, levels: 5, moves: [0; 4] },
+    exposed: Exposed { shutter: None, aperture: None, iso: None, compensation: None, date: None, time: None },
+    histogram: None,
+    erase: None,
+};
+
+fn played(playing: Playing, overlay: PlaybackOverlay, dialog: PlaybackDialog) -> Screen {
+    let exposed = Exposed {
+        shutter: ShutterSpeed::named("1/250"),
+        aperture: Aperture::named("F4.5"),
+        iso: Iso::named("400"),
+        compensation: Stops::from_thirds(2),
+        date: Some(Short::default().text("2026-12-30")),
+        time: Some(Short::default().text("21:45")),
+    };
+    let hill = ui_drawing::Samples(core::array::from_fn(|index| (255 - (index as i32 - 24).pow(2) / 4).clamp(0, 255) as u8));
+    Screen::Playback(PlaybackScreen { playing: Playing { exposed, histogram: Some(hill), ..playing }, overlay, dialog })
+}
+
+fn on_page(size: PageSize, first: u32, failed: [u32; 4]) -> Playing {
+    Playing { display: PlayerDisplay::Page(Page { size, first, failed }), ..PLAYING }
+}
+
+fn erasing(stage: EraseStage) -> Playing {
+    Playing { erase: Some(Erase { stage, wanted: 405, erased: 12, protected: 7 }), ..PLAYING }
 }

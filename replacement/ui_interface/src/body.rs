@@ -3,10 +3,10 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{Bank, BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
+use ui_screens::{Bank, BatteryFlags, CardStop, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, Playing, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
-use crate::{application, bank, message::wake_application};
+use crate::{application, bank, player, message::wake_application, shared::Latest};
 
 /// Stock's record of the exposure and the counts, which its record task keeps.
 const LIVE: u32 = 0x0094_32a0;
@@ -31,13 +31,15 @@ unsafe extern "C" {
 
 pub struct Xm1 {
     panel: Panel,
+    bank: Latest<Bank>,
+    playing: Latest<Playing>,
 }
 
 impl Xm1 {
     /// # Safety
     /// The interface's task holds the only one.
     pub const unsafe fn new() -> Self {
-        Self { panel: Panel::new() }
+        Self { panel: Panel::new(), bank: Latest::new(), playing: Latest::new() }
     }
 }
 
@@ -69,10 +71,12 @@ impl Body for Xm1 {
     fn stock_screen(&self) -> StockScreen {
         match unsafe { stock::<u16>(STOCK_SCREEN) } {
             2 => StockScreen::Shooting,
+            43 => StockScreen::Magnified,
             // While the camera focuses, and with its result.
             4 => StockScreen::Focusing,
             39 => StockScreen::HalfPressed,
             // Stock counts one more than it draws.
+            100 => StockScreen::Playback,
             54 => StockScreen::WhiteBalances,
             55 => StockScreen::WhiteBalance(WhiteBalanceStep::Aiming),
             56 => StockScreen::WhiteBalance(WhiteBalanceStep::Measured),
@@ -109,7 +113,10 @@ impl Body for Xm1 {
         }
     }
     fn bank(&self) -> Option<Bank> {
-        bank::read()
+        self.bank.after(bank::read())
+    }
+    fn playing(&self) -> Option<Playing> {
+        self.playing.after(player::read())
     }
     fn distance(&self) -> Option<DistanceMarks> {
         /// Where stock keeps the address of its live view's record.
@@ -152,7 +159,10 @@ impl Body for Xm1 {
             let needs_one = self.property(shoot_without_lens::ID) == shoot_without_lens::OFF;
             (needs_one && !unsafe { xm1_stock_input_is_on(LENS_PRESENT) }).then_some(Fault::NoLens)
         };
+        /// `picture_card_stop` of the card writer.
+        const CARD_STOP: u32 = 0x00f2_57a0;
         sequence_stop().fault()
+            .or_else(|| CardStop(unsafe { stock(CARD_STOP) }).fault())
             .or_else(|| warnings().fault())
             .or_else(no_lens)
     }

@@ -398,7 +398,7 @@ impl Menu {
             Line::Clock => LineState { line, value: clock.map(date), locked: None },
             Line::Bank => LineState {
                 line,
-                value: bank.filter(|bank| !bank.is_empty()).map(|bank| bank.name(bank.current()).into()),
+                value: bank.and_then(|bank| bank.current_name()).map(Label::from),
                 locked: bank.is_none().then_some(RowLocked::NoBank),
             },
         };

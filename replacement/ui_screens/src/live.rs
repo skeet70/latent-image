@@ -24,15 +24,10 @@ pub struct LiveExposure {
 
 impl LiveExposure {
     pub fn shutter(self) -> Option<ShutterSpeed> {
-        let rate = |hundredths: i32| match hundredths {
-            1.. => Some(hundredths.unsigned_abs() * RATE / 100),
-            0 => None,
-            _ => Some(100 * RATE / hundredths.unsigned_abs()),
-        };
-        nearest(rate(self.shutter)?, |speed: ShutterSpeed| rate(speed.hundredths()), 13)
+        nearest_shutter(self.shutter)
     }
     pub fn aperture(self) -> Option<Aperture> {
-        nearest(u32::from(self.aperture), |aperture: Aperture| Some(aperture.hundredths()), 7)
+        nearest_aperture(self.aperture.into())
     }
     pub fn deviation(self) -> Option<Stops> {
         Stops::from_thirds(self.deviation)
@@ -58,12 +53,30 @@ impl LiveExposure {
         (10..=25).contains(&self.fixed_iso).then(|| Iso::ALL.get(first + self.fixed_iso as usize - 10).copied())?
     }
     pub fn sensitivity(self) -> Option<Iso> {
-        nearest(u32::from(self.sensitivity), |iso: Iso| Some(iso.number()), 13)
+        nearest_iso(self.sensitivity.into())
     }
 }
 
 /// Exposures of one second are this rate.
 const RATE: u32 = 10_000;
+
+/// As stock counts: 6000 is 1/60 and -250 is 2.5 seconds.
+pub(crate) fn nearest_shutter(hundredths: i32) -> Option<ShutterSpeed> {
+    let rate = |hundredths: i32| match hundredths {
+        1.. => Some(hundredths.unsigned_abs() * RATE / 100),
+        0 => None,
+        _ => Some(100 * RATE / hundredths.unsigned_abs()),
+    };
+    nearest(rate(hundredths)?, |speed: ShutterSpeed| rate(speed.hundredths()), 13)
+}
+
+pub(crate) fn nearest_aperture(hundredths: u32) -> Option<Aperture> {
+    nearest(hundredths, |aperture: Aperture| Some(aperture.hundredths()), 7)
+}
+
+pub(crate) fn nearest_iso(number: u32) -> Option<Iso> {
+    nearest(number, |iso: Iso| Some(iso.number()), 13)
+}
 
 /// The step nearest to `value`, if it is within `percent` of it.
 fn nearest<T: Choice>(value: u32, of: impl Fn(T) -> Option<u32>, percent: u32) -> Option<T> {
@@ -146,6 +159,22 @@ impl SequenceStop {
     pub const fn fault(self) -> Option<Fault> {
         match self.0 {
             4 => Some(Fault::DeviceLost),
+            _ => None,
+        }
+    }
+}
+
+/// Why the card writer has closed the card until the next start. An image without the writer has a trap at the word's
+/// place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CardStop(pub u32);
+
+impl CardStop {
+    pub const fn fault(self) -> Option<Fault> {
+        const FOLDER: u32 = 1;
+        const TABLE: u32 = 2;
+        match self.0 {
+            FOLDER | TABLE => Some(Fault::CardDamaged),
             _ => None,
         }
     }

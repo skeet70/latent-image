@@ -10,7 +10,7 @@ use ui_drawing::{Align, Colour, DisplayList, Face, Label, Point, Radius, Rect, S
 
 const DASH: &str = "\u{2014}";
 
-const fn at(x: i16, y: i16) -> Point {
+pub(crate) const fn at(x: i16, y: i16) -> Point {
     Point { x, y }
 }
 
@@ -22,6 +22,7 @@ impl Screen {
             Self::LiveView(view) => view.lay_out(list),
             Self::Control(screen) => control(list, screen),
             Self::Menu(shown) => menu(list, shown),
+            Self::Playback(shown) => crate::playback::playback(list, shown),
             Self::FocusArea(area) => focus_area(list, *area),
             Self::Countdown(left) => countdown(list, *left),
             Self::WhiteBalance(step) => white_balance(list, *step),
@@ -40,7 +41,7 @@ impl LiveView {
     }
 }
 
-fn band(list: &mut DisplayList, top: i16, height: i16) {
+pub(crate) fn band(list: &mut DisplayList, top: i16, height: i16) {
     list.fill(Rect::new(0, top, Rect::PANEL.right, height), Radius::SQUARE, BAND);
 }
 
@@ -185,7 +186,7 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
             band(list, 0, 44);
             let mut end = list.text(at(20, 31), Align::Start, ITEM, TEXT, mode_letter(&view.shooting));
             // A state shows only when it is not the default.
-            let entry = match &view.shooting { Shooting::Custom { bank, .. } => Some(Label::from(bank.name(bank.current()))), _ => None };
+            let entry = match &view.shooting { Shooting::Custom { bank, .. } => bank.current_name().map(Label::from), _ => None };
             let film = (film != FilmSimulation::Provia).then(|| film.label());
             let range = match view.gain.range() {
                 _ if matches!(view.shooting, Shooting::Automatic { .. }) => None,
@@ -216,7 +217,14 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                     list.fill(Rect::new(359, 222, 2, 36), Radius::SQUARE, TEXT);
                 }
                 Focus::Overlaid => list.nothing(),
-                Focus::Manual { units, marks } => distance_bar(list, units, marks),
+                Focus::Manual { area, magnified, units, marks } => {
+                    if magnified {
+                        list.text(at(360, 346), Align::Middle, CAPTION, ACCENT, "MAGNIFIED");
+                    } else {
+                        list.outline(magnifier_frame(area), Radius::new(2), Stroke(2), TEXT);
+                    }
+                    distance_bar(list, units, marks);
+                }
             }
         }
         Readiness::Blocked(fault) => fault_banner(list, fault),
@@ -225,6 +233,13 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
     if !matches!(view.shooting, Shooting::Automatic { .. }) {
         exposure_scale(list, at(560, 440), 19, pointer(&view.shooting), TEXT);
     }
+}
+
+/// The size stock draws it with.
+fn magnifier_frame(area: FocusArea) -> Rect {
+    const SIZE: (i16, i16) = (180, 120);
+    let cell = focus_frame(area);
+    Rect::new((cell.left + cell.right - SIZE.0) / 2, (cell.top + cell.bottom - SIZE.1) / 2, SIZE.0, SIZE.1)
 }
 
 /// Stock's bar, with the numbers where its pictures `0x6dd` and `0x6dc` have them.
@@ -333,7 +348,7 @@ const TILES: [TileLayout; 12] = [
 
 fn tile_value(settings: &Settings, tile: Tile) -> Label {
     match tile {
-        Tile::Bank => match &settings.shooting { Shooting::Custom { bank, .. } => bank.name(bank.current()).into(), _ => DASH.into() },
+        Tile::Bank => match &settings.shooting { Shooting::Custom { bank, .. } => bank.current_name().map_or(DASH.into(), Label::from), _ => DASH.into() },
         Tile::WhiteBalance => settings.white_balance.label(),
         Tile::Focus => settings.focus.label(),
         Tile::Aperture => or_dash(aperture(&settings.shooting)),

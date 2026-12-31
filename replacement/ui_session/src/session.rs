@@ -1,7 +1,7 @@
 use input::{FlashLever, InputEvent, KeySet, ModePosition, ShutterStage, Snapshot, Tick};
 use settings_table::{focus_scale_units, sunlight_mode, PropertyId, StoredCode};
 use ui_commit::{Committer, Display};
-use ui_control::{Camera, Command, Controller, View};
+use ui_control::{Camera, Command, Controller, PlaybackControls, View};
 use ui_drawing::DisplayList;
 use ui_screens::*;
 
@@ -17,12 +17,16 @@ const REPLACEMENTS: u32 = 16;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StockScreen {
     Shooting,
+    /// Shooting with the magnifier for manual focus.
+    Magnified,
     /// The shutter button is half pressed, and the camera has not finished focusing and metering.
     Focusing,
     /// It has, and stock colours its focus frame by the result.
     HalfPressed,
     /// The self-timer runs, in stock's own counting.
     Countdown(SecondsLeft),
+    /// Its own playback, which owned marks can cover.
+    Playback,
     /// The list of white balances.
     WhiteBalances,
     /// The measurement of a custom one, and its result.
@@ -44,6 +48,8 @@ pub trait Body {
     fn live(&self) -> LiveExposure;
     /// `None` where nothing keeps the bank at C.
     fn bank(&self) -> Option<Bank>;
+    /// `None` in an image without the player.
+    fn playing(&self) -> Option<Playing>;
     /// `None` while the lens reports none.
     fn distance(&self) -> Option<DistanceMarks>;
     /// A count of stock's record, by the index of `frames_word`.
@@ -73,6 +79,10 @@ pub struct Session {
     /// Stock's screen at the last frame of ours.
     stock: StockScreen,
     measurement: Measurement,
+    /// While the owned marks lie over stock's playback.
+    playback: Option<PlaybackControls>,
+    /// The display is ours.
+    held: bool,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
 }
@@ -154,6 +164,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurem
             RowChange::Shape(size, aspect) => Request::SetPictureShape(size, aspect),
         }),
         Command::ChangeBank(slot, action) => Some(Request::ChangeBank(slot, action)),
+        Command::Magnify => Some(Request::PushSubDial),
         Command::SetClock(time) => Some(Request::SetClock(time)),
         Command::OpenPlayback => Some(Request::OpenPlayback),
         Command::OpenMenu => Some(Request::OpenMenu),
@@ -173,7 +184,7 @@ fn stock_frame(settings: &Settings, stock: StockScreen) -> bool {
         && match stock {
             StockScreen::HalfPressed => true,
             StockScreen::Focusing => !recognizes_scenes(settings),
-            StockScreen::Shooting | StockScreen::Countdown(_) | StockScreen::WhiteBalances | StockScreen::WhiteBalance(_) | StockScreen::Other => false,
+            StockScreen::Shooting | StockScreen::Magnified | StockScreen::Countdown(_) | StockScreen::WhiteBalances | StockScreen::WhiteBalance(_) | StockScreen::Playback | StockScreen::Other => false,
         }
 }
 
@@ -209,6 +220,8 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
                     film: settings.film,
                     focus: match (settings.focus, stock) {
                         (FocusMode::Manual, _) => Focus::Manual {
+                            area: focus_area(body),
+                            magnified: stock == StockScreen::Magnified,
                             units: match body.property(focus_scale_units::ID) { focus_scale_units::FEET => DistanceUnits::Feet, _ => DistanceUnits::Meters },
                             marks: body.distance(),
                         },
@@ -235,7 +248,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, replaced: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -254,12 +267,21 @@ impl Session {
     }
 
     pub fn handle(&mut self, body: &mut impl Body, event: InputEvent) {
-        if self.controller.is_none() || body.restart_needed().is_some() {
+        if body.restart_needed().is_some() {
+            return;
+        }
+        if let (Some(controls), Some(playing)) = (&mut self.playback, body.playing()) {
+            if let Some(command) = controls.handle(event.kind, &playing) {
+                body.request(Request::Player(command));
+            }
+            return;
+        }
+        if self.controller.is_none() {
             return;
         }
         let Some(settings) = self.settings(body) else { return };
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), clock: body.clock(), bank: body.bank(), stored: &|property| body.property(property) };
+        let camera = Camera { settings: &settings, focus_area: focus_area(body), magnified: body.stock_screen() == StockScreen::Magnified, clock: body.clock(), bank: body.bank(), stored: &|property| body.property(property) };
         let command = controller.handle(event, &camera, || snapshot(body.mode()));
         if let Some(command) = command {
             perform(body, &settings, command, &mut self.measurement);
@@ -271,31 +293,50 @@ impl Session {
         self.committer.poll(body.display(), now);
         if let Some(reason) = body.restart_needed() {
             self.lock(body, now, reason);
-        } else if self.show(body, now).is_none() {
+        } else if self.show_playback(body, now).or_else(|| self.show(body, now)).is_none() {
             self.give_back(body);
         }
     }
 
     /// Takes the display from whatever stock shows.
     fn lock(&mut self, body: &mut impl Body, now: Tick, reason: RestartReason) {
-        body.set_screens(Screens { up: true, shoots: false, locked: true });
+        body.set_screens(Screens::Locked);
         Screen::Restart(reason).lay_out(&mut self.list);
-        if self.controller.is_some() {
-            self.committer.show(body.display(), now, &self.list);
-        } else if body.is_ready() {
-            self.controller = Some(Controller::new(now, snapshot(body.mode())));
-            self.committer.take(body.display(), now, &self.list);
-        }
+        self.put_up(body, now);
         body.switch_focus_rectangle(false);
+    }
+
+    /// `None` while stock is not in playback or no player is there to be told.
+    fn show_playback(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
+        if body.stock_screen() != StockScreen::Playback {
+            return None;
+        }
+        let playing = body.playing()?;
+        if !self.held && !body.is_ready() {
+            return None;
+        }
+        self.stock = StockScreen::Playback;
+        self.controller = None;
+        if self.playback.is_none() {
+            // The player answers its first command with the state of the picture that stock opened.
+            body.request(Request::Player(PlaybackControls::default().details()));
+        }
+        let controls = *self.playback.get_or_insert_with(PlaybackControls::default);
+        Screen::Playback(PlaybackScreen { playing, overlay: controls.overlay, dialog: controls.dialog }).lay_out(&mut self.list);
+        self.put_up(body, now);
+        let erasing = playing.erase.is_some_and(|erase| erase.stage == EraseStage::Working);
+        body.set_screens(if erasing { Screens::Locked } else { Screens::Playback });
+        Some(())
     }
 
     /// `None` where stock's screen belongs on the display.
     fn show(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
-        let taken = self.controller.is_some();
+        self.playback = None;
+        let taken = self.held;
         let stock = body.stock_screen();
         match stock {
             StockScreen::Shooting if taken || body.is_ready() => {}
-            StockScreen::Focusing | StockScreen::HalfPressed if taken => {}
+            StockScreen::Magnified | StockScreen::Focusing | StockScreen::HalfPressed if taken => {}
             StockScreen::Countdown(left) if taken => return Some(self.lay_over(body, now, stock, &Screen::Countdown(left))),
             StockScreen::WhiteBalance(step) if taken => {
                 self.measurement = Measurement::NotAsked;
@@ -330,12 +371,8 @@ impl Session {
             body.switch_focus_rectangle(true);
         }
         self.stock = stock;
-        if !taken {
-            self.committer.take(body.display(), now, &self.list);
-        } else {
-            self.committer.show(body.display(), now, &self.list);
-        }
-        body.set_screens(Screens { up: true, shoots: shoots && body.battery().level().is_some(), locked: false });
+        self.put_up(body, now);
+        body.set_screens(Screens::Ours { shoots: shoots && body.battery().level().is_some() });
         Some(())
     }
 
@@ -347,15 +384,27 @@ impl Session {
         }
         self.stock = stock;
         screen.lay_out(&mut self.list);
-        self.committer.show(body.display(), now, &self.list);
+        self.put_up(body, now);
+    }
+
+    /// Shows the list, and takes the display for it where stock still has it and lets go.
+    fn put_up(&mut self, body: &mut impl Body, now: Tick) {
+        if self.held {
+            self.committer.show(body.display(), now, &self.list);
+        } else if body.is_ready() {
+            self.committer.take(body.display(), now, &self.list);
+            self.held = true;
+        }
     }
 
     fn give_back(&mut self, body: &mut impl Body) {
         body.set_screens(Screens::default());
-        if self.controller.is_some() && self.committer.give_back(body.display()) {
+        if self.held && self.committer.give_back(body.display()) {
+            self.held = false;
             self.controller = None;
+            self.playback = None;
             // Stock switches its frame off itself when it leaves the shooting screen.
-            if body.stock_screen() != StockScreen::Other {
+            if !matches!(body.stock_screen(), StockScreen::Playback | StockScreen::Other) {
                 body.switch_focus_rectangle(true);
             }
             body.draw_stock();

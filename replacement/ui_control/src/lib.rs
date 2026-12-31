@@ -4,15 +4,17 @@
 
 mod hold;
 mod moves;
+mod playback;
 mod shutter;
 
 pub use hold::HOLD_TICKS;
+pub use playback::{PlaybackControls, PlayerCommand, Toward};
 pub use shutter::{ShutterCommands, ShutterRelay};
 
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile, WhiteBalance};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -27,6 +29,8 @@ pub enum Command {
     ToggleSunlight,
     /// Takes the custom white balance and opens its measurement.
     MeasureWhiteBalance,
+    /// Stock's magnifier for manual focus, on and off.
+    Magnify,
     /// A row of the menu and its new code.
     Set(Row, StoredCode),
     SetClock(DateTime),
@@ -40,6 +44,8 @@ pub enum Command {
 pub struct Camera<'a> {
     pub settings: &'a Settings,
     pub focus_area: FocusArea,
+    /// Stock's magnifier for manual focus is on.
+    pub magnified: bool,
     /// `None` if the clock was never set.
     pub clock: Option<DateTime>,
     /// `None` where nothing keeps it.
@@ -328,12 +334,15 @@ impl Controller {
         }
         let repeated = change == KeyChange::Repeated;
         match self.place {
+            // Any key ends the magnifier, before it does its own work.
+            Place::LiveView if !repeated && camera.magnified => return Some(Command::Magnify),
             Place::LiveView if !repeated => match key {
                 Key::Q => self.focus(match settings.shooting { Shooting::Custom { .. } => Tile::Bank, _ => self.left_on.tile() }),
                 Key::MenuOk => self.place = Place::Menu(MenuFocus::Group(self.group_left_on)),
                 Key::Up => self.place = Place::FocusArea(camera.focus_area),
                 Key::Right => self.open(settings, Tile::WhiteBalance),
                 Key::Down => self.open(settings, Tile::Drive),
+                Key::SubDial if settings.focus == FocusMode::Manual => return Some(Command::Magnify),
                 // Stock's own choice for the key, and 0.1 has no setting for it.
                 Key::Fn => self.open(settings, Tile::Sensitivity),
                 _ => {}

@@ -1,15 +1,38 @@
 use input::{InputKind, Key, KeyChange, KeySet};
 use ui_control::ShutterRelay;
 
-/// What stock's application task has to know of the interface.
+/// Whose screen is on the display, as stock's application task has to know it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Screens {
-    /// The owned screens are on the display.
-    pub up: bool,
-    /// A half press may begin.
-    pub shoots: bool,
-    /// The mode dial and the flash are held back too, until the camera is switched off.
-    pub locked: bool,
+pub enum Screens {
+    #[default]
+    Stock,
+    /// The owned shooting screens. `shoots` says whether a half press may begin.
+    Ours { shoots: bool },
+    /// The owned marks over the player's pictures. Stock leaves playback on PLAY and on a half press.
+    Playback,
+    /// Nothing reaches stock but the end of a running press: until the camera is switched off, or while pictures are erased.
+    Locked,
+}
+
+impl Screens {
+    pub const fn word(self) -> u32 {
+        match self {
+            Self::Stock => 0,
+            Self::Ours { shoots: true } => 1,
+            Self::Ours { shoots: false } => 2,
+            Self::Playback => 3,
+            Self::Locked => 4,
+        }
+    }
+    pub const fn from_word(word: u32) -> Self {
+        match word {
+            1 => Self::Ours { shoots: true },
+            2 => Self::Ours { shoots: false },
+            3 => Self::Playback,
+            4 => Self::Locked,
+            _ => Self::Stock,
+        }
+    }
 }
 
 /// Who gets an event.
@@ -35,19 +58,22 @@ impl Gate {
     pub fn route(&mut self, input: InputKind, screens: Screens) -> Route {
         match input {
             InputKind::Shutter(shutter) => {
-                let told = self.shutter.event(shutter, screens.up && !screens.shoots) != [None, None];
-                Route { stock: told || !screens.up, interface: screens.up }
+                let blocked = matches!(screens, Screens::Ours { shoots: false } | Screens::Locked);
+                let told = self.shutter.event(shutter, blocked) != [None, None];
+                let ours = matches!(screens, Screens::Ours { .. } | Screens::Locked);
+                Route { stock: told || !ours, interface: ours }
             }
             InputKind::Key(key, change) => self.key(key, change, screens),
-            InputKind::Turn { .. } => Route { stock: !screens.up, interface: screens.up },
-            InputKind::Mode(_) | InputKind::Flash(_) => Route { stock: !screens.locked, interface: true },
+            InputKind::Turn { .. } => Route { stock: screens == Screens::Stock, interface: screens != Screens::Stock },
+            InputKind::Mode(_) | InputKind::Flash(_) => Route { stock: screens != Screens::Locked, interface: true },
             InputKind::Lost => Route { stock: true, interface: true },
         }
     }
 
     fn key(&mut self, key: Key, change: KeyChange, screens: Screens) -> Route {
         if change == KeyChange::Pressed {
-            self.ours = if screens.up { self.ours.with(key) } else { self.ours.without(key) };
+            let stock = screens == Screens::Stock || (screens == Screens::Playback && key == Key::Play);
+            self.ours = if stock { self.ours.without(key) } else { self.ours.with(key) };
         }
         let ours = self.ours.contains(key);
         if change == KeyChange::Released {

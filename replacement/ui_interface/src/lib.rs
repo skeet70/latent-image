@@ -6,6 +6,8 @@ mod application;
 mod bank;
 mod body;
 mod message;
+mod player;
+mod shared;
 
 use core::ptr::read_volatile;
 use core::sync::atomic::{AtomicPtr, Ordering};

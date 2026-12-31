@@ -3,6 +3,7 @@ use input::*;
 use settings_table::{PropertyId, StoredCode, SETTINGS};
 use std::collections::HashMap;
 use ui_commit::{Display, FrameCount};
+use ui_control::PlayerCommand;
 use ui_drawing::{BufferIndex, DisplayList, Pixel, Renderer, Surface, PANEL_PIXELS};
 use ui_screens::*;
 use ui_session::*;
@@ -34,6 +35,8 @@ struct Camera {
     distance: Option<DistanceMarks>,
     bank: Option<Bank>,
     restart_needed: Option<RestartReason>,
+    playing: Option<Playing>,
+    told: Vec<PlayerCommand>,
     failed_white_balance: Option<WhiteBalanceStep>,
     stock_draws: u32,
     buffers: [Pixels; 2],
@@ -74,6 +77,8 @@ impl Camera {
             distance: None,
             bank: None,
             restart_needed: None,
+            playing: None,
+            told: Vec::new(),
             failed_white_balance: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
             stock_draws: 0,
@@ -164,6 +169,9 @@ impl Body for Camera {
     fn bank(&self) -> Option<Bank> {
         self.bank
     }
+    fn playing(&self) -> Option<Playing> {
+        self.playing
+    }
     fn distance(&self) -> Option<DistanceMarks> {
         self.distance
     }
@@ -215,6 +223,10 @@ impl Body for Camera {
             Request::ChangeBank(..) => {}
             Request::OpenPlayback => self.stock = StockScreen::Other,
             Request::OpenMenu => self.stock = StockScreen::Other,
+            Request::Player(command) => self.told.push(command),
+            Request::PushSubDial => {
+                self.stock = if self.stock == StockScreen::Magnified { StockScreen::Shooting } else { StockScreen::Magnified };
+            }
             Request::OpenWhiteBalances => self.stock = StockScreen::WhiteBalances,
             Request::PressOk => {
                 assert_eq!(self.stock, StockScreen::WhiteBalances);
@@ -268,7 +280,7 @@ impl Bench {
 fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     let mut bench = Bench::new(ModePosition::Program);
     assert!(bench.camera.panel() == &bench.camera.live_view());
-    assert_eq!(bench.camera.screens, Screens { up: true, shoots: true, locked: false });
+    assert_eq!(bench.camera.screens, Screens::Ours { shoots: true });
     assert!(!bench.camera.focus_rectangle);
     bench.press(Key::Play);
     assert_eq!(bench.camera.screens, Screens::default());
@@ -354,6 +366,75 @@ fn a_custom_white_balance_is_measured_under_our_screen_and_a_failure_is_shown() 
     assert!(bench.camera.panel() == &idle);
 }
 
+const PLAYING: Playing = Playing {
+    display: PlayerDisplay::Photo,
+    file: PictureFile { folder: 963, number: 3095, jpeg: true, raw: false },
+    place: 2,
+    count: 3,
+    zoom: Zoom { level: 0, levels: 4, moves: [0; 4] },
+    exposed: Exposed { shutter: None, aperture: None, iso: None, compensation: None, date: None, time: None },
+    histogram: None,
+    erase: Some(Erase { stage: EraseStage::None, wanted: 0, erased: 0, protected: 0 }),
+};
+
+fn marks(playing: Playing, dialog: PlaybackDialog) -> Pixels {
+    picture(&Screen::Playback(PlaybackScreen { playing, overlay: PlaybackOverlay::Details, dialog }))
+}
+
+#[test]
+fn playback_shows_our_marks_with_the_player_and_live_view_comes_back() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let live = bench.camera.panel().clone();
+    bench.camera.playing = Some(PLAYING);
+    bench.press(Key::Play);
+    bench.camera.stock = StockScreen::Playback;
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::Playback);
+    assert!(bench.camera.panel() == &marks(PLAYING, PlaybackDialog::None));
+    assert_eq!(bench.camera.told, [PlayerCommand::Details(false)]);
+    bench.press(Key::Left);
+    assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::Step(-1)));
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    assert!(bench.camera.panel() == &live);
+    assert_eq!(bench.camera.screens, OURS);
+}
+
+#[test]
+fn nothing_is_erased_before_the_player_asks_and_leaving_waits_for_the_end() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let at = |stage| Some(Playing { erase: Some(Erase { stage, wanted: 1, erased: 0, protected: 0 }), ..PLAYING });
+    bench.camera.playing = Some(PLAYING);
+    bench.camera.stock = StockScreen::Playback;
+    bench.settle();
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    let erase = PlayerCommand::Erase(PlaybackAction::ErasePicture);
+    assert_eq!(bench.camera.told.last(), Some(&erase));
+    bench.camera.playing = at(EraseStage::Checking);
+    bench.press(Key::Right);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.camera.told.last(), Some(&erase));
+    bench.camera.playing = at(EraseStage::Asking);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::Details(false)), "KEEP has the focus");
+    bench.camera.playing = Some(PLAYING);
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    bench.camera.playing = at(EraseStage::Asking);
+    bench.press(Key::Right);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::EraseConfirmed));
+    bench.camera.playing = at(EraseStage::Working);
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::Locked);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::StopErasing));
+    bench.camera.playing = at(EraseStage::Done);
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::Playback);
+}
+
 #[test]
 fn a_needed_restart_takes_the_display_and_every_control() {
     let restart = picture(&Screen::Restart(RestartReason::PictureLost));
@@ -365,7 +446,7 @@ fn a_needed_restart_takes_the_display_and_every_control() {
         bench.camera.restart_needed = Some(RestartReason::PictureLost);
         bench.settle();
         assert!(bench.camera.panel() == &restart);
-        assert_eq!(bench.camera.screens, Screens { up: true, shoots: false, locked: true });
+        assert_eq!(bench.camera.screens, Screens::Locked);
         let before = bench.camera.properties.clone();
         for key in [Key::Play, Key::MenuOk, Key::Q, Key::Right] {
             bench.press(key);
@@ -378,7 +459,7 @@ fn a_needed_restart_takes_the_display_and_every_control() {
 
 #[test]
 fn a_locked_gate_lets_nothing_through_but_the_end_of_a_press() {
-    let locked = Screens { up: true, shoots: false, locked: true };
+    let locked = Screens::Locked;
     let mut gate = Gate::new();
     gate.route(InputKind::Shutter(Shutter::HalfPressed), OURS);
     let kept = [
@@ -409,6 +490,11 @@ fn manual_focus_shows_the_distance_as_the_ring_turns() {
     assert!(near != none);
     assert!(seen([41, 35, 48]) != near);
     assert!(seen([101, 35, 48]) == none);
+    bench.press(Key::SubDial);
+    assert_eq!((bench.camera.stock, bench.camera.screens), (StockScreen::Magnified, OURS));
+    assert!(bench.camera.panel() != &none);
+    bench.press(Key::SubDial);
+    assert!(bench.camera.panel() == &none);
 }
 
 #[test]
@@ -522,7 +608,7 @@ fn a_stock_value_that_0_1_leaves_out_is_replaced_or_stock_keeps_the_display() {
         bench.camera.properties.insert(DRIVE, BURST);
         bench.camera.burst_stays = burst_stays;
         bench.settle();
-        assert_eq!(bench.camera.screens.up, !burst_stays);
+        assert_eq!(bench.camera.screens != Screens::Stock, !burst_stays);
         assert_eq!(bench.camera.properties[&DRIVE] == BURST, burst_stays);
     }
 }
@@ -536,7 +622,7 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     };
     turn_to(&mut bench, ModePosition::Sport);
     assert!(bench.camera.panel() == &picture(&Screen::NotInThisVersion(ExcludedPosition::Sport)));
-    assert_eq!(bench.camera.screens, Screens { up: true, shoots: false, locked: false });
+    assert_eq!(bench.camera.screens, Screens::Ours { shoots: false });
     turn_to(&mut bench, ModePosition::Custom);
     assert_eq!(bench.camera.screens, Screens::default());
     assert!(bench.camera.focus_rectangle);
@@ -544,9 +630,9 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     assert!(bench.camera.panel() == &bench.camera.live_view());
 }
 
-const OURS: Screens = Screens { up: true, shoots: true, locked: false };
-const NOTICE: Screens = Screens { up: true, shoots: false, locked: false };
-const STOCK: Screens = Screens { up: false, shoots: false, locked: false };
+const OURS: Screens = Screens::Ours { shoots: true };
+const NOTICE: Screens = Screens::Ours { shoots: false };
+const STOCK: Screens = Screens::Stock;
 
 fn control(code: u32) -> InputKind {
     StockCode(code).input().expect("a control's code")
@@ -558,7 +644,7 @@ fn a_release_goes_where_its_press_went() {
     for (pressed_under, released_under) in [(STOCK, OURS), (OURS, STOCK), (OURS, OURS), (STOCK, STOCK)] {
         let mut gate = Gate::new();
         let press = gate.route(control(Q), pressed_under);
-        assert_eq!(press, Route { stock: !pressed_under.up, interface: pressed_under.up });
+        assert_eq!(press, Route { stock: pressed_under == Screens::Stock, interface: pressed_under != Screens::Stock });
         assert_eq!(gate.route(control(Q | 0x80), released_under), press);
     }
 }

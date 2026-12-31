@@ -95,6 +95,55 @@ fn every_choice_of_every_editor_fits() {
     }
 }
 
+/// A little-endian block with one directory behind the first.
+fn exif_block() -> Vec<u8> {
+    let mut block = b"II*\0\x08\0\0\0".to_vec();
+    let half = |block: &mut Vec<u8>, value: u16| block.extend(value.to_le_bytes());
+    let word = |block: &mut Vec<u8>, value: u32| block.extend(value.to_le_bytes());
+    let entry = |block: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+        half(block, tag);
+        half(block, kind);
+        word(block, count);
+        word(block, value);
+    };
+    half(&mut block, 1);
+    entry(&mut block, 0x8769, 4, 1, 26);
+    word(&mut block, 0);
+    const VALUES: u32 = 26 + 2 + 5 * 12 + 4;
+    half(&mut block, 5);
+    entry(&mut block, 0x829a, 5, 1, VALUES);
+    entry(&mut block, 0x829d, 5, 1, VALUES + 8);
+    entry(&mut block, 0x8827, 3, 1, 1600);
+    entry(&mut block, 0x9003, 2, 20, VALUES + 24);
+    entry(&mut block, 0x9204, 10, 1, VALUES + 16);
+    word(&mut block, 0);
+    for value in [10, 1000, 450, 100, -67i32 as u32, 100] {
+        word(&mut block, value);
+    }
+    block.extend(b"2026:10:09 11:01:33\0");
+    block
+}
+
+#[test]
+fn the_exposure_is_read_from_the_file_and_damage_only_leaves_fields_out() {
+    let block = exif_block();
+    let whole = Exposed::read(&block);
+    assert_eq!((whole.shutter, whole.aperture), (ShutterSpeed::named("1/100"), Aperture::named("F4.5")));
+    assert_eq!((whole.iso, whole.compensation), (Iso::named("1600"), Stops::from_thirds(-2)));
+    assert_eq!(whole.date.map(|date| date.as_str().to_owned()), Some("2026-10-09".into()));
+    assert_eq!(whole.time.map(|time| time.as_str().to_owned()), Some("11:01".into()));
+    for length in 0..block.len() {
+        Exposed::read(&block[..length]);
+    }
+    for at in 0..block.len() {
+        let mut damaged = block.clone();
+        damaged[at] = 0xff;
+        Exposed::read(&damaged);
+        damaged[at] = 0;
+        Exposed::read(&damaged);
+    }
+}
+
 #[test]
 fn the_menu_offers_every_choice_of_its_settings_and_each_fits() {
     let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };

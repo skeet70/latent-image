@@ -41,13 +41,14 @@ struct Bench {
     /// Every property's code.
     stored: StoredCode,
     clock: Option<DateTime>,
+    magnified: bool,
     now: u32,
     snapshot: Snapshot,
 }
 
 impl Bench {
     fn new(shooting: Shooting, snapshot: Snapshot) -> Self {
-        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, stored: StoredCode(0), clock: None, now: 1000, snapshot }
+        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, stored: StoredCode(0), clock: None, magnified: false, now: 1000, snapshot }
     }
     fn at_a() -> Self {
         Self::new(Shooting::Dial(aperture_priority()), QUIET)
@@ -59,7 +60,7 @@ impl Bench {
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, clock: self.clock, bank: Some(bank()), stored: &|_| self.stored };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, magnified: self.magnified, clock: self.clock, bank: Some(bank()), stored: &|_| self.stored };
         let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
         Outcome { shutter, command }
     }
@@ -261,6 +262,18 @@ fn an_empty_place_of_the_bank_can_only_be_filled() {
 }
 
 #[test]
+fn a_push_of_the_sub_dial_magnifies_in_manual_focus_only_and_any_key_ends_it() {
+    let mut bench = Bench::at_a();
+    assert_eq!(bench.press(Key::SubDial), None);
+    bench.settings.focus = FocusMode::Manual;
+    assert_eq!(bench.press(Key::SubDial), Some(Command::Magnify));
+    bench.magnified = true;
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), exposure(1));
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::Magnify));
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
 fn holding_menu_opens_stocks_menu() {
     let mut bench = Bench::at_a();
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
@@ -429,4 +442,36 @@ fn play_opens_playback_from_every_shooting_screen() {
         }
         assert_eq!(bench.press(Key::Play), Some(Command::OpenPlayback));
     }
+}
+
+#[test]
+fn the_sub_dial_goes_from_a_hundred_pictures_to_the_magnified_one_and_back() {
+    let turn = |direction| InputKind::Turn { dial: Dial::Sub, direction, steps: NonZeroU8::MIN };
+    let page = |size| PlayerDisplay::Page(ui_screens::Page { size, first: 0, failed: [0; 4] });
+    let playing = |display, level| Playing {
+        display,
+        file: PictureFile::default(),
+        place: 0,
+        count: 200,
+        zoom: Zoom { level, levels: 3, moves: [1; 4] },
+        exposed: Exposed::default(),
+        histogram: None,
+        erase: None,
+    };
+    let mut controls = PlaybackControls::default();
+    let mut on = |display, level, input| controls.handle(input, &playing(display, level));
+    let (nine, hundred) = (page(PageSize::Nine), page(PageSize::Hundred));
+    use PlayerCommand::*;
+    assert_eq!(on(hundred, 0, turn(Direction::Left)), None);
+    assert_eq!(on(hundred, 0, turn(Direction::Right)), Some(Page(PageSize::Nine, 0)));
+    assert_eq!(on(nine, 0, turn(Direction::Right)), Some(Single));
+    assert_eq!(on(PlayerDisplay::Photo, 0, turn(Direction::Right)), Some(ZoomIn));
+    assert_eq!(on(PlayerDisplay::Photo, 1, turn(Direction::Left)), Some(ZoomOut));
+    assert_eq!(on(PlayerDisplay::Photo, 0, turn(Direction::Left)), Some(Page(PageSize::Nine, 0)));
+    assert_eq!(on(nine, 0, turn(Direction::Left)), Some(Page(PageSize::Hundred, 0)));
+    let down = InputKind::Key(Key::Down, KeyChange::Repeated);
+    assert_eq!(on(hundred, 0, down), Some(Page(PageSize::Hundred, 10)));
+    assert_eq!(on(PlayerDisplay::Photo, 1, down), Some(Move(Toward::Down)));
+    assert_eq!(on(PlayerDisplay::Photo, 0, InputKind::Key(Key::MenuOk, KeyChange::Pressed)), None, "this player cannot erase");
+    assert_eq!(controls.dialog, PlaybackDialog::None);
 }
