@@ -5,7 +5,7 @@
 
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_interface::RecordHandle;
-use xm1_saclac_profile_records::stock::record::group_00;
+use xm1_saclac_profile_records::{stock::record::group_00, FilmSimulation};
 use xm1_saclac_profile_records::stock::shared::group_27;
 
 use super::detectors::{enabled, filter, frame_record, on_tripod, record_selected, switch, with_landscape, with_person, with_shake_reduction, CaptureChange, CaptureDetector, ChangeDetector, SceneGroup};
@@ -284,8 +284,8 @@ impl SceneRecognition {
         let option = switch(ports, handle, stock::PROMOTION_SWITCH[0]);
         let features = self.evaluation.features;
         let candidate = if option != 0 { with_landscape(ports, handle, &features, found.scene) } else { found.scene };
-        let style: u8 = ports.profile().read(handle, &group_00::AT_003C);
-        let mut filtering = switch(ports, handle, stock::PROMOTION) != 0 && !matches!(style, 4 | 5) && enabled(ports, candidate);
+        let film = FilmSimulation(ports.profile().read(handle, &group_00::FILM_SIMULATION));
+        let mut filtering = switch(ports, handle, stock::PROMOTION) != 0 && !matches!(film, FilmSimulation::MONOCHROME | FilmSimulation::SEPIA) && enabled(ports, candidate);
         if filtering {
             self.ready = true;
             filtering = ports.property(stock::FILTER_UNCHANGED_ONLY) == 0 || self.evaluation.choices.unchanged;

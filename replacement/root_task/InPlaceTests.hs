@@ -127,6 +127,9 @@ main = do
     ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
       == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []]
       && null (stateNames unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c)) )
+  check "a name for the state in T32 is found"
+    ( map (stateNames unit) [applyChanges wide [Change 0xaf0000 0 0x030cf240, Change 0xaf0004 0 0x0390f2c0], applyChanges wide [Change 0xaf0000 0 0x040cf240, Change 0xaf0004 0 0x0390f2c0]]
+      == [[(0xaf0004, 0x90000c)], []] )
   check "another unit's pair that names code past the entries is found"
     ( map (strayPointers unit) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
       == [[(0xaf0008, 0x61c40c)], [], []] )

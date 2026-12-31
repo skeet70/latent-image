@@ -429,7 +429,7 @@ stateJson block = object (
       [ "core" .= at 0x2f0
       , "irq_lowest_touched_since_paint" .= hex (at 0x2f4) ]
       ++ if at 0x2f8 == maxBound
-        then ["painted" .= ("at the start" :: String), "overflow" .= (at 0x2f4 == 0x70000c00)]
+        then ["painted" .= ("at the start" :: String), "overflow" .= (at 0x2f4 == 0x70000800), "fault_stacks_lowest_touched" .= hex (at 0x2fc)]
         else ["painted_tick" .= at 0x2f8, "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc)])
   , "frame_record" .= object
       [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308

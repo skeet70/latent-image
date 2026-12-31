@@ -8,6 +8,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| The block at `0xfff11000` does not come out of its reset after a change of the readout | Task 47 waits forever (`0xee8e88`) | the wait ends after 100 ms, is counted at `0x0169b3b4`, and the readout goes on | compared with stock's code on the host; how long a reset takes on a body is not known |
 | The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
 | Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
 | Core 1 does not come to the loaders' meeting | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted (`loader_start`) | written |
@@ -41,11 +42,15 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
 | A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after the last part's answer, the outputs go idle, the lamp says so and names the parts that answered, and core 0 parks. A part that never answers is reported too. Only a file task that never answers gives no sign, as in stock, so that no card write is cut | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
-| The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
+| A movement of the lens (focus, aperture, start) does not end within 3 seconds | waits for pin 0.7 without a limit; the lens keeps its supply | core 0's tick cuts the lens's supply (deadline word `0x40b20fc4`), the asker is released 200 ms later, and the lens does not move again until the next start. The camera stays on (`lens_control`) | written |
+| A lens whose tables give no range of travel | is driven to focus | gets no focus drive; the asker is called back at once (`lens_control`) | written |
+| A focus target outside the lens's own travel | is sent as it is, and place plus distance wraps on 16 bits | goes to the nearer end of the travel, the outermost of the two ranges stock's `0x74b05c` gives with margins (`lens_control`) | written |
 | The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
 | A device does not answer its reset within the limit | waits forever | the device is lost until the next start | written for the four resets of development (`develop`, 1,000,000 polls), decided for the others |
 | A service refuses an operation of development, or its configuration is invalid | the task stops for good | the operation never starts and ends as cancelled (`develop`: still processor, warp engine, motion search) | written |
 | The output of a raw frame or of the finished picture does not start or never answers, or a frame fails (`0x3f0a`), in Tasks 47 and 48 | ignores the failed start, and waits forever; no capture state handles `0x3f0a` | one limit for each unit: requested exposure, readout and a stated margin. Then, or at a failed start, it stops its outputs, reports one error and is ready again, without a second try. What follows for the picture is in the next row. Shutter motors and curtain follow SHOT0 | decided |
+| Full press with the dial at Adv. | takes the picture | refuses it (`picture_sequence`); the screen is to say that the position is not in this version (UiZero, not in an image yet) | written |
+| SR+, handheld, in low light, when the scene recognition asks for "digital shake reduction" (`0xdd9098`, `0x7393a8`) | takes several exposures and combines them into one picture | takes one ordinary picture, with more noise or blur. The owner can overrule this | planned |
 | No raw frame comes after the press | the picture never ends, and the switch does not turn the camera off | after a limit the picture ends without a file. If the unit answers -1, nothing has moved and the next shot is allowed. At -2 or without an answer the shutter's position is unknown: further shots are refused until the next start, and the screen asks for a restart and names the battery (`picture_sequence`) | decided |
 | Live view does not come back after a shot | waits forever | the file is still saved, then further shots are refused until the next start, with the same notice | decided |
 | The still processor, the card or the media task (free space) never answers a shot | waits forever | after a limit the picture ends, and further shots are refused until the next start. A file may be incomplete; it is not deleted | decided |
@@ -66,6 +71,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The aperture without a lens | F0 or F--- | a dash | image |
 | White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
 | A fault or a warning in live view | small signs and texts | one banner that says what is wrong and what to do (`ui_interface`) | image |
+| A picture, or one of its files, is not on the card | shows no sign | JPEG NOT SAVED, RAW NOT SAVED or PICTURE LOST, until a key or a half press (`ui_screens`) | written, seen in the emulator |
+| The picture before is still being saved | the lamp shows it | SAVING stands in place of the count, and there is no full press until it is gone (`ui_screens`) | written, seen in the emulator |
+| DISP/BACK in live view | asks for one of stock's displays | goes on at once: values, values with guidelines, focus frame alone (`ui_screens`) | written, seen in the emulator |
+| One of our own tasks reports a fault | no such report | a red banner, and the shutter is held (`ui_screens`) | written, seen in the emulator |
+| The date screen | the same screen | the same; the year stays when the month goes from December to January. Setting the clock needs CLOCK1 (`ui_screens`) | written, seen in the emulator |
 | The camera needs a restart | has no such screen | every control but the power switch is locked, and the screen asks for it (`ui_interface`) | written |
 | The self-timer runs | shows a large number | its own countdown, and BACK stops it (`ui_interface`) | image |
 | AUTO and SR+ | a sign for the recognized scene | no such sign (`ui_interface`) | image |
@@ -87,6 +97,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| The panel goes to a state for which stock has no list of steps (21 of 196 pairs, from or to its alternate states 6 and 7) | copies steps past its block without an end (`0x6d3d24`) | reports an error and stays in its state (`panel_task`) | written |
+| Image format 13 while the light is set | stops for good in the task (`0x6d3c20`) | leaves the light as it is (`panel_task`) | written |
+| The three colour bytes the panel's steps copy to the stack (`0x6d0ea0`) | are read and left | are not read (`panel_task`) | written |
+| `0x96bd94` in the panel's block | 0 | the state the running list leads to (`panel_task`) | written |
+| Colour correction (`0xf55aec`, also called by `0x3d01`) for cells more than 2.5 stops above the scene's level | reads on behind its table of tones (`0xf5b220`, 4,096 entries) up to 4.1 stops: two other tables, then other data and code | keeps the last tone. The count of coloured cells it keeps can differ. The corrected level is the same as stock's on Body B's settings in all 6,309 pairs of a sweep over 0 to 7 stops | written |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
 | A word-aligned copy with both addresses below `0x40000000`: 8 to 1,024 bytes in image 4, 4 bytes or more in the loaders | loads and stores halfwords (image 4) or bytes (loaders) | loads and stores words (`runtime_helpers`) | image |
@@ -113,6 +128,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | An interrupt line with a negative number | addresses outside table and controller | returns -1 (`rtos_irq_control`) | image |
 | The interrupt mask is restored with I and F moving in opposite directions | one write | up to two; the end state is equal (`rtos_irq_control`) | image |
 | A fast interrupt arrives | pushes on its own stack | takes the lamp code's stack first (KD4c) | written |
+| Where core 0's exceptions put their stacks | interrupts 4 KB from `0x70001000`; abort and undefined 512 B each below `0x70000c00` | interrupts 6 KB from `0x70000800`; abort and undefined 1 KB each below it, in the boot record's old stack (`loader_start`) | written |
 | Core 1's vectors cannot be switched | the call for it stops forever | the journal says "core 1 not switched" and the camera goes on (KD4c) | written |
 | A clock number above 9, or an AV user above 1 | writes past its tables | the clock number returns -30, the AV user stops with panic unit `0x32` (`clocks`) | written |
 | The tick's timer stands still while a clock or the ADC is waited for | waits forever | the wait ends after 1,000 equal readings (`bounded_wait`) | written |
@@ -138,6 +154,15 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The statistics block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request in its telemetry; writes nothing for a foreign session, which both let pass (`image_statistics`) | written |
 | The level block `0xfff28000` does not take a reset (`0x685100`) | waits forever for bit 28 of its control register | after 100 ms the reset returns -255 and counts the lost wait (`image_levels`) | written |
 | An output channel (`0xfff12000`, `0xfff13000`) does not come to rest after a reset (`0x673f1c`, `0x671cc0`) | waits forever for bit 0 of its control register | after 100 ms the reset goes on as stock does after its wait, returns -255 and counts the lost wait (`image_outputs`) | written |
+| A pipeline output is to start, and one step before the start is refused: raw frame (`0xedb630`), exposure statistics (`0xed9f54`, `0xee39c4`), display pair (`0xed9040`) | starts the raw frame and the statistics anyway and reports success. For the display pair it reports only a refused start, and the first picture runs on when the second is refused | does not issue the start, gives back what was claimed and answers `PipelineRefused`; the next start succeeds (`profile_geometry`). The refusals are software states: a handle or lock held by someone else. None has been seen on a camera | written |
+| A register of the image input, statistics, level or output blocks is changed in part while another task or an interrupt changes it too | has room between the read and the write, so the later write undoes the other's change. No collision was seen | reads, changes and writes in one critical section (`image_input`, `image_statistics`, `image_levels`, `image_outputs`) | written |
+| Eight settings of the level block that stock's own questions never ask for (`0x685a84`, `0x68604c`, `0x686308`, `0x686904`, `0x6873b8`, `0x687474`, `0x68752c`, `0x6879a8`) | carries them out. No caller reaches them | refuses them with -30, counts them and writes nothing | written |
+| A command to the sensor whose link never ends | waits without a limit | ends after 100 ms with `0x86` and counts it; the next transfer ends the old one. The limit is not measured on a camera | written |
+| A setting at Task 47's routes that the block does not take (frame period, routing, picture format, bit 4 of the format) | answers `0x86` and writes what the stack held, or 0 | answers `0x86`, counts it and writes nothing | written |
+| A list of 0 or of more than 512 commands to the sensor | is sent in the form of the last list. Stock's list holds 512 | is refused with `0x86` and counted, and nothing is sent | written |
+| A register of the sensor is read back | done for a USB service command (`0xdc0e08`) | refused with `0x86` and counted; the service command is left out | written |
+| The session of the image input block at Task 47's routes | taken and given back around each route; a held session is only logged | not taken | written |
+| Two routes ask whether the planes are on | reads all five registers of a plane | reads the one that holds the answer | written |
 | The copy engine of development needs a reset | waits for its end in the interrupt | the interrupt masks and drops the line and begins the reset; the next user waits for the end, on its task (`develop`, DEV1) | written |
 | Which operations of a picture failed | not kept | one bit per picture and operation in `xm1_pipeline_order_failed`, 201 times 4 words, written under the kernel's lock (`develop`, DEV1) | written |
 | The interrupt of an output channel cannot be attached at its start | the channel stays marked as started and keeps its caller | the channel is free again and has no caller; the result is stock's -255 (`image_outputs`) | written |
@@ -153,6 +178,22 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
 | The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
 | The lens link's log lines | written | never written (`lens_link`) | written |
+| A lens reports a page count outside 4 to 128 | takes any count; from 129 pages on it writes past the settings bank | takes the default profile (`lens_data`) | written |
+| A lens never ends its identification | asks every 10 ticks for good (`0x6c0690`) | takes the default profile after 10 seconds (`lens_data`) | written |
+| The lens watch does not confirm the pause within 5,000 ticks | sleeps without a limit (`0x6c0750`) | ends the load with the default profile (`lens_data`) | written |
+| The late answer to a lens page that was given up | counts as the first answer of the next load | is forgotten (`lens_data`) | written |
+| A profile read from the lens (request `0x7401`) | is kept in the flash memory at power-off (`0xec2d18`, `0xec4618`) | is not kept; the request is answered with success. A lens that stock never kept is read again after each start (`lens_data`) | written |
+| Requests of the lens service: `0x7400` with a purpose other than 0, `0x7403` to `0x7405` | are carried out | are refused (`lens_data`) | written |
+| The lens profile load's log lines | written | never written (`lens_data`) | written |
+| A request to the lens whose message cannot be posted | writes a log line, and the caller waits for good | ends with status 1 at its caller (`lens_requests`) | written |
+| The requests `0x7241` and `0x7242` (`0x6bb050`, `0x6bafa0`) | are sent | are never sent and end with status 1; `0x96b04c` and `0x96b050` count them and hold the last caller's task (`lens_requests`) | written |
+| `0x96b054` and `0x96b056` | unused | count the focus drives (`0x721d`) and aperture drives (`0x7222`) sent (`lens_requests`) | written |
+| The lens link's answer to an order or a question does not come | waits without a limit (`0x76a734`) | after 5,000 ticks the movement ends like a failed one (`lens_control`) | written |
+| The wait for pin 0.7 is over at once | calls the asker back and drives all the same | ends the movement, and no drive goes out (`lens_control`) | written |
+| An aperture drive fails while the focus moves | gives up pin 0.7 (`0x76a910`), and the end of the focus drive is never reported | leaves the pin to the focus (`lens_control`) | written |
+| Two focus drives nothing in the camera orders (`0x76c8f4`, `0x76ca68`) | drive the lens | only call the asker back (`lens_control`) | written |
+| The lens's test target from setting `0xa8` bit 5 (`0x772a8c`), the load test's hooks (`0x742064`, `0x76c428`), its log lines, and the refusal of calls from other tasks | exist | do not exist (`lens_control`) | written |
+| A lens order fails | has a word for each kind of order | keeps one word, `0x95b35c` (`lens_control`) | written |
 | The lens watch is asked to stop while a first stop is under way (`0x6c20b4`) | calls a stack word its sender never set (`0x6c5a54`) | answers "refused" (`lens_watch`) | written |
 | A refused request to suspend or resume the lens watch names no caller | calls address 0 | drops it (`lens_watch`) | written |
 | A lens is taken off before anyone has asked whether one is on (`0x6c62a8`) | takes the outputs of all 16 ports away (`0x6568ec`) | does not reset the camera's ports (`lens_watch`). On the recorded camera the question had been asked | written |
@@ -188,6 +229,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | Ends with |
 | --- | --- | --- | --- |
+| Full press while the last picture is still being saved: up to 5.3 s for FINE + RAW, 0.5 s for FINE (stock on Body B, Card B). Picture machine states 11, 12, 15, 17 | takes the next picture | refuses the press and drops it (`picture_sequence`, written). The screen is to show SAVING until the file is closed (UiZero, not in an image yet) | version 0.1 done; then the next picture is taken as in stock |
 | The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | OFF2 |
 | The shutter is pressed all the way | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | SHOT0 |
 | A shot in a mode other than P, S, A or M, a burst, a multiple exposure, a picture made from several frames, one that is not saved, or a service shot | is developed | its conditions are refused, and the picture ends without a file (`develop_settings`) | MODE1 for SR+ and Auto; the others stay closed in 0.1 |

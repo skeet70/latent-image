@@ -47,7 +47,7 @@ pub fn reuse_focus_result(ports: &mut (impl ProfileAccess + Properties + StockMe
     if kind.0 != 6 && binding.option != focus.adjustment[1] {
         return false;
     }
-    let compares_subjects = ports.profile().read(current, &group_00::AT_005D) != 0;
+    let compares_subjects = ports.profile().read(current, &group_00::FACE_DETECTION) != 0;
     if compares_subjects && binding.subjects.count != focus.subject_count {
         return false;
     }

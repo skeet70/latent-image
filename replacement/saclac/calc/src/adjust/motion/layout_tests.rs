@@ -223,8 +223,8 @@ fn the_default_curve_takes_the_records_stored_weights_and_profile_factors() {
     let mut world = MotionWorld::default();
     world.channel_weights = [7, 8, 9];
     world.selected_gains = SelectedGains { gains: [10, 20, 30], class: GainClass(77) };
-    world.world.set(&group_00::AT_0049, 1);
-    world.world.set(&group_00::AT_004A, 2);
+    world.world.set(&group_00::WHITE_BALANCE_SHIFT_RED, 1);
+    world.world.set(&group_00::WHITE_BALANCE_SHIFT_BLUE, 2);
     world.world.set(&group_00::AT_003E, 3);
     let mut state = state();
     state.readings.levels[0] = -4;

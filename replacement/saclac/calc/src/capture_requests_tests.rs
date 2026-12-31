@@ -89,7 +89,7 @@ fn only(posts: Posts) -> CalcPayload {
 #[test]
 fn the_first_request_carries_the_record_value_and_the_processing() {
     let mut capture = Capture::default();
-    capture.world.set(&group_00::AT_0022, -40);
+    capture.world.set(&group_00::ISO_SPEED, -40);
     let mut posts = Posts(Vec::new());
     request_first(&mut capture, &mut posts, handle(), &processing(), CALLBACK).unwrap();
     let CalcPayload::CaptureFirst { request, callback } = only(posts) else { panic!("not 0x3c0f") };
@@ -127,7 +127,7 @@ fn the_capture_offset_adds_the_configured_adjustment_only_under_scene_flags_two(
 fn the_fourth_request_is_a_source_reading_over_the_capture_statistics() {
     let mut capture = Capture::default();
     capture.world.records.write(handle(), &group_04::AT_0160_4, 500).unwrap();
-    capture.world.set(&group_00::AT_001C, 11);
+    capture.world.set(&group_00::EXPOSURE_COMPENSATION, 11);
     capture.world.set(&group_01::AT_00A0, -12);
     capture.world.select(MeasurementSelection::Record);
     let processing = CaptureProcessing { offset_mode: 2, ..processing() };

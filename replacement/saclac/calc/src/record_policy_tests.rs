@@ -166,7 +166,7 @@ fn the_mode_position_goes_to_image_4_only_when_both_enable_words_are_set() {
     apply_mode_position(&mut bench, handle());
     assert!(bench.applied.is_empty());
     bench.world.set(&group_05::AT_016C_168.at(stock::FIRST_POSITION), position_element(7, [1, 2, 3, 0xfff0], [1, 9]));
-    bench.world.set(&group_00::AT_0022, 0);
+    bench.world.set(&group_00::ISO_SPEED, 0);
     apply_mode_position(&mut bench, handle());
     assert_eq!(bench.applied, [(7, -10, true)]);
 }
@@ -176,8 +176,8 @@ fn record_kind_5_takes_the_second_mode_position_and_a_measured_level_clears_the_
     let mut bench = bench();
     bench.world.set(&group_05::AT_016C_168.at(stock::FIRST_POSITION), position_element(7, [1, 0, 0, 0], [1, 1]));
     bench.world.set(&group_05::AT_016C_168.at(stock::SECOND_POSITION), position_element(8, [0, 0, 5, 0], [1, 1]));
-    bench.world.set(&group_00::AT_0032, 5);
-    bench.world.set(&group_00::AT_0022, 120);
+    bench.world.set(&group_00::DRIVE, 5);
+    bench.world.set(&group_00::ISO_SPEED, 120);
     apply_mode_position(&mut bench, handle());
     assert_eq!(bench.applied, [(8, 5, false)]);
 }

@@ -38,6 +38,7 @@ module Replacement.RootTask.InPlace
   , kernelWrappers
   , startUp
   , flickerDetector
+  , panelTask
   , captureFloor
   , frameMeasurement
   , frameEvaluation
@@ -64,7 +65,7 @@ module Replacement.RootTask.InPlace
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftR, (.&.), (.|.))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
@@ -276,7 +277,7 @@ clockChip :: Unit
 clockChip = bare
   { unitCode = [(0x656788, 0x656a34), (0x6a5634, 0x6a59b8), (0x6a59bc, 0x6a6124)]
   , unitState = [(0x89f814, 0x89f830)]
-  , unitShares = [0x89f824, 0x89f828] -- the start status for the journal, and the bus's completion flags
+  , unitShares = [0x89f824, 0x89f828, 0x89f82c] -- the start status for the journal, and the bus's completion flags
   , unitEntries = [ 0x656788, 0x6568ec, 0x6a5634, 0x6a564c, 0x6a5664, 0x6a567c, 0x6a5694, 0x6a56ac, 0x6a56dc, 0x6a570c, 0x6a5724, 0x6a5920, 0x6a59bc, 0x6a5be8
                   , 0x6a5c08, 0x6a5ce8, 0x6a5ed0, 0x6a5ff0, 0x6a602c, 0x6a6050, 0x6a6074, 0x6a60b4 ]
   , unitPointers = [(0xaf049c, 0x6a5c90), (0xaf04ac, 0x6a5b34), (0xaf0e5c, 0x6a5c90), (0xaf0e6c, 0x6a5b34), (0xaf0f1c, 0x6a5c00)] }
@@ -301,7 +302,7 @@ television = bare
   , unitState = [(0x93a760, 0x93a80c)]
   , unitEntries = [0x6ce82c, 0x6ce84c, 0x6ce860, 0x6ce870, 0x6ce8a0, 0x6ce8b0]
   , unitPointers =
-      [ (0xb6e354, 0x6ce890), (0xb89068, 0x6ce890), (0xbb0ef0, 0x6ce894), (0xbcb08c, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
+      [ (0xb6e4e0, 0x6ce890), (0xb89388, 0x6ce890), (0xbb1354, 0x6ce894), (0xbcb4bc, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
       , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000), (0x1097330, 0x6d6bb0), (0x109a6a8, 0x6d6a4c) ]
       ++ [ (0x7cfb14, 0x6d6c88), (0x7cfb38, 0x6d5b6c), (0x7cfb5c, 0x6d60c8), (0x7cfb60, 0x6d60a8), (0x7cfb64, 0x6d6088), (0x7cfb68, 0x6d605c)
         , (0x7cfb6c, 0x6d6030), (0x7cfb70, 0x6d6004), (0x7cfb74, 0x6d5ff4), (0x7cfb78, 0x6d6c10), (0x7cfb84, 0x6d5f18), (0x7cfb88, 0x6d6818)
@@ -336,6 +337,22 @@ silentSound = bare
       , (0x12b9bb0, 0x6eb128), (0x12c5890, 0x6e7244), (0x12c7f68, 0x6e7148)
       -- The texts "pin" and "ton".
       , (0x131e898, 0x6e6970), (0x131ea48, 0x6e6f74), (0x13656e8, 0x6e6f74), (0x1365728, 0x6e6f74) ] }
+
+-- | Task 34, the panel (`//replacement/panel_task:in-place-image`), around the register write at `0x6d3e64`. Stock's step
+-- tables stay and nothing reads them any more.
+panelTask :: Unit
+panelTask = bare
+  { unitCode = [(0x6d28a8, 0x6d3e64), (0x6d3f38, 0x6d4834)]
+  , unitEntries = [0x6d28a8, 0x6d293c, 0x6d29bc, 0x6d2a1c, 0x6d2abc, 0x6d2b18, 0x6d2b90, 0x6d2bec, 0x6d2d80, 0x6d2e24, 0x6d2f28, 0x6d2fc0, 0x6d2fd0]
+  , unitPointers =
+      [ (0x7cf25c, 0x6d3790), (0x7cf268, 0x6d377c), (0x7cf274, 0x6d3768), (0x7cf280, 0x6d3754), (0x7cf28c, 0x6d3740)
+      , (0x7cf298, 0x6d372c), (0x7cf2a4, 0x6d3718), (0x7cf2b0, 0x6d3704), (0x7cf2bc, 0x6d36f0), (0x7cf2c8, 0x6d36dc)
+      , (0x7cf2d4, 0x6d36c8), (0x7cf2e0, 0x6d36b4), (0x7cf2ec, 0x6d36a0), (0x7cf2f8, 0x6d368c), (0x7cf304, 0x6d38e8)
+      , (0x7cf310, 0x6d3954), (0x7cf31c, 0x6d38e8), (0x7cf328, 0x6d4700), (0x7cf33c, 0x6d3940), (0x7cf348, 0x6d3a2c)
+      , (0x7cf360, 0x6d3a84), (0x7cf36c, 0x6d3a40), (0x7cf378, 0x6d3a18), (0x7cf384, 0x6d392c), (0x7cf390, 0x6d38e8)
+      , (0x7cf39c, 0x6d3954), (0x7cf3a8, 0x6d38e8), (0x7cf3b4, 0x6d4700), (0x7cf3c0, 0x6d38e8), (0x7cf3cc, 0x6d467c)
+      , (0x7cf3d8, 0x6d38e8), (0x7cf3e4, 0x6d3c50), (0x7cf438, 0x6d399c), (0x7cf444, 0x6d3904), (0x7cf450, 0x6d37a4)
+      , (0x7cf45c, 0x6d37b8), (0x7cf468, 0x6d3918), (0x7cf480, 0x6d39dc) ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
@@ -408,7 +425,7 @@ peerStart = bare
 
 -- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
 loaderHooks :: [(Word32, Word32)]
-loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
+loaderHooks = [(0x40b58, 0xea2bd328), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
@@ -477,12 +494,14 @@ branchTarget at word
   | otherwise = Just (at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0))
   where field = word .&. 0xffffff
 
--- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
--- state past @unitShares@ by its cached or uncached address: site and address.
+-- | The words, and the ends of A32 and T32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
+-- state past @unitShares@ by its cached or uncached address: site and address. A base outside the state with an offset into it
+-- is not seen, nor is a range that begins below it.
 stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
 stateNames unit boot =
   [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
   , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)] ]
+  ++ [ (at, named) | (base, size) <- censusImages, at <- [base, base + 2 .. base + size - 4], not (inCode at), Just named <- [find inState (thumbPairs boot base at)] ]
   where
     inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
@@ -496,6 +515,16 @@ addressPairs boot base at word
   | otherwise = [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
                 , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000 ]
   where immediate half = (half `shiftR` 4 .&. 0xf000) .|. (half .&. 0xfff)
+
+-- | `addressPairs` for T32, in the 32 halfwords before.
+thumbPairs :: B.ByteString -> Word32 -> Word32 -> [Word32]
+thumbPairs boot base at
+  | half at .&. 0xfbf0 /= 0xf2c0 || half (at + 2) .&. 0x8000 /= 0 = []
+  | otherwise = [ immediate at * 0x10000 .|. immediate low | back <- [2 .. min 32 ((at - base) `div` 2)], let low = at - 2 * back
+                , half low .&. 0xfbf0 == 0xf240, half (low + 2) .&. 0x8000 == 0, half (low + 2) .&. 0xf00 == half (at + 2) .&. 0xf00 ]
+  where
+    half a = fromIntegral (B.index boot (fromIntegral a)) .|. fromIntegral (B.index boot (fromIntegral a + 1)) `shiftL` 8 :: Word32
+    immediate a = (half a .&. 0xf) `shiftL` 12 .|. (half a .&. 0x400) `shiftL` 1 .|. (half (a + 2) .&. 0x7000) `shiftR` 4 .|. (half (a + 2) .&. 0xff)
 
 -- | The words and the @movw@ and @movt@ pairs in `censusImages`, outside the unit and its @unitPointers@, that hold the
 -- address of an instruction in its code past its entries: site and value.

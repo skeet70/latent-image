@@ -1,0 +1,70 @@
+{
+  "unit": "panel_task",
+  "summary": "Task 34, the panel, at its stock entries.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "panel_task-01",
+      "shim": "The task's 13 entries at stock's addresses",
+      "kind": "stock-ABI export",
+      "other_side": "the display code of `0x6c6d6c` to `0x6d2700` and the menus",
+      "owned": "no",
+      "removal": "their callers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/panel_task/panel.ld",
+          "requirement": "`panel.ld` places a branch at each entry."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "panel_task-02",
+      "shim": "The task's block at `0x96bd58`",
+      "kind": "guest-memory layout view",
+      "other_side": "the journal and the readers of the panel's state",
+      "owned": "no",
+      "removal": "the readers use the crate's getters",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/panel_task/panel.ld",
+          "requirement": "`Block` has stock's offsets."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "panel_task-03",
+      "shim": "Kernel calls, configuration bytes, timers, the register write, the light and the television's switches",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's services and drivers",
+      "owned": "no",
+      "removal": "the services and drivers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/panel_task/panel.ld",
+          "requirement": "The link script gives the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

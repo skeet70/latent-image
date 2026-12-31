@@ -702,7 +702,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
+      "expected_sha256": "db1dcae7041912356efee26af5eebc7e38251b41b9c50dc34d80b03c23b09aa2"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
@@ -3725,6 +3725,14 @@
       ],
       "contract": "replacement/file_service/BUILD.bazel",
       "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/panel_task:in-place-image",
+      "units": [
+        "panel_task"
+      ],
+      "contract": "replacement/panel_task/panel.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
     },
     {
       "id": "//replacement/calculation_messages:flicker-image",
