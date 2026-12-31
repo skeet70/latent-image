@@ -1,0 +1,25 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_record_pool",
+    out = "arm/libxm1_record_pool.rlib",
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_record_pool",
+)
+
+stock_compare(
+    name = "record-pool-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_record_pool",
+    crate_sources = [],
+    main = "compare/main.rs",
+)

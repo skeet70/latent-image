@@ -1,6 +1,7 @@
 //! The whole record that a conversion starts with, in stock's layout.
 
 use xm1_raw_file::{frame, taken::Taken, Saved, RECORD_BYTES};
+use xm1_record_pool::RecordSlot;
 
 use crate::{picture::Unknown, Changes};
 
@@ -15,16 +16,18 @@ pub struct Places {
     pub coefficient_block: u32,
     pub workspace: u32,
     pub matching: u32,
-    /// The record's own slot in the pool of records.
-    pub slot: u16,
 }
 
-const MODE: u32 = 11;
+pub(crate) const MODE: u32 = 11;
 const PACKED: u32 = 0x10;
 /// The coefficients' block lies this far behind the address that the record keeps.
 const BLOCK_OFFSET: u32 = 0x14c;
 
-/// `converted_at` is an Exif date. The old contents of `record` do not matter.
+pub(crate) fn set_slot(record: &mut [u8; FRAME_BYTES], slot: RecordSlot) {
+    record[0x7c..0x80].copy_from_slice(&u32::from(slot.0).to_le_bytes());
+}
+
+/// All but the record's slot in the pool. `converted_at` is an Exif date. The old contents of `record` do not matter.
 pub fn lay_out(record: &mut [u8; FRAME_BYTES], saved: &Saved, changes: &Changes, taken: &Taken, converted_at: &[u8; 20], places: &Places) -> Result<(), Unknown> {
     record.fill(0);
     let mut put = |at: usize, value: u32| record[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -33,7 +36,6 @@ pub fn lay_out(record: &mut [u8; FRAME_BYTES], saved: &Saved, changes: &Changes,
         put(4 * task, 0x100);
     }
     put(0x78, MODE);
-    put(0x7c, places.slot.into());
     put(0x3228, places.matching);
     put(0x3264, u32::MAX);
     put(0x3268, 1);
@@ -56,6 +58,11 @@ pub fn lay_out(record: &mut [u8; FRAME_BYTES], saved: &Saved, changes: &Changes,
     let (lines, pixels, flags) = (word(0x428), word(0x42c), word(0x49c));
     if flags & PACKED == 0 {
         return Err(Unknown(0x49c));
+    }
+    // The development halts on these, stock's as well as ours.
+    let position = word(0x4b4);
+    if position == 0x19 || (position == 1 && word(0x710) & 0x400 != 0) {
+        return Err(Unknown(0x4b4));
     }
     if lines > frame::LINES || pixels > frame::WIDTH {
         return Err(Unknown(0x428));

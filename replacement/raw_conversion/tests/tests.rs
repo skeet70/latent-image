@@ -1,6 +1,7 @@
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
-use xm1_raw_conversion::{picture::{self, Unknown}, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
-use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, RECORD_BYTES};
+use xm1_raw_conversion::{begin::{Callbacks, Conversion, Order, Station, Stopped}, frame::{Places, FRAME_BYTES}, picture::{self, Unknown}, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
+use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, Saved, RECORD_BYTES, TAG_BLOCK_BYTES};
+use xm1_record_pool::{KernelError, Machine, RecordSlot, Semaphore};
 
 const TAKEN: Taken = Taken { orientation: Orientation::Level, dates: [[0; 20]; 2], largest_aperture: Hundredths(430), stabilized: false, rating: 0 };
 
@@ -84,4 +85,48 @@ fn more_faces_than_the_record_holds_are_refused() {
     let mut record = plain();
     record[0x1b74] = 255;
     assert_eq!(picture::shot(&record).map(drop), Err(Unknown(0x1b74)));
+}
+
+/// A camera on which nothing may be touched.
+struct Untouched;
+impl Machine for Untouched {
+    fn word(&self, _: u32) -> u32 { unreachable!() }
+    fn half(&self, _: u32) -> u16 { unreachable!() }
+    fn put_word(&mut self, _: u32, _: u32) { unreachable!() }
+    fn put_half(&mut self, _: u32, _: u16) { unreachable!() }
+    fn clear(&mut self, _: u32, _: u32) { unreachable!() }
+    fn make(&mut self, _: Semaphore, _: u16) -> Result<(), KernelError> { unreachable!() }
+    fn remove(&mut self, _: Semaphore) -> Result<(), KernelError> { unreachable!() }
+}
+impl Station for Untouched {
+    fn write_back_cache(&mut self) { unreachable!() }
+    fn lock(&mut self) { unreachable!() }
+    fn unlock(&mut self) { unreachable!() }
+    fn take_record_slot(&mut self) -> Result<RecordSlot, KernelError> { unreachable!() }
+    fn open_raw_frame(&mut self, _: u32) -> Result<(), KernelError> { unreachable!() }
+    fn store_record(&mut self, _: u32, _: &[u8; FRAME_BYTES]) { unreachable!() }
+    fn post(&mut self, _: &Order) { unreachable!() }
+}
+
+#[test]
+fn a_file_that_cannot_be_developed_leaves_the_camera_as_it_is() {
+    // The frame's packing, its lines and its pixels, and the dial's position, by their places in the file's block.
+    for (at, value, unknown) in [(0x78, 1, 0x49c), (4, 3289, 0x428), (8, 5122, 0x428), (0x90, 0x19, 0x4b4)] {
+        let mut block = Vec::from(10u32.to_be_bytes());
+        for (tag, length) in [(0x100u16, 4u16), (0x110, 4), (0x111, 4), (0x112, 4), (0x113, 4), (0x130, 4), (0x131, 36), (0x141, 4), (0x9650, 4), (0xc000, 21_952)] {
+            block.extend(tag.to_be_bytes());
+            block.extend(length.to_be_bytes());
+            block.resize(block.len() + usize::from(length), 0);
+        }
+        let start = TAG_BLOCK_BYTES - 21_952;
+        block[start + 3] = 1;
+        for (at, word) in [(0x2f0 + 0x1298, 0x23a8), (4, 3288), (8, 4952), (0x78, 0x11), (at, value)] {
+            block[start + 4 + at..][..4].copy_from_slice(&u32::to_le_bytes(word));
+        }
+        let conversion = Conversion {
+            saved: Saved::find(block[..].try_into().unwrap()).unwrap(), changes: with(WhiteBalance::Auto), taken: TAKEN, at: [0; 20],
+            places: Places { raw_frame: 0, coefficient_block: 0x200, workspace: 0, matching: 0 }, answer: 0, callbacks: Callbacks { stepped: 0, finished: 0 },
+        };
+        assert_eq!(conversion.begin(&mut Untouched, &mut [0; FRAME_BYTES]), Err(Stopped::Unknown(Unknown(unknown))));
+    }
 }

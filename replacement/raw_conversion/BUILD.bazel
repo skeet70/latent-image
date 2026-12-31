@@ -5,37 +5,39 @@ package(default_visibility = ["//visibility:public"])
 
 _RAW_FILE = "//replacement/raw_file"
 
+_POOL = "//replacement/record_pool"
+
 _SETTINGS = "//replacement/develop_settings"
 
 xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
-    data = ["src/frame.rs", "src/picture.rs"],
+    data = ["src/begin.rs", "src/frame.rs", "src/picture.rs"],
     out = "arm/libxm1_raw_conversion.rlib",
-    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":arm", "xm1_raw_file": _RAW_FILE + ":arm"},
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":arm", "xm1_raw_file": _RAW_FILE + ":arm", "xm1_record_pool": _POOL + ":arm"},
 )
 
 xm1_rust_host_rlib(
     name = "host",
     src = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
-    data = ["src/frame.rs", "src/picture.rs"],
-    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+    data = ["src/begin.rs", "src/frame.rs", "src/picture.rs"],
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host", "xm1_record_pool": _POOL + ":host"},
 )
 
 xm1_rust_host_test(
     name = "tests",
     src = "tests/tests.rs",
     crate_name = "xm1_raw_conversion_tests",
-    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_conversion": ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+    rlib_deps = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_conversion": ":host", "xm1_raw_file": _RAW_FILE + ":host", "xm1_record_pool": _POOL + ":host"},
 )
 
 stock_compare(
     name = "raw-conversion-compare",
     crate = "src/lib.rs",
     crate_name = "xm1_raw_conversion",
-    crate_sources = ["src/frame.rs", "src/picture.rs"],
-    extern_crates = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host"},
+    crate_sources = ["src/begin.rs", "src/frame.rs", "src/picture.rs"],
+    extern_crates = {"xm1_develop_settings": _SETTINGS + ":host", "xm1_raw_file": _RAW_FILE + ":host", "xm1_record_pool": _POOL + ":host"},
     main = "compare/main.rs",
 )

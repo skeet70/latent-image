@@ -2,6 +2,7 @@
 //! takes from it.
 #![no_std]
 
+pub mod begin;
 pub mod frame;
 pub mod picture;
 

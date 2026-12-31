@@ -2,7 +2,7 @@
 //!
 //! Stock's page turns the menu's choices into thirteen words, `0x12546a8`, and `0xebf880` lays them over the record. Both run here.
 //! Then `0xe55918` collects from the record what selects the development's coefficients, and ours goes through `picture`.
-//! And `0xea1838` starts a whole conversion, whose record `frame` lays out.
+//! And `0xea1838` starts a whole conversion, as `begin` does.
 //! `RAW_RECORDS` names a file of restored records, `RECORD_BYTES` each; without it they are drawn.
 
 use std::{process::ExitCode, sync::LazyLock};
@@ -10,7 +10,8 @@ use std::{process::ExitCode, sync::LazyLock};
 use stock_compare::{Check, Random, Stock};
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
 use xm1_develop_settings::{record::{LightRow, Record, StockData}, shot::{Pass, Reduction}};
-use xm1_raw_conversion::{frame::{self, Places, FRAME_BYTES}, picture, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
+use xm1_raw_conversion::{begin::{Callbacks, Conversion, Order, Station, RECORD as FRAME}, frame::{Places, FRAME_BYTES}, picture, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
+use xm1_record_pool::{KernelError, Machine, RecordSlot, Semaphore};
 use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, Saved, COEFFICIENT_BLOCK_BYTES, RECORD_BYTES, TAG_BLOCK_BYTES};
 
 type Case = stock_compare::Case<()>;
@@ -36,16 +37,17 @@ fn prepare(stock: &mut Stock) {
     for call in KERNEL {
         stock.answer(call, 0);
     }
+    // A message is a word, a length and an address: keeps the sixteen words there.
+    stock.write_words(0x0072_503c, &[0xe591_1008, 0xe59f_2018, 0xe3a0_3010, 0xe491_0004, 0xe482_0004, 0xe253_3001, 0x1aff_fffb, 0xe3a0_0000, 0xe12f_ff1e, ORDER]);
     stock.map(FRAME & !0xfff, 0x5000);
     for (from, to) in REPLACED {
         stock.cover(from, to);
     }
 }
 
-/// The current task, critical sections, a semaphore's making, removal, wait and release, the cache's write-back, messages and
-/// diagnostic text.
-const KERNEL: [u32; 10] = [0x0072_3cb8, 0x0072_35d8, 0x0072_36b0, 0x0072_47ac, 0x0072_4974, 0x0072_4b68, 0x0072_4c00, 0x00eb_0d04, 0x0072_503c, 0x0072_6658];
-const FRAME: u32 = 0x0d95_de20;
+/// The current task, critical sections, a semaphore's making, removal, wait and release, the cache's write-back and diagnostic
+/// text.
+const KERNEL: [u32; 9] = [0x0072_3cb8, 0x0072_35d8, 0x0072_36b0, 0x0072_47ac, 0x0072_4974, 0x0072_4b68, 0x0072_4c00, 0x00eb_0d04, 0x0072_6658];
 
 fn step(random: &mut Random) -> Step {
     random.pick(&Step::ALL)
@@ -272,6 +274,45 @@ const TAGS: u32 = 0x7005_0000;
 const ANSWER: u32 = 0x7006_0000;
 const FINISHED: u32 = 0x7006_1000;
 /// What stock leaves in the record as it was, and its link to the parsed Exif data.
+/// The recording task's module, without the text of stock's log; the pool; the word of the slots' area.
+const MODULE: [(u32, usize); 4] = [(0x015b_0d80, 0x4548), (0x015b_52e8, 0x98), (0x0154_80b8, 0x4300), (0x015b_73b8, 4)];
+const STEPPED: u32 = 0x00e9_1970;
+const ORDER: u32 = 0x7006_2000;
+/// The last two words of stock's order are leftovers, and the task does not copy them.
+const ORDER_WORDS: usize = 14;
+
+struct Desk<'a> {
+    stock: &'a Stock,
+    order: Vec<u32>,
+}
+impl Machine for Desk<'_> {
+    fn word(&self, at: u32) -> u32 { self.stock.words(at, 1)[0] }
+    fn half(&self, at: u32) -> u16 { self.stock.halves(at, 1)[0] }
+    fn put_word(&mut self, at: u32, value: u32) { self.stock.write_words(at, &[value]); }
+    fn put_half(&mut self, at: u32, value: u16) { self.stock.write_halves(at, &[value]); }
+    fn clear(&mut self, at: u32, bytes: u32) { self.stock.write(at, &vec![0; bytes as usize]); }
+    fn make(&mut self, _: Semaphore, _: u16) -> Result<(), KernelError> { Ok(()) }
+    fn remove(&mut self, _: Semaphore) -> Result<(), KernelError> { Ok(()) }
+}
+/// Stock's own lookups answer for the pool.
+impl Station for Desk<'_> {
+    fn write_back_cache(&mut self) {}
+    fn lock(&mut self) {}
+    fn unlock(&mut self) {}
+    fn take_record_slot(&mut self) -> Result<RecordSlot, KernelError> {
+        self.stock.call(0x00e4_6808, &[0, 0, 0, 0, ORDER, 0, 0]).map_err(|_| KernelError(-1))?;
+        Ok(RecordSlot(self.stock.halves(ORDER, 1)[0]))
+    }
+    fn open_raw_frame(&mut self, context: u32) -> Result<(), KernelError> {
+        self.stock.call(0x00e9_2d68, &[context, 0x14, 1, 1]).map(drop).map_err(|_| KernelError(-1))
+    }
+    fn store_record(&mut self, at: u32, record: &[u8; FRAME_BYTES]) { self.stock.write(at, record); }
+    fn post(&mut self, order: &Order) {
+        // SAFETY: `Order` is `repr(C)`, sixteen words.
+        self.order = unsafe { core::mem::transmute::<Order, [u32; 16]>(*order) }[..ORDER_WORDS].to_vec();
+    }
+}
+
 const LEFT: [(usize, usize); 14] = [
     (0x130, 0x184), (0x1a0, 0x1d8), (0x1f4, 0x210), (0x29c, 0x424), (0x19b0, 0x19b4), (0x27d0, 0x2fa4), (0x2fc0, 0x3094), (0x3098, 0x309c), (0x30a0, 0x30dc), (0x3150, 0x3154), (0x3214, 0x3220), (0x3240, 0x3254),
     (0x325c, 0x3260), (0x326c, FRAME_BYTES),
@@ -316,20 +357,43 @@ fn start(random: &mut Random, stock: &Stock) -> Case {
     let mut from_file = Box::new([0; RECORD_BYTES]);
     saved.restore(&mut from_file);
     let converted_at = from_file[0x1684..0x1698].try_into().unwrap();
-    let places = Places { raw_frame: 0x460c_9c00, coefficient_block: TAGS + 0x546c, workspace: 0x4db4_3e20, matching: 0x5f9e_37e0, slot: 1 };
+    let places = Places { raw_frame: 0x460c_9c00, coefficient_block: TAGS + 0x546c, workspace: 0x4db4_3e20, matching: 0x5f9e_37e0 };
     let before: Vec<u8> = (0..FRAME_BYTES).map(|_| random.below(256) as u8).collect();
     let mut record: Box<[u8; FRAME_BYTES]> = before.clone().into_boxed_slice().try_into().unwrap();
-    let owned = frame::lay_out(&mut record, &saved, &changes, &taken(&exif), &converted_at, &places);
+    let compared = |bytes: &[u8]| {
+        let kept = (0..FRAME_BYTES).step_by(4).filter(|&at| !LEFT.iter().any(|&(from, to)| from <= at && at < to));
+        kept.map(|at| vec![at as u32, u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())]).collect::<Vec<_>>()
+    };
+    let module: Vec<(u32, Vec<u8>)> = MODULE.iter().map(|&(at, bytes)| (at, (0..bytes).map(|_| random.below(256) as u8).collect())).collect();
+    // A mode that the pool can have.
+    let mode = random.below(13);
+    let reset = || {
+        for (at, bytes) in &module {
+            stock.write(*at, bytes);
+        }
+        stock.write_words(0x0154_80d4, &[mode]);
+        stock.write(ANSWER, &[0x5a; 0x1c]);
+    };
+    let left = |order: Vec<u32>| {
+        let mut left = vec![order, stock.words(ANSWER, 7)];
+        for &(at, bytes) in &MODULE {
+            left.extend(stock.words(at, bytes / 4).into_iter().enumerate().map(|(index, word)| vec![at + 4 * index as u32, word]));
+        }
+        left
+    };
+    reset();
+    let mut desk = Desk { stock, order: Vec::new() };
+    let conversion = Conversion {
+        saved, changes, taken: taken(&exif), at: converted_at, places, answer: ANSWER, callbacks: Callbacks { stepped: STEPPED, finished: FINISHED },
+    };
+    let owned = conversion.begin(&mut desk, &mut record).map(|()| [compared(&stock.bytes(FRAME, FRAME_BYTES)), left(desk.order)].concat());
     let mut laid_over = from_file.clone();
     changes.apply(&taken(&exif), &mut laid_over);
     let words: Vec<u32> = [0x1d3c, 0x520, 0x508, 0x4f4, 0x5fc, 0x4f8, 0x4fc, 0x504, 0x500, 0x524, 0x5f4, 0x5f8, 0x5f0]
         .map(|at: usize| u32::from_le_bytes(laid_over[at..at + 4].try_into().unwrap())).to_vec();
 
-    let compared = |bytes: &[u8]| {
-        let kept = (0..FRAME_BYTES).step_by(4).filter(|&at| !LEFT.iter().any(|&(from, to)| from <= at && at < to));
-        kept.map(|at| vec![at as u32, u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())]).collect::<Vec<_>>()
-    };
     let run = || {
+        reset();
         stock.write(FRAME, &before);
         stock.write(TAGS, &tags);
         stock.write(EXIF, &exif);
@@ -341,9 +405,9 @@ fn start(random: &mut Random, stock: &Stock) -> Case {
         for &(from, to) in LEFT.iter().filter(|(from, _)| *from != 0x19b0) {
             assert_eq!(after[from..to], before[from..to], "stock writes {from:#x} to {to:#x}");
         }
-        Ok(compared(&after))
+        Ok([compared(&after), left(stock.words(ORDER, ORDER_WORDS))].concat())
     };
-    Case { input: format!("{changes:?}, {lines} lines of {pixels}"), owned: owned.map(|()| compared(&record[..])).map_err(drop), stock: run() }
+    Case { input: format!("{changes:?}, {lines} lines of {pixels}, from mode {mode}"), owned: owned.map_err(drop), stock: run() }
 }
 
 fn main() -> ExitCode {
