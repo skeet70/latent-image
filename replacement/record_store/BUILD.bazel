@@ -73,6 +73,7 @@ xm1_rust_host_test(
     crate_name = "xm1_record_store",
     data = ["src/tests.rs", "src/lifecycle.rs", "src/guest.rs", "src/guest_tests.rs"],
     rlib_deps = {"xm1_trace": "//replacement/trace:host"},
+    rlib_search_deps = ["//replacement/trace/wire:host"],
     rustc_flags = ["'--cfg=feature=\"guest\"'", "--cfg", "xm1_c1"],
 )
 

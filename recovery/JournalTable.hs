@@ -79,7 +79,9 @@ catalog =
   -- that did not run.
   , Page "helper_check" 0xb206b0 4 0 [(0x000, 4)] uncached
   -- `journal_area_progress`: which generations the card area has a copy of, and the failure that ended the copies. It has no staged magic.
-  , Page "journal_copies" 0xb20c00 8 0 [(0x000, 8)] uncached ]
+  , Page "journal_copies" 0xb20c00 8 0 [(0x000, 8)] uncached
+  -- `vector_progress` (KD4c): the switch's step, loader A's and B's stage, and core 0's returns into an IT block. It has no staged magic.
+  , Page "vectors" 0xb206d4 16 0 [(0x000, 16)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

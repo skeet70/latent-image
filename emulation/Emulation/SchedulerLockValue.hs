@@ -1,6 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
--- | What a scheduler or object lock word holds. Stock's acquire stores 1, and domain B's stays stock; K9's acquire in
--- loader A stores its return address, so a word held on core 0 names the call site.
+-- | What a scheduler or object lock word holds. Stock's acquire stores 1; K9's stores its return address, so a word it
+-- holds names the call site. The staged images keep domain B's acquire stock.
 module Emulation.SchedulerLockValue
   ( AcquireSites
   , noAcquireSites
@@ -22,9 +22,13 @@ import Emulation.NativeCase (Region (..))
 import Emulation.NativeObservation (GuestAddress (..), KernelObservation (..), NativeObservation (..), Ordered (..), Write (..), WriteBytes (..), WriteValue (..), regionIdOf)
 import Emulation.OwnedCase (CaseRegion (..), CaseSpec (..), readWordAt, word32le)
 
--- | Return addresses of the calls that reach loader A's acquire, `0x439d8`.
+-- | Return addresses of the calls that reach a loader's acquire, `acquireEntries`.
 newtype AcquireSites = AcquireSites (S.Set Word32)
   deriving (Eq, Show)
+
+-- | Loader A's and loader B's acquire.
+acquireEntries :: [Word32]
+acquireEntries = [0x439d8, 0xd398c]
 
 noAcquireSites :: AcquireSites
 noAcquireSites = AcquireSites S.empty
@@ -44,7 +48,7 @@ acquireSitesIn = AcquireSites . S.fromList . concatMap within
       where
         wordAt index = readWordAt code (4 * index)
         calls index
-          | word .&. 0x0f000000 == 0x0b000000 = base + 4 * fromIntegral index + 8 + signed ((word .&. 0xffffff) `shiftL` 2) == 0x439d8
+          | word .&. 0x0f000000 == 0x0b000000 = base + 4 * fromIntegral index + 8 + signed ((word .&. 0xffffff) `shiftL` 2) `elem` acquireEntries
           | word .&. 0x0ffffff0 == 0x012fff30 = loadsAcquire (word .&. 0xf) [index - n | n <- [1 .. 12], index >= n]
           | otherwise = False
           where

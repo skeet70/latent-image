@@ -3803,6 +3803,13 @@ impl Observed {
 
 #[test]
 fn vfp_register_moves_round_trip_core_values() {
+    // `vmov.f32 s2, s1`; `vmov r1, s2`, then `vmov d1, r2, r3`; `vmov.f64 d0, d1`; `vmov r4, r5, d0`.
+    let copied = Case::new(&[VMOV_S1_R0, 0xeeb0_1a60, 0xee11_1a10, BX_LR]).register(0, 0x3f80_0000).run();
+    copied.assert_returned();
+    assert_eq!(copied.register("r1"), 0x3f80_0000);
+    let copied = Case::new(&[VMOV_D1_R2_R3, 0xeeb0_0b41, 0xec55_4b10, BX_LR]).register(2, 0x1234_5678).register(3, 0x3ff0_0000).run();
+    copied.assert_returned();
+    assert_eq!((copied.register("r4"), copied.register("r5")), (0x1234_5678, 0x3ff0_0000));
     let single = Case::new(&[VMOV_S1_R0, VMOV_R1_S1, BX_LR]).register(0, 0x3f80_0000).run();
     single.assert_returned();
     assert_eq!(single.register("r1"), 0x3f80_0000);
@@ -3914,8 +3921,8 @@ fn a_pc_relative_vstr_into_code_is_refused() {
 /// Line count and SHA-256 of the sorted `WORD load|store|core WORDS` lines for every
 /// condition-E cp10/cp11 word LLVM 21 decodes as admitted VFP movement; the derivation is in
 /// emulation/fixtures/PROVENANCE.md.
-const VFP_GOLDEN_LINES: usize = 868_557;
-const VFP_GOLDEN_SHA256: &str = "2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a";
+const VFP_GOLDEN_LINES: usize = 869_837;
+const VFP_GOLDEN_SHA256: &str = "4cc798e24025aef021992f5b10974e5a2149fcf0ffefdb9ac4ef6e69e9f37034";
 
 /// Bits 27:24 in 1100-1110 and bits 11:9 101, in ascending order.
 fn vfp_space(condition: u32) -> impl Iterator<Item = u32> {
@@ -3979,7 +3986,6 @@ fn vfp_arithmetic_conversion_compare_status_and_malformed_moves_are_refused() {
         0xeeb5_0a40, // vcmp.f32 s0, #0
         0xeebd_0ac0, // vcvt.s32.f32 s0, s0
         0xeeb7_0ac0, // vcvt.f64.f32 d0, s0
-        0xeeb0_0a60, // vmov.f32 s0, s1
         0xeeb7_0a00, // vmov.f32 s0, #1.0
         0xeef1_0a10, // vmrs r0, fpscr
         0xeef1_fa10, // vmrs APSR_nzcv, fpscr
@@ -4043,6 +4049,26 @@ fn kernel_vfp_movement_follows_the_case_cpacr_and_fpexc() {
     observed.assert_stopped(Status::UnsupportedInstruction, CODE + 8);
     assert_eq!(observed.register("r1"), 0);
     assert_eq!(observed.kernel().fpexc, Some("0x00000000".into()));
+}
+
+/// `str r0, [r1]; ldr r2, [r1]; tst r2, #1; beq` back to the load, then `bx lr`.
+const RESET_WAIT: [u32; 5] = [0xe581_0000, 0xe591_2000, 0xe312_0001, 0x0aff_fffc, BX_LR];
+
+fn reset_wait(reset: &str) -> String {
+    let case = Case::new(&RESET_WAIT).register(0, 0x80).register(1, LOCK).region(LOCK, READ_WRITE, &words(&[0x81]));
+    case.wire().replace("4000 4 3 ", &format!("4000 4 3 {reset}"))
+}
+
+#[test]
+fn a_reset_answers_after_its_pending_reads() {
+    for pending in [0, 3] {
+        let observed = observe(reset_wait(&format!("r 1 {pending} ")).as_bytes());
+        observed.assert_returned();
+        assert_eq!(observed.register("r2"), 0x81);
+        assert_eq!(observed.instructions(), 1 + 3 * (pending + 1) + 1);
+    }
+    observe(reset_wait("").as_bytes()).assert_stopped(Status::InstructionBudget, CODE + 4);
+    assert_eq!(observe(reset_wait("r 0 1 ").as_bytes()).status(), Status::InvalidCase);
 }
 
 const TIMER: u32 = 0xfff9_1000;

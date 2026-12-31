@@ -165,7 +165,7 @@ impl TaskRuntime {
     pub fn disable_reconfigured_ap(&mut self, socket: &mut SocketTaskRuntime) -> Result<SocketTaskOperationId, TaskError> {
         socket.disable_reconfigured_ap().map_err(TaskError::Socket)
     }
-    pub fn dispatch<I: crate::filesystem_runtime::SectorIo>(&mut self, message: &mut TaskMessage, configuration: &mut Option<InterfaceConfiguration>, interface: &mut InterfaceRuntime, context: &mut TaskContext<'_, '_, I>) -> Result<(), DispatchError> {
+    pub fn dispatch<I: crate::filesystem_sector::SectorIo>(&mut self, message: &mut TaskMessage, configuration: &mut Option<InterfaceConfiguration>, interface: &mut InterfaceRuntime, context: &mut TaskContext<'_, '_, I>) -> Result<(), DispatchError> {
         if self.pending_socket.is_some() { return Err(TaskError::Busy.into()); }
         self.reserve(3)?;
         match message.class() {

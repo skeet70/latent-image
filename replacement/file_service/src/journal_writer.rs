@@ -742,7 +742,7 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
         copied(found, journal_area::Written { generation: 2, build: completion.sample.build, source: card.next.0 }, card.page, expected);
         let first_volume = &XM1_JOURNAL_RING.first_volume;
         first_volume[0].store(expected.registration, Relaxed);
-        first_volume[1].store(expected.capacity.0, Relaxed);
+        first_volume[1].store(expected.capacity.0, Relaxed); on_card(2);
     }
     Attach::Written { passed }
 }
@@ -782,7 +782,7 @@ fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step
     step.write_status.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
     if passed {
-        copied(found, journal_area::Written { generation: step.generation, build: completion.sample.build, source: write_slot.0 }, card.page, expected);
+        copied(found, journal_area::Written { generation: step.generation, build: completion.sample.build, source: write_slot.0 }, card.page, expected); on_card(step.generation);
     }
     passed
 }
@@ -1008,13 +1008,13 @@ fn heap_high() -> u32 {
 }
 
 /// The lowest nonzero word of `[low, high)`, or 0.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
 /// `state::STACKS`. The first generation encoded on a core paints its `state::IRQ_PAINTED`; later ones read it.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn stack_readings() -> [u32; 4] {
     let mut words = [0; 4];
     masked(|| {
@@ -1237,4 +1237,23 @@ fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(u32::MAX, |crc, &byte| {
         (0..8).fold(crc ^ u32::from(byte), |word, _| (word >> 1) ^ ((word & 1).wrapping_neg() & 0xedb8_8320))
     })
+}
+
+// The two calls share a line with the statement before them and this stands last: the frozen journal's image carries
+// the line numbers of its panics.
+#[cfg(file_service_vector_switch)]
+extern "C" {
+    /// KD4c's step for a generation that is on the card (`vectors-a.ld`).
+    fn xm1_vector_after_write(generation: u32);
+}
+#[cfg(file_service_vector_switch)]
+fn on_card(generation: u32) { unsafe { xm1_vector_after_write(generation) } }
+#[cfg(not(file_service_vector_switch))]
+fn on_card(_: u32) {}
+
+/// `state::STACKS` of an image whose loader paints the stack.
+#[cfg(all(file_service_journal_startup_probe, file_service_started))]
+fn stack_readings() -> [u32; 4] {
+    let (low, high) = state::STARTED_IRQ_PAINTED;
+    [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
 }

@@ -589,6 +589,49 @@ impl Ff80 {
         Ok(payload)
     }
 
+    /// A control request with a data stage to the host. `None`: the firmware took the setup and refused it, bit 4 of `0xfff54008`.
+    pub fn control_read(&mut self, setup: [u8; 8]) -> Result<Option<Vec<u8>>, String> {
+        /// A refusal must stand this long, for the register keeps an earlier one.
+        const REFUSED_FOR: u64 = 5 * TICKS_PER_MS;
+        if setup[0] & 0x80 == 0 {
+            return Err("a control read has bit 7 of its first setup byte set".into());
+        }
+        self.control_setup(setup)?;
+        let mut refused_since = None;
+        self.wait(&format!("answer to setup {}", encode_hex(&setup)), WAIT_BUDGET, |host| {
+            let status = host.status()?;
+            if status.tx_packets[0] > 0 {
+                refused_since = None;
+                return Ok(true);
+            }
+            let refused = status.setup_position == status.setup_length && status.register(8) & 0x10 != 0;
+            let now = host.machine.session.board.now();
+            refused_since = refused.then(|| refused_since.unwrap_or(now));
+            Ok(refused_since.is_some_and(|since| now - since >= REFUSED_FOR))
+        })?;
+        if refused_since.is_some() {
+            return Ok(None);
+        }
+        let count = usize::from(u16::from_le_bytes([setup[6], setup[7]]));
+        let mut payload = Vec::new();
+        while payload.len() < count {
+            self.wait("control read data", WAIT_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
+            let packet = self.machine.session.usb_in(&self.usb(), 0x80, count - payload.len())?;
+            let short = packet.len() < PACKET_BYTES;
+            payload.extend(packet);
+            if short { break; }
+        }
+        self.machine.session.usb_out(&self.usb(), 0, &[])?;
+        Ok(Some(payload))
+    }
+
+    /// Takes the cable out. With `cause` the controller reports it first, as stock's end of a session needs.
+    pub fn take_cable_out(&mut self, cause: bool) -> Result<(), String> {
+        if cause { self.machine.session.usb_detach(&self.usb())?; }
+        let cable = self.machine.document.usb_cable.0.clone();
+        self.machine.session.logic_input(&cable, false)
+    }
+
     fn control_status(&mut self, setup: [u8; 8]) -> Result<(), WaitError> {
         self.control_setup(setup)?;
         self.wait(&format!("control status IN for setup {}", encode_hex(&setup)), WAIT_BUDGET,

@@ -28,6 +28,10 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-startup-verify-refusal", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_verify_refusal"]),
     # Generation 2 only: the S2 stall controls leave the attach-1 sample on the card.
     ("-journal-startup-first-only", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_first_only"]),
+    # KD4c: each written generation takes the vector switch's next step.
+    ("-journal-startup-vectors", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch"]),
+    # KD5a: the interrupt stack reaches down over the FIQ stack.
+    ("-journal-startup-started", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_started"]),
     # The attach-retry control: the first attach's transaction refuses after its seed read.
     ("-journal-startup-retry", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_refuse_first_attach"]),
     # The tail stage's control: the media task enters each worker with r1 one row past its own.
@@ -51,7 +55,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
 )
 
 # The shipped link is `-journal-startup-probe`; the suite's defect controls (controls.bzl) are the `-control-` ones.
-_COLD_SUFFIXES = ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-control-media-task-worker-row"] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]
+_COLD_SUFFIXES = ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-vectors", "-journal-startup-started", "-journal-startup-control-media-task-worker-row"] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]
 
 [
     xm1_rust_staticlib(

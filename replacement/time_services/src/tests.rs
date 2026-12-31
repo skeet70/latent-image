@@ -1,5 +1,6 @@
 extern crate std;
 use super::*;
+use crate::word::Word;
 use std::vec::Vec;
 use core::{cell::Cell, num::NonZeroU32};
 
@@ -29,11 +30,11 @@ impl TimerPorts<u8> for Ports {
 fn timers_preserve_expiry_order_and_repeat() {
     let timers = Timers::new();
     let mut ports = Ports::default();
-    assert_eq!(timers.start(Milliseconds(0), Repeat::Once, Some(1), &mut ports), Err(Error::Uninitialized));
+    assert_eq!(timers.start(Milliseconds(0), Repeat::Once, Some(1), &Word::new(0), &mut ports), Err(Error::Uninitialized));
     timers.initialize().unwrap();
-    timers.start(Milliseconds(0), Repeat::Once, Some(1), &mut ports).unwrap();
-    timers.start(Milliseconds(5), Repeat::Periodic, Some(2), &mut ports).unwrap();
-    timers.start(Milliseconds(1), Repeat::Once, Some(3), &mut ports).unwrap();
+    timers.start(Milliseconds(0), Repeat::Once, Some(1), &Word::new(0), &mut ports).unwrap();
+    timers.start(Milliseconds(5), Repeat::Periodic, Some(2), &Word::new(0), &mut ports).unwrap();
+    timers.start(Milliseconds(1), Repeat::Once, Some(3), &Word::new(0), &mut ports).unwrap();
     timers.tick(&mut ports);
     assert_eq!(ports.calls, [1]);
     timers.tick(&mut ports);
@@ -50,11 +51,11 @@ fn cancellation_frees_capacity_without_firing() {
     let timers = Timers::new();
     let mut ports = Ports::default();
     timers.initialize().unwrap();
-    let handle = timers.start(Milliseconds(0), Repeat::Once, Some(1), &mut ports).unwrap();
-    for _ in 1..32 { timers.start(Milliseconds(0), Repeat::Once, None, &mut ports).unwrap(); }
-    assert_eq!(timers.start(Milliseconds(0), Repeat::Once, None, &mut ports), Err(Error::Exhausted));
+    let handle = timers.start(Milliseconds(0), Repeat::Once, Some(1), &Word::new(0), &mut ports).unwrap();
+    for _ in 1..32 { timers.start(Milliseconds(0), Repeat::Once, None, &Word::new(0), &mut ports).unwrap(); }
+    assert_eq!(timers.start(Milliseconds(0), Repeat::Once, None, &Word::new(0), &mut ports), Err(Error::Exhausted));
     timers.cancel(handle.into(), &mut ports);
-    timers.start(Milliseconds(0), Repeat::Once, Some(2), &mut ports).unwrap();
+    timers.start(Milliseconds(0), Repeat::Once, Some(2), &Word::new(0), &mut ports).unwrap();
     timers.tick(&mut ports);
     assert_eq!(ports.calls, [2]);
 }
@@ -64,7 +65,7 @@ fn changing_reload_does_not_move_current_expiry() {
     let timers = Timers::new();
     let mut ports = Ports::default();
     timers.initialize().unwrap();
-    let handle = timers.start(Milliseconds(0), Repeat::Periodic, Some(1), &mut ports).unwrap();
+    let handle = timers.start(Milliseconds(0), Repeat::Periodic, Some(1), &Word::new(0), &mut ports).unwrap();
     timers.set_reload(handle.into(), Milliseconds(10), &mut ports).unwrap();
     timers.tick(&mut ports);
     assert_eq!(ports.calls, [1]);
@@ -114,7 +115,7 @@ fn periodic_callback_can_cancel_itself() {
     let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Reentrant { timers: &timers, ports: Ports::default(), handle: None };
-    ports.handle = Some(timers.start(Milliseconds(0), Repeat::Periodic, Some(1), &mut ports).unwrap());
+    ports.handle = Some(timers.start(Milliseconds(0), Repeat::Periodic, Some(1), &Word::new(0), &mut ports).unwrap());
     timers.tick(&mut ports);
     timers.tick(&mut ports);
     assert_eq!(ports.ports.calls, [1]);
@@ -185,15 +186,15 @@ fn failed_handle_allocations_keep_their_slots_through_shutdown() {
     let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Ports { allocation_error: Some(Error::Backend(-255)), ..Ports::default() };
-    for _ in 0..31 { assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &mut ports), Err(Error::Backend(-255))); }
+    for _ in 0..31 { assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &Word::new(0), &mut ports), Err(Error::Backend(-255))); }
     ports.allocation_error = None;
-    timers.start(Milliseconds(1), Repeat::Once, None, &mut ports).unwrap();
-    assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &mut ports), Err(Error::Exhausted));
+    timers.start(Milliseconds(1), Repeat::Once, None, &Word::new(0), &mut ports).unwrap();
+    assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &Word::new(0), &mut ports), Err(Error::Exhausted));
     timers.shutdown(&mut ports);
     assert_eq!(ports.released, [31]);
     timers.initialize().unwrap();
-    assert!(timers.start(Milliseconds(1), Repeat::Once, None, &mut ports).is_ok());
-    assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &mut ports), Err(Error::Exhausted));
+    assert!(timers.start(Milliseconds(1), Repeat::Once, None, &Word::new(0), &mut ports).is_ok());
+    assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &Word::new(0), &mut ports), Err(Error::Exhausted));
 }
 
 #[test]
@@ -256,10 +257,10 @@ fn failed_delay_creation_is_retained_but_zero_is_retried() {
     let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Ports::default();
-    assert!(matches!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Creation(_))));
+    assert!(matches!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &Word::new(0), &mut ports).map(|_| ())), Err(DelayWaitError::Creation(_))));
     timers.tick(&mut ports);
     assert_eq!(ports.calls, []);
-    assert_eq!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Wait(xm1_kernel::Error::InvalidId)));
+    assert_eq!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &Word::new(0), &mut ports).map(|_| ())), Err(DelayWaitError::Wait(xm1_kernel::Error::InvalidId)));
     timers.tick(&mut ports);
     assert_eq!(ports.calls, [42]);
     assert_eq!(Semaphore::create_binary(&cx).unwrap().handle().id().get(), 7);

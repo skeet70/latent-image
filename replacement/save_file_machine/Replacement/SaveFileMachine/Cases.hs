@@ -14,6 +14,10 @@ module Replacement.SaveFileMachine.Cases
   , Scenario (..)
   , scenarios
   , completion
+  , takenScenario
+  , openedScenario
+  , savedPath
+  , mediaContext
   , pendingCall
   , openHandle
   , saveWorker
@@ -90,7 +94,13 @@ blocks =
   , Block "save-status" 0x0154d970 (B.replicate 4 0)
   , Block "save-task" 0x0155ccac (B.replicate 0x10 0)
   , Block "frame" frameBase (B.replicate 0x800 0)
+  , Block "media-context-word" 0x00910204 (word32le mediaContext)
+  , Block "media-context" mediaContext (B.replicate 0x2600 0)
   ]
+
+-- | A media context with every folder in naming group 0.
+mediaContext :: Word32
+mediaContext = 0x00500000
 
 -- | One driver call, its literal arguments and whether r0 is kept. The driver drains the
 -- registry queue after every call.
@@ -179,9 +189,21 @@ waitingTask = (taskWord, word 0x0155aa00)
 scenario :: String -> String -> [(Word32, B.ByteString)] -> [Step] -> Scenario
 scenario = Scenario
 
+-- | The name is on the card: stock fails the save, the owned machine opens the next number.
+takenScenario :: Scenario
+takenScenario = scenario "open-taken-name" "Open result 10: the owned machine counts the number as used, asks for the next name and opens it in the same request."
+  [descriptor descriptorA 0 threeBuffers newName 0, waitingTask]
+  [begin descriptorA completion, opened 10 0]
+
+-- | 'takenScenario' up to its first open.
+openedScenario :: Scenario
+openedScenario = takenScenario {scenarioName = "open-only", scenarioSteps = take 1 (scenarioSteps takenScenario)}
+
 scenarios :: [Scenario]
 scenarios =
-  [ scenario "save-jpeg" "A JPEG save through 0x011d5600: name, open, three scatter entries (the second with size 0), close and completion 0 to a waiting task."
+  [ takenScenario
+  , openedScenario
+  , scenario "save-jpeg" "A JPEG save through 0x011d5600: name, open, three scatter entries (the second with size 0), close and completion 0 to a waiting task."
       [descriptor descriptorA 0 threeBuffers newName 0, waitingTask]
       (fullSave (begin descriptorA completion) 3)
   , scenario "save-jpeg-no-task" "The same save with no task recorded at 0x0155ccb8."

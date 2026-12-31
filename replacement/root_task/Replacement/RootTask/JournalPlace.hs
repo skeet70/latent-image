@@ -1,6 +1,6 @@
 -- | The file service's startup journal in the card area too: another link of the service in the same extent, its entries,
 -- and the code of the copy in its own.
-module Replacement.RootTask.JournalPlace (copyJournal, serviceWords, holdsService) where
+module Replacement.RootTask.JournalPlace (copyJournal, updateService, serviceWords, holdsService) where
 
 import Control.Monad (forM, unless)
 import Data.Bits (shiftL, shiftR, (.&.))
@@ -42,6 +42,18 @@ copyJournal thunk viaCheck old new parent = do
   case (journalPlace old, journalPlace new) of
     (Just (InFile _), Just (InFileAndArea _)) -> Right ()
     _ -> Left "the stage takes a journal in the file alone and adds the card area"
+  replaceService thunk viaCheck old new parent
+
+-- | 'copyJournal' between two links that both keep the journal's copy in the card area.
+updateService :: Word32 -> (Word32 -> Bool) -> ColdFileService -> ColdFileService -> B.ByteString -> Either String [Change]
+updateService thunk viaCheck old new parent = do
+  case (journalPlace old, journalPlace new) of
+    (Just (InFileAndArea _), Just (InFileAndArea _)) -> Right ()
+    _ -> Left "the two file service links do not both copy the journal to the card area"
+  replaceService thunk viaCheck old new parent
+
+replaceService :: Word32 -> (Word32 -> Bool) -> ColdFileService -> ColdFileService -> B.ByteString -> Either String [Change]
+replaceService thunk viaCheck old new parent = do
   unless (holdsService parent old) (Left "the parent bank does not hold the old file service link")
   unless (spanAddress (coldBody old) == spanAddress (coldBody new)) (Left "the two links start apart")
   unless (map entrySite (coldEntries old) == map entrySite (coldEntries new)) (Left "the two links have different entries")

@@ -5,7 +5,7 @@ use xm1_settings_file::area::{leaves_the_area_free, read_marker, Place, SectorPa
 use xm1_settings_file::record::crc32;
 use xm1_trace_wire::journal::area::{self, GAP_BYTES, GAP_OFFSET};
 use xm1_trace_wire::journal::{self, CAPACITY, CRC_OFFSET, RECORDS_OFFSET, RING_HEADER_BYTES, WRAP_CAPACITY, WRAP_OFFSET};
-use xm1_trace_wire::journal_area_progress::{failure, Step, COPIES, FAILURE};
+use xm1_trace_wire::journal_area_progress::{failure, Step, COPIES, FAILURE, TOO_SLOW};
 use xm1_trace_wire::RECORD_BYTES;
 
 use crate::completion::RawStatus;
@@ -28,6 +28,16 @@ pub trait Port {
     /// The words of `journal_area_progress`.
     fn word(&self, at: u32) -> u32;
     fn set_word(&mut self, at: u32, value: u32);
+}
+
+/// Two seconds, in ticks of 10 ms. The longest of 32 writes measured on Body B took 202 ms. One try that fails takes 20 s, and stock's
+/// driver reports a write whose four tries failed as good.
+const LONGEST_TRANSFER: u32 = 200;
+
+/// A transfer's status with the mark of one that took too long.
+#[inline(always)]
+pub fn timed(raw: u32, ticks: u32) -> u32 {
+    if ticks > LONGEST_TRANSFER { raw | TOO_SLOW } else { raw }
 }
 
 /// `transfer` is the status of a transfer that failed, `None` for contents that are not as expected.

@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "card_host-01",
-      "shim": "`card_entry_read` in `entry.S`",
+      "shim": "`card_entry_read` in `entry.S`, a branch to `xm1_card_read` in `src/stock.rs`",
       "kind": "stock-ABI export",
       "other_side": "the filesystem's sector read at 0x6fa278",
       "owned": "no",
@@ -16,7 +16,8 @@
           "image": "//replacement/card_host:card-read-image",
           "kind": "export",
           "symbols": [
-            "card_entry_read"
+            "card_entry_read",
+            "xm1_card_read"
           ],
           "contract": "replacement/card_host/card-read.ld",
           "requirement": "Entered at 0x6f4910 with sector, count, buffer, clock selection and addressing; returns 0, or 6 or 11 as stock does."

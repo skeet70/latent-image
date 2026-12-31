@@ -2,13 +2,7 @@
   "sourcePin": "55436fc85c0560dd252b0410af6f2427fe198cd3",
   "image": {"base":"0x00bf1a00","sha256":"3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a"},
   "qualification": "All eight assigned source entrypoints are implemented with owned CPU dependencies. The lower-read affected gate builds the pipeline and checks the model catalogue; no output-triplets native stage was replayed for this cutover. Existing independent cases exercise integer statistics, calibration factors/clamping/positive and negative gain, raw triplet transfer, overlay synchronization and debug serialization. Full positive scan, configured loading success, noise-template model composition, asynchronous encoder integration and PFP device evolution remain separate qualification frontiers.",
-  "loadingConsumerContract": {
-    "requiredOwnerSymbols": ["xm1_loading_deadline_after_ms", "xm1_loading_request_sync"],
-    "deadline": "Develop states its own Initialize timeout in milliseconds (LOADING_INITIALIZE_TIMEOUT; no Develop requirement is recoverable, so the startup-class hang bound is named explicitly). The owner converts it once through the timer contract and the caller passes that same absolute Deadline to task60; there is no loader default or fallback.",
-    "failure": "Typed Initialize failure returns stamp completion0 after clearing the request and before reading calibration data. outputs.rs consumes completion!=1 as failure.",
-    "candidateFailureScenarios": "OutputTripletsScenarios.loadingFailureScenarios requires a fresh unconfigured owner, which refuses the deadline.",
-    "configuredSuccessCases": "The two output-stamp-rendering-disabled cases retain their consumer expectations. Their owned fixture must configure the actual loading owner and complete Initialize; the historical stock latch alone is not an owned completion."
-  },
+  "loading": "0x73aca4(6) through the retained entry; it returns once the calibration data are loaded",
   "routing": {
     "0x00daf660": "xm1_pipeline_image_write_noise_pixels",
     "0x00daf2f4": "xm1_pipeline_image_statistics_gamma",
