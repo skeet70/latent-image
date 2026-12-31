@@ -403,12 +403,12 @@ smallerWaiterPolls = 3
 priorityBase :: FileOffset
 priorityBase = 2 ^ (40 :: Int)
 
--- | @XM1_HOST_ADMISSION_AGING_SECONDS@, or 20 minutes.
+-- | @XM1_HOST_ADMISSION_AGING_SECONDS@, or 5 minutes.
 agingSeconds :: IO Int
 agingSeconds = do
   raw <- lookupEnv "XM1_HOST_ADMISSION_AGING_SECONDS"
   case raw of
-    Nothing -> pure 1200
+    Nothing -> pure 300
     Just text | Just seconds <- readMaybe text, seconds >= 0 -> pure seconds
     _ -> ioError (userError "XM1_HOST_ADMISSION_AGING_SECONDS must be a non-negative integer")
 
