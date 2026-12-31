@@ -23,6 +23,13 @@ const OUTPUTS_LOW: [(u32, u32); 9] = [
     (0xfff8_9080, 0x0800_0000),
 ];
 
+const LENS_STOP_STORES: usize = 14;
+
+/// Ports 0, 2 and 13.
+fn on_lens_port(&(at, _): &(u32, u32)) -> bool {
+    matches!(at & !0x3f, 0xfff8_9000 | 0xfff8_9080 | 0xfff8_9340)
+}
+
 fn arm(class: u32) -> u32 {
     STATE + state::ARMED + 4 * class
 }
@@ -36,13 +43,20 @@ fn machine() -> Machine {
     machine
 }
 
-fn stock_release(lamp_port: bool) -> Vec<(u32, u32)> {
+/// Record 1's release, or ours, which leaves the lamp's pin alone and the charger's driven low.
+fn stock_release(ours: bool) -> Vec<(u32, u32)> {
     let mut stores = Vec::new();
     for port in 0..16 {
         let at = 0xfff8_9000 + 0x40 * port;
-        let last = lamp_port && port == 15;
-        let (pins, function) = if last { (0xfffb_0000, 0xffcf_0000) } else { (0xffff_0000, 0xffff_0000) };
+        let (pins, function) = match port {
+            15 if ours => (0xfffb_0000, 0xffcf_0000),
+            7 if ours => (0xffef_0000, 0xfcff_0000),
+            _ => (0xffff_0000, 0xffff_0000),
+        };
         stores.extend([(at + 0x18, 0), (at + 0x0c, function), (at + 0x10, 0xffff_0000), (at + 0x08, pins), (at + 0x04, pins), (at, pins)]);
+    }
+    if ours {
+        stores.extend([(0xfff8_91c8, 0x0010_0010), (0xfff8_91c4, 0x0010_0010)]);
     }
     stores
 }
@@ -131,7 +145,7 @@ fn a_camera_that_stays_on_drives_its_outputs_low_again() {
     let mut machine = machine();
     off::switch_off(&mut machine, 0, Cause::Fault as u32, 0);
     let pads = pads(&machine.devices);
-    for (at, pins) in [(0xfff8_9040, 0x0007), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x003b), (0xfff8_9080, 0xc000)] {
+    for (at, pins) in [(0xfff8_9040, 0x0007), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x003b), (0xfff8_9080, 0xc000), (0xfff8_9100, 0x0001), (0xfff8_9140, 0x0080)] {
         assert_eq!((pads[&at] & pins, pads[&(at + 4)] & pins, pads[&(at + 8)] & pins), (0, pins, pins), "{at:#x}");
     }
     assert_eq!(machine.get(POWER_HOLD) & 1, 0);
@@ -179,7 +193,7 @@ fn the_second_core_leaves_the_outputs_to_the_first() {
     assert!(off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0));
     let stores = machine.devices.len();
     assert!(!off::switch_off(&mut machine, 0, Cause::Fault as u32, 0));
-    assert_eq!(machine.devices.len(), stores);
+    assert_eq!(machine.devices[stores..], OUTPUTS_LOW);
     assert!(off::tick(&mut machine, &forms::k::FORM).is_some());
 }
 
@@ -359,7 +373,7 @@ fn a_camera_still_powered_two_seconds_after_stocks_switch_off_says_so() {
     assert_eq!(pads[&0xfff8_93c4] & 4, 4);
     let stores = machine.devices.len();
     assert!(!off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0));
-    assert_eq!(machine.devices.len(), stores);
+    assert_eq!(machine.devices[stores..], OUTPUTS_LOW);
 }
 
 #[test]
@@ -394,7 +408,9 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
         if !released {
             assert_eq!(machine.devices[..OUTPUTS_LOW.len()], OUTPUTS_LOW, "the frame ends the motors' handlers");
-            assert!(machine.devices[OUTPUTS_LOW.len()..].iter().all(|&(at, _)| at >= 0xfff8_93c0), "stock released no pad before the hold");
+            let rest = &machine.devices[OUTPUTS_LOW.len()..];
+            assert!(rest[..LENS_STOP_STORES].iter().all(on_lens_port), "{rest:#x?}");
+            assert!(rest[LENS_STOP_STORES..].iter().all(|&(at, _)| at >= 0xfff8_93c0), "stock released no pad before the hold");
         }
     }
 }
@@ -487,7 +503,9 @@ fn a_hold_that_always_reads_0_neither_stops_a_start_nor_counts_as_released() {
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
     assert_eq!(ticks, Some(6001));
-    assert_eq!(machine.devices, OUTPUTS_LOW, "no pad is released");
+    assert_eq!(machine.devices[..OUTPUTS_LOW.len()], OUTPUTS_LOW);
+    assert_eq!(machine.devices.len(), OUTPUTS_LOW.len() + LENS_STOP_STORES);
+    assert!(machine.devices[OUTPUTS_LOW.len()..].iter().all(on_lens_port), "no other pad is released");
     off::announce(&mut machine, form);
     assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN | off::ALL_PARTS << state::CAUSE_PARTS_SHIFT);
 }

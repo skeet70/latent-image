@@ -78,6 +78,9 @@ pub const CLEANING: u32 = 0xfff1_0048;
 /// The lamp's port and pin, which the release leaves alone.
 const LAMP_PORT: u32 = 15;
 const LAMP_PIN: u32 = 2;
+/// The flash charger's, which stays driven low, since nobody knows what the charger does with an open pin.
+const CHARGER_PORT: u32 = 7;
+const CHARGER_PIN: u32 = 4;
 
 const MOTOR_A: u32 = 1;
 const MOTOR_B: u32 = 3;
@@ -107,6 +110,20 @@ static DRIVEN: [u32; 8] = [
     pins(port(7) + DIRECTION, 0x003b),
     pins(port(LENS) + WORD_08, 0xc000),
     pins(port(LENS) + DIRECTION, 0xc000),
+];
+
+/// The sensor's two supplies, 4.0 before 5.7 as stock switches them off: first their level and function, then as driven outputs.
+static SENSOR_OFF: [u32; 4] = [
+    pins(port(4) + LEVEL, 0x0001),
+    pins(port(5) + LEVEL, 0x0080),
+    pins(port(4) + FUNCTION_LOW, 0x0003),
+    pins(port(5) + FUNCTION_LOW, 0xc000),
+];
+static SENSOR_DRIVEN: [u32; 4] = [
+    pins(port(4) + WORD_08, 0x0001),
+    pins(port(4) + DIRECTION, 0x0001),
+    pins(port(5) + WORD_08, 0x0080),
+    pins(port(5) + DIRECTION, 0x0080),
 ];
 
 /// A pad register's offset, and in the low half the bits stored to.
@@ -164,22 +181,31 @@ fn store_all<B: Bus>(bus: &mut B, registers: &[u32], levels: u32) {
     bus.dsb();
 }
 
-/// Record 1's failure path (`0x1de8`) without the lamp's pin. A pad's level goes last, once it is no longer driven.
+/// Record 1's failure path (`0x1de8`) without the lamp's pin and with the charger's driven at the level it has, low after `IDLE`.
+/// A released pad's level goes last, once it is no longer driven.
 #[inline(never)]
 fn release_ports<B: Bus>(bus: &mut B) {
     const ALL: u32 = 0xffff_0000;
+    const CHARGER: u32 = 1 << 16 + CHARGER_PIN;
     let mut at = PADS;
     while at != port(PORT_COUNT) {
-        let lamp = at == port(LAMP_PORT);
-        let pins = if lamp { ALL & !(1 << 16 + LAMP_PIN) } else { ALL };
+        let (pins, functions) = if at == port(LAMP_PORT) {
+            (ALL & !(1 << 16 + LAMP_PIN), ALL & !(3 << 16 + 2 * LAMP_PIN))
+        } else if at == port(CHARGER_PORT) {
+            (ALL & !CHARGER, ALL & !(3 << 16 + 2 * CHARGER_PIN))
+        } else {
+            (ALL, ALL)
+        };
         bus.store32(at + SENSE, 0);
-        bus.store32(at + FUNCTION_LOW, if lamp { ALL & !(3 << 16 + 2 * LAMP_PIN) } else { ALL });
+        bus.store32(at + FUNCTION_LOW, functions);
         bus.store32(at + FUNCTION_HIGH, ALL);
         bus.store32(at + WORD_08, pins);
         bus.store32(at + DIRECTION, pins);
         bus.store32(at + LEVEL, pins);
         at += PORT_BYTES;
     }
+    bus.store32(port(CHARGER_PORT) + WORD_08, CHARGER | CHARGER >> 16);
+    bus.store32(port(CHARGER_PORT) + DIRECTION, CHARGER | CHARGER >> 16);
     drive_lamp(bus, true);
     bus.dsb();
 }
@@ -200,6 +226,8 @@ fn drive_low<B: Bus>(bus: &mut B) {
     store_all(bus, &IDLE, 0);
     bus.store32(port(LENS) + FUNCTION_HIGH, 0xf000_0000);
     store_all(bus, &DRIVEN, u32::MAX);
+    store_all(bus, &SENSOR_OFF, 0);
+    store_all(bus, &SENSOR_DRIVEN, u32::MAX);
 }
 
 #[inline(never)]
@@ -218,7 +246,7 @@ fn stays_on<B: Bus>(bus: &mut B) -> bool {
 /// On the core that finds the other's claim, before it parks: with the ports connected its last stores may have driven a motor.
 fn park<B: Bus>(bus: &mut B) {
     let runs = bus.load32(STATE + state::RUNS);
-    if armed(bus) == 1 << state::MOTOR_RESET && runs & state::PARKED_BIT == 0 {
+    if runs & state::PARKED_BIT == 0 {
         bus.store32(STATE + state::RUNS, runs | state::PARKED_BIT);
         store_all(bus, &IDLE, 0);
     }
@@ -506,6 +534,7 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         if seen & state::LOW_BIT == 0 {
             bus.store32(STATE + state::SWITCH_OFF, seen | state::LOW_BIT);
             store_all(bus, &IDLE, 0);
+            stop_lens(bus);
         }
         return true;
     }

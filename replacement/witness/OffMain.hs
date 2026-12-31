@@ -172,11 +172,17 @@ deviceStores observation =
 lampStores :: NativeObservation -> Int
 lampStores observation = length [() | OrderedWrite (Write (GuestAddress 0xfff893c0) _) (WriteValue value) <- fromMaybe [] (nativeKernel observation >>= observedOrder), value `elem` [0x40000, 0x40004]]
 
--- | Stock's store without the lamp's pin.
-withoutLamp :: (Word32, Word32) -> (Word32, Word32)
-withoutLamp (at, value)
+-- | Stock's stores with our two differences: the lamp's pin is left alone, and the charger's is driven low.
+ourRelease :: [(Word32, Word32)] -> [(Word32, Word32)]
+ourRelease stock = map withoutPins ports ++ [(0xfff891c8, 0x00100010), (0xfff891c4, 0x00100010)] ++ hold
+  where (ports, hold) = break ((== 0xfff88084) . fst) stock
+
+withoutPins :: (Word32, Word32) -> (Word32, Word32)
+withoutPins (at, value)
   | at `elem` [0xfff893c0, 0xfff893c4, 0xfff893c8] = (at, value .&. complement 0x40000)
   | at == 0xfff893cc = (at, value .&. complement 0x300000)
+  | at `elem` [0xfff891c0, 0xfff891c4, 0xfff891c8] = (at, value .&. complement 0x100000)
+  | at == 0xfff891cc = (at, value .&. complement 0x3000000)
   | otherwise = (at, value)
 
 -- | Stock's lens stop without its level latches.
@@ -219,7 +225,7 @@ checks stock row subject
       (at, want, got) : _ -> "store " ++ show at ++ " " ++ hex want ++ " is " ++ hex got
       [] -> "none"
     hex = maybe "missing" (\(at, value) -> showHex at (' ' : showHex value ""))
-    wanted = idleStores ++ map withoutLamp stock
+    wanted = idleStores ++ ourRelease stock
     core = if onCore1 row then 1 else 0
     cause = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x1c
     claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14
