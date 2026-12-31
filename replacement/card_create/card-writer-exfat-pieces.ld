@@ -1,11 +1,11 @@
 SECTIONS {
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
-  .exfat 0xf1d770 : { *(.text.*16filesystem_exfat*) *(.text.*21filesystem_exfat_save*6Folder*) *(.text.*21filesystem_exfat_save4room*) }
-  .writer_exfat 0xf22960 : { *(.text.*filesystem_writer*create_folder*) *(.text.*filesystem_writer*set_place*) *(.text.*filesystem_writer*exfat*) *(.text.*filesystem_writer*publish_set*) *(.text.*filesystem_writer*clear*) *(.text.*filesystem_writer*change*) *(.text.*filesystem_writer*mark_clusters*) *(.text.*filesystem_writer*write_links*) }
-  .exfat_check 0xf2421c : { *(.text.*21filesystem_exfat_save*) }
+  .exfat_check 0xf1d770 : { *(.text.*21filesystem_exfat_save5check*) *(.text.*21filesystem_exfat_save*7Checked*) *(.text.*21filesystem_exfat_save*8FreeBits*) *(.text.*21filesystem_exfat_save4room*) *(.text.*21filesystem_exfat_save3set*) }
+  .writer_exfat 0xf22960 : { *(.text.*filesystem_writer*create_folder*) *(.text.*filesystem_writer*set_place*) *(.text.*filesystem_writer*exfat*) *(.text.*filesystem_writer*clear*) *(.text.*filesystem_writer*change*) *(.text.*filesystem_writer*mark_clusters*) *(.text.*filesystem_writer*write_links*) }
+  .exfat 0xf2421c : { *(.text.*16filesystem_exfat*) *(.text.*21filesystem_exfat_save*) }
   .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }
-  .stock 0xf290a4 : { *(.text._RNvNtCs*13picture_stock4open) *(.text._RNvNtCs*13picture_stock5check) *(.text._RNvNtCs*13picture_stock7mounted) *(.text._RNvNtCs*13picture_stock4lost) *(.text._RNvNtCs*13picture_stock11make_folder) *(.text.*filesystem_writer*free_bits*) }
+  .stock 0xf290a4 : { *(.text._RNvNtCs*13picture_stock4open) *(.text._RNvNtCs*13picture_stock5check) *(.text._RNvNtCs*13picture_stock7mounted) *(.text._RNvNtCs*13picture_stock4lost) *(.text._RNvNtCs*13picture_stock11make_folder) *(.text.*filesystem_writer*free_bits*) *(.text.*filesystem_writer*publish_set*) }
   .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
   .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text._RNvNtCs*13picture_stock9may_write) *(.text._RNvNtCs*13picture_stock7time_at) }
   .body 0xf9ed44 : { *(.text*) *(.rodata*) }
@@ -15,8 +15,8 @@ SECTIONS {
 }
 ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08c00, "the entries leave the create's piece")
 ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
-ASSERT(ADDR(.exfat) + SIZEOF(.exfat) <= 0xf1ed80, "the exFAT folders leave their piece")
-ASSERT(ADDR(.exfat_check) + SIZEOF(.exfat_check) <= 0xf25728, "the exFAT check leaves its piece")
+ASSERT(ADDR(.exfat) + SIZEOF(.exfat) <= 0xf25728, "the exFAT folders leave their piece")
+ASSERT(ADDR(.exfat_check) + SIZEOF(.exfat_check) <= 0xf1ed80, "the exFAT check leaves its piece")
 ASSERT(ADDR(.stock) + SIZEOF(.stock) <= 0xf2ac70, "the open leaves its piece")
 ASSERT(ADDR(.writer_exfat) + SIZEOF(.writer_exfat) <= 0xf24088, "the exFAT writer leaves its piece")
 ASSERT(ADDR(.catalog) + SIZEOF(.catalog) <= 0xf37854, "the catalog leaves its piece")

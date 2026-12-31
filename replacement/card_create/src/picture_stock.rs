@@ -86,6 +86,8 @@ mod bitmap_page {
 const VOLUMES: u32 = 0x8f_c87c;
 const VOLUME_BYTES: u32 = 0xa4;
 const CAPACITY: u32 = 4;
+const FAT_START: u32 = 0x28;
+const DATA_START: u32 = 0x30;
 const FREE_CLUSTERS: u32 = 0x40;
 const KIND: u32 = 0x4b;
 const FLAGS: u32 = 0x78;
@@ -253,7 +255,13 @@ fn volume_for(path: &OpenPath) -> Result<Option<Volume>, u32> {
 fn mounted(card: &mut CameraCard) -> Result<(Insertions, Layout), Raw> {
     let insertions = cards();
     let capacity = card.sectors.capacity();
-    Ok((insertions, mount(card, capacity, &FormatControl::new())?.layout))
+    let layout = mount(card, capacity, &FormatControl::new())?.layout;
+    // Stock keeps 16 bits of a partition's start and may have mounted another volume of the card.
+    let stock = Volume(0).record();
+    if (load(stock + FAT_START), load(stock + DATA_START)) != (layout.fat_start.0, layout.data_start.0) {
+        return Err(Raw::CardNeedsCheck);
+    }
+    Ok((insertions, layout))
 }
 
 fn now() -> Stamp {

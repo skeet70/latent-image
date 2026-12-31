@@ -427,6 +427,7 @@ impl PictureWriter {
     }
 
     /// The bitmap is checked once for each card that is put in.
+    #[inline(never)]
     fn free_bits(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<Free, SaveError> {
         let failed = |card: &mut _, error| catalog_error(card, insertions, error);
         if self.checked != Some(insertions) {
@@ -438,6 +439,7 @@ impl PictureWriter {
     }
 
     /// `room` says where, or the folder grows.
+    #[inline(never)]
     fn set_place(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &Folder, room: Room, free: &mut Free) -> Result<EntryLocation, SaveError> {
         if !EXFAT { return Err(SaveError::Unsupported); }
         if let Some(at) = room.at { return Ok(at); }
@@ -481,6 +483,7 @@ impl PictureWriter {
         Ok(())
     }
 
+    #[inline(never)]
     fn create_exfat_folder(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, name: &[u8; 11], now: FatTimestamp) -> Result<(), SaveError> {
         let failed = |card: &mut _, error| catalog_error(card, insertions, error);
         let bitmap = bitmap_of(card, layout).map_err(|error| failed(card, error))?;
@@ -488,7 +491,8 @@ impl PictureWriter {
         let mut free = self.free_bits(card, layout, insertions, bitmap)?;
         let dcim = match resolve(card, layout, insertions, &self.dcim, &mut self.search) {
             Err(SaveError::NoFolder) => {
-                whole(card, layout, insertions, &MediaPath::root(self.dcim.drive()), &self.wanted, &mut self.search)?;
+                self.folder = MediaPath::root(self.dcim.drive());
+                taken(card, layout, insertions, &self.folder, &self.wanted, &mut self.search)?;
                 self.add_exfat_folder(card, layout, insertions, &root, b"DCIM       ", now, &mut free)?
             }
             found => { found?; Folder::of(card, layout, &bitmap, self.search.entry()).map_err(|error| failed(card, error))? }
@@ -497,6 +501,7 @@ impl PictureWriter {
         self.add_exfat_folder(card, layout, insertions, &dcim, name, now, &mut free).map(|_| ())
     }
 
+    #[inline(never)]
     fn add_exfat_folder(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, parent: &Folder, name: &[u8; 11], now: FatTimestamp, free: &mut Free) -> Result<Folder, SaveError> {
         let room = room(card, layout, parent, &mut self.tail).map_err(|error| catalog_error(card, insertions, error))?;
         let at = self.set_place(card, layout, insertions, parent, room, free)?;
@@ -511,6 +516,7 @@ impl PictureWriter {
         Ok(Folder::new(cluster, at))
     }
 
+    #[inline(never)]
     fn publish_set(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, at: EntryLocation, pass: Option<EntryLocation>, name: &[u8; 11], extent: Extent, stamp: Stamp) -> Result<(), SaveError> {
         self.put_new_set(card, layout, insertions, at, pass, &file_set(name, extent, stamp))
     }
@@ -634,20 +640,22 @@ fn own_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, fol
 }
 
 /// A search by name passes over a damaged entry set, which may be the folder that was looked for.
-fn whole(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, name: &EntryName, search: &mut NameSearch) -> Result<(), SaveError> {
-    taken(card, layout, insertions, folder, name, search).map(|_| ())
-}
+#[inline(never)]
 fn missing<T>(card: &mut impl Card, layout: &Layout, insertions: Insertions, error: SaveError, parent: &MediaPath, name: &EntryName, search: &mut NameSearch) -> Result<T, SaveError> {
-    if error == SaveError::NoFolder { whole(card, layout, insertions, parent, name, search)?; }
+    if error == SaveError::NoFolder { taken(card, layout, insertions, parent, name, search)?; }
     Err(error)
 }
 
 /// The volume's bitmap and the picture folder, with every cluster on the way to it in use.
-fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, dcim: &MediaPath, name: &EntryName, search: &mut NameSearch) -> Result<(ExfatAllocation, Folder), SaveError> {
+#[inline(never)]
+fn exfat_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, folder: &MediaPath, dcim: &mut MediaPath, name: &EntryName, search: &mut NameSearch) -> Result<(ExfatAllocation, Folder), SaveError> {
     let checked = |card: &mut _, error| catalog_error(card, insertions, error);
     let bitmap = bitmap_of(card, layout).map_err(|error| checked(card, error))?;
     Folder::root(card, layout, &bitmap).map_err(|error| checked(card, error))?;
-    if let Err(error) = resolve(card, layout, insertions, dcim, search) { return missing(card, layout, insertions, error, &MediaPath::root(dcim.drive()), name, search); }
+    if let Err(error) = resolve(card, layout, insertions, dcim, search) {
+        *dcim = MediaPath::root(dcim.drive());
+        return missing(card, layout, insertions, error, dcim, name, search);
+    }
     Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;
     if let Err(error) = resolve(card, layout, insertions, folder, search) { return missing(card, layout, insertions, error, dcim, name, search); }
     let folder = Folder::of(card, layout, &bitmap, search.entry()).map_err(|error| checked(card, error))?;

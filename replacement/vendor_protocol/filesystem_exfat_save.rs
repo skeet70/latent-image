@@ -345,6 +345,7 @@ pub(crate) struct Room {
 }
 
 /// Looks for the first place. An error if anything but zeros lies behind the folder's end where the set or a reader would go.
+#[inline(never)]
 pub(crate) fn room(io: &mut impl SectorIo, layout: &Layout, folder: &Folder, page: &mut Page) -> Result<Room, CatalogError> {
     let mut cluster = folder.first;
     let mut pass = None;
@@ -459,6 +460,7 @@ fn extent_in(entry: &[u8; ENTRY], chained: bool) -> Extent { Extent { first: Clu
 
 /// Whether the bitmap calls every cluster in use that a file, a folder or the volume itself owns. A bitmap sector torn by a
 /// supply cut fails here, and nothing else on the card tells of it. An entry set without its checksum counts as well.
+#[inline(never)]
 pub(crate) fn check(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages) -> Result<bool, CatalogError> {
     let mut card = Checked { io, layout, bitmap, pages, held: [None; 3], bits: None };
     // The root's length is its chain's.
