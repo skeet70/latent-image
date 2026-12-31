@@ -1,7 +1,7 @@
 //! The values stock's record task keeps for the shooting screen, in its record at `0x9432a0`. The units are read from
 //! stock's drawers: shutter `0x1148378`, aperture `0x1143d10`, M's scale `0x11417b4`, ISO `0x1146cf0`, counts `0x11058f0`.
 
-use crate::state::{Battery, Fault, FramesLeft, Lever, RestartReason, WhiteBalanceStep};
+use crate::state::{Battery, Fault, FramesLeft, Lever, RestartReason, ShutterRelease, WhiteBalanceStep};
 use crate::values::{Aperture, Aspect, Choice, FilmSimulation, ImageFormat, ImageSize, Iso, JpegQuality, ShutterSpeed, Stops};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -203,6 +203,23 @@ impl BatteryFlags {
             Some(Battery::TwoThirds)
         } else {
             Some(Battery::Full)
+        }
+    }
+}
+
+/// Root's word about the picture that the half press prepared (`xm1_trace_wire::next_shot`). 0 where it was not measured
+/// and in an image whose Root does not write it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NextShot(pub u32);
+
+impl NextShot {
+    pub const fn release(self) -> ShutterRelease {
+        match self.0 & 0xff {
+            2 => ShutterRelease::TooSlow,
+            3 => ShutterRelease::FlashRaised,
+            4 => ShutterRelease::NotAllowed,
+            5 => ShutterRelease::Off,
+            _ => ShutterRelease::Free,
         }
     }
 }

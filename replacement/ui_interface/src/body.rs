@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{Bank, BatteryFlags, CardStop, DateTime, DistanceMarks, Fault, Lever, LiveExposure, FileReport, Losses, PictureReport, NotKept, Playing, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
+use ui_screens::{Bank, BatteryFlags, CardStop, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NextShot, FileReport, Losses, PictureReport, NotKept, Playing, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, bank, player, message::wake_application, shared::Latest};
@@ -178,6 +178,10 @@ impl Body for Xm1 {
     fn takes_pictures(&self) -> bool {
         // SAFETY: the stage changes the word in the image, where the compiler does not see it.
         unsafe { read_volatile(&raw const xm1_ui_takes_pictures) != 0 }
+    }
+    fn next_shot(&self) -> NextShot {
+        const NEXT_SHOT: u32 = 0x00bf_19a8;
+        NextShot(unsafe { stock(NEXT_SHOT) })
     }
     fn is_saving(&self) -> bool {
         /// The picture sequence's word. Other images have code there.

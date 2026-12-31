@@ -72,6 +72,7 @@ pub trait Body {
     fn is_saving(&self) -> bool;
     /// Whether the image can take a picture. A full press without that leaves the display dark until the next start.
     fn takes_pictures(&self) -> bool;
+    fn next_shot(&self) -> NextShot;
     fn losses(&self) -> Option<Losses>;
     /// Whether the settings store turned the last wish down.
     fn refused_to_keep(&self) -> bool;
@@ -290,6 +291,8 @@ fn shutter(body: &impl Body) -> ShutterRelease {
     match (body.takes_pictures(), body.is_saving()) {
         (false, _) => ShutterRelease::Off,
         (true, true) => ShutterRelease::Saving,
+        // The word stays from one half press to the next.
+        (true, false) if body.stock_screen() == StockScreen::HalfPressed => body.next_shot().release(),
         (true, false) => ShutterRelease::Free,
     }
 }

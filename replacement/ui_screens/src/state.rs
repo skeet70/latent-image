@@ -496,6 +496,11 @@ pub enum ShutterRelease {
     Saving,
     /// This image takes no pictures.
     Off,
+    /// The exposure that the half press chose is longer than a frame of live view.
+    TooSlow,
+    FlashRaised,
+    /// The image's table has no such exposure.
+    NotAllowed,
 }
 
 impl ShutterRelease {
@@ -504,6 +509,9 @@ impl ShutterRelease {
             Self::Free => None,
             Self::Saving => Some("SAVING"),
             Self::Off => Some("SHUTTER OFF"),
+            Self::TooSlow => Some("SHUTTER TOO SLOW"),
+            Self::FlashRaised => Some("LOWER THE FLASH"),
+            Self::NotAllowed => Some("OTHER EXPOSURE"),
         }
     }
 }

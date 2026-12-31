@@ -38,6 +38,7 @@ struct Camera {
     playing: Option<Playing>,
     losses: Option<Losses>,
     saving: bool,
+    next_shot: NextShot,
     ready: bool,
     takes_pictures: bool,
     not_kept: Option<NotKept>,
@@ -87,6 +88,7 @@ impl Camera {
             playing: None,
             losses: None,
             saving: false,
+            next_shot: NextShot(0),
             ready: true,
             takes_pictures: true,
             not_kept: None,
@@ -192,6 +194,9 @@ impl Body for Camera {
     }
     fn takes_pictures(&self) -> bool {
         self.takes_pictures
+    }
+    fn next_shot(&self) -> NextShot {
+        self.next_shot
     }
     fn is_saving(&self) -> bool {
         self.saving
@@ -548,6 +553,26 @@ fn a_card_gets_settings_only_after_a_yes_and_can_be_asked_again_after_a_refusal(
     bench.camera.not_kept = None;
     bench.settle();
     assert!(bench.camera.panel() != &saving && bench.camera.panel() != &not_yet);
+}
+
+#[test]
+fn a_half_press_says_why_its_picture_would_be_refused() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let pressed = |bench: &mut Bench, word| {
+        bench.camera.next_shot = NextShot(word);
+        bench.camera.stock = StockScreen::HalfPressed;
+        bench.settle();
+        let shown = bench.camera.panel().clone();
+        bench.camera.stock = StockScreen::Shooting;
+        bench.settle();
+        assert!(bench.camera.panel() == &bench.camera.live_view(), "nothing stays after the release");
+        shown
+    };
+    let taken = pressed(&mut bench, 0x0214_0001);
+    let refused = [2, 3, 4].map(|reason| pressed(&mut bench, 0x0080_0000 | reason));
+    assert!(refused.iter().all(|shown| *shown != taken));
+    assert!(refused[0] != refused[1] && refused[1] != refused[2] && refused[0] != refused[2]);
+    assert!(pressed(&mut bench, 0) == taken, "a Root that does not write the word");
 }
 
 #[test]

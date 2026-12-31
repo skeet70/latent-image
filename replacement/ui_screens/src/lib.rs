@@ -17,7 +17,7 @@ mod theme;
 mod values;
 
 pub use edit::Effect;
-pub use live::{frames_word, BatteryFlags, CardStop, LiveExposure, SequenceStop, Warnings};
+pub use live::{frames_word, BatteryFlags, CardStop, LiveExposure, NextShot, SequenceStop, Warnings};
 pub use exif::Exposed;
 pub use loss::{FileReport, LossReason, Losses, Missing, PictureReport};
 pub use playback::*;
