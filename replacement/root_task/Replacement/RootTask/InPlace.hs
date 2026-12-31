@@ -300,7 +300,7 @@ peerStart = bare
 
 -- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
 loaderHooks :: [(Word32, Word32)]
-loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
+loaderHooks = [(0x40b58, 0xea2bd328), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)

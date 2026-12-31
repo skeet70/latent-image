@@ -3273,7 +3273,9 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
     Report report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
     DomainBOwned -> checked (DomainB.domainBOwned parent)
   root <- rootBody rootPrefix
-  H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
+  link <- H.readRegular 0x1000000 (rootPrefix ++ ".bin")
+  H.ensure (InPlace.stagedFrom [ (owned, from, body == Just (sha root) || updated == Just (sha link))
+                               | (_, bytes) <- receipts, Right (Receipt owned from body updated) <- [eitherDecodeStrict' bytes] ] (sha parent))
     "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
   either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
   either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.parentStock stock) parent)
@@ -3352,10 +3354,10 @@ rootBody prefix = do
   H.ensure (policy == Lens.LensAbsentOnlyImage) "the Root image is not lens_absent_only"
   pure image
 
--- | A stage receipt's image, its parent and the body it placed.
-data Receipt = Receipt String String (Maybe String)
+-- | A stage receipt's image, its parent, the Root body it placed and the Root link it changed the parent's to.
+data Receipt = Receipt String String (Maybe String) (Maybe String)
 instance FromJSON Receipt where
-  parseJSON = withObject "receipt" $ \o -> Receipt <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "body_sha256"
+  parseJSON = withObject "receipt" $ \o -> Receipt <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "body_sha256" <*> o .:? "new_link_sha256"
 
 -- | Refuses an image staged from a control: it carries `controlMarker`, or a control's report is beside it or in its
 -- lineage.
