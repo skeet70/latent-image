@@ -14,7 +14,7 @@ const _: () = assert!(state::ARMED == 0 && state::CLASSES == 5 && state::CLAIM =
 /// Core 1's limits while a class is armed, in ticks of core 0 and in 10 ms wraps of a wait.
 const LEAF_TICKS: u32 = 5;
 const WAIT_WRAPS: u32 = 6;
-/// Core 1's leaf keeps no gap before this tick of core 0.
+/// Core 1's leaf keeps no gap that begins before this tick of core 0, however long it lasts.
 const START_TICKS: u32 = 64;
 
 /// The cause core 0's tick switches off for, 0 for none.
