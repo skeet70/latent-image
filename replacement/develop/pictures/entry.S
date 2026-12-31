@@ -1,0 +1,52 @@
+.syntax unified
+.arm
+.macro entry name
+.section .entry.\name,"ax",%progbits
+    b xm1_pictures_\name
+.endm
+entry bracket
+entry in_bracket
+entry drive_3_or_7
+entry drive_1
+entry alone_in_series
+entry one_exposure
+entry last
+entry is_last
+entry first
+entry exposures_ended
+entry exposures_begun
+entry in_series
+entry all_reached
+entry base
+entry composed
+entry class
+entry no_series
+entry holds_review
+entry review_kind
+entry dark_frame
+entry base_exposed
+entry current_kind
+entry plain_series
+entry waits_for_review
+entry waits_before_exposure
+entry files
+entry first_of_frames
+entry marks_faces
+entry needs_small_image
+entry makes_small_image
+entry small_image_ready
+entry composition_allows
+entry count
+entry numbered
+entry before
+entry after
+entry tell_exposure_begins
+entry tell_exposure_ends
+entry tell_exposed
+entry tell_ended
+entry tell_small_image_ends
+entry tell_small_image_begins
+entry have_room
+entry take_frame
+entry take_still_buffer
+entry request_exposure

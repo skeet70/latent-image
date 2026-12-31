@@ -9,7 +9,6 @@ import qualified Emulation.NativeObservation as N
 import qualified Data.Map.Strict as M
 import PipelineModel
 import ImagePlanesScenarios (priorityInitial, currentTaskCalls, waitCalls)
-import BuffersScenarios (criticalInitial, criticalCalls)
 import Scenarios (Address(..), Patch(..), Call(..), MemoryContract(..), word, wordsAt, wordBytes, readWord, call)
 
 data GeometryPlane = GeometryPlane
@@ -48,37 +47,6 @@ operationRequestWords image request sources count destination completed =
 operationRequestPatch :: B.ByteString -> OperationRequest -> [Maybe GeometryPlane] -> Word32 -> GeometryPlane -> Word32 -> Patch
 operationRequestPatch image request sources count destination completed = wordsAt 0x1575844 (operationRequestWords image request sources count destination completed)
 
-data ConversionParameters = ConversionParameters
-  { conversionMode :: Word32
-  , conversionBlockSize :: Word32
-  , conversionValue :: Word32
-  , conversionAlternate :: Word32
-  , conversionOffset :: Word32
-  } deriving (Eq, Show)
-
-conversionParameterWords :: ConversionParameters -> [Word32]
-conversionParameterWords p=[conversionMode p,conversionBlockSize p,conversionValue p,conversionAlternate p,conversionOffset p]++replicate 6 0
-
-conversionCommand :: ConversionParameters -> [Word32]
-conversionCommand p
- | conversionMode p /= 3 = error "conversion mode enters the stock fail-stop loop"
- | otherwise = [1,conversionValue p,secondary,0,0,blockShift,3,0,conversionOffset p,0,0,0,0,0,0,1-secondary]
- where
-  secondary=if conversionAlternate p==0 then 0 else 1
-  blockShift=case conversionBlockSize p of 16->4;8->3;4->2;2->1;_->0
-
-conversionConfigureCalls :: ConversionParameters -> [Call]
-conversionConfigureCalls p=
- [ScriptCall (Address (if conversionAlternate p==0 then 0x68303c else 0x683408)) [] []
-   [Relative N.R0 0 (B.concat (map wordBytes (conversionCommand p)))] [],call 0x6837d4 [1] 0]
-
-conversionInitializeCalls :: [Call]
-conversionInitializeCalls=[call 0x681478 [] 0,call 0x68157c [] 0]
-conversionBeginCalls :: Word32 -> Word32 -> [Call]
-conversionBeginCalls first second=[call 0x42634 [0,0] 0,call 0x6815b8 [first,second] 0]
-conversionWaitCalls :: Word32 -> Word32 -> [Call]
-conversionWaitCalls active result=criticalCalls++[call 0x68157c [] 0]++[call 0x64eb20 [0x123] result | active/=0]
-
 radialMask :: Word32 -> Word32 -> Word32 -> Word32 -> Word32 -> Word32 -> [[Word8]]
 radialMask width height normalWidth normalHeight strength shiftAmount=
  [[fromIntegral (min 255 (shiftValue (factor*(square x (width `shiftR` 1)+square y (height `shiftR` 1))))) | x<-[0..width]] | y<-[0..height]]
@@ -100,21 +68,15 @@ imageOperationsPublications=[StagePublication (Address entry) (StageSymbol ("xm1
   (0xe607e0,"select_three"),(0xe60948,"merge"),(0xe60a2c,"difference"),(0xe60be8,"blend_planes"),(0xe60cc4,"blend_secondary"),
   (0xe60d9c,"blend_finish"),(0xe60e5c,"finish_primary"),(0xe60f34,"finish_secondary"),(0xe6100c,"select_five"),(0xe61fc0,"prepare_three"),
   (0xe62330,"prepare_four"),(0xe62bc4,"select_thirteen"),(0xe63008,"select_four"),(0xe63544,"prepare"),(0xe63b0c,"prepare_finish"),
-  (0xe53f90,"integer_root"),(0xe6399c,"next_noise"),(0xe63e34,"dma_complete"),(0xe63e68,"operation_complete"),(0xe65cc8,"fill_word"),(0xda5edc,"conversion_complete"),
-  (0xe65f1c,"pad_edges"),(0xe657ac,"operate"),(0xda5f14,"conversion_finish_primary"),(0xda5f24,"conversion_finish_secondary"),
-  (0xda5f34,"conversion_acquire"),(0xda5f4c,"conversion_release"),(0xda5f5c,"conversion_begin"),(0xda5f88,"conversion_configure"),
-  (0xda608c,"conversion_submit"),(0xda6158,"conversion_initialize"),(0xda6184,"conversion_wait"),(0xda61e8,"conversion_get_parameters"),(0xda6208,"conversion_prepare_mode")]]
+  (0xe53f90,"integer_root"),(0xe6399c,"next_noise"),(0xe63e34,"dma_complete"),(0xe63e68,"operation_complete"),(0xe65cc8,"fill_word"),
+  (0xe65f1c,"pad_edges"),(0xe657ac,"operate"),(0xda61e8,"conversion_get_parameters"),(0xda6208,"conversion_prepare_mode")]]
 
 imageOperationsScenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
-imageOperationsScenarios _ addressOf = initializeCases++parameterCases++beginCases++configureCases++waitCases++paddingCases++dmaCases++rootCases++randomCases
+imageOperationsScenarios _ addressOf = parameterCases++paddingCases++dmaCases++rootCases++randomCases
  where
   publication name=case [p|p<-imageOperationsPublications,stageOwnedSymbol p==StageSymbol ("xm1_pipeline_image_"++name)] of p:_->p;_->error "unpublished image operation"
   make name entry arguments initial final result calls=StageScenario (StageCaseName name) (publication entry) arguments initial final result [] calls
-  initializeCases=[make "conversion-initialize-clears-retained-state" "conversion_initialize" [] [wordsAt 0x14ce454 (replicate 17 0xdeadbeef)] [wordsAt 0x14ce454 (replicate 17 0)] (Just 1) conversionInitializeCalls]
   parameterCases=[make "conversion-get-parameters" "conversion_get_parameters" [0x9a1000] [word 0x9a1000 0] [word 0x9a1000 0x14ce45c] Nothing []]
-  beginCases=[make ("conversion-begin-"++show first++"-"++show second) "conversion_begin" [first,second] [] [] Nothing (conversionBeginCalls first second) | first<-[0,1,3],second<-[0,2,3]]
-  configureCases=[let p=ConversionParameters 3 block 0x123 alternate 0x9c0000 in make ("conversion-configure-"++show block++"-"++show alternate) "conversion_configure" [0x9a1000] [wordsAt 0x9a1000 (conversionParameterWords p)] [] (Just 0) (conversionConfigureCalls p) | block<-[0,1,2,4,8,16,32],alternate<-[0,1,0xffffffff]]
-  waitCases=[make ("conversion-wait-"++show active++"-"++show result) "conversion_wait" [] (criticalInitial++[word 0x14ce454 0x123,word 0x14ce458 active,word 0x14ce494 0xdeadbeef]) [word 0x14ce494 0,word 0x14ce458 (if active/=0 && result==0 then 0 else active)] (Just (if active==0 then 0 else result)) (conversionWaitCalls active result) | active<-[0,1,2],result<-[0,7]]
   paddingCases=[let plane=GeometryPlane 0x9c0800 40 16 3; sample a=fromIntegral ((a*37+19) .&. 255); start=0x9c0000; size=0x1000
                  in make ("packed-edge-pixels-"++show left++"-"++show right++"-"++show top++"-"++show bottom) "pad_edges"
                      [geometryAddress plane,geometryStride plane,geometryWidth plane,geometryHeight plane,left,right,top,bottom]

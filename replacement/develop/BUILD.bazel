@@ -249,6 +249,23 @@ filegroup(
     extra_ldflags = ["-Wl,--gc-sections"],
 ) for suffix in ["", "-control"]]
 
+# For `pictures-replay`.
+xm1_rust_staticlib(
+    name = "pictures-rust",
+    src = "pictures/image.rs",
+    crate_name = "xm1_pictures",
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/exposure_request.rs", "src/pipeline/frame_buffers.rs", "src/pipeline/notices.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/pictures.rs", "src/pipeline/shared.rs"],
+)
+
+xm1_rust_elf(
+    name = "pictures-image",
+    rust_staticlib = ":pictures-rust",
+    asm_srcs = ["pictures/entry.S"],
+    entry = "xm1_pictures_class",
+    link_script = "pictures/pictures.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
 haskell_binary(
     name = "picture-order-suite",
     main_file = "order/PictureOrderSuite.hs",

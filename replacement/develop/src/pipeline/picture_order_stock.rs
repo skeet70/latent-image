@@ -61,6 +61,16 @@ pub(super) unsafe fn holds_condition(picture: u32, condition: u32) -> bool {
     unsafe { word.word() & 1 << (condition % 32) != 0 }
 }
 
+pub(super) unsafe fn reached_event(picture: u32, event: u32) -> bool {
+    let word = picture_record(picture).offset(REACHED).offset(ByteOffset(event / 32 * 4));
+    unsafe { word.word() & 1 << (event % 32) != 0 }
+}
+
+pub(super) fn mark_reached(picture: u32, event: u32) {
+    let word = picture_record(picture).offset(REACHED).offset(ByteOffset(event / 32 * 4));
+    with_critical(|| unsafe { word.write_word(word.word() | 1 << (event % 32)) });
+}
+
 /// The event of each message: code, kind, operation, event, action.
 const MESSAGES: Address32 = Address32(0x00e8_a928);
 const MESSAGE_ROW: ByteOffset = ByteOffset(20);
