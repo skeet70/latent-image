@@ -29,12 +29,50 @@ module Replacement.PersistenceCheck
   ) where
 
 import ArmElf
-import Replacement.Saclac.Artifact (issuerGuards, lockGuards, siteGuards)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (nub, sortOn)
 import qualified Data.Set as S
 import Data.Word (Word32)
+
+-- | C1's persistence lock (`replacement/persistence_guard`, C1Writers' `writers.md` guard list):
+-- the five NAND command issuers, the only packers of program and erase commands.
+issuerGuards :: [(Word32, String)]
+issuerGuards =
+  [ (0x6efbac, "xm1_c1_guard_write_pages")
+  , (0x6f0278, "xm1_c1_guard_write_pages_dma")
+  , (0x6f0f6c, "xm1_c1_guard_write_transfer")
+  , (0x6f0670, "xm1_c1_guard_erase_block")
+  , (0x6f0e18, "xm1_c1_guard_erase_repeated")
+  ]
+
+-- | The NAND driver's write and erase request entries, the named firmware, raw and
+-- adjustment-area writers, the backup-register writer, and the built-in flash charger's start
+-- (`flash_start_output`, the only code that turns the charger on; C1 does not charge the flash).
+lockGuards :: [(Word32, String)]
+lockGuards =
+  [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
+  , (0x6fb13c, "xm1_c1_guard_erase_physical_blocks")
+  , (0x6fb38c, "xm1_c1_guard_write_mapped_blocks")
+  , (0x6fb57c, "xm1_c1_guard_erase_mapped_blocks")
+  , (0x6fb644, "xm1_c1_guard_write_mapped_blocks_default")
+  , (0x6fb7c8, "xm1_c1_guard_write_mapped_bytes")
+  , (0x6a9010, "xm1_c1_guard_raw_erase")
+  , (0x6a9268, "xm1_c1_guard_raw_write")
+  , (0x6a9aa4, "xm1_c1_guard_trailer_erase")
+  , (0x6ab4cc, "xm1_c1_guard_firmware_write")
+  , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
+  , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
+  , (0x6a59b8, "xm1_c1_guard_backup_write")
+  , (0x6b5b40, "xm1_c1_guard_flash_start_output")
+  ]
+
+-- | Guards published over an instruction inside a stock function rather than its entry, with that
+-- function's entry:
+-- `driver_write_output_word_1c`'s `orr r3, r3, r1` at 0x64c5e0, the FIFO-control mask
+-- (`replacement/persistence_guard`, `fifo_control_value`).
+siteGuards :: [(Word32, Word32, String)]
+siteGuards = [(0x64c5e0, 0x64c4e0, "xm1_c1_guard_fifo_control")]
 
 data WriterClass = SerialBackup | Nand | DcfNumbering | FlashCharger deriving (Eq, Show)
 

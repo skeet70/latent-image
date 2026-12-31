@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Port and timer registers, retained services, the key table and shared words at stock's addresses, and the C entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

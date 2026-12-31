@@ -123,6 +123,12 @@ semantic name frames = case takeWhile (/= ' ') name of
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
   "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("record_class", "3"), ("record_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
   "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("record_class", "0"), ("record_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
+  "wait-core1-vector" -> fields Waiting waitFields [("running", "28"), ("holder", "core 1"), ("core_1_interrupt", "lock claimed, depth 2")]
+  "core1-waits-vector" -> fields Waiting waitFields [("site", "core 1's IRQ vector"), ("running_b", "88"), ("tag", "0x11"), ("core_0_exception", "2"), ("core_0_pc", "0xb20a0c")]
+  "core0-waits-in-b" -> fields Waiting waitFields [("site", "core 0 in domain B's lock acquire"), ("running", "28"), ("core_1_exception", "4"), ("core_1_pc", "0xb2c100"), ("lock_word", "0x1"), ("waiter", "0xb19224")]
+  "core0-fault-then-core1" -> fields Waiting waitFields [("site", "core 0 stopped after its fault"), ("running_b", "88"), ("tag", "0x0"), ("core_0_exception", "4"), ("core_0_pc", "0x721b10")]
+  "core1-stopped" -> fields Waiting waitFields [("site", "core 1 stopped"), ("running_b", "88"), ("global_lock", "0x11"), ("core_1_last_pc", "0x69cbf4"), ("core_1_waits_for", "0x400e4580"), ("core_1_waiter", "0xb19224"), ("core_1_last_tick", "5000")]
+  "core1-waits-acquire" -> fields Waiting waitFields [("site", "core 1's lock acquire"), ("core_0_exception", "0"), ("lock_word", "0xb210d0"), ("waiter", "0xb19224")]
   "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
   "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
   -- The two lost-work controls, told apart by the task selected and the reschedule word.

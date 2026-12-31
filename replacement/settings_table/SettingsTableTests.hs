@@ -8,6 +8,7 @@ import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import Data.Either (isLeft, isRight)
+import Data.List (isInfixOf)
 import Data.Word (Word32)
 import Replacement.ModalRuntime.MenuTables (image4)
 import SettingsTable
@@ -64,6 +65,10 @@ main = do
         pure (checkImage (image4 (image rows)) records settings)
       agrees = (== Right [])
   expect "the image's own values are reported" (agrees (differences good [0, 1] "138" "0x0"))
+  let unsaved = good ++ ", \"unsaved\": {\"sepia\": {\"row\": 2, \"code\": 2}}"
+  expect "an unsaved choice is reported" (agrees (differences unsaved [0, 1, 2] "138" "0x0"))
+  expect "an unsaved choice may be stored" (fmap (isInfixOf "Codes::Listed(&[PROVIA, MONO])" . render) (parsed "4" unsaved "0") == Right True)
+  expect "an unsaved choice has no name for the screens" (fmap (isInfixOf "SEPIA: StoredCode = StoredCode(2)" . render) (parsed "4" unsaved "0") == Right True)
   expect "a wrong code is not reported" (not (agrees (differences "{\"provia\": {\"row\": 0, \"code\": 0}, \"mono\": {\"row\": 1, \"code\": 7}}" [0, 1] "138" "0x0")))
   expect "a choice the table does not name is not reported" (not (agrees (differences good [0, 1, 2] "138" "0x0")))
   expect "another field is not reported" (not (agrees (differences good [0, 1] "137" "0x0")))

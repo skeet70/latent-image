@@ -1,5 +1,6 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 load("//replacement/stock_compare:compare.bzl", "stock_compare")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -16,6 +17,14 @@ xm1_rust_rlib(
 )
 
 genrule(
+    name = "host",
+    srcs = ["src/lib.rs"] + _SOURCES,
+    outs = ["host/libxm1_clock_chip.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-type=rlib --crate-name=xm1_clock_chip $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
     name = "host-tests",
     srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
     outs = ["host-tests.passed"],
@@ -27,12 +36,73 @@ stock_compare(
     name = "clock-chip-compare",
     crate = "src/lib.rs",
     crate_name = "xm1_clock_chip",
-    crate_sources = _SOURCES,
+    crate_sources = _SOURCES + ["compare/link.rs"],
     main = "compare/main.rs",
+)
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_clock_chip_image",
+    data = ["image/stock.rs"],
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "bounded_wait": "//replacement/bounded_wait:arm",
+        "xm1_clock_chip": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_clock_chip_start_kind",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+# The camera's clock is set only by this link.
+xm1_rust_staticlib(
+    name = "in-place-sets-clock-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_clock_chip_image",
+    data = ["image/stock.rs"],
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "--cfg", "sets_clock"],
+    rlib_deps = {
+        "bounded_wait": "//replacement/bounded_wait:arm",
+        "xm1_clock_chip": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-sets-clock-image",
+    rust_staticlib = ":in-place-sets-clock-rust",
+    entry = "xm1_clock_chip_start_kind",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+stock_compare(
+    name = "clock-chip-image-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_clock_chip",
+    crate_sources = _SOURCES + ["compare/link.rs"],
+    main = "compare/image.rs",
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["image/*.rs"]),
 )
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = ["BUILD.bazel", "shims.json"],
+    srcs = ["BUILD.bazel", "in-place.ld", "shims.json", "unsafe-boundary.json"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

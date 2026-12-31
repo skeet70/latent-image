@@ -1,4 +1,5 @@
 exports_files([
+    "kernel-numbers.tsv",
     "README.md",
     "shim-images.json",
     "stock-entries.json",

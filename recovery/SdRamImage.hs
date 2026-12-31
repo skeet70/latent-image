@@ -433,7 +433,7 @@ bankCodeRange image writable
   where base = fromIntegral L.imageBase
 
 -- | The start addresses of the allocated writable sections (flag `W`, nonzero address) in `llvm-readelf -S` text,
--- the bank's `saclac-image.sections`.
+-- the bank ELF's sections.
 parseWritableSections :: B.ByteString -> Either String [Word32]
 parseWritableSections text = fmap concat $ forM rows $ \fields -> case fields of
   _name : kind : address : _offset : _size : _entry : flags : _ | 'W' `elem` flags, kind /= "NULL" -> case readHex address of

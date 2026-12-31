@@ -14,10 +14,15 @@ impl Renderer {
     pub fn forget(&mut self) {
         self.known = [false; 2];
     }
+    /// What `draw` would paint to make `buffer` show `next`.
+    pub fn damage(&self, buffer: BufferIndex, next: &DisplayList) -> Damage {
+        let index = buffer as usize;
+        if self.known[index] { Damage::between(&self.shown[index], next) } else { Damage::everything() }
+    }
     /// Makes `surface`, the pixels of `buffer`, show `next`, and returns the area it painted.
     pub fn draw(&mut self, buffer: BufferIndex, surface: &mut Surface, next: &DisplayList) -> Damage {
         let index = buffer as usize;
-        let damage = if self.known[index] { Damage::between(&self.shown[index], next) } else { Damage::everything() };
+        let damage = self.damage(buffer, next);
         for clip in damage.rects() {
             paint(surface, next, *clip);
         }

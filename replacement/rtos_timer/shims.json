@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_timer-loader-entry",
-      "shim": "Stock-address veneers and owned timer entry bodies in the pooled loaders",
+      "shim": "Owned timer entry bodies at their stock entries in both loaders",
       "kind": "veneer or carrier at a stock address",
       "other_side": "stock callers in both loader domains",
       "owned": "no",
@@ -13,42 +13,72 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_timer:timer-k1-a",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_insert",
-            "xm1_platform_veneer_timer_remove",
-            "xm1_platform_veneer_timer_tick",
             "xm1_rtos_timer_initialize",
-            "xm1_rtos_timer_initialize_body",
             "xm1_rtos_timer_insert",
             "xm1_rtos_timer_insert_body",
             "xm1_rtos_timer_remove",
-            "xm1_rtos_timer_remove_body",
-            "xm1_rtos_timer_tick",
-            "xm1_rtos_timer_tick_body"
+            "xm1_rtos_timer_tick"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
+          "contract": "replacement/rtos_timer/timer-k1-a.ld",
           "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
+          "image": "//replacement/rtos_timer:timer-k1-b",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_insert",
-            "xm1_platform_veneer_timer_remove",
-            "xm1_platform_veneer_timer_tick",
             "xm1_rtos_timer_initialize",
-            "xm1_rtos_timer_initialize_body",
             "xm1_rtos_timer_insert",
             "xm1_rtos_timer_insert_body",
             "xm1_rtos_timer_remove",
-            "xm1_rtos_timer_remove_body",
-            "xm1_rtos_timer_tick",
-            "xm1_rtos_timer_tick_body"
+            "xm1_rtos_timer_tick"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
+          "contract": "replacement/rtos_timer/timer-k1-b.ld",
           "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_timer-ladder-publication",
+      "shim": "Entries and labels of the camera image's links of this unit",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers of the replaced addresses",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_timer:timer-k1-a",
+          "kind": "publication",
+          "symbols": [
+            "__after_insert_end",
+            "__from_initialize_end",
+            "__from_remove_end",
+            "__from_tick_end",
+            "__timer_module_end"
+          ],
+          "contract": "replacement/rtos_timer/timer-k1-a.ld",
+          "requirement": "The linked symbols and references of this image."
+        },
+        {
+          "image": "//replacement/rtos_timer:timer-k1-b",
+          "kind": "publication",
+          "symbols": [
+            "__after_insert_end",
+            "__from_initialize_end",
+            "__from_remove_end",
+            "__from_tick_end",
+            "__timer_module_end"
+          ],
+          "contract": "replacement/rtos_timer/timer-k1-b.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {

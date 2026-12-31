@@ -1,0 +1,6 @@
+{
+  "unit": "ui_panel",
+  "summary": "The camera's side of `ui_commit`: stock's frame lock, front byte, display hand-off and commit callbacks, the driver's register, and the answer to stock's frame requests while the owned screens are up.",
+  "classification": "module",
+  "rows": []
+}

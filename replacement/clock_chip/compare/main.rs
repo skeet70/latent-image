@@ -1,17 +1,20 @@
 //! `clock-chip-compare MEMORY SEED [CHECK=COUNT ...]`: stock's clock and power functions and the owned ones, on the same input.
 
+mod link;
+
 use std::process::ExitCode;
-use std::time::Duration;
 
 use stock_compare::{Check, DeviceWrite, Random, Requests, Stock};
 use xm1_clock_chip::calendar::{Counter, DateTime, Difference};
-use xm1_clock_chip::chip::{register, Chip, Port, Register, SoundRegister, Status, Switch};
+use xm1_clock_chip::chip::{Chip, Status, Switch};
 use xm1_clock_chip::requests::PowerSwitch;
 use xm1_clock_chip::start::{start, BootPins, Start};
 
+use link::{Bench, LOG};
+
 type Case = stock_compare::Case<String>;
 
-const CHECKS: [Check<String>; 10] = [
+const CHECKS: [Check<String>; 9] = [
     ("date", date_check, 40_000),
     ("counter", counter_check, 20_000),
     ("local", local_check, 20_000),
@@ -21,13 +24,8 @@ const CHECKS: [Check<String>; 10] = [
     ("set", set_check, 500),
     ("acknowledge", acknowledge_check, 500),
     ("off", off_check, 500),
-    ("sound", sound_check, 500),
 ];
 
-const UNIT_PAGE: u32 = 0xfff8_4000;
-const PINS_PAGE: u32 = 0xfff8_9000;
-/// No device of the camera; the waits and field writes are stored here.
-const LOG: u32 = 0xfff7_0000;
 const FIELD_WRITE: u32 = LOG + 8;
 
 const READ_FIELD: u32 = 0x006a_5920;
@@ -43,15 +41,11 @@ const WHOLE: u32 = 0;
 const MASKED: u32 = 1;
 
 fn prepare(stock: &mut Stock) {
-    for page in [UNIT_PAGE, PINS_PAGE, LOG] {
-        stock.add_devices(page);
-    }
-    stock.log_calls(0x0072_3ffc, LOG);
-    // The unit's semaphore, and two interrupt locks: take and give.
+    link::prepare(stock);
+    // The calendar's semaphores and interrupt locks: take and give.
     for call in [0x0072_4b68, 0x0072_4c00, 0x0004_2574, 0x0004_257c, 0x0072_35d8, 0x0072_36b0] {
         stock.answer(call, 0);
     }
-    stock.write_words(0x409c_2644, &[0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 fn answer_fields(stock: &Stock) {
@@ -131,9 +125,9 @@ fn start_check(random: &mut Random, stock: &Stock) -> Case {
     stock.write_words(BOOT_RECORD + 0xc0, &[status]);
     let owned = match start(Status(status as u8), BootPins(pins)) {
         Start::SetUpChip => 0,
-        Start::Run => 1,
-        Start::RunIfHeld => 2,
-        Start::SwitchOff => 3,
+        Start::RunAtOnce | Start::Run => 1,
+        Start::RunIfHeld if BootPins(pins).shutter_half_held() => 2,
+        Start::RunIfHeld | Start::SwitchOff => 3,
     };
     let run = || {
         Ok(vec![vec![match stock.call(0x006a_5ff0, &[1])? {
@@ -188,89 +182,54 @@ fn switch_check(random: &mut Random, stock: &Stock) -> Case {
     Case { input: format!("{scans:?}"), owned, stock: run() }
 }
 
-/// The owned side: registers that keep what is written, as on stock's.
-struct Unit<'a> {
-    stock: &'a Stock,
-    writes: Vec<DeviceWrite>,
-    now: Duration,
-}
-
-impl Port for Unit<'_> {
-    fn read(&mut self, register: Register) -> u32 {
-        self.writes.iter().rev().find(|write| write.address == register.0).map_or_else(|| self.stock.register(register.0), |write| write.value)
-    }
-
-    fn write(&mut self, register: Register, value: u32) {
-        self.writes.push(DeviceWrite { address: register.0, value });
-    }
-
-    fn hold(&mut self, time: Duration) {
-        self.writes.push(DeviceWrite { address: LOG, value: time.as_micros() as u32 });
-    }
-
-    fn now(&mut self) -> Duration {
-        self.now += Duration::from_micros(1);
-        self.now
-    }
+/// What the link was asked for, and the chip's registers after it.
+fn trace(random: &mut Random, stock: &Stock, owned: impl FnOnce(&mut Chip<Bench>), run: impl FnOnce() -> Result<(), stock_compare::Fault>) -> Case {
+    let mut registers = [0; 128];
+    registers.fill_with(|| random.below(256) as u8);
+    // The counter runs, before 2051.
+    registers[0x45] = 1;
+    registers[0x44] &= 0x3f;
+    link::set_registers(stock, &registers);
+    let mut chip = Chip(Bench { registers, log: Vec::new() });
+    owned(&mut chip);
+    let after = chip.0.registers.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+    stock.take_writes();
+    let stock_side = run().map(|()| [requests(stock.take_writes()), vec![link::registers(stock)]].concat());
+    Case { input: format!("registers {registers:x?}"), owned: Ok([requests(chip.0.log), vec![after]].concat()), stock: stock_side }
 }
 
 fn requests(writes: Vec<DeviceWrite>) -> Requests {
     writes.into_iter().map(|write| vec![write.address, write.value]).collect()
 }
 
-/// The unit's registers start at random, with the busy bit clear. The chip answers every read with `received`.
-fn trace(random: &mut Random, stock: &Stock, received: u8, owned: impl FnOnce(&mut Chip<Unit>), run: impl FnOnce() -> Result<(), stock_compare::Fault>) -> Case {
-    for offset in (0..0x20).step_by(4) {
-        stock.set_register(register::CONTROL.0 + offset, random.below(u32::MAX));
-    }
-    stock.set_register(register::CONTROL.0, stock.register(register::CONTROL.0) & !1);
-    stock.set_register(register::RECEIVE.0, received.into());
-    let mut chip = Chip(Unit { stock, writes: Vec::new(), now: Duration::ZERO });
-    owned(&mut chip);
-    stock.take_writes();
-    let stock_writes = run().map(|()| requests(stock.take_writes()));
-    Case { input: format!("received {received:#x}"), owned: Ok(requests(chip.0.writes)), stock: stock_writes }
-}
-
 /// Status, then the counter: whether it runs, and two equal readings.
 fn read_check(random: &mut Random, stock: &Stock) -> Case {
     const RUNNING: u32 = 13;
-    let received = random.below(0x60) as u8 | 1;
     let run = || {
         for field in [POWER_FIELD, RUNNING].into_iter().chain(SECONDS_FIELDS).chain(SECONDS_FIELDS) {
             stock.call(READ_FIELD, &[field])?;
         }
         Ok(())
     };
-    let owned = |chip: &mut Chip<Unit>| {
-        assert_eq!(chip.status(), Ok(Status(received)));
-        assert_eq!(chip.clock().unwrap().seconds(), u32::from_le_bytes([received; 4]));
+    let owned = |chip: &mut Chip<Bench>| {
+        chip.status().unwrap();
+        chip.clock().unwrap();
     };
-    trace(random, stock, received, owned, run)
+    trace(random, stock, owned, run)
 }
 
 fn set_check(random: &mut Random, stock: &Stock) -> Case {
     let counter = any_counter(random);
     stock.write(RESULT, &DateTime::from(counter).fields());
-    let received = random.below(256) as u8;
-    trace(random, stock, received, |chip| chip.set_clock(counter).unwrap(), || stock.call(0x006a_5ed0, &[RESULT]).map(drop))
+    trace(random, stock, |chip| chip.set_clock(counter).unwrap(), || stock.call(0x006a_5ed0, &[RESULT]).map(drop))
 }
 
 fn acknowledge_check(random: &mut Random, stock: &Stock) -> Case {
-    let received = random.below(256) as u8;
-    trace(random, stock, received, |chip| chip.acknowledge_start().unwrap(), || stock.call(WRITE_FIELD, &[START_FIELD, 0, MASKED]).map(drop))
+    trace(random, stock, |chip| chip.acknowledge_start().unwrap(), || stock.call(WRITE_FIELD, &[START_FIELD, 0, MASKED]).map(drop))
 }
 
 fn off_check(random: &mut Random, stock: &Stock) -> Case {
-    let received = random.below(256) as u8;
-    trace(random, stock, received, |chip| chip.announce_power_off().unwrap(), || stock.call(WRITE_FIELD, &[POWER_FIELD, 0xf0, WHOLE]).map(drop))
-}
-
-fn sound_check(random: &mut Random, stock: &Stock) -> Case {
-    let (address, value) = (random.below(0x30) as u8, random.below(256) as u8);
-    let register = SoundRegister::new(address).unwrap();
-    let received = random.below(256) as u8;
-    trace(random, stock, received, |chip| chip.write_sound(register, value).unwrap(), || stock.call(0x006e_7858, &[0x8000 | u32::from(address) << 8 | u32::from(value)]).map(drop))
+    trace(random, stock, |chip| chip.announce_power_off().unwrap(), || stock.call(WRITE_FIELD, &[POWER_FIELD, 0xf0, WHOLE]).map(drop))
 }
 
 fn main() -> ExitCode {

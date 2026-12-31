@@ -1,0 +1,21 @@
+from	to	kind	ruling	reason
+0x8e2030	0x8e20a3	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x8e20a4	0x8e21a3	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x8faf20	0x8fb01f	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x916438	0x916537	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x917e70	0x917f6f	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x91a554	0x91a653	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x93a76c	0x93a86b	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x93ad4c	0x93ae4b	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x957090	0x95718f	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x957610	0x95770f	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x95cb0c	0x95cc0b	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x96620c	0x96630b	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x96b004	0x96b103	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x96bd64	0x96be63	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x972ea4	0x972fa3	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x9c34a4	0x9c35a3	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x16f0ab4	0x16f0bb3	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x1706e78	0x1706f77	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x1708be8	0x1708ce7	A	not needed	a message buffer its caller passes to receive, which writes it through the argument
+0x96bd20	0x96bd27	B	read in place	the kernel interface roots, which stock's install sets until the owned start is placed

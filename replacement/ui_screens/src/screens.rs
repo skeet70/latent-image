@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::theme::*;
+use crate::stored::{offered, Stored};
 use crate::values::*;
 use ui_drawing::{Align, Colour, DisplayList, Face, Label, Point, Radius, Rect, Short, Stroke};
 
@@ -100,7 +101,7 @@ fn battery(list: &mut DisplayList, corner: Point, state: Battery) {
     let colour = if state == Battery::Low { FAULT } else { TEXT };
     list.outline(Rect::new(corner.x, corner.y, 34, 16), Radius::new(3), Stroke(2), colour);
     list.fill(Rect::new(corner.x + 34, corner.y + 5, 3, 6), Radius::SQUARE, colour);
-    let bars = match state { Battery::Full => 3, Battery::TwoThirds => 2, Battery::OneThird | Battery::Low => 1 };
+    let bars = match state { Battery::Full => 3, Battery::TwoThirds => 2, Battery::Low => 1 };
     for bar in 0..3 {
         if bar < bars {
             list.fill(Rect::new(corner.x + 4 + 9 * bar, corner.y + 4, 8, 8), Radius::SQUARE, colour);
@@ -176,6 +177,10 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                     Some(label) => end = list.text(at(end.x + 18, 30), Align::Start, ROW, TEXT, label),
                     None => list.nothing(),
                 }
+            }
+            match view.not_kept {
+                Some(_) => { list.text(at(end.x + 18, 30), Align::Start, ROW, ACCENT, "NOT SAVED"); }
+                None => list.nothing(),
             }
             list.text(at(650, 30), Align::End, ROW, TEXT, Short::default().number(frames.0.into()));
             battery(list, at(664, 14), view.battery);
@@ -325,7 +330,10 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
             list.text(at(BANK_TILE.left + 12, 37), Align::Start, ROW, colour, name);
         }
         _ => {
-            list.nothing();
+            match screen.not_kept {
+                Some(reason) => { list.text(at(325, 36), Align::Middle, CAPTION, ACCENT, not_kept_words(reason)); }
+                None => list.nothing(),
+            }
             list.nothing();
         }
     }
@@ -347,7 +355,31 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
     }
     let focused_rect = TILES.iter().find(|layout| layout.tile == focused).map_or(BANK_TILE, |layout| layout.rect);
     list.outline(focused_rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
-    list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint(settings, focused, editor));
+    // The bank takes the reason's place at C.
+    match (settings.shooting, screen.not_kept, editor) {
+        (Shooting::Custom { .. }, Some(reason), None) => list.text(at(360, 464), Align::Middle, CAPTION, ACCENT, not_kept_words(reason)),
+        _ => list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint(settings, focused, editor)),
+    };
+}
+
+fn not_kept_words(reason: NotKept) -> &'static str {
+    match reason {
+        NotKept::Unreadable => "The settings on the card could not be read",
+        NotKept::NoPlace => "This card has no place for settings",
+        NotKept::OtherCamera => "The settings on this card belong to another camera",
+        NotKept::NewerFirmware => "The settings on this card are from newer firmware",
+        NotKept::Damaged => "The settings on this card are damaged",
+        NotKept::CardChanged => "Card changed. Settings are saved again after a restart",
+        NotKept::PartlyDamaged => "Settings partly damaged. Repair the card on a computer",
+        NotKept::CardLocked => "The card is locked",
+        NotKept::NoCard => "No card",
+        NotKept::CardWornOut => "This card takes no more settings. Prepare it again",
+        NotKept::TooMany => "Too many settings for this card",
+        NotKept::CardRefused => "The card did not take the settings",
+        NotKept::LastChangePending => "The last change is not saved yet",
+        NotKept::CardTooSlow => "The card was too slow. Settings load at the next start",
+        NotKept::Other => "Settings are not saved",
+    }
 }
 
 fn tile(list: &mut DisplayList, settings: &Settings, layout: &TileLayout, editor: Option<Editor>) {
@@ -425,8 +457,8 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
     }
 }
 
-fn choices<T: Choice>(list: &mut DisplayList, proposed: T) {
-    choices_of(list, T::ALL.iter().map(|choice| (choice.label(), *choice == proposed)));
+fn choices<T: Stored>(list: &mut DisplayList, proposed: T) {
+    choices_of(list, offered().map(|choice: T| (choice.label(), choice == proposed)));
 }
 
 fn choices_of(list: &mut DisplayList, choices: impl Iterator<Item = (Label, bool)> + Clone) {

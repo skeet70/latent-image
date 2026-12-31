@@ -1,0 +1,70 @@
+{
+  "unit": "loader_start",
+  "summary": "Both loaders' starts, from the boot record's hand-over to the first dispatch.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "loader_start-01",
+      "shim": "The loader's entry, vectors' bodies, tick, fault dispatcher, interrupt mask pair and settings at stock's addresses",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the boot records, the vectors and every caller of the mask pair",
+      "owned": "no",
+      "removal": "the boot records and every caller are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/loader_start/loader-a.ld",
+          "requirement": "`loader-a.ld` and `loader-b.ld` assert each address."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "loader_start-02",
+      "shim": "The log, the POWER switch query, the halt and the first dispatch",
+      "kind": "trampoline into retained stock",
+      "other_side": "both loaders' stock services",
+      "owned": "no",
+      "removal": "the log is linked from `loader_services`, and the switch query and the dispatch are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/loader_start/loader-a.ld",
+          "requirement": "The link scripts give the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "loader_start-03",
+      "shim": "Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c`",
+      "kind": "C-ABI bridge between two owned units",
+      "other_side": "record_failure",
+      "owned": "no",
+      "removal": "the routine and the start are one link",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/record_failure/entry-started.S",
+          "requirement": "The entry words stand behind those of `entry.S`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

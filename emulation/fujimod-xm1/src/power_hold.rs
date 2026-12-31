@@ -14,7 +14,7 @@ use std::path::Path;
 pub const HOLD: Address = Address(BASE + 0x84);
 const HOLD_INDEX: usize = 0x84 / 4;
 /// The run document's clock-control node.
-const CLOCKS: &str = "clocks";
+pub(crate) const CLOCKS: &str = "clocks";
 const ACCESS_LIMIT: usize = 65_536;
 const FETCH_LIMIT: usize = 65_536;
 
@@ -92,7 +92,7 @@ pub struct HoldState {
 struct ClockState { registers: Vec<u32>, power_off_due: Option<u64> }
 
 impl HoldState {
-    pub(crate) fn read(machine: &Machine) -> Result<Self, String> {
+    pub fn read(machine: &Machine) -> Result<Self, String> {
         let node = machine.session.node(CLOCKS)?;
         let state: ClockState = serde_json::from_value(machine.session.board.device_save(node)?)
             .map_err(|error| format!("clock-control state: {error}"))?;

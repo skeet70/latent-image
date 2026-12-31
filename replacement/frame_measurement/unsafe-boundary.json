@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Core 1's receive buffer, the state 0x3d01 shares, the selected areas, the statistics, stock's tables and arithmetic, and the callback of a request."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

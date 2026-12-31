@@ -1,0 +1,64 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "ui_commit",
+    out = "arm/libui_commit.rlib",
+    data = _MODULES,
+    rlib_deps = {
+        "input": "//replacement/input:arm",
+        "ui_drawing": "//replacement/ui_drawing:arm",
+    },
+    visibility = ["//visibility:public"],
+)
+
+_HOST_CRATES = {
+    "input": "//replacement/input:host",
+    "ui_drawing": "//replacement/ui_drawing:host",
+}
+_HOST_DEPS = _HOST_CRATES.values()
+_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C debug-assertions=on " + "".join([
+    "--extern %s=$(location %s) -Ldependency=$$(dirname $(location %s)) " % (crate, label, label)
+    for crate, label in _HOST_CRATES.items()
+])
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs"] + _MODULES + _HOST_DEPS,
+    outs = ["libui_commit.rlib"],
+    cmd = _HOST_RUSTC + "--crate-name=ui_commit --crate-type=rlib $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "commit-tests-build",
+    testonly = True,
+    srcs = ["tests/commit.rs", ":host"] + _HOST_DEPS,
+    outs = ["commit-tests-bin"],
+    cmd = _HOST_RUSTC + "-C linker=$(location @lab_clang//:bin/clang) --extern ui_commit=$(location :host) --test $(location tests/commit.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "commit-tests",
+    srcs = [":commit-tests-build"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
