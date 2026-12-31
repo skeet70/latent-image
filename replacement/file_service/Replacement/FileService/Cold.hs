@@ -178,7 +178,7 @@ bindColdFileService input = do
       (probeStorage, allocated) = partition ((`elem` [".bss.journal_probe", ".bss.journal_writer"]) . E.sectionName)
         (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
       (areaCode, others) = partition ((`elem` map fst areaExtents) . E.sectionName) allocated
-      areaExtents = [(".text.card_area", (0xaecac0, 0xaece00)), (".text.journal_area", (0xaee8c0, 0xaef000))]
+      areaExtents = [(".text.card_area", (0xaecac0, 0xaece00)), (".text.journal_area", (0xaee8b0, 0xaef000))]
       (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) others
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
       sectionSpan section = Span (low section) (bytes section)

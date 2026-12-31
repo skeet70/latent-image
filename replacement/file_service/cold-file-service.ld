@@ -11,14 +11,14 @@ PROVIDE(xm1_vector_after_write = 0x459c8);
 
 SECTIONS {
   /* The journal's copy in the card area, in the bank's free bytes: its checks before the interface's and the settings
-     unit's switches from 0xaecdb0, the copy before the persistence guard's unit at 0xaef000, with one entry that the
-     full body has no room for. First, so that `.text` does not take them. */
+     unit's switches from 0xaecdb0, with one entry that the full body has no room for, the copy before the persistence
+     guard's unit at 0xaef000. First, so that `.text` does not take them. */
   .text.card_area 0xaecac0 : {
-    *(.text.*xm1_settings_file* .text.*journal_area13is_generation* .text.*AreaPort7mounted)
+    *(.text.*xm1_settings_file* .text._RNv*journal_area13is_generation* .text.xm1_file_service_write_async)
     . = ALIGN(4);
   } > OWNED_FIXED
-  .text.journal_area 0xaee8c0 : {
-    *(.text.*journal_area* .text.*journal_writer6copied .text.xm1_file_service_write_async)
+  .text.journal_area 0xaee8b0 : {
+    *(.text.*journal_area* .text.*journal_writer6copied)
     . = ALIGN(4);
   } > OWNED_FIXED
   INCLUDE retired.ld
