@@ -152,7 +152,7 @@ const COMPILE_AFTER_OUTPUT: [usize; 14] = [
 ];
 
 fn set_scan(scan: u32, setting: ScanSetting) {
-        use ScanSetting::*;
+    use ScanSetting::*;
         let (entry, value) = match setting {
             ProcessingOption(v) => (0xd783ec, v),
             OutputMode(v) => (0xd7910c, v),
