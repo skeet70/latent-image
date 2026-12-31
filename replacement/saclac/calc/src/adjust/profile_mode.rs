@@ -295,17 +295,17 @@ pub fn mode_step(ports: &mut (impl Ports + DeviceReadiness), mode: &ModeInputs) 
         flags: profile.selection_flags(record, false),
         auxiliary: profile.selection_auxiliary(record, false),
         style: profile.selection_style(record, false),
-        class: u32::from(profile.read::<u8, _>(record, &group_00::AT_0032)),
+        class: u32::from(profile.read::<u8, _>(record, &group_00::DRIVE)),
         alternate: profile.read::<u8, _>(record, &group_00::AT_004B) != 0,
         variant: profile.read::<u8, _>(record, &group_00::AT_0066) != 0,
         armed: profile.header(record, SharedHeaderByte::At63) != 0,
         choice: u32::from(profile.read::<u8, _>(record, &group_00::AT_003E)),
-        policy: u32::from(profile.read::<u8, _>(record, &group_00::AT_0045)),
-        threshold: Selection::threshold_of(profile.read(record, &group_00::AT_0020)),
+        policy: u32::from(profile.read::<u8, _>(record, &group_00::ISO_CHOICE)),
+        threshold: Selection::threshold_of(profile.read(record, &group_00::APERTURE)),
         unmeasured: measured == 0,
         limit_offset: 0,
         index: profile.read(record, &group_08::AT_01F4.at(FIRST_ELEMENT)),
-        level: profile.read(record, &group_00::AT_001E),
+        level: profile.read(record, &group_00::SHUTTER_SPEED),
         profile: u32::from(profile.read::<u8, _>(record, &group_00::AT_0044)),
         capture_profile,
         reference: mode.lens_reference,
@@ -314,7 +314,7 @@ pub fn mode_step(ports: &mut (impl Ports + DeviceReadiness), mode: &ModeInputs) 
         readiness: Readiness::Ask,
         positions: Positions { position: profile.read_shared(record, &group_41::AT_096C), spread: Spread::default() },
     };
-    let base = profile.read_shared(record, &group_41::AT_0972).wrapping_sub(profile.read(record, &group_00::AT_001C));
+    let base = profile.read_shared(record, &group_41::AT_0972).wrapping_sub(profile.read(record, &group_00::EXPOSURE_COMPENSATION));
     let second = profile.read_shared(record, &group_41::AT_096E);
     let steps = profile.read::<u32, _>(record, &group_00::AT_0014);
     let enable = EnableInputs {
@@ -323,7 +323,7 @@ pub fn mode_step(ports: &mut (impl Ports + DeviceReadiness), mode: &ModeInputs) 
         hold: steps,
         selector: profile.read(record, &group_00::AT_0051),
     };
-    let request_minimum = profile.read(record, &group_00::AT_0024);
+    let request_minimum = profile.read(record, &group_00::AUTO_ISO_DEFAULT);
     let bank = limit_flags(ports, &flags);
     let request = flags.request(mode.rate);
     let request = Request {

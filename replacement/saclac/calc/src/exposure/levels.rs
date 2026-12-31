@@ -13,13 +13,13 @@ use crate::stock::property;
 /// measurement, else the record's level (0xf5fc00).
 pub fn measured_level(ports: &mut (impl ProfileAccess + Properties), record: RecordHandle) -> i16 {
     let selection = ports.profile().measurement_selection(record);
-    if selection == MeasurementSelection::Record { settings::level_step(ports, 2) } else { ports.profile().read(record, &group_00::AT_0022) }
+    if selection == MeasurementSelection::Record { settings::level_step(ports, 2) } else { ports.profile().read(record, &group_00::ISO_SPEED) }
 }
 
 /// Derives the start levels for `record`. On the adjustment path the target is step 3 of the
 /// level table, else the configured target level.
 pub fn start(ports: &mut impl Ports, record: RecordHandle, adjusting: bool) -> Levels {
-    let policy = ports.profile().read(record, &group_00::AT_0045);
+    let policy = ports.profile().read(record, &group_00::ISO_CHOICE);
     let measured_level = measured_level(ports, record);
     let target = if adjusting { settings::level_step(ports, 3) } else { settings::word(ports, property::TARGET_LEVEL) as i16 };
     let configured = ports.property(property::ADJUSTMENT_FLAGS) & 1 != 0;

@@ -24,8 +24,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
             Setting::SubjectQueryB => services.field(self.record, &r::group_04::AT_0168),
             Setting::DumpArgument => u32::from(services.field(self.record, &r::group_00::INTERVAL_TRACKING).0),
             Setting::ExposureSource => u32::from(services.field(self.record, &r::group_00::AT_0044)),
-            Setting::StatisticsOption => u32::from(services.field(self.record, &r::group_00::AT_0036)),
-            Setting::CorrectionExport => u32::from(services.field(self.record, &r::group_00::AT_0043)),
+            Setting::StatisticsOption => u32::from(services.field(self.record, &r::group_00::COLOR)),
+            Setting::CorrectionExport => u32::from(services.field(self.record, &r::group_00::METERING)),
         }
     }
     fn lens_snapshot(&mut self) -> LensSnapshot { shot::lens_snapshot(&self.services.borrow().shared_bytes(self.record, &s::group_17::LENS_SNAPSHOT)) }

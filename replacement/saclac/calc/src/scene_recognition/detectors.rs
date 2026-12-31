@@ -271,7 +271,7 @@ pub fn with_shake_reduction(ports: &mut (impl Properties + ProfileAccess), handl
     let (allowed, style, at_0054, at_0032) = {
         let profile = ports.profile();
         let allowed = profile.read(handle, &group_00::AT_0065) != 0;
-        (allowed, profile.read(handle, &group_00::AT_003F), profile.read(handle, &group_00::AT_0054), profile.read(handle, &group_00::AT_0032))
+        (allowed, profile.read(handle, &group_00::AT_003F), profile.read(handle, &group_00::RAW_WANTED), profile.read(handle, &group_00::DRIVE))
     };
     if !allowed || ports.property(stock::SHAKE_REDUCTION) == 0 || record_selected(ports, handle) {
         return flags;

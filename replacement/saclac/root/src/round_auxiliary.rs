@@ -69,8 +69,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
         let adjustment = if services.entries.header_byte(record, SharedHeaderByte::At63) != 1 { u32::from(services.entries.header_byte(record, SharedHeaderByte::At31)) } else { 0 };
         AuxiliaryProfile {
             adjustment: RetainedWord(adjustment),
-            words: [u32::from(services.field(record, &r::AT_0048)), u32::from(services.field(record, &r::AT_002A)),
-                u32::from(services.entries.header_byte(record, SharedHeaderByte::At46)), u32::from(services.field(record, &r::AT_003F)), u32::from(services.field(record, &r::AT_0036))].map(RetainedWord),
+            words: [u32::from(services.field(record, &r::WHITE_BALANCE)), u32::from(services.field(record, &r::COLOR_TEMPERATURE)),
+                u32::from(services.entries.header_byte(record, SharedHeaderByte::At46)), u32::from(services.field(record, &r::AT_003F)), u32::from(services.field(record, &r::COLOR))].map(RetainedWord),
             bytes: services.field(record, &r::AT_000E),
         }
     }
@@ -80,7 +80,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
             word: RetainedWord(self.services.shared(record, &s::AT_0258)), halfword: RetainedHalfword(self.services.shared(record, &s::AT_0740)),
         }
     }
-    fn follow_profile(&mut self, record: RecordHandle) -> RetainedWord { RetainedWord(u32::from(self.services.field(record, &r::AT_0034))) }
+    fn follow_profile(&mut self, record: RecordHandle) -> RetainedWord { RetainedWord(u32::from(self.services.field(record, &r::FILES))) }
     fn curve_offset(&mut self, record: RecordHandle) -> i16 { self.services.shared(record, &s::AT_025C) }
     fn auxiliary_publication(&mut self, record: RecordHandle) -> AuxiliaryPublication {
         let bytes = self.services.shared_bytes(record, &a::AT_0180);

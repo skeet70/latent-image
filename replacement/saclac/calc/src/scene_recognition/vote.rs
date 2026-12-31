@@ -284,7 +284,7 @@ impl SceneRecognition {
         let option = switch(ports, handle, stock::PROMOTION_SWITCH[0]);
         let features = self.evaluation.features;
         let candidate = if option != 0 { with_landscape(ports, handle, &features, found.scene) } else { found.scene };
-        let style: u8 = ports.profile().read(handle, &group_00::AT_003C);
+        let style: u8 = ports.profile().read(handle, &group_00::FILM_SIMULATION);
         let mut filtering = switch(ports, handle, stock::PROMOTION) != 0 && !matches!(style, 4 | 5) && enabled(ports, candidate);
         if filtering {
             self.ready = true;

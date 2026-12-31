@@ -88,7 +88,7 @@ pub fn capture_offset(ports: &mut (impl ProfileAccess + Properties), record: Rec
 
 /// Calc 0x3c0f (0xf4d448).
 pub fn request_first<Q: Peers>(ports: &mut impl CapturePorts, peers: &mut Q, record: RecordHandle, processing: &CaptureProcessing, callback: StockCallbackWord) -> Result<(), Q::Error> {
-    let at_0022 = ports.profile().read(record, &group_00::AT_0022);
+    let at_0022 = ports.profile().read(record, &group_00::ISO_SPEED);
     peers.calc(&CalcPayload::CaptureFirst { request: CaptureFirstRequest { at_0022, processing: *processing }, callback })
 }
 
@@ -104,7 +104,7 @@ pub fn request_third<Q: Peers>(
     let (scene, at_0022, scene_flags, lens) = {
         let mut profile = ports.profile();
         let scene = profile.header(record, SharedHeaderByte::At31);
-        (scene, profile.read(record, &group_00::AT_0022), profile.read_shared(record, &group_27::AT_0740), profile.read(record, &group_05::AT_0170.at(FIRST_ELEMENT)))
+        (scene, profile.read(record, &group_00::ISO_SPEED), profile.read_shared(record, &group_27::AT_0740), profile.read(record, &group_05::AT_0170.at(FIRST_ELEMENT)))
     };
     let calibration = [ports.calibration(lens, 0), ports.calibration(0, 0)];
     let request = CaptureThirdRequest { scene, scene_flags, at_0022, processing: *processing, calibration, detail };
@@ -123,7 +123,7 @@ pub fn request_fourth<Q: Peers>(
     let offset = capture_offset(ports, record);
     let (profile_halfword, level, selection) = {
         let mut profile = ports.profile();
-        let profile_halfword = profile.read(record, &group_00::AT_001C);
+        let profile_halfword = profile.read(record, &group_00::EXPOSURE_COMPENSATION);
         let level = profile.read(record, &group_01::AT_00A0);
         (profile_halfword, level, profile.measurement_selection(record))
     };
@@ -188,15 +188,15 @@ pub fn request_second<Q: Peers>(
         at_003e: profile.read(record, &group_00::AT_003E),
         at_003f: profile.read(record, &group_00::AT_003F),
         auxiliary,
-        at_0048: profile.read(record, &group_00::AT_0048),
-        at_0045: profile.read(record, &group_00::AT_0045),
-        profile_kind: profile.read(record, &group_00::AT_0043),
-        at_0022: profile.read(record, &group_00::AT_0022),
+        at_0048: profile.read(record, &group_00::WHITE_BALANCE),
+        at_0045: profile.read(record, &group_00::ISO_CHOICE),
+        profile_kind: profile.read(record, &group_00::METERING),
+        at_0022: profile.read(record, &group_00::ISO_SPEED),
         at_000e: profile.read(record, &group_00::AT_000E),
-        at_002a: profile.read(record, &group_00::AT_002A),
+        at_002a: profile.read(record, &group_00::COLOR_TEMPERATURE),
         at_00a0: profile.read(record, &group_01::AT_00A0),
         at_0092: profile.read(record, &group_01::AT_0092),
-        at_001a: profile.read(record, &group_00::AT_001A),
+        at_001a: profile.read(record, &group_00::FLASH_COMPENSATION),
         level_total,
         lens_level: 0,
         offsets,
@@ -254,13 +254,13 @@ pub fn request_area_evaluation<Q: Peers>(
     let at_0174 = profile.read(record, &group_05::AT_0174.at(FIRST_ELEMENT));
     let mut request = AreaEvaluationRequest {
         scene,
-        profile_kind: profile.read(record, &group_00::AT_0043),
+        profile_kind: profile.read(record, &group_00::METERING),
         header_47,
-        at_001a: profile.read(record, &group_00::AT_001A),
-        at_0022: profile.read(record, &group_00::AT_0022),
-        at_0045: profile.read(record, &group_00::AT_0045),
+        at_001a: profile.read(record, &group_00::FLASH_COMPENSATION),
+        at_0022: profile.read(record, &group_00::ISO_SPEED),
+        at_0045: profile.read(record, &group_00::ISO_CHOICE),
         at_004b: profile.read(record, &group_00::AT_004B),
-        at_0048: profile.read(record, &group_00::AT_0048),
+        at_0048: profile.read(record, &group_00::WHITE_BALANCE),
         at_0041: profile.read(record, &group_00::AT_0041),
         at_01b4: profile.read(record, &group_07::AT_01B4.at(FIRST_ELEMENT)),
         at_01f2: profile.read(record, &group_08::AT_01F2.at(FIRST_ELEMENT)),
