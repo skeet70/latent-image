@@ -1,18 +1,24 @@
-//! Runs the lens watch and the lens link together beside stock's two, with stock's request builders between them on both
-//! sides. Each side keeps its own message queues. A RAM capture of a camera with a lens gives that lens's description,
-//! settings and answers, the words on the wire to repeat and the memory to end in.
+//! Runs the lens watch, the lens link, the load of the lens's profile and the requests between them beside stock's.
+//! Each side keeps its own message queues. A RAM capture of a camera with a lens gives that lens's description, settings,
+//! profile and answers, the words on the wire to repeat and the memory to end in.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
-use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
+use std::{cell::{Cell, UnsafeCell}, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "lens-pair-replay IMAGE4 LINK_ELF WATCH_ELF CAPTURE OUTPUT_JSON";
+const USAGE: &str = "lens-pair-replay IMAGE4 LINK_ELF WATCH_ELF DATA_ELF REQUESTS_ELF CAPTURE OUTPUT_JSON";
 
 const IMAGE4: u32 = 0x61c400;
 const LINK: [(u32, u32); 3] = [(0x6b7e38, 0x6b92cc), (0x6b93a4, 0x6b9f30), (0x6bda74, 0x6bf944)];
 const WATCH: [(u32, u32); 1] = [(0x6c1858, 0x6c5a7c)];
+const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c0c98, 0x6c149c), (0x6c1630, 0x6c176c), (0x6c6abc, 0x6c6b08)];
+/// The builders ours takes, and the room of those it does without.
+const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
+    (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
+    (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
+const OWNED: [&[(u32, u32)]; 4] = [&LINK, &WATCH, &LOAD, &REQUESTS];
 const RAM_BYTES: usize = 0x1000000;
 const ALIAS: u32 = 0x40000000;
 const END: u32 = 0x60000000;
@@ -21,14 +27,26 @@ const LINK_STACK: u32 = 0x60018000;
 const WATCH_STACK: u32 = 0x60020000;
 const STACK: u32 = 0x60024000;
 const DATA: u32 = 0x60025000;
+const LOAD_STACK: u32 = 0x60010000;
+const BANK: u32 = 0x50000000;
+const BANK_BYTES: usize = 0x430000;
+const PROFILE: u32 = 0x3e0000;
+const PROFILE_BYTES: usize = 0x40000;
+const PAGE: usize = 0x800;
+/// The default profile's pages, and what a lens of this maker is taken to have.
+const TABLE_PAGES: u16 = 44;
+const BANK_POINTER: u32 = 0x96ca50;
 const RETURN: u32 = 0xe12fff1e;
 const MOST_INSTRUCTIONS: usize = 400_000;
 
 const LINK_TASK: u32 = 0x62;
 const WATCH_TASK: u32 = 0x63;
+const LOAD_TASK: u32 = 0x64;
 const OTHER_TASK: u32 = 0x32;
 const LINK_ENTRY: u32 = 0x6b9c68;
 const CREATE: u32 = 0x6c5924;
+const CREATE_LOAD: u32 = 0x6c08ac;
+const ASK_LOAD: u32 = 0x6c1444;
 const LOOK: u32 = 0x6c59ac;
 const ATTACH: u32 = 0x6c59ec;
 const STOP: u32 = 0x6c5a54;
@@ -51,14 +69,20 @@ const COMMAND_SENT: u32 = 0x95d404;
 const COMMAND_BEFORE: u32 = 0x95d408;
 const EXPECTED_SEQUENCE: u32 = 0x95d450;
 const RING_COUNT: u32 = 0x9738c0;
+const LOADING: u32 = 0x956774;
+const DIRECTORY: u32 = 0x919b40;
+const DIRECTORY_BYTES: usize = 0xa08;
 const SENT: u32 = 0x4096_d000;
 const RECEIVED: u32 = 0x4096_d820;
 const BUFFER: usize = 0x820;
 
 /// What must be equal after each event, with the bits stock leaves to chance or fills with its own functions' addresses.
-const MEMORY: [(u32, usize); 17] = [(0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
-    (WATCH_STATE, 0x408), (PUBLIC, 0x28), (0x8e1f5c, 0x98), (DESCRIPTION, 0x80), (0x95ca68, 0x80), (0x93ade8, 0x10), (0x955970, 0x54), (BOOT_POWER, 4)];
-const UNSPECIFIED: [(u32, u32); 8] = [(STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0)];
+const MEMORY: [(u32, usize); 22] = [(0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
+    (WATCH_STATE, 0x408), (PUBLIC, 0x28), (0x8e1f5c, 0x98), (DESCRIPTION, 0x80), (0x95ca68, 0x80), (0x93ade8, 0x10), (0x955970, 0x54), (BOOT_POWER, 4),
+    (LOADING + 0xc, 0xc), (LOADING + 0x1c, 8), (LOADING + 0x30, 4), (LOADING + 0x3c, 0x84), (DIRECTORY, DIRECTORY_BYTES)];
+///
+/// The first is what stock notes of answers that failed, byte 1 of answers 4 and 5 among them.
+const UNSPECIFIED: [(u32, u32); 9] = [(WATCH_STATE + 0x3fc, 0xffff_00ff), (STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0)];
 
 const MASK: u32 = 0x42574;
 const UNMASK: u32 = 0x4257c;
@@ -80,7 +104,18 @@ const TICKS_CANCEL: u32 = 0x69b7a4;
 const REGISTER: u32 = 0x64e918;
 const RELEASE: u32 = 0x64eb20;
 const STABILIZER: u32 = 0x6b7850;
-const ACCEPTED: u32 = 0x6c6abc;
+const SLEEP: u32 = 0x7240c8;
+const WAKE: u32 = 0x724144;
+const WAIT: u32 = 0x7243a8;
+const FORGET: u32 = 0x724638;
+const LOG: u32 = 0x726658;
+const REFRESH: u32 = 0x72c844;
+const PREPARE: u32 = 0x772e70;
+const READ_DEFAULT: u32 = 0x6aa1fc;
+const READ_STORED: u32 = 0x6ac16c;
+const READ_DIRECTORY: u32 = 0x6ac1c4;
+/// Our event for a paused watch, where stock sleeps and is woken.
+const PAUSED: u32 = 0x80;
 const NAMED: u32 = 0x6a2cf0;
 const LEVEL: u32 = 0x64982c;
 const PORT_OPEN: u32 = 0x64a65c;
@@ -95,8 +130,8 @@ const TIMER_STOP: u32 = 0x652b90;
 const RESET_PORTS: u32 = 0x6568ec;
 /// Stock's messages to its log, and the reset of all ports. Ours makes neither.
 const UNCOUNTED: [u32; 4] = [0x6b92cc, 0x6bde9c, 0x6be7c8, RESET_PORTS];
-const SERVICES: [u32; 32] = [MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
-    STABILIZER, ACCEPTED, NAMED, LEVEL, PORT_OPEN, PORT_CLOSE, PORT_START, PORT_STOP, PORT_EXCHANGE, TIMER_OPEN, TIMER_CLOSE, TIMER_START, TIMER_STOP];
+const SERVICES: [u32; 41] = [MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
+    STABILIZER, SLEEP, WAKE, WAIT, FORGET, LOG, REFRESH, PREPARE, READ_DEFAULT, READ_STORED, READ_DIRECTORY, NAMED, LEVEL, PORT_OPEN, PORT_CLOSE, PORT_START, PORT_STOP, PORT_EXCHANGE, TIMER_OPEN, TIMER_CLOSE, TIMER_START, TIMER_STOP];
 const TOKEN: u32 = 0x53;
 const PORT: u32 = 0x7001;
 const TIMER: u32 = 0x7002;
@@ -108,6 +143,7 @@ const REMOVAL: u32 = 0x78;
 const WITH_STATUS: u32 = 0x80;
 const WITHOUT: u32 = 0x90;
 const CALLBACK_COUNT: u32 = 0xc0;
+const LOADED: u32 = WITH_STATUS + 5;
 fn callback(number: u32) -> u32 { CALLBACKS + 4 * number }
 /// The bytes stock fills of what it hands a request's callback, as a mask.
 fn handed(number: u32) -> u32 {
@@ -141,6 +177,8 @@ enum Event {
     Task(u32),
     /// A reply that no command waits for is lost: stock answers it from a record it never read.
     Drop,
+    /// The load has waited too long.
+    Expired,
     Exchanged(Vec<u8>),
     Waited,
     /// The end of a tick timer, or an interrupt, by its handle.
@@ -150,7 +188,7 @@ enum Event {
     Request { request: u16, payload: Vec<u32> },
 }
 #[derive(Clone, Copy, Debug, Serialize)]
-struct World { inputs: [u32; 3], fell: bool, accepted: bool, noise: u64 }
+struct World { inputs: [u32; 3], fell: bool, stored: bool, noise: u64 }
 type Step = (Event, World);
 
 #[derive(Clone, Default)]
@@ -195,10 +233,15 @@ struct State {
     queues: BTreeMap<u32, VecDeque<Queued>>,
     /// The registers of a task where it waits for a message.
     tasks: BTreeMap<u32, Vec<u32>>,
-    /// The watch's functions in the order in which they were first seen.
+    /// The watch's and the load's functions in the order in which they were first seen.
     functions: Vec<u32>,
     handles: BTreeMap<u32, u32>,
     next_handle: u32,
+    /// The events the load waits for. None of them for a delay.
+    waits: Option<u32>,
+    events: u32,
+    directory: Vec<u8>,
+    kept: Option<Vec<u8>>,
     created: u32,
     exchanged: u32,
     waited: u32,
@@ -213,13 +256,15 @@ struct State {
 impl State {
     /// The two watches' functions have other addresses and the same order.
     fn named(&mut self, value: u32) -> u32 {
-        if !(WATCH[0].0..WATCH[0].1).contains(&value) { return value; }
+        if !(LOAD[0].0..WATCH[0].1).contains(&value) { return value; }
         let index = self.functions.iter().position(|function| *function == value).unwrap_or_else(|| { self.functions.push(value); self.functions.len() - 1 });
         0xf000_0000 | index as u32
     }
 }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32 }
 /// The CPU drops first: its hooks and mappings point into the other fields.
+/// What the camera starts with.
+struct Start { settings: Settings, powered: bool, directory: Vec<u8>, kept: Option<Vec<u8>> }
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, memory: Vec<u32>, _contexts: Vec<Box<Context>>, _ram: Backing }
 
 unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State, u32) {
@@ -321,7 +366,27 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         }
         COPY => { let moved = bytes(cpu, argument(1)?, argument(2)? as usize)?; cpu.write_memory(u64::from(argument(0)?), &moved)?; return Ok(()); }
         CURRENT_TASK => return answer(state.running),
-        ACCEPTED => return answer(u32::from(state.world.accepted)),
+        LOG => return Ok(()),
+        FORGET => { state.events = 0; return answer(0); }
+        NOTIFY | WAKE if argument(0)? == LOAD_TASK || pc == WAKE => {
+            let bits = if pc == WAKE { PAUSED } else { argument(1)? };
+            state.events |= bits & state.waits.unwrap_or(0);
+            return answer(0);
+        }
+        DELAY | WAIT | SLEEP if state.running == LOAD_TASK => {
+            state.waits = Some(match pc { DELAY => 0, SLEEP => PAUSED, _ => argument(0)? });
+            state.tasks.insert(LOAD_TASK, arm::CORE.iter().map(|register| get(cpu, *register)).collect::<Result<_>>()?);
+            state.finished = true;
+            return cpu.stop();
+        }
+        READ_DIRECTORY => return cpu.write_memory(u64::from(argument(0)?), &state.directory),
+        READ_STORED => {
+            let place = argument(1)?;
+            let profile = state.kept.clone().unwrap_or_else(|| { let mut random = Random(u64::from(place) << 8 | 7); (0..PROFILE_BYTES).map(|_| random.next() as u8).collect() });
+            cpu.write_memory(u64::from(argument(0)?), &profile)?;
+            state.effects.push(Effect::Call { entry: pc, arguments: vec![argument(0)?, place] });
+            return answer(u32::from(!state.world.stored));
+        }
         SETTING => return answer(u32::from(state.settings.read(argument(0)?))),
         OPEN_QUEUE => return answer(0),
         START_TASK => { state.created = words(cpu, argument(0)?, 24)?[4]; return answer(0); }
@@ -341,7 +406,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         SEND => {
             let task = argument(0)?;
             let header = words(cpu, argument(1)?, 12)?;
-            if !matches!(task, LINK_TASK | WATCH_TASK) || header[0] >> 24 != task || header[1] > 0x30 { return Err(format!("posts {header:x?} to {task:#x}")); }
+            if !matches!(task, LINK_TASK | WATCH_TASK | LOAD_TASK) || header[0] >> 24 != task || header[1] > 0x30 { return Err(format!("posts {header:x?} to {task:#x}")); }
             let (request, sender) = (header[0] as u16, (header[0] >> 16) as u8);
             let payload = if header[1] == 0 { Vec::new() } else { bytes(cpu, header[2], header[1] as usize)? };
             let shown: Vec<u32> = payload.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
@@ -380,6 +445,9 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         PORT_OPEN => { put(cpu, argument(2)?, &[PORT])?; 2 }
         TIMER_OPEN => { put(cpu, argument(1)?, &[TIMER])?; 1 }
         LEVEL => 3,
+        READ_DEFAULT => 3,
+        PREPARE => 1,
+        REFRESH => 0,
         PORT_START | KEY | ERROR_EVENT | NOTIFY => 2,
         PORT_CLOSE | PORT_STOP | TIMER_CLOSE | TIMER_STOP | RELEASE | DELAY | TICKS_CANCEL => 1,
         STABILIZER | NAMED => 0,
@@ -394,7 +462,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
 struct Mutation { address: u32, word: u32 }
 type Sections = Vec<(u32, Vec<u8>)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen { effects: Vec<Effect>, changed: Vec<(u32, u32)> }
+struct Seen { effects: Vec<Effect>, changed: Vec<(u32, u32)>, profile: Option<String> }
 
 impl Guest {
     fn open(stock: &[u8], owned: Option<&Sections>, mutation: Option<Mutation>) -> Result<Self> {
@@ -403,13 +471,14 @@ impl Guest {
         let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
         for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let world = World { inputs: [0; 3], fell: false, accepted: false, noise: 1 };
+        cpu.map_zeroed(u64::from(BANK), BANK_BYTES, 7)?;
+        let world = World { inputs: [0; 3], fell: false, stored: true, noise: 1 };
         let state = Box::new(UnsafeCell::new(State { settings: Settings::default(), world, running: 0, delivers: false, queues: BTreeMap::new(), tasks: BTreeMap::new(), functions: Vec::new(), handles: BTreeMap::new(),
-            next_handle: 0x9000, created: 0, exchanged: 0, waited: 0, locked: 0, masked: false, effects: Vec::new(), finished: false, traced: false, executed: BTreeSet::new(), failure: None }));
+            next_handle: 0x9000, waits: None, events: 0, directory: Vec::new(), kept: None, created: 0, exchanged: 0, waited: 0, locked: 0, masked: false, effects: Vec::new(), finished: false, traced: false, executed: BTreeSet::new(), failure: None }));
         let mut contexts: Vec<Box<Context>> = [0, PINS, INTERRUPTS].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         cpu.write_memory(u64::from(IMAGE4), stock)?;
         if let Some(sections) = owned {
-            for (start, end) in LINK.into_iter().chain(WATCH) { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
+            for (start, end) in OWNED.concat() { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
             for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
         }
         let logs = if owned.is_some() { vec![UNCOUNTED[0], RESET_PORTS] } else { UNCOUNTED.to_vec() };
@@ -424,7 +493,7 @@ impl Guest {
             let range = HookRange::Inclusive { begin: u64::from(CALLBACKS), end: u64::from(CALLBACKS + 4 * CALLBACK_COUNT - 1) };
             unsafe { cpu.install_hook(Hook::Instruction { callback: stub, data, range })? };
             if owned.is_some() && mutation.is_none() {
-                for (start, end) in LINK.into_iter().chain(WATCH) { unsafe { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })? }; }
+                for (start, end) in OWNED.concat() { unsafe { cpu.install_hook(Hook::Instruction { callback: trace, data, range: HookRange::Inclusive { begin: u64::from(start), end: u64::from(end - 1) } })? }; }
             }
         }
         if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
@@ -432,14 +501,17 @@ impl Guest {
     }
 
     /// Both tasks run up to their first wait.
-    fn boot(&mut self, settings: &Settings, powered: bool) -> Result<Seen> {
+    fn boot(&mut self, start: &Start) -> Result<Seen> {
         for (address, bytes) in MEMORY { put(&*self.cpu, address, &vec![0; bytes / 4])?; }
         put(&*self.cpu, LINK_STATE, &[1])?;
-        put(&*self.cpu, BOOT_POWER, &[u32::from(powered)])?;
+        put(&*self.cpu, BOOT_POWER, &[u32::from(start.powered)])?;
+        put(&*self.cpu, BANK_POINTER, &[BANK])?;
+        self.cpu.write_memory(u64::from(BANK + PROFILE), &vec![0; PROFILE_BYTES])?;
         put(&*self.cpu, SENT, &vec![0; 2 * BUFFER / 4])?;
         let state = self.state.get_mut();
-        state.world = World { inputs: [0; 3], fell: false, accepted: false, noise: 1 };
-        (state.settings, state.next_handle, state.created, state.exchanged, state.waited) = (settings.clone(), 0x9000, 0, 0, 0);
+        state.world = World { inputs: [0; 3], fell: false, stored: true, noise: 1 };
+        (state.settings, state.next_handle, state.created, state.exchanged, state.waited) = (start.settings.clone(), 0x9000, 0, 0, 0);
+        (state.waits, state.events, state.directory, state.kept) = (None, 0, start.directory.clone(), start.kept.clone());
         state.queues.clear();
         state.tasks.clear();
         state.functions.clear();
@@ -449,8 +521,22 @@ impl Guest {
         let entry = self.state.get_mut().created;
         self.run(entry, &[], WATCH_STACK, WATCH_TASK)?;
         self.run(LINK_ENTRY, &[], LINK_STACK, LINK_TASK)?;
+        self.run(CREATE_LOAD, &[], STACK, OTHER_TASK)?;
+        let entry = self.state.get_mut().created;
+        self.run(entry, &[], LOAD_STACK, LOAD_TASK)?;
         self.memory = vec![0; MEMORY.iter().map(|(_, bytes)| bytes / 4).sum()];
         self.seen()
+    }
+    fn load(&mut self) -> Load {
+        let state = self.state.get_mut();
+        match state.waits {
+            Some(0) => Load::Ready,
+            Some(bits) if state.events & bits != 0 => Load::Ready,
+            Some(PAUSED) => Load::Pausing,
+            Some(_) => Load::Expirable,
+            None if state.queues.get(&LOAD_TASK).is_some_and(|queue| !queue.is_empty()) => Load::Ready,
+            None => Load::Idle,
+        }
     }
     fn word(&self, address: u32) -> Result<u32> { Ok(words(&*self.cpu, address, 4)?[0]) }
 
@@ -488,7 +574,10 @@ impl Guest {
         let addresses = MEMORY.iter().flat_map(|(address, bytes)| (0..*bytes as u32).step_by(4).map(move |at| address + at));
         let changed = addresses.zip(self.memory.iter().zip(&now)).filter(|(_, (before, now))| before != now).map(|(address, (_, now))| (address, *now)).collect();
         self.memory = now;
-        Ok(Seen { effects: self.state.get_mut().effects.clone(), changed })
+        let effects = self.state.get_mut().effects.clone();
+        let loaded = effects.iter().any(|effect| matches!(effect, Effect::Callback { number: LOADED, .. }));
+        let profile = if loaded { Some(sha256(&bytes(&*self.cpu, BANK + PROFILE, PROFILE_BYTES)?)) } else { None };
+        Ok(Seen { effects, changed, profile })
     }
 
     fn step(&mut self, (event, world): &Step) -> Result<Seen> {
@@ -497,10 +586,23 @@ impl Guest {
         state.world = *world;
         match event {
             Event::Task(task) => {
-                state.delivers = true;
                 let registers = state.tasks.remove(task).ok_or("the task does not wait")?;
                 for (register, value) in arm::CORE.iter().zip(&registers) { set(&*self.cpu, *register, *value)?; }
-                self.go(RECEIVE, *task)?;
+                if *task == LOAD_TASK && state.waits.take().is_some() {
+                    state.events = 0;
+                    set(&*self.cpu, arm::CORE[0], 0)?;
+                    self.go(registers[14], *task)?;
+                } else {
+                    state.delivers = true;
+                    self.go(RECEIVE, *task)?;
+                }
+            }
+            Event::Expired => {
+                let registers = state.tasks.remove(&LOAD_TASK).ok_or("the load does not wait")?;
+                (state.waits, state.events) = (None, 0);
+                for (register, value) in arm::CORE.iter().zip(&registers) { set(&*self.cpu, *register, *value)?; }
+                set(&*self.cpu, arm::CORE[0], -50i32 as u32)?;
+                self.go(registers[14], LOAD_TASK)?;
             }
             Event::Drop => { state.queues.entry(LINK_TASK).or_default().pop_front(); }
             Event::Exchanged(bytes) => {
@@ -531,7 +633,7 @@ fn difference(stock: &Seen, owned: &Seen) -> Option<String> {
         let index = stock.effects.iter().zip(&owned.effects).position(|(stock, owned)| stock != owned).unwrap_or(stock.effects.len().min(owned.effects.len()));
         return Some(format!("effect {index}: {:x?}, not {:x?}", owned.effects.get(index), stock.effects.get(index)));
     }
-    if stock.changed == owned.changed { return None; }
+    if stock.changed == owned.changed { return (stock.profile != owned.profile).then(|| "another profile in the bank".into()); }
     let index = stock.changed.iter().zip(&owned.changed).position(|(stock, owned)| stock != owned).unwrap_or(stock.changed.len().min(owned.changed.len()));
     Some(format!("sets {:x?}, not {:x?}", owned.changed.get(index), stock.changed.get(index)))
 }
@@ -548,15 +650,18 @@ const STATUS_COMMAND: u32 = 0x800;
 const OTHER_COMMAND: u32 = 0x980;
 const FAULTS_COMMAND: u32 = 0xfc0;
 const VERDICT_COMMAND: u32 = 0x580;
+/// Of request `0x722e`.
+const PAGES_COMMAND: u32 = 0x3000;
 
-/// The lens: a page asked for with `0xffff` comes with header 0, one confirmed with `0xff00` ends with `0xffff`, and the
-/// camera's own page is taken with `0xff00`. That order is an assumption: no record holds an attach.
-struct Lens { description: Vec<u8>, status: Option<u16>, other: u16, wrong: u64 }
+/// The lens: a page comes with the header the camera sent before, the first with 0, and the camera's own page is taken
+/// with `0xff00`. That order is an assumption: no record holds an attach or a profile.
+struct Lens { description: Vec<u8>, status: Option<u16>, other: u16, wrong: u64, profile_pages: u16, profile: Option<Vec<u8>>, before: Cell<u16> }
 impl Lens {
     fn value(&self, random: &mut Random, number: u32) -> u16 {
         match (number, self.status) {
             (STATUS_COMMAND, Some(status)) => status,
             (OTHER_COMMAND, Some(_)) => self.other,
+            (PAGES_COMMAND, _) => self.profile_pages,
             (_, Some(_)) => 0,
             (FAULTS_COMMAND, None) => if random.one_in(2 * self.wrong) { random.next() as u16 } else { 0 },
             (VERDICT_COMMAND, None) => if random.one_in(2) { random.below(8) as u16 } else { 0 },
@@ -567,7 +672,8 @@ impl Lens {
         if sent.len() != 4 {
             let last = sent.len() - 1;
             let asked = sent[2..last].iter().all(|byte| *byte == 0);
-            let header: u16 = match (asked, u16::from_be_bytes([sent[0], sent[1]])) { (true, 0xffff) => 0, (true, _) => 0xffff, (false, _) => 0xff00 };
+            let word = u16::from_be_bytes([sent[0], sent[1]]);
+            let header = if asked { self.before.replace(if word == 0xff00 { 0 } else { word }) } else { 0xff00 };
             let mut page = vec![0; sent.len()];
             page[..2].copy_from_slice(&header.to_be_bytes());
             for (byte, own) in page[2..last].iter_mut().zip(&self.description) { *byte = *own; }
@@ -602,7 +708,7 @@ const FITTING: [u32; 3] = [1 << 7, 1 << 12, 1 << 8 | 1 << 5];
 fn world(random: &mut Random, wrong: u64) -> World {
     let mut inputs = FITTING;
     if random.one_in(4 * wrong) { inputs[2] = if random.one_in(2) { 1 << 2 | 1 << 5 } else { 0 }; }
-    World { inputs, fell: random.one_in(2), accepted: random.one_in(2), noise: random.next() }
+    World { inputs, fell: random.one_in(2), stored: !random.one_in(4), noise: random.next() }
 }
 fn description(random: &mut Random) -> Vec<u8> {
     let mut page: Vec<u8> = (0..0x80).map(|_| random.next() as u8).collect();
@@ -613,6 +719,20 @@ fn description(random: &mut Random) -> Vec<u8> {
     for (at, letters) in [(9, "L"), (10, "SZP"), (11, "NGS"), (12, "AFW")] { page[at] = if random.one_in(40) { 0x20 } else { random.pick(letters.as_bytes()) }; }
     [page[0x62], page[0x63]] = random.pick(&[[1, 0], [1, 1], [1, 0x10], [2, 0x01], [2, 0x20], [2, 0x30], [2, 0x50], [2, 0x51], [3, 0], [2, 0x33]]);
     page
+}
+/// The first two places hold the lens or not quite.
+fn directory(random: &mut Random, lens: &[u8], settings: &Settings) -> Vec<u8> {
+    let mut directory: Vec<u8> = (0..DIRECTORY_BYTES).map(|_| random.next() as u8).collect();
+    directory[..3].copy_from_slice(&[0, 0, random.pick(&[0, 1, 2, 2])]);
+    directory[4..8].copy_from_slice(&0xabc1_23f9u32.to_le_bytes());
+    for entry in directory[8..].chunks_exact_mut(0x80).take(2) {
+        entry[0x10..0x18].copy_from_slice(&lens[8..16]);
+        entry[0x18..0x22].copy_from_slice(&lens[0x50..0x5a]);
+        entry[0x2a..0x2c].copy_from_slice(&lens[0x5a..0x5c]);
+        entry[0x48..0x4a].copy_from_slice(&[settings.read(0x204), settings.read(0x205)]);
+        if random.one_in(2) { let at = random.pick(&[0x10, 0x1a, 0x2a, 0x48]); entry[at] ^= 1; }
+    }
+    directory
 }
 fn commands(random: &mut Random, room: u32) -> Option<Event> {
     let request = 0x7202 + random.below(0x5b) as u16;
@@ -650,10 +770,16 @@ impl Under {
 
 /// Stock puts a page into the buffer when it is asked for, and a word sent before it takes the first four bytes.
 fn overwritten(effects: &[Effect]) -> bool {
-    effects.iter().any(|effect| matches!(effect, Effect::Sent(bytes) if bytes.len() > 4 && !matches!((bytes[0], bytes[1]), (0xff, 0xff | 0) | (0, 0))))
+    effects.iter().any(|effect| matches!(effect, Effect::Sent(bytes) if bytes.len() > 4 && !matches!(bytes[..4], [0xff, 0xff | 0, ..] | [0, 0, ..] | [0, 1..=128, 0, 0])))
 }
 
-struct Scenario { settings: Settings, powered: bool, boot: Seen, steps: Vec<(Step, Seen)> }
+/// Stock asks for pages whatever count the lens gave.
+fn unbounded(stock: &Guest, effects: &[Effect]) -> Result<bool> {
+    let asks = effects.iter().any(|effect| matches!(effect, Effect::Post { task: LINK_TASK, request: 0x7254, payload, .. } if payload[1] == 11));
+    Ok(asks && !(4..=128).contains(&(stock.word(LOADING + 0x30)? & 0xffff)))
+}
+
+struct Scenario { start: Start, boot: Seen, steps: Vec<(Step, Seen)> }
 
 /// Commands only while the reply queue has room for them. A second stop waits for the first.
 fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
@@ -671,6 +797,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         let state = stock.word(WATCH_STATE)?;
         let count = |stock: &mut Guest, task: u32| stock.state.get_mut().queues.get(&task).map_or(0, VecDeque::len);
         let queued = [count(stock, LINK_TASK), count(stock, WATCH_TASK)];
+        let load = stock.load();
         if stock.word(RING_COUNT)? == 0 && stock.state.get_mut().queues.get(&LINK_TASK).and_then(VecDeque::front).is_some_and(|message| message.request == 0x7251) {
             let step = (Event::Drop, world);
             let seen = stock.step(&step)?;
@@ -678,11 +805,14 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
             continue;
         }
         let event = if let Some(event) = opening.pop_front() { Some(event) } else {
-            match random.below(20) {
+            match random.below(24) {
+                20 | 21 if load == Load::Ready => Some(Event::Task(LOAD_TASK)),
+                22 if load == Load::Idle && random.one_in(if state >= 3 { 1 } else { 20 }) => Some(Event::Enter { entry: ASK_LOAD, arguments: [0, callback(LOADED), 0, 0], data: Vec::new() }),
+                23 if load == Load::Expirable && random.one_in(lens.wrong) => Some(Event::Expired),
                 0..=3 if queued[0] != 0 => Some(Event::Task(LINK_TASK)),
                 4..=7 if queued[1] != 0 => Some(Event::Task(WATCH_TASK)),
                 8..=11 => under.sent.take().map(|sent| lens.answer(&mut random, stock, &sent).map(Event::Exchanged)).transpose()?,
-                12 | 13 => std::mem::take(&mut under.waits).then_some(Event::Waited),
+                12 | 13 if !calm || under.sent.is_none() => std::mem::take(&mut under.waits).then_some(Event::Waited),
                 14 if idle > 3 && !under.ticks.is_empty() => { let handles: Vec<u32> = under.ticks.keys().copied().collect(); Some(under.tick(random.pick(&handles))) }
                 15 | 16 if !under.interrupts.is_empty() => {
                     let (handle, source) = under.interrupts.iter().nth(random.below(under.interrupts.len() as u64) as usize).map(|(handle, source)| (*handle, *source)).ok_or("no interrupt")?;
@@ -707,7 +837,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
                     let order = [interval | interval << 16, random.pick(&[2, 8, 10, 14, 15]), 0, callback(WITHOUT + 1 + place), 0];
                     Some(Event::Enter { entry: ORDER, arguments: [place, DATA, 0, 0], data: order.iter().flat_map(|word: &u32| word.to_le_bytes()).collect() })
                 }
-                19 => {
+                19 if !calm => {
                     let waiting: usize = stock.state.get_mut().queues.get(&LINK_TASK).map_or(0, |queue| queue.iter().filter(|message| message.payload.len() == 0x30).map(|message| usize::from(message.payload[0x2c]) + 1).sum());
                     let room = 8u32.saturating_sub(stock.word(RING_COUNT)? + waiting as u32);
                     if stock.word(LINK_STATE)? == 2 && random.one_in(3) { commands(&mut random, room) } else { None }
@@ -719,15 +849,15 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         idle = 0;
         let step = (event, world);
         let seen = stock.step(&step).map_err(|error| format!("{error} at step {} {:x?}", steps.len(), step.0))?;
-        if overwritten(&seen.effects) { break; }
+        if overwritten(&seen.effects) || unbounded(stock, &seen.effects)? { break; }
         under.note(&seen.effects);
         steps.push((step, seen));
     }
-    Ok(Scenario { settings, powered, boot, steps })
+    Ok(Scenario { start, boot, steps })
 }
 
 fn compare(owned: &mut Guest, scenario: &Scenario) -> Result<Option<(usize, String)>> {
-    match owned.boot(&scenario.settings, scenario.powered) {
+    match owned.boot(&scenario.start) {
         Err(error) => return Ok(Some((0, format!("start: {error}")))),
         Ok(boot) => if let Some(what) = difference(&scenario.boot, &boot) { return Ok(Some((0, format!("start: {what}")))); }
     }
@@ -745,6 +875,7 @@ struct Capture<'a> { ram: &'a [u8] }
 impl Capture<'_> {
     fn bytes(&self, address: u32, count: usize) -> Result<&[u8]> { self.ram.get((address & 0x3fff_ffff) as usize..).and_then(|ram| ram.get(..count)).ok_or("the capture is short".to_string()) }
     fn word(&self, address: u32) -> Result<u32> { Ok(u32::from_le_bytes(self.bytes(address, 4)?.try_into().unwrap())) }
+    fn profile(&self) -> Result<Vec<u8>> { Ok(self.bytes(self.word(BANK_POINTER)? + PROFILE, PROFILE_BYTES)?.to_vec()) }
     fn settings(&self) -> Result<Settings> {
         let bank = self.word(0x96ca50)?;
         let keys = (0..0x300).chain(0x4000..0x4070).chain(0x3e0000..0x3e0100);
@@ -759,30 +890,41 @@ impl Capture<'_> {
     }
 }
 
+/// Where the captured lens's profile comes from in a run.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+enum Source { Store, Lens }
+
+/// What the load is at. Stock's wait for a paused watch has no end of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load { Idle, Ready, Pausing, Expirable }
+
 #[derive(Serialize)]
-struct Recorded { steps: usize, wire_words: usize, recorded_words: usize, recorded_words_found_at: Option<usize>, memory_unlike_the_capture: Vec<String>, watch_state: u32, difference: Option<(usize, String)> }
+struct Recorded { from: Source, prepared: Vec<u32>, profile_like_the_capture: bool, steps: usize, wire_words: usize, recorded_words: usize, recorded_words_found_at: Option<usize>, memory_unlike_the_capture: Vec<String>, watch_state: u32, difference: Option<(usize, String)> }
 
 /// The camera of the capture attaches its lens and polls it: tasks first, then the wire, and a tick only when nothing else is under way.
-fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>) -> Result<Recorded> {
+fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: Source) -> Result<Recorded> {
     let mut random = Random(1);
     let recorded_words = capture.words()?;
     let said = |command: u32| recorded_words.iter().find(|word| **word & (NUMBER | 0x8000) == command && **word >> 16 != 0).map(|word| (word >> 16) as u16).ok_or(format!("the capture answers no {command:#x}"));
-    let lens = Lens { description: capture.bytes(DESCRIPTION, 0x80)?.to_vec(), status: Some(said(STATUS_COMMAND)?), other: said(OTHER_COMMAND)?, wrong: 1 << 60 };
-    let settings = capture.settings()?;
-    let boot = stock.boot(&settings, false)?;
-    let mut scenario = Scenario { settings, powered: false, boot, steps: Vec::new() };
+    let lens = Lens { description: capture.bytes(DESCRIPTION, 0x80)?.to_vec(), status: Some(said(STATUS_COMMAND)?), other: said(OTHER_COMMAND)?, wrong: 1 << 60, profile_pages: TABLE_PAGES + 4, profile: Some(capture.profile()?), before: Cell::new(0) };
+    let mut directory = capture.bytes(DIRECTORY, DIRECTORY_BYTES)?.to_vec();
+    if from == Source::Lens { directory[2] = 0; }
+    let start = Start { settings: capture.settings()?, powered: false, directory, kept: Some(capture.profile()?) };
+    let boot = stock.boot(&start)?;
+    let mut scenario = Scenario { start, boot, steps: Vec::new() };
     let mut opening = VecDeque::from([Event::Enter { entry: LOOK, arguments: [1, 0, 0, 0], data: Vec::new() }, Event::Task(WATCH_TASK),
         Event::Enter { entry: ATTACH, arguments: [callback(WITH_STATUS + 1), 0, 1, 0], data: Vec::new() }]);
     let mut under = Under::default();
     let mut wire = Vec::new();
     let (mut ordered, mut ticks) = (false, 0);
-    let world = World { inputs: FITTING, fell: false, accepted: false, noise: 1 };
+    let world = World { inputs: FITTING, fell: false, stored: true, noise: 1 };
     loop {
         let mut now = world;
         let waits = |guest: &mut Guest, task: u32| guest.state.get_mut().queues.get(&task).is_some_and(|queue| !queue.is_empty());
         let event = if let Some(event) = opening.pop_front() { event }
             else if waits(stock, LINK_TASK) { Event::Task(LINK_TASK) }
             else if waits(stock, WATCH_TASK) { Event::Task(WATCH_TASK) }
+            else if stock.load() == Load::Ready { Event::Task(LOAD_TASK) }
             else if let Some((handle, source)) = under.interrupts.iter().find(|(_, source)| **source != REMOVAL).map(|(handle, source)| (*handle, *source)) {
                 if source == 0x75 { now.inputs[0] &= !(1 << 7); }
                 under.interrupts.remove(&handle);
@@ -800,6 +942,7 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>) -> Resu
                 let mut payload = vec![0; 12];
                 [payload[0], payload[1], payload[11]] = [callback(0x0c), STATUS_COMMAND, 1];
                 opening.push_back(Event::Request { request: 0x720c, payload });
+                opening.push_back(Event::Enter { entry: ASK_LOAD, arguments: [0, callback(LOADED), 0, 0], data: Vec::new() });
                 for place in 0..33 {
                     let order = capture.bytes(VALUES + 20 * place, 20)?;
                     if order[4..8] != [0; 4] {
@@ -825,38 +968,44 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>) -> Resu
     if std::env::var_os("SHOW").is_some() { eprintln!("{:08x?}\n{:08x?}", &wire[wire.len() - 96..], recorded_words); }
     let mut unlike = Vec::new();
     for (name, address, count) in [("camera page", 0x8e1f60, 0x80), ("description", DESCRIPTION, 0x80), ("class", 0x93ade8, 0x10), ("last lens", 0x955970, 0x54), ("status", STATUS, 0x3c), ("questions under way", WATCH_STATE + 0x304, 0x84),
-        ("version verdict", WATCH_STATE + 0x3f2, 6), ("result", PUBLIC + 8, 4), ("waits and known commands", 0x91a584, 0x60), ("supported commands", 0x91a674, 0x48)] {
+        ("version verdict", WATCH_STATE + 0x3f2, 6), ("result", PUBLIC + 8, 4), ("waits and known commands", 0x91a584, 0x60), ("supported commands", 0x91a674, 0x48), ("load", LOADING + 0x3c, 0x84), ("directory", DIRECTORY, DIRECTORY_BYTES)] {
         let ours = bytes(&*stock.cpu, address, count)?;
         let theirs = capture.bytes(address, count)?;
         let wrong: Vec<String> = ours.iter().zip(theirs).enumerate().filter(|(_, (ours, theirs))| ours != theirs).map(|(at, (ours, theirs))| format!("+{at:#x} {ours:02x} not {theirs:02x}")).take(6).collect();
         if !wrong.is_empty() { unlike.push(format!("{name}: {}", wrong.join(", "))); }
     }
+    let pages = if from == Source::Store { PROFILE_BYTES } else { 0x2000 + usize::from(TABLE_PAGES) * PAGE };
+    let profile_like_the_capture = bytes(&*stock.cpu, BANK + PROFILE, pages)? == capture.profile()?[..pages];
+    let prepared = scenario.steps.iter().flat_map(|(_, seen)| &seen.effects).filter_map(|effect| match effect { Effect::Call { entry: PREPARE, arguments } => Some(arguments[0]), _ => None }).collect();
     let difference = compare(owned, &scenario)?;
-    Ok(Recorded { steps: scenario.steps.len(), wire_words: wire.len(), recorded_words: recorded_words.len(), recorded_words_found_at: found, memory_unlike_the_capture: unlike, watch_state: stock.word(WATCH_STATE)?, difference })
+    Ok(Recorded { from, prepared, profile_like_the_capture, steps: scenario.steps.len(), wire_words: wire.len(), recorded_words: recorded_words.len(), recorded_words_found_at: found, memory_unlike_the_capture: unlike, watch_state: stock.word(WATCH_STATE)?, difference })
 }
 
 #[derive(Serialize)]
 struct Failure { seed: u64, step: usize, what: String, event: String, before: Vec<String> }
 #[derive(Default, Serialize)]
 struct Report {
-    image4: String, link: String, watch: String, scenarios: usize, events: usize, effects: usize, sent_words: usize, sent_pages: usize,
+    image4: String, link: String, watch: String, load: String, asked_by: String, scenarios: usize, events: usize, effects: usize, sent_words: usize, sent_pages: usize,
     /// Events by the watch's state after them, and the requests between the two units.
-    states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize,
-    recorded: Option<Recorded>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
+    states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize, loads: BTreeMap<String, usize>,
+    recorded: Vec<Recorded>, not_done: Vec<&'static str>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
 }
 const SCENARIOS: u64 = 400;
-const EVENTS: usize = 1500;
+const EVENTS: usize = 2500;
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [image4, link, watch, captured, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let [image4, link, watch, load, requests, captured, output] = arguments.as_slice() else { return Err(USAGE.into()) };
     let stock = read(&PathBuf::from(image4))?;
-    let (link, watch) = (read(&PathBuf::from(link))?, read(&PathBuf::from(watch))?);
-    let owned_sections: Sections = [sections(&link, &LINK)?, sections(&watch, &WATCH)?].concat();
-    let mut report = Report { image4: sha256(&stock), link: sha256(&link), watch: sha256(&watch), scenarios: SCENARIOS as usize, ..Report::default() };
+    let [link, watch, load, requests] = [link, watch, load, requests].map(|path| read(&PathBuf::from(path)));
+    let (link, watch, load, requests) = (link?, watch?, load?, requests?);
+    let owned_sections: Sections = [sections(&link, &LINK)?, sections(&watch, &WATCH)?, sections(&load, &LOAD)?, sections(&requests, &REQUESTS)?].concat();
+    let mut report = Report { image4: sha256(&stock), link: sha256(&link), watch: sha256(&watch), load: sha256(&load), asked_by: sha256(&requests), scenarios: SCENARIOS as usize, ..Report::default() };
 
     let ram = read(&PathBuf::from(captured))?;
-    report.recorded = Some(recorded(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &Capture { ram: &ram })?);
+    for from in [Source::Store, Source::Lens] {
+        report.recorded.push(recorded(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &Capture { ram: &ram }, from)?);
+    }
     drop(ram);
 
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
@@ -884,6 +1033,10 @@ fn report() -> Result<bool> {
             for effect in &seen.effects {
                 match effect {
                     Effect::Post { task: LINK_TASK, request, .. } => *report.requests.entry(format!("{request:x}")).or_default() += 1,
+                    Effect::Call { entry: PREPARE, arguments } => *report.loads.entry(format!("prepared {}", arguments[0])).or_default() += 1,
+                    Effect::Call { entry: READ_DEFAULT, arguments } if arguments[0] == 1 => *report.loads.entry("default".into()).or_default() += 1,
+                    Effect::Call { entry: READ_STORED, .. } => *report.loads.entry("stored".into()).or_default() += 1,
+                    Effect::Callback { number: LOADED, .. } => *report.loads.entry("done".into()).or_default() += 1,
                     Effect::Sent(bytes) => if bytes.len() == 4 { report.sent_words += 1 } else { report.sent_pages += 1 },
                     Effect::Call { entry: KEY, arguments } if arguments[0] == 0x420 => report.attached += 1,
                     _ => {}

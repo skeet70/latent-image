@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/stock.rs",
+      "reason": "Stock's memory of the load, the lens's description, the answers of the link and the watch, the flash memory and the kernel, and the entries stock calls."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

@@ -1,0 +1,123 @@
+{
+  "unit": "lens_requests",
+  "summary": "The questions and orders to the lens, over stock's builders.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lens_requests-01",
+      "shim": "The entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "the lens watch, the lens data, the stabilizer's and stock's lens control",
+      "owned": "no",
+      "removal": "the callers use the typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_requests:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_lens_ask_7200",
+            "xm1_lens_ask_7201",
+            "xm1_lens_ask_7202",
+            "xm1_lens_ask_7205",
+            "xm1_lens_ask_7206",
+            "xm1_lens_ask_7207",
+            "xm1_lens_ask_7208",
+            "xm1_lens_ask_7209",
+            "xm1_lens_ask_720c",
+            "xm1_lens_ask_720d",
+            "xm1_lens_ask_720e",
+            "xm1_lens_ask_720f",
+            "xm1_lens_ask_7210",
+            "xm1_lens_ask_7211",
+            "xm1_lens_ask_7212",
+            "xm1_lens_ask_7214",
+            "xm1_lens_ask_7215",
+            "xm1_lens_ask_7216",
+            "xm1_lens_ask_7217",
+            "xm1_lens_ask_7218",
+            "xm1_lens_ask_721a",
+            "xm1_lens_ask_721d",
+            "xm1_lens_ask_721e",
+            "xm1_lens_ask_721f",
+            "xm1_lens_ask_7221",
+            "xm1_lens_ask_7222",
+            "xm1_lens_ask_7228",
+            "xm1_lens_ask_7229",
+            "xm1_lens_ask_722a",
+            "xm1_lens_ask_722b",
+            "xm1_lens_ask_722d",
+            "xm1_lens_ask_722e",
+            "xm1_lens_ask_723a",
+            "xm1_lens_ask_7240",
+            "xm1_lens_ask_7241",
+            "xm1_lens_ask_7242",
+            "xm1_lens_ask_7246",
+            "xm1_lens_ask_7252",
+            "xm1_lens_ask_7254",
+            "xm1_lens_ask_725c"
+          ],
+          "contract": "replacement/lens_requests/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_requests-02",
+      "shim": "Kernel services and the lens's version in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "current_task 0x723cb8, send 0x72503c, program_version 0x6c6744",
+      "owned": "partly",
+      "removal": "the unit links the kernel crate and the lens's status readers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_requests:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_current_task",
+            "xm1_lens_program_version",
+            "xm1_lens_send"
+          ],
+          "contract": "replacement/lens_requests/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_requests-03",
+      "shim": "`Moves` in the lens watch's memory",
+      "kind": "guest-memory layout view",
+      "other_side": "the lens watch, which clears it at its start",
+      "owned": "partly",
+      "removal": "the unit has storage of its own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_requests:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_moves"
+          ],
+          "contract": "replacement/lens_requests/in-place.ld",
+          "requirement": "Twelve bytes of the watch's structure that nothing else uses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

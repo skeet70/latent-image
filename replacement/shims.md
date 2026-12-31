@@ -104,6 +104,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
 | `//replacement/lens_link:in-place-image` | Production | lens_link | 4 | reported |
 | `//replacement/lens_power:compare-image` | Qualification | lens_power | 1 | reported |
+| `//replacement/lens_data:in-place-image` | Production | lens_data | 5 | reported |
+| `//replacement/lens_requests:in-place-image` | Production | lens_requests | 3 | reported |
 | `//replacement/lens_watch:in-place-image` | Production | lens_watch | 5 | reported |
 
 ## Nonlinked and frozen references
@@ -631,6 +633,20 @@ Classification: `linked`. [Declarations](kernel_install/shims.json).
 | `xm1_kernel_cache` retained service | trampoline into retained stock | the stock cache-maintenance helper | no | cache maintenance is owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
 
+## lens_data
+
+The task that brings a lens's correction profile into the settings bank, over stock's bodies and in stock's memory.
+
+Classification: `linked`. [Declarations](lens_data/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's task start, the start of the camera, the lens watch and the readers of a lens's name | no | the callers use the unit's typed interface | required | unestablished | `//replacement/lens_data:in-place-image` (Export, 6 symbols, 0 definite references) |
+| Kernel, copy and settings services in `src/stock.rs` | trampoline into retained stock | copy 0x4357c, enter_critical 0x7235d8, leave_critical 0x7236b0, current_task 0x723cb8, delay 0x723ce8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, open_queue 0x724cdc, send 0x72503c, receive 0x725318, start_task 0x725dd8, setting 0x69f8fc, settings_address 0x6a0010 | partly | the unit links the kernel and settings crates | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 14 symbols, 0 definite references) |
+| The questions to the link and the watch in `src/stock.rs` | trampoline into retained stock | ask_page 0x6ba3d8, ask_page_count 0x6bbdc0, pause_polling 0x6c5a7c, resume_polling 0x6c5aa4, use_new_tables 0x6c5b20 | partly | the link and the watch take typed requests from the load | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+| The flash memory and the calibration in `src/stock.rs` | trampoline into retained stock | read_default_profile 0x6aa1fc, read_stored_profile 0x6ac16c, read_directory 0x6ac1c4, refresh_calibration 0x72c844, prepare_calibration 0x772e70 | partly | the unit links the storage and calibration crates | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+| `Loading`, `Directory` and `Public` over stock's memory | guest-memory layout view | the lens watch, and stock's lens service | partly | the unit has storage of its own and reads the watch by its interface | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+
 ## lens_link
 
 The task, driver and pin of the serial link to the lens over stock's bodies, in stock's memory.
@@ -653,6 +669,18 @@ Classification: `linked`. [Declarations](lens_power/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Interrupt mask and delay in `src/stock.rs` | trampoline into retained stock | mask 0x42574 and 0x4257c, delay 0x723ce8 | partly | the comparison image goes when stock no longer switches the supply | required | unestablished | `//replacement/lens_power:compare-image` (Import, 3 symbols, 0 definite references) |
+
+## lens_requests
+
+The questions and orders to the lens, over stock's builders.
+
+Classification: `linked`. [Declarations](lens_requests/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | the lens watch, the lens data, the stabilizer's and stock's lens control | no | the callers use the typed requests | required | unestablished | `//replacement/lens_requests:in-place-image` (Export, 40 symbols, 0 definite references) |
+| Kernel services and the lens's version in `src/stock.rs` | trampoline into retained stock | current_task 0x723cb8, send 0x72503c, program_version 0x6c6744 | partly | the unit links the kernel crate and the lens's status readers are owned | required | unestablished | `//replacement/lens_requests:in-place-image` (Import, 3 symbols, 0 definite references) |
+| `Moves` in the lens watch's memory | guest-memory layout view | the lens watch, which clears it at its start | partly | the unit has storage of its own | required | unestablished | `//replacement/lens_requests:in-place-image` (Import, 1 symbols, 0 definite references) |
 
 ## lens_transport
 

@@ -3033,6 +3033,69 @@
       "expected_sha256": "23b535aea7ca3ea57ad5304b7f6dee34c1cb0c2c823ecf18bdcfaad1bc98b0cf"
     },
     {
+      "id": "//replacement/lens_data:in-place-image",
+      "elf": "replacement/lens_data/in-place-image.elf",
+      "units": [
+        "lens_data"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_data/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_page_count",
+        "xm1_lens_copy",
+        "xm1_lens_current_task",
+        "xm1_lens_data_directory",
+        "xm1_lens_data_loading",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_forget_events",
+        "xm1_lens_leave_critical",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_pause_polling",
+        "xm1_lens_prepare_calibration",
+        "xm1_lens_profile_unreadable",
+        "xm1_lens_public",
+        "xm1_lens_read_default_profile",
+        "xm1_lens_read_directory",
+        "xm1_lens_read_stored_profile",
+        "xm1_lens_receive",
+        "xm1_lens_refresh_calibration",
+        "xm1_lens_resume_polling",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_settings_address",
+        "xm1_lens_start_task",
+        "xm1_lens_use_new_tables",
+        "xm1_lens_wait_events"
+      ],
+      "expected_sha256": "4ae22b10cecb6aa3b0cd73a598613a185bf6baf26095877070ae3e8cdb40be37"
+    },
+    {
+      "id": "//replacement/lens_requests:in-place-image",
+      "elf": "replacement/lens_requests/in-place-image.elf",
+      "units": [
+        "lens_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_requests/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_current_task",
+        "xm1_lens_moves",
+        "xm1_lens_program_version",
+        "xm1_lens_send"
+      ],
+      "expected_sha256": "eee6ab8bff7252d21da177f5f17125e13fbb75acc79ca13b333cd92636cccbfe"
+    },
+    {
       "id": "//replacement/lens_watch:in-place-image",
       "elf": "replacement/lens_watch/in-place-image.elf",
       "units": [
