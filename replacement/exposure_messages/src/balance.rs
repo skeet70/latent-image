@@ -1,6 +1,6 @@
 //! Message `0x3c10`, a shot's white balance from 64 parts of the frame, and with flash the way from there to the flash's own
 //! weights. Live view's `0x3d02` runs the same steps.
-use crate::{colour::{Colours, Weights}, levels::{hundredth, Scale, Table}, settings::{ramp, Setting}};
+use crate::{colour::Weights, levels::{hundredth, Scale, Table}, settings::{ramp, Setting}};
 use core::num::NonZeroU64;
 use xm1_saclac_imaging::capture::{gains::{blend_ramp, GainClass, GainRequest}, ports::Adjustments, AdjustmentKey};
 
@@ -353,7 +353,7 @@ pub trait Stock: Scale {
 
 fn of(weights: Weights) -> [u16; 3] { [weights.green, weights.red, weights.blue] }
 
-/// Stock's routine for a divisor of 0 answers the largest number, and 0 for 0.
+/// Stock stops the camera at a divisor of 0.
 fn divided(dividend: u32, divisor: u32) -> u32 { dividend.checked_div(divisor).unwrap_or(if dividend == 0 { 0 } else { u32::MAX }) }
 
 /// `share` of the way from `from` to `to`, in 1/128.
@@ -418,7 +418,7 @@ impl Question {
             (Light::Second, false) => 0x1_b000,
         };
         let [first, last] = [0, 5].map(|at| 2 * u16::from(scale.setting(self.bounds().plus(at))));
-        Daylight { curve: Curve(Setting(curve)), lower: Curve(Setting(curve + 0x200)), first, last }
+        Daylight { curve: Curve(scale.settings_from(Setting(curve))), lower: Curve(scale.settings_from(Setting(curve + 0x200))), first, last }
     }
 
     /// Weights by place, three by three: red, then blue (`0xfde82c`).
@@ -634,10 +634,10 @@ impl Request {
 
 /// Blue by red, a byte each.
 #[derive(Clone, Copy)]
-struct Curve(Setting);
+struct Curve(Table);
 
 impl Curve {
-    fn at(self, red: u16, scale: &impl Scale) -> u16 { u16::from(scale.setting(self.0.plus(u32::from(red)))) }
+    fn at(self, red: u16, scale: &impl Scale) -> u16 { u16::from(scale.byte(self.0, u32::from(red))) }
 }
 
 struct Daylight { curve: Curve, lower: Curve, first: u16, last: u16 }
@@ -650,40 +650,38 @@ fn apart(at: u16, blue: u16, of: Tint) -> u32 {
 impl Daylight {
     /// The red up from the tint's whose point of `curve` is nearest, while the curve is not below the tint: `0xfe3d70`.
     fn up(&self, curve: Curve, tint: Tint, scale: &impl Scale) -> Option<u16> {
-        let mut blue = curve.at(tint.red, scale);
-        if tint.red > self.last || blue < tint.blue { return None; }
-        let (mut nearest, mut least) = (tint.red, u32::MAX);
-        for red in tint.red..=self.last {
-            if red != tint.red { blue = curve.at(red, scale); if blue < tint.blue { break; } }
-            let distance = apart(red, blue, tint);
-            if distance < least { (nearest, least) = (red, distance); }
-        }
-        Some(nearest)
+        if tint.red > self.last { return None; }
+        nearest(tint, u32::from(tint.red)..u32::from(self.last) + 1, |red| Some(curve.at(red, scale)).filter(|blue| tint.blue <= *blue))
     }
 
     /// Down from the tint's red, while the curve is not above the tint.
     fn down(&self, tint: Tint, scale: &impl Scale) -> Option<u16> {
         if tint.red < self.first { return None; }
-        let (mut nearest, mut least) = (tint.red, u32::MAX);
-        for red in (self.first..=tint.red).rev() {
-            let blue = self.curve.at(red, scale);
-            if tint.blue < blue { break; }
-            let distance = apart(red, blue, tint);
-            if distance < least { (nearest, least) = (red, distance); }
-        }
-        Some(nearest)
+        nearest(tint, (u32::from(self.first)..u32::from(tint.red) + 1).rev(), |red| Some(self.curve.at(red, scale)).filter(|blue| *blue <= tint.blue)).or(Some(tint.red))
     }
 
     /// The red down from the tint's whose blue on the curve comes closest to it, up to where it moves away: `0xfe3df0`.
     fn level_with(&self, tint: Tint, scale: &impl Scale) -> u16 {
         let (mut nearest, mut least) = (tint.red, u16::MAX);
         if tint.red < self.first { return nearest; }
-        for red in (self.first..=tint.red).rev() {
-            let distance = self.curve.at(red, scale).abs_diff(tint.blue);
-            if distance < least { (nearest, least) = (red, distance); } else if distance != least { break; }
+        for red in (u32::from(self.first)..u32::from(tint.red) + 1).rev() {
+            let distance = self.curve.at(red as u16, scale).abs_diff(tint.blue);
+            if distance < least { (nearest, least) = (red as u16, distance); } else if distance != least { break; }
         }
         nearest
     }
+}
+
+/// The red whose point is nearest to `tint`, up to where `blue` ends. None if it ends at once.
+fn nearest(tint: Tint, reds: impl Iterator<Item = u32>, blue: impl Fn(u16) -> Option<u16>) -> Option<u16> {
+    let (mut nearest, mut least) = (None, u32::MAX);
+    for red in reds {
+        let Some(blue) = blue(red as u16) else { break };
+        let [across, along] = [(red as i32).wrapping_sub(i32::from(tint.red)), i32::from(blue) - i32::from(tint.blue)];
+        let distance = across.wrapping_mul(across).wrapping_add(along.wrapping_mul(along)) as u32;
+        if nearest.is_none() || distance < least { (nearest, least) = (Some(red as u16), distance); }
+    }
+    nearest
 }
 
 impl Parts {
@@ -793,6 +791,12 @@ fn rising(first: Setting, level: i16, scale: &impl Scale) -> u8 {
 /// Four cells of the marks' grid by part.
 const MARKED: Table = Table(0xfe_68ec);
 
+/// `0xfa6cb0` for the brightness alone.
+fn brightness([red, green, blue, other_green]: [u32; 4], weights: &Weights) -> u64 {
+    let share = |amount: u32, weight: u16| u64::from(amount) * u64::from(weight);
+    (share(red, weights.red).wrapping_mul(3) >> 8).wrapping_add(share(other_green.wrapping_add(green), weights.green).wrapping_mul(3) >> 8).wrapping_add(share(blue, weights.blue) >> 8)
+}
+
 impl Work {
     /// Each part's amounts, level, weight and place, and the whole frame's level: `0xfe4340`.
     pub fn measure(&mut self, question: &Question, stock: &impl Stock) {
@@ -813,13 +817,14 @@ impl Work {
         let (mut sum, mut whole) = (0u64, 0u64);
         for at in 0..PARTS {
             let first = (at >> 3) as u8 * 32 + (at & 7) as u8 * 2;
-            let (mut light, mut own) = (0u64, [0u32; 4]);
-            for cell in [first, first + 1, first + 16, first + 17] {
-                let cell = stock.cell(question.statistics, cell);
-                let [red, green, blue, other_green] = cell;
-                let [brightness, ..] = Colours { red: u64::from(red), green: u64::from(other_green.wrapping_add(green)), blue: u64::from(blue) }.weighted(&grey);
-                light = light.wrapping_add(brightness);
-                for ((sum, amount), weight) in own.iter_mut().zip(cell).zip([weights.red, weights.green, weights.blue, weights.green]) { *sum = sum.wrapping_add((u64::from(amount) * u64::from(weight) >> 8) as u32); }
+            let mut light = 0u64;
+            let (mut red, mut green, mut blue, mut other_green) = (0u32, 0u32, 0u32, 0u32);
+            let share = |amount: u32, weight: u16| (u64::from(amount) * u64::from(weight) >> 8) as u32;
+            for cell in [0, 1, 16, 17] {
+                let own = stock.cell(question.statistics, first + cell);
+                light = light.wrapping_add(brightness(own, &grey));
+                let [r, g, b, h] = own;
+                (red, green, blue, other_green) = (red.wrapping_add(share(r, weights.red)), green.wrapping_add(share(g, weights.green)), blue.wrapping_add(share(b, weights.blue)), other_green.wrapping_add(share(h, weights.green)));
             }
             if !live {
                 let share = if even { 1 } else { u64::from(stock.setting(Setting(0x7c62 + u32::from(stock.byte(PLACES, at as u32))))) };
@@ -827,9 +832,9 @@ impl Work {
             }
             let level = i32::from(stock.relative(light, reference));
             let level = if level < -low { -low } else { level.min(high) } as u16;
-            let own = own.map(|amount| divided(amount, unit));
-            for (amounts, own) in self.amounts.iter_mut().zip(own) { if let Some(amount) = amounts.get_mut(at) { *amount = own; } }
-            let [red, green, blue, other_green] = own;
+            let (red, green, blue, other_green) = (divided(red, unit), divided(green, unit), divided(blue, unit), divided(other_green, unit));
+            let [reds, greens, blues, other_greens] = &mut self.amounts;
+            (reds[at], greens[at], blues[at], other_greens[at]) = (red, green, blue, other_green);
             let green = other_green.wrapping_add(green) >> 1;
             let Some(part) = self.parts.parts.get_mut(at) else { continue };
             part.level = level.wrapping_add(self.origin);
@@ -864,7 +869,7 @@ impl Work {
                 continue;
             }
             if drawing.applies != 0 && question.marks_of(at, stock) >= stock.setting(Setting(0x805c)) {
-                let share = ramp(apart(tint.red, tint.blue, drawing.to) as i32, (i32::from(drawing.near), i32::from(drawing.most)), (i32::from(drawing.near.wrapping_add(drawing.width)), 0)) as u8;
+                let share = ramp((apart(tint.red, tint.blue, drawing.to) & 0xffff) as i32, (i32::from(drawing.near), i32::from(drawing.most)), (i32::from(drawing.near.wrapping_add(drawing.width)), 0)) as u8;
                 part.drawn_to_curve = if share == 0 { 2 } else { 1 };
                 let red = daylight.up(daylight.curve, tint, stock).unwrap_or(tint.red);
                 part.moved = Tint { red: mixed(red, tint.red, u16::from(share)), blue: mixed(daylight.curve.at(red, stock), tint.blue, u16::from(share)) };
@@ -884,8 +889,11 @@ impl Work {
         let follows = program.is_on(Setting(0x8068), false, stock);
         self.follows = u32::from(follows);
         let level = self.level as i16;
-        let [weights, draws] = [0x806e, 0x809f].map(|first| (core::array::from_fn::<u32, 8, _>(|at| u32::from(stock.word(Setting(first + 2 * at as u32)).wrapping_shl(1))), Setting(first + 0x10)));
-        let value = |(places, values): &([u32; 8], Setting), place: u32| along(places, place, 0xffff, |at| u32::from(by_level(values.plus(4 * at as u32), level, stock))) as u16;
+        let [weights, draws] = [0x806e, 0x809f].map(|first| (
+            core::array::from_fn::<u32, 8, _>(|at| u32::from(stock.word(Setting(first + 2 * at as u32)).wrapping_shl(1))),
+            core::array::from_fn::<u16, 8, _>(|at| by_level(Setting(first + 0x10 + 4 * at as u32), level, stock)),
+        ));
+        let value = |(places, values): &([u32; 8], [u16; 8]), place: u32| along(places, place, 0xffff, |at| values.get(at).copied().map_or(0, u32::from)) as u16;
         for part in &mut self.parts.parts {
             let tint = part.moved;
             if part.side != Side::WITHIN { (part.draw, part.by_curve, part.drawn) = (0, 0, tint); continue; }
@@ -988,9 +996,10 @@ impl Work {
         let level = self.level as i16;
         let [near, far] = [0, 1].map(|at| match stock.setting(Setting(question.by_kind([0x7e52, 0x8450, 0x8456]) + at)) { 0 => question.class(Use::Result, stock), number => class(number) }).map(|class| of(stock.weights(class, question.column)));
         self.mix.by_level = by_level(Setting(if question.is_custom() { 0x7e59 } else { question.by_kind([0x7e55, 0x8452, 0x8458]) }), level, stock);
-        let own = [1, 2].map(|colour: usize| mixed(near[colour], far[colour], self.mix.by_level));
-        let [_, first, second] = &mut self.result;
-        for ((result, own), share) in [first, second].into_iter().zip(own).zip([red, blue]) { *result = result.wrapping_add(share_of(i32::from(own.wrapping_sub(*result) as i16), u16::from(share))); }
+        for (((result, near), far), share) in self.result.iter_mut().zip(near).zip(far).skip(1).zip([red, blue]) {
+            let own = mixed(near, far, self.mix.by_level);
+            *result = result.wrapping_add(share_of(i32::from(own.wrapping_sub(*result) as i16), u16::from(share)));
+        }
 
         let last = of(stock.weights(GainClass(question.by_kind([2, 0x2a, 0x34])), question.column));
         let share = by_level(Setting(if question.is_custom() { 0x7e62 } else { 0x7e5e }), level, stock);

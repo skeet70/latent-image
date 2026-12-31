@@ -3,6 +3,7 @@
 ENTRY(xm1_exposure_correction_message)
 
 xm1_stock_setting = 0x69f8fc;
+xm1_stock_settings_from = 0x6a0010;
 xm1_stock_amount = 0xee9ab0;
 xm1_stock_mean_level = 0xee9a44;
 xm1_stock_short_mean_level = 0xee9a78;

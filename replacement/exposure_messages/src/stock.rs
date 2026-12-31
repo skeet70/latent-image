@@ -14,6 +14,7 @@ extern "C" {
     fn xm1_stock_level(value: u32, reference: u32) -> i32;
     fn xm1_stock_long_level(value: u64, reference: u64) -> i32;
     fn xm1_stock_setting(setting: Setting) -> u8;
+    fn xm1_stock_settings_from(first: Setting) -> Table;
     fn xm1_stock_setting_word(setting: Setting) -> u16;
     fn xm1_stock_tone_curve(number: u32, curve: *mut u32);
     fn xm1_stock_profile_level(profile: u32) -> i32;
@@ -159,7 +160,7 @@ pub extern "C" fn xm1_white_balance_message() {
 /// What stock's scale leaves out of an amount's level.
 const OFFSET: i32 = 0x298;
 
-struct Levels;
+pub struct Levels;
 
 impl Settings for Levels {
     fn setting(&self, setting: Setting) -> u8 { unsafe { xm1_stock_setting(setting) } }
@@ -175,6 +176,7 @@ impl Scale for Levels {
     #[inline(always)]
     fn half(&self, table: Table, index: u32) -> u16 { unsafe { read_volatile((table.0 + 2 * index) as *const u16) } }
     fn standard_film(&self) -> i16 { unsafe { xm1_stock_profile_level(3) as i16 } }
+    fn settings_from(&self, first: Setting) -> Table { unsafe { xm1_stock_settings_from(first) } }
 }
 
 #[repr(C)]

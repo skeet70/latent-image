@@ -1,5 +1,5 @@
 //! Levels, in hundredths of a stop, and the amounts of light they stand for.
-use crate::settings::Settings;
+use crate::settings::{Setting, Settings};
 
 pub const CELLS: usize = 256;
 pub type Grid = [i16; CELLS];
@@ -21,6 +21,8 @@ pub trait Scale: Settings {
     fn short_level(&self, amount: u32) -> i16;
     /// The level between two amounts.
     fn between(&self, value: u32, reference: u32) -> i16;
+    /// Where the settings from this one on lie.
+    fn settings_from(&self, first: Setting) -> Table;
     fn byte(&self, table: Table, index: u32) -> u8;
     fn half(&self, table: Table, index: u32) -> u16;
     /// The film's level at stock's third sensitivity.
