@@ -23,6 +23,10 @@ pub enum StockScreen {
     HalfPressed,
     /// The self-timer runs, in stock's own counting.
     Countdown(SecondsLeft),
+    /// The list of white balances.
+    WhiteBalances,
+    /// The measurement of a custom one, and its result.
+    WhiteBalance(WhiteBalanceStep),
     /// A menu, a message, playback or a picture being taken.
     Other,
 }
@@ -45,8 +49,12 @@ pub trait Body {
     /// A count of stock's record, by the index of `frames_word`.
     fn frames_left(&self, word: usize) -> u32;
     fn battery(&self) -> BatteryFlags;
+    /// Why the last measurement of a white balance failed, while stock says so.
+    fn failed_white_balance(&self) -> Option<WhiteBalanceStep>;
     fn not_kept(&self) -> Option<NotKept>;
     /// What stops the shutter, but for the battery.
+    /// Why nothing goes on without a restart.
+    fn restart_needed(&self) -> Option<RestartReason>;
     fn fault(&self) -> Option<Fault>;
     fn request(&mut self, request: Request);
     fn set_screens(&mut self, screens: Screens);
@@ -64,8 +72,19 @@ pub struct Session {
     controller: Option<Controller>,
     /// Stock's screen at the last frame of ours.
     stock: StockScreen,
+    measurement: Measurement,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
+}
+
+/// The way through stock's screens to the measurement of a white balance.
+#[derive(Clone, Copy, PartialEq)]
+enum Measurement {
+    NotAsked,
+    /// Stock is to open its list, at the custom one.
+    ListAsked,
+    /// And that one.
+    PageAsked,
 }
 
 enum Program {
@@ -105,7 +124,7 @@ fn focus_area(body: &impl Body) -> FocusArea {
     FocusArea::read(|property| body.property(property)).unwrap_or(FocusArea::CENTRE)
 }
 
-fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
+fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurement: &mut Measurement) {
     let request = match command {
         Command::Apply(value, effect) => match (value, Editor::open(settings, value.tile())) {
             (Editor::Bank(slot), _) => Some(Request::UseEntry(slot)),
@@ -123,6 +142,12 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
         Command::ToggleSunlight => {
             let code = match body.property(sunlight_mode::ID) { sunlight_mode::ON => sunlight_mode::OFF, _ => sunlight_mode::ON };
             Some(Request::Commit(Change { property: sunlight_mode::ID, code }))
+        }
+        Command::MeasureWhiteBalance => {
+            // The list opens at the value in use.
+            body.request(Request::Commit(Change { property: WhiteBalance::SETTING.id, code: WhiteBalance::Custom.code() }));
+            *measurement = Measurement::ListAsked;
+            Some(Request::OpenWhiteBalances)
         }
         Command::Set(row, code) => row.change(code, settings).map(|change| match change {
             RowChange::Property(change) => Request::Commit(change),
@@ -148,7 +173,7 @@ fn stock_frame(settings: &Settings, stock: StockScreen) -> bool {
         && match stock {
             StockScreen::HalfPressed => true,
             StockScreen::Focusing => !recognizes_scenes(settings),
-            StockScreen::Shooting | StockScreen::Countdown(_) | StockScreen::Other => false,
+            StockScreen::Shooting | StockScreen::Countdown(_) | StockScreen::WhiteBalances | StockScreen::WhiteBalance(_) | StockScreen::Other => false,
         }
 }
 
@@ -210,15 +235,12 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen)
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, replaced: None }
     }
 
-    /// Ticks until `refresh` is due. `None` while the display is stock's by right.
-    pub fn next_refresh(&self, body: &impl Body, now: Tick) -> Option<u32> {
-        match &self.controller {
-            Some(controller) => Some(controller.next_poll(now).unwrap_or(REFRESH_TICKS).min(REFRESH_TICKS)),
-            None => (body.stock_screen() == StockScreen::Shooting && body.mode().is_some()).then_some(REFRESH_TICKS),
-        }
+    /// Ticks until `refresh` is due.
+    pub fn next_refresh(&self, now: Tick) -> u32 {
+        self.controller.as_ref().and_then(|controller| controller.next_poll(now)).unwrap_or(REFRESH_TICKS).min(REFRESH_TICKS)
     }
 
     /// Whether the frame lock is held. Stock's drawing in the same task would wait for it for ever.
@@ -232,7 +254,7 @@ impl Session {
     }
 
     pub fn handle(&mut self, body: &mut impl Body, event: InputEvent) {
-        if self.controller.is_none() {
+        if self.controller.is_none() || body.restart_needed().is_some() {
             return;
         }
         let Some(settings) = self.settings(body) else { return };
@@ -240,16 +262,31 @@ impl Session {
         let camera = Camera { settings: &settings, focus_area: focus_area(body), clock: body.clock(), bank: body.bank(), stored: &|property| body.property(property) };
         let command = controller.handle(event, &camera, || snapshot(body.mode()));
         if let Some(command) = command {
-            perform(body, &settings, command);
+            perform(body, &settings, command, &mut self.measurement);
         }
     }
 
     /// Brings the display up to date. Call it at every wake, after the events.
     pub fn refresh(&mut self, body: &mut impl Body, now: Tick) {
         self.committer.poll(body.display(), now);
-        if self.show(body, now).is_none() {
+        if let Some(reason) = body.restart_needed() {
+            self.lock(body, now, reason);
+        } else if self.show(body, now).is_none() {
             self.give_back(body);
         }
+    }
+
+    /// Takes the display from whatever stock shows.
+    fn lock(&mut self, body: &mut impl Body, now: Tick, reason: RestartReason) {
+        body.set_screens(Screens { up: true, shoots: false, locked: true });
+        Screen::Restart(reason).lay_out(&mut self.list);
+        if self.controller.is_some() {
+            self.committer.show(body.display(), now, &self.list);
+        } else if body.is_ready() {
+            self.controller = Some(Controller::new(now, snapshot(body.mode())));
+            self.committer.take(body.display(), now, &self.list);
+        }
+        body.switch_focus_rectangle(false);
     }
 
     /// `None` where stock's screen belongs on the display.
@@ -259,7 +296,18 @@ impl Session {
         match stock {
             StockScreen::Shooting if taken || body.is_ready() => {}
             StockScreen::Focusing | StockScreen::HalfPressed if taken => {}
-            StockScreen::Countdown(left) if taken => return Some(self.count_down(body, now, left)),
+            StockScreen::Countdown(left) if taken => return Some(self.lay_over(body, now, stock, &Screen::Countdown(left))),
+            StockScreen::WhiteBalance(step) if taken => {
+                self.measurement = Measurement::NotAsked;
+                return Some(self.lay_over(body, now, stock, &Screen::WhiteBalance(step)));
+            }
+            StockScreen::WhiteBalances if taken && self.measurement != Measurement::NotAsked => {
+                if self.measurement == Measurement::ListAsked {
+                    self.measurement = Measurement::PageAsked;
+                    body.request(Request::PressOk);
+                }
+                return Some(());
+            }
             _ => return None,
         }
         let mut settings = self.settings(body)?;
@@ -267,10 +315,14 @@ impl Session {
         let command = controller.poll(now);
         let (view, shoots) = (controller.view(now), controller.shoots());
         if let Some(command) = command {
-            perform(body, &settings, command);
+            perform(body, &settings, command, &mut self.measurement);
             settings = self.settings(body)?;
         }
-        screen(body, view, &settings, stock)?.lay_out(&mut self.list);
+        let screen = match body.failed_white_balance() {
+            Some(step) if view == View::LiveView => Screen::WhiteBalance(step),
+            _ => screen(body, view, &settings, stock)?,
+        };
+        screen.lay_out(&mut self.list);
         // Stock switches its frame on again at each change of its screen and of some settings.
         if !stock_frame(&settings, stock) {
             body.switch_focus_rectangle(false);
@@ -283,18 +335,18 @@ impl Session {
         } else {
             self.committer.show(body.display(), now, &self.list);
         }
-        body.set_screens(Screens { up: true, shoots: shoots && body.battery().level().is_some() });
+        body.set_screens(Screens { up: true, shoots: shoots && body.battery().level().is_some(), locked: false });
         Some(())
     }
 
-    /// Stock keeps every control: it stops the timer and ends it with the picture.
-    fn count_down(&mut self, body: &mut impl Body, now: Tick, left: SecondsLeft) {
-        if !matches!(self.stock, StockScreen::Countdown(_)) {
+    /// Stock keeps every control, and its screen's end is the end of `screen`.
+    fn lay_over(&mut self, body: &mut impl Body, now: Tick, stock: StockScreen, screen: &Screen) {
+        if core::mem::discriminant(&self.stock) != core::mem::discriminant(&stock) {
             body.switch_focus_rectangle(false);
             body.set_screens(Screens::default());
         }
-        self.stock = StockScreen::Countdown(left);
-        Screen::Countdown(left).lay_out(&mut self.list);
+        self.stock = stock;
+        screen.lay_out(&mut self.list);
         self.committer.show(body.display(), now, &self.list);
     }
 

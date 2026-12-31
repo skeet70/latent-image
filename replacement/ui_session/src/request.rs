@@ -20,6 +20,10 @@ pub enum Request {
     ChangeBank(BankSlot, BankAction),
     OpenPlayback,
     OpenMenu,
+    /// Stock's list, as its RIGHT key opens it.
+    OpenWhiteBalances,
+    /// OK on stock's screen.
+    PressOk,
 }
 
 const COMMIT: u32 = 0;
@@ -35,6 +39,8 @@ const USE_ENTRY: u32 = 9;
 const SAVE_ENTRY: u32 = 10;
 const DEFAULT_ENTRY: u32 = 11;
 const CLEAR_ENTRY: u32 = 12;
+const WHITE_BALANCES: u32 = 13;
+const OK: u32 = 14;
 
 impl Request {
     pub fn words(self) -> [u32; 2] {
@@ -55,6 +61,8 @@ impl Request {
             }
             Self::OpenPlayback => [PLAYBACK, 0],
             Self::OpenMenu => [MENU, 0],
+            Self::OpenWhiteBalances => [WHITE_BALANCES, 0],
+            Self::PressOk => [OK, 0],
         }
     }
 
@@ -81,6 +89,8 @@ impl Request {
             CLEAR_ENTRY => Self::ChangeBank(BankSlot::new(word as u8)?, BankAction::Clear),
             PLAYBACK => Self::OpenPlayback,
             MENU => Self::OpenMenu,
+            WHITE_BALANCES => Self::OpenWhiteBalances,
+            OK => Self::PressOk,
             _ => return None,
         })
     }

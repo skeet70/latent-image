@@ -10,15 +10,19 @@ pub trait Stored: Choice {
     const SETTING: Setting;
     fn code(self) -> StoredCode;
 
+    /// Whether the screens offer it. The table's codes are those that the settings store keeps.
+    fn is_offered(self) -> bool {
+        Self::SETTING.allows(self.code())
+    }
     /// `None` for a code this version leaves out.
     fn from_code(code: StoredCode) -> Option<Self> {
         offered().find(|value: &Self| value.code() == code)
     }
 }
 
-/// The choices the table allows, in the order of the editors.
+/// The choices the screens offer, in the order of the editors.
 pub(crate) fn offered<T: Stored>() -> impl Iterator<Item = T> + Clone {
-    T::ALL.iter().copied().filter(|value| T::SETTING.allows(value.code()))
+    T::ALL.iter().copied().filter(|value| value.is_offered())
 }
 
 macro_rules! stored {
@@ -33,10 +37,26 @@ macro_rules! stored {
     };
 }
 
-stored! { WhiteBalance in white_balance {
-    Auto = AUTO, Custom = StoredCode(9), Fine = FINE, Shade = SHADE, Fluorescent1 = FLUORESCENT_1, Fluorescent2 = FLUORESCENT_2,
-    Fluorescent3 = FLUORESCENT_3, Incandescent = INCANDESCENT,
-} }
+impl Stored for WhiteBalance {
+    const SETTING: Setting = table::white_balance::SETTING;
+    fn code(self) -> StoredCode {
+        use table::white_balance::*;
+        match self {
+            Self::Auto => AUTO,
+            Self::Custom => CUSTOM,
+            Self::Fine => FINE,
+            Self::Shade => SHADE,
+            Self::Fluorescent1 => FLUORESCENT_1,
+            Self::Fluorescent2 => FLUORESCENT_2,
+            Self::Fluorescent3 => FLUORESCENT_3,
+            Self::Incandescent => INCANDESCENT,
+        }
+    }
+    /// The measurement is lost at switch-off.
+    fn is_offered(self) -> bool {
+        self == Self::Custom || Self::SETTING.allows(self.code())
+    }
+}
 stored! { FocusMode in focus_mode { Area = AREA, Multi = MULTI, Continuous = CONTINUOUS, Manual = MANUAL } }
 stored! { Metering in metering { Multi = MULTI, Spot = SPOT, Average = AVERAGE } }
 stored! { Drive in drive {

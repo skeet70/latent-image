@@ -8,6 +8,8 @@ pub struct Screens {
     pub up: bool,
     /// A half press may begin.
     pub shoots: bool,
+    /// The mode dial and the flash are held back too, until the camera is switched off.
+    pub locked: bool,
 }
 
 /// Who gets an event.
@@ -38,7 +40,8 @@ impl Gate {
             }
             InputKind::Key(key, change) => self.key(key, change, screens),
             InputKind::Turn { .. } => Route { stock: !screens.up, interface: screens.up },
-            InputKind::Mode(_) | InputKind::Flash(_) | InputKind::Lost => Route { stock: true, interface: true },
+            InputKind::Mode(_) | InputKind::Flash(_) => Route { stock: !screens.locked, interface: true },
+            InputKind::Lost => Route { stock: true, interface: true },
         }
     }
 

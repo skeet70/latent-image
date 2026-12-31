@@ -33,6 +33,8 @@ struct Camera {
     clock: Option<DateTime>,
     distance: Option<DistanceMarks>,
     bank: Option<Bank>,
+    restart_needed: Option<RestartReason>,
+    failed_white_balance: Option<WhiteBalanceStep>,
     stock_draws: u32,
     buffers: [Pixels; 2],
     front: BufferIndex,
@@ -71,6 +73,8 @@ impl Camera {
             fault: None,
             distance: None,
             bank: None,
+            restart_needed: None,
+            failed_white_balance: None,
             clock: DateTime::new(26, 12, 30, 21, 45, 10),
             stock_draws: 0,
             buffers: [blank(), blank()],
@@ -169,8 +173,14 @@ impl Body for Camera {
     fn battery(&self) -> BatteryFlags {
         BatteryFlags(0)
     }
+    fn restart_needed(&self) -> Option<RestartReason> {
+        self.restart_needed
+    }
     fn fault(&self) -> Option<Fault> {
         self.fault
+    }
+    fn failed_white_balance(&self) -> Option<WhiteBalanceStep> {
+        self.failed_white_balance
     }
     fn not_kept(&self) -> Option<NotKept> {
         None
@@ -205,6 +215,11 @@ impl Body for Camera {
             Request::ChangeBank(..) => {}
             Request::OpenPlayback => self.stock = StockScreen::Other,
             Request::OpenMenu => self.stock = StockScreen::Other,
+            Request::OpenWhiteBalances => self.stock = StockScreen::WhiteBalances,
+            Request::PressOk => {
+                assert_eq!(self.stock, StockScreen::WhiteBalances);
+                self.stock = StockScreen::WhiteBalance(WhiteBalanceStep::Aiming);
+            }
         }
     }
     fn set_screens(&mut self, screens: Screens) {
@@ -253,13 +268,12 @@ impl Bench {
 fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     let mut bench = Bench::new(ModePosition::Program);
     assert!(bench.camera.panel() == &bench.camera.live_view());
-    assert_eq!(bench.camera.screens, Screens { up: true, shoots: true });
+    assert_eq!(bench.camera.screens, Screens { up: true, shoots: true, locked: false });
     assert!(!bench.camera.focus_rectangle);
     bench.press(Key::Play);
     assert_eq!(bench.camera.screens, Screens::default());
     assert!(!bench.camera.focus_rectangle, "the frame would lie over the picture");
     assert_eq!(bench.camera.stock_draws, 1);
-    assert_eq!(bench.session.next_refresh(&bench.camera, bench.now), None);
     bench.camera.stock = StockScreen::Shooting;
     bench.settle();
     assert!(bench.camera.panel() == &bench.camera.live_view());
@@ -317,6 +331,67 @@ fn c_belongs_to_the_interface_once_the_bank_has_an_entry() {
     bench.press(Key::Q);
     assert_eq!(bench.camera.bank.map(|bank| bank.current()), BankSlot::new(3));
     assert!(bench.camera.panel() != &first);
+}
+
+#[test]
+fn a_custom_white_balance_is_measured_under_our_screen_and_a_failure_is_shown() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let idle = bench.camera.live_view();
+    let shown = |step| picture(&Screen::WhiteBalance(step));
+    for key in [Key::Right, Key::Right, Key::MenuOk] {
+        bench.press(key);
+    }
+    assert_eq!(bench.camera.properties[&WHITE_BALANCE], WhiteBalance::Custom.code());
+    assert!(bench.camera.panel() == &shown(WhiteBalanceStep::Aiming));
+    assert_eq!((bench.camera.screens, bench.camera.stock_draws), (STOCK, 0));
+    bench.camera.stock = StockScreen::Shooting;
+    bench.camera.failed_white_balance = Some(WhiteBalanceStep::TooDark);
+    bench.settle();
+    assert!(bench.camera.panel() == &shown(WhiteBalanceStep::TooDark));
+    bench.camera.failed_white_balance = None;
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
+    assert!(bench.camera.panel() == &idle);
+}
+
+#[test]
+fn a_needed_restart_takes_the_display_and_every_control() {
+    let restart = picture(&Screen::Restart(RestartReason::PictureLost));
+    // Stock shows its own screen while it takes a picture.
+    for stock in [StockScreen::Shooting, StockScreen::Other] {
+        let mut bench = Bench::new(ModePosition::Program);
+        bench.camera.stock = stock;
+        bench.settle();
+        bench.camera.restart_needed = Some(RestartReason::PictureLost);
+        bench.settle();
+        assert!(bench.camera.panel() == &restart);
+        assert_eq!(bench.camera.screens, Screens { up: true, shoots: false, locked: true });
+        let before = bench.camera.properties.clone();
+        for key in [Key::Play, Key::MenuOk, Key::Q, Key::Right] {
+            bench.press(key);
+        }
+        bench.send(InputKind::Turn { dial: Dial::Main, direction: Direction::Right, steps: NonZeroU8::MIN });
+        bench.send(InputKind::Mode(ModePosition::Manual));
+        assert!(bench.camera.panel() == &restart && bench.camera.properties == before && bench.camera.stock == stock);
+    }
+}
+
+#[test]
+fn a_locked_gate_lets_nothing_through_but_the_end_of_a_press() {
+    let locked = Screens { up: true, shoots: false, locked: true };
+    let mut gate = Gate::new();
+    gate.route(InputKind::Shutter(Shutter::HalfPressed), OURS);
+    let kept = [
+        InputKind::Mode(ModePosition::Auto),
+        InputKind::Flash(FlashLever::Raised),
+        InputKind::Key(Key::Play, KeyChange::Pressed),
+        InputKind::Turn { dial: Dial::Sub, direction: Direction::Left, steps: NonZeroU8::MIN },
+    ];
+    for input in kept {
+        assert!(!gate.route(input, locked).stock, "{input:?}");
+    }
+    assert!(gate.route(InputKind::Shutter(Shutter::HalfReleased), locked).stock);
+    assert!(!gate.route(InputKind::Shutter(Shutter::HalfPressed), locked).stock);
 }
 
 #[test]
@@ -461,7 +536,7 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     };
     turn_to(&mut bench, ModePosition::Sport);
     assert!(bench.camera.panel() == &picture(&Screen::NotInThisVersion(ExcludedPosition::Sport)));
-    assert_eq!(bench.camera.screens, Screens { up: true, shoots: false });
+    assert_eq!(bench.camera.screens, Screens { up: true, shoots: false, locked: false });
     turn_to(&mut bench, ModePosition::Custom);
     assert_eq!(bench.camera.screens, Screens::default());
     assert!(bench.camera.focus_rectangle);
@@ -469,9 +544,9 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     assert!(bench.camera.panel() == &bench.camera.live_view());
 }
 
-const OURS: Screens = Screens { up: true, shoots: true };
-const NOTICE: Screens = Screens { up: true, shoots: false };
-const STOCK: Screens = Screens { up: false, shoots: false };
+const OURS: Screens = Screens { up: true, shoots: true, locked: false };
+const NOTICE: Screens = Screens { up: true, shoots: false, locked: false };
+const STOCK: Screens = Screens { up: false, shoots: false, locked: false };
 
 fn control(code: u32) -> InputKind {
     StockCode(code).input().expect("a control's code")

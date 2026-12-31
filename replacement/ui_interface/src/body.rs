@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{shoot_without_lens, PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{Bank, BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, SecondsLeft, SequenceStop, Warnings};
+use ui_screens::{Bank, BatteryFlags, DateTime, DistanceMarks, Fault, Lever, LiveExposure, NotKept, RestartReason, SecondsLeft, SequenceStop, Warnings, WhiteBalanceStep};
 use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, bank, message::wake_application};
@@ -47,6 +47,18 @@ unsafe fn stock<T: Copy>(address: u32) -> T {
     read_volatile(address as *const T)
 }
 
+fn sequence_stop() -> SequenceStop {
+    /// The picture sequence's word, through the uncached alias.
+    const SEQUENCE_STOP: u32 = 0x40f9_c720;
+    SequenceStop(unsafe { stock(SEQUENCE_STOP) })
+}
+
+fn warnings() -> Warnings {
+    const WARNINGS: u32 = 0x0095_0118;
+    let [low, high]: [u32; 2] = unsafe { stock(WARNINGS) };
+    Warnings(u64::from(high) << 32 | u64::from(low))
+}
+
 impl Body for Xm1 {
     fn display(&mut self) -> &mut impl Display {
         &mut self.panel
@@ -61,6 +73,9 @@ impl Body for Xm1 {
             4 => StockScreen::Focusing,
             39 => StockScreen::HalfPressed,
             // Stock counts one more than it draws.
+            54 => StockScreen::WhiteBalances,
+            55 => StockScreen::WhiteBalance(WhiteBalanceStep::Aiming),
+            56 => StockScreen::WhiteBalance(WhiteBalanceStep::Measured),
             34 => StockScreen::Countdown(SecondsLeft(unsafe { stock::<u8>(TIMER) }.saturating_sub(1))),
             _ => StockScreen::Other,
         }
@@ -121,23 +136,24 @@ impl Body for Xm1 {
         unsafe { xm1_stock_battery(&mut flags) };
         BatteryFlags(flags)
     }
+    fn failed_white_balance(&self) -> Option<WhiteBalanceStep> {
+        warnings().white_balance()
+    }
     fn not_kept(&self) -> Option<NotKept> {
         /// The settings store's word. Without the store nothing is kept, and Wi-Fi code or a trap word stands there.
         const KEPT: u32 = 0x012f_8000;
         NotKept::from_word(unsafe { stock(KEPT) })
     }
+    fn restart_needed(&self) -> Option<RestartReason> {
+        sequence_stop().restart()
+    }
     fn fault(&self) -> Option<Fault> {
-        /// The picture sequence's, through the uncached alias.
-        const SEQUENCE_STOP: u32 = 0x40f9_c720;
-        const WARNINGS: u32 = 0x0095_0118;
-        let low: u32 = unsafe { stock(WARNINGS) };
-        let high: u32 = unsafe { stock(WARNINGS + 4) };
         let no_lens = || {
             let needs_one = self.property(shoot_without_lens::ID) == shoot_without_lens::OFF;
             (needs_one && !unsafe { xm1_stock_input_is_on(LENS_PRESENT) }).then_some(Fault::NoLens)
         };
-        SequenceStop(unsafe { stock(SEQUENCE_STOP) }).fault()
-            .or_else(|| Warnings(u64::from(high) << 32 | u64::from(low)).fault())
+        sequence_stop().fault()
+            .or_else(|| warnings().fault())
             .or_else(no_lens)
     }
     fn request(&mut self, request: Request) {

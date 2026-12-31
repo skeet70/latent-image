@@ -12,7 +12,7 @@ pub use shutter::{ShutterCommands, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, MenuFocus, Row, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, OpenTile, Settings, Shooting, Tile, WhiteBalance};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
@@ -25,6 +25,8 @@ pub enum Command {
     ShiftProgram(i8),
     SetFocusArea(FocusArea),
     ToggleSunlight,
+    /// Takes the custom white balance and opens its measurement.
+    MeasureWhiteBalance,
     /// A row of the menu and its new code.
     Set(Row, StoredCode),
     SetClock(DateTime),
@@ -349,6 +351,10 @@ impl Controller {
                 Key::Left | Key::Down => self.edit(editor.moved(settings, -1)),
                 Key::Right | Key::Up => self.edit(editor.moved(settings, 1)),
                 Key::DispBack => self.focus(editor.tile()),
+                Key::MenuOk | Key::SubDial if editor == Editor::WhiteBalance(WhiteBalance::Custom) => {
+                    self.leave();
+                    return Some(Command::MeasureWhiteBalance);
+                }
                 Key::MenuOk | Key::SubDial => {
                     let command = apply(settings, editor)?;
                     self.focus(editor.tile());

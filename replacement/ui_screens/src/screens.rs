@@ -24,7 +24,9 @@ impl Screen {
             Self::Menu(shown) => menu(list, shown),
             Self::FocusArea(area) => focus_area(list, *area),
             Self::Countdown(left) => countdown(list, *left),
+            Self::WhiteBalance(step) => white_balance(list, *step),
             Self::NotInThisVersion(position) => excluded(list, *position),
+            Self::Restart(reason) => notice(list, "Restart needed. Switch the camera off.", restart_words(*reason)),
             Self::DialUnknown => notice(list, "Turn the mode dial to a position", "The camera cannot read it yet."),
         }
     }
@@ -239,7 +241,7 @@ fn distance_bar(list: &mut DisplayList, units: DistanceUnits, marks: Option<Dist
     for (place, number) in numbers {
         list.text(at(BAR.left + place, 382), Align::Middle, CAPTION, TEXT, *number);
     }
-    list.fill(BAR, Radius::new(2), RAISED);
+    list.fill(BAR, Radius::new(2), UNAVAILABLE);
     let place = |mark: u8| BAR.left + (i32::from(mark) * i32::from(FULL) / DistanceMarks::BAR as i32) as i16;
     match marks {
         Some(DistanceMarks { focused, nearest, farthest }) => {
@@ -268,11 +270,16 @@ fn fault_words(fault: Fault) -> (&'static str, &'static str) {
         Fault::LensError => ("LENS ERROR", "Clean the contacts"),
         Fault::TurnOff => ("CAMERA ERROR", "Turn off, then on"),
         Fault::BatteryExhausted => ("BATTERY EMPTY", "Charge the battery"),
-        Fault::ShutterFailed => ("SHUTTER ERROR", "The picture is lost. Take the battery out and put it back."),
-        Fault::PictureLost => ("PICTURE LOST", "Take the battery out and put it back"),
-        Fault::DeviceLost => ("CAMERA ERROR", "No picture was taken. Turn off, then on. If it stays, take the battery out."),
-        Fault::LiveViewLost => ("CAMERA ERROR", "The picture is saved. Take the battery out and put it back."),
+        Fault::DeviceLost => ("CAMERA ERROR", "No picture was taken. Turn off, then on."),
         Fault::CardDamaged => ("CARD DAMAGED", "Take the card to a computer. Take no more pictures on it."),
+    }
+}
+
+fn restart_words(reason: RestartReason) -> &'static str {
+    match reason {
+        RestartReason::ShutterFailed => "The shutter failed, and the picture is lost.",
+        RestartReason::PictureLost => "The last picture is lost.",
+        RestartReason::LiveViewLost => "The last picture is saved.",
     }
 }
 
@@ -723,6 +730,23 @@ fn countdown(list: &mut DisplayList, SecondsLeft(seconds): SecondsLeft) {
     list.text(at(700, 30), Align::End, ROW, TEXT, "BACK: stop");
     band(list, 380, 100);
     list.text(at(360, 455), Align::Middle, HERO, ACCENT, Short::default().number(seconds.into()));
+}
+
+fn white_balance(list: &mut DisplayList, step: WhiteBalanceStep) {
+    /// Stock measures here.
+    const FRAME: Rect = Rect::new(196, 122, 360, 236);
+    let (words, keys) = match step {
+        WhiteBalanceStep::Aiming => ("Fill the frame with something white and take a picture of it.", "OK: fine-tune   \u{b7}   BACK: keep the last measurement"),
+        WhiteBalanceStep::Measured => ("Measured. This picture is not saved.", "OK: use it   \u{b7}   BACK: cancel"),
+        WhiteBalanceStep::TooDark => ("Too dark. Nothing was measured.", "Try again with more light or a longer exposure."),
+        WhiteBalanceStep::TooBright => ("Too bright. Nothing was measured.", "Try again with a shorter exposure."),
+    };
+    band(list, 0, 44);
+    list.text(at(20, 30), Align::Start, ROW, TEXT, "CUSTOM WHITE BALANCE");
+    list.outline(FRAME, Radius::new(2), Stroke(3), if step == WhiteBalanceStep::Measured { CONFIRMED } else { TEXT });
+    band(list, 392, 88);
+    list.text(at(360, 430), Align::Middle, ROW, TEXT, words);
+    list.text(at(360, 460), Align::Middle, CAPTION, SECONDARY, keys);
 }
 
 fn notice(list: &mut DisplayList, what: &'static str, remedy: &'static str) {

@@ -14,7 +14,6 @@ use input::InputEvent;
 use message::{Message, CHANGED, INTERFACE_TASK};
 use ui_session::{Session, StockCode};
 
-const FOREVER: u32 = u32::MAX;
 const TICK_MS: u32 = 10;
 const TIMED_OUT: i32 = -50;
 
@@ -54,7 +53,7 @@ impl Interface {
         if self.session.holds_display(now) {
             TICK_MS
         } else {
-            self.session.next_refresh(&self.body, now).map_or(FOREVER, |ticks| ticks.max(1) * TICK_MS)
+            self.session.next_refresh(now).max(1) * TICK_MS
         }
     }
 }

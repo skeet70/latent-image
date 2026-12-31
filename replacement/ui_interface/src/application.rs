@@ -19,11 +19,11 @@ static SCREENS: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_screens(screens: Screens) {
-    SCREENS.store(u32::from(screens.up) | u32::from(screens.shoots) << 1, Ordering::Relaxed);
+    SCREENS.store(u32::from(screens.up) | u32::from(screens.shoots) << 1 | u32::from(screens.locked) << 2, Ordering::Relaxed);
 }
 fn screens() -> Screens {
     let bits = SCREENS.load(Ordering::Relaxed);
-    Screens { up: bits & 1 != 0, shoots: bits & 2 != 0 }
+    Screens { up: bits & 1 != 0, shoots: bits & 2 != 0, locked: bits & 4 != 0 }
 }
 
 /// What stock's loop gives its receive.
@@ -205,7 +205,8 @@ impl Application {
                 Request::UseEntry(slot) => bank::ask(bank::Verb::Use, slot),
                 Request::ChangeBank(slot, action) => bank::ask(action.into(), slot),
                 Request::OpenPlayback => self.due = [Some(StockCode::PLAY_PRESSED), Some(StockCode::PLAY_RELEASED)],
-                Request::OpenMenu => self.due = [Some(StockCode::MENU_PRESSED), Some(StockCode::MENU_RELEASED)],
+                Request::OpenWhiteBalances => self.due = [Some(StockCode::RIGHT_PRESSED), Some(StockCode::RIGHT_RELEASED)],
+                Request::OpenMenu | Request::PressOk => self.due = [Some(StockCode::MENU_PRESSED), Some(StockCode::MENU_RELEASED)],
             }
         }
     }

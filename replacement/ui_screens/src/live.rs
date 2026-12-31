@@ -1,7 +1,7 @@
 //! The values stock's record task keeps for the shooting screen, in its record at `0x9432a0`. The units are read from
 //! stock's drawers: shutter `0x1148378`, aperture `0x1143d10`, M's scale `0x11417b4`, ISO `0x1146cf0`, counts `0x11058f0`.
 
-use crate::state::{Battery, Fault, FramesLeft, Lever};
+use crate::state::{Battery, Fault, FramesLeft, Lever, RestartReason, WhiteBalanceStep};
 use crate::values::{Aperture, Aspect, Choice, FilmSimulation, ImageFormat, ImageSize, Iso, JpegQuality, ShutterSpeed, Stops};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +113,17 @@ impl Warnings {
         (Fault::NoCard, &[0x11, 0x1c, 0x2d]),
     ];
 
+    /// Why a custom white balance was not measured: stock's UNDER and OVER.
+    pub fn white_balance(self) -> Option<WhiteBalanceStep> {
+        const OVER: u64 = 1 << 0x20;
+        const UNDER: u64 = 1 << 0x21;
+        match self.0 {
+            raised if raised & UNDER != 0 => Some(WhiteBalanceStep::TooDark),
+            raised if raised & OVER != 0 => Some(WhiteBalanceStep::TooBright),
+            _ => None,
+        }
+    }
+
     pub fn fault(self) -> Option<Fault> {
         let raised = |number: &u8| self.0 >> number & 1 != 0;
         Self::FAULTS.iter().find(|(_, numbers)| numbers.iter().any(raised)).map(|(fault, _)| *fault)
@@ -124,11 +135,16 @@ impl Warnings {
 pub struct SequenceStop(pub u32);
 
 impl SequenceStop {
+    pub const fn restart(self) -> Option<RestartReason> {
+        match self.0 {
+            1 => Some(RestartReason::ShutterFailed),
+            2 => Some(RestartReason::PictureLost),
+            3 => Some(RestartReason::LiveViewLost),
+            _ => None,
+        }
+    }
     pub const fn fault(self) -> Option<Fault> {
         match self.0 {
-            1 => Some(Fault::ShutterFailed),
-            2 => Some(Fault::PictureLost),
-            3 => Some(Fault::LiveViewLost),
             4 => Some(Fault::DeviceLost),
             _ => None,
         }

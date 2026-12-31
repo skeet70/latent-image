@@ -136,7 +136,7 @@ fn an_editor_applies_on_ok_only() {
     bench.press(Key::DispBack);
     assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));
     bench.press(Key::MenuOk);
-    bench.press(Key::Right);
+    bench.turn(Dial::Sub, Direction::Right, 2);
     let command = bench.press(Key::MenuOk);
     assert!(matches!(command, Some(Command::Apply(Editor::WhiteBalance(value), Effect::Alone)) if value != WhiteBalance::Auto));
     assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));

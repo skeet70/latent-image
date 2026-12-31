@@ -11,6 +11,10 @@ pub enum Screen {
     FocusArea(FocusArea),
     /// Over live view, while the self-timer runs.
     Countdown(SecondsLeft),
+    /// Over live view, around the measurement of a custom white balance.
+    WhiteBalance(WhiteBalanceStep),
+    /// Nothing but the power switch acts any more.
+    Restart(RestartReason),
     /// The mode dial is on a position this version does not shoot with.
     NotInThisVersion(ExcludedPosition),
     /// The mode dial's position is still not known one second after start.
@@ -19,6 +23,15 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SecondsLeft(pub u8);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WhiteBalanceStep {
+    /// The next picture is the measurement.
+    Aiming,
+    Measured,
+    TooDark,
+    TooBright,
+}
 
 /// What sets the exposure. `None` is not metered yet, or an aperture the lens does not report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,6 +306,14 @@ pub enum AreaSize {
     Percent150,
 }
 
+/// Why the picture sequence cannot go on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestartReason {
+    ShutterFailed,
+    PictureLost,
+    LiveViewLost,
+}
+
 /// What stops the shutter, in the words of the owner's manual where it has them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
@@ -309,12 +330,8 @@ pub enum Fault {
     /// Stock's "TURN OFF THE CAMERA", for faults it does not name.
     TurnOff,
     BatteryExhausted,
-    /// A part of the image processing did not come back from its reset.
+    /// A part of the image processing that every picture needs did not come back from its reset. Playback stays open.
     DeviceLost,
-    /// The rest end only with the battery out: the switch may not work any more.
-    ShutterFailed,
-    PictureLost,
-    LiveViewLost,
     /// Nothing is written to this card until the next start.
     CardDamaged,
 }
