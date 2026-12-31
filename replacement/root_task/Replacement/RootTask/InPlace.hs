@@ -37,6 +37,7 @@ module Replacement.RootTask.InPlace
   , Stock (..)
   , startStock
   , unitPlaced
+  , unitRelinked
   , unitHeldStock
   , strayBranches
   , strayPointers
@@ -321,6 +322,11 @@ unitStock unit stockImage = do
   let guarded = applyChanges stockImage [Change (at - base) old new | Change at old new <- unitGuarded unit]
   pure [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - base)) guarded)) | (from, to) <- unitCode unit]
   where base = stockBase (unitImage unit)
+
+-- | The unit's second link over an image that holds its first one.
+unitRelinked :: Unit -> B.ByteString -> E.Elf -> E.Elf -> Either String [Placed]
+unitRelinked unit image4 old new = zipWith over <$> unitPlaced unit image4 old <*> unitPlaced unit image4 new
+  where over before after = after {placedStock = placedOwned before}
 
 -- | Refused: an image that is not stock in the unit's code, but for the guard's words, and where the unit relies on it.
 unitHeldStock :: Unit -> B.ByteString -> B.ByteString -> Either String ()
