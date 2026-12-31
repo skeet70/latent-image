@@ -10,10 +10,10 @@ pub(crate) const ANSWER: Ticks = Ticks(5000);
 /// After the deadline of the fault path, which cuts the lens's supply.
 const RELEASE: Ticks = Ticks(3200);
 
-/// Answers of the lens, as bits of the task's event word.
+/// Answers of the lens and the end of a wait for pin 0.7, as bits of the task's event word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub(crate) enum Event { Place = 2, Aperture = 4, Zoom = 8, Order = 0x40, Report = 0x1_0000, Unknown = 0x40_0000, Switches = 0x80_0000, Iris = 0x100_0000 }
+pub(crate) enum Event { Place = 2, Aperture = 4, Zoom = 8, Order = 0x40, Pin = 0x80, Report = 0x1_0000, Unknown = 0x40_0000, Switches = 0x80_0000, Iris = 0x100_0000 }
 
 /// The group whose end the lens reports at pin 0.7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,8 @@ pub(crate) enum Event { Place = 2, Aperture = 4, Zoom = 8, Order = 0x40, Report 
 pub(crate) enum Report { Start = 1, Focus = 2, Aperture = 4 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mover { Focus, Aperture, Start }
+#[repr(u16)]
+pub(crate) enum Mover { Focus = 1, Aperture, Start }
 
 /// The places a lens can reach, from its own tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +98,7 @@ pub(crate) trait Services {
     fn unlock(&mut self, locked: Self::Locked);
     fn ready(&mut self) -> bool;
     fn forget_events(&mut self);
+    fn tell_pin_free(&mut self);
     /// False once the ticks are over.
     fn wait(&mut self, event: Event, ticks: Ticks) -> bool;
     fn order(&mut self, order: Order);
@@ -161,6 +163,18 @@ impl<S: Services> Lens<'_, S> {
         self.arm();
         self.services.unlock(locked);
         if timer != 0 { self.services.cancel_timer(timer); }
+        let at_pin = &self.memory.movements.at_pin;
+        if at_pin.get() == mover as u16 {
+            at_pin.set(0);
+            self.services.tell_pin_free();
+        }
+    }
+    /// Pin 0.7 reports one end at a time, so a movement that needs it waits for the one before.
+    #[inline(never)]
+    fn await_turn(&mut self, mover: Mover) -> bool {
+        self.services.forget_events();
+        let at_pin = self.memory.movements.at_pin.get();
+        at_pin == 0 || at_pin == mover as u16 || self.services.wait(Event::Pin, ANSWER) && self.permitted()
     }
     #[inline(never)]
     fn over(&mut self, mover: Mover) {
@@ -169,7 +183,7 @@ impl<S: Services> Lens<'_, S> {
         self.close(mover);
         if let Some(done) = done.given() { if mover == Mover::Start { self.services.report_start(); } else { self.services.call(done); } }
     }
-    /// For a lens that has gone. Its askers stay noted, as in stock.
+    /// For a lens that has gone or starts anew. Its askers stay noted, as in stock.
     #[inline(never)]
     pub(crate) fn forget_movements(&mut self) { for mover in [Mover::Focus, Mover::Aperture, Mover::Start] { self.close(mover); } }
     /// The lens let go of the pin, or the movement never began.
@@ -204,6 +218,7 @@ impl<S: Services> Lens<'_, S> {
         self.movement(mover).done.set(done);
         self.services.forget_events();
         self.begin(mover);
+        self.memory.movements.at_pin.set(mover as u16);
         self.services.await_release(Some(mover));
         let waits = self.movement(mover).due.get() != 0;
         if waits { self.services.order(Order::Report(report)); }
@@ -215,6 +230,7 @@ impl<S: Services> Lens<'_, S> {
         let runtime = self.memory.runtime;
         if runtime.focus_moves.get() != 0 || !self.permitted() { return self.refuse(done); }
         let Some(travel) = self.services.travel() else { return self.refuse(done) };
+        if !self.await_turn(Mover::Focus) { return self.refuse(done); }
         if !self.take_pin(Mover::Focus, Report::Focus, done) { return; }
         let class = self.services.class(order.class);
         runtime.focus_moves.set(1);
@@ -242,6 +258,7 @@ impl<S: Services> Lens<'_, S> {
         if runtime.aperture_moves.get() == 1 || !self.permitted() || self.stop_reached(order) { return self.refuse(done); }
         let polled = runtime.together.get() != 0 && order.kind != TAKES_THE_PIN;
         let reported = if !polled {
+            if !self.await_turn(Mover::Aperture) { return self.refuse(done); }
             if !self.take_pin(Mover::Aperture, Report::Aperture, done) { return; }
             true
         } else {
@@ -271,6 +288,7 @@ impl<S: Services> Lens<'_, S> {
     pub(crate) fn start(&mut self, argument: u8) {
         if !self.permitted() { return self.services.report_start(); }
         let runtime = self.memory.runtime;
+        self.forget_movements();
         if !self.take_pin(Mover::Start, Report::Start, STARTED) { return; }
         for moves in [&runtime.focus_moves, &runtime.aperture_moves, &runtime.zoom_moves] { moves.set(1); }
         self.services.order(Order::Start(argument));

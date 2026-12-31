@@ -145,6 +145,9 @@ struct State {
     released: bool,
     /// The link answers nothing.
     silent: bool,
+    waits: u32,
+    /// The lens never lets go of the pin.
+    stuck: bool,
     timers: BTreeMap<u32, u32>,
     next_timer: u32,
     effects: Vec<Effect>,
@@ -193,6 +196,11 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
             answer(0)
         }
         NEXT => {
+            if state.pending.is_empty() && state.waits == PIN_FREE {
+                let ends = if state.stuck { state.timers.pop_last().map_or(0, |(_, late)| late) } else { std::mem::take(&mut state.pin) };
+                if ends == 0 { return Err("waits for a pin that nobody holds".into()); }
+                return set(cpu, arm::CORE[12], ends);
+            }
             let pending = state.pending.pop_front().ok_or("waits for what nothing brings")?;
             let value = match pending.value { Answer::Word(word) => word, _ => DATA };
             if let Answer::Words(data) = pending.value { put(cpu, DATA, &data)?; }
@@ -201,6 +209,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
         }
         CHECK => {
             let (bits, seen) = (argument(0)?, argument(1)?);
+            state.waits = bits;
             let there = state.events & bits;
             if state.silent && there == 0 {
                 if argument(2)? != 5000 { return Err("waits for another time".into()); }
@@ -372,7 +381,7 @@ impl Guest {
         let nothing = !matches!(step, Step::Call { .. }) || NOTHING.contains(&entry);
         let state = self.state.get_mut();
         if !state.pending.is_empty() { return Err(format!("{entry:x} leaves an answer unread")); }
-        Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events == 0, runtime: words(&*self.cpu, RUNTIME, 0x150)?, answers: self.answers()? }))
+        Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events & !PIN_FREE == 0, runtime: words(&*self.cpu, RUNTIME, 0x150)?, answers: self.answers()? }))
     }
     /// Without the failures of orders: stock has a word for each kind, ours one for all.
     fn answers(&self) -> Result<Vec<u32>> {
@@ -513,20 +522,35 @@ fn drives(request: u16) -> Option<usize> { [0x721d, 0x7222, 0x7218].iter().posit
 
 /// The ticks at which the movements under way began, and which of them waits for the pin.
 #[derive(Default)]
-struct Open { began: [Option<u32>; 3], pin: Option<usize> }
+struct Open { began: [Option<u32>; 3], pin: Option<usize>, asks: [bool; 3] }
+/// The event for a movement that waits for its turn at the pin.
+const PIN_FREE: u32 = 0x80;
+const START: usize = 2;
+impl Open {
+    /// The movement at the pin that has to end before this step's drive. Stock takes the pin from it.
+    fn before(&self, outcome: &Outcome) -> Option<usize> {
+        let drive = drive(outcome)?;
+        self.pin.filter(|pin| *pin != drive && drive != START && outcome.effects.contains(&Effect::AwaitRelease(true)))
+    }
+}
+fn drive(outcome: &Outcome) -> Option<usize> { outcome.effects.iter().find_map(|effect| match effect { Effect::Post { request, .. } => drives(*request), _ => None }) }
+fn told_start() -> Effect { Effect::Post { task: 0x32, request: 0x424c, sender: 0x32, asks: false, commands: Vec::new() } }
 /// The deadline: the fault path's word holds the earliest one under way, 300 ticks after its movement began, and each
 /// movement has a timer of 3,200 ms. Which movements are under way comes from stock's effects.
 fn guarded(guest: &mut Guest, own: &[Own], tick: u32, known: &Known, outcome: &Outcome, open: &mut Open, step: Step) -> Result<()> {
-    let drive = outcome.effects.iter().find_map(|effect| match effect { Effect::Post { request, .. } => drives(*request), _ => None });
+    let drive = drive(outcome);
+    if let Some(before) = open.before(outcome) { open.began[before] = None; }
     if own.iter().filter(|own| matches!(own, Own::Drive(_))).count() != usize::from(drive.is_some()) { return Err("another number of drives".into()); }
     match step {
         Step::Released => if let Some(mover) = open.pin.take() { open.began[mover] = None; },
         Step::AtRest => open.began[1] = None,
-        Step::Call { entry: 0x76a42c | 0x76aab8, .. } => open.began = [None; 3],
+        Step::Call { entry: 0x76a42c | 0x76aab8, .. } => (open.began, open.pin) = ([None; 3], None),
         _ => {}
     }
     if let Some(mover) = drive {
         let takes_pin = outcome.effects.contains(&Effect::AwaitRelease(true));
+        if mover == START { open.began = [None; 3]; }
+        open.asks[mover] = matches!(step, Step::Call { arguments, .. } if arguments[0] != 0);
         if takes_pin { open.pin = known.pin.then_some(mover); }
         open.began[mover] = (if takes_pin { known.pin } else { known.polled }).then_some(tick);
         for own in own { if let Own::Drive(word) = own { if word & 0xc000_0000 != 0x8000_0000 { return Err(format!("a drive with the deadline {word:x}")); } } }
@@ -549,7 +573,7 @@ const DRIVES: [(u32, [u32; 8]); 4] = [
 fn alone(guest: &mut Guest) -> Result<()> {
     let lens = Lens { phase: 2, unknown: [0; 3], zoom: [0, 1], place: 100, aperture: [0, 0x1200], switches: [0; 3], failing: None, at_rest: 0, ticks: 0 };
     let case = |together: u32| Case { tick: 0, words: [(0xd4, 100), (0xd8, 0x1f), (0xe0, 0), (0xe4, 0), (0xec, 0), (0xf0, 0), (0x10c, together)].map(|(at, word)| (RUNTIME + at, word)).into_iter().chain([(APERTURE_KIND, 0), (TICK, 0x3fff_ff80)]).collect(), settings: Vec::new(), steps: Vec::new() };
-    let told = |entry: u32| if entry == BEGIN { Effect::Post { task: 0x32, request: 0x424c, sender: 0x32, asks: false, commands: Vec::new() } } else { Effect::AskerCalled };
+    let told = |entry: u32| if entry == BEGIN { told_start() } else { Effect::AskerCalled };
     let moves = |outcome: &Outcome| outcome.effects.iter().any(|effect| matches!(effect, Effect::Post { request, .. } if drives(*request).is_some()));
     let word = |guest: &Guest| -> Result<u32> { Ok(words(&*guest.cpu, DEADLINE, 4)?[0]) };
     for (entry, arguments) in DRIVES {
@@ -588,6 +612,18 @@ fn alone(guest: &mut Guest) -> Result<()> {
         let unanswered = guest.step(step, &lens)?.ok_or("no call")?;
         if !moves(&unanswered) || unanswered.effects[4..] != [Effect::AwaitRelease(false), told(entry)] || word(guest)? != 0 || !guest.state.get_mut().timers.is_empty() { return Err(format!("{entry:x} without an answer: {:x?}", unanswered.effects)); }
 
+        // The movement before never ends: the next one goes out with neither its drive nor its report.
+        if entry != BEGIN {
+            let (other, given) = if entry == APERTURE_TO { DRIVES[0] } else { (APERTURE_TO, [ASKER, 0x25, 0, 0, 1, 1, 0, 0]) };
+            guest.begin(&case(0))?;
+            guest.step(Step::Call { entry: other, arguments: given }, &lens)?;
+            guest.state.get_mut().stuck = true;
+            let refused = guest.step(step, &lens)?.ok_or("no call")?;
+            let mut ends = vec![Effect::AwaitRelease(false), Effect::AskerCalled, Effect::AskerCalled];
+            if other == APERTURE_TO { ends.insert(0, Effect::WatchAperture(false)); }
+            if refused.effects != ends || word(guest)? != 0 { return Err(format!("{entry:x} behind one that does not end: {:x?}", refused.effects)); }
+        }
+
         // A second movement begins later: the first one's deadline stays, until it ends.
         if entry == FOCUS_BY {
             guest.begin(&case(1))?;
@@ -610,10 +646,10 @@ struct Failure { case: usize, step: usize, what: String, given: Option<Step>, be
 struct Report { image4: String, elf: String, capture: String, cases: usize, steps: usize, did: Counts, not_done: Vec<String>, failures: Vec<Failure>, failed: usize, executed: usize, not_executed: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
 const CASES: usize = 12_000;
 /// What stock has to have done for the comparison to count.
-const CONDITIONS: [&str; 30] = [
+const CONDITIONS: [&str; 31] = [
     "focus within the travel", "focus beyond the travel", "76cbf0 sends 721d", "76b564 sends 721d", "76c51c sends 7222", "76b2d8 sends 7218", "76b3cc sends 721e", "76af94 sends 721f", "76b00c sends 721f",
     "76c51c watches the aperture", "76c51c reports 80042800", "76c51c reports 80022800", "76cbf0 reports 80022800", "76b2d8 reports 80012800", "76c51c calls back", "76cbf0 calls back", "76b564 calls back", "76b2d8 sends 424c",
-    "a watched aperture fails", "a lens without a travel", "76c8f4 calls back", "76ca68 calls back", "76c39c asks 1", "iris", "released calls back", "released sends 424c", "at rest calls back", "76be84 asks 5", "76bfb0 asks 3", "76c188 asks 3",
+    "a movement waits for its turn", "a watched aperture fails", "a lens without a travel", "76c8f4 calls back", "76ca68 calls back", "76c39c asks 1", "iris", "released calls back", "released sends 424c", "at rest calls back", "76be84 asks 5", "76bfb0 asks 3", "76c188 asks 3",
 ];
 
 fn describe(step: Step, outcome: &Outcome, counts: &mut Counts) {
@@ -661,6 +697,14 @@ fn compare(guest: &mut Guest, case: &Case, stock: &[Known], counts: &mut Counts)
         tick = tick.wrapping_add(lens.ticks);
         if let Err(error) = put(&*guest.cpu, TICK, &[tick]) { return Some((index, error)); }
         let expected = expected(*step, known, counts);
+        let expected = expected.map(|mut expected| {
+            if let Some(before) = open.before(&expected) {
+                counts.add("a movement waits for its turn");
+                let told = if before == START { Some(told_start()) } else { open.asks[before].then_some(Effect::AskerCalled) };
+                expected.effects.splice(0..0, [Effect::AwaitRelease(false)].into_iter().chain(told));
+            }
+            expected
+        });
         let ours = match guest.step(*step, lens) { Ok(ours) => ours, Err(error) => return Some((index, error)) };
         if let (Some(ours), Some(expected)) = (&ours, &expected) {
             if ours.result != expected.result { return Some((index, format!("result {:x?}, not {:x?}", ours.result, expected.result))); }

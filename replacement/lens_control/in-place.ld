@@ -158,17 +158,17 @@ SECTIONS
   .end_zoom : { KEEP(*(.text.xm1_lens_end_zoom)) } > END_ZOOM
   .end_iris : { KEEP(*(.text.xm1_lens_end_iris)) } > END_IRIS
   .begin_iris : { KEEP(*(.text.xm1_lens_begin_iris)) } > BEGIN_IRIS
-  .aperture_to : { KEEP(*(.text.xm1_lens_aperture_to)) *(.text._RN*8read_all*) *(.text._RN*5close*) *(.text._RN*6answer*) } > APERTURE_TO
+  .aperture_to : { KEEP(*(.text.xm1_lens_aperture_to)) *(.text._RN*8read_all*) *(.text._RN*6answer*) *(.text._RN*12read_unknown*) } > APERTURE_TO
   .focus_7242 : { KEEP(*(.text.xm1_lens_focus_7242)) *(.text._RN*5began) *(.text._RN*4iris) *(.text._RN*5stock4zoom) *(.text._RN*5stock8aperture) *(.text._RN*7command) } > FOCUS_7242
   .focus_7241 : { KEEP(*(.text.xm1_lens_focus_7241)) *(.text._RN*4late*) *(.text._RN*4keep*) *(.text._RN*10focus_late) *(.text._RN*10start_late) *(.text._RN*13aperture_late) *(.text._RN*11start_ended) *(.text._RN*14aperture_ended) } > FOCUS_7241
-  .focus_by : { KEEP(*(.text.xm1_lens_focus_by)) *(.text._RN*16aperture_settled*) *(.text._RN*11change_rate*) *(.text._RN*5ended*) *(.text._RN*16forget_movements*) *(.text._RN*12read_unknown*) } > FOCUS_BY
+  .focus_by : { KEEP(*(.text.xm1_lens_focus_by)) *(.text._RN*16aperture_settled*) *(.text._RN*11change_rate*) *(.text._RN*5ended*) *(.text._RN*16forget_movements*) *(.text._RN*12stop_reached*) } > FOCUS_BY
   .in_l : { *(.text._RN*5focusB7*) *(.text._RN*3arm*) } > L
-  .in_h : { *(.text._RN*8apertureB7*) *(.text._RN*12stop_reached*) } > H
-  .in_a : { *(.text._RN*8Services5order*) *(.text._RN*4send*) } > A
-  .in_e : { *(.text._RN*5begin*) *(.text._RN*4over*) *(.text._RN*8take_pin*) } > E
+  .in_h : { *(.text._RN*8apertureB7*) *(.text._RN*5close*) } > H
+  .in_a : { *(.text._RN*8Services5order*) *(.text._RN*5begin*) } > A
+  .in_e : { *(.text._RN*4over*) *(.text._RN*8take_pin*) *(.text._RN*10await_turn*) } > E
   .in_g : { *(.text._RN*11clear_state*) *(.text._RN*8Services3ask*) *(.text._RN*11focus_moved*) } > G
   .in_j : { *(.text._RN*5start*) *(.text._RN*7arrived*) } > J
-  .in_d : { *(.text._RN*13read_switches*) *(.text._RN*13focus_settled*) } > D
+  .in_d : { *(.text._RN*13read_switches*) *(.text._RN*13focus_settled*) *(.text._RN*5stock5place) *(.text._RN*8answered) } > D
   .in_f : { *(.text._RN*12take_unknown*) *(.text._RN*3one*) } > F
   .in_c : { *(.text._RN*7unknown*) *(.text._RN*8switches*) *(.text._RN*13take_aperture*) } > C
   .in_n : { *(.text._RN*4holdB*) *(.text._RI*4keepKj2*) *(.text._RN*11focus_ended) *(.text._RN*13iris_answered) } > N

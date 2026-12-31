@@ -3092,7 +3092,7 @@
         "xm1_lens_zoom_parts",
         "xm1_lens_zoom_table"
       ],
-      "expected_sha256": "3f486908a7b7c905c9cb7c4b9d154bb6cdc0a2344b517a73f56cbec1b2f0e247"
+      "expected_sha256": "e90ebc8c269a95e1c484fbd375c828efbf56e6e686d9a685eb3420299fbfc1d9"
     },
     {
       "id": "//replacement/lens_data:in-place-image",
