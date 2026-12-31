@@ -2672,7 +2672,7 @@
       "units": [
         "file_service"
       ],
-      "classification": "production",
+      "classification": "qualification",
       "contracts": [
         "replacement/file_service/cold-file-service.ld"
       ],
@@ -2776,7 +2776,7 @@
         "file_service_wake",
         "file_service_write_pages"
       ],
-      "expected_sha256": "6e598945810df7422d9c0da7c2f4f5900c14005c4b414b22d2484113ee6530da",
+      "expected_sha256": "66a57e8027d24cc337ddc18751db3ef49f47fd23fa5424496ebf65edfb218ec0",
       "range_rule": "enforced"
     },
     {
