@@ -108,6 +108,10 @@ pub unsafe extern "C" fn xm1_rt_loader_compare(_left: *const u8, _right: *const 
     )
 }
 
+// `xm1_rt_loader_uidiv` and `xm1_rt_loader_uidivmod` follow `__udivsi3` and `__aeabi_uidivmod` of GCC's `lib1funcs.asm`, division
+// routines by Richard Earnshaw, Copyright 1995-2009 Free Software Foundation, Inc. GPL version 3 or later with the
+// GCC Runtime Library Exception 3.1.
+
 /// `__aeabi_uidiv`. A zero divisor goes to the loader's trap with r0 all ones, or 0 for 0 / 0.
 #[unsafe(naked)]
 #[no_mangle]

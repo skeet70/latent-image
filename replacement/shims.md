@@ -92,7 +92,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/witness:idle-park` | Production | witness | 1 | reported |
 | `//replacement/witness:witness-check` | Production | witness | 7 | reported |
 | `//replacement/executable_loading:resident-task60` | Production | executable_loading | 6 | reported |
-| `//replacement/file_service:cold-file-service-journal-startup-probe` | Production | file_service | 7 | enforced |
+| `//replacement/file_service:cold-file-service-journal-startup-probe` | Qualification | file_service | 7 | enforced |
 | `//replacement/rtos_cyclic:k8-a` | Production | rtos_cyclic | 2 | enforced |
 | `//replacement/rtos_data_queue:k2-a` | Production | rtos_data_queue, rtos_fixed_pool | 9 | enforced |
 | `//replacement/rtos_objects:k4-a` | Production | rtos_objects | 2 | enforced |
@@ -123,6 +123,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
 | `//replacement/ui_interface:ui-interface` | ui_interface | The owned interface, staged for the emulator only. Its image is refused as a parent. |
+| `//replacement/settings_unit:settings-unit` | settings_unit | The settings on the card, staged for the emulator only. Its image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |

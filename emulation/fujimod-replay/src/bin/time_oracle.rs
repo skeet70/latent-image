@@ -299,7 +299,7 @@ impl Guest {
     fn word(&self, address: u32) -> Result<u32> { Ok(u32::from_le_bytes(self.bytes(address, 4)?.try_into().unwrap())) }
 
     fn resume(&mut self, pc: u32) -> Result<()> {
-        let exit = self.cpu.run(Run { begin: u64::from(pc), until: None, watchdog_us: 10_000_000, instructions: Some(400_000) });
+        let exit = self.cpu.run(Run { begin: u64::from(pc), until: None, watchdog_us: 0, instructions: Some(400_000) });
         if let Some(failure) = self.state().failure.take() { return Err(failure); }
         exit.map_err(|error| error.to_string())?;
         Ok(())

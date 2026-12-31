@@ -1,3 +1,7 @@
+// `xm1_rt_idiv` and `xm1_rt_idivmod` follow `__divsi3` and `__aeabi_idivmod` of GCC's `lib1funcs.asm`, division
+// routines by Richard Earnshaw, Copyright 1995-2009 Free Software Foundation, Inc. GPL version 3 or later with the
+// GCC Runtime Library Exception 3.1.
+
 use core::arch::naked_asm;
 
 /// `__aeabi_idiv`: r0 / r1 toward zero. A zero divisor goes to the loader's trap `0x43614` with r0 saturated.
