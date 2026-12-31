@@ -502,6 +502,56 @@ mod bank {
         mask::restore(&Cpu, MaskBits::Fiq, irq::SavedInterrupts(saved))
     }
 
+    // Loader A's four switches use no stack, as stock's: a word pushed with the data cache on is not in memory when a
+    // pop with the cache off reads it. Loader B's entries have no caller.
+    #[cfg(feature = "domain-a")]
+    core::arch::global_asm!(
+        r#"
+    .macro cache_switch name
+    .pushsection .text.irq_body_\name, "ax", %progbits
+    .arm
+    .p2align 2
+    .global xm1_rtos_\name\()_a
+    .type xm1_rtos_\name\()_a, %function
+xm1_rtos_\name\()_a:
+    mrc p15, 0, r1, c1, c0, 0
+    .endm
+    .macro cache_switched name, bit
+    mcr p15, 0, r1, c1, c0, 0
+    mov r0, #\bit
+    isb sy
+    bx lr
+    .size xm1_rtos_\name\()_a, . - xm1_rtos_\name\()_a
+    .popsection
+    .endm
+
+    cache_switch cache_enable_instruction
+    orr r1, r1, #0x1000
+    mov r2, #0
+    dsb sy
+    mcr p15, 0, r2, c15, c5, 0
+    cache_switched cache_enable_instruction, 0x1000
+
+    cache_switch cache_enable_data
+    orr r1, r1, #4
+    mov r2, #0
+    dsb sy
+    mcr p15, 0, r2, c7, c5, 0
+    cache_switched cache_enable_data, 4
+
+    cache_switch cache_disable_instruction
+    bic r1, r1, #0x1000
+    dsb sy
+    cache_switched cache_disable_instruction, 0x1000
+
+    cache_switch cache_disable_data
+    bic r1, r1, #4
+    dsb sy
+    cache_switched cache_disable_data, 4
+"#
+    );
+
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_instruction"]
@@ -509,6 +559,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_enable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_enable_data"]
@@ -516,6 +567,7 @@ mod bank {
         cache::enable(&Cpu, Cache::Data)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_instruction")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_instruction"]
@@ -523,6 +575,7 @@ mod bank {
         cache::disable(&Cpu, Cache::Instruction)
     }
 
+    #[cfg(not(feature = "domain-a"))]
     #[export_name = bank_name!("cache_disable_data")]
     #[inline(never)]
     #[link_section = ".text.irq_body_cache_disable_data"]
