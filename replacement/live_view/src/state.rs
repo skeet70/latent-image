@@ -158,6 +158,11 @@ pub struct SideBuffer {
 pub struct Delayed {
     pub progress: Shared<Progress>,
     pub signals: Shared<u8>,
+    unused: Shared<u8>,
+}
+impl Delayed {
+    /// A byte that stock leaves alone.
+    pub(crate) fn unused(&self) -> &Shared<u8> { &self.unused }
 }
 
 #[repr(C)]

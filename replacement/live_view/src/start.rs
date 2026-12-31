@@ -40,18 +40,28 @@ const NONE: u16 = 0xffff;
 const SCENE_SEARCH: [u32; 13] = [0, 0x5fda_dfe0, 320, 240, 0x5fdc_0be0, 0x5fdc_0eb0, 20, 15, 24, 0, 0, 0x5fdc_1234, 0x5fdc_125e];
 const SCENE_SEARCH_KEPT: usize = 9;
 
+/// What a start sets besides the configuration.
+struct Beginning { at_462c: u32, at_4634: u32, at_58: Callback, started: Callback, second_output: u32, scaler_busy: u32 }
+
 impl<S: Services + Unwritten> LiveView<'_, S> {
     /// Message `0x4002`: live view starts.
     pub fn start(&self, request: &StartRequest) {
-        let (state, services) = (self.state, &self.services);
         self.take(&request.configuration);
+        self.begin(&Beginning {
+            at_462c: request.at_462c.get(), at_4634: request.at_4634.get(), at_58: request.at_58.get(), started: request.started.get(),
+            second_output: request.second_output.get(), scaler_busy: request.scaler_busy.get(),
+        });
+    }
+
+    fn begin(&self, beginning: &Beginning) {
+        let (state, services) = (self.state, &self.services);
         state.shot_pools.set(0);
         state.at_4f0c.iter().for_each(|word| word.set(0));
-        state.at_462c.set(request.at_462c.get());
-        state.at_4634.set(request.at_4634.get());
-        self.callbacks.at_58.set(request.at_58.get());
-        state.second_output.set(request.second_output.get());
-        self.reset_requests(request.scaler_busy.get());
+        state.at_462c.set(beginning.at_462c);
+        state.at_4634.set(beginning.at_4634);
+        self.callbacks.at_58.set(beginning.at_58);
+        state.second_output.set(beginning.second_output);
+        self.reset_requests(beginning.scaler_busy);
         state.at_4ba8.set(0);
         state.at_4c64.set(0);
         if state.scaler.get() == ScalerState::REFILLING { services.resume_scaler(); }
@@ -70,7 +80,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         self.reset_scene_search();
         state.display_ready.set(1);
         self.reset_read_modes();
-        self.callbacks.started.set(request.started.get());
+        self.callbacks.started.set(beginning.started);
         self.place_reductions();
         if state.cleared.get() == 0 {
             services.clear_frame_memory();
@@ -94,8 +104,14 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     }
 
     /// Message `0x4004`: the view while the shutter button is half pressed. Its readout starts with the first field.
+    ///
+    /// Refused for the dial position Sport, whose frames overlap in sensor mode 21: `metered` is not called, and live view runs on.
     pub fn start_metered(&self, request: &MeteredRequest) {
         let (state, services) = (self.state, &self.services);
+        if request.configuration.channel.overlapped.get() != 0 {
+            self.count_refusal();
+            return self.resume();
+        }
         self.take(&request.configuration);
         state.at_4f0c.iter().for_each(|word| word.set(0));
         state.second_output.set(request.second_output.get());
@@ -121,6 +137,29 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         state.phase.set(Phase::METERED_STARTING);
         services.attach(FieldCallback::MeteredFirst, &state.field_handle);
         services.attach(FieldCallback::MeteredStage, &state.stage_handle);
+    }
+
+    /// At `0x17030f1`, up to 255.
+    fn count_refusal(&self) {
+        let count = self.state.first_change.unused();
+        count.set(count.get().saturating_add(1));
+    }
+
+    /// Live view again as it was before the last stop, with what the controller was told meanwhile. Nobody is told that it runs.
+    fn resume(&self) {
+        let state = self.state;
+        let readout = self.services.readout();
+        state.channel.processing_option.set(readout.processing_option);
+        state.channel.scan_limit.set(readout.scan_limit);
+        state.settings.geometry_enabled.set(readout.geometry_enabled);
+        state.settings.format.set(readout.format);
+        state.settings.query_mode.set(readout.query_mode);
+        for (kind, told) in state.settings.record_kinds.iter().zip(readout.record_kinds) { kind.set(told); }
+        state.view.record_kind.set(readout.record_kind);
+        self.begin(&Beginning {
+            at_462c: state.saved_462c.get(), at_4634: state.saved_4634.get(), at_58: state.saved_callback_58.get(), started: Callback(0),
+            second_output: state.second_output.get(), scaler_busy: state.scaler_busy.get(),
+        });
     }
 
     fn take(&self, new: &Configuration) {

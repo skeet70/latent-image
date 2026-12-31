@@ -41,6 +41,9 @@ const CLOCKS: [u32; 1] = [0x170390c];
 /// The handles of the two field callbacks, which the stub of `Service::Attach` gives.
 const HANDLES: [u32; 2] = [STATE, STATE + 4];
 const VARIATIONS: u64 = 200;
+const REFUSALS: u64 = 2_000;
+/// Past every seed of a variation.
+const REFUSALS_FROM: u64 = 1 << 32;
 /// The longest calls of each handler, each of another length.
 const INTERRUPTED_CASES: usize = 16;
 /// Of the handler alone. Each is one run.
@@ -227,6 +230,38 @@ const FACE_SEARCH: (u32, u32) = (0x170332c, 0x1703336);
 const BUFFER_STATES: [u32; 8] = [0, 1, 2, 3, 5, 6, 13, 27];
 const REDUCTION_STATES: [u32; 4] = [0, 13, 21, 23];
 
+/// The byte in the message of a start that asks for overlapping frames, and where ours counts the half presses refused for it.
+const OVERLAPPED: u32 = 0x9d;
+const REFUSED: u32 = STATE + 0x44bd;
+/// Where each part of a start's message lies in the state after a stop, with its bytes, and then in the controller's readout.
+const HELD_CONFIGURATION: [(u32, u32, usize); 12] = [(0x0, STATE + 0x4468, 0x10), (0x10, STATE + 0x44a0, 0x18), (0x28, STATE + 0x44c0, 0x10), (0x38, STATE + 0x44d8, 0x10), (0x48, STATE + 0x44ec, 0x38), (0x80, STATE + 0x4528, 0x38),
+    (0xb8, STATE + 0x4c50, 4), (0xbc, STATE + 0x4c58, 4), (0xc0, STATE + 0x4c60, 4), (0xc8, STATE + 0x4630, 4), (0xcc, STATE + 0x4668, 4), (0xc4, 0x16fe9bc, 4)];
+const TOLD: [(u32, u32, usize); 7] = [(0x80, 0x10, 4), (0xb4, 0xc4, 2), (0x48, 0x14, 4), (0x54, 0x5c, 4), (0x5c, 0x64, 4), (0x60, 0x68, 8), (0x24, 0x9c, 4)];
+const READOUT: u32 = 0x1699584;
+
+/// The bytes of `before` at `address`.
+fn held<'a>(before: &'a mut [Vec<u8>], pieces: &[(u32, usize)], address: u32, count: usize) -> &'a mut [u8] {
+    let piece = pieces.iter().position(|(start, size)| (*start..*start + *size as u32).contains(&address)).expect("an address outside the recorded ranges");
+    let at = (address - pieces[piece].0) as usize;
+    &mut before[piece][at..at + count]
+}
+
+/// A half press that ours refuses, and the start that stock has to be given for the same live view.
+fn refused(event: &Event, pieces: &[(u32, usize)], seed: u64) -> (Event, Event) {
+    let mut press = varied(event, pieces, seed);
+    held(&mut press.before, pieces, PAYLOAD + OVERLAPPED, 1)[0] = 1;
+    held(&mut press.before, pieces, REFUSED, 1)[0] = [0, 7, u8::MAX][seed as usize % 3];
+    // Nobody is told that live view runs again.
+    held(&mut press.before, pieces, 0x16fe9bc, 4).fill(0);
+    let mut start = press.clone();
+    start.entry = Entry::Message(START);
+    for (part, from, count) in HELD_CONFIGURATION.into_iter().chain(TOLD.map(|(part, from, count)| (part, READOUT + from, count))) {
+        let bytes = held(&mut start.before, pieces, from, count).to_vec();
+        held(&mut start.before, pieces, PAYLOAD + part, count).copy_from_slice(&bytes);
+    }
+    (press, start)
+}
+
 /// The recorded call with some of the state's switches and buffers at other values.
 fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     let (mut event, mut dice) = (event.clone(), Dice::new(seed));
@@ -286,6 +321,8 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
             for (offset, choices) in START_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
             for (offset, choices) in LAST_SETTINGS { poke(PAYLOAD + SETTINGS + offset, &[choices[dice.below(choices.len())]]); }
             if handler == START { poke(CALLBACKS[0], &[0; 4]); }
+            // Ours refuses a half press with overlapping frames.
+            if handler == START_METERED { poke(PAYLOAD + OVERLAPPED, &[0]); }
             poke(PAYLOAD + if handler == START { 0xc4 } else { 0xcc }, &CALLBACK.to_le_bytes());
         }
         Entry::Message(SHOT) => {
@@ -528,7 +565,8 @@ struct Report {
     stock_differs: BTreeMap<String, usize>, stock_failures: Vec<Difference>,
     varied: usize,
     /// Varied calls that stock's own code does not finish on this memory, by entry and reason.
-    unfinished: BTreeMap<String, usize>,
+    /// Half presses that ours refuses.
+    refused: usize, unfinished: BTreeMap<String, usize>,
     /// Calls in which stock marks a buffer outside its pool.
     outside_pool: usize,
     services: BTreeMap<String, usize>, registers: BTreeMap<String, usize>,
@@ -549,7 +587,9 @@ struct Interrupted { pairs: usize, runs: usize, results: usize, differences: Vec
     stops: Vec<String> }
 
 /// A call from recorded or varied memory and what stock's code leaves after it.
-struct Case { seed: Option<u64>, index: usize, event: Event, stock: Left, steps: usize }
+///
+/// `refused` is a half press that ours refuses; `stock` is then what stock's start leaves with the message that `resumed` gives it.
+struct Case { seed: Option<u64>, index: usize, event: Event, stock: Left, steps: usize, refused: bool }
 
 fn own_stage(inputs: &Inputs) -> Option<u32> { inputs.link.as_ref()?.symbols.get("xm1_live_stage").copied() }
 /// A callback of ours by the address of stock's.
@@ -575,7 +615,7 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
         }
     };
     let mut longest: BTreeMap<Entry, Vec<&Case>> = BTreeMap::new();
-    for case in cases.iter().filter(|case| matches!(case.event.entry, Entry::Message(_) | Entry::Display | Entry::MeteredDisplay) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
+    for case in cases.iter().filter(|case| !case.refused && matches!(case.event.entry, Entry::Message(_) | Entry::Display | Entry::MeteredDisplay) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
     for cases in longest.values_mut() {
         cases.sort_by_key(|case| std::cmp::Reverse(case.steps));
         cases.dedup_by_key(|case| case.steps);
@@ -710,7 +750,7 @@ fn report() -> Result<bool> {
                         Effect::Register { address, write, .. } => *report.registers.entry(format!("{:x?} {} {address:#x}", event.entry, if *write { "write" } else { "read" })).or_default() += 1,
                     }
                 }
-                cases.push(Case { seed: None, index, event: event.clone(), stock: left, steps: guest.steps });
+                cases.push(Case { seed: None, index, event: event.clone(), stock: left, steps: guest.steps, refused: false });
             }
         }
     }
@@ -723,8 +763,19 @@ fn report() -> Result<bool> {
             Ok(left) => {
                 report.varied += 1;
                 report.outside_pool += usize::from(left.memory.iter().any(|(address, _)| *address == OUTSIDE_POOL));
-                cases.push(Case { seed: Some(seed), index, event, stock: left, steps: guest.steps });
+                cases.push(Case { seed: Some(seed), index, event, stock: left, steps: guest.steps, refused: false });
             }
+        }
+    }
+    for (index, event) in events.iter().enumerate().filter(|(_, event)| event.entry == Entry::Message(START_METERED)) {
+        for seed in 0..REFUSALS {
+            let (mut press, start) = refused(event, pieces, REFUSALS_FROM + seed);
+            let Ok(mut left) = guest.call(&start, START) else { continue };
+            let count = held(&mut press.before, pieces, REFUSED & !3, 4);
+            let word = u32::from_le_bytes([count[0], count[1].saturating_add(1), count[2], count[3]]);
+            left.memory.push((REFUSED & !3, word));
+            report.refused += 1;
+            cases.push(Case { seed: Some(REFUSALS_FROM + seed), index, event: press, stock: left, steps: guest.steps, refused: true });
         }
     }
     for address in &guest.context.state.get_mut().executed {

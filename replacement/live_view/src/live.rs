@@ -178,7 +178,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
                 if state.settings.process.get() == Process::C { state.placed.set(1); } else if state.placed.get() != 1 && state.picture.blank.get() != 1 { return; }
                 if state.contrast.get() == Contrast::STARTED || state.display_ready.get() != 1 { return; }
                 state.phase.set(Phase::RUNNING);
-                self.services.call(self.callbacks.started.get(), 0);
+                self.report_started(0);
             }
             _ => {}
         }
