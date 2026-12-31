@@ -13,9 +13,10 @@ const FOCUS_LEAST: u64 = 58_800;
 const START: u64 = 44_400;
 /// Declared.
 const APERTURE: u64 = 20 * TICKS_PER_MS;
+/// Declared: a fixed aperture reports the end of an order at which nothing moves.
+const FIXED_APERTURE: u64 = 5 * TICKS_PER_MS;
 const FULL_SPEED: u16 = 0x7fff;
 const MOVES: u16 = 1 << 14;
-const IRIS_RESTS: u16 = 1 << 1;
 const NOTED: usize = 20_000;
 
 /// A focus place in the lens's own steps.
@@ -216,11 +217,17 @@ impl Lens {
                 let time = FOCUS_LEAST + model.time(self.place(now), to, self.speed);
                 self.begin(now, Group::Focus, to, time);
             }
-            CommandId::STOP if model.kind == Kind::ElectronicAperture => {
-                self.stop = Stop((value >> 6 & 0x3f) as u8);
-                self.begin(now, Group::Aperture, self.place(now), APERTURE);
+            CommandId::STOP => {
+                let time = match model.kind {
+                    Kind::FixedAperture => FIXED_APERTURE,
+                    Kind::ElectronicAperture => {
+                        self.stop = Stop((value >> 6 & 0x3f) as u8);
+                        APERTURE
+                    }
+                };
+                self.begin(now, Group::Aperture, self.place(now), time);
             }
-            CommandId::STOP | CommandId::HOLD | CommandId::FOCUS_STOP => self.record.ignored_orders.push((now, id, value)),
+            CommandId::HOLD | CommandId::FOCUS_STOP => self.record.ignored_orders.push((now, id, value)),
             _ => {}
         }
         let answer = self.value(now, id, model);
@@ -231,12 +238,8 @@ impl Lens {
     fn value(&self, now: u64, id: CommandId, model: &Model) -> u16 {
         let given = model.values.get(&id).copied().unwrap_or(0);
         match id {
-            CommandId::STATUS => {
-                let moves = if self.moving.is_empty() { 0 } else { MOVES };
-                let rests = model.kind == Kind::ElectronicAperture && !self.moving.iter().any(|movement| movement.group == Group::Aperture);
-                given | moves | if rests { IRIS_RESTS } else { 0 }
-            }
-            CommandId::PLACE => self.place(now).0 as u16 & 0x7fff,
+            CommandId::STATUS => given | if self.moving.is_empty() { 0 } else { MOVES },
+            CommandId::PLACE => self.place(now).0 as u16,
             CommandId::APERTURE if model.kind == Kind::ElectronicAperture => u16::from(self.stop.0) << 8,
             CommandId::PROFILE => model.data.profile_pages(),
             _ => given,

@@ -135,7 +135,7 @@ impl Camera {
         (reply >> 16) as u16
     }
     fn drive(&mut self, target: i16, speed: u16) { for (id, value) in [(0xa0, 0x8002), (0x54, speed), (0x55, 0x1001), (0x56, target as u16)] { self.ask(id, value); } }
-    fn place(&mut self) -> i16 { (self.ask(0x23, 1) << 1) as i16 >> 1 }
+    fn place(&mut self) -> i16 { self.ask(0x21, 1) as i16 }
 }
 
 fn summed(word: u32) -> u32 {
@@ -250,13 +250,14 @@ fn a_movement_without_an_end_keeps_the_line_down_while_the_lens_answers() {
 }
 
 #[test]
-fn an_electronic_aperture_moves_and_reports_its_stop() {
-    let mut camera = Camera::new(|options| options["kind"] = json!("electronic-aperture")).started();
-    assert_eq!(camera.ask(0x20, 0), 0x303);
-    for (id, value) in [(0xa0, 0x8004), (0x61, 0), (0x62, 0x25 << 6)] { camera.ask(id, value); }
-    assert_eq!((camera.attention(), camera.ask(0x20, 0)), (false, 0x4301));
-    camera.wait(100 * TICKS_PER_MS);
-    assert_eq!((camera.attention(), camera.ask(0x24, 1), camera.ask(0x20, 0)), (true, 0x2500, 0x303));
+fn an_aperture_order_ends_on_every_lens_and_moves_an_electronic_one() {
+    for (kind, stop) in [("electronic-aperture", 0x2500), ("fixed-aperture", 0)] {
+        let mut camera = Camera::new(|options| options["kind"] = json!(kind)).started();
+        for (id, value) in [(0xa0, 0x8004), (0x61, 0), (0x62, 0x25 << 6)] { camera.ask(id, value); }
+        assert_eq!((camera.attention(), camera.ask(0x20, 0)), (false, 0x4301), "{kind}");
+        camera.wait(100 * TICKS_PER_MS);
+        assert_eq!((camera.attention(), camera.ask(0x22, 1), camera.ask(0x20, 0)), (true, stop, 0x301), "{kind}");
+    }
 }
 
 #[test]
@@ -281,7 +282,7 @@ fn a_reset_drops_the_reply_that_was_not_acknowledged() {
     let mut camera = Camera::new(|_| ()).started();
     camera.round(0x20, 0);
     assert_eq!(camera.exchange(&0xa55a_3cc3u32.to_be_bytes()), 0xc33c_a55au32.to_be_bytes());
-    assert_eq!(camera.ask(0x23, 1), 0);
+    assert_eq!(camera.ask(0x21, 1), 0);
 }
 
 #[test]

@@ -51,10 +51,10 @@ impl CommandId {
     pub(crate) const CAMERA_PAGE: Self = Self(0x15);
     /// `0x720c`.
     pub(crate) const STATUS: Self = Self(0x20);
-    /// `0x720f`.
-    pub(crate) const PLACE: Self = Self(0x23);
-    /// `0x7210`.
-    pub(crate) const APERTURE: Self = Self(0x24);
+    /// `0x720d`.
+    pub(crate) const PLACE: Self = Self(0x21);
+    /// `0x720e`.
+    pub(crate) const APERTURE: Self = Self(0x22);
     /// `0x7218`.
     pub(crate) const START: Self = Self(0x40);
     /// `0x721a`.
