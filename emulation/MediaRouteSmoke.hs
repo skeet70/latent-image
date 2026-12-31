@@ -145,7 +145,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|log|kd4b|sp1|adc1|clk1|in1|PLAN.json] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|log|kd4b|sp1|adc1|clk1|in1|fb3|PLAN.json] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--switch-watch PLAN_JSON SECONDS] (after the read: the plan's words round after round, POWER OFF after the first round, until a read fails or the board time is over; switch-watch.json; excludes --to-terminal)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "  [--service-command BYTE ADDRESS COUNT]... (after the plug, before the read; service-commands.json holds the camera's answer and COUNT bytes of guest memory at ADDRESS around it)"
@@ -713,6 +713,16 @@ completedSince before now =
 
 commandSectors :: SdCommand -> Word64
 commandSectors c = max 1 ((fromIntegral (sdQuantity c) + 511) `div` 512)
+
+-- | The first sector of each record of eight sectors, written by one or more commands in a row. Nothing if one is not whole.
+recordStarts :: [SdCommand] -> Maybe [Word32]
+recordStarts [] = Just []
+recordStarts (first : rest) = go (commandSectors first) rest
+  where
+    start = sdArgument first
+    go 8 after = (start :) <$> recordStarts after
+    go written (next : after) | written < 8, fromIntegral (sdArgument next) == fromIntegral start + written = go (written + commandSectors next) after
+    go _ _ = Nothing
 
 touches :: [Extent] -> SdCommand -> Bool
 touches extents c = any overlap extents
@@ -2600,7 +2610,8 @@ verdict gate evidence route lensOn observed = do
       journalVerdict plan =
         let planned = journalWrites plan
             bridgeWrites = maybe [] evidenceObserved evidence
-            harnessWrites = map sdArgument writeCommands
+            records = recordStarts writeCommands
+            harnessWrites = fromMaybe [] records
             remaining = drop (length bridgeWrites) planned
             slotsMatch = case slots of
               Just (Digest first, Digest second) ->
@@ -2612,7 +2623,7 @@ verdict gate evidence route lensOn observed = do
                 && sdAccepted end - sdAccepted start == 8 * fromIntegral (length harnessWrites)
               _ -> False
             holds = maybe False evidencePassed evidence && bridgeWrites == take (length bridgeWrites) planned
-              && harnessWrites == remaining && all ((== 8) . commandSectors) writeCommands
+              && records == Just remaining
               && counterMatch && slotsMatch && lost == 0
             detail = object
               [ "planned" .= planned, "bridge_observed" .= bridgeWrites, "harness_observed" .= harnessWrites

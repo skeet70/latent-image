@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b | Sp1 | Adc1 | Clk1 | In1 | Listed [Window] deriving (Eq, Show)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 | Kd3a | Kd3b | Kd4a | Log | Kd4b | Sp1 | Adc1 | Clk1 | In1 | Fb3 | Listed [Window] deriving (Eq, Show)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -33,6 +33,7 @@ parsePlan name = case name of
   "adc1" -> Just Adc1
   "clk1" -> Just Clk1
   "in1" -> Just In1
+  "fb3" -> Just Fb3
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -78,6 +79,7 @@ playWindows plan receipt =
     Adc1 -> bothInterruptWindows ++ take 2 driverWindows
     Clk1 -> bothInterruptWindows ++ take 3 driverWindows
     In1 -> bothInterruptWindows ++ driverWindows
+    Fb3 -> bothInterruptWindows ++ driverWindows ++ [ Window 0x40aecf5c 4 "owned sector write's failures" ]
     Root1 -> routedWindows ++ rootWindows ++
       -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
       [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
