@@ -241,6 +241,8 @@ enum Action {
     ModeDial(ModeDialPosition),
     /// Turns the sub-command dial by one step: its push released first, then its two pins in four phases.
     Dial(DialTurn),
+    /// Turns the main command dial by one position, where its voltage then stays.
+    MainDial(MainDialTurn),
     DialPush,
     /// Sets one input pad from here on.
     Pad { port: u8, pin: u8, high: bool },
@@ -298,6 +300,32 @@ enum Action {
     EndFetchCount,
     /// Puts the run document's lens on, takes it off or gives it a fault.
     Lens(crate::x_mount::Change),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum MainDialTurn { Up, Down }
+
+const MAIN_DIAL_CHANNEL: usize = 4;
+const MAIN_DIAL_POSITIONS: usize = 16;
+/// The upper bounds of the dead range and of the 16 positions, filled from the configuration.
+const MAIN_DIAL_BOUNDS: u64 = 0x82_8510;
+/// Stock's key code by position, `17 * new + old`.
+const MAIN_DIAL_CODES: u64 = 0x7c_b240;
+
+impl MainDialTurn {
+    /// The middle of the neighbouring position that this turn's key code belongs to.
+    fn sample(self, bounds: &[u16; MAIN_DIAL_POSITIONS + 1], codes: &[u32], now: u16) -> Result<u16, String> {
+        if bounds.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("the main dial's bounds are not filled".into());
+        }
+        let position = bounds.iter().position(|&bound| now <= bound).filter(|&position| position != 0)
+            .ok_or_else(|| format!("the main dial's voltage {now} is no position"))?;
+        let code = match self { Self::Up => 0x1d, Self::Down => 0x1e };
+        let next = [position % MAIN_DIAL_POSITIONS + 1, (position + MAIN_DIAL_POSITIONS - 2) % MAIN_DIAL_POSITIONS + 1].into_iter()
+            .find(|next| codes.get(next * bounds.len() + position) == Some(&code)).ok_or("the main dial's table has no such turn")?;
+        Ok(bounds[next - 1] + (bounds[next] - bounds[next - 1]).div_ceil(2))
+    }
 }
 
 /// A declared brightness over time: the red, green, blue and second green sum of every cell at level 0, and steps in
@@ -705,6 +733,8 @@ impl Action {
     fn perform(&self, bridge: &mut Ff80, fetches: &mut FetchCount) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
         const DIAL_PHASE: u64 = 20 * TICKS_PER_MS;
+        /// Stock takes a position after four equal readings, 10 ms at most.
+        const MAIN_DIAL_HOLD: u64 = 20 * TICKS_PER_MS;
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
             Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
@@ -718,6 +748,22 @@ impl Action {
                     bridge.advance_ticks(DIAL_PHASE)?;
                 }
                 open_menu(bridge)?
+            }
+            Self::MainDial(turn) => {
+                let session = &mut bridge.machine.session;
+                let mut bounds = [0; 2 * (MAIN_DIAL_POSITIONS + 1)];
+                session.board.read_physical(MAIN_DIAL_BOUNDS, &mut bounds)?;
+                let bounds = std::array::from_fn(|at| u16::from_le_bytes([bounds[2 * at], bounds[2 * at + 1]]));
+                let mut codes = [0; 4 * (MAIN_DIAL_POSITIONS + 1).pow(2)];
+                session.board.read_physical(MAIN_DIAL_CODES, &mut codes)?;
+                let codes: Vec<_> = codes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect();
+                let adc = bridge.machine.document.adc.clone();
+                let now = *session.adc_samples(&adc.0)?.get(MAIN_DIAL_CHANNEL).ok_or("ADC channel is absent")?;
+                let sample = turn.sample(&bounds, &codes, now)?;
+                set_adc(session, &adc, MAIN_DIAL_CHANNEL, sample)?;
+                bridge.advance_ticks(MAIN_DIAL_HOLD)?;
+                open_menu(bridge)?;
+                json!({"from": now, "to": sample})
             }
             Self::Pad { port, pin, high } => {
                 let gpio = bridge.machine.document.gpio.0.clone();
@@ -1187,6 +1233,21 @@ mod tests {
             json!([{"frame": 3, "level": 0, "to": 1}]), json!([{"frame": 0, "level": 0, "until_frame": 9, "to": 1}, {"frame": 5, "level": 0}])] {
             assert!(scene(refused.clone()).planes().is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_main_dial_goes_one_position_on_and_over_the_end() {
+        let bounds: [u16; 17] = std::array::from_fn(|at| 20 + 60 * at as u16);
+        let mut codes = vec![0; 17 * 17];
+        for old in 1..=16 {
+            codes[(old % 16 + 1) * 17 + old] = 0x1e;
+            codes[((old + 14) % 16 + 1) * 17 + old] = 0x1d;
+        }
+        let turn = |turn: MainDialTurn, now| turn.sample(&bounds, &codes, now);
+        assert_eq!([turn(MainDialTurn::Down, 50), turn(MainDialTurn::Down, 980), turn(MainDialTurn::Up, 110), turn(MainDialTurn::Up, 50)],
+            [Ok(110), Ok(50), Ok(50), Ok(950)]);
+        assert!(turn(MainDialTurn::Up, 10).is_err() && turn(MainDialTurn::Up, 981).is_err());
+        assert!(MainDialTurn::Up.sample(&[0; 17], &codes, 50).is_err());
     }
 
     #[test]
