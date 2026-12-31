@@ -144,9 +144,13 @@ impl Charge {
 
     pub fn poll(&mut self, output: &mut impl Output) {
         if self.state == State::Charging && output.is_full() {
-            self.budget = Budget::NONE;
-            self.stop(State::Ready, output);
+            self.fill(output);
         }
+    }
+
+    fn fill(&mut self, output: &mut impl Output) {
+        self.budget = Budget::NONE;
+        self.stop(State::Ready, output);
     }
 
     pub fn fired(&mut self) {
@@ -168,7 +172,7 @@ impl Charge {
     pub fn tick(&mut self, now: Tick, output: &mut impl Output) {
         if self.state == State::Charging {
             if now.since(self.since) >= FULL_COUNTS_FROM && output.is_full() {
-                self.poll(output);
+                self.fill(output);
             } else if output.first_limit().due(now) {
                 self.stop(State::TimeUsedUp, output);
             } else {

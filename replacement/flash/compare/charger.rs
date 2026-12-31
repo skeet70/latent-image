@@ -570,46 +570,45 @@ fn tick_stack(memory: &[u8], code: &[u32]) -> Result<u32, String> {
 }
 
 /// The words whose loss no row notices, each with its reason. A new link needs a new list.
-const UNNOTICED: [(u32, u32, &str); 33] = [
-    (0xb2_71a8, 0xe28d_b008, FRAME_POINTER),
-    (0xb2_71e8, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_71ec, 0xe590_1000, "r1 holds the state already, at both callers"),
-    (0xb2_7228, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_7248, 0xf57f_f04f, BARRIER),
-    (0xb2_7274, 0xe28d_b008, FRAME_POINTER),
-    (0xb2_7284, 0x23e0_2000, "saturates the time used, which wraps after 2^32 - 1 ticks with the pin high"),
-    (0xb2_72f8, 0x258d_3004, "a time left above the longest: r1 already holds Damaged for this call, and the next call reads the same word and finds it again"),
-    (0xb2_7348, 0xe3a0_4000, UNREAD_ANSWER),
-    (0xb2_7380, 0xea00_005a, "falls into the compare of r1 with 1: r1 is 0 after the stop, and a level word with bit 2 set without one"),
-    (0xb2_7384, 0xe3a0_4000, UNREAD_ANSWER),
-    (0xb2_73dc, 0xf57f_f04f, BARRIER),
-    (0xb2_7424, 0xe3a0_4000, ANSWER_IS_ZERO),
-    (0xb2_743c, 0xe28d_0004, STATE_STANDS),
-    (0xb2_7444, 0xe59d_1004, "only whether r1 is 2 counts: the call at 0xb27440 leaves 0, the load gives 6 or 8"),
-    (0xb2_744c, 0x1300_4001, "r4 is not 0 already, and the caller tests only that"),
-    (0xb2_7454, 0xe28d_0004, STATE_STANDS),
-    (0xb2_7458, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb2734c"),
-    (0xb2_7484, 0xea00_0019, "runs the hold a second time, which finds the state the first one left"),
-    (0xb2_74a0, 0xe3a0_4000, ANSWER_IS_ZERO),
-    (0xb2_74a8, 0xe3a0_4000, ANSWER_IS_ZERO),
-    (0xb2_74d4, 0xe3a0_4000, ANSWER_IS_ZERO),
-    (0xb2_751c, 0xe3a0_4000, ANSWER_IS_ZERO),
-    (0xb2_7578, 0xe354_0000, NO_SLOT),
-    (0xb2_757c, 0x0a00_0005, NO_SLOT),
-    (0xb2_7590, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
-    (0xb2_75a8, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_7668, 0xe1a0_b00d, FRAME_POINTER),
-    (0xb2_7688, 0xf57f_f04f, BARRIER),
-    (0xb2_7720, 0xe58d_7004, "stock's take stores the handle when it answers 0, and else the word is not used"),
-    (0xb2_7728, 0xe350_0000, "stock's take returns with the flags of the same compare, 0x64fc5c"),
-    (0xb2_772c, 0x1a00_0017, "a refused take leaves the handle 0, which the test at 0xb27734 catches"),
-    (0xb2_7738, 0x0a00_0014, "stock's take never answers 0 with a handle of 0"),
+const UNNOTICED: [(u32, u32, &str); 32] = [
+    (0xb2_71a8, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_71c4, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_7204, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7224, 0xf57f_f04f, BARRIER),
+    (0xb2_7250, 0xe28d_b008, FRAME_POINTER),
+    (0xb2_7260, 0x23e0_2000, "saturates the time used, which wraps after 2^32 - 1 ticks with the pin high"),
+    (0xb2_72d4, 0x258d_3004, "a time left above the longest: r1 already holds Damaged for this call, and the next call reads the same word and finds it again"),
+    (0xb2_7324, 0xe3a0_4000, UNREAD_ANSWER),
+    (0xb2_737c, 0xe3a0_4000, UNREAD_ANSWER),
+    (0xb2_73d4, 0xf57f_f04f, BARRIER),
+    (0xb2_741c, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7434, 0xe28d_0004, STATE_STANDS),
+    (0xb2_743c, 0xe59d_1004, "only whether r1 is 2 counts: the call at 0xb27438 leaves 0, the load gives 6 or 8"),
+    (0xb2_7444, 0x1300_4001, "r4 is not 0 already, and the caller tests only that"),
+    (0xb2_744c, 0xe28d_0004, STATE_STANDS),
+    (0xb2_7450, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb27328"),
+    (0xb2_7464, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7468, 0xea00_001b, "falls into the poll's compare of r1 with 2: r1 is 0, a word of leaves or the tick, which is 2 only 20 ms after the kernel's start"),
+    (0xb2_746c, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7494, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_74c0, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7508, 0xe3a0_4000, ANSWER_IS_ZERO),
+    (0xb2_7564, 0xe354_0000, NO_SLOT),
+    (0xb2_7568, 0x0a00_0005, NO_SLOT),
+    (0xb2_757c, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
+    (0xb2_7594, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7654, 0xe1a0_b00d, FRAME_POINTER),
+    (0xb2_7674, 0xf57f_f04f, BARRIER),
+    (0xb2_770c, 0xe58d_7004, "stock's take stores the handle when it answers 0, and else the word is not used"),
+    (0xb2_7714, 0xe350_0000, "stock's take returns with the flags of the same compare, 0x64fc5c"),
+    (0xb2_7718, 0x1a00_0017, "a refused take leaves the handle 0, which the test at 0xb27720 catches"),
+    (0xb2_7724, 0x0a00_0014, "stock's take never answers 0 with a handle of 0"),
 ];
 const BARRIER: &str = "a barrier: Unicorn has no store buffer";
 const FRAME_POINTER: &str = "sets up the frame pointer, which this function does not read";
 const STATE_STANDS: &str = "the state stored by the call is the one that stands; the store goes to the caller's step, which is not read again";
 const UNREAD_ANSWER: &str = "clears the answer of a step whose caller does not read it";
-const ANSWER_IS_ZERO: &str = "r4 is 0 already for every task's step, by 0xb27308 and 0xb2730c";
+const ANSWER_IS_ZERO: &str = "r4 is 0 already for every task's step, by 0xb272e4 and 0xb272e8";
 const NO_SLOT: &str = "stock's stop and free refuse a handle of 0";
 
 fn main() -> ExitCode {

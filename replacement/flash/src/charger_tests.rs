@@ -33,6 +33,31 @@ enum InWait {
     Refused,
 }
 
+/// The "full" input. An unsteady one gives its first answer once in each call or tick, and then the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Full {
+    No,
+    Yes,
+    YesThenNo,
+    NoThenYes,
+}
+
+std::thread_local! {
+    static FIRST_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+impl Full {
+    fn read(self) -> bool {
+        let first = FIRST_READ.replace(false);
+        match self {
+            Self::No => false,
+            Self::Yes => true,
+            Self::YesThenNo => first,
+            Self::NoThenYes => !first,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Refusal {
     Take,
@@ -53,7 +78,7 @@ enum Event {
     Time,
     Leave(bool),
     Flash(bool),
-    Full(bool),
+    Full(Full),
     PinSticks,
     PinFollows,
     TaskStops,
@@ -74,7 +99,7 @@ struct Camera<const PROVEN: bool> {
     pulse: bool,
     slot: bool,
     open: bool,
-    full: bool,
+    full: Full,
     tick: u32,
     core0: bool,
     masked: bool,
@@ -110,7 +135,7 @@ impl<const PROVEN: bool> Camera<PROVEN> {
             pulse: false,
             slot: false,
             open: true,
-            full: false,
+            full: Full::No,
             tick: START,
             core0: true,
             masked: false,
@@ -157,7 +182,9 @@ impl<const PROVEN: bool> Camera<PROVEN> {
             self.off = self.second != 0 && Limit::from_word(self.second).due(Tick(self.tick));
             if !self.off {
                 let was_high = self.pin;
+                FIRST_READ.set(true);
                 charger::tick(self);
+                FIRST_READ.set(true);
                 if was_high && self.state() == State::Ready {
                     self.high = 0;
                 }
@@ -193,6 +220,7 @@ impl<const PROVEN: bool> Camera<PROVEN> {
     }
 
     fn step(&mut self, event: Event) {
+        FIRST_READ.set(true);
         match event {
             Event::Call(..) if self.task_stopped => return,
             Event::Call(call, leaves_task) => {
@@ -263,7 +291,7 @@ impl<const PROVEN: bool> Bus for Camera<PROVEN> {
             SECOND_LIMIT => self.second,
             registers::TICK => self.tick,
             registers::PORT_3_LEVEL => u32::from(self.open) << 2,
-            registers::PORT_7_LEVEL => u32::from(!self.full) << 2 | u32::from(self.pin) << 4,
+            registers::PORT_7_LEVEL => u32::from(!self.full.read()) << 2 | u32::from(self.pin) << 4,
             _ => self.words[self.index(address)],
         }
     }
@@ -383,7 +411,7 @@ fn events(proven: bool) -> Vec<Event> {
     }
     events.extend([true, false].map(Event::Leave));
     events.extend([true, false].map(Event::Flash));
-    events.extend([true, false].map(Event::Full));
+    events.extend([Full::No, Full::Yes, Full::YesThenNo, Full::NoThenYes].map(Event::Full));
     events.extend([Event::Time, Event::TaskStops, Event::TickStops, Event::FirstLimitDamaged, Event::SecondLimitDamaged, Event::StateDamaged, Event::BudgetDamaged, Event::LimitsNotStored]);
     // An unproven level cannot show a pin that sticks.
     if proven {
@@ -440,7 +468,7 @@ fn charging() -> Camera<false> {
 #[test]
 fn a_full_capacitor_ends_the_charge_and_the_next_one_has_its_whole_time() {
     let mut camera = charging();
-    camera.full = true;
+    camera.full = Full::Yes;
     charger::run(&mut camera, Task::Poll);
     assert_eq!((camera.state(), camera.pin), (State::Ready, false));
     charger::run(&mut camera, Task::Fired);
@@ -475,7 +503,7 @@ fn a_stop_counts_the_tick_it_began() {
 #[test]
 fn a_full_capacitor_ends_the_charge_without_a_poll() {
     let mut camera = charging();
-    camera.full = true;
+    camera.full = Full::Yes;
     (0..3).for_each(|_| camera.time());
     assert_eq!((camera.state(), camera.pin), (State::Charging, true));
     camera.time();
@@ -485,7 +513,7 @@ fn a_full_capacitor_ends_the_charge_without_a_poll() {
 #[test]
 fn a_limit_of_two_ticks_acts_before_full_is_believed() {
     let mut camera = Camera::<true>::new();
-    camera.full = true;
+    camera.full = Full::Yes;
     charger::run(&mut camera, Task::Request(Allowance::new(2).unwrap()));
     charger::start(&mut camera, LEVEL, SETTINGS);
     camera.time();
