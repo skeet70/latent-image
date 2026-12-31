@@ -6,6 +6,8 @@ pub(super) mod callbacks;
 pub(super) mod crop_process;
 #[path = "../pipeline/device_reset.rs"]
 mod device_reset;
+#[path = "../pipeline/picture_report.rs"]
+mod picture_report;
 #[path = "../pipeline/font_fdl.rs"]
 pub(super) mod font_fdl;
 #[path = "../pipeline/font_script_store.rs"]

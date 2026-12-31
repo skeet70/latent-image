@@ -1,3 +1,4 @@
+use super::device_reset::{Awaited, CANCELLED};
 use super::shared::{Address32, ByteOffset};
 
 #[derive(Clone, Copy)]
@@ -841,7 +842,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_setup_descriptors(image: Address32, source: Address32, thumbnail: Address32, primary: Address32, secondary: Address32, scale: u32, order: u32, flags: u32, kind: u32, initialize: i32);
     fn xm1_pipeline_image_initialize_stream(image: Address32, source: Address32, owner: Address32, thumbnail: Address32, primary: Address32, secondary: Address32, scale: i32, order: i32, flags: i32, kind: i32);
     fn xm1_pipeline_image_start_compact_request(id: u32, image: Address32, completion: Address32, mode: i32, compact: i32);
-    fn xm1_pipeline_image_wait_all(mask: u32, events: *mut u32, timeout: u32) -> i32;
 }
 
 unsafe fn compression_parameters(job: Address32, request: Address32) -> (u32, u32, CompressionBand) {
@@ -911,15 +911,18 @@ unsafe fn initialize_output_stream(job: Address32, request: Address32, image: Ad
     (mode, 2)
 }
 
+/// What `0xe4e644` stores for a request that ended with an error.
+const COMPRESSION_FAILED: u32 = 7;
+
 unsafe fn start_output_request(image: Address32, mode: i32, compact: i32, result: Address32) {
     let notifications = Address32(0x0155ccac);
     unsafe {
         notifications.offset(ByteOffset(8)).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_start_compact_request(2, image, Address32(xm1_pipeline_image_notify_output_result as *const () as u32), mode, compact);
-        let mut events = core::mem::MaybeUninit::<[u32; 2]>::uninit();
-        xm1_pipeline_image_wait_all(16, events.as_mut_ptr().cast(), u32::MAX);
+        if !Awaited::Encoder.silent() { xm1_pipeline_image_start_compact_request(2, image, Address32(xm1_pipeline_image_notify_output_result as *const () as u32), mode, compact); }
+        let events = Awaited::Encoder.completion(16);
         notifications.offset(ByteOffset(8)).write_word(0);
-        if result.0 != 0 { result.write_word(Address32(0x0154d960).word()); }
+        let status = if events & CANCELLED != 0 { COMPRESSION_FAILED } else { Address32(0x0154d960).word() };
+        if result.0 != 0 { result.write_word(status); }
     }
 }
 

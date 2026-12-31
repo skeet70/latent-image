@@ -15,6 +15,11 @@ unsafe extern "C" {
     fn xm1_no_panic_is_reachable() -> !;
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn xm1_develop_settle_picture(_picture: u32) {}
+#[unsafe(no_mangle)]
+extern "C" fn xm1_develop_failed_in(_picture: u32) {}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe { xm1_no_panic_is_reachable() }

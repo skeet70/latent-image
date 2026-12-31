@@ -1,4 +1,5 @@
 use super::callbacks::{self, CallbackWord};
+use super::device_reset::ResetLine;
 use core::ptr::{read_volatile, write_volatile};
 use super::shared::{Address32, ByteOffset};
 
@@ -799,7 +800,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_interrupt_release(handle: u32) -> i32;
     fn xm1_develop_enter_critical() -> u32;
     fn xm1_develop_leave_critical(token: u32);
-    fn xm1_pipeline_geometry_crop_reset_wait();
 }
 
 #[unsafe(no_mangle)]
@@ -839,7 +839,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_crop_device_begin() {
 pub unsafe extern "C" fn xm1_pipeline_image_crop_initialize() -> i32 {
     unsafe { xm1_pipeline_image_crop_device_acquire() };
     for word in 0..54 { unsafe { CropEngineAddress::STATE.field(word * 4).write_word(0) }; }
-    unsafe { xm1_pipeline_geometry_crop_reset_wait() };
+    let _ = unsafe { ResetLine::CropFilter.reset() };
     0
 }
 
@@ -857,7 +857,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_crop_begin() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_pipeline_image_crop_wait() -> i32 {
-    unsafe { xm1_pipeline_geometry_crop_reset_wait() };
+    let _ = unsafe { ResetLine::CropFilter.reset() };
     if unsafe { CropEngineAddress::STATE.field(4).word() } != 0 {
         let result = unsafe { xm1_pipeline_image_interrupt_release(CropEngineAddress::STATE.field(0).word()) };
         if result != 0 { return result; }

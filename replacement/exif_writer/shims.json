@@ -106,7 +106,8 @@
             "xm1_exif_write_filtered_directory",
             "xm1_exif_write_gps",
             "xm1_exif_write_makernote",
-            "xm1_exif_write_primary"
+            "xm1_exif_write_primary",
+            "xm1_exif_number_taken"
           ],
           "contract": "replacement/exif_writer/exif-writer.ld",
           "requirement": "The linker places every body inside the retired overlay-46 extents with no writable statics.",

@@ -10,6 +10,8 @@ unsafe extern "C" {
     fn xm1_pipeline_order_start(picture: u32, event: u32);
     fn xm1_develop_enter_critical() -> u32;
     fn xm1_develop_leave_critical(token: u32);
+    fn xm1_develop_settle_picture(picture: u32);
+    fn xm1_develop_failed_in(picture: u32);
     static xm1_pipeline_order_failed: FailedOperations;
 }
 
@@ -33,14 +35,30 @@ const FILES_ENDED: ByteOffset = ByteOffset(0x3a9);
 /// The operations that save the JPEG, the second JPEG and the RAF, by their starts.
 const SAVES: [Event; 3] = [Event(62), Event(64), Event(66)];
 
+/// Also of a dropped picture. Its start is tried again until no operation runs.
+const PICTURE_ENDED: Event = Event(210);
+
 const STATE_STEP: ByteOffset = ByteOffset(0x27cc);
 const DROPPED: u32 = 2;
 
+pub(super) fn with_critical(body: impl FnOnce()) {
+    let token = unsafe { xm1_develop_enter_critical() };
+    body();
+    unsafe { xm1_develop_leave_critical(token) };
+}
+
 /// Operations on several tasks and the order change the same word.
 fn change(word: &AtomicU32, new: impl FnOnce(u32) -> u32) {
-    let token = unsafe { xm1_develop_enter_critical() };
-    word.store(new(word.load(Relaxed)), Relaxed);
-    unsafe { xm1_develop_leave_critical(token) };
+    with_critical(|| word.store(new(word.load(Relaxed)), Relaxed));
+}
+
+pub(super) fn picture_record(picture: u32) -> Address32 {
+    RECORDS.offset(ByteOffset(picture.wrapping_mul(RECORD_BYTES)))
+}
+
+pub(super) unsafe fn holds_condition(picture: u32, condition: u32) -> bool {
+    let word = picture_record(picture).offset(CONDITIONS).offset(ByteOffset(condition / 32 * 4));
+    unsafe { word.word() & 1 << (condition % 32) != 0 }
 }
 
 /// The event of each message: code, kind, operation, event, action.
@@ -125,15 +143,20 @@ fn messages_of(command: u32) -> Option<[u32; 2]> {
     }
 }
 
+pub(crate) unsafe fn picture_of(state: Address32) -> u32 {
+    const PICTURE_STATES: Address32 = Address32(0x0157_dd3c);
+    const STATE_BYTES: u32 = 0x326c;
+    state.0.wrapping_sub(unsafe { PICTURE_STATES.word() }) / STATE_BYTES
+}
+
 /// `operation` cannot give its result, in the picture with this `state`. It still has to report its end. From the operation's own
 /// task.
 pub(crate) unsafe fn operation_failed(state: Address32, operation: u32) {
-    const PICTURE_STATES: Address32 = Address32(0x0157_dd3c);
-    const STATE_BYTES: u32 = 0x326c;
     if unsafe { state.offset(STATE_STEP).word() } == DROPPED {
         return;
     }
-    let picture = state.0.wrapping_sub(unsafe { PICTURE_STATES.word() }) / STATE_BYTES;
+    let picture = unsafe { picture_of(state) };
+    unsafe { xm1_develop_failed_in(picture) };
     if let Some(end) = event_of(OPERATION_ENDED, operation) {
         keep_failed(picture, end.0 / 2);
     }
@@ -258,6 +281,9 @@ impl Picture for Record {
     }
     fn start(&mut self, event: Event) {
         unsafe { xm1_pipeline_order_start(self.index, event.0) };
+        if event == PICTURE_ENDED && self.reached(event) {
+            unsafe { xm1_develop_settle_picture(self.index) };
+        }
     }
 }
 
@@ -266,7 +292,7 @@ impl Picture for Record {
 pub unsafe extern "C" fn xm1_pipeline_image_order_picture(index: u32) {
     let state = unsafe { xm1_pipeline_order_state(index) };
     unsafe { xm1_pipeline_order_set_conditions(index) };
-    let mut record = Record { index, record: RECORDS.offset(ByteOffset(index.wrapping_mul(RECORD_BYTES))), state, failed: false, lost: [0; EVENT_WORDS as usize] };
+    let mut record = Record { index, record: picture_record(index), state, failed: false, lost: [0; EVENT_WORDS as usize] };
     record.read_failures();
     record.clear(EXPECTED);
     record.clear(WAITING);

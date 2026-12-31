@@ -95,3 +95,49 @@ fn a_device_that_stops_answering_stays_lost() {
     assert_eq!(record.wait(|| false), super::device_reset::Reset::Lost);
     assert_eq!(record.wait(|| true), super::device_reset::Reset::Lost);
 }
+
+mod picture_report_of_a_shot {
+    use super::super::picture_report::{Files, Loss, Name, Report};
+
+    fn both() -> Files {
+        Files::NONE.with_if(true, Files::JPEG).with_if(true, Files::RAF)
+    }
+
+    #[test]
+    fn a_complete_picture_is_counted_and_loses_nothing() {
+        let report = Report::default().after(both(), both(), Name(963 << 16 | 3096), Loss::Other);
+        assert_eq!(report, Report { last: 1 << 8 | 0b1111, ..Report::default() });
+    }
+
+    #[test]
+    fn a_missing_jpeg_names_the_raf_that_is_there() {
+        let report = Report::default().after(both(), Files::RAF, Name(963 << 16 | 3096), Loss::Development);
+        assert_eq!(report, Report { last: 1 << 20 | 1 << 8 | 0b1011, name: Name(963 << 16 | 3096), loss: 7 << 8 | 0b1011, losses: 1 });
+        let next = report.after(Files::JPEG, Files::JPEG, Name(963 << 16 | 3097), Loss::Other);
+        assert_eq!(next, Report { last: 1 << 20 | 2 << 8 | 0b0101, ..report });
+    }
+
+    #[test]
+    fn a_lost_picture_has_no_name() {
+        let report = Report::default().after(Files::JPEG, Files::NONE, Name(963 << 16 | 3096), Loss::CardFull);
+        assert_eq!((report.name, report.loss, report.losses), (Name(0), 1 << 8 | 0b0001, 1));
+    }
+
+    #[test]
+    fn a_picture_without_a_due_file_loses_nothing() {
+        let report = Report::default().after(Files::NONE, Files::NONE, Name(0), Loss::Other);
+        assert_eq!(report, Report { last: 1 << 8, ..Report::default() });
+    }
+
+    #[test]
+    fn the_counts_wrap_apart() {
+        let full = Report { last: 0xffff_ff00, ..Report::default() };
+        assert_eq!(full.after(Files::JPEG, Files::NONE, Name(0), Loss::Other).last, 0b0001);
+        assert_eq!(full.after(Files::JPEG, Files::JPEG, Name(0), Loss::Other).last, 0xfff0_0005);
+    }
+
+    #[test]
+    fn a_name_is_the_folder_and_the_number() {
+        assert_eq!(Name::of(b"C:\\DCIM\\963_FUJI\\DSCF3096"), Name(963 << 16 | 3096));
+    }
+}
