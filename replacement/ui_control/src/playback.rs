@@ -68,6 +68,10 @@ impl PlaybackControls {
         if stage == EraseStage::Working {
             return (pressed == Some(Key::DispBack)).then_some(PlayerCommand::StopErasing);
         }
+        // Nothing is left to say when one picture is gone, and the key does what it always does.
+        if stage == EraseStage::Done && matches!(self.dialog, PlaybackDialog::Question { action: PlaybackAction::ErasePicture, .. }) {
+            self.dialog = PlaybackDialog::None;
+        }
         let turned = matches!(input, InputKind::Turn { .. } | InputKind::Key(Key::Left | Key::Right, KeyChange::Pressed));
         match self.dialog {
             PlaybackDialog::None => match playing.display {

@@ -395,7 +395,7 @@ const PLAYING: Playing = Playing {
     zoom: Zoom { level: 0, levels: 4, moves: [0; 4] },
     exposed: Exposed { shutter: None, aperture: None, iso: None, compensation: None, date: None, time: None },
     histogram: None,
-    erase: Some(Erase { stage: EraseStage::None, wanted: 0, erased: 0, protected: 0 }),
+    erase: Some(Erase { stage: EraseStage::None, wanted: 0, erased: 0, protected: 0, pair: false }),
 };
 
 fn marks(playing: Playing, dialog: PlaybackDialog) -> Pixels {
@@ -424,7 +424,7 @@ fn playback_shows_our_marks_with_the_player_and_live_view_comes_back() {
 #[test]
 fn nothing_is_erased_before_the_player_asks_and_leaving_waits_for_the_end() {
     let mut bench = Bench::new(ModePosition::Program);
-    let at = |stage| Some(Playing { erase: Some(Erase { stage, wanted: 1, erased: 0, protected: 0 }), ..PLAYING });
+    let at = |stage| Some(Playing { erase: Some(Erase { stage, wanted: 1, erased: 0, protected: 0, pair: false }), ..PLAYING });
     bench.camera.playing = Some(PLAYING);
     bench.camera.stock = StockScreen::Playback;
     bench.settle();
@@ -552,9 +552,28 @@ fn development_says_which_file_is_on_the_card() {
 }
 
 #[test]
+fn the_next_key_after_one_erased_picture_moves_on() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let erase = |stage| Some(Playing { erase: Some(Erase { stage, wanted: 1, erased: 1, protected: 0, pair: false }), ..PLAYING });
+    bench.camera.playing = Some(PLAYING);
+    bench.camera.stock = StockScreen::Playback;
+    bench.settle();
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    bench.camera.playing = erase(EraseStage::Asking(EraseQuestion::Pictures));
+    bench.press(Key::Right);
+    bench.press(Key::MenuOk);
+    bench.camera.playing = erase(EraseStage::Done);
+    bench.settle();
+    assert!(bench.camera.panel() == &marks(PLAYING, PlaybackDialog::None));
+    bench.press(Key::Right);
+    assert_eq!(bench.camera.told.last(), Some(&PlayerCommand::Step(1)));
+}
+
+#[test]
 fn nothing_is_erased_while_a_picture_is_being_saved() {
     let mut bench = Bench::new(ModePosition::Program);
-    let asking = |question| Some(Playing { erase: Some(Erase { stage: EraseStage::Asking(question), wanted: 1, erased: 0, protected: 0 }), ..PLAYING });
+    let asking = |question| Some(Playing { erase: Some(Erase { stage: EraseStage::Asking(question), wanted: 1, erased: 0, protected: 0, pair: false }), ..PLAYING });
     let erases = |bench: &Bench| bench.camera.told.iter().filter(|command| matches!(command, PlayerCommand::Erase(_) | PlayerCommand::EraseConfirmed)).count();
     bench.camera.playing = Some(PLAYING);
     bench.camera.stock = StockScreen::Playback;

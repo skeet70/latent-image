@@ -81,6 +81,8 @@ pub enum PlayerReason {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Erase {
+    /// The picture is a RAW and a JPEG, and both go.
+    pub pair: bool,
     pub stage: EraseStage,
     /// Pictures. A pair counts once.
     pub wanted: u32,
@@ -352,10 +354,12 @@ fn erasing(list: &mut DisplayList, erase: Erase, dialog: PlaybackDialog, file: P
         (EraseStage::Asking(EraseQuestion::Pictures), PlaybackDialog::Question { action, yes }) => {
             panel(list);
             line(list, 44, ITEM, TEXT, match action {
+                PlaybackAction::ErasePicture if erase.pair => "Erase RAW and JPEG?".into(),
                 PlaybackAction::ErasePicture => Short::default().text("Erase ").text(file.name().as_str()).text("?").into(),
                 PlaybackAction::EraseAll => "Erase all pictures?".into(),
             });
             line(list, 84, ROW, SECONDARY, match action {
+                PlaybackAction::ErasePicture if erase.pair => file.name(),
                 PlaybackAction::ErasePicture => file.kind().into(),
                 PlaybackAction::EraseAll => counted(erase.wanted, "pictures").into(),
             });
@@ -367,7 +371,11 @@ fn erasing(list: &mut DisplayList, erase: Erase, dialog: PlaybackDialog, file: P
         }
         (EraseStage::Refused(reason) | EraseStage::Ended(reason), PlaybackDialog::Question { .. }) => {
             panel(list);
-            line(list, 70, ITEM, TEXT, if matches!(erase.stage, EraseStage::Refused(_)) { "Not erased".into() } else { counted(erase.erased, "erased").into() });
+            line(list, 70, ITEM, TEXT, match erase.stage {
+                EraseStage::Refused(_) => "Not erased".into(),
+                _ if erase.pair && erase.erased == 0 => "Only the RAW was erased".into(),
+                _ => counted(erase.erased, "erased").into(),
+            });
             line(list, 110, ROW, TEXT, erase_words(reason).into());
         }
         (EraseStage::Done, PlaybackDialog::Question { action: PlaybackAction::EraseAll, .. }) => {

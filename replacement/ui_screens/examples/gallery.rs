@@ -189,5 +189,5 @@ fn on_page(size: PageSize, first: u32, failed: [u32; 4]) -> Playing {
 }
 
 fn erasing(stage: EraseStage) -> Playing {
-    Playing { erase: Some(Erase { stage, wanted: 405, erased: 12, protected: 7 }), ..PLAYING }
+    Playing { erase: Some(Erase { stage, wanted: 405, erased: 12, protected: 7, pair: false }), ..PLAYING }
 }

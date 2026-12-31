@@ -48,6 +48,8 @@ struct EraseState {
     wanted: u32,
     erased: u32,
     protected: u32,
+    /// 1 when the picture is a RAW and a JPEG.
+    pair: u32,
 }
 
 const _: () = assert!(size_of::<State>() == 0x58);
@@ -83,7 +85,7 @@ fn playing(state: &State, erase: Option<EraseState>) -> Playing {
         zoom: Zoom { level: state.zoom_level, levels: state.zoom_levels, moves: state.moves },
         exposed: exposed(state),
         histogram: histogram(state.details),
-        erase: erase.map(|erase| Erase { stage: stage(&erase), wanted: erase.wanted, erased: erase.erased, protected: erase.protected }),
+        erase: erase.map(|erase| Erase { stage: stage(&erase), wanted: erase.wanted, erased: erase.erased, protected: erase.protected, pair: erase.pair == 1 }),
     }
 }
 
