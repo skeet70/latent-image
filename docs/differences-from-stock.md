@@ -60,11 +60,22 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Live view in P, S, A and M | stock's overlay, which DISP/BACK changes | our overlay, one layout (`ui_interface`) | image |
 | Q is pressed | stock's Quick Menu | our Control Screen | image |
 | An arrow key is pressed in live view | opens one of stock's menus (white balance, drive and others) | does what the owner's list says | image |
-| MENU/OK is pressed briefly in live view | opens the menu | does nothing. Held for 2 s it opens stock's menu | image |
-| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. AUTO, SR+ and C keep stock's screens for now | image |
+| MENU/OK in live view | opens the menu | UI1: a short press does nothing. Later: eight groups with lists (`ui_interface`). In both, holding it opens stock's menu, until formatting is ours | image |
+| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. In UI1, AUTO, SR+ and C keep stock's screens | image |
 | A burst drive or another value that 0.1 leaves out is stored | uses it | the default takes its place when live view opens | image |
 | The aperture without a lens | F0 or F--- | a dash | image |
 | White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
+| A fault or a warning in live view | small signs and texts | one banner that says what is wrong and what to do (`ui_interface`) | image |
+| The camera needs a restart | has no such screen | every control but the power switch is locked, and the screen asks for it (`ui_interface`) | written |
+| The self-timer runs | shows a large number | its own countdown, and BACK stops it (`ui_interface`) | image |
+| AUTO and SR+ | a sign for the recognized scene | no such sign (`ui_interface`) | image |
+| The mode dial stands on C | one set of settings | up to seven, chosen with the main dial (`ui_interface`) | written |
+| Fn | does what the owner has assigned | opens ISO (`ui_interface`) | image |
+| Custom white balance | stock's pages, and the result is kept | own pages with stock's measurement. The result is gone after switching off (`ui_interface`) | image |
+| Manual focus | the distance bar | its own bar and frame. Seen only without a lens (`ui_interface`) | image |
+| The magnifier in live view | ends with a push of the sub-dial | ends with any key too (`ui_interface`) | image |
+| Playback | stock's marks and layout | own marks, 1, 9 or 100 pictures. Only with the owned player (`ui_interface`) | written |
+| A picture is erased | stock's menu | a question with KEEP chosen first (`ui_interface`) | written |
 | A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
 | A television never ends the read of a capability block | waits until the cable is out | gives it up after 100 polls, 1.2 s (`cold-television`) | written |
 | The television is connected | gets picture and sound | gets no sound (`cold-television`) | written |
@@ -163,7 +174,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Diagnostic values of the exposure calculation (`0x3c01`, `0x3c10`, `0x3c11`) in the block of `0xed800` bytes at `0x5fec35c0` | writes every intermediate value there. The picture output appends the block to the file when configuration byte `0xa8` has bit 7 (`0xe726e4`) | does not write them (`exposure`). Body B has 0 at `0xa8`, so its files never hold the block | written |
 | No display buffer has been shown yet (`0x103fd88`) | marks index `0xffff` of a pool of seven, which writes a 6 to `0x187ed14` | writes nothing (`live_view`) | written |
 | A sensor mode without a frame time (`0x1005f60` answers `0x85` and stores nothing) | keeps a stack word as the display buffer's frame time | keeps the last frame time (`live_view`) | written |
-| The small copies of the live frame, in stills (`0x1031664`) | makes none while the movie size at state `+0x44b4` is 8 to 10, a word nobody sets in stills | does not read that word (`live_view`). Movie recording (`+0x452c` = 1) is left out | written |
+| The small copies of the live frame, in stills (`0x1031664`) | makes none while the movie size at state `+0x44b4` is 8 to 10, a word nobody sets in stills | looks at that word in movie mode only (`live_view`). The code has no movie mode yet | written |
 | Live view's callback `0x1031a88` and its query `0xed95b4` | calls both; the first has no effect, the result of the second is discarded | calls neither (`live_view`) | written |
 | The coefficient record of a still picture, words `+0x178` to `+0x188` | keep the values of an earlier picture made from several frames | are 0 (`develop_settings`). Stock reads them only for record kind `0x35`, so not for a still in P, S, A or M | written |
 | The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
