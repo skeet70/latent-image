@@ -10,7 +10,7 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "message-replay 3c00|3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...";
+const USAGE: &str = "message-replay 3c00|3c01|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...";
 
 const IMAGE5: u32 = 0xbf1a00;
 const RAM_BYTES: usize = 0x2000000;
@@ -28,12 +28,15 @@ const CALLBACK: u32 = STUBS;
 /// Where a callback leaves an answer that it received on the stack.
 const ANSWER: u32 = STUBS + 0x800;
 /// The cache clean, the cache invalidation and the trace.
-const RECORDED: [u32; 3] = [0x740e3c, 0x740e74, 0x72872c];
+const CLEAN: u32 = 0x740e3c;
+const RECORDED: [u32; 3] = [CLEAN, 0x740e74, TRACE];
 const LIMIT: usize = 8_000_000;
 
 type Unset = (fn(&Guest) -> Result<bool>, &'static [(u32, u32)]);
 
 struct Message {
+    /// What the caller names it by.
+    command: &'static str,
     site: &'static str,
     entry: u32,
     extents: &'static [(u32, u32)],
@@ -53,6 +56,8 @@ struct Message {
     /// The word of the received message that holds the callback.
     callback: u32,
     stream: Stream,
+    /// The word of the received message that names stock's diagnostic record; the owned message does not fill it.
+    diagnostic: Option<u32>,
 }
 
 const REQUEST: u32 = 0x146_00fc;
@@ -95,6 +100,7 @@ const RESULTS: (u32, u32) = (0x16d_47a0, 0x16d_541c);
 /// The debug ring, a copy of request bytes nothing reads, and answer bytes stock leaves as they were.
 const UNLIKE: [(u32, u32); 5] = [(0x5ffc_6354, 0x5ffd_3584), (0x10e_3858, 0x10e_385c), (0x16d_423a, 0x16d_423c), (0x16d_4240, 0x16d_4244), (0x16d_4248, 0x16d_4250)];
 const MEASUREMENT: Message = Message {
+    command: "3d00",
     site: "3d00",
     entry: 0xf7448c,
     extents: &[(0xf7448c, 0xf76414)],
@@ -109,9 +115,11 @@ const MEASUREMENT: Message = Message {
     callback: REQUEST + 0xa8,
     streams: 400,
     stream: measurements,
+    diagnostic: None,
 };
 
 const BALANCE: Message = Message {
+    command: "3d02",
     site: "3d02",
     entry: 0xfe6cdc,
     extents: &[(0xfe6cdc, 0xfe7300)],
@@ -126,6 +134,7 @@ const BALANCE: Message = Message {
     callback: REQUEST + 0x7c,
     streams: 400,
     stream: balances,
+    diagnostic: None,
 };
 
 /// The lens's data in the configuration bank.
@@ -138,6 +147,7 @@ const LAST_TIMES: [u32; 2] = [LENS + 0x232d, LENS + 0x4761];
 /// White balance coefficients that image 4 computes at the start.
 const COLOURS: u32 = 0x94_0b00;
 const CONTRAST: Message = Message {
+    command: "3d01",
     site: "3d01",
     entry: 0xf7aa88,
     extents: &[(0xf7aa88, 0xf7e364)],
@@ -152,11 +162,13 @@ const CONTRAST: Message = Message {
     callback: REQUEST + 0xe4,
     streams: 240,
     stream: evaluations,
+    diagnostic: None,
 };
 
 /// Core 0's calculation task receives here.
 const RECEIVED: u32 = 0x16c_2374;
 const FLICKER: Message = Message {
+    command: "3c0c",
     site: "3c0c",
     entry: 0xf49384,
     extents: &[(0xf7e624, 0xf7fb04)],
@@ -170,9 +182,11 @@ const FLICKER: Message = Message {
     callback: RECEIVED + 0x58,
     streams: 0,
     stream: |_, _, _, _, _| Ok(true),
+    diagnostic: None,
 };
 
 const FLOOR: Message = Message {
+    command: "3c0e",
     site: "3c0e",
     entry: 0xf4977c,
     extents: &[(0xfb1ee4, 0xfb236c)],
@@ -186,11 +200,13 @@ const FLOOR: Message = Message {
     callback: RECEIVED + 0xc,
     streams: 0,
     stream: |_, _, _, _, _| Ok(true),
+    diagnostic: None,
 };
 
 const LEVELS: (u32, u32) = (0x5ffb_ece0, 0x5ffb_f640);
 const FACE_CLASSES: u32 = 0x5ffc_0130;
 const EXPOSURE: Message = Message {
+    command: "3c00",
     site: "3c00",
     entry: 0xf4_96b0,
     extents: &[(0xf4_96b0, 0xf4_96d4), (0xf6_27d0, 0xf6_35dc)],
@@ -204,7 +220,66 @@ const EXPOSURE: Message = Message {
     callback: RECEIVED + 0xc,
     streams: 600,
     stream: exposures,
+    diagnostic: None,
 };
+
+/// Settings of a shot's reading of the light: ranges, curves and factors, the bounds of its steps, of the sensitivity
+/// classes, and the level of the third profile.
+const LIGHT_KEYS: [(u32, u32); 4] = [(0xc757, 0xc7d1), (0xa924, 0xa928), (0x4a25, 0x4a29), (0x1906, 0x1908)];
+/// The number of the tone curve, and how many curves stock has.
+const TONE_CURVE: (u32, u32) = (0xc752, 3);
+const LIGHT: Message = Message {
+    command: "3c11",
+    site: "3c11",
+    entry: 0xf4_9614,
+    extents: &[(0xf4_9614, 0xf4_9668), (0xfe_765c, 0xfe_7f3c)],
+    pieces: &[RECEIVED, 0x5ffb_6120, COLOURS],
+    ends: &[],
+    compared: &[(RECEIVED, RECEIVED + 252), (0x16f_0840, 0x16f_0880)],
+    // Stock's working state, which nothing else reads.
+    unlike: &[(0x16f_0864, 0x16f_087c)],
+    unset: None,
+    dropped: None,
+    answer: 6,
+    callback: RECEIVED + 0xc,
+    streams: 600,
+    stream: lights,
+    diagnostic: None,
+};
+
+/// The levels of a half press, its scene of 8 by 8 cells, and the plane on another exposure.
+const PRESS_PLANES: u32 = 0x5ffb_ece0;
+const PRESS_FACE_LEVELS: u32 = 0x5ffb_f4e0;
+const SCENE: u32 = 0x5ffe_be8c;
+/// Where stock puts live view's cells in order.
+const LIVE_ORDER: (u32, u32) = (0x146_0354, 0x146_0554);
+/// The corrections' working state, which nothing else reads.
+const CORRECTION_STATE: (u32, u32) = (0x16c_c960, 0x16c_d2a0);
+const SHIFTED: (u32, u32) = (0x16c_bc80, 0x16c_bec0);
+const CORRECTION_EXTENTS: &[(u32, u32)] = &[(0xf4968c, 0xf496b0), (0xf53424, 0xf5387c), (0xf538d4, 0xf53c60), (0xf53d90, 0xf54570), (0xf54910, 0xf56280), (0xf5ed38, 0xf5f2d8), (0xf61e00, 0xf624a8), (0xf635dc, 0xf643a4)];
+const CORRECTION: Message = Message {
+    command: "3c01",
+    site: "3c01",
+    entry: 0xf4_968c,
+    extents: CORRECTION_EXTENTS,
+    pieces: &[RECEIVED, 0x146_0000, 0x16c_7000, 0x16c_8000, 0x16c_9000, 0x16c_a000, 0x16c_b000, 0x16c_c000, 0x16c_d000, 0x16d_4000, 0x5ffb_e000, 0x5ffb_f000, 0x5ffc_0000, SCENE, COLOURS],
+    ends: &[],
+    compared: &[(RECEIVED, RECEIVED + 252), (SCENE, SCENE + 128), SHIFTED],
+    // The first words of the answer and two bytes before its last ones are what the stack held.
+    unlike: &[CORRECTION_STATE, (ANSWER, ANSWER + 4), (ANSWER + 0x72, ANSWER + 0x74)],
+    unset: None,
+    dropped: None,
+    answer: 0x7c,
+    callback: RECEIVED + 0xc,
+    streams: 600,
+    stream: corrections,
+    diagnostic: Some(RECEIVED + 0xc0),
+};
+
+/// Stock's `0x3d01` over the corrections that it shares with `0x3c01`.
+const LIVE_CORRECTION: Message = Message { command: "3d01-corrections", extents: CORRECTION_EXTENTS, unlike: &[CORRECTION_STATE, LIVE_ORDER], stream: live_corrections, ..CONTRAST };
+/// Stock's `0x3d00` over the levels that it shares with `0x3c01`.
+const LIVE_LEVELS: Message = Message { command: "3d00-corrections", extents: CORRECTION_EXTENTS, dropped: None, ..MEASUREMENT };
 
 struct Dice(u64);
 impl Dice {
@@ -257,9 +332,13 @@ unsafe fn trace(access: Access, address: u64, bytes: i32, _: i64, data: *mut c_v
     }
 }
 
+/// Takes one argument; the second register holds what the caller left there.
+const TRACE: u32 = 0x72872c;
+
 /// A stub that appends its first two arguments and its number to the log and answers with a value no caller may use.
 fn recorder(number: u32) -> [u32; 13] {
-    [0xe59f2024, 0xe592c000, 0xe082300c, 0xe5830010, 0xe5831014, 0xe59f0014, 0xe5830018, 0xe28cc010, 0xe582c000, 0xe3e000a5, 0xe12fff1e, LOG, number]
+    let second = if number == TRACE { 0xe1a00000 } else { 0xe5831014 };
+    [0xe59f2024, 0xe592c000, 0xe082300c, 0xe5830010, second, 0xe59f0014, 0xe5830018, 0xe28cc010, 0xe582c000, 0xe3e000a5, 0xe12fff1e, LOG, number]
 }
 
 /// A callback that keeps `bytes` from the address it receives, and logs no argument.
@@ -342,7 +421,8 @@ impl Guest {
         }).collect::<Result<_>>()?;
         let log = self.get(LOG, 0x1000)?;
         let word = |at: usize| u32::from_le_bytes(log[at..at + 4].try_into().unwrap());
-        let calls = (0..word(0) as usize / 16).take(200).map(|entry| [0x18, 0x10, 0x14].map(|at| word(16 * entry + at))).collect();
+        let cleans_working_state = |[entry, at, _]: &[u32; 3]| *entry == CLEAN && message.unlike.iter().any(|(from, to)| (*from..*to).contains(&physical(*at)));
+        let calls = (0..word(0) as usize / 16).take(200).map(|entry| [0x18, 0x10, 0x14].map(|at| word(16 * entry + at))).filter(|call| !cleans_working_state(call)).collect();
         Ok(Left { returned: exit.is_ok() && u32::from_le_bytes(pc) == self.stop, calls, memory })
     }
 }
@@ -423,7 +503,8 @@ fn request(dice: &mut Dice, first: bool) -> [u8; 0xac] {
     set(0x86, &half(if dice.once_in(2) { 0 } else { dice.around(100, 300) }));
     for at in (0x88..0x94).step_by(2) { set(at, &half(200 + dice.below(400) as i16)); }
     for at in [0x94, 0x98, 0x9c] { set(at, &word(dice.of(&[0, 1, 2]))); }
-    for at in [0xa0, 0xa4] { set(at, &word(dice.below(14))); }
+    // Stock's tables hold seven places of the focus window.
+    for at in [0xa0, 0xa4] { set(at, &word(dice.below(7))); }
     set(0xa8, &word(if dice.once_in(12) { 0 } else { CALLBACK }));
     bytes
 }
@@ -627,12 +708,126 @@ fn exposures(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, tak
     Ok(true)
 }
 
+/// A shot's reading over frames whose cells spread over the whole of the ranges.
+fn lights(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    colours(guest, dice)?;
+    let recorded = guest.get(RECEIVED + 0xc, 0xec)?;
+    let statistics = u32::from_le_bytes(recorded[0x4..0x8].try_into().unwrap());
+    for (from, to) in LIGHT_KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
+    if !dice.once_in(3) {
+        guest.bytes(BANK + LIGHT_KEYS[0].0, &(LIGHT_KEYS[0].0..LIGHT_KEYS[0].1).map(|_| dice.word() as u8).collect::<Vec<_>>())?;
+        guest.bytes(BANK + TONE_CURVE.0, &[dice.below(TONE_CURVE.1) as u8])?;
+        guest.bytes(BANK + LIGHT_KEYS[3].0, &dice.around(0, 1200).to_le_bytes())?;
+    }
+    for _ in 0..CALLS {
+        let mut payload = recorded.clone();
+        let mut set = |at: usize, value: &[u8]| payload[at..at + value.len()].copy_from_slice(value);
+        let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
+        let size = [1 + dice.below(60), 1 + dice.below(2000)];
+        set(0x00, &word(if dice.once_in(12) { 0 } else { CALLBACK }));
+        set(0x08, &word(if dice.once_in(12) { 1 + dice.below(3) } else { 0 }));
+        set(0x0c, &half(dice.around(100, 250)));
+        set(0x0e, &half(if dice.once_in(4) { dice.around(0, 250) } else { dice.of(&[-200, -167, -133, -100, -67, -33, 0, 33, 67, 100, 133, 167, 200]) }));
+        set(0x10, &half(dice.around(300, 1500)));
+        set(0x14, &word(dice.below(3)));
+        set(0x18, &half(dice.of(&[0, 600, -300])));
+        for (at, side) in [(0x1c, size[0]), (0x20, size[1])] { set(at, &word(side)); }
+        set(0x28, &word(dice.below(16).wrapping_sub(2)));
+        set(0x2c, &word(dice.below(3)));
+        guest.bytes(RECEIVED + 0xc, &payload)?;
+        // With a weight of 1 a mean of 0x4000 fills a sample.
+        let full = u64::from(size[0] * size[1]) << 12;
+        let share = 1 + dice.below(16);
+        guest.put(statistics, &(0..1024).map(|_| if dice.once_in(60) { dice.word() } else { (full * u64::from(dice.word() >> 16) * u64::from(share) >> 20) as u32 }).collect::<Vec<_>>())?;
+        if !take(format!("stream {seed}, {size:?}"), guest.call(images.message)?) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// Settings of the corrections: weights, corrections, faces, highlights, steps of the range. The wanted means are places in
+/// stock's tables and stay.
+const CORRECTION_KEYS: [(u32, u32); 7] = [(0x6394, 0x6395), (0x64bc, 0x6535), (0x6537, 0x6538), (0x653a, 0x65c4), (0x6601, 0x6865), (0x4a00, 0x4a3d), (0x7401, 0x74a6)];
+const TARGET_COUNT: u32 = 0x4a23;
+const PRESS_FACES: u32 = 0x5ff1_0000;
+
+/// A half press's levels, with and without faces, in each way of metering and each program.
+fn corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    let recorded = guest.get(RECEIVED + 0xc, 0xec)?;
+    for (from, to) in CORRECTION_KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
+    if !dice.once_in(3) {
+        for (from, to) in CORRECTION_KEYS { if !dice.once_in(3) { guest.bytes(BANK + from, &(from..to).map(|_| if dice.once_in(6) { dice.word() as u8 } else { dice.below(40) as u8 }).collect::<Vec<_>>())?; } }
+        guest.bytes(BANK + TARGET_COUNT, &[dice.below(3) as u8])?;
+        guest.bytes(BANK + TARGET_COUNT + 1, &[0; 8].map(|_| dice.below(12) as u8))?;
+        for shift in [0x656d, 0x656f] { guest.bytes(BANK + shift, &dice.around(0, 60).to_le_bytes())?; }
+        // The coloured cells' hue in degrees, and how many cells near full scale start and complete their correction.
+        for hue in [0x654b, 0x654d] { guest.bytes(BANK + hue, &(dice.below(361) as u16).to_le_bytes())?; }
+        let fewest = dice.below(60);
+        guest.bytes(BANK + 0x65b9, &[fewest as u8, (fewest + dice.below(196)) as u8])?;
+        // Tenths of a stop, two bytes each.
+        guest.bytes(BANK + 0x6601, &(0..0x113).flat_map(|_| dice.around(0, 60).to_le_bytes()).collect::<Vec<_>>())?;
+    }
+    for call in 0..CALLS {
+        let mut payload = recorded.clone();
+        let mut set = |at: usize, value: &[u8]| payload[at..at + value.len()].copy_from_slice(value);
+        let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
+        let faces = if dice.once_in(2) { 0 } else { dice.below(11) };
+        let wide = dice.below(2);
+        set(0x00, &word(if dice.once_in(12) { 0 } else { CALLBACK }));
+        set(0x04, &word(dice.of(&[0, 0, 0, 0, 1, 2])));
+        set(0x08, &word(u32::from(dice.once_in(5))));
+        let follows = dice.below(2);
+        // With the faces' level stock looks the program up in a table that has no end check.
+        set(0x0c, &word(if follows == 0 { dice.below(0x38) } else { dice.of(&[45, 46, 47]) }));
+        set(0x7c, &word(follows));
+        set(0x14, &word(dice.below(12)));
+        set(0x2c, &word(if dice.once_in(2) { 0 } else { dice.below(16) }));
+        set(0x34, &word(100 * (1 + dice.below(300))));
+        set(0x38, &word(1 + dice.below(400)));
+        set(0x5c, &half(dice.around(500, 400)));
+        set(0x60, &half(dice.around(500, 400)));
+        set(0x64, &word(dice.of(&[0x64bc, 0x64bc, 0x7c62])));
+        set(0x68, &half(dice.of(&[100, 50, 0, 200])));
+        let middle = dice.around(100, 300);
+        let reach = dice.of(&[0, 5, 60, 200, 300]);
+        set(0x6a, &half(dice.of(&[2500, middle + reach as i16 + dice.around(0, 150), -600])));
+        for at in [0x6c, 0x70] { set(at, &word(dice.below(if wide == 0 { 8 } else { 7 }))); }
+        set(0xa0, &word(wide));
+        for at in [0x74, 0x78, 0x88] { set(at, &word(dice.below(2))); }
+        for (at, value) in [(0x80, PRESS_FACES), (0x84, PRESS_FACES + 0x800)] { set(at, &word(value)); }
+        guest.bytes(RECEIVED + 0xc, &payload)?;
+        guest.put(RECEIVED + 0xc0, &[0])?;
+        guest.put(PRESS_FACES, &[faces])?;
+        guest.put(PRESS_FACES + 0x810, &[if dice.once_in(10) { 0 } else { 1 + dice.below(640) }, 1 + dice.below(480)])?;
+        for face in 0..10 { guest.put(PRESS_FACES + 0x68 * face + 0xc, &[dice.below(300), dice.below(300)])?; }
+        // Stock's tables of tones end 4.8 stops above the scene's level.
+        let planes: Vec<u8> = (0..4).flat_map(|plane| {
+            let own = i32::from(middle) + if plane == 0 { 0 } else { i32::from(dice.around(0, 80)) };
+            (0..256).flat_map(|_| dice.around(own, reach).to_le_bytes()).collect::<Vec<_>>()
+        }).collect();
+        guest.bytes(PRESS_PLANES, &planes)?;
+        guest.bytes(PRESS_FACE_LEVELS, &(0..10).flat_map(|_| dice.around(i32::from(middle), 200).to_le_bytes()).collect::<Vec<_>>())?;
+        if !take(format!("stream {seed}, call {call}, {faces} faces"), guest.call(images.message)?) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// Live view's evaluations with the settings of the programs and the faces varied too.
+fn live_corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
+    for (from, to) in [(0x6601, 0x6865), (0x7401, 0x74a6)] { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
+    if !dice.once_in(3) {
+        guest.bytes(BANK + 0x6601, &(0..0x113).flat_map(|_| dice.around(0, 60).to_le_bytes()).collect::<Vec<_>>())?;
+        guest.bytes(BANK + 0x7401, &(0x7401..0x74a6).map(|_| if dice.once_in(6) { dice.word() as u8 } else { dice.below(40) as u8 }).collect::<Vec<_>>())?;
+    }
+    evaluations(guest, images, dice, seed, take)
+}
+
 fn cases(guest: &Guest, images: &Images<'_>, recorded: &[Vec<Vec<u8>>], take: Take<'_>) -> Result<()> {
     let message = images.message;
     guest.bytes(BANK, images.configuration)?;
     for (index, call) in recorded.iter().enumerate() {
         guest.load(message, call)?;
         guest.put(message.callback, &[CALLBACK])?;
+        if let Some(record) = message.diagnostic { guest.put(record, &[0])?; }
         if !take(format!("recorded call {index}"), guest.call(message)?) { return Ok(()); }
     }
     for seed in 0..message.streams {
@@ -649,7 +844,7 @@ struct Difference { name: String, fields: Vec<&'static str>, first: Vec<u32>, va
 fn difference(message: &Message, name: String, stock: &Left, owned: &Left) -> Option<Difference> {
     let fields: Vec<_> = [("returned", stock.returned == owned.returned), ("calls", stock.calls == owned.calls), ("memory", stock.memory == owned.memory)]
         .into_iter().filter(|(_, same)| !same).map(|(field, _)| field).collect();
-    let unequal: Vec<(u32, [u8; 2])> = message.compared.iter().zip(stock.memory.iter().zip(&owned.memory)).flat_map(|((from, _), (stock, owned))|
+    let unequal: Vec<(u32, [u8; 2])> = message.compared.iter().chain([&(ANSWER, ANSWER + 256)]).zip(stock.memory.iter().zip(&owned.memory)).flat_map(|((from, _), (stock, owned))|
         stock.iter().zip(owned).enumerate().filter(|(_, (stock, owned))| stock != owned).map(move |(at, (stock, owned))| (from + at as u32, [*stock, *owned]))).take(12).collect();
     let (first, values) = unequal.into_iter().unzip();
     let calls = (stock.calls != owned.calls).then(|| [stock.calls.clone(), owned.calls.clone()]);
@@ -684,7 +879,7 @@ fn main() -> ExitCode {
 /// the call, and the code that ran.
 fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     let [name, parent, configuration, recordings @ ..] = arguments else { return Err(USAGE.into()) };
-    let message = [&EXPOSURE, &FLICKER, &FLOOR, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.site).ok_or(USAGE)?;
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &LIGHT, &FLICKER, &FLOOR, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.command).ok_or(USAGE)?;
     let (parent, configuration) = (read(parent)?, read(configuration)?);
     let images = Images { message, parent: &parent, configuration: &configuration, unit: &Elf { sections: Vec::new(), symbols: BTreeMap::new() }, stop: END };
     let calls = recordings.iter().map(|path| recorded(message.site, message.pieces.len(), path)).collect::<Result<Vec<_>>>()?.concat();
@@ -700,6 +895,7 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     for (index, call) in calls.iter().enumerate() {
         guest.load(message, call)?;
         guest.put(message.callback, &[CALLBACK])?;
+        if let Some(record) = message.diagnostic { guest.put(record, &[0])?; }
         let seen = unsafe { &mut *guest.context.seen.get() };
         seen.own.clear();
         seen.supplied = message.pieces.iter().zip(call).map(|(at, bytes)| (*at, at + bytes.len() as u32)).chain([(BANK, BANK + configuration.len() as u32)]).collect();
@@ -734,7 +930,7 @@ fn report() -> Result<bool> {
         Some((name, stop)) => (name, u32::from_str_radix(stop, 16).map_err(|error| error.to_string())?),
         None => (name, END),
     };
-    let message = [&EXPOSURE, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name == message.site).ok_or(USAGE)?;
+    let message = [&EXPOSURE, &CORRECTION, &LIVE_CORRECTION, &LIVE_LEVELS, &LIGHT, &FLICKER, &MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name == message.command).ok_or(USAGE)?;
     let (parent, image5, configuration, unit_bytes) = (read(parent)?, read(image5)?, read(configuration)?, read(unit)?);
     let differs = |from: u32, to: u32| parent.get(from as usize..to as usize) != image5.get((from - IMAGE5) as usize..(to - IMAGE5) as usize);
     if let Some((from, _)) = message.extents.iter().find(|(from, to)| differs(*from, *to)) { return Err(format!("the parent is not stock at {from:#x}")); }

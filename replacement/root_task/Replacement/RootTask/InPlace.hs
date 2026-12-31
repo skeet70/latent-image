@@ -27,6 +27,8 @@ module Replacement.RootTask.InPlace
   , flickerDetector
   , captureFloor
   , exposureEvaluation
+  , exposureLight
+  , exposureCorrection
   , frameMeasurement
   , frameEvaluation
   , frameBalance
@@ -248,6 +250,18 @@ frameBalance = bare {unitImage = Image5, unitCode = [(0xfe6cdc, 0xfe7300)], unit
 -- | Message 0x3c00 (`//replacement/exposure_messages:evaluation-image`).
 exposureEvaluation :: Unit
 exposureEvaluation = bare {unitImage = Image5, unitCode = [(0xf496b0, 0xf496d4), (0xf627d0, 0xf635dc)], unitEntries = [0xf496b0]}
+
+-- | Message 0x3c11 (`//replacement/exposure_messages:light-image`).
+exposureLight :: Unit
+exposureLight = bare {unitImage = Image5, unitCode = [(0xf49614, 0xf49668), (0xfe765c, 0xfe7f3c)], unitEntries = [0xf49614]}
+
+-- | Message 0x3c01 (`//replacement/exposure_messages:correction-image`). Message 0x3d01 calls its other entries.
+exposureCorrection :: Unit
+exposureCorrection = bare
+  { unitImage = Image5
+  , unitCode = [(0xf4968c, 0xf496b0), (0xf53424, 0xf5387c), (0xf538d4, 0xf53c60), (0xf53d90, 0xf54570), (0xf54910, 0xf56280), (0xf5ed38, 0xf5f2d8), (0xf61e00, 0xf624a8), (0xf635dc, 0xf643a4)]
+  , unitEntries = [0xf4968c, 0xf53850, 0xf539ac, 0xf53a50, 0xf53d90, 0xf54910, 0xf549d8, 0xf54c2c, 0xf54f0c, 0xf5553c, 0xf557f0, 0xf55aec, 0xf55e98, 0xf560a0, 0xf561e0, 0xf5ed38, 0xf5ee68, 0xf61e00, 0xf61fa0, 0xf620a8]
+  }
 
 -- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
 captureFloor :: Unit

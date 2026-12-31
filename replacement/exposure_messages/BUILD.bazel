@@ -7,7 +7,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_exposure_messages",
-    data = ["src/colour.rs", "src/evaluation.rs", "src/stock.rs"],
+    data = ["src/colour.rs", "src/correction.rs", "src/corrections.rs", "src/dynamic.rs", "src/evaluation.rs", "src/faces.rs", "src/levels.rs", "src/light.rs", "src/settings.rs", "src/stock.rs"],
     out = "arm/libxm1_exposure_messages.rlib",
 )
 
@@ -28,6 +28,24 @@ xm1_rust_elf(
     entry = "xm1_exposure_evaluation_message",
     link_script = "evaluation.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+xm1_rust_elf(
+    name = "light-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_exposure_light_message",
+    link_script = "light.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+xm1_rust_elf(
+    name = "correction-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_exposure_correction_message",
+    link_script = "correction.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--enable-non-contiguous-regions"],
     link_map = True,
 )
 

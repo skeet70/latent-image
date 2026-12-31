@@ -3,5 +3,12 @@
 #![no_std]
 
 mod colour;
+mod correction;
+mod corrections;
+mod dynamic;
 mod evaluation;
+mod faces;
+mod levels;
+mod light;
+mod settings;
 mod stock;
