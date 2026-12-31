@@ -2948,6 +2948,8 @@ With `"supply_stays": true` in the plan the board stays supplied after the guest
 - Both plans count the executed code in three windows: 0 is a second of live view, 1 the half press, 2 from the full press past the closed file. `jq -r '.[]|@tsv' fetch-counts.json` and `awk -f emulation/executed-functions.awk FUNCTIONS COUNTS` give the executed bytes per function.
 - To record calls, add a `trace` action; to look at memory, add ranges to a sample.
 
+A clip needs four changes in the run document: `audio_registers` of the kind `serial-audio-duplex` with `receive` options (`ticks_per_second` 12000000, `sample_rate` 48000, `sample`) beside the old ones under `transmit` and `sinks` as two booleans, `diagnostic_reads` on `image_output_0` and `image_output_1`, and 400400 ticks for every picture clock (`statistics`, both outputs, `live_frames`, `image_input`). At a slower picture clock the sound overtakes the pictures and stock ends the clip with error 181. The plan presses `{"movie": 200}` once to start and once to stop. The engine's stream comes from a software encoder, and the live picture and the sound are constants.
+
 What such a run does not show: the lens and the exposure loop are not modelled, the sensor frame is a declared ramp, the development engine is a software model without noise reduction, and the time a device takes is declared.
 
 However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
