@@ -21,8 +21,8 @@ extern "C" {
     fn picture_volume_of(letter: u32) -> u32;
     /// 0x705688
     fn picture_volume_state(volume: u32) -> u32;
-    /// 0x720db8. Writes stock's changed table and folder pages.
-    fn picture_write_caches() -> u32;
+    /// 0x720db8. Writes one cache's changed pages: 0 the tables, 1 the folders. An error drops both caches.
+    fn picture_write_cache(which: u32) -> u32;
     /// 0x720064
     fn picture_drop_cache(which: u32);
     /// 0x7022ec. Returns whether the second is odd.
@@ -88,6 +88,11 @@ static mut CURRENT: Option<PictureNumber> = None;
 #[link_section = ".state.cards"]
 static mut CARDS: u32 = 0;
 /// Stock's index of the file that is ours, or 0.
+/// Nonzero while stock may open a folder and not make it, for the entry at 0x702e30.
+#[link_section = ".state.folder_held"]
+#[export_name = "picture_folder_held"]
+static mut FOLDER_HELD: u32 = 0;
+
 #[link_section = ".state.index"]
 static mut INDEX: u32 = 0;
 
@@ -190,7 +195,8 @@ fn stock_writes() -> bool {
 fn volume_for(path: &OpenPath) -> Result<Option<Volume>, u32> {
     // SAFETY: both functions read stock's words.
     let volume = unsafe { picture_volume_of(path[0].to_ascii_uppercase().into()) };
-    if volume == u32::MAX {
+    // The camera has one card.
+    if volume != 0 {
         return Ok(None);
     }
     match unsafe { picture_volume_state(volume) } {
@@ -232,6 +238,9 @@ unsafe fn time_at(text: *const u8) -> Stamp {
 unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u32, word: u32) -> u32 {
     // SAFETY: the service's copy of the path, which outlives the call.
     let bytes = unsafe { &*path };
+    if picture_open() && (creates(mode as u8) || (mode as u8).eq_ignore_ascii_case(&b'a')) {
+        return Raw::TooManyOpen as u32;
+    }
     let stock = || unsafe { stock::xm1_create_open(path.cast(), mode, index, word) };
     let Some(picture) = Picture::of(bytes).filter(|_| creates(mode as u8)) else { return stock() };
     let opened = match volume_for(bytes) {
@@ -283,12 +292,22 @@ fn current_lost(raw: u32) {
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_folder(path: *const OpenPath, entry: *mut u8, flags: u32) -> u32 {
     let bytes = unsafe { &*path };
-    if let (Some(name), Ok(Some(volume))) = (folder_below_dcim(bytes), volume_for(bytes)) {
-        if let Err(raw) = make_folder(volume, name) {
-            return raw as u32;
-        }
+    let (Some(name), Ok(Some(volume))) = (folder_below_dcim(bytes), volume_for(bytes)) else {
+        return unsafe { picture_stock_folder(path, entry, flags) };
+    };
+    let made = make_folder(volume, name);
+    // SAFETY: Task 28.
+    let found = unsafe {
+        write_volatile(addr_of_mut!(FOLDER_HELD), 1);
+        let found = picture_stock_folder(path, entry, flags);
+        write_volatile(addr_of_mut!(FOLDER_HELD), 0);
+        found
+    };
+    // A folder that exists is found although no picture could be written now.
+    match made {
+        Err(raw) if found != 0 => raw as u32,
+        _ => found,
     }
-    unsafe { picture_stock_folder(path, entry, flags) }
 }
 
 #[inline(never)]
@@ -315,14 +334,15 @@ fn may_write(volume: Volume) -> Result<(), Raw> {
         return Err(Raw::TooManyOpen);
     }
     // SAFETY: no stock write is open.
-    if unsafe { picture_write_caches() } != 0 {
-        return Err(Raw::CachesNotWritten);
-    }
-    Ok(())
+    unsafe { write_caches() }
 }
 
 #[inline(never)]
 fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Result<(), Raw> {
+    let files = load(FILE_COUNT);
+    if !(1..=files).contains(&index) || load(file(index)) != FREE || load(OPEN_COUNT) >= files {
+        return Err(Raw::TooManyOpen);
+    }
     may_write(volume)?;
     // SAFETY: Task 28.
     let (writer, mut card) = unsafe { parts(volume) };
@@ -362,12 +382,26 @@ fn settle(volume: Volume, writer: &mut PictureWriter) {
     store(free, load(free).saturating_sub(taken));
     drop_caches();
 }
+/// In stock's order, 0x7068b0.
+///
+/// # Safety
+/// On Task 28.
+unsafe fn write_caches() -> Result<(), Raw> {
+    if unsafe { picture_write_cache(1) != 0 || picture_write_cache(0) != 0 } { Err(Raw::CachesNotWritten) } else { Ok(()) }
+}
 fn drop_caches() {
     // SAFETY: stock wrote its changed pages before the first write of ours, and no stock write is open.
     unsafe {
         picture_drop_cache(0);
         picture_drop_cache(1);
     }
+}
+
+/// Asked by the entries of stock's erase and format, which then answer 3.
+#[export_name = "xm1_picture_is_open"]
+extern "C" fn picture_open() -> bool {
+    // SAFETY: Task 28.
+    unsafe { (*addr_of!(WRITER)).is_open() }
 }
 
 fn ours(index: u32) -> bool {
@@ -418,12 +452,13 @@ unsafe extern "C" fn xm1_picture_seek(index: u32, pad: u32, low: u32, high: u32,
 fn finish(index: u32, limit: Option<u32>, stamp: Stamp) -> u32 {
     // SAFETY: Task 28.
     let (writer, mut card) = unsafe { parts(Volume(0)) };
-    let result = limit.map_or(Ok(()), |bytes| writer.cut(bytes)).and_then(|()| writer.close(&mut card, stamp));
+    let result = unsafe { write_caches() }.and_then(|()| Ok(limit.map_or(Ok(()), |bytes| writer.cut(bytes)).and_then(|()| writer.close(&mut card, stamp))?));
+    writer.release();
     settle(Volume(0), writer);
     // The name lies in no table.
     drop_caches();
     forget(index);
-    let raw = result.map_or_else(|error| Raw::from(error) as u32, |()| Raw::Done as u32);
+    let raw = result.map_or_else(|raw| raw as u32, |()| Raw::Done as u32);
     if raw != Raw::Done as u32 {
         current_lost(raw);
     }
@@ -482,6 +517,8 @@ unsafe extern "C" fn xm1_picture_card_starts() {
             current_lost(Raw::NoCard as u32);
         }
         (*addr_of_mut!(WRITER)).release();
+        // Stock's start frees every file.
+        write_volatile(addr_of_mut!(INDEX), 0);
     }
 }
 

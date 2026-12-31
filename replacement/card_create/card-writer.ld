@@ -10,7 +10,7 @@ picture_volume_read = 0x700cd8;
 picture_volume_write = 0x700d20;
 picture_volume_of = 0x7021b0;
 picture_volume_state = 0x705688;
-picture_write_caches = 0x720db8;
+picture_write_cache = 0x720db8;
 picture_drop_cache = 0x720064;
 picture_now = 0x7022ec;
 picture_time_of = 0x70220c;
@@ -21,11 +21,20 @@ picture_stock_close_named_rest = 0x6ffdd0;
 picture_stock_close_rest = 0x6ffff8;
 picture_stock_release_rest = 0x703f98;
 picture_stock_folder_rest = 0x701e1c;
+picture_erase_folder_rest = 0x6ff2b8;
+picture_erase_next_rest = 0x6ff5f0;
+picture_erase_file_rest = 0x6ff850;
+picture_format_rest = 0x70e1c8;
+picture_format_guarded_rest = 0x70e32c;
+picture_make_folder_rest = 0x702e34;
 picture_card_start_rest = 0x6faa3c;
 SECTIONS {
   .at_6faa38 0x6faa38 : { KEEP(*(.entry.6faa38)) }
   .at_6ff000 0x6ff000 : { KEEP(*(.entry.6ff000)) }
   .at_6ff138 0x6ff138 : { KEEP(*(.entry.6ff138)) }
+  .at_6ff2b4 0x6ff2b4 : { KEEP(*(.entry.6ff2b4)) }
+  .at_6ff5ec 0x6ff5ec : { KEEP(*(.entry.6ff5ec)) }
+  .at_6ff84c 0x6ff84c : { KEEP(*(.entry.6ff84c)) }
   .at_6ffb10 0x6ffb10 : { KEEP(*(.entry.6ffb10)) }
   .at_6ffdcc 0x6ffdcc : { KEEP(*(.entry.6ffdcc)) }
   .at_6ffff4 0x6ffff4 : { KEEP(*(.entry.6ffff4)) }
@@ -33,7 +42,10 @@ SECTIONS {
   .search_fat 0x7018ec : { KEEP(*(.text.create_search_calls)) }
   .search_exfat 0x7018fc : { KEEP(*(.text.create_search_calls_exfat)) }
   .at_701e18 0x701e18 : { KEEP(*(.entry.701e18)) }
+  .at_702e30 0x702e30 : { KEEP(*(.entry.702e30)) }
   .at_703f94 0x703f94 : { KEEP(*(.entry.703f94)) }
+  .at_70e1c4 0x70e1c4 : { KEEP(*(.entry.70e1c4)) }
+  .at_70e328 0x70e328 : { KEEP(*(.entry.70e328)) }
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
   .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }

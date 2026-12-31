@@ -13,6 +13,12 @@
     enter 6ffff4, xm1_picture_close
     enter 703f94, xm1_picture_release
     enter 701e18, xm1_picture_folder
+    enter 6ff2b4, picture_erase_folder
+    enter 6ff5ec, picture_erase_next
+    enter 6ff84c, picture_erase_file
+    enter 70e1c4, picture_format
+    enter 70e328, picture_format_guarded
+    enter 702e30, picture_make_folder
     enter 6faa38, picture_card_starts
 
 .section .text.create_search_calls,"ax",%progbits
@@ -49,3 +55,38 @@ picture_card_starts:
     push {r4, r5, r6, r7, r11, lr}
     b picture_card_start_rest
 .size picture_card_starts, .-picture_card_starts
+
+@ Stock's erase and format do not look at open files. They answer 3 while a picture is being written.
+.macro held name, first:vararg
+.section .text.\name,"ax",%progbits
+.type \name,%function
+\name:
+    push {r0, r1, r2, r3, r4, lr}
+    bl xm1_picture_is_open
+    cmp r0, #0
+    pop {r0, r1, r2, r3, r4, lr}
+    movne r0, #3
+    bxne lr
+    \first
+    b \name\()_rest
+.size \name, .-\name
+.endm
+    held picture_erase_folder, push {r4, r5, r6, r7, r11, lr}
+    held picture_erase_next, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    held picture_erase_file, push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    held picture_format, push {r4, r5, r11, lr}
+    held picture_format_guarded, push {r4, r5, r11, lr}
+
+@ Any result but 0, 0x106 and 0x109 becomes 5 in the caller.
+.section .text.picture_make_folder,"ax",%progbits
+.type picture_make_folder,%function
+picture_make_folder:
+    movw r12, #:lower16:picture_folder_held
+    movt r12, #:upper16:picture_folder_held
+    ldr r12, [r12]
+    cmp r12, #0
+    movne r0, #0x100
+    bxne lr
+    push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    b picture_make_folder_rest
+.size picture_make_folder, .-picture_make_folder

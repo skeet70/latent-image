@@ -357,6 +357,40 @@ fn a_folder_that_grows_keeps_every_picture_through_every_fault() {
     }
 }
 
+/// The only free cluster of the first table sector is followed by used ones, and the folder's last cluster lies in the second,
+/// which has gaps.
+#[test]
+fn a_folder_that_grows_leads_the_picture_into_no_used_cluster() {
+    for kind in KINDS {
+        let (mut card, layout, _) = full_folder(kind);
+        let entries = match kind { CardKind::Fat12 => 342, CardKind::Fat16 => 256, _ => 128 };
+        let end = end_of_chain(&layout);
+        let filled: Vec<u32> = free_clusters(&card, &layout).into_iter().filter(|cluster| *cluster < entries).collect();
+        let mut edit = |card: &mut Vec<u8>, cluster: u32, from: u32, value: u32| {
+            edit_tables(&mut Medium::new(card, None), &layout, &[TableEdit { cluster: Cluster(cluster), from, value }], &mut TablePages::new()).unwrap();
+        };
+        for &cluster in &filled { edit(&mut card, cluster, 0, end); }
+        for number in 0.. {
+            let mut next = card.clone();
+            save(&mut Medium::new(&mut next, None), layout, &format!("DSCF{:04}.JPG", 600 + number), b"x", 512).unwrap();
+            if folder_clusters(&next, &layout).len() > 2 { break; }
+            card = next;
+        }
+        assert!(folder_clusters(&card, &layout)[1] >= entries && filled.len() > 8);
+        edit(&mut card, filled[0], end, 0);
+        let free = free_clusters(&card, &layout);
+        let before = card.clone();
+        let cluster = usize::from(layout.cluster_sectors) * SECTOR;
+        let data = picture(6 * cluster);
+        save(&mut Medium::new(&mut card, None), layout, "DSCF0102.JPG", &data, data.len()).unwrap();
+        assert_eq!(content(&card, layout, &found(&card, layout, "DSCF0102.JPG").unwrap()), data, "{kind:?}");
+        for used in filled[1..].iter().filter(|cluster| !free.contains(cluster)) {
+            let at = cluster_sector(&layout, Cluster(*used)).unwrap().0 as usize * SECTOR;
+            assert!(before[at..at + cluster] == card[at..at + cluster], "{kind:?} cluster {used}");
+        }
+    }
+}
+
 #[test]
 fn a_folder_whose_last_entry_lies_in_a_closed_sector_is_full_and_stays_as_it_is() {
     for kind in KINDS {
