@@ -3123,7 +3123,7 @@
         "xm1_lens_zoom_known",
         "xm1_lens_zoom_places"
       ],
-      "expected_sha256": "5840abc3672bcfe7998d87a2b8e8f7346eb2fd9177b0f6fc679655dea42cba98"
+      "expected_sha256": "faf4524c034ad6c810b8813110fe97eb6eab3a452065811500c72182183113f9"
     },
     {
       "id": "//replacement/lens_data:in-place-image",
@@ -3259,7 +3259,7 @@
         "xm1_lens_watch_memory",
         "xm1_lens_watch_value"
       ],
-      "expected_sha256": "e1dea2954a0512938fb28bd26814c1208b00ff81e40a8c89072bfcfaab9886ed"
+      "expected_sha256": "66e7058cd56695cc9e6adf57047392d4a2a6a3d8ad015e207d3e01cd5bbe522c"
     }
   ],
   "references": [
