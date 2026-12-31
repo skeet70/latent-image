@@ -71,8 +71,7 @@
     ["0x00667128",880,"d17f3f60a69aea8788af62384d72cf4d0dbbac7da8c913901643d45e057ad30e",28,"0x00942ec4"],
     ["0x00667498",816,"5557edf3c1ab59642c6c99c4d58c725a779aed0d63252b7c22f1997e8763e385",33,"0x00942f34"],
     ["0x006677c8",2428,"760064e40f6bc7f152059ff1bc4ad9d6a2e62399997168d120f0e97115191233",66,"0x00942fb8"],
-    ["0x00668144",2192,"4172eb5064c27a506e72f9aeaf5924da6d5a46f30bdf0ae3bcb366bdecb58ec4",52,"0x009430c0"],
-    ["0x006689d4",92,"d4cf8c3b03c5ad5fee9633826eb8737a34f0e9f8aa137f3174d1a93dc7283354","clear bit 0 at fff48000 and wait until the full status word is 1"]
+    ["0x00668144",2192,"4172eb5064c27a506e72f9aeaf5924da6d5a46f30bdf0ae3bcb366bdecb58ec4",52,"0x009430c0"]
   ],
   "deviceSeamScope": "The seven fixed device ABIs retain register packing, register writes and their snapshot copies, including recursive MMIO writers 668a30/668e9c/669168/6692fc. The owned application builds every emitted request and chooses the ABI. They are not pixel algorithms and are not generic arbitrary-address dispatchers. Models validate emitted payloads and snapshot bytes; secondary models additionally bind control/coefficients registers. They do not assert unmodelled device pixel transformations.",
   "sharedOwnedBindings": {

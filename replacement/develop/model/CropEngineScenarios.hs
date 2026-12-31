@@ -68,9 +68,6 @@ data CropEngineLaw = CropEngineLaw
 nextSerial :: Word32 -> Word32
 nextSerial value=if value+1==0 then 1 else value+1
 
-resetWaitCall :: Call
-resetWaitCall=Call (Address 0x683958) [] [] [word 0xfff43000 1]
-
 cropEngineLaw :: (StagePublication -> Address) -> [Word32] -> CropEngineLaw
 cropEngineLaw=cropEngineLawWithSerial 0
 
@@ -82,12 +79,12 @@ cropEngineLawWithSerial serial resolve packet=CropEngineLaw initial final initia
   EngineAddress completed=completedAddress (parsePacket packet)
   routeHandle=nextSerial serial
   irqHandle=nextSerial routeHandle
-  initial=if serial/=0 then [] else W.routeInitial++W.interruptInitial++reservedInitial 0x2b++[word 0xfff88030 0x100,word 0xfff88010 0xabcdefff,wordsAt 0x14ce498 (replicate 54 0xa5a5a5a5)]
+  initial=if serial/=0 then [] else W.routeInitial++W.interruptInitial++reservedInitial 0x2b++[word 0xfff43000 1,word 0xfff88030 0x100,word 0xfff88010 0xabcdefff,wordsAt 0x14ce498 (replicate 54 0xa5a5a5a5)]
   final=[wordsAt 0x14ce498 ([irqHandle,0]++packet++cropHardwareWords packet),wordsAt 0x89f748 [0,1],word 0x409c2804 irqHandle,word (0x409c1e30+0x758+41*4) 0,word (0x409c1e30+0x69c+41*4) 0,word (0x409c1e84+4*0xa0+21*4) 0,word (0x409c1e84+4*0xa0+0x9c) 0,word 0xfff88030 0x100,word 0xfff88010 0xabcdefff,word 0xfff43000 1,word 0xfff43004 1,word 0xfff43088 0xffffffff,word 0xfff4308c 0xffffffff]++map (uncurry word) (cropRegisterWords (cropHardwareWords packet))++W.interruptReleaseEffects 69
-  initialize=reservedWaitCalls 0x2b 0xffffffff 0++W.routeRequestCalls True++W.routeAcquireCalls++[resetWaitCall]
+  initialize=reservedWaitCalls 0x2b 0xffffffff 0++W.routeRequestCalls True++W.routeAcquireCalls
   publish=W.interruptAcquireCalls 69 13 1 callback
   begin=[call 0x42634 [0,0] 0]
-  wait=[resetWaitCall]++W.interruptReleaseCalls 69
+  wait=W.interruptReleaseCalls 69
   release=W.routeReleaseCalls False++W.routeRequestCalls True++reservedSignalCalls 0x2b 0 0
 
 cropEngineScenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
@@ -97,7 +94,7 @@ cropEngineScenarios _image resolve=configurationCases++beginCases++waitCases++in
   packet source target transform=[source,target,transform,0x9c2000,256,128,16,0x9c4000,256,128,if transform==0 then 64 else 128,if transform==0 then 8 else 16,1,42,1,64,16,16,64,32,32,32,0]
   configurationCases=[make ("crop-engine-configure-"++show (source,target,transform)) 0xda64ac "crop_configure" [params] [wordsAt params p,wordsAt (0x14ce498+100) (replicate 29 0xa5a5a5a5)] (wordsAt (0x14ce498+100) h:map (uncurry word) (cropRegisterWords h)) (Just 0) [] [] | (source,target,transform)<-[(0,0,0),(1,1,0),(0,0,1)],let p=packet source target transform,let h=cropHardwareWords p]
   beginCases=[make "crop-engine-enable-registers" 0x6839c4 "crop_device_begin" [] [word 0xfff43004 0,word 0xfff4308c 0] [word 0xfff43004 1,word 0xfff4308c 1] Nothing [] []]
-  waitCases=[make ("crop-engine-wait-"++show (active,valid)) 0xda645c "crop_wait" [] (W.interruptInitial++[wordsAt 0x14ce498 [7,active],word (0x940e9c+69*4) (if valid then 7 else 0),word (0x940e9c+(69+128)*4) 60]) ([word 0xfff43000 1,word (0x14ce498+4) (if active/=0 && not valid then 1 else 0)]++[patch | active/=0 && valid,patch<-W.interruptReleaseEffects 69]) (Just (if active/=0 && not valid then 0xffffffec else 0)) [] ([resetWaitCall]++[c | active/=0 && valid,c<-W.interruptReleaseCalls 69]) | (active,valid)<-[(0,False),(1,True),(1,False)]]
+  waitCases=[make ("crop-engine-wait-"++show (active,valid)) 0xda645c "crop_wait" [] (W.interruptInitial++[word 0xfff43000 1,wordsAt 0x14ce498 [7,active],word (0x940e9c+69*4) (if valid then 7 else 0),word (0x940e9c+(69+128)*4) 60]) ([word 0xfff43000 1,word (0x14ce498+4) (if active/=0 && not valid then 1 else 0)]++[patch | active/=0 && valid,patch<-W.interruptReleaseEffects 69]) (Just (if active/=0 && not valid then 0xffffffec else 0)) [] [c | active/=0 && valid,c<-W.interruptReleaseCalls 69] | (active,valid)<-[(0,False),(1,True),(1,False)]]
   callbackPublication=publication 0xe63f04 "crop_complete"
   callback=addressWord (resolve callbackPublication)
   interruptCases=[make ("crop-engine-interrupt-"++show active) 0xda63c0 "crop_interrupt" [] (criticalInitial++priorityInitial 0x123++[word (0x14ce498+96) (if active then callback else 0),word 0x157bcfc 0x123,word 0xfff43084 0x24]) [word (0x14ce498+96) 0,word 0xfff43088 0x24] Nothing [(Address 0x14ce4f8,callbackPublication) | active] (criticalEnterCalls++criticalLeaveCalls++[c | active,c<-notificationCalls 0x123 0x10 0 0]) | active<-[False,True]]

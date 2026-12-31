@@ -1,0 +1,6 @@
+{
+  "unit": "card_reader",
+  "summary": "Reads FAT and exFAT files of the card with owned code. Its links are a native probe and an emulator trial.",
+  "classification": "module",
+  "rows": []
+}

@@ -80,7 +80,6 @@
     {"symbol": "xm1_pipeline_image_process_planes", "entry": "0x00e64268", "owner": "DevelopTransactionOwnership.PipelineCropProcess", "requirement": "Actual source-owned frontend and lower driver closure required; never bind this application function as a hardware endpoint."}
   ],
   "retainedSeams": [
-    {"entry":"0x00683958","symbol":"xm1_pipeline_geometry_crop_reset_wait","kind":"Actual hardware reset/readiness polling, not a CPU image algorithm","size":108,"sha256":"3c4446ab7b92352ca3d14474a82582c7bd67cd451c28356309b12c7aab7eb0d0","law":"A32 writes fff43000=0 and repeatedly reads until bit zero becomes one. The NONMATCHING draft's unconditional infinite loop is not the actual law. Native hardware seam models reset completion; crop pixel output is not fabricated."},
     {"entry": "0x00042634", "symbol": "xm1_pipeline_geometry_cache_whole", "kind": "Kernel cache operation", "abi": "void(first:u32,second:u32)"},
     {"entry": "0x00043614", "symbol": "xm1_pipeline_geometry_divide_fault", "kind": "Exact __aeabi_idiv0 enters kernel supervisor trap and does not return", "abi": "never()"}
   ],

@@ -12,7 +12,6 @@
 motion_seam xm1_motion_config_byte, 0x0069f8fc
 motion_seam xm1_motion_config_half, 0x0069fec8
 motion_seam xm1_motion_current_task, 0x00723cb8
-motion_seam xm1_motion_wait, 0x007243a8
 motion_seam xm1_motion_lock, 0x007235d8
 motion_seam xm1_motion_unlock, 0x007236b0
 motion_seam xm1_motion_release_handle, 0x0064eb20

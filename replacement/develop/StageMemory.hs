@@ -20,6 +20,7 @@ module StageMemory
   , Permission (..)
   , segments
   , declaredFunctions
+  , deviceRegister
   , ramPage
   ) where
 
@@ -30,6 +31,7 @@ import Data.Int (Int32)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Scenarios (Address (..), Patch (..))
 
@@ -52,6 +54,9 @@ data Program = Program
   { programSide :: ProgramSide
   , programImages :: [CodeImage]
   , programFunctions :: M.Map Word32 Int
+  -- Nothing: device registers refuse. Otherwise they read back what was last written, and zero
+  -- before that; a reset bit reads as set again after this many reads.
+  , programRegisters :: Maybe Int
   }
 
 imageHolding :: Program -> Word32 -> Maybe CodeImage
@@ -127,6 +132,9 @@ imagePage address = address .&. complement (imagePageSize - 1)
 ordinaryRam :: Word32 -> Bool
 ordinaryRam address = address < 0x10000000 || (address >= 0x40000000 && address < 0x50000000)
 
+deviceRegister :: Word32 -> Bool
+deviceRegister address = address >= 0xfff00000
+
 -- Nothing when the mapping already holds what the run asked for, or no memory backs it.
 addDemand :: Program -> [Word32] -> Demand -> Mapping -> Maybe Mapping
 addDemand program declared demand mapping = case demand of
@@ -149,7 +157,7 @@ addDemand program declared demand mapping = case demand of
       | ramPage address `S.member` mappedReads mapping -> Nothing
       | otherwise -> Just mapping { mappedReads = S.insert (ramPage address) (mappedReads mapping) }
     Nothing
-      | not (ordinaryRam address) || ramPage address `S.member` mappedZero mapping || ramPage address `elem` declared -> Nothing
+      | not (ordinaryRam address || isJust (programRegisters program) && deviceRegister address) || ramPage address `S.member` mappedZero mapping || ramPage address `elem` declared -> Nothing
       | otherwise -> Just mapping { mappedZero = S.insert (ramPage address) (mappedZero mapping) }
 
 -- The pages an access of `size` bytes can reach, for a run that stopped in it. A multiple-register

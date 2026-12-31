@@ -120,8 +120,9 @@ payloadCall kind values = ScriptCall (Address endpoint) [] []
   known index = case values!!index of Just value -> value; Nothing -> error "secondary payload contains an indeterminate word"
   secondaryRegisters = [word 0xfff48004 ((known 22 .&. 7) `shiftL` 4 .|. (known 23 .&. 3) `shiftL` 8),word 0xfff48060 ((known 24 .&. 1023) .|. (known 25 .&. 1023) `shiftL` 16),word 0xfff48064 ((known 26 .&. 1023) .|. (known 27 .&. 1023) `shiftL` 16)]
 
-resetCall :: Call
-resetCall = Call (Address 0x6689d4) [] [] [word 0xfff48000 1]
+-- | The device's reset has ended.
+resetEnded :: Patch
+resetEnded = word 0xfff48000 1
 
 scenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
 scenarios _ resolve = marginCases ++ dimensionCases ++ planCases ++ builderCases ++ payloadCases ++ edgeCases ++ lifecycleCases ++ driverCases
@@ -156,11 +157,11 @@ scenarios _ resolve = marginCases ++ dimensionCases ++ planCases ++ builderCases
     [make ("finish-"++show kind) 0xda9398 "finish" [] [word 0x14ce578 kind,word 0xfff48004 0x1234abcd] [] (Just ((0x1234abcd .&. complement 7) .|. engine)) [] | (kind,engine) <- [(0,1),(7,4),(10,7)]] ++
     [make "begin-secondary" 0xda687c "begin" [] [word 0x14ce578 7,word 0xfff48004 0x1234abcd]
       [word 0x942d8c 4,word 0xfff480c8 1,word 0xfff48004 0x1234abcc] Nothing [Call (Address 0x42634) [(N.R0,0),(N.R1,0)] [] []],
-     make "wait-unregistered" 0xda68b8 "wait" [] [word 0x14ce574 0] [] (Just 0) [resetCall]] ++
+     make "wait-unregistered" 0xda68b8 "wait" [] [resetEnded,word 0x14ce574 0] [] (Just 0) []] ++
     [make ("irq-complete-"++show callback) 0xda9230 "irq" []
-      (criticalInitial ++ [word 0x14ce618 9,word 0x14ce638 0,word 0x14ce5e4 callback,word 0xfff480c0 0x331])
+      (criticalInitial ++ [resetEnded,word 0x14ce618 9,word 0x14ce638 0,word 0x14ce5e4 callback,word 0xfff480c0 0x331])
       [word 0x14ce618 10,word 0x14ce5e4 0,word 0xfff480c4 0x331] Nothing
-      (criticalEnterCalls++criticalLeaveCalls++[resetCall]++criticalEnterCalls++criticalLeaveCalls++[Call (Address callback) [] [] [] | callback/=0]) | callback <- [0,0x8f0300]]
+      (criticalEnterCalls++criticalLeaveCalls++criticalEnterCalls++criticalLeaveCalls++[Call (Address callback) [] [] [] | callback/=0]) | callback <- [0,0x8f0300]]
   driverCases =
     [make "configure-secondary" 0xda92f0 "configure" [requestAddress]
       (interruptInitial ++ sampleInitial 7 ++ [wordsAt 0x14ce570 (replicate 83 0)])
@@ -171,20 +172,20 @@ scenarios _ resolve = marginCases ++ dimensionCases ++ planCases ++ builderCases
       ([wordsAt 0x14ce570 [0,0],word (0x940e9c+68*4) 7,word (0x940e9c+(68+128)*4) 0,word 0x409c2804 0] ++ diagnosticEventEffects 2 15)
       (Just 0xffffffec) ([payloadCall 7 (samplePayload 7)] ++ criticalEnterCalls ++ criticalLeaveCalls ++ diagnosticEventCalls 2 15),
      make "wait-registered" 0xda68b8 "wait" []
-      (interruptInitial ++ [wordsAt 0x14ce570 [7,1],word (0x940e9c+68*4) 7,word (0x940e9c+(68+128)*4) 61])
-      (word 0x14ce574 0 : interruptReleaseEffects 68) (Just 0) (resetCall : interruptReleaseCalls 68),
+      (interruptInitial ++ [resetEnded,wordsAt 0x14ce570 [7,1],word (0x940e9c+68*4) 7,word (0x940e9c+(68+128)*4) 61])
+      (word 0x14ce574 0 : interruptReleaseEffects 68) (Just 0) (interruptReleaseCalls 68),
      make "initialize" 0xda6840 "initialize" []
-      (routeInitial ++ reservedInitial 44 ++ [wordsAt 0x14ce570 (replicate 83 0xabcdef01),word 0xfff88010 0x1234abcd,word 0xfff88030 0x400])
+      (routeInitial ++ reservedInitial 44 ++ [resetEnded,wordsAt 0x14ce570 (replicate 83 0xabcdef01),word 0xfff88010 0x1234abcd,word 0xfff88030 0x400])
       ([wordsAt 0x96eb9c [1,1,0],wordsAt 0x14ce570 (replicate 83 0),word 0xfff480c4 0x331,word (0x409c1e30+0x320) 8,word (0x409c1e30+0x370) 8,word 0xfff88010 0x1234abc8] ++ routeAcquireEffects 22 1 1 1 0x400)
-      (Just 0) (reservedWaitCalls 44 0xffffffff 0 ++ routeRequestCalls True ++ routeAcquireCalls ++ [resetCall]),
+      (Just 0) (reservedWaitCalls 44 0xffffffff 0 ++ routeRequestCalls True ++ routeAcquireCalls),
      make "release" 0xda6868 "release" []
-      (routeInitial ++ reservedInitial 44 ++ [wordsAt 0x96eb9c [1,1,0],word (0x409c1e30+0x758+22*4) 1,word (0x409c1e30+0x69c+22*4) 1,word (0x409c1e30+0x320) 8,word (0x409c1e30+0x370) 8,word 0xfff88010 0x1234abc8,word 0xfff88030 0x401])
+      (routeInitial ++ reservedInitial 44 ++ [resetEnded,wordsAt 0x96eb9c [1,1,0],word (0x409c1e30+0x758+22*4) 1,word (0x409c1e30+0x69c+22*4) 1,word (0x409c1e30+0x320) 8,word (0x409c1e30+0x370) 8,word 0xfff88010 0x1234abc8,word 0xfff88030 0x401])
       [word 0x96eba0 0,word (0x409c1e30+0x758+22*4) 0,word (0x409c1e30+0x69c+22*4) 0,word 0xfff88030 0x400,word (0x409c1e30+0x320) 0,word (0x409c1e30+0x370) 0,word 0xfff88010 0x1234abcf]
-      (Just 0) ([resetCall] ++ routeReleaseCalls False ++ routeRequestCalls True ++ reservedSignalCalls 44 0 0),
+      (Just 0) (routeReleaseCalls False ++ routeRequestCalls True ++ reservedSignalCalls 44 0 0),
      make "irq-tail-secondary" 0xda9230 "irq" []
-      (criticalInitial ++ sampleInitial 7 ++ [wordsAt 0x14ce578 (sampleRequest 7),wordsAt 0x14ce680 (sampleDimensions 7),wordsAt 0x14ce618 [0,0,1,1024,32,0,0,1024,16,32,0,128,128],wordsAt 0x14ce64c [0,0,1,16,32,0,0,16,16,32,0,16,16],word 0xfff480c0 0x331])
+      (criticalInitial ++ sampleInitial 7 ++ [resetEnded,wordsAt 0x14ce578 (sampleRequest 7),wordsAt 0x14ce680 (sampleDimensions 7),wordsAt 0x14ce618 [0,0,1,1024,32,0,0,1024,16,32,0,128,128],wordsAt 0x14ce64c [0,0,1,16,32,0,0,16,16,32,0,16,16],word 0xfff480c0 0x331])
       [word 0x14ce618 1,word 0x14ce638 0,word 0xfff480c4 0x331,word 0xfff480c8 1,word 0x942d8c 4,word 0xfff48004 0x34,wordsAt 0x942ec4 tailPayload]
-      Nothing (criticalEnterCalls ++ criticalLeaveCalls ++ [resetCall,payloadCall 7 (map Just tailPayload),Call (Address 0x42634) [(N.R0,0),(N.R1,0)] [] []])]
+      Nothing (criticalEnterCalls ++ criticalLeaveCalls ++ [payloadCall 7 (map Just tailPayload),Call (Address 0x42634) [(N.R0,0),(N.R1,0)] [] []])]
   tailPayload = [0x2000000-65568+1024,2048,0x2100000-65568+1024,2048,0x2200000-65568+1024,2048,0,0,0x2700000+1024,2048,8,32,0,0,1,1,0,0,0,0,8,8,3,0,0,1,2,3]
 
 newtype GeometryDimensionsWords = GeometryDimensionsWords [Word32] deriving (Eq,Show)

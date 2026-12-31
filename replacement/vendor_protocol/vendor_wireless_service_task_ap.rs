@@ -224,7 +224,7 @@ impl ModeRuntime {
         }
     }
     pub fn socket(&mut self) -> &mut socket::SocketModeRuntime { &mut self.socket }
-    pub fn dispatch<I: crate::filesystem_runtime::SectorIo>(&mut self, message: &mut TaskMessage, station: &mut StationRuntime, slots: &mut super::station::SocketServiceRuntime, socket: &mut crate::vendor_wireless_network::transport::socket_task::SocketTaskRuntime, discovery: &mut super::discovery::NetworkDiscoveryRuntime<'_>, lan: &mut crate::vendor_wireless_network::lan::LanRuntime<'_>, modes: &mut super::interface_modes::InterfaceModes, mode: super::interface_modes::InterfaceMode, catalog: &mut crate::filesystem_catalog::Catalog<'_, I>, now: crate::vendor_wireless_network::dhcp::Milliseconds) -> Result<bool, ModeError> {
+    pub fn dispatch<I: crate::filesystem_sector::SectorIo>(&mut self, message: &mut TaskMessage, station: &mut StationRuntime, slots: &mut super::station::SocketServiceRuntime, socket: &mut crate::vendor_wireless_network::transport::socket_task::SocketTaskRuntime, discovery: &mut super::discovery::NetworkDiscoveryRuntime<'_>, lan: &mut crate::vendor_wireless_network::lan::LanRuntime<'_>, modes: &mut super::interface_modes::InterfaceModes, mode: super::interface_modes::InterfaceMode, catalog: &mut crate::filesystem_catalog::Catalog<'_, I>, now: crate::vendor_wireless_network::dhcp::Milliseconds) -> Result<bool, ModeError> {
         self.socket.set_mode_state(self.state);
         let known = matches!(message.kind.0, 0x6603 | 0x6606 | 0x660f | 0x6615 | 0x6625 | 0x6626 | 0x6616 | 0x6627 | 0x6617 | 0x6628);
         if self.state == ModeState::Ready && message.kind.0 == 0x660f {
@@ -237,7 +237,7 @@ impl ModeRuntime {
         }
         self.process(message, station, now)
     }
-    pub fn receive_socket_completion<I: crate::filesystem_runtime::SectorIo>(&mut self, completion: crate::vendor_wireless_network::transport::socket_task::SocketTaskSocketCompletion, slots: &mut super::station::SocketServiceRuntime, socket: &mut crate::vendor_wireless_network::transport::socket_task::SocketTaskRuntime, discovery: &mut super::discovery::NetworkDiscoveryRuntime<'_>, lan: &mut crate::vendor_wireless_network::lan::LanRuntime<'_>, modes: &mut super::interface_modes::InterfaceModes, mode: super::interface_modes::InterfaceMode, catalog: &mut crate::filesystem_catalog::Catalog<'_, I>, now: crate::vendor_wireless_network::dhcp::Milliseconds) -> Result<bool, ModeError> {
+    pub fn receive_socket_completion<I: crate::filesystem_sector::SectorIo>(&mut self, completion: crate::vendor_wireless_network::transport::socket_task::SocketTaskSocketCompletion, slots: &mut super::station::SocketServiceRuntime, socket: &mut crate::vendor_wireless_network::transport::socket_task::SocketTaskRuntime, discovery: &mut super::discovery::NetworkDiscoveryRuntime<'_>, lan: &mut crate::vendor_wireless_network::lan::LanRuntime<'_>, modes: &mut super::interface_modes::InterfaceModes, mode: super::interface_modes::InterfaceMode, catalog: &mut crate::filesystem_catalog::Catalog<'_, I>, now: crate::vendor_wireless_network::dhcp::Milliseconds) -> Result<bool, ModeError> {
         self.socket.set_mode_state(self.state);
         self.socket.receive_completion(completion, slots, socket, discovery, lan, modes, mode, catalog, now).map_err(ModeError::Socket)
     }

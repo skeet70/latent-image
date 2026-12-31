@@ -28,7 +28,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 | reported |
 | `//replacement/critical_pair:critical-pair-image` | Production | critical_pair, interface_initializer, loader_prefix, secondary_stage | 8 | reported |
 | `//replacement/dcf_numbering:dcf-numbering-image` | Production | dcf_numbering | 3 | reported |
-| `//replacement/develop:develop-candidate` | Production | callback_core, capture, develop, kernel, media_permit, property_service, record_store, save, settings_storage | 31 | reported |
+| `//replacement/develop:develop-candidate` | Production | callback_core, capture, develop, kernel, media_permit, property_service, record_store, save, settings_storage | 28 | reported |
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
 | `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
@@ -181,6 +181,15 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:balance-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:evaluation-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
+| `//replacement/card_create:card-create-image` | card_create | Not in a frozen image. SAVE1, in trial. |
+| `//replacement/card_create:card-create-image-control-stock-search-only` | card_create | Not in a frozen image. SAVE1, in trial. |
+| `//replacement/next_name:next-name-image` | next_name | Not in a frozen image. SAVE1, in trial. |
+| `//replacement/card_reader:trial` | card_reader | Native and emulator trials only, not in a camera image. |
+| `//replacement/card_reader:probe` | card_reader | Native and emulator trials only, not in a camera image. |
+| `//replacement/card_reader:probe-control-partition-ignored` | card_reader | Native and emulator trials only, not in a camera image. |
+| `//replacement/card_reader:probe-control-valid-length-ignored` | card_reader | Native and emulator trials only, not in a camera image. |
+| `//replacement/card_reader:probe-control-contiguous-ignored` | card_reader | Native and emulator trials only, not in a camera image. |
+| `//replacement/card_reader:probe-control-chain-ignored` | card_reader | Native and emulator trials only, not in a camera image. |
 
 ## Owned on both sides
 
@@ -196,7 +205,6 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | develop | `xm1_property_get`/`xm1_property_set` externs | required | unestablished |
 | develop | `xm1_save_facade` extern | required | unestablished |
 | develop | `rb_capture_*` externs in `src/pipeline` and `develop/src` | required | unestablished |
-| develop | xm1_loading_deadline_after_ms and xm1_loading_request_sync | required | unestablished |
 | display_scanout | `xm1_scanout_*` and `xm1_power_lcd_operation_action` exports (31 families in `src/abi.rs`, panel and formatter modules) | required | unestablished |
 | lens_transport | `xm1_power_current_task`, `xm1_power_interrupt_lock`, `xm1_power_interrupt_unlock`, `xm1_power_service_post`, `xm1_power_set_task_flags`, `xm1_power_resource_route_request` externs | required | unestablished |
 | loader_start | Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | required | unestablished |
@@ -361,7 +369,6 @@ Classification: `module`. [Declarations](callback_core/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `CallbackRegistry` in `src/lib.rs` and the nine image text extents in `IMAGES`/`EXCLUDED`/`ADMITTED` | callback registry for guest words | stock image 4, 5 and 6 callback words and the owned registrants in the Power leaf, develop, display_scanout, application_nand and vendor_protocol | no | every stock callback word is replaced by an owned entry with a typed Rust signature | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | `KernelSlot::read` and `kernel_slot` in `src/lib.rs` | kernel interface slot | the kernel interface block at 0x96bd20 read by the Power leaf and develop | no | the kernel interface is owned and entered through typed Rust functions | required | unestablished | `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references) |
-| Entries and labels of the camera image's links of this unit | veneer or carrier at a stock address | stock callers of the replaced addresses | partly | every caller uses the typed interface | required | unestablished | `//replacement/develop:develop-candidate` (Publication, 2 symbols, 0 definite references) |
 
 ## capture
 
@@ -376,6 +383,15 @@ Classification: `linked`. [Declarations](capture/shims.json).
 | `capture.ld`, `high.ld`, `low.ld` placements and the `deps/` low/high fault variants | veneer or carrier at a stock address | stock callers of the capture step and the qualification controls | no | the capture entry is called directly | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); reference-only: `capture.ld`, `high.ld`, `low.ld` placements and the `deps/` low/high fault variants. stock callers of the capture step and the qualification controls. the capture entry is called directly; `//replacement/capture:capture-candidate` (Publication, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/capture:capture-candidate` (RetainedEntry, 0 symbols, 7 definite references) |
 
+## card_create
+
+A create that refuses a name of either file kind already in the folder, entered by a branch at `0x701634` and two changed calls at `0x7018ec` and `0x7018fc` in stock's open, and the question whether a name is free.
+
+Classification: `module`. [Declarations](card_create/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## card_host
 
 The SD card's sector read over stock's body at 0x6f4910, with its interrupt handler and transfer in the file service's retired position and select workers.
@@ -387,6 +403,15 @@ Classification: `linked`. [Declarations](card_host/shims.json).
 | `card_entry_read` in `entry.S`, a branch to `xm1_card_read` in `src/stock.rs` | stock-ABI export | the filesystem's sector read at 0x6fa278 | no | the filesystem's block layer calls the typed read | required | unestablished | `//replacement/card_host:card-read-image` (Export, 2 symbols, 0 definite references) |
 | Task, event, interrupt, cache, copy, delay and clock services in `src/stock.rs` | trampoline into retained stock | current task 0x723cb8, events 0x724638, 0x724558 and 0x7243a8, interrupt attachment 0x64e918 and 0x64eb20, cache 0x42634, copy 0x722054, delays 0x6ee51c and 0x6ee3a8, card clock 0x6f42d4 | partly | the read links the kernel, time and interrupt crates and the card's clock is owned | required | unestablished | `//replacement/card_host:card-read-image` (Import, 11 symbols, 0 definite references) |
 | The stock driver's words in `src/stock.rs` | guest-memory layout view | stock's card identification, writes and controller interrupts | no | the card's identification and writes are owned and the words move to the driver's own storage | required | unestablished | reference-only: Card power 0x94129c, abort 0x91660c, waiting task 0x957054, capacity 0x957058, latched errors 0x974308, bounce buffer pointer 0x955dcc and card address 0x91654c, where stock reads and writes them. |
+
+## card_reader
+
+Reads FAT and exFAT files of the card with owned code. Its links are a native probe and an emulator trial.
+
+Classification: `module`. [Declarations](card_reader/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## clock_chip
 
@@ -467,21 +492,19 @@ Classification: `linked`. [Declarations](develop/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `xm1_pipeline_image_*` exports | C-ABI bridge between two owned units | power_lifecycle | yes | power links the pipeline directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1156 symbols, 0 definite references) |
+| `xm1_pipeline_image_*` exports | C-ABI bridge between two owned units | power_lifecycle | yes | power links the pipeline directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1155 symbols, 0 definite references) |
 | `xm1_property_get`/`xm1_property_set` externs | C-ABI bridge between two owned units | property_service | yes | develop links the property service directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references) |
 | `xm1_save_facade` extern | C-ABI bridge between two owned units | save | yes | develop links the save facade directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references) |
 | `rb_capture_*` externs in `src/pipeline` and `develop/src` | C-ABI bridge between two owned units | capture | yes | develop links the capture crate directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | Shared callback registry and kernel-slot reader in `callback_core`, re-exported by `src/pipeline/callbacks.rs` | callback registry for guest words | stock callback words and the kernel interface block | no | every caller uses typed callbacks and the kernel interface is owned | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
-| `xm1_kernel_console9`, `xm1_kernel_critical_enter` and `xm1_kernel_critical_exit` in `develop.ld` | trampoline into retained stock | loader-A console writer 0x41a34 and cross-core critical pair 0x7235d8/0x7236b0 through the linked property service's kernel backend | no | develop's property service uses owned console and cross-core services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 55 symbols, 0 definite references) |
+| `xm1_kernel_console9`, `xm1_kernel_critical_enter` and `xm1_kernel_critical_exit` in `develop.ld` | trampoline into retained stock | loader-A console writer 0x41a34 and cross-core critical pair 0x7235d8/0x7236b0 through the linked property service's kernel backend | no | develop's property service uses owned console and cross-core services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 56 symbols, 0 definite references) |
 | 1,610 retained `extern "C"` declarations in `src/` (image conversion, blend, finish, chroma, sensor calibration, configuration, diagnostics, tracing) | trampoline into retained stock | stock develop services and device adapters | no | the develop service, sensor/calibration and device paths are owned | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | 43 `*_stock.S` files (`Buffers_stock.S`, `FontOutlineVm_stock.S`, `RedEye_stock.S`, `WarpEngine_stock.S`, and the rest) | retained stock seam in assembly | stock develop bodies kept for comparison and for callers not yet owned | no | the corresponding owned body is qualified and every caller is migrated | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | `font_core` asset and glyph layout (`src/font_core`, `FontFdl_stock.S`, `FontBuiltin_stock.S`, `FontScripts_stock.S`) | guest-memory layout view | retained stock font resources and text consumers | no | owned assets and every text consumer are owned | required | unestablished | `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references) |
 | `calibration_core` configuration/curve layout (`src/calibration_core`) | guest-memory layout view | retained calibration data and power/vendor consumers | partly | the calibration image and every consumer are owned | required | unestablished | `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references) |
 | `develop.ld`, `services.ld` and `caller_observer.ld` placements | veneer or carrier at a stock address | stock callers of develop stages | no | owned code is reached directly | required | unestablished | `//replacement/develop:develop-candidate` (Publication, 1 symbols, 0 definite references) |
-| Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 546 symbols, 0 definite references) |
-| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 138 definite references) |
-| xm1_loading_deadline_after_ms and xm1_loading_request_sync | C-ABI bridge between two owned units | executable_loading | yes | The typed loading client imports the single configured task-60 owner. | required | unestablished | `//replacement/develop:develop-candidate` (Export, 5 symbols, 0 definite references) |
-| X-M1 task60 and core-0 clock leaves used by executable_loading | trampoline into retained stock | retained X-M1 RTOS and core-0 clock services | no | the final composition supplies owned queue/task and qualified monotonic clock services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 10 symbols, 0 definite references) |
+| Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 554 symbols, 0 definite references) |
+| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 134 definite references) |
 
 ## display_scanout
 
@@ -539,8 +562,8 @@ Classification: `linked`. [Declarations](exif_writer/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 33 symbols, 0 definite references) |
-| Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 33 symbols, 0 definite references) |
+| `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 34 symbols, 0 definite references) |
+| Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 34 symbols, 0 definite references) |
 | `imports.ld` import stubs | trampoline into retained stock | the retained loader-A byte copy and the image-4 memcpy, strcpy, strncpy, strlen and memset | no | owned memory and string primitives replace them | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Import, 6 symbols, 0 definite references) |
 
 ## file_service
@@ -886,6 +909,15 @@ Classification: `module`. [Declarations](modal_runtime/shims.json).
 | `rb_modal_dispatch` export | C-ABI bridge between two owned units | power_lifecycle | yes | power links the dispatch crate directly and both sides compare with stock in one image | required | unestablished | `//host/firmware:bank-modal-elf-00c40000` (Export, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 1 symbols, 0 definite references); reference-only: `rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image; `//replacement/saclac:render-s2` (Export, 1 symbols, 0 definite references) |
 | `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue | callback registry for guest words | the retained prehook `0xd0cc68` and stock action/transition callbacks | no | every callback is owned | required | unestablished | `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 2 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 2 symbols, 0 definite references); reference-only: `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned; `//replacement/saclac:render-s2` (RetainedEntry, 2 symbols, 0 definite references) |
 | `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services | trampoline into retained stock | stock modal and bank services | no | those services are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); reference-only: `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned; `//replacement/saclac:render-s2` (Import, 4 symbols, 0 definite references) |
+
+## next_name
+
+Passes over taken picture names after the card scan, in place of stock's call at `0x71a818`, and after each saved file, and tells the shot whether a name is free.
+
+Classification: `module`. [Declarations](next_name/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## owned_menu
 
@@ -1441,7 +1473,7 @@ Classification: `linked`. [Declarations](save_file_machine/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sfm_entry_*` in `entry.S` and `save-file-machine.ld` | veneer or carrier at a stock address | image-5 and plain-image callers of the start, append, cancel, scatter-append, output-mode and name entries, and the file service calling the five result callbacks | no | every caller and the file service enter the owned machine directly | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Publication, 12 symbols, 0 definite references) |
 | Owned bodies behind the entry veneers in `save_file_machine/src/stock.rs` | stock-ABI export | the veneers at the 12 stock addresses and the stock argument and return conventions of their callers | partly | every caller uses a typed owned save API | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Export, 12 symbols, 0 definite references) |
-| `imports.ld` import stubs | trampoline into retained stock | the retained image-4 message registry, file-service posters, event report, DCF name, prefix mode, property byte, strcpy, strcat and memcpy | no | owned registry, file-service, numbering and string APIs replace them | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Import, 16 symbols, 0 definite references) |
+| `imports.ld` import stubs | trampoline into retained stock | the retained image-4 message registry, file-service posters, event report, DCF name, prefix mode, property byte, strcpy, strcat and memcpy | no | owned registry, file-service, numbering and string APIs replace them | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Import, 18 symbols, 0 definite references) |
 
 ## secondary_stage
 

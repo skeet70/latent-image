@@ -1,0 +1,107 @@
+# What may name a place where an image puts code over traps. A stage refuses everything else.
+# Sites from start to end, exclusive; what they name: an address, any, or code; the reason. A pointer that nothing uses any more is
+# listed for itself. In a range marked code, which is Thumb code of ours, only the constants it loads and its register pairs count.
+# start	end	names	reason
+0xb3e000	0xbd14a0	code	text of the owned Root
+0xf1277c	0xf128f8	any	action table of state machine 12: only the dispatcher at 0xefca6c reads it, and nothing enters that
+0x78211c	0x782120	0xfa0254	text
+0x7a7940	0x7a7944	0xf35000	a value for the register named before it
+0x7a80b8	0x7a80bc	0xf080f0	a value for the register named before it
+0x7aaab8	0x7aaabc	0xfa0000	a value for the register named before it
+0x7c8e88	0x7c8e8c	0x12e0000	a table of 16-bit numbers
+0x7cf8e8	0x7cf8ec	0x12e0010	a table of 16-bit numbers
+0x7cf904	0x7cf908	0xfa0010	a table of 16-bit numbers
+0x7d54b4	0x7d54b8	0xf9ff74	a table of signed 16-bit numbers
+0x7d9d4c	0x7d9d50	0xfa0044	a table of signed 16-bit numbers
+0x7ea308	0x7ea30c	0xf6bd48	a table of signed 16-bit numbers
+0x8167c0	0x8167c4	0xfa00f0	a table of 16-bit numbers
+0x85840c	0x858410	0x12e109c	a table of bytes
+0xb3e000	0xbd14a0	0x456a0	an offset in the recording state
+0xb3e000	0xbd14a0	0x45694	an offset in the recording state
+0xb3e000	0xbd14a0	0x45688	an offset in the recording state
+0xbd14a0	0xbe45d8	0x12e13d0	a table in the data of the owned Root
+0xbf4684	0xbf4688	0x12e8480	upper half of the double 1000000.0
+0xd69358	0xd6935c	0xfa00f8	a table of 16-bit numbers
+0xe3dd80	0xe3dd84	0x12e0104	a table of 16-bit numbers
+0xf10f88	0xf10f8c	0x12e0100	a table of 16-bit numbers
+0xf89618	0xf8961c	0x456a8	an offset in the recording state
+0xfa4a84	0xfa4a88	0x456a0	an offset in the recording state
+0xfa4a90	0xfa4a94	0x456a4	an offset in the recording state
+0xfa4a9c	0xfa4aa0	0x456a8	an offset in the recording state
+0xfa4acc	0xfa4ad0	0x45694	an offset in the recording state
+0xfa4ad8	0xfa4adc	0x45698	an offset in the recording state
+0xfa544c	0xfa5450	0x45688	an offset in the recording state
+0xfa545c	0xfa5460	0x4568c	an offset in the recording state
+0xfa546c	0xfa5470	0x45690	an offset in the recording state
+0xfa5714	0xfa5718	0x456a4	an offset in the recording state
+0xfb60d4	0xfb60d8	0xd5580	a table of bytes
+0x101f070	0x101f074	0x12e18a0	a table of 16-bit numbers
+0x101f21c	0x101f220	0x12e1e4c	a table of 16-bit numbers
+0x101f3b8	0x101f3bc	0xfa23b0	a table of 16-bit numbers
+0x1021150	0x1021154	0x12e7d80	a table of 16-bit numbers
+0x1021370	0x1021374	0xf28364	a table of 16-bit numbers
+0x1091134	0x1091138	0xf9eff4	a table of bytes
+0x1099f10	0x1099f14	0x12ea128	a table of bytes
+0x109db34	0x109db38	0x12e5b30	a table of bytes
+0x109e758	0x109e75c	0xf9eefc	a table of bytes
+0x109fe14	0x109fe18	0xfa0da8	a table of bytes
+0x10a0404	0x10a0408	0x12e9fec	a table of bytes
+0x10a0794	0x10a0798	0x12e3bd8	a table of bytes
+0x10a0b78	0x10a0b7c	0xfa0f74	a table of bytes
+0x10a12c8	0x10a12cc	0xf2a250	a table of bytes
+0x10a2e14	0x10a2e18	0xf9fa34	a table of bytes
+0x10a3058	0x10a305c	0xf64440	a table of bytes
+0x10a5d88	0x10a5d8c	0xf2a128	a table of bytes
+0x10a5e58	0x10a5e5c	0x12ea230	a table of bytes
+0x10a66f4	0x10a66f8	0x12e6eb0	a table of bytes
+0x10b2b40	0x10b2b44	0x49944	a table of bytes
+0x1160578	0x116057c	0x12e2998	a table of bytes
+0x1183c48	0x1183c4c	0xfa00f0	a table of 16-bit numbers
+0x12197c4	0x12197c8	0x12e0100	a table of 16-bit numbers
+0x1245a98	0x1245a9c	0x12e03d0	a table of 16-bit numbers
+0x125eb68	0x125eb6c	0x12e2fa0	a table of bytes
+0x125eca8	0x125ecac	0x12e28e0	a table of bytes
+0x1266208	0x126620c	0x12e6a1c	a table of bytes
+0x144552c	0x1445530	0xfa0100	a table of 16-bit numbers
+0x7cf25c	0x7cf260	0x6d3790	stock's step table of task 34, which nothing reads any more
+0x7cf268	0x7cf26c	0x6d377c	stock's step table of task 34, which nothing reads any more
+0x7cf274	0x7cf278	0x6d3768	stock's step table of task 34, which nothing reads any more
+0x7cf280	0x7cf284	0x6d3754	stock's step table of task 34, which nothing reads any more
+0x7cf28c	0x7cf290	0x6d3740	stock's step table of task 34, which nothing reads any more
+0x7cf298	0x7cf29c	0x6d372c	stock's step table of task 34, which nothing reads any more
+0x7cf2a4	0x7cf2a8	0x6d3718	stock's step table of task 34, which nothing reads any more
+0x7cf2b0	0x7cf2b4	0x6d3704	stock's step table of task 34, which nothing reads any more
+0x7cf2bc	0x7cf2c0	0x6d36f0	stock's step table of task 34, which nothing reads any more
+0x7cf2c8	0x7cf2cc	0x6d36dc	stock's step table of task 34, which nothing reads any more
+0x7cf2d4	0x7cf2d8	0x6d36c8	stock's step table of task 34, which nothing reads any more
+0x7cf2e0	0x7cf2e4	0x6d36b4	stock's step table of task 34, which nothing reads any more
+0x7cf2ec	0x7cf2f0	0x6d36a0	stock's step table of task 34, which nothing reads any more
+0x7cf2f8	0x7cf2fc	0x6d368c	stock's step table of task 34, which nothing reads any more
+0x7cf304	0x7cf308	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf310	0x7cf314	0x6d3954	stock's step table of task 34, which nothing reads any more
+0x7cf31c	0x7cf320	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf328	0x7cf32c	0x6d4700	stock's step table of task 34, which nothing reads any more
+0x7cf33c	0x7cf340	0x6d3940	stock's step table of task 34, which nothing reads any more
+0x7cf348	0x7cf34c	0x6d3a2c	stock's step table of task 34, which nothing reads any more
+0x7cf360	0x7cf364	0x6d3a84	stock's step table of task 34, which nothing reads any more
+0x7cf36c	0x7cf370	0x6d3a40	stock's step table of task 34, which nothing reads any more
+0x7cf378	0x7cf37c	0x6d3a18	stock's step table of task 34, which nothing reads any more
+0x7cf384	0x7cf388	0x6d392c	stock's step table of task 34, which nothing reads any more
+0x7cf390	0x7cf394	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf39c	0x7cf3a0	0x6d3954	stock's step table of task 34, which nothing reads any more
+0x7cf3a8	0x7cf3ac	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3b4	0x7cf3b8	0x6d4700	stock's step table of task 34, which nothing reads any more
+0x7cf3c0	0x7cf3c4	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3cc	0x7cf3d0	0x6d467c	stock's step table of task 34, which nothing reads any more
+0x7cf3d8	0x7cf3dc	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3e4	0x7cf3e8	0x6d3c50	stock's step table of task 34, which nothing reads any more
+0x7cf438	0x7cf43c	0x6d399c	stock's step table of task 34, which nothing reads any more
+0x7cf444	0x7cf448	0x6d3904	stock's step table of task 34, which nothing reads any more
+0x7cf450	0x7cf454	0x6d37a4	stock's step table of task 34, which nothing reads any more
+0x7cf45c	0x7cf460	0x6d37b8	stock's step table of task 34, which nothing reads any more
+0x7cf468	0x7cf46c	0x6d3918	stock's step table of task 34, which nothing reads any more
+0x7cf480	0x7cf484	0x6d39dc	stock's step table of task 34, which nothing reads any more
+0xaef5dc	0xaef5e0	0x64c5e4	the way back of the kernel's branch at 0x64c5e0
+0xaf047c	0xaf0480	0x64c5e0	the kernel's row for its branch at 0x64c5e0
+0xaf09c4	0xaf09c8	0x64c5e0	the kernel's row for its branch at 0x64c5e0
+0xdad714	0xdad718	0x657270	the text "pre"

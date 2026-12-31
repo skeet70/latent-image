@@ -6,6 +6,10 @@
     {
       "path": "src/abi.rs",
       "reason": "Retained save frame, status words, callbacks and task service ABI."
+    },
+    {
+      "path": "src/qualify.rs",
+      "reason": "The panic handler calls a name that no link defines."
     }
   ],
   "boundary_items": [
