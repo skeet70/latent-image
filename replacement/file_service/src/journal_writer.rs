@@ -1008,13 +1008,13 @@ fn heap_high() -> u32 {
 }
 
 /// The lowest nonzero word of `[low, high)`, or 0.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
 /// `state::STACKS`. The first generation encoded on a core paints its `state::IRQ_PAINTED`; later ones read it.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn stack_readings() -> [u32; 4] {
     let mut words = [0; 4];
     masked(|| {
@@ -1250,3 +1250,10 @@ extern "C" {
 fn on_card(generation: u32) { unsafe { xm1_vector_after_write(generation) } }
 #[cfg(not(file_service_vector_switch))]
 fn on_card(_: u32) {}
+
+/// `state::STACKS` of an image whose loader paints the stack.
+#[cfg(all(file_service_journal_startup_probe, file_service_started))]
+fn stack_readings() -> [u32; 4] {
+    let (low, high) = state::STARTED_IRQ_PAINTED;
+    [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
+}

@@ -48,6 +48,8 @@ pub struct Loader {
 pub trait Board: Machine + irq::Backend {
     /// Gives the executing core access to the floating-point unit and leaves the unit off, for the lazy switch.
     fn allow_floating_point(&self);
+    /// Paints the interrupt stack and leaves SYS mode, whose stack is part of it, a stack pointer that faults.
+    fn claim_interrupt_stack(&self);
     fn dispatch(&self, reason: u32) -> !;
 }
 
@@ -77,6 +79,7 @@ fn connect_doorbell<B: Board>(board: &B, loader: &Loader) {
 #[inline(always)]
 fn prepare<B: Board>(board: &B, loader: &Loader) {
     begin(board, loader, Step::Publish);
+    board.claim_interrupt_stack();
     board.publish_interfaces();
     board.call(loader.startup.routines.syslog_initialize, [0; 3]);
     begin(board, loader, Step::Controller);

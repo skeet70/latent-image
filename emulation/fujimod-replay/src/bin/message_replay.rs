@@ -70,6 +70,10 @@ const HISTORIES: (u32, u32) = (0x146_0b46, 0x146_0da2);
 const HISTORY_SLOT: u32 = 0x146_0b44;
 /// Two numbers of weight tables in stock's colour correction, whose lookup has no end check.
 const COLOUR_WEIGHTS: (u32, u32) = (0x6535, 0x653b);
+/// The weights of the corrections by mode, signed halves.
+const MODE_WEIGHTS: (u32, u32) = (0x6601, 0x6833);
+/// In the lens data: 1 turns the corrections by mode off, as in every recording.
+const MODE_WEIGHTS_OFF: u32 = 0x3e_0009;
 /// The configuration of the correction for highlights: limits and values by scene.
 const HIGHLIGHT_KEYS: (u32, u32) = (0x4a70, 0x4ae0);
 /// Fields that every evaluation sets: its corrections, the comparison with the frame before, and the records behind the
@@ -460,6 +464,12 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
     }
     // Not the three words that hold addresses.
     let odd = (seed >= ODD_STREAMS).then(|| (4 * dice.below(0xbc / 4) as usize, dice.below(4)));
+    // What picks the areas' weights and the entry's kind; the recordings hold one value of each.
+    let (weights, kind) = (dice.of(&[0, 0, 2, 1, 13]), [dice.below(4), dice.below(4), dice.below(6), dice.below(4)]);
+    let recorded_weights = dice.once_in(3);
+    if dice.once_in(2) { guest.bytes(BANK + MODE_WEIGHTS.0, &(0..(MODE_WEIGHTS.1 - MODE_WEIGHTS.0) / 2).flat_map(|_| (dice.below(60) as i16 - 20).to_le_bytes()).collect::<Vec<_>>())?; }
+    let off = guest.get(BANK + MODE_WEIGHTS_OFF, 1)?;
+    guest.bytes(BANK + MODE_WEIGHTS_OFF, &[if dice.once_in(2) { 0 } else { off[0] }])?;
     for call in 0..CALLS {
         let mut request = recorded.clone();
         let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
@@ -467,6 +477,10 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         if let Some((field, small)) = odd { set(field, &word(small)); }
         set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
+        if !recorded_weights {
+            set(0xb4, &word(weights));
+            for (at, value) in [0x14, 0x18, 0x74, 0x78].into_iter().zip(kind) { set(at, &word(value)); }
+        }
         // Every recorded call has time 0 in all of these.
         for at in [0x34, 0x44, 0xe0] {
             let times = if dice.once_in(4) { 2 * EXPOSURE_TIMES } else { EXPOSURE_TIMES };
@@ -503,6 +517,7 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         set(0xdc, &[u8::from(pressed)]);
         // A half press brings its profile, that one's adjustment and the table of its own.
         if pressed { for (at, address) in [(0xbc, 0x4171_7b80), (0xc0, 0x4171_7c28), (0xc4, 0x4171_7d54)] { set(at, &word(address)); } }
+        if dice.once_in(3) { guest.put(SELECTION, &[dice.below(2), dice.below(11)])?; }
         guest.bytes(REQUEST, &request)?;
         guest.bytes(CHANGED_FRAMES, &[dice.below(4) as u8, 0, dice.below(4) as u8, 0])?;
         for (address, bytes) in [(EVALUATION_ANSWER, 0x114), (ENTRIES, 0x58)] { guest.bytes(address, &(0..bytes).map(|_| dice.word() as u8).collect::<Vec<_>>())?; }

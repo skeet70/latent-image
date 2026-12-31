@@ -2947,6 +2947,38 @@
         "xm1_spin_head_vector_claim"
       ],
       "expected_sha256": "80bdca00bed1ad140174966611413182baf6a0d1fb871c0a2d3a095824d8e544"
+    },
+    {
+      "id": "//replacement/loader_services:loader-a",
+      "elf": "replacement/loader_services/loader-a.elf",
+      "units": [
+        "loader_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/loader_services/loader-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_current_task"
+      ],
+      "expected_sha256": "03eff8891690a557e1d7a54ad0e4cb669f6e533d5686244b490d053dbb7b0c31"
+    },
+    {
+      "id": "//replacement/loader_services:loader-b",
+      "elf": "replacement/loader_services/loader-b.elf",
+      "units": [
+        "loader_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/loader_services/loader-b.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_current_task"
+      ],
+      "expected_sha256": "c23dd81653aeeb09d2a5cea404adf1e02e13195f69d70c5cb3c2119189a97f2a"
     }
   ],
   "references": [
@@ -3409,6 +3441,86 @@
       ],
       "contract": "replacement/settings_storage/settings-storage.ld",
       "reason": "Not in a camera image. Today's bytes not qualified by a run, and no run of this link is recorded; its last pin is from ee6647ce4, ELF ba0665e6c984. custom-settings-image has the same core and its own runs (E-SETTINGS-STORAGE-COMPOSED-NATIVE-150). An image that takes this link qualifies it."
+    },
+    {
+      "id": "//replacement/loader_start:loader-a",
+      "units": [
+        "loader_start"
+      ],
+      "contract": "replacement/loader_start/loader-a.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/loader_start:loader-b",
+      "units": [
+        "loader_start"
+      ],
+      "contract": "replacement/loader_start/loader-b.ld",
+      "reason": "Not in a frozen image. KD5b, in trial."
+    },
+    {
+      "id": "//replacement/record_failure:record-failure-started",
+      "units": [
+        "record_failure"
+      ],
+      "contract": "replacement/record_failure/record-failure.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/witness:witness-spin-started",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/witness-spin.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/file_service:cold-file-service-journal-startup-started",
+      "units": [
+        "file_service"
+      ],
+      "contract": "replacement/file_service/BUILD.bazel",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/calculation_messages:flicker-image",
+      "units": [
+        "calculation_messages"
+      ],
+      "contract": "replacement/calculation_messages/flicker.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/calculation_messages:floor-image",
+      "units": [
+        "calculation_messages"
+      ],
+      "contract": "replacement/calculation_messages/floor.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/frame_measurement:measurement-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/measurement.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/frame_measurement:balance-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/balance.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/frame_measurement:evaluation-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/evaluation.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
     }
   ]
 }

@@ -101,6 +101,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_timer:timer-k1-b` | Production | rtos_timer | 2 | enforced |
 | `//replacement/saclac:render-s2` | Production | menu_engine, modal_runtime, owned_menu, render_adapter, settings_storage, record_store, render_commands | 22 | enforced |
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
+| `//replacement/loader_services:loader-a` | Production | loader_services | 2 | reported |
+| `//replacement/loader_services:loader-b` | Production | loader_services | 2 | reported |
 
 ## Nonlinked and frozen references
 
@@ -159,6 +161,16 @@ The range rule (every stock code address an image references is a verified stock
 | `//host/firmware:engine-elf-modal75-menu-engine` | bank, capture, kernel, menu_engine, modal_runtime, owned_menu, property_service, recipe_ui, record_store, service, settings_storage | Not in a camera image. Today's bytes not qualified by a run. Last qualified commit: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150). An image that takes this link qualifies it. |
 | `//host/firmware:engine-elf-modal75-menu-engine-render` | bank, capture, kernel, menu_engine, menu_widgets, modal_runtime, owned_menu, property_service, recipe_ui, record_store, render_adapter, render_commands, service, settings_storage | Not in a camera image. Today's bytes not qualified by a run. Last qualified commit of its engine: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150); that matrix does not compare the render part. An image that takes this link qualifies it. |
 | `//replacement/settings_storage:settings-storage-image` | kernel, property_service, record_store, settings_storage | Not in a camera image. Today's bytes not qualified by a run, and no run of this link is recorded; its last pin is from ee6647ce4, ELF ba0665e6c984. custom-settings-image has the same core and its own runs (E-SETTINGS-STORAGE-COMPOSED-NATIVE-150). An image that takes this link qualifies it. |
+| `//replacement/loader_start:loader-a` | loader_start | Not in a frozen image. KD5a, in trial. |
+| `//replacement/loader_start:loader-b` | loader_start | Not in a frozen image. KD5b, in trial. |
+| `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
+| `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
+| `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:balance-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
+| `//replacement/frame_measurement:evaluation-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 
 ## Owned on both sides
 
@@ -177,6 +189,7 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | develop | xm1_loading_deadline_after_ms and xm1_loading_request_sync | required | unestablished |
 | display_scanout | `xm1_scanout_*` and `xm1_power_lcd_operation_action` exports (31 families in `src/abi.rs`, panel and formatter modules) | required | unestablished |
 | lens_transport | `xm1_power_current_task`, `xm1_power_interrupt_lock`, `xm1_power_interrupt_unlock`, `xm1_power_service_post`, `xm1_power_set_task_flags`, `xm1_power_resource_route_request` externs | required | unestablished |
+| loader_start | Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | required | unestablished |
 | modal_runtime | `rb_modal_dispatch` export | required | unestablished |
 | power_lifecycle | `xm1_app_nand_*`, `record_store_*`, `xm1_calibration_*`, `xm1_property_*`, `xm1_getter_owned`, `xm1_setter_owned`, `xm1_storage_initialize`, `xm1_pipeline_image_*`, `xm1_task_submit/release`, `rb_modal_dispatch`, `xm1_scanout_*` externs | required | unestablished |
 | power_lifecycle | Power leaf C-ABI services: OSAL, resource routing, serial, timer, semaphore and audio service exports | required | unestablished |
@@ -262,6 +275,17 @@ Classification: `module`. [Declarations](bank/shims.json).
 | `bank`/`bank-modal`/`bank-lifecycle`/`bank-modal-lifecycle` scoped publication in `BUILD.bazel` | stock-ABI export | the stock bank loader and RAM-push installer | no | the owned installer publishes the package and no stock loader remains | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); reference-only: `bank`/`bank-modal`/`bank-lifecycle`/`bank-modal-lifecycle` scoped publication in `BUILD.bazel`. the stock bank loader and RAM-push installer. the owned installer publishes the package and no stock loader remains; `//host/firmware:bank-elf-00c40000` (Export, 16 symbols, 0 definite references); `//host/firmware:bank-elf-00c40000` (Layout, 2 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Export, 16 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Layout, 2 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Export, 16 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Layout, 2 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 16 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Layout, 2 symbols, 0 definite references); reference-only: The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 0 symbols, 91 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 0 symbols, 91 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 0 symbols, 92 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 0 symbols, 92 definite references); reference-only: The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. Targets that were only words of data objects linked into executable sections (xm1_property_service::property_table::PROPERTIES and SPECIALS) decoded as conditional branches are not references and are not declared. |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 18 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 18 symbols, 0 definite references); reference-only: The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting. |
+
+## calculation_messages
+
+The calculation messages `0x3c0c` (flicker) and `0x3c0e` (capture floor) at their stock entries.
+
+Classification: `reference-only`. [Declarations](calculation_messages/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The two message handlers at stock's addresses | stock-ABI export | the message tables of stock's calculation tasks | no | the calculation tasks are owned | required | unestablished | reference-only: `flicker.ld` and `floor.ld` place each handler in stock's extent. |
+| Division, scaling, scene offset, trace and cache cleaning | trampoline into retained stock | stock's helpers | no | the helpers are owned | required | unestablished | reference-only: The link scripts give the addresses. |
 
 ## calibration_core
 
@@ -510,6 +534,18 @@ Classification: `linked`. [Declarations](fixed_image/shims.json).
 | Linked publication and qualification metadata | guest-memory layout view | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Layout, 3 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/fixed_image:probe-image` (Publication, 4 symbols, 0 definite references) |
 
+## frame_measurement
+
+The calculation messages `0x3d00` (measurement), `0x3d01` (evaluation) and `0x3d02` (white balance) at their stock entries.
+
+Classification: `reference-only`. [Declarations](frame_measurement/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The three message handlers at stock's addresses | stock-ABI export | the message tables of stock's calculation tasks on both cores | no | the calculation tasks are owned | required | unestablished | reference-only: Each link script places its handler in stock's extent. |
+| The measuring, correcting and searching functions the handlers call | trampoline into retained stock | stock's calculation functions | no | those functions are owned | required | unestablished | reference-only: The link scripts give the addresses. |
+| The messages' state, areas, planes and records | guest-memory layout view | stock's other calculation messages and the focus code | no | every reader and writer is owned | required | unestablished | reference-only: The shared-state tables name each range and its other users. |
+
 ## general_heap
 
 The owned general heap, with stock allocator entries, retained lock and memory-copy services, and charged arena metadata. The recipe and fixed-image variants preserve the same boundary.
@@ -665,6 +701,29 @@ Classification: `linked`. [Declarations](loader_prefix/shims.json).
 | `xm1_loader_prefix_entry`, `xm1_loader_prefix_exit`, `xm1_loader_prefix_install`, `xm1_loader_prefix_clear` and the fault variants in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock loader-B entry and the record-2 handoff | no | loader-B startup is owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (Publication, 4 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (Publication, 4 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Publication, 4 symbols, 0 definite references); `//replacement/critical_pair:critical-pair-image` (Export, 1 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (Export, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Export, 1 symbols, 0 definite references) |
 | `xm1_loader_prefix_clear` retained service | trampoline into retained stock | the stock workspace-clear helper | no | the clear is owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Import, 52 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/loader_prefix:loader-prefix-image` (Publication, 5 symbols, 0 definite references) |
+
+## loader_services
+
+Both loaders' kernel log and mailbox services at their stock entries.
+
+Classification: `linked`. [Declarations](loader_services/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The log's and the mailboxes' entries at stock's addresses in both loaders | stock-ABI export | every stock caller of the log and of mailboxes, through the loaders' interface tables or by address | no | every caller is owned and links the services | required | unestablished | `//replacement/loader_services:loader-a` (Export, 18 symbols, 0 definite references); `//replacement/loader_services:loader-b` (Export, 9 symbols, 0 definite references) |
+| The number of the current task | trampoline into retained stock | the loaders' task query at `0x4118c` and `0xd118c` | no | the scheduler of both loaders is owned | required | unestablished | `//replacement/loader_services:loader-a` (Import, 1 symbols, 0 definite references); `//replacement/loader_services:loader-b` (Import, 1 symbols, 0 definite references) |
+
+## loader_start
+
+Both loaders' starts, from the boot record's hand-over to the first dispatch.
+
+Classification: `reference-only`. [Declarations](loader_start/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The loader's entry, vectors' bodies, tick, fault dispatcher, interrupt mask pair and settings at stock's addresses | veneer or carrier at a stock address | the boot records, the vectors and every caller of the mask pair | no | the boot records and every caller are owned | required | unestablished | reference-only: `loader-a.ld` and `loader-b.ld` assert each address. |
+| The log, the POWER switch query, the halt and the first dispatch | trampoline into retained stock | both loaders' stock services | no | the log is linked from `loader_services`, and the switch query and the dispatch are owned | required | unestablished | reference-only: The link scripts give the addresses. |
+| Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | C-ABI bridge between two owned units | record_failure | no | the routine and the start are one link | required | unestablished | reference-only: The entry words stand behind those of `entry.S`. |
 
 ## media_permit
 

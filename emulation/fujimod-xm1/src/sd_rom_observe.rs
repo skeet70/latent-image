@@ -2,7 +2,7 @@ use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, wr
 use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey};
+use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey, set_adc};
 use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
@@ -243,6 +243,8 @@ enum Action {
     /// Raises or lowers the flash.
     Flash(FlashLever),
     Fn,
+    /// Holds the movie button for this many milliseconds.
+    Movie(u64),
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
     /// From here on records every message either kernel commits to a queue, whole, and every fault reaction of task 43 with
@@ -717,6 +719,15 @@ impl Action {
                 json!("moved")
             }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
+            Self::Movie(milliseconds) => {
+                let (channel, pressed) = bridge.machine.document.firmware.movie_sample(&bridge.machine.session)?;
+                let adc = bridge.machine.document.adc.clone();
+                let released = *bridge.machine.session.adc_samples(&adc.0)?.get(channel).ok_or("ADC channel is absent")?;
+                set_adc(&mut bridge.machine.session, &adc, channel, pressed)?;
+                bridge.advance_ticks(milliseconds * TICKS_PER_MS)?;
+                set_adc(&mut bridge.machine.session, &adc, channel, released)?;
+                json!({"channel": channel, "sample": pressed})
+            }
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Hold(key, milliseconds) => {
                 bridge.key(*key, KeyPulse::ticks(milliseconds * TICKS_PER_MS, 100 * TICKS_PER_MS))?;
