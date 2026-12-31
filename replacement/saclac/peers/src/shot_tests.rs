@@ -84,7 +84,7 @@ fn refused(refusal: ShotRefusal) -> Result<(), PeerError> { Err(PeerError::Shot(
 #[test]
 fn without_a_measurement_no_still_is_sent_and_live_view_goes_on() {
     let camera = Camera::new(None);
-    for operation in [Request49, Request4e, Request4a, Request4f, Request18, Request56, Request1d] {
+    for operation in [Request49, Request4e, Request4a, Request4f, Request18, Request56] {
         assert_eq!(camera.send(operation), refused(ShotRefusal::NotMeasured));
     }
     camera.send(Request26).unwrap();

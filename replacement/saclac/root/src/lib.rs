@@ -43,6 +43,8 @@ pub mod shot_services;
 pub mod shot_native;
 #[cfg(any(xm1_root_placed, test))]
 pub mod measured_shot;
+#[cfg(xm1_c1)]
+pub use xm1_saclac_peers::{AttachedLens, ATTACHED_LENS};
 mod shot_replies;
 mod shot_lens;
 mod shot_grid;

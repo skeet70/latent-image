@@ -44,7 +44,7 @@ SECTIONS {
   } > ROOT
   .rodata : ALIGN(4) {
     KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK))
-    KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY)) KEEP(*(.rodata.XM1_ROOT_NEEDS_SWITCH_OFF))
+    KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY)) KEEP(*(.rodata.XM1_LENS_BY_LAYER)) KEEP(*(.rodata.XM1_ROOT_NEEDS_SWITCH_OFF))
     *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
     . = ALIGN(4);
     __root_constants_end = .;

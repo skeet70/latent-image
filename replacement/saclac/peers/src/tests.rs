@@ -156,7 +156,7 @@ fn lensless_policy_resamples_and_refuses_present_or_unknown_lens_effects() {
     let presence = Presence { value: Cell::new(LensPresence::Unknown), samples: Cell::new(0) };
     let kernel = saclac_task();
     let cx = kernel.task().unwrap();
-    let mut ports = PeerPorts::new(&cx, LenslessAccess::new(&MARKER, &presence).unwrap());
+    let mut ports = PeerPorts::new(&cx, LenslessAccess::<_, false>::new(&MARKER, &presence).unwrap());
     for (index, state) in [LensPresence::Unknown, LensPresence::Absent, LensPresence::Present,
         LensPresence::Unknown, LensPresence::Absent].into_iter().enumerate() {
         presence.value.set(state);
@@ -210,7 +210,7 @@ fn only_a_marker_of_one_grants_lens_access() {
         fn presence(&self) -> LensPresence { LensPresence::Absent }
     }
     assert!(EmulatorOnly::new(&UNMARKED).is_none());
-    assert!(LenslessAccess::new(&UNMARKED, Absent).is_none());
+    assert!(LenslessAccess::<_, true>::new(&UNMARKED, Absent).is_none());
 }
 
 /// Synthetic guest memory: the two S1-gate words, the detect flag word and the attach word; any
@@ -290,7 +290,7 @@ fn stock_lens_detect_is_absent_only_with_no_detect_state() {
 fn the_stock_sources_and_their_policy_add_no_state_over_guest() {
     assert_eq!(core::mem::size_of::<StockLensWords<Guest>>(), 0);
     assert_eq!(core::mem::size_of::<StockLensDetect<Guest>>(), 0);
-    assert_eq!(core::mem::size_of::<LenslessAccess<C1LensSource<Guest>>>(), 0);
+    assert_eq!(core::mem::size_of::<LenslessAccess<C1LensSource<Guest>, true>>(), 0);
 }
 
 #[test]
@@ -328,4 +328,22 @@ fn classification_keeps_the_calling_task_sender_including_refusal() {
         assert_eq!(CalcSub::request(&mut ports, CalcSubRequest { operation: CalcSubOperation::Request00, parameters: stock::parameters(&payload) }), Err(PeerError::Refused(PostError::NoBlock)));
         assert_eq!(posts(&kernel), [post(46, Form::Task, 0x3e00, sender, &payload)]);
     }
+}
+
+#[test]
+fn a_root_over_the_lens_layer_sends_an_attached_lens_the_half_press_and_nothing_else() {
+    struct Seen(LensPresence);
+    impl LensPresenceSource for Seen {
+        fn presence(&self) -> LensPresence { self.0 }
+    }
+    let send = |presence, operation: LensDcOperation| {
+        let kernel = saclac_task();
+        let cx = kernel.task().unwrap();
+        let mut ports = PeerPorts::new(&cx, LenslessAccess::<_, true>::new(&MARKER, Seen(presence)).unwrap());
+        LensDc::request(&mut ports, LensDcRequest { operation, parameters: stock::parameters(&[0; 24]), completions: &[] }).is_ok()
+    };
+    assert!(send(LensPresence::Present, LensDcOperation::Request0b));
+    assert!(!send(LensPresence::Present, LensDcOperation::Request07));
+    assert!(!send(LensPresence::Unknown, LensDcOperation::Request0b));
+    assert!(send(LensPresence::Absent, LensDcOperation::Request07));
 }

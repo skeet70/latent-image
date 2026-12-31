@@ -12,6 +12,9 @@ const STATE_COUNTS: u32 = 0xf1158c;
 const ROWS: u32 = 0x169d468;
 const STATES: u32 = 0x169d4b4;
 const TRACE: u32 = 0xf46c38;
+#[cfg(xm1_c1)]
+use xm1_saclac_root::{AttachedLens, ATTACHED_LENS};
+
 #[derive(Clone, Copy)]
 struct StockAddress(u32);
 
@@ -35,13 +38,19 @@ static mut RECEIVED: u32 = 0;
 #[link_section = ".rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT"]
 pub static XM1_REQUIRES_LENS_SAFETY_CONTRACT: u32 = 1;
 
-/// C1 admits lens-reaching posts only while stock's lens words read "no lens"; the stager marks
-/// an image linking this word `lens_absent_only`.
+/// 1 in a Root that sends nothing towards an attached lens; the stager marks its image `lens_absent_only`.
 #[cfg(xm1_c1)]
 #[used]
 #[no_mangle]
 #[link_section = ".rodata.XM1_LENS_ABSENT_ONLY"]
-pub static XM1_LENS_ABSENT_ONLY: u32 = 1;
+pub static XM1_LENS_ABSENT_ONLY: u32 = matches!(ATTACHED_LENS, AttachedLens::Refused) as u32;
+
+/// 1 in a Root that drives an attached lens; its image needs the lens tasks that clamp and time every drive.
+#[cfg(xm1_c1)]
+#[used]
+#[no_mangle]
+#[link_section = ".rodata.XM1_LENS_BY_LAYER"]
+pub static XM1_LENS_BY_LAYER: u32 = matches!(ATTACHED_LENS, AttachedLens::HalfPress) as u32;
 
 #[cfg(target_arch = "arm")]
 #[used]
@@ -365,7 +374,7 @@ pub extern "C" fn xm1_saclac_router(event: u32, _record: u32) -> i32 {
         #[cfg(not(xm1_c1))]
         let marker = &XM1_REQUIRES_LENS_SAFETY_CONTRACT;
         #[cfg(xm1_c1)]
-        let marker = &XM1_LENS_ABSENT_ONLY;
+        let marker = match ATTACHED_LENS { AttachedLens::Refused => &XM1_LENS_ABSENT_ONLY, AttachedLens::HalfPress => &XM1_LENS_BY_LAYER };
         xm1_saclac_root::stock::composition::dispatch(event, parameters, marker)
     }
     #[cfg(not(target_arch = "arm"))]

@@ -21,6 +21,28 @@ pub fn s1_gate(machine: &impl Machine) -> LensPresence {
     }
 }
 
+/// What Root sends towards an attached lens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachedLens {
+    Refused,
+    /// What stock's Root sends in live view and a half press in AF-S.
+    HalfPress,
+}
+
+/// `HalfPress` needs an image whose lens tasks clamp and time every drive; the stage refuses any other
+/// (`XM1_LENS_BY_LAYER`).
+pub const ATTACHED_LENS: AttachedLens = AttachedLens::Refused;
+
+impl AttachedLens {
+    pub const fn admits(self, presence: LensPresence, in_half_press: bool) -> bool {
+        match presence {
+            LensPresence::Absent => true,
+            LensPresence::Present => matches!(self, Self::HalfPress) && in_half_press,
+            LensPresence::Unknown => false,
+        }
+    }
+}
+
 /// The UI's lens-detect flag: bit `0x38` of stock's flag bitmap at `0x00944580 + 4 * 0x2cce`,
 /// set by notification `0x38` and cleared by `0xb8` (`0x006329c4`/`0x00632a00`, bit index from
 /// the range table at `0x007748dc`).
@@ -58,5 +80,12 @@ pub const LENS_ENTRIES: [u32; 8] =
     [0x76_d8f8, 0x76_d950, 0x76_f5dc, 0x76_f394, 0x74_4c48, 0x74_2a6c, 0x6b_7830, 0x6b_7840];
 
 impl LensEntry {
+    /// Whether stock's Root enters it in live view or a half press in AF-S with a lens.
+    pub const fn in_half_press(self) -> bool { matches!(self, Self::SelectDrive | Self::SynchronizeAdjustment | Self::Request) }
+
+    /// Whether a Root with `policy` enters it now.
+    #[inline(always)]
+    pub fn admitted(self, policy: AttachedLens, machine: &impl Machine) -> bool { policy.admits(s1_gate(machine), self.in_half_press()) }
+
     pub const fn address(self) -> u32 { LENS_ENTRIES[self as usize] }
 }

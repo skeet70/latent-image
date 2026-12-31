@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use crate::lens_entries::{LensEntry, LENS_WORDS};
+use crate::lens_entries::{AttachedLens, LensEntry, LENS_WORDS};
 use crate::stock::Machine;
 
 struct LensMachine {
@@ -49,4 +49,13 @@ fn an_attached_or_unreadable_lens_withholds_the_entry() {
     for words in [[1, 0], [0, 1], [1, 1], [2, 0], [0, u32::MAX]] {
         assert_eq!(enter(words, LensEntry::Request, &[5, 0]), (None, vec![]), "{words:x?}");
     }
+}
+
+#[test]
+fn over_the_lens_layer_an_attached_lens_gets_the_entries_of_a_half_press() {
+    let admitted = |words, entry: LensEntry| entry.admitted(AttachedLens::HalfPress, &LensMachine { words, entered: RefCell::default() });
+    assert!(admitted([1, 0], LensEntry::SelectDrive));
+    assert!(!admitted([1, 0], LensEntry::Start));
+    assert!(!admitted([2, 0], LensEntry::SelectDrive));
+    assert!(admitted([0, 0], LensEntry::Start));
 }

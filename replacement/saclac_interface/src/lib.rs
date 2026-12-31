@@ -546,13 +546,23 @@ pub const fn lens_effect(operation: PeerOperation) -> LensEffect {
     }
 }
 
-/// The imgdc requests of a still, stock's two record exports (0xefbe74) and the sensor cleaning (0x3f18). A recorded stock
-/// half press sends none (E-XM1-IRQ41-MASK-STOP-150's run).
+/// The lens-reaching requests stock's Root sends in live view and a half press in AF-S with a lens. Emulated with a lens
+/// that answers; the first contrast drive among them.
+pub const fn in_af_s_half_press(operation: PeerOperation) -> bool {
+    use ImgDcOperation as Op;
+    matches!(operation, PeerOperation::ImgDc(
+        Op::Request13 | Op::Request1a | Op::Request1b | Op::Request1e | Op::Request1f | Op::Request22 | Op::Request23
+            | Op::Request26 | Op::Request27 | Op::Request2c | Op::Request42)
+        | PeerOperation::LensDc(LensDcOperation::Request0b | LensDcOperation::Request13)
+        | PeerOperation::Flash(FlashOperation::Request0d))
+}
+
+/// The imgdc requests of a still, stock's two record exports (0xefbe74) and the sensor cleaning (0x3f18). No recorded half
+/// press of stock sends one.
 pub const fn still_sequence(operation: PeerOperation) -> bool {
     use ImgDcOperation as Op;
     matches!(operation, PeerOperation::ImgDc(
-        Op::Request18 | Op::Request1d | Op::Request1e | Op::Request1f | Op::Request20 | Op::Request21 | Op::Request22 | Op::Request23
-            | Op::Request46 | Op::Request47 | Op::Request49 | Op::Request4a | Op::Request4e | Op::Request4f
+        Op::Request18 | Op::Request46 | Op::Request47 | Op::Request49 | Op::Request4a | Op::Request4e | Op::Request4f
             | Op::Request56 | Op::Request57))
 }
 

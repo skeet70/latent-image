@@ -58,7 +58,7 @@ mod sealed {
 
 /// Which requests a port posts, by the effect `lens_effect` gives them (decision Q9).
 pub trait LensAccess: sealed::Sealed {
-    fn admits(&self, effect: LensEffect) -> bool;
+    fn admits(&self, operation: PeerOperation, effect: LensEffect) -> bool;
 }
 
 /// Posts only requests that cannot reach a lens drive.
@@ -79,11 +79,11 @@ impl sealed::Sealed for LensDriveRefused {}
 impl sealed::Sealed for EmulatorOnly {}
 
 impl LensAccess for LensDriveRefused {
-    fn admits(&self, effect: LensEffect) -> bool { !effect.requires_lens_safety_contract() }
+    fn admits(&self, _: PeerOperation, effect: LensEffect) -> bool { !effect.requires_lens_safety_contract() }
 }
 
 impl LensAccess for EmulatorOnly {
-    fn admits(&self, _: LensEffect) -> bool { true }
+    fn admits(&self, _: PeerOperation, _: LensEffect) -> bool { true }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,7 +106,7 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
 
     fn post(&self, operation: PeerOperation, parameters: Parameters<'_>) -> Result<(), PeerError> {
         let effect = lens_effect(operation);
-        if !self.lens.admits(effect) {
+        if !self.lens.admits(operation, effect) {
             #[cfg(xm1_c1)]
             c1::refused(self.poster.running_task(), operation, effect);
             return Err(PeerError::LensSafetyContract(effect));
@@ -197,8 +197,8 @@ port!(ImageProcessor, ImageProcessorRequest);
 /// base bank stays byte-identical.
 #[cfg(any(test, xm1_c1))]
 mod lensless {
-    use xm1_saclac_interface::LensEffect;
-    use xm1_saclac_shared::lens_entries::{self, LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG};
+    use xm1_saclac_interface::{in_af_s_half_press, LensEffect, PeerOperation};
+    use xm1_saclac_shared::lens_entries::{self, AttachedLens, LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG};
     use xm1_saclac_shared::stock::Machine;
 
     use super::{sealed, LensAccess};
@@ -271,4 +271,4 @@ mod lensless {
 #[cfg(any(test, xm1_c1))]
 pub use lensless::{C1LensSource, LensPresenceSource, LenslessAccess, StockLensDetect, StockLensWords};
 #[cfg(any(test, xm1_c1))]
-pub use xm1_saclac_shared::lens_entries::{LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG, LENS_WORDS};
+pub use xm1_saclac_shared::lens_entries::{AttachedLens, LensPresence, ATTACHED_LENS, LENS_ATTACHED_WORD, LENS_DETECT_FLAG, LENS_WORDS};

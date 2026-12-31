@@ -252,7 +252,8 @@ fn peer_queue_blocks_hold_the_longest_stock_payloads() {
 #[test]
 fn the_separate_root_image_admits_a_recorded_half_press_and_refuses_the_capture() {
     use crate::{still_sequence, ImgDcOperation as Op, PeerOperation::ImgDc};
-    let half_press = [(Op::Request27, 0x3f27), (Op::Request1a, 0x3f1a), (Op::Request1b, 0x3f1b), (Op::Request42, 0x3f42)];
+    let half_press = [(Op::Request27, 0x3f27), (Op::Request1a, 0x3f1a), (Op::Request1b, 0x3f1b), (Op::Request42, 0x3f42),
+        (Op::Request1e, 0x3f1e), (Op::Request1f, 0x3f1f), (Op::Request22, 0x3f22), (Op::Request23, 0x3f23)];
     let full_press = [(Op::Request43, 0x3f43), (Op::Request49, 0x3f49)];
     let cleaning = [(Op::Request18, 0x3f18)];
     for (operation, code) in half_press.into_iter().chain(full_press).chain(cleaning) {
