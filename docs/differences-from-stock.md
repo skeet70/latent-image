@@ -63,6 +63,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The aperture without a lens | F0 or F--- | a dash | image |
 | White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
 | A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
+| A television never ends the read of a capability block | waits until the cable is out | gives it up after 100 polls, 1.2 s (`cold-television`) | written |
+| The television is connected | gets picture and sound | gets no sound (`cold-television`) | written |
+| The clock chip gives no usable date at a reading | sets it to the start of 2000 at once | sets it only after three lost readings in a row, only when there was no good date since the start, and once (`cold-calendar`) | written |
 
 ## What only another part of the firmware can notice
 
@@ -124,6 +127,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
 | The lens link's log lines | written | never written (`lens_link`) | written |
 | The acknowledgement flags at the start of a DMA exchange on a serial port | carry the bits of a stack word that was never set | hold the flags alone (`serial_port`) | written |
+| The green or red light is switched while the witness has the status lamp | stores into the running frame | leaves them alone and counts the change. Stock's green-off at each start, which falls into the frames, is left out (`lamps`) | written |
+| A television's capability block has a wrong checksum or length | is used | adds nothing (`cold-television`) | written |
+| The date turns over while it is read, or names a day that does not exist | is taken | is read again; such a day is no date (`cold-calendar`) | written |
+| The date is set | writes a line to the text log | writes none (`cold-calendar`) | written |
 | The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
 | A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |
 | Fields 0 to 4 of the companion chip are read | sends a write command | reads 0 and sends nothing (`clock_chip`). No caller reads them | written |
