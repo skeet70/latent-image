@@ -2,7 +2,7 @@
 
 use crate::filesystem_catalog::{Catalog, Entry};
 use crate::filesystem_file_cpu::{FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 
 #[path = "media_parser_jpeg.rs"]
 mod jpeg;

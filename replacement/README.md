@@ -986,6 +986,25 @@ The shared divide `0x4d978` is traced only at the component's own `bl 0x4d978` s
 
 The full-system pair's stock role is the same one-bank image with only the file service stock: `//replacement/file_service:file-service-stage stock-role ELF PUBLICATIONS OUT` drops every publication word inside the retired regions `[0x7115a4,0x712890)`, `[0x715a58,0x715f0c)`, `[0x718a8c,0x71b9e8)` and `[0x71bc2c,0x721834)` from the bank's manifest, and `stage-fixed-image` stages that manifest. Whole-stock FWUP0002 is a secondary comparison: against it the bank also differs outside the file service, in register and stack leftovers of the owned kernel family, the pre-attach task order the bank's longer boot gives, and screens the instruction-budget route reaches at earlier board ticks.
 
+## Card reader
+
+`replacement/card_reader` reads files from FAT12, FAT16, FAT32 and exFAT cards with the file code in `vendor_protocol`. It mounts the first partition with a volume, or a card without partitions, and goes to the card through stock's volume read at `0x00700cd8`. It never writes. No image links it yet.
+
+`replacement/card_create` sits at the folder search inside stock's file open, `0x00701634`. Below `DCIM`, a create over a name the folder holds, in any spelling FAT or exFAT treat as equal, returns 21 and leaves the card as it was; `file_service` hands that on as status 10. No stage places it yet.
+
+`card-reader-suite RUNNER IMAGE4 CARDS PROBE_ELF OUTPUT CONTROL=ELF ...` mounts, searches and reads the synthetic cards that `card-fixtures CARDS` wrote, once with stock's mount `0x00705734`, directory searches `0x007044f4` and `0x00707644` and file read `0x00704c14`, and once with the owned reader. It passes when both roles give their expected outcome and every control fails a check. The report `card-reader.json` names the reason where the two differ by design:
+
+- Stock ignores an exFAT file's valid length and returns the card's old bytes behind it. The owned reader returns zeros.
+- Stock follows the table for a contiguous exFAT file whose table entries are not free. The owned reader follows the entry's flag.
+- Stock lists an exFAT entry set with a wrong checksum. The owned reader passes over it and counts it.
+- Stock refuses FAT32 on a card of 2 GiB or less.
+
+## Picture erase
+
+`replacement/picture_erase` erases one picture from a FAT12, FAT16 or FAT32 card, and refuses exFAT. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and it shares the photo writer's `CardStop`: after a sector that reads neither as before nor as written, neither of them writes to the card until the next start.
+
+`:tests` cuts, tears and fails every write. `:controls` runs builds with one rule broken, and each must fail its test. `:computer-check` runs `fsck.fat` on the cut cards.
+
 ## Playback machines
 
 The queue-4 playback task (`playcont`, entry `0x1215480`, overlay 47 of the plain image) receives each message and enters the retained machine dispatcher `0x011e8bf8` for one of 95 table-driven machines. For machine `m` the dispatcher reads its event halfword at `0x014ea4ec + 2m` and state halfword at `0x014ea5ac + 2m`, selects the transition at `[0x01216fdc + 4m]` indexed by `event * states[m] + state` (`states` at `0x0121a67c`), calls the action named by the cell's first byte in the action table at `[0x01215510 + 4m]` and returns its result. Each machine's actions form one contiguous overlay-47 extent referenced only by its action table, so a machine is owned by replacing that extent and republishing its table rows; the dispatcher stays stock. On the playback card and PROTECT routes the dispatcher enters machines 0-8, 30, 34, 44-47, 61, 66 and 70, plus 56 and 57 on the final PROTECT OK; a cardless route never enters it.
