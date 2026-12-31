@@ -97,6 +97,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/time_services:in-place-image` | Production | kernel, time_services | 13 | reported |
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
+| `//replacement/development_drivers:in-place-image` | Production | development_drivers | 1 | reported |
 | `//replacement/window_converter:in-place-image` | Production | window_converter | 2 | reported |
 | `//replacement/witness:idle-park` | Production | witness | 1 | reported |
 | `//replacement/witness:witness-check` | Production | witness | 7 | reported |
@@ -514,6 +515,16 @@ Classification: `linked`. [Declarations](develop/shims.json).
 | `develop.ld`, `services.ld` and `caller_observer.ld` placements | veneer or carrier at a stock address | stock callers of develop stages | no | owned code is reached directly | required | unestablished | `//replacement/develop:develop-candidate` (Publication, 1 symbols, 0 definite references) |
 | Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 554 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 134 definite references) |
+
+## development_drivers
+
+Development's register drivers at `0xfff30000`, `0xfff38000` and `0xfff40000`.
+
+Classification: `linked`. [Declarations](development_drivers/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_development_drivers_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's development at 0xda2630, 0xda3b64, 0xda3ff4, 0xda426c and 0xda4430 in image 5, and `replacement/develop`'s `SensorRequests_stock.S` | partly | development links the drivers | required | unestablished | `//replacement/development_drivers:in-place-image` (Export, 23 symbols, 0 definite references) |
 
 ## display_scanout
 
