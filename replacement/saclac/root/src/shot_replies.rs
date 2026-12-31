@@ -13,7 +13,7 @@ impl<M: Machine, R, E, P> xm1_saclac_calc::record_policy::AdjustmentPosition for
     }
 }
 
-fn measured<M: Machine, R: Memory, E, P>(services: &crate::services::Services<M, R, E, P>, record: RecordHandle) -> Measured {
+fn measured<M: Machine + Clone, R: Memory, E: StockEntries, P>(services: &crate::services::Services<M, R, E, P>, record: RecordHandle) -> Measured {
     const FIRST: Index<3> = match Index::new(0) { Some(first) => first, None => panic!() };
     Measured {
         level: ExposureLevel(services.field(record, &group_05::AT_0176.at(FIRST))),
