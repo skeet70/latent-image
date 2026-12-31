@@ -1,4 +1,5 @@
 //! Lens control's task: takes the messages, reads the lens after a movement, and passes each event to the requests under way.
+use crate::aim::Goal;
 use crate::drive::Lens;
 use crate::focus_requests::{AlongEvent, FocusEvent, FocusRequest, FocusServices, Group, Place};
 use crate::shared::{Callback, Shared};
@@ -29,6 +30,8 @@ impl Event {
     pub(crate) const APERTURE: Self = Self(0x13);
     pub(crate) const WATCH: Self = Self(0x14);
     pub(crate) const READ_PLACE: Self = Self(0x17);
+    pub(crate) const ZOOM_WATCH: Self = Self(0x1e);
+    pub(crate) const PICTURE_ZOOM: Self = Self(0x20);
     pub(crate) const FIRST_READING: Self = Self(0x31);
     pub(crate) const FOCUS_MOVED: Self = Self(0x33);
     pub(crate) const RATE_MOVED: Self = Self(0x34);
@@ -55,7 +58,7 @@ impl Event {
 
 pub(crate) const REQUESTS: usize = 33;
 /// No request, in the places that name one.
-const NONE: u32 = REQUESTS as u32;
+pub(crate) const NONE: u32 = REQUESTS as u32;
 const LAST_PLACE: u32 = 0xa0;
 /// `current` while the wanted place's request has ended.
 const ENDED: u32 = 0x50;
@@ -70,6 +73,14 @@ pub(crate) struct Room { taken: Shared<u32>, again: Shared<u32>, payload: [Share
 pub(crate) struct Rooms([Room; REQUESTS]);
 impl Rooms {
     fn clear(&self) { for room in &self.0 { for word in [&room.taken, &room.again].into_iter().chain(&room.payload) { word.set(0); } } }
+    /// Whether the room is free now. It stays taken once for a request that came again.
+    pub(crate) fn end(&self, request: u32) -> bool {
+        let Some(room) = self.0.get(request as usize) else { return false };
+        let again = room.again.get() != 0;
+        if again { &room.again } else { &room.taken }.set(0);
+        !again
+    }
+    fn asker(&self, request: u32) -> Callback { self.0.get(request as usize).map_or(Callback::NONE, |room| Callback(room.payload[0].get())) }
     fn wanted(&self, request: u32) -> Wanted {
         let (room, at) = match request { 2 => (2, 4), 4..=6 => (request, 1), 7 | 9 => (7, 5), 8 => (8, 2), 0x11 => (0x11, 3), _ => return Wanted::NONE };
         self.0.get(room as usize).and_then(|room| room.payload.get(at)).map_or(Wanted::NONE, |word| Wanted(word.get()))
@@ -124,12 +135,8 @@ pub(crate) trait TaskServices: FocusServices {
     fn receive(&mut self) -> Event;
     /// Its content into a request's room.
     fn take_payload(&mut self, room: &[Shared<u32>; 9]);
-    fn rooms(&self) -> &'static Rooms;
-    /// Ends a request that is [left out](Event::left_out), with its asker.
-    fn refuse_left_out(&mut self, event: Event);
     /// The asker a message names first.
     fn message_asker(&mut self) -> Callback;
-    fn aperture_goes_alone(&mut self, class: u32) -> bool;
     fn tell_place(&mut self, watcher: Callback, place: i16);
     fn tell_read(&mut self, done: Callback, failed: bool, place: i16);
     fn distance_kind(&mut self, wanted: Wanted) -> u32;
@@ -143,7 +150,7 @@ impl<S: TaskServices> Lens<'_, S> {
             let event = self.services.receive();
             self.take(event);
             if event.0 < NONE && ends_at_once(event.0) {
-                self.services.end_request(event.0);
+                self.end_request(event.0);
                 let current = &self.memory.runtime.current;
                 if current.get() == event.0 { current.set(ENDED); }
             }
@@ -206,6 +213,12 @@ impl<S: TaskServices> Lens<'_, S> {
     #[inline(never)]
     fn along_only(&mut self, moves: Option<Whole>) -> Progress { let along = self.along_event(AlongEvent::Asks); self.then(along, Some(Whole::Idle), moves) }
     fn after(&mut self, progress: Progress, goes_on: Option<Whole>, moves: Option<Whole>) -> Progress { if progress == Progress::Over { self.along_only(moves) } else { self.then(progress, None, goes_on) } }
+    /// Ends a request that is [left out](Event::left_out), with its asker.
+    #[inline(never)]
+    fn refuse_left_out(&mut self, event: Event) {
+        self.end_request(event.0);
+        if let Some(asker) = self.services.rooms().asker(event.0).given() { self.services.answer(asker, [0; 4]); }
+    }
     /// Ends a request that comes at the wrong time, with its asker.
     #[inline(never)]
     fn reject(&mut self, event: Event) -> Progress {
@@ -217,7 +230,7 @@ impl<S: TaskServices> Lens<'_, S> {
             Event::TO_SCALE => self.end_without_drive(FocusRequest::Scale),
             Event::APERTURE => self.end_along(),
             Event::TO_SECOND => {
-                self.services.end_request(event.0);
+                self.end_request(event.0);
                 if let Some(asker) = self.services.message_asker().given() { let unknown = self.unknown_groups(); self.services.answer(asker, [0, 0, unknown, 0]); }
             }
             _ => {}
@@ -228,12 +241,14 @@ impl<S: TaskServices> Lens<'_, S> {
     #[inline(never)]
     pub(crate) fn whole_event(&mut self, event: Event, wanted: Wanted) -> Progress {
         use Whole::*;
-        if matches!(event.0, 0x1e | 0x20) { self.services.note_aim(event.0, wanted); return Progress::Refused; }
-        if event.left_out() { self.services.refuse_left_out(event); return Progress::GoesOn; }
+        if matches!(event, Event::ZOOM_WATCH | Event::PICTURE_ZOOM) {
+            self.aim(if event == Event::ZOOM_WATCH { Goal::ZoomWatch } else { Goal::Zoom }, wanted);
+            return Progress::Refused;
+        }
+        if event.left_out() { self.refuse_left_out(event); return Progress::GoesOn; }
         let Some(state) = Whole::read(self.services.machines().whole().get()) else { return Progress::Refused };
         match event {
             Event::OPEN if state == Closed || state == Open => {
-                self.services.forget_wait(11);
                 self.services.rooms().clear();
                 if state == Closed { self.whole(Open); }
                 Progress::Over
@@ -253,7 +268,7 @@ impl<S: TaskServices> Lens<'_, S> {
                 let (watcher, watched) = self.services.jobs().place_watcher();
                 self.memory.runtime.place_watched.set(watched);
                 self.memory.runtime.place_watcher.set(watcher);
-                self.services.end_request(event.0);
+                self.end_request(event.0);
                 Progress::Over
             }
             Event::READ_PLACE => {
@@ -286,7 +301,7 @@ impl<S: TaskServices> Lens<'_, S> {
                 Closed | Open => { self.reject(event); Progress::Over }
                 Idle => {
                     let class = self.services.jobs().along_class();
-                    if !self.services.aperture_goes_alone(class) && self.focus_away() { self.reject(event); return Progress::Over; }
+                    if !self.aperture_goes_alone(class) && self.focus_away() { self.reject(event); return Progress::Over; }
                     let along = self.along_event(AlongEvent::Asked);
                     self.then(along, None, Some(Along))
                 }
@@ -406,7 +421,7 @@ impl<S: TaskServices> Lens<'_, S> {
         match event {
             Event::COMBINED if goes_on => return Progress::Refused,
             Event::COMBINED if self.services.jobs().zoom_only() => {
-                self.services.note_zoom(wanted);
+                self.note_zoom(wanted);
                 self.end_without_drive(request);
                 return Progress::Over;
             }
@@ -574,7 +589,7 @@ impl<S: TaskServices> Lens<'_, S> {
     /// The lens stands after a drive that was cut short.
     #[inline(never)]
     fn stands(&mut self, next: Option<FocusRequest>, along: Follows) -> Progress {
-        self.services.announce_end(Moving::Focus, true);
+        self.announce_end(Moving::Focus, true);
         let away = along == Follows::Waits && self.focus_away();
         if away { self.end_along(); }
         let Some(next) = next else {
@@ -594,7 +609,7 @@ impl<S: TaskServices> Lens<'_, S> {
     #[inline(never)]
     fn aperture_while_held(&mut self, next: Option<FocusRequest>) -> Progress {
         let class = self.services.jobs().along_class();
-        if self.services.aperture_goes_alone(class) {
+        if self.aperture_goes_alone(class) {
             if self.along_event(AlongEvent::Asked) == Progress::GoesOn { self.set_driving(held(next, Follows::Moves)); }
         } else if matches!(class, 5 | 6 | 8 | 9) { self.end_along(); } else { self.set_driving(held(next, Follows::Waits)); }
         Progress::GoesOn

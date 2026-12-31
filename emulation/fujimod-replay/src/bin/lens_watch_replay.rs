@@ -617,6 +617,45 @@ fn compare(owned: &mut Guest, seed: u64, scenario: &Scenario) -> Result<Option<(
     Ok(None)
 }
 
+const DEADLINE: u32 = 0x40b20fc4;
+/// What ours does and stock does not: once a movement has missed its deadline, the lens counts as taken off, gets no supply
+/// and is not reported when it is put on again.
+fn cut_off(owned: &mut Guest) -> Result<()> {
+    let world = World { inputs: FITTING, waiting_interrupts: 0, accepted: false, refuses: false, noise: 1 };
+    let message = |request: u16, payload: [u32; 6]| Event::Message(Message { request, sender: 0x32, payload: payload.to_vec() });
+    let key = |key: u32| Effect::Call { entry: KEY, arguments: vec![key, 0], given: Vec::new() };
+    let keys = |seen: &Seen| seen.effects.iter().filter(|effect| matches!(effect, Effect::Call { entry: KEY, .. })).cloned().collect::<Vec<_>>();
+    let attach = message(0x7301, [0, 1, 1, 0, callback(2), 0]);
+    let refused = Effect::Callback { number: 2, status: Some(-10i32 as u32), data: Vec::new() };
+    let asleep = |guest: &mut Guest| -> Result<()> {
+        guest.reset(1, [2, 0x50])?;
+        guest.step(&(Event::Set(vec![(BOOT_POWER, 0)]), world))?;
+        let created = guest.step(&(Event::Enter { entry: CREATE, arguments: [0; 4], data: Vec::new() }, world))?;
+        let task = created.effects.iter().find_map(|effect| match effect { Effect::Call { entry: START_TASK, given, .. } => given.first().copied(), _ => None }).ok_or("no task")?;
+        guest.step(&(Event::Given { number: task, arguments: [0; 2], data: Vec::new(), page: Vec::new() }, world))?;
+        Ok(())
+    };
+    let public = |guest: &Guest| words(&*guest.cpu, PUBLIC, 16);
+
+    asleep(owned)?;
+    owned.step(&(Event::Set(vec![(STATE, 2), (PUBLIC, 1), (PUBLIC + 4, 1), (PUBLIC + 8, 0), (PUBLIC + 12, 2), (DEADLINE, 0xc000_033e)]), world))?;
+    let stopped = owned.step(&(message(0x7302, [callback(3), 0, 0, 0, 0, 0]), world))?;
+    if keys(&stopped) != [key(0xb8), key(0x421)] { return Err(format!("stops with {:x?}", keys(&stopped))); }
+    if public(owned)? != [0, 0, -0xffi32 as u32, 0] { return Err(format!("leaves {:x?}", public(owned)?)); }
+    owned.step(&(message(0x7310, [14, 0, 0, 0, 0, 0]), world))?;
+    let asked = owned.step(&(attach.clone(), world))?;
+    if asked.effects != [refused.clone()] || owned.word(STATE)? != 1 { return Err(format!("an attach after it: {:x?}", asked.effects)); }
+    let present = owned.step(&(message(0x730c, [0; 6]), world))?;
+    if !present.effects.is_empty() || owned.word(PUBLIC + 4)? != 0 { return Err(format!("a lens put on after it: {:x?}", present.effects)); }
+
+    asleep(owned)?;
+    owned.step(&(Event::Set(vec![(STATE, 0), (PUBLIC + 4, 1), (DEADLINE, 0x4000_0000)]), world))?;
+    let asked = owned.step(&(attach, world))?;
+    if asked.effects != [key(0xb8), refused] || owned.word(PUBLIC + 4)? != 0 { return Err(format!("an attach with the lens on: {:x?}", asked.effects)); }
+    owned.step(&(Event::Set(vec![(DEADLINE, 0)]), world))?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct Failure { seed: u64, step: usize, what: String, event: String, before: Vec<String> }
 #[derive(Default, Serialize)]
@@ -688,13 +727,15 @@ fn report() -> Result<bool> {
     report.unexecuted = code.iter().map(|(address, _)| *address).filter(|address| !executed.contains(address)).collect();
     (report.read, report.never_varied) = coverage.never_varied();
     report.never_ran = coverage.never_ran(&WATCH);
+    if let Err(what) = cut_off(&mut Guest::open(&stock, Some(&owned_sections), None)?) { report.failures.push(Failure { seed: 0, step: 0, what, event: String::new(), before: Vec::new() }); }
     report.passed = report.failures.is_empty();
-    if report.passed {
+    if report.passed && std::env::var_os("WITHOUT_FAULTS").is_none() {
         let turned: Vec<Mutation> = code.iter().filter(|(address, _)| !executed.contains(address)).map(|(address, word)| Mutation { address: *address, word: word ^ 0x0101_0101 }).collect();
         let faults: Vec<Mutation> = code.into_iter().filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(word).map(|word| Mutation { address, word })).collect();
         report.faults = faults.len();
         let unnoticed = |faults: &[Mutation]| on_threads(faults.len(), |index| -> Result<Option<Mutation>> {
             let mut guest = Guest::open(&stock, Some(&owned_sections), Some(faults[index]))?;
+            if cut_off(&mut guest).is_err() { return Ok(None); }
             for (seed, (scenario, ..)) in runs.iter().enumerate() { if compare(&mut guest, seed as u64 + 1, scenario)?.is_some() { return Ok(None); } }
             Ok(Some(faults[index]))
         }).into_iter().collect::<Result<Vec<_>>>().map(|missed| missed.into_iter().flatten().collect::<Vec<_>>());

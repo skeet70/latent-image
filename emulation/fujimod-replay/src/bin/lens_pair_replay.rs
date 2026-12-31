@@ -24,7 +24,7 @@ const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c
 const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
     (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
     (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
-const CONTROL: [(u32, u32); 5] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const CONTROL: [(u32, u32); 6] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x768cd0, 0x769318), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const OWNED: [&[(u32, u32)]; 5] = [&LINK, &WATCH, &LOAD, &REQUESTS, &CONTROL];
 /// Stock's lens service, whose functions take the lens's answers, up to the end of lens control's part.
 const ANSWERED: (u32, u32) = (0x743000, 0x76ceb4);
@@ -125,7 +125,10 @@ const MEMORY: [(u32, usize); 27] = [(ROOMS, ROOM_BYTES), (0x95b39c, 4), (MACHINE
     (LOADING + 0xc, 0xc), (LOADING + 0x1c, 8), (LOADING + 0x30, 4), (LOADING + 0x3c, 0x84), (DIRECTORY, DIRECTORY_BYTES)];
 ///
 /// The first is what stock notes of answers that failed, byte 1 of answers 4 and 5 among them.
-const UNSPECIFIED: [(u32, u32); 11] = [(WATCH_STATE + 0x3fc, 0xffff_00ff), (STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0),
+const UNSPECIFIED: [(u32, u32); 14] = [
+    // What a request waits for: stock counts it, and nothing of stock's reads it.
+    (RUNTIME + 0xa0, 0), (RUNTIME + 0xa4, 0), (RUNTIME + 0xa8, 0),
+    (WATCH_STATE + 0x3fc, 0xffff_00ff), (STATUS + 0x24, 0xffff_00ff), (STATUS + 0x28, 0xffff_00ff), (0x91a5a4, 0), (0x95d410, 0), (0x95d414, 0xffff), (0x95d41c, 0xffff), (0x95d424, 0), (0x95d434, 0),
     // Of the zoom and the aperture the lens gives two bytes, and stock keeps what lay on its stack beside them.
     (ANSWERS + 4, 0xffff), (ANSWERS + 0x10, 0xffff)];
 

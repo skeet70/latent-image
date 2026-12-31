@@ -113,6 +113,7 @@ pub(crate) trait Services {
     fn poll_aperture(&mut self, polled: bool);
     fn start_timer(&mut self, mover: Mover, ticks: Ticks, movement: &Movement);
     fn cancel_timer(&mut self, timer: u32);
+    fn tick(&mut self) -> u32;
     /// The tick by which a movement that begins now has to be over.
     fn due(&mut self) -> NonZeroU32;
     /// Tells the fault path the earliest deadline, unless one has passed already.
@@ -126,9 +127,6 @@ pub(crate) trait Services {
     fn stop_group(&mut self, index: u32) -> u32;
     fn stop_index(&mut self, stop: u32) -> u32;
     fn zoom_known(&mut self, zoom: u32) -> bool;
-    fn zoom_table(&mut self, zoom: u32) -> u32;
-    fn answered_zoom_table(&mut self, zoom: u32) -> u32;
-    fn keep_zoom(&mut self, zoom: u32);
 }
 
 pub(crate) struct Lens<'a, S> { pub(crate) memory: &'static Memory, pub(crate) services: &'a mut S }
@@ -182,6 +180,7 @@ impl<S: Services> Lens<'_, S> {
     fn over(&mut self, mover: Mover) {
         let done = self.movement(mover).done.get();
         self.movement(mover).done.set(Callback::NONE);
+        if mover == Mover::Focus { self.memory.last_drive.ended.set(self.services.tick()); }
         self.close(mover);
         if let Some(done) = done.given() { if mover == Mover::Start { self.services.report_start(); } else { self.services.call(done); } }
     }
@@ -212,6 +211,11 @@ impl<S: Services> Lens<'_, S> {
         self.services.forget_events();
         report && order
     }
+    fn refuse_focus(&mut self, done: Callback) {
+        let refused = &self.memory.last_drive.refused;
+        refused.set(refused.get().wrapping_add(1));
+        self.refuse(done);
+    }
     fn refuse(&mut self, done: Callback) { if let Some(done) = done.given() { self.services.call(done); } }
     /// Pin 0.7 belongs to this movement from here on. False if the wait for the pin was over at once, which also ends the movement.
     #[must_use]
@@ -230,13 +234,19 @@ impl<S: Services> Lens<'_, S> {
     #[inline(never)]
     pub(crate) fn focus(&mut self, order: &Focus, done: Callback) {
         let runtime = self.memory.runtime;
-        if runtime.focus_moves.get() != 0 || !self.permitted() { return self.refuse(done); }
-        let Some(travel) = self.services.travel() else { return self.refuse(done) };
-        if !self.await_turn(Mover::Focus) { return self.refuse(done); }
+        if runtime.focus_moves.get() != 0 || !self.permitted() { return self.refuse_focus(done); }
+        let Some(travel) = self.services.travel() else { return self.refuse_focus(done) };
+        if !self.await_turn(Mover::Focus) { return self.refuse_focus(done); }
         if !self.take_pin(Mover::Focus, Report::Focus, done) { return; }
         let class = self.services.class(order.class);
         runtime.focus_moves.set(1);
-        self.services.order(Order::Focus(order.drive(Target::from(runtime.place.get(), order.distance, travel), class)));
+        let target = Target::from(runtime.place.get(), order.distance, travel);
+        let last = self.memory.last_drive;
+        last.from.set(runtime.place.get());
+        last.to.set(target.0);
+        last.ordered.set(self.services.tick());
+        last.drives.set(last.drives.get().wrapping_add(1));
+        self.services.order(Order::Focus(order.drive(target, class)));
         if self.arrived(true) { runtime.focus_side.set(if order.side == 0 { OTHER_SIDE } else { FIRST_SIDE }); } else { self.ended(Mover::Focus); }
     }
     #[inline(never)]

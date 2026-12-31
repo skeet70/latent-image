@@ -125,6 +125,9 @@ extern "C" fn poll_tick() { pass(Request::TICK, 1, 0); }
 extern "C" fn detection_tick() { watching(&mut Camera).detection_tick(); }
 extern "C" fn lens_removed() { watching(&mut Camera).removal(); }
 
+/// The deadline of the lens's movements in the fault path, and its bit for one that passed.
+const DEADLINE: u32 = 0x40b2_0fc4;
+const EXPIRED: u32 = 1 << 30;
 struct Camera;
 impl Pins for Camera {
     fn load(&mut self, register: Register) -> u32 { unsafe { read_volatile(register as u32 as *const u32) } }
@@ -231,6 +234,7 @@ impl Services for Camera {
     fn watch_value(&mut self, value: Value, ticks: Ticks, changes: u32) { unsafe { xm1_lens_watch_value(value.place() as u32, ticks.0, changes, 0) }; }
     fn forget_value(&mut self, value: Value) { unsafe { xm1_lens_forget_value(value.place() as u32) }; }
     fn note_error(&mut self, bytes: *const u8) { unsafe { xm1_lens_note_error(bytes) }; }
+    fn cut_off(&mut self) -> bool { unsafe { read_volatile(DEADLINE as *const u32) & EXPIRED != 0 } }
     fn stop_stabilizer(&mut self) { unsafe { xm1_lens_stop_stabilizer() }; }
 }
 

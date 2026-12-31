@@ -4,6 +4,7 @@ ENTRY(xm1_lens_focus_by)
 xm1_lens_runtime = 0x942ab0;
 xm1_lens_answers = 0x95b304;
 xm1_lens_movements = 0x9160c8;
+xm1_lens_last_drive = 0x955e68;
 xm1_lens_aperture_kind = 0x829d10;
 
 xm1_lens_mask = 0x42574;
@@ -42,46 +43,30 @@ xm1_lens_stop_index = 0x746804;
 xm1_lens_stop_number = 0x746834;
 xm1_lens_order_class = 0x748018;
 xm1_lens_zoom_known = 0x74a214;
-xm1_lens_zoom_table = 0x74a740;
 xm1_lens_travel = 0x74b05c;
-xm1_lens_keep_zoom = 0x767ac8;
-xm1_lens_iris_first = 0x768788;
-xm1_lens_iris_next = 0x7687f8;
-xm1_lens_zoom_parts = 0x7689c0;
 xm1_lens_zoom_index = 0x76d9c8;
-xm1_lens_take_request = 0x767ae4;
-xm1_lens_forget_wants = 0x768938;
-xm1_lens_moves_together = 0x768bbc;
-xm1_lens_tell_stage = 0x766804;
-xm1_lens_announce = 0x7677c0;
-xm1_lens_announce_end = 0x767830;
-xm1_lens_watch_values = 0x767eac;
-xm1_lens_finish = 0x76d5e0;
-xm1_lens_keep_place = 0x768040;
-xm1_lens_aim = 0x766fc4;
+xm1_lens_told = 0x955e8c;
+xm1_lens_taken = 0x740d3c;
+xm1_lens_free = 0x740d50;
+xm1_lens_busy = 0x74046c;
+xm1_lens_idle = 0x740404;
+xm1_lens_goes_alone = 0x74ca40;
+xm1_lens_tell_zoom = 0x740b18;
+xm1_lens_show_place = 0x76fb00;
+xm1_lens_read_zoom = 0x744d3c;
+xm1_lens_keep_lens = 0x744cc4;
 xm1_lens_same_lens = 0x744ce0;
 xm1_lens_jobs = 0x95dc24;
 xm1_lens_along = 0x95b39c;
-xm1_lens_class_goes_alone = 0x767c10;
-xm1_lens_kind_goes_alone = 0x766e20;
-xm1_lens_note_aim = 0x768da0;
-xm1_lens_forget_aim = 0x773184;
-xm1_lens_note_zoom = 0x767dfc;
 xm1_lens_zoom_first = 0x74e5c0;
 xm1_lens_zoom_places = 0x747b50;
 xm1_lens_with_play = 0x747aac;
 xm1_lens_rate_for = 0x74a900;
-xm1_lens_aperture_goes_alone = 0x767b7c;
-xm1_lens_refuse_left_out = 0x7675e8;
 xm1_lens_receive = 0x725318;
 xm1_lens_inbox = 0x972e94;
 xm1_lens_rooms = 0x95dc24;
 xm1_lens_good_places = 0x74bd64;
 xm1_lens_way_in_limits = 0x74baf4;
-xm1_lens_move_aperture = 0x76d884;
-xm1_lens_end_request = 0x76736c;
-xm1_lens_forget_wait = 0x767200;
-xm1_lens_way = 0x76dad4;
 xm1_lens_place_for_scale = 0x74a76c;
 xm1_lens_wanted_place = 0x7670c0;
 xm1_lens_far_place = 0x748730;
@@ -122,6 +107,8 @@ MEMORY
   START (rx) : ORIGIN = 0x764720, LENGTH = 0x764a24 - 0x764720
   RANGE (rx) : ORIGIN = 0x7680f4, LENGTH = 0x768170 - 0x7680f4
   PLACES (rx) : ORIGIN = 0x768188, LENGTH = 0x768584 - 0x768188
+  AIM (rx) : ORIGIN = 0x768cd0, LENGTH = 0x768da0 - 0x768cd0
+  AIM_AT (rx) : ORIGIN = 0x768da0, LENGTH = 0x769318 - 0x768da0
   A (rx) : ORIGIN = 0x769e84, LENGTH = 0x76a1d8 - 0x769e84
   C (rx) : ORIGIN = 0x76a4cc, LENGTH = 0x76a5fc - 0x76a4cc
   D (rx) : ORIGIN = 0x76a610, LENGTH = 0x76a768 - 0x76a610
@@ -196,7 +183,8 @@ SECTIONS
   .span : { KEEP(*(.text.xm1_lens_span)) } > SPAN
   .task : { KEEP(*(.text.xm1_lens_control_task)) } > TASK
   .to_scale : { KEEP(*(.text.xm1_lens_to_scale)) } > TO_SCALE
-  .focus_requests : { *(.text._RN*14focus_requests*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
+  .focus_requests : { *(.text._RN*11begin_start*) *(.text._RN*14focus_requests*) *(.text._RN*11bookkeeping*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
+  .aim_at : { KEEP(*(.text.xm1_lens_aim_at)) *(.text._RN*3aim*) } > AIM_AT
   .along_event : { KEEP(*(.text.xm1_lens_along_event)) } > ALONG_EVENT
   .forget_along : { KEEP(*(.text.xm1_lens_forget_along)) } > FORGET_ALONG
   .along : { *(.text._RN*11along_event*) } > ALONG
@@ -204,7 +192,7 @@ SECTIONS
   .start_again : { KEEP(*(.text.xm1_lens_start_again)) *(.text._RN*9over_with*) } > START_AGAIN
   .start : { *(.text._RN*11start_event*) *(.text._RN*9place_now*) } > START
   .range : { *(.text._RN*5stock5range) } > RANGE
-  .places : { *(.text._RN*17go_to_first_place*) *(.text._RN*11begin_start*) } > PLACES
+  .places : { *(.text._RN*17go_to_first_place*) } > PLACES
   .same_76a1d8 : { KEEP(*(.text.xm1_lens_same_76a1d8)) } > SAME_76A1D8
   .switch_100 : { KEEP(*(.text.xm1_lens_switch_100)) } > SWITCH_100
   .nothing_76a20c : { KEEP(*(.text.xm1_lens_nothing_76a20c)) } > NOTHING_76A20C
@@ -252,7 +240,7 @@ SECTIONS
   .focus_7242 : { KEEP(*(.text.xm1_lens_focus_7242)) *(.text._RN*5began) *(.text._RN*4iris) *(.text._RN*5stock4zoom) *(.text._RN*5stock8aperture) *(.text._RN*7command) } > FOCUS_7242
   .focus_7241 : { KEEP(*(.text.xm1_lens_focus_7241)) *(.text._RN*4late*) *(.text._RN*4keep*) *(.text._RN*10focus_late) *(.text._RN*10start_late) *(.text._RN*13aperture_late) *(.text._RN*11start_ended) *(.text._RN*14aperture_ended) } > FOCUS_7241
   .focus_by : { KEEP(*(.text.xm1_lens_focus_by)) *(.text._RN*16aperture_settled*) *(.text._RN*11change_rate*) *(.text._RN*5ended*) *(.text._RN*16forget_movements*) *(.text._RN*12stop_reached*) } > FOCUS_BY
-  .in_l : { *(.text._RN*5focusB7*) *(.text._RN*3arm*) } > L
+  .in_l : { *(.text._RN*5focusB7*) } > L
   .in_h : { *(.text._RN*8apertureB7*) *(.text._RN*5close*) } > H
   .in_a : { *(.text._RN*8Services5order*) *(.text._RN*5begin*) } > A
   .in_e : { *(.text._RN*4over*) *(.text._RN*8take_pin*) *(.text._RN*10await_turn*) } > E
@@ -263,7 +251,7 @@ SECTIONS
   .in_c : { *(.text._RN*7unknown*) *(.text._RN*8switches*) *(.text._RN*13take_aperture*) } > C
   .in_n : { *(.text._RN*4holdB*) *(.text._RI*4keepKj2*) *(.text._RN*11focus_ended) } > N
   .in_o : { *(.text._RN*3mem6memset*) *(.text._RI*4keepKj3*) *(.text._RN*16aperture_at_rest) } > O
-  .scale_actions : { *(.text._RN*13started_again*) *(.text._RN*7arrived*) *(.text._RN*13iris_answered) } > SCALE_ACTIONS
+  .scale_actions : { *(.text._RN*5drive*3armB*) *(.text._RN*13started_again*) *(.text._RN*7arrived*) *(.text._RN*13iris_answered) } > SCALE_ACTIONS
   .rest : { *(.text .text.* .rodata .rodata.*) } > FIRST_ACTIONS
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > M
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
@@ -276,6 +264,7 @@ ASSERT(xm1_lens_to_third == 0x75f3f4, "to_third moved")
 ASSERT(xm1_lens_at_rate == 0x75f4ec, "at_rate moved")
 ASSERT(xm1_lens_to_first == 0x75f7a8, "to_first moved")
 ASSERT(xm1_lens_to_scale == 0x75fcd0, "to_scale moved")
+ASSERT(xm1_lens_aim_at == 0x768da0, "aim_at moved")
 ASSERT(xm1_lens_whole == 0x75e838, "whole moved")
 ASSERT(xm1_lens_combined == 0x75fad4, "combined moved")
 ASSERT(xm1_lens_span == 0x75fc50, "span moved")

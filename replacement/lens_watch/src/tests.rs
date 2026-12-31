@@ -42,6 +42,7 @@ impl Services for Camera {
     fn forget_value(&mut self, _: Value) {}
     fn note_error(&mut self, _: *const u8) {}
     fn stop_stabilizer(&mut self) {}
+    fn cut_off(&mut self) -> bool { false }
 }
 
 fn memory() -> &'static Memory {
