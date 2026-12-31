@@ -61,6 +61,8 @@ pub(crate) trait Picture {
     fn lose(&mut self, event: Event);
     /// Loses the end of the operation that `start` would start, and what it reports on its way.
     fn lose_operation(&mut self, start: Event);
+    /// Counts the operation that `start` would start as failed, its events as reached, and the file it would save as done.
+    fn give_up(&mut self, start: Event);
     fn start(&mut self, event: Event);
 }
 
@@ -79,8 +81,8 @@ struct Order<'a, S, P> {
 }
 
 /// Decides every event of the picture once and starts those whose earlier events are reached. After a failure, an operation that
-/// needs what failed never starts. A mark does not wait for it: marks free buffers and send reports. An operation behind such a
-/// mark is lost all the same.
+/// needs what failed never starts, also when a mark stands between them. The marks themselves go on: they free buffers and send
+/// reports.
 pub(crate) fn advance<S: Source, P: Picture>(source: &S, tables: Tables, picture: &mut P) {
     let mut order = Order { source, tables, picture };
     if order.picture.failed() {
@@ -254,7 +256,8 @@ impl<S: Source, P: Picture> Order<'_, S, P> {
         match verdict {
             Verdict::Ready => self.picture.start(event),
             Verdict::Wait => self.picture.mark(Mark::Waiting, event),
-            Verdict::Lost | Verdict::Foreign => self.picture.unmark(Mark::Expected, event),
+            Verdict::Lost => self.picture.give_up(event),
+            Verdict::Foreign => self.picture.unmark(Mark::Expected, event),
         }
     }
 

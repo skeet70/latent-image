@@ -97,12 +97,14 @@ data Run = Run
   , runStarts :: [(Word32, Members)] -- with what is reached once the start has returned
   , runGuard, runNeeds :: Maybe [Word32] -- the lists stock's scratch holds
   , runLongest :: Int
+  , runLocks :: [Int] -- how many starts had gone before each operation that was given up
+  , runGivenUp :: [Word32]
   }
 
 order :: B.ByteString -> Input -> Run
 order image input = maybe id (flip (decide Nothing)) kind (foldl' (\run (index, rules) -> decide (Just index) run rules) begun active)
   where
-    begun = Run (members []) (members []) (inputReached input) [] Nothing Nothing 0
+    begun = Run (members []) (members []) (inputReached input) [] Nothing Nothing 0 [] []
     holds = member (inputConditions input)
     active = [(index, rules) | (index, (condition, rules)) <- zip [0 :: Int ..] (tableAt image features), holds condition]
     kindLists = [rules | (condition, rules) <- tableAt image kinds, holds condition]
@@ -129,7 +131,7 @@ order image input = maybe id (flip (decide Nothing)) kind (foldl' (\run (index, 
       | inputStep input == 2 && event /= 210 = foldl' passOver run (event : [event + 1 | operation event])
       | Just _ <- own, byKind event = run
       | 215 `elem` needs = looked {runExpected = delete (runExpected run) event}
-      | operation event, any (`elem` lost) needs = looked {runExpected = delete (runExpected run) event}
+      | operation event, any (`elem` lost) needs = foldl' passOver looked {runGivenUp = runGivenUp run ++ [event], runLocks = runLocks run ++ [length (runStarts run)]} (event : event + 1 : marksOf event)
       | all (\need -> member (runReached run) need || need `elem` lost) needs =
           let reached = if inputStartsReach input then insert (runReached run) event else runReached run
            in looked {runReached = reached, runStarts = runStarts run ++ [(event, reached)]}
@@ -205,7 +207,7 @@ failureScenarios image =
   [ result
   | (name, conditions) <- [("jpeg", [0, 7, 8, 12, 13, 16, 19, 21, 24, 27, 28, 31, 50]), ("raw-and-jpeg", [0, 7, 8, 12, 13, 15, 16, 19, 21, 24, 27, 28, 31, 50])]
   , victim <- starting (members conditions) (members outside) []
-  , result <- run name (members conditions) victim (0 :: Int) (members outside) [] False
+  , result <- run name (members conditions) victim (0 :: Int) (members outside) [] []
   ]
   where
     outside = [0, 1, 6, 7, 10, 12, 13, 14, 171, 181, 186, 190, 197, 212]
@@ -217,18 +219,26 @@ failureScenarios image =
       | otherwise = filter operation starts ++ starting conditions (foldl' insert reached (starts ++ concat (take 1 running))) (drop 1 running ++ ends starts)
       where starts = startsOf conditions reached []
     run name conditions victim turn reached running before
-      | null starts && null running = [if all (member (runReached decided)) [event | event <- [0 .. 216], member (runExpected decided) event] then Right current else Left (label ++ " waits for an event that does not come")]
-      | otherwise = [Right current | failed] ++ run name conditions victim (turn + 1) (foldl' insert reached (starts ++ concat (take 1 running))) (drop 1 running ++ ends starts) failed
+      | null starts && null running && null (runGivenUp decided) = [if all (member (runReached decided)) [event | event <- [0 .. 216], member (runExpected decided) event] then Right current else Left (label ++ " waits for an event that does not come")]
+      | otherwise = [Right current | failed] ++ run name conditions victim (turn + 1) (foldl' insert (runReached decided) (starts ++ concat (take 1 running))) (drop 1 running ++ ends starts) after
       where
         label = "failure-" ++ name ++ "-" ++ show victim ++ "-" ++ show turn
-        failed = before || member reached (victim + 1)
-        input = Input label 0 0 conditions reached False [victim | failed]
+        failed = not (null before) || member reached (victim + 1)
+        known = if null before then [victim | failed] else before
+        after = nub (known ++ runGivenUp decided)
+        input = Input label 0 0 conditions reached False known
         decided = order image input
         starts = nub (map fst (runStarts decided))
         base = scenario image input decided
         stale = 100
-        lock = [Service 0x7235d8 [] [("r0", 0x13)] [] [], Service 0x7236b0 [("r0", 0x13)] [("r0", 0)] [] []]
-        current = base {scenarioServices = take 2 (scenarioServices base) ++ lock ++ drop 2 (scenarioServices base), scenarioData = scenarioData base ++ [steps image, failedOperations (stale : [victim | failed]) [victim | failed]]}
+        saves = fromIntegral (length (filter (`elem` [62, 64, 66]) (runGivenUp decided)))
+        locked = [Service 0x7235d8 [] [("r0", 0x13)] [] [], Service 0x7236b0 [("r0", 0x13)] [("r0", 0)] [] []]
+        (early, late) = splitAt 2 (scenarioServices base)
+        between = concat [concat [locked | gone <- runLocks decided, gone == index] ++ [service | service <- take 1 (drop index late)] | index <- [0 .. length late]]
+        current = base
+          { scenarioServices = early ++ locked ++ between
+          , scenarioData = scenarioData base ++ [steps image, failedOperations (stale : known) after, DataRegion "files" (records + 0x3a8) (B.pack [3, 5, 0xff, 0xff]) (B.pack [3 + saves, 5 + saves, 0xff, 0xff])]
+          }
 
 -- | The conditions a picture of each kind can hold together with one feature, everything by chance, and whole pictures.
 scenarios :: B.ByteString -> [(Scenario, Run)]

@@ -112,8 +112,6 @@ pub unsafe extern "C" fn xm1_develop_operation_index(operation: u32) -> u32 {
 }
 
 use framework::xm1_develop_transition_supported;
-use pipeline::picture_order_stock::operation_failed;
-use pipeline::shared::Address32;
 
 
 /// # Safety
@@ -154,7 +152,6 @@ pub unsafe extern "C" fn xm1_develop_dispatch(context: *mut u8) {
         }
         let current_command = unsafe { command_at(list, index) };
         if current_command != 0x7f && result.0 != 0 && result.0 != 5 {
-            unsafe { operation_failed(Address32(context.frame() as u32), context.kind().0) };
             if unsafe { global(0x41fc) } != 0xb {
                 unsafe { context.callback(Operation(0xfe), result, save_status as u32); }
             } else if current_command != 0x7e {

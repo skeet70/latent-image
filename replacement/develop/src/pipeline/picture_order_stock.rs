@@ -27,6 +27,12 @@ const WAITING: ByteOffset = ByteOffset(0x344);
 const EVENT_WORDS: u32 = 7;
 const WORD: u32 = 4;
 
+/// How many files the picture has begun to save and how many it has ended.
+const FILES_BEGUN: ByteOffset = ByteOffset(0x3a8);
+const FILES_ENDED: ByteOffset = ByteOffset(0x3a9);
+/// The operations that save the JPEG, the second JPEG and the RAF, by their starts.
+const SAVES: [Event; 3] = [Event(62), Event(64), Event(66)];
+
 const STATE_STEP: ByteOffset = ByteOffset(0x27cc);
 const DROPPED: u32 = 2;
 
@@ -128,11 +134,15 @@ pub(crate) unsafe fn operation_failed(state: Address32, operation: u32) {
         return;
     }
     let picture = state.0.wrapping_sub(unsafe { PICTURE_STATES.word() }) / STATE_BYTES;
-    if let (Some(words), Some(end)) = (unsafe { &xm1_pipeline_order_failed }.get(picture as usize), event_of(OPERATION_ENDED, operation)) {
-        let number = end.0 / 2;
-        if let Some(word) = words.get(number as usize / 32) {
-            change(word, |failed| failed | 1 << (number % 32));
-        }
+    if let Some(end) = event_of(OPERATION_ENDED, operation) {
+        keep_failed(picture, end.0 / 2);
+    }
+}
+
+fn keep_failed(picture: u32, number: u32) {
+    let failed = unsafe { &xm1_pipeline_order_failed }.get(picture as usize);
+    if let Some(word) = failed.and_then(|words| words.get(number as usize / 32)) {
+        change(word, |failed| failed | 1 << (number % 32));
     }
 }
 
@@ -227,6 +237,19 @@ impl Picture for Record {
         let end = Event(start.0 + 1);
         self.lose(end);
         marks_of(end, |mark| self.lose(mark));
+    }
+    fn give_up(&mut self, start: Event) {
+        keep_failed(self.index, start.0 / 2);
+        let end = Event(start.0 + 1);
+        self.pass_over(start);
+        self.pass_over(end);
+        marks_of(end, |mark| self.pass_over(mark));
+        if SAVES.contains(&start) {
+            for count in [FILES_BEGUN, FILES_ENDED] {
+                let count = self.record.offset(count);
+                unsafe { count.write_byte(count.byte() + 1) };
+            }
+        }
     }
     fn lose(&mut self, event: Event) {
         if let Some(word) = self.lost.get_mut(event.0 as usize / 32) {
