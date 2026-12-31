@@ -50,6 +50,7 @@ import qualified Replacement.RootTask.Vectors as Vectors
 import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
+import qualified Replacement.RootTask.PowerOffDelay as PowerOffDelay
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
@@ -4230,6 +4231,8 @@ main = getArgs >>= \args -> case args of
   ["cold-helper-check-control", "tick-start-panic", parentBoot, parentSys] -> stageColdHelperCheckControl Check.TickStartPanic parentBoot parentSys
   ["cold-helper-check-control", "core1-thumb-ticks", parentBoot, parentSys] -> stageColdHelperCheckControl Check.Core1ThumbTicks parentBoot parentSys
   ["cold-helper-check-control", "first-helper-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.FirstHelperSvc parentBoot parentSys
+  ["cold-power-off-delay", parentBoot, parentSys] ->
+    stageColdChanges "cold-power-off-delay-sd.json" TwinKeepsParent [] PowerOffDelay.powerOffDelayChanges parentBoot parentSys parentBoot
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
@@ -4303,6 +4306,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
+      ,"       stage-root-telemetry cold-power-off-delay PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"

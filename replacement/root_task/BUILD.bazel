@@ -145,6 +145,7 @@ haskell_binary(
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
+        ":power-off-delay",
         ":root-image",
         ":render-update",
         ":settings",
@@ -655,6 +656,14 @@ haskell_test(
         "//host:base",
         "//host:bytestring",
     ],
+)
+
+haskell_library(
+    name = "power-off-delay",
+    srcs = ["Replacement/RootTask/PowerOffDelay.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(
