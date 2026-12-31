@@ -14,6 +14,8 @@ const _: () = assert!(state::ARMED == 0 && state::CLASSES == 5 && state::CLAIM =
 /// Core 1's limits while a class is armed, in ticks of core 0 and in 10 ms wraps of a wait.
 const LEAF_TICKS: u32 = 5;
 const WAIT_WRAPS: u32 = 6;
+/// Core 1's leaf keeps no gap before this tick of core 0.
+const START_TICKS: u32 = 64;
 
 /// The cause core 0's tick switches off for, 0 for none.
 #[no_mangle]
@@ -180,10 +182,11 @@ xm1_off_core1_wait:
     ldr r1, [r0]
     cmp r2, r1
     bls 5f
-    str r2, [r0]
     ldr r1, ={tick}
     ldr r1, [r1]
-    str r1, [r0, #{gap_tick} - {gap}]
+    cmp r1, #{start_ticks}
+    strhs r2, [r0]
+    strhs r1, [r0, #{gap_tick} - {gap}]
 5:  cmp r2, #{leaf_ticks}
     b 3b
     .ltorg
@@ -202,6 +205,7 @@ xm1_off_tick_tail:
     gap = const (state::ALIAS | state::LONGEST_GAP),
     gap_tick = const (state::ALIAS | state::LONGEST_GAP_TICK),
     tick = const TICK_CELL,
+    start_ticks = const START_TICKS,
     frame_pc = const crate::fault::FRAME_PC,
     fault = const Cause::Fault as u32,
     panic = const Cause::Panic as u32,

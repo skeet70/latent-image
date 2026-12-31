@@ -959,7 +959,7 @@ pub mod switch_off_progress {
     /// Set by core 0 before the first of its idle stores (`replacement/witness/idle-park.S`), so that a fault in one does not
     /// repeat them.
     pub const IDLE_MARKER: u32 = 0xb2_0cbc;
-    /// The most ticks for which core 1's leaf saw core 0's tick stand still in this boot.
+    /// The most ticks for which core 1's leaf saw core 0's tick stand still after the first 64 ticks of this boot.
     pub const LONGEST_GAP: u32 = 0xb2_0cb8;
     /// Core 0's tick when it stood still that long first.
     pub const LONGEST_GAP_TICK: u32 = 0xb2_0cb4;
