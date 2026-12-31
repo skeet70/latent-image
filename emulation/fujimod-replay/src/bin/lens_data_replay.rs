@@ -1,7 +1,7 @@
 //! Runs the load of a lens's profile beside stock's, with the link, the watch and the flash memory modelled at their entries.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -479,6 +479,8 @@ fn compare(owned: &mut Guest, case: &Case, stock: &[Seen]) -> Result<Option<(usi
 struct Failure { seed: u64, step: usize, what: String, event: String, effects: String }
 #[derive(Default, Serialize)]
 struct Report {
+    /// The variables stock's functions read, and those that had one value in all runs.
+    read: usize, never_varied: Vec<String>,
     image4: String, elf: String, cases: usize, loads: usize, effects: usize, pages: usize, ways: BTreeMap<String, usize>, known: [usize; 2],
     recorded: Option<Vec<String>>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
 }
@@ -500,9 +502,12 @@ fn report() -> Result<bool> {
     if let Some((step, what)) = compare(&mut Guest::open(&stock, Some(&owned), None)?, &case_recorded, &seen)? { recorded.push(format!("step {step}: {what}")); }
     report.recorded = Some(recorded);
 
+    let reads = Reads::default();
     let mut runs: Vec<(Case, Vec<Seen>)> = on_threads(CASES as usize, |index| {
         let case = case(index as u64 + 1);
-        let seen = run(&mut Guest::open(&stock, None, None)?, &case).map_err(|error| format!("stock, seed {}: {error}", index + 1))?;
+        let mut guest = Guest::open(&stock, None, None)?;
+        let _watched = reads.watch(&*guest.cpu, &OWNED)?;
+        let seen = run(&mut guest, &case).map_err(|error| format!("stock, seed {}: {error}", index + 1))?;
         Ok((case, seen))
     }).into_iter().collect::<Result<_>>()?;
     runs.push((case_recorded, seen));
@@ -531,6 +536,7 @@ fn report() -> Result<bool> {
     }
     let executed = std::mem::take(&mut unchanged.state.get_mut().executed);
     report.executed = executed.len();
+    (report.read, report.never_varied) = reads.never_varied();
     report.passed = report.failures.is_empty() && report.recorded.as_ref().is_some_and(Vec::is_empty);
     if report.failures.is_empty() {
         let faults: Vec<Mutation> = owned.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap()))))

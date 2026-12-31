@@ -1936,7 +1936,7 @@
         "xm1_serial_table",
         "xm1_serial_unmask"
       ],
-      "expected_sha256": "edb7b31e61d1a1ac7aa031f04d1a95b96a90c62ca0ecdbf36700da4a3577050c"
+      "expected_sha256": "dc2dfb94762a1c4a5d29bb0cace138c7e9f56299fd06873c666827e7f6bd289b"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-image",
@@ -3012,7 +3012,7 @@
         "xm1_lens_version",
         "xm1_lens_words"
       ],
-      "expected_sha256": "47b84f39d43483f26121255938fed6f736a957d573ab38d76a882f38b3421605"
+      "expected_sha256": "0c2cbac63da71fe6a61e4516c9d585beb02328a89f5603f16089950995dc185e"
     },
     {
       "id": "//replacement/lens_power:compare-image",
@@ -3045,6 +3045,7 @@
       "required_exports": [],
       "allowed_imports": [
         "xm1_lens_aim",
+        "xm1_lens_along",
         "xm1_lens_announce",
         "xm1_lens_announce_end",
         "xm1_lens_answers",
@@ -3057,16 +3058,20 @@
         "xm1_lens_ask_zoom",
         "xm1_lens_current_task",
         "xm1_lens_distance",
+        "xm1_lens_distance_job",
         "xm1_lens_distance_kind",
         "xm1_lens_distance_width",
+        "xm1_lens_end_request",
         "xm1_lens_far_place",
         "xm1_lens_finish",
         "xm1_lens_focus_context",
         "xm1_lens_forget_events",
         "xm1_lens_forget_iris",
         "xm1_lens_forget_value",
+        "xm1_lens_forget_wait",
         "xm1_lens_forget_wants",
         "xm1_lens_forget_zoom",
+        "xm1_lens_goes_alone",
         "xm1_lens_has_distance",
         "xm1_lens_hold_pin",
         "xm1_lens_iris",
@@ -3078,6 +3083,7 @@
         "xm1_lens_kept_lens",
         "xm1_lens_machines",
         "xm1_lens_mask",
+        "xm1_lens_move_aperture",
         "xm1_lens_movements",
         "xm1_lens_moves_together",
         "xm1_lens_no_distance",
@@ -3117,7 +3123,7 @@
         "xm1_lens_zoom_parts",
         "xm1_lens_zoom_table"
       ],
-      "expected_sha256": "edea6731cbcc93505c5493f1a66047c4c92ac4cb39866a5121fd1d3eff00e88d"
+      "expected_sha256": "4f282065e48a2b141a9939dde214c26337503b3aee9f8e22fed1d0c193d8db9f"
     },
     {
       "id": "//replacement/lens_data:in-place-image",

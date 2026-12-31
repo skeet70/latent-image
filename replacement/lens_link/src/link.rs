@@ -1,5 +1,5 @@
 use crate::attention::{Attention, Edge};
-use crate::driver::{Answer, Board, Commands, Driver, Memory as DriverMemory, PageLength, Registers, Setup, Source, States, Steps, Wait, Waits, Words};
+use crate::driver::{Answer, Board, Driver, Memory as DriverMemory, PageLength, Setup, Source, Wait, Waits};
 use crate::frame::{byte_checksum, CommandWord, PageId};
 use crate::reply::{self, Reply, Request, FAULTS};
 use crate::shared::{Callback, Shared};
@@ -141,17 +141,10 @@ pub(crate) struct Memory {
     pub(crate) ring: &'static Ring,
     pub(crate) states: &'static LinkStates,
     pub(crate) steps: &'static LinkSteps,
-    pub(crate) registers: &'static Registers,
-    pub(crate) commands: &'static Commands,
-    pub(crate) driver_states: &'static States,
-    pub(crate) driver_steps: &'static Steps,
-    pub(crate) words: &'static Words,
+    pub(crate) driver: DriverMemory,
 }
 impl Memory {
-    pub(crate) fn driver<B: Board>(self, board: &mut B) -> Driver<'_, B> {
-        let Self { registers, commands, driver_states: states, driver_steps: steps, words, .. } = self;
-        Driver { memory: DriverMemory { registers, commands, states, steps, words }, board }
-    }
+    pub(crate) fn driver<'a, B: Board>(&'a self, board: &'a mut B) -> Driver<'a, B> { Driver { memory: &self.driver, board } }
 }
 
 /// What a caller, or the link's observer, is told.
@@ -249,7 +242,7 @@ const PAGE_REFUSED: u32 = 0;
 const PAGE_ACCEPTED: u32 = 1;
 const PAGE_CLOSES: u32 = 2;
 
-pub(crate) struct Link<'a, S> { pub(crate) memory: Memory, pub(crate) services: &'a mut S }
+pub(crate) struct Link<'a, S> { pub(crate) memory: &'a Memory, pub(crate) services: &'a mut S }
 
 impl<S: Services> Link<'_, S> {
     // `in-place.ld` places the functions that are not inlined.
@@ -384,7 +377,7 @@ impl<S: Services> Link<'_, S> {
         let request = self.memory.task.message.get().request;
         let caller = Callback(self.word(0));
         let count = self.count();
-        if count > MOST_COMMANDS || self.memory.ring.room() < count + 1 {
+        if count > MOST_COMMANDS || self.memory.ring.room().min(self.memory.driver.commands.room()) < count + 1 {
             self.refuse_commands();
             return;
         }

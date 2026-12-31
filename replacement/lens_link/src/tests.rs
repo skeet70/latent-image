@@ -1,6 +1,6 @@
 //! What the link does where stock hangs, overwrites or loses something. The comparison with stock covers the rest.
 use crate::attention::Edge;
-use crate::driver::{Answer, Board, Check, PageLength, Refused, Source, Wait};
+use crate::driver::{Answer, Board, Check, Memory as DriverMemory, PageLength, Refused, Source, Wait};
 use crate::frame::{CommandWord, PageId};
 use crate::link::{Header, Key, LensVersion, Link, Memory, Services, Status};
 use crate::reply::Request;
@@ -63,10 +63,11 @@ impl Services for Camera {
     fn release_interrupt(&mut self, _: u32) {}
 }
 
-struct World { memory: Memory, camera: Camera }
+struct World { memory: &'static Memory, camera: Camera }
 impl World {
     fn new(refuses: Refuses) -> Self {
-        let memory = Memory { task: zeroed(), ring: zeroed(), states: zeroed(), steps: zeroed(), registers: zeroed(), commands: zeroed(), driver_states: zeroed(), driver_steps: zeroed(), words: zeroed() };
+        let driver = DriverMemory { registers: zeroed(), commands: zeroed(), states: zeroed(), steps: zeroed(), words: zeroed() };
+        let memory = Box::leak(Box::new(Memory { task: zeroed(), ring: zeroed(), states: zeroed(), steps: zeroed(), driver }));
         memory.states.begin();
         Self { memory, camera: Camera { refuses, frame: Vec::new(), on_the_way: None, received: Vec::new(), waiting: false, posts: Vec::new(), told: Vec::new() } }
     }

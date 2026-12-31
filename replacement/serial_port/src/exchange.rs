@@ -4,7 +4,7 @@ use super::{update, update_masked, Descriptor, DmaKind, DmaStatus, Error, Pause,
 /// The order in which they are set and cleared.
 const END_INTERRUPTS: [u32; 4] = [1 << 24, 1 << 27, 1 << 16, 1 << 19];
 
-const BEFORE_ENABLE: Pause = Pause(78);
+const BEFORE_ENABLE: Pause = Pause(80);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Buffers { pub(crate) sent: u32, pub(crate) received: u32, pub(crate) bytes: u32 }
@@ -18,7 +18,6 @@ pub(crate) trait Exchanges: Platform {
     /// The receiving channel's end calls [`Table::end_exchange`].
     fn dma_start(&mut self, kind: DmaKind, channel: &Word) -> DmaStatus;
     fn dma_finish(&mut self, channel: &Word);
-    fn call(&mut self, end: End);
 }
 
 impl Table {
@@ -28,12 +27,7 @@ impl Table {
     pub(crate) fn exchange(&self, platform: &mut impl Exchanges, handle: u32, buffers: Buffers, end: End) -> Result<(), Error> {
         let port = self.usable(handle)?;
         if !self.descriptor(port).is_some_and(|descriptor| descriptor.dma) { return Err(Error::Argument); }
-        if platform.read(port, Register::Control) & ENABLE != 0 { update_masked(platform, port, BEFORE_UPDATE, Register::Control, ENABLE, 0); }
-        platform.pause(BEFORE_ACKNOWLEDGE);
-        update(platform, port, Register::Fifo, 0xffff, ACKNOWLEDGE.into_iter().fold(0, |all, flag| all | flag));
-        update_masked(platform, port, BEFORE_UPDATE, Register::DmaRequests, 0x700, 0x400);
-        update_masked(platform, port, BEFORE_UPDATE, Register::DmaRequests, 7, 0);
-        for interrupt in END_INTERRUPTS { update_masked(platform, port, BEFORE_UPDATE, Register::Interrupts, 0, interrupt); }
+        ready(platform, port);
         let started = self.start_channels(platform, port, buffers, end);
         if started != DmaStatus::OK {
             let (transmit, receive) = self.channels(port);
@@ -61,7 +55,8 @@ impl Table {
         status
     }
 
-    pub(crate) fn end_exchange(&self, platform: &mut impl Exchanges) {
+    /// What the caller of [`Table::exchange`] wants called now.
+    pub(crate) fn end_exchange(&self, platform: &mut impl Exchanges) -> Option<End> {
         let port = super::DMA_PORT;
         for interrupt in END_INTERRUPTS { update_masked(platform, port, BEFORE_UPDATE, Register::Interrupts, interrupt, 0); }
         let (transmit, receive) = self.channels(port);
@@ -69,9 +64,18 @@ impl Table {
         platform.dma_finish(transmit);
         let completion = &self.completions[port.index()];
         let end = End(completion.get());
-        if end != End(0) {
-            completion.set(0);
-            platform.call(end);
-        }
+        if end == End(0) { return None; }
+        completion.set(0);
+        Some(end)
     }
+}
+
+#[inline(never)]
+fn ready(platform: &mut impl Exchanges, port: Port) {
+    if platform.read(port, Register::Control) & ENABLE != 0 { update_masked(platform, port, BEFORE_UPDATE, Register::Control, ENABLE, 0); }
+    platform.pause(BEFORE_ACKNOWLEDGE);
+    update(platform, port, Register::Fifo, 0xffff, ACKNOWLEDGE.into_iter().fold(0, |all, flag| all | flag));
+    update_masked(platform, port, BEFORE_UPDATE, Register::DmaRequests, 0x700, 0x400);
+    update_masked(platform, port, BEFORE_UPDATE, Register::DmaRequests, 7, 0);
+    for interrupt in END_INTERRUPTS { update_masked(platform, port, BEFORE_UPDATE, Register::Interrupts, 0, interrupt); }
 }

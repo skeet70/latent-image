@@ -2,7 +2,7 @@
 //! controller and the watch's memory after each event. Events come in random order, and the lens also answers wrongly.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -621,6 +621,8 @@ fn compare(owned: &mut Guest, seed: u64, scenario: &Scenario) -> Result<Option<(
 struct Failure { seed: u64, step: usize, what: String, event: String, before: Vec<String> }
 #[derive(Default, Serialize)]
 struct Report {
+    /// The variables stock's functions read, and those that had one value in all runs.
+    read: usize, never_varied: Vec<String>,
     image4: String, watch: String, scenarios: usize, events: usize, effects: usize, callbacks: usize,
     /// Messages handled in each state, and answers by their number.
     handled: BTreeMap<String, usize>, answers: BTreeMap<String, usize>, keys: BTreeMap<String, usize>, questions: BTreeMap<String, usize>, supplies: usize,
@@ -640,9 +642,11 @@ fn report() -> Result<bool> {
     let watch = read(&PathBuf::from(watch))?;
     let owned_sections = sections(&watch, &WATCH)?;
     let mut report = Report { image4: sha256(&stock), watch: sha256(&watch), scenarios: SCENARIOS as usize, ..Report::default() };
+    let reads = Reads::default();
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
         let mut guest = Guest::open(&stock, None, None)?;
+        let _watched = reads.watch(&*guest.cpu, &WATCH)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, Some(&owned_sections), None)?;
         owned.state.get_mut().traced = true;
@@ -682,6 +686,7 @@ fn report() -> Result<bool> {
     let code: Vec<(u32, u32)> = owned_sections.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
     (report.executed, report.words) = (executed.len(), code.len());
     report.unexecuted = code.iter().map(|(address, _)| *address).filter(|address| !executed.contains(address)).collect();
+    (report.read, report.never_varied) = reads.never_varied();
     report.passed = report.failures.is_empty();
     if report.passed {
         let turned: Vec<Mutation> = code.iter().filter(|(address, _)| !executed.contains(address)).map(|(address, word)| Mutation { address: *address, word: word ^ 0x0101_0101 }).collect();

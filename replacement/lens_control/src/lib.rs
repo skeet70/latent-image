@@ -2,6 +2,7 @@
 #![cfg_attr(target_arch = "arm", no_std)]
 #![cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 
+mod distance;
 mod drive;
 mod memory;
 mod reading;

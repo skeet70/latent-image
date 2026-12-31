@@ -1,5 +1,5 @@
 use crate::attention::{Edge, Waits as WaitsFor};
-use crate::driver::{Answer, Board, Check, Commands, PageLength, Refused, Registers, Source, States, Steps, Wait, Words, MARKER};
+use crate::driver::{Answer, Board, Check, Commands, Memory as DriverMemory, PageLength, Refused, Registers, Source, States, Steps, Wait, Words, MARKER};
 use crate::frame::{CommandWord, PageId};
 use crate::link::{Header, Key, LensVersion, Link, LinkStates, LinkSteps, Memory, Ring, Services, Status, Task};
 use crate::reply::Request;
@@ -67,13 +67,11 @@ extern "C" {
     fn xm1_lens_timer_close(handle: u32) -> i32;
 }
 
-fn memory() -> Memory {
-    unsafe {
-        Memory { task: &xm1_lens_task_memory, ring: &xm1_lens_ring, states: &xm1_lens_link_states, steps: &xm1_lens_link_steps, registers: &xm1_lens_registers,
-            commands: &xm1_lens_commands, driver_states: &xm1_lens_driver_states, driver_steps: &xm1_lens_driver_steps, words: &xm1_lens_words }
-    }
-}
-fn link(camera: &mut Camera) -> Link<'_, Camera> { Link { memory: memory(), services: camera } }
+static MEMORY: Memory = unsafe {
+    Memory { task: &xm1_lens_task_memory, ring: &xm1_lens_ring, states: &xm1_lens_link_states, steps: &xm1_lens_link_steps,
+        driver: DriverMemory { registers: &xm1_lens_registers, commands: &xm1_lens_commands, states: &xm1_lens_driver_states, steps: &xm1_lens_driver_steps, words: &xm1_lens_words } }
+};
+fn link(camera: &mut Camera) -> Link<'_, Camera> { Link { memory: &MEMORY, services: camera } }
 
 fn load(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
 fn store(address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value) } }
@@ -177,14 +175,14 @@ impl Services for Camera {
     fn release_interrupt(&mut self, interrupt: u32) { unsafe { xm1_lens_release_interrupt(interrupt) }; }
 }
 
-unsafe extern "C" fn exchanged() { memory().driver(&mut Camera).exchanged(); }
-unsafe extern "C" fn waited() { memory().driver(&mut Camera).waited(); }
-unsafe extern "C" fn fell() { memory().task.attention.interrupted(&mut Camera, false); }
-unsafe extern "C" fn rose() { memory().task.attention.interrupted(&mut Camera, true); }
+unsafe extern "C" fn exchanged() { MEMORY.driver(&mut Camera).exchanged(); }
+unsafe extern "C" fn waited() { MEMORY.driver(&mut Camera).waited(); }
+unsafe extern "C" fn fell() { MEMORY.task.attention.interrupted(&mut Camera, false); }
+unsafe extern "C" fn rose() { MEMORY.task.attention.interrupted(&mut Camera, true); }
 
 #[no_mangle]
 unsafe extern "C" fn xm1_lens_link_task() -> ! {
-    let task = memory().task;
+    let task = MEMORY.task;
     let header = task.message.address() as *mut Header;
     let payload = task.payload[0].address() as u32;
     unsafe { (&raw mut (*header).payload).write_volatile(payload) };
@@ -193,15 +191,15 @@ unsafe extern "C" fn xm1_lens_link_task() -> ! {
     }
 }
 #[no_mangle]
-extern "C" fn xm1_lens_hold_pin(held: u32) { memory().task.attention.hold(&mut Camera, held != 0); }
+extern "C" fn xm1_lens_hold_pin(held: u32) { MEMORY.task.attention.hold(&mut Camera, held != 0); }
 #[no_mangle]
 extern "C" fn xm1_lens_wait_for_edge(edge: u32, callback: Callback) {
     let edge = match edge { 0 => Edge::Falling, 2 => Edge::SecondRising, _ => Edge::Rising };
-    memory().task.attention.wait(&mut Camera, edge, callback, WaitsFor::Once);
+    MEMORY.task.attention.wait(&mut Camera, edge, callback, WaitsFor::Once);
 }
 #[no_mangle]
 extern "C" fn xm1_lens_watch_edges(edge: u32, callback: Callback) {
-    memory().task.attention.wait(&mut Camera, if edge == 0 { Edge::Falling } else { Edge::Rising }, callback, WaitsFor::Each);
+    MEMORY.task.attention.wait(&mut Camera, if edge == 0 { Edge::Falling } else { Edge::Rising }, callback, WaitsFor::Each);
 }
 #[no_mangle]
 extern "C" fn xm1_lens_use_tables() { link(&mut Camera).use_lens_tables(); }

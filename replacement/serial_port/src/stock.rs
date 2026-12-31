@@ -113,21 +113,20 @@ mod exchange {
     impl Exchanges for Camera {
         fn dma_program(&mut self, channel: &Word, transfer: &Transfer) -> DmaStatus { DmaStatus(unsafe { xm1_serial_dma_program(channel.get(), transfer) }) }
         fn dma_start(&mut self, kind: DmaKind, channel: &Word) -> DmaStatus {
-            let completion = match kind {
-                DmaKind::Transmit => Completion { channel: 2, handler: None },
-                DmaKind::Receive => Completion { channel: 3, handler: Some(ended) },
-            };
-            DmaStatus(unsafe { xm1_serial_dma_start(channel.get(), &completion) })
+            static TRANSMITTED: Completion = Completion { channel: 2, handler: None };
+            static RECEIVED: Completion = Completion { channel: 3, handler: Some(ended) };
+            let completion = match kind { DmaKind::Transmit => &TRANSMITTED, DmaKind::Receive => &RECEIVED };
+            DmaStatus(unsafe { xm1_serial_dma_start(channel.get(), completion) })
         }
         fn dma_finish(&mut self, channel: &Word) { unsafe { xm1_serial_dma_finish(channel.get()) }; }
-        fn call(&mut self, end: End) {
-            // SAFETY: `xm1_serial_exchange`'s caller gave a function without arguments.
-            let end: extern "C" fn() = unsafe { core::mem::transmute(end.0) };
-            end()
-        }
     }
 
-    unsafe extern "C" fn ended() { table().end_exchange(&mut Camera); }
+    unsafe extern "C" fn ended() {
+        let Some(End(end)) = table().end_exchange(&mut Camera) else { return };
+        // SAFETY: `xm1_serial_exchange`'s caller gave a function without arguments.
+        let end: extern "C" fn() = unsafe { core::mem::transmute(end) };
+        end()
+    }
 
     /// # Safety
     ///

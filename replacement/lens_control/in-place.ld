@@ -60,6 +60,12 @@ xm1_lens_finish = 0x76d5e0;
 xm1_lens_keep_place = 0x768040;
 xm1_lens_aim = 0x766fc4;
 xm1_lens_same_lens = 0x744ce0;
+xm1_lens_distance_job = 0x95de10;
+xm1_lens_along = 0x95b39c;
+xm1_lens_goes_alone = 0x767c10;
+xm1_lens_move_aperture = 0x76d884;
+xm1_lens_end_request = 0x76736c;
+xm1_lens_forget_wait = 0x767200;
 xm1_lens_way = 0x76dad4;
 xm1_lens_place_for_scale = 0x74a76c;
 xm1_lens_wanted_place = 0x7670c0;
@@ -77,6 +83,11 @@ xm1_lens_kept_lens = 0x942bd0;
 
 MEMORY
 {
+  BY_DISTANCE (rx) : ORIGIN = 0x75f078, LENGTH = 0x75f1e4 - 0x75f078
+  DISTANCE (rx) : ORIGIN = 0x762888, LENGTH = 0x76311c - 0x762888
+  ALONG_EVENT (rx) : ORIGIN = 0x766228, LENGTH = 0x76631c - 0x766228
+  FORGET_ALONG (rx) : ORIGIN = 0x76631c, LENGTH = 0x766340 - 0x76631c
+  ALONG (rx) : ORIGIN = 0x766340, LENGTH = 0x766494 - 0x766340
   START_NEW (rx) : ORIGIN = 0x75f680, LENGTH = 0x75f728 - 0x75f680
   START_AGAIN (rx) : ORIGIN = 0x75f728, LENGTH = 0x75f7a8 - 0x75f728
   START (rx) : ORIGIN = 0x764720, LENGTH = 0x764a24 - 0x764720
@@ -145,6 +156,11 @@ MEMORY
 
 SECTIONS
 {
+  .by_distance : { KEEP(*(.text.xm1_lens_by_distance)) *(.text._RN*13announce_drive*) } > BY_DISTANCE
+  .distance : { *(.text._RN*14distance_event*) *(.text._RN*9end_drive*) *(.text._RN*9end_along*) *(.text._RN*8distance*) *(.text._RN*4hold*) } > DISTANCE
+  .along_event : { KEEP(*(.text.xm1_lens_along_event)) } > ALONG_EVENT
+  .forget_along : { KEEP(*(.text.xm1_lens_forget_along)) } > FORGET_ALONG
+  .along : { *(.text._RN*11along_event*) } > ALONG
   .start_new : { KEEP(*(.text.xm1_lens_start_new)) *(.text._RN*7reading*5began*) } > START_NEW
   .start_again : { KEEP(*(.text.xm1_lens_start_again)) *(.text._RN*13started_again*) *(.text._RN*9over_with*) } > START_AGAIN
   .start : { *(.text._RN*11start_event*) *(.text._RN*9place_now*) } > START
@@ -213,6 +229,9 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
+ASSERT(xm1_lens_by_distance == 0x75f078, "by_distance moved")
+ASSERT(xm1_lens_along_event == 0x766228, "along_event moved")
+ASSERT(xm1_lens_forget_along == 0x76631c, "forget_along moved")
 ASSERT(xm1_lens_start_new == 0x75f680, "start_new moved")
 ASSERT(xm1_lens_start_again == 0x75f728, "start_again moved")
 ASSERT(xm1_lens_same_76a1d8 == 0x76a1d8, "same_76a1d8 moved")

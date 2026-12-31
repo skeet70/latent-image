@@ -1,7 +1,7 @@
 //! What the replays of owned drivers against stock share: guest words, a link's sections and one-word faults.
 use crate::files::read;
-use fujimod_emulator_cpu::{Cpu, Register};
-use std::path::Path;
+use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Register, arm};
+use std::{collections::BTreeMap, ffi::c_void, path::Path, sync::Mutex};
 
 type Result<T, E = String> = std::result::Result<T, E>;
 pub const UNDEFINED: u32 = 0xe7f0def0;
@@ -38,6 +38,49 @@ pub fn on_threads<T: Send>(count: usize, run: impl Fn(usize) -> T + Sync) -> Vec
     });
     done.sort_by_key(|(index, _)| *index);
     done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Stock's variables: RAM after its tables.
+const VARIABLES: std::ops::Range<u32> = 0x82_0000..0x100_0000;
+/// The first value of each address and whether another one came.
+type Values = BTreeMap<u32, (u32, bool)>;
+
+/// The variables that functions of stock's read in all runs. One that always had the same value may decide a branch no run took.
+#[derive(Default)]
+pub struct Reads(Mutex<Values>);
+/// Adds what one guest read when it is dropped. It has to live until the guest's last run.
+pub struct Watched<'a> { reads: &'a Reads, cpu: *const dyn Cpu, code: &'a [(u32, u32)], values: Values }
+impl Reads {
+    pub fn watch<'a>(&'a self, cpu: &(dyn Cpu + 'static), code: &'a [(u32, u32)]) -> Result<Box<Watched<'a>>> {
+        let mut watched = Box::new(Watched { reads: self, cpu, code, values: Values::new() });
+        unsafe { cpu.install_hook(Hook::Memory { callback: noted, data: (&raw mut *watched).cast(), read: true, write: false, range: HookRange::All })? };
+        Ok(watched)
+    }
+    /// How many variables were read, and those with one value.
+    pub fn never_varied(&self) -> (usize, Vec<String>) {
+        let values = self.0.lock().unwrap();
+        (values.len(), values.iter().filter(|(_, (_, varied))| !varied).map(|(at, (value, _))| format!("{at:x} is {value:x}")).collect())
+    }
+}
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        let mut all = self.reads.0.lock().unwrap();
+        for (at, (value, varied)) in std::mem::take(&mut self.values) {
+            let seen = all.entry(at).or_insert((value, false));
+            seen.1 |= varied || seen.0 != value;
+        }
+    }
+}
+unsafe fn noted(_: Access, address: u64, size: i32, _: i64, data: *mut c_void) {
+    let watched = unsafe { &mut *data.cast::<Watched<'_>>() };
+    let cpu = unsafe { &*watched.cpu };
+    let address = address as u32 & 0x3fff_ffff;
+    if !VARIABLES.contains(&address) || !get(cpu, arm::PC).is_ok_and(|pc| watched.code.iter().any(|(start, end)| (*start..*end).contains(&pc))) { return; }
+    let mut bytes = [0; 4];
+    if cpu.read_memory(u64::from(address), &mut bytes[..size.clamp(1, 4) as usize]).is_err() { return; }
+    let value = u32::from_le_bytes(bytes);
+    let seen = watched.values.entry(address).or_insert((value, false));
+    seen.1 |= seen.0 != value;
 }
 
 /// The word with its conditional branch inverted, or its store or call dropped.

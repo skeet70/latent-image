@@ -4,12 +4,12 @@
 //! profile and answers, the words on the wire to repeat and the memory to end in.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::{Cell, UnsafeCell}, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "lens-pair-replay IMAGE4 LINK_ELF WATCH_ELF DATA_ELF REQUESTS_ELF CONTROL_ELF CAPTURE OUTPUT_JSON";
+const USAGE: &str = "lens-pair-replay IMAGE4 LINK_ELF WATCH_ELF DATA_ELF REQUESTS_ELF CONTROL_ELF CAPTURE OUTPUT_JSON [SWITCH_OFF_JSON]";
 
 const IMAGE4: u32 = 0x61c400;
 const LINK: [(u32, u32); 3] = [(0x6b7e38, 0x6b92cc), (0x6b93a4, 0x6b9f30), (0x6bda74, 0x6bf944)];
@@ -19,12 +19,21 @@ const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c
 const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
     (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
     (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
-const CONTROL: [(u32, u32); 5] = [(0x75f680, 0x75f7a8), (0x764720, 0x764a24), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const CONTROL: [(u32, u32); 8] = [(0x75f078, 0x75f1e4), (0x762888, 0x76311c), (0x766228, 0x766494), (0x75f680, 0x75f7a8), (0x764720, 0x764a24), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const OWNED: [&[(u32, u32)]; 5] = [&LINK, &WATCH, &LOAD, &REQUESTS, &CONTROL];
 /// Stock's lens service, whose functions take the lens's answers, up to the end of lens control's part.
 const ANSWERED: (u32, u32) = (0x743000, 0x76ceb4);
 const CONTROL_STACK: u32 = 0x6002c000;
 const RUNTIME: u32 = 0x942ab0;
+/// The states of the machines, the one of a start the ninth.
+const MACHINES: u32 = 0x957060;
+const START_NEW: u32 = 0x75f680;
+const START_AGAIN: u32 = 0x75f728;
+/// The machine of request `0x420b`, and what the request gave: its asker, the distance, the approach and three words more.
+const BY_DISTANCE: u32 = 0x75f078;
+const DISTANCE_JOB: u32 = 0x95de10;
+const JOBS: (u32, usize) = (0x95dc24, 0x5ac);
+const ALONG: u32 = 0x95b39c;
 const ANSWERS: u32 = 0x95b304;
 const APERTURE_KIND: u32 = 0x829d10;
 const MOVEMENTS: u32 = 0x9160c8;
@@ -81,6 +90,8 @@ const COMMAND_SENT: u32 = 0x95d404;
 const COMMAND_BEFORE: u32 = 0x95d408;
 const EXPECTED_SEQUENCE: u32 = 0x95d450;
 const RING_COUNT: u32 = 0x9738c0;
+const COMMANDS_WAITING: u32 = 0x95b2fc;
+const MOST_WAITING: u32 = 18;
 const LOADING: u32 = 0x956774;
 const DIRECTORY: u32 = 0x919b40;
 const DIRECTORY_BYTES: usize = 0xa08;
@@ -89,7 +100,7 @@ const RECEIVED: u32 = 0x4096_d820;
 const BUFFER: usize = 0x820;
 
 /// What must be equal after each event, with the bits stock leaves to chance or fills with its own functions' addresses.
-const MEMORY: [(u32, usize); 24] = [(RUNTIME, 0x150), (ANSWERS, 0x98), (0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
+const MEMORY: [(u32, usize); 25] = [(MACHINES, 0x24), (RUNTIME, 0x150), (ANSWERS, 0x98), (0x91a548, 0x174), (0x9737b8, 0x10c), (LINK_STATE, 0x10), (0x957a1c, 0x84), (0x95d3c0, 0xa0), (0x955dd0, 0x10), (0x95b254, 0xac), (0x96c804, 0x204), (0x919a34, 0x108),
     (WATCH_STATE, 0x408), (PUBLIC, 0x28), (0x8e1f5c, 0x98), (DESCRIPTION, 0x80), (0x95ca68, 0x80), (0x93ade8, 0x10), (0x955970, 0x54), (BOOT_POWER, 4),
     (LOADING + 0xc, 0xc), (LOADING + 0x1c, 8), (LOADING + 0x30, 4), (LOADING + 0x3c, 0x84), (DIRECTORY, DIRECTORY_BYTES)];
 ///
@@ -121,6 +132,7 @@ const STABILIZER: u32 = 0x6b7850;
 const SLEEP: u32 = 0x7240c8;
 const WAKE: u32 = 0x724144;
 const WAIT: u32 = 0x7243a8;
+const WAIT_FOR_REST: u32 = 0x724480;
 const FORGET: u32 = 0x724638;
 const LOG: u32 = 0x726658;
 const REFRESH: u32 = 0x72c844;
@@ -143,13 +155,30 @@ const TIMER_START: u32 = 0x64fd68;
 const TIMER_STOP: u32 = 0x652b90;
 const RESET_PORTS: u32 = 0x6568ec;
 /// Stock's messages to its log, and the reset of all ports. Ours makes neither.
-const UNCOUNTED: [u32; 4] = [0x6b92cc, 0x6bde9c, 0x6be7c8, RESET_PORTS];
-const SERVICES: [u32; 41] = [MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
+const UNCOUNTED: [u32; 5] = [0x6b92cc, 0x6bde9c, 0x6be7c8, RESET_PORTS, EVENT_LOG];
+/// Of the image below stock's main one, which is not loaded: a call into it anywhere else ends the run.
+const EVENT_LOG: u32 = 0x42188;
+const NOT_LOADED: (u32, u32) = (0x40000, 0x44000);
+/// Two of the kernel's calls on a semaphore, by its number.
+const SEMAPHORES: [u32; 2] = [0x724b68, 0x724c00];
+const SERVICES: [u32; 44] = [WAIT_FOR_REST, SEMAPHORES[0], SEMAPHORES[1], MASK, UNMASK, COPY, ENTER, LEAVE, CURRENT_TASK, DELAY, NOTIFY, OPEN_QUEUE, SEND, RECEIVE, START_TASK, ERROR_EVENT, KEY, SETTING, TICKS_START, TICKS_CANCEL, REGISTER, RELEASE,
     STABILIZER, SLEEP, WAKE, WAIT, FORGET, LOG, REFRESH, PREPARE, READ_DEFAULT, READ_STORED, READ_DIRECTORY, NAMED, LEVEL, PORT_OPEN, PORT_CLOSE, PORT_START, PORT_STOP, PORT_EXCHANGE, TIMER_OPEN, TIMER_CLOSE, TIMER_START, TIMER_STOP];
 const TOKEN: u32 = 0x53;
 const PORT: u32 = 0x7001;
 const TIMER: u32 = 0x7002;
 const PINS: u32 = 0xfff89000;
+const HOLD: u32 = 0xfff88000;
+/// The fault path: its tick of core 0, stock's code behind it, its state, and lens control's word there.
+const TICK_ENTRY: u32 = 0xb28604;
+const TICK_REST: u32 = 0xb2a040;
+const OFF_STATE: u32 = 0x40b20fc0;
+const OFF_LOG: u32 = 0x40b20cc0;
+const DEADLINE: u32 = OFF_STATE + 4;
+const TICK: u32 = 0x400c0800;
+/// Stock's words the path reads of motors, a shot and a switch-off.
+const FAR_WORDS: (u32, usize) = (0x1500000, 0x200000);
+/// Stock's lens stop from the supply to the last pin.
+const LENS_STOP: (u32, u32) = (0x6c1f80, 0x6c203c);
 const INTERRUPTS: u32 = 0xfffb3000;
 const REMOVAL: u32 = 0x78;
 
@@ -262,7 +291,10 @@ struct State {
     /// The same for lens control, which goes on as soon as an event is there.
     control_waits: Option<u32>,
     control_events: u32,
-    own_timers: BTreeSet<u32>,
+    /// Milliseconds and the function to call.
+    own_timers: BTreeMap<u32, [u32; 2]>,
+    /// The deadline word when a focus drive goes to the link.
+    armed: Vec<u32>,
     directory: Vec<u8>,
     kept: Option<Vec<u8>>,
     created: u32,
@@ -315,6 +347,8 @@ unsafe fn load(offset: u64, size: u32, data: *mut c_void) -> u64 {
         0xfff89094 => state.world.inputs[1],
         0xfff89354 => state.world.inputs[2],
         0xfffb3040 => u32::from(state.world.fell) << 15,
+        // Every bit set, for a comparison of stores that keep what was read.
+        _ if state.world.noise == 0 => u32::MAX,
         _ => {
             let mut noise = Random(state.world.noise | 1);
             let value = noise.next() as u32;
@@ -392,15 +426,15 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         MASK if of_control => { if std::mem::replace(&mut state.masked, true) { return Err("masks twice".into()); } return answer(TOKEN); }
         UNMASK if of_control => { if !std::mem::replace(&mut state.masked, false) { return Err("unmasks without a mask".into()); } return Ok(()); }
         TICKS_START if of_control => {
-            let handle = (0xa000..).find(|handle| !state.own_timers.contains(handle)).ok_or("no timer left")?;
-            state.own_timers.insert(handle);
+            let handle = (0xa000..).find(|handle| !state.own_timers.contains_key(handle)).ok_or("no timer left")?;
+            state.own_timers.insert(handle, [argument(0)?, argument(2)?]);
             put(cpu, argument(3)?, &[handle])?;
             return answer(0);
         }
-        TICKS_CANCEL if of_control => { if !state.own_timers.remove(&argument(0)?) { return Err("cancels no timer".into()); } return answer(0); }
+        TICKS_CANCEL if of_control => { if state.own_timers.remove(&argument(0)?).is_none() { return Err("cancels no timer".into()); } return answer(0); }
         NOTIFY if argument(0)? == OTHER_TASK => { state.control_events |= argument(1)?; return answer(0); }
         FORGET if state.running == OTHER_TASK => { state.control_events = 0; return answer(0); }
-        WAIT if state.running == OTHER_TASK => {
+        WAIT | WAIT_FOR_REST if state.running == OTHER_TASK => {
             state.control_waits = Some(argument(0)?);
             state.tasks.insert(OTHER_TASK, arm::CORE.iter().map(|register| get(cpu, *register)).collect::<Result<_>>()?);
             state.finished = true;
@@ -457,13 +491,14 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         SEND => {
             let task = argument(0)?;
             let header = words(cpu, argument(1)?, 12)?;
-            if !matches!(task, LINK_TASK | WATCH_TASK | LOAD_TASK | OTHER_TASK) || header[0] >> 24 != task || header[1] > 0x30 { return Err(format!("posts {header:x?} to {task:#x}")); }
+            if header[0] >> 24 != task || header[1] > 0x30 { return Err(format!("posts {header:x?} to {task:#x}")); }
             let (request, sender) = (header[0] as u16, (header[0] >> 16) as u8);
             let payload = if header[1] == 0 { Vec::new() } else { bytes(cpu, header[2], header[1] as usize)? };
             let shown: Vec<u32> = payload.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
             let payload_words = said(request, &shown).into_iter().map(|word| state.named(word)).collect();
             state.effects.push(Effect::Post { task, request, sender, payload: payload_words });
             state.queues.entry(task).or_default().push_back(Queued { request, sender, payload });
+            if request == 0x721d { state.armed.push(words(cpu, DEADLINE, 4)?[0]); }
             return answer(0);
         }
         PORT_EXCHANGE => {
@@ -500,6 +535,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         PREPARE => 1,
         REFRESH => 0,
         PORT_START | KEY | ERROR_EVENT | NOTIFY => 2,
+        _ if SEMAPHORES.contains(&pc) => 1,
         PORT_CLOSE | PORT_STOP | TIMER_CLOSE | TIMER_STOP | RELEASE | DELAY | TICKS_CANCEL => 1,
         STABILIZER | NAMED => 0,
         _ => return Err(format!("calls {pc:#x}")),
@@ -523,16 +559,18 @@ impl Guest {
         for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
         cpu.map_zeroed(u64::from(BANK), BANK_BYTES, 7)?;
+        cpu.map_zeroed(u64::from(FAR_WORDS.0), FAR_WORDS.1, 7)?;
         let world = World { inputs: [0; 3], fell: false, stored: true, noise: 1 };
         let state = Box::new(UnsafeCell::new(State { settings: Settings::default(), world, running: 0, delivers: false, queues: BTreeMap::new(), tasks: BTreeMap::new(), functions: Vec::new(), handles: BTreeMap::new(),
-            next_handle: 0x9000, waits: None, events: 0, control_waits: None, control_events: 0, own_timers: BTreeSet::new(), directory: Vec::new(), kept: None, created: 0, exchanged: 0, waited: 0, locked: 0, masked: false, effects: Vec::new(), finished: false, traced: false, executed: BTreeSet::new(), failure: None }));
-        let mut contexts: Vec<Box<Context>> = [0, PINS, INTERRUPTS].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
+            next_handle: 0x9000, waits: None, events: 0, control_waits: None, control_events: 0, own_timers: BTreeMap::new(), armed: Vec::new(), directory: Vec::new(), kept: None, created: 0, exchanged: 0, waited: 0, locked: 0, masked: false, effects: Vec::new(), finished: false, traced: false, executed: BTreeSet::new(), failure: None }));
+        let mut contexts: Vec<Box<Context>> = [0, PINS, INTERRUPTS, HOLD].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         cpu.write_memory(u64::from(IMAGE4), stock)?;
+        put(&*cpu, NOT_LOADED.0, &vec![UNDEFINED; ((NOT_LOADED.1 - NOT_LOADED.0) / 4) as usize])?;
         if let Some(sections) = owned {
             for (start, end) in OWNED.concat() { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
             for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
         }
-        let logs = if owned.is_some() { vec![UNCOUNTED[0], RESET_PORTS] } else { UNCOUNTED.to_vec() };
+        let logs = if owned.is_some() { vec![UNCOUNTED[0], RESET_PORTS, EVENT_LOG] } else { UNCOUNTED.to_vec() };
         for context in &mut contexts {
             let data = (&raw mut **context).cast();
             if context.base != 0 { unsafe { cpu.map_mmio(u64::from(context.base), 0x1000, Mmio { read: load, write: store, data })? }; continue; }
@@ -554,7 +592,7 @@ impl Guest {
     /// Both tasks run up to their first wait.
     fn boot(&mut self, start: &Start) -> Result<Seen> {
         for (address, bytes) in MEMORY { put(&*self.cpu, address, &vec![0; bytes / 4])?; }
-        for (address, bytes) in [(MOVEMENTS, 0x28), (APERTURE_KIND, 4), (0x914e00, 0x100)] { put(&*self.cpu, address, &vec![0; bytes / 4])?; }
+        for (address, bytes) in [(MOVEMENTS, 0x28), (APERTURE_KIND, 4), (0x914e00, 0x100), JOBS, (ALONG, 4)] { put(&*self.cpu, address, &vec![0; bytes / 4])?; }
         put(&*self.cpu, LINK_STATE, &[1])?;
         put(&*self.cpu, BOOT_POWER, &[u32::from(start.powered)])?;
         put(&*self.cpu, BANK_POINTER, &[BANK])?;
@@ -610,7 +648,7 @@ impl Guest {
         let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(MOST_INSTRUCTIONS) });
         let state = self.state.get_mut();
         if let Some(failure) = state.failure.take() { return Err(failure); }
-        exit.map_err(|error| error.to_string())?;
+        if let Err(error) = exit { return Err(format!("{error}, last called from {:#x}", get(cpu, arm::CORE[14])?)); }
         if !state.finished { return Err(format!("stops at {:#x}", get(cpu, arm::PC)?)); }
         if state.locked != 0 || state.masked { return Err("ends inside a critical section".into()); }
         Ok(())
@@ -679,6 +717,7 @@ impl Guest {
             }
             Event::Control { entry, arguments } => {
                 put(&*self.cpu, CONTROL_STACK, &arguments[4..])?;
+                if (*entry, arguments[0]) == (BY_DISTANCE, 0xb) { put(&*self.cpu, DISTANCE_JOB, &arguments[1..])?; }
                 self.run(*entry, &arguments[..4], CONTROL_STACK, OTHER_TASK)?;
             }
             Event::Request { request, payload } => {
@@ -843,6 +882,11 @@ fn commands(random: &mut Random, room: u32) -> Option<Event> {
     Some(Event::Request { request, payload })
 }
 
+/// Where stock sends the focus of a start, and the travel. Ours stops at the travel's ends, and stays without a travel.
+fn sent_beyond(stock: &mut Guest, seen: &Seen) -> Result<bool> {
+    let Some(target) = seen.effects.iter().find_map(|effect| match effect { Effect::Post { request: 0x721d, payload, .. } => payload.get(4).map(|word| (word >> 16) as i16), _ => None }) else { return Ok(false) };
+    Ok(!stock.travel()?.is_some_and(|[low, high]| (low..=high).contains(&target)))
+}
 /// Orders whose way ours changes stay out: a target beyond the travel, and a movement that needs the pin before the last
 /// one is over.
 fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<Event>> {
@@ -851,7 +895,16 @@ fn control(random: &mut Random, stock: &mut Guest, calm: bool) -> Result<Option<
     let asker = callback(MOVED + random.below(4) as u32);
     let given = |arguments: &[u32]| { let mut all = [0; 8]; all[..arguments.len()].copy_from_slice(arguments); all };
     let (side, class) = (random.below(3) as u32, random.below(0x18) as u32);
-    let (entry, arguments) = match random.below(16) {
+    let started = [stock.word(MACHINES + 16)? & 0xffff, stock.word(MACHINES + 16)? >> 16];
+    let wanted = random.below(0x21) as u32;
+    let by_distance = stock.word(MACHINES + 4)? >> 16;
+    let (entry, arguments) = match random.below(26) {
+        22 | 23 if free && by_distance == 0 => (BY_DISTANCE, [0xb, asker, random.below(0x80) as u32, random.below(3) as u32, 1, side, class, random.below(4) as u32]),
+        24 if free && by_distance != 0 => (BY_DISTANCE, given(&[0x33])),
+        25 if by_distance != 0 => (BY_DISTANCE, given(&[random.pick(&[0x5c, 0x46, 0x39, 0x45])])),
+        16 | 17 if free && started == [0; 2] => if random.one_in(3) { (START_AGAIN, given(&[3, wanted])) } else { (START_NEW, given(&[2, wanted])) },
+        18..=20 if free && started != [0; 2] => if started[0] != 0 { (START_NEW, given(&[if started[0] == 1 { 0x4c } else { 0x33 }, wanted])) } else { (START_AGAIN, given(&[0x4c, wanted])) },
+        21 if free => (random.pick(&[START_NEW, START_AGAIN]), given(&[random.pick(&[2, 3, 0x4c, 0x33, 0x20]), wanted])),
         kind @ 0..=4 if free => {
             let Some([low, high]) = stock.travel()? else { return Ok(None) };
             let target = i32::from(low) + random.below((i32::from(high) - i32::from(low)) as u64 + 1) as i32;
@@ -987,9 +1040,16 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         };
         let Some(event) = event else { idle += 1; continue };
         idle = 0;
+        // Without room in the queue to the lens ours refuses commands whole, and stock loses some.
+        if matches!(event, Event::Task(LINK_TASK)) && stock.word(LINK_STATE)? == 2 {
+            let waiting = stock.word(COMMANDS_WAITING)?;
+            let count = stock.state.get_mut().queues.get(&LINK_TASK).and_then(VecDeque::front).filter(|message| message.payload.len() == 0x30).map(|message| u32::from(message.payload[0x2c]));
+            if count.is_some_and(|count| waiting + count + 1 > MOST_WAITING) { break; }
+        }
         let step = (event, world);
         let seen = stock.step(&step).map_err(|error| format!("{error} at step {} {:x?}", steps.len(), step.0))?;
         if overwritten(&seen.effects) || unbounded(stock, &seen.effects)? { break; }
+        if sent_beyond(stock, &seen)? { break; }
         under.note(&seen.effects);
         steps.push((step, seen));
     }
@@ -1042,7 +1102,7 @@ enum Load { Idle, Ready, Pausing, Expirable }
 struct Recorded { from: Source, prepared: Vec<u32>, profile_like_the_capture: bool, steps: usize, wire_words: usize, recorded_words: usize, recorded_words_found_at: Option<usize>, memory_unlike_the_capture: Vec<String>, watch_state: u32, driven: Vec<u32>, difference: Option<(usize, String)> }
 
 /// The camera of the capture attaches its lens and polls it: tasks first, then the wire, and a tick only when nothing else is under way.
-fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: Source) -> Result<Recorded> {
+fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: Source) -> Result<(Recorded, Scenario)> {
     let mut random = Random(1);
     let recorded_words = capture.words()?;
     let said = |command: u32| recorded_words.iter().find(|word| **word & (NUMBER | 0x8000) == command && **word >> 16 != 0).map(|word| (word >> 16) as u16).ok_or(format!("the capture answers no {command:#x}"));
@@ -1059,7 +1119,7 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: S
     let (mut ordered, mut ticks) = (false, 0);
     let mut closing: VecDeque<Event> = if from != Source::Driven { VecDeque::new() } else {
         let call = |entry: u32, given: &[u32]| { let mut arguments = [0; 8]; arguments[..given.len()].copy_from_slice(given); Event::Control { entry, arguments } };
-        [call(0x76aab8, &[]), call(0x76b2d8, &[0]), call(0x76be84, &[]), call(0x76cbf0, &[callback(MOVED), 40, 0, 0, 0, 5, 1]), call(0x76bfb0, &[]), call(0x76b564, &[callback(MOVED), 25, 1, 0x200, 0, 1, 5, 1]), call(0x76c068, &[1, 0, 2]),
+        [call(0x76aab8, &[]), call(0x76b2d8, &[0]), call(START_NEW, &[2, 0]), call(START_NEW, &[0x4c, 0]), call(START_NEW, &[0x33, 0]), call(0x76be84, &[]), call(0x76cbf0, &[callback(MOVED), 40, 0, 0, 0, 5, 1]), call(0x76bfb0, &[]), call(0x76b564, &[callback(MOVED), 25, 1, 0x200, 0, 1, 5, 1]), call(0x76c068, &[1, 0, 2]),
             call(0x76c51c, &[callback(MOVED + 1), 0x25, 0, 0, 1, 4]), call(0x76c188, &[])].into()
     };
     let world = World { inputs: FITTING, fell: false, stored: true, noise: 1 };
@@ -1124,29 +1184,129 @@ fn recorded(stock: &mut Guest, owned: &mut Guest, capture: &Capture<'_>, from: S
     let profile_like_the_capture = bytes(&*stock.cpu, BANK + PROFILE, pages)? == capture.profile()?[..pages];
     let prepared = scenario.steps.iter().flat_map(|(_, seen)| &seen.effects).filter_map(|effect| match effect { Effect::Call { entry: PREPARE, arguments } => Some(arguments[0]), _ => None }).collect();
     let driven = scenario.steps.iter().flat_map(|(_, seen)| &seen.effects).filter_map(|effect| match effect {
-        Effect::Post { request: request @ (0x7218 | 0x721d | 0x7222 | 0x424c), .. } => Some(u32::from(*request)),
+        Effect::Post { request: request @ (0x7218 | 0x721d | 0x7222 | 0x424c | 0x4233), .. } => Some(u32::from(*request)),
         Effect::Callback { number: number @ MOVED.., .. } => Some(*number),
         _ => None,
     }).collect();
     let difference = compare(owned, &scenario)?;
-    Ok(Recorded { from, prepared, profile_like_the_capture, steps: scenario.steps.len(), wire_words: wire.len(), recorded_words: recorded_words.len(), recorded_words_found_at: found, memory_unlike_the_capture: unlike, watch_state: stock.word(WATCH_STATE)?, driven, difference })
+    let recorded = Recorded { from, prepared, profile_like_the_capture, steps: scenario.steps.len(), wire_words: wire.len(), recorded_words: recorded_words.len(), recorded_words_found_at: found, memory_unlike_the_capture: unlike, watch_state: stock.word(WATCH_STATE)?, driven, difference };
+    Ok((recorded, scenario))
+}
+
+/// The stores of stock's own lens stop. Those that set a level are its latches for the next start, and the path makes none.
+fn lens_stop(stock: &mut Guest) -> Result<Vec<Effect>> {
+    stock.state.get_mut().effects.clear();
+    stock.state.get_mut().world.noise = 0;
+    let cpu = &*stock.cpu;
+    /// `ldr pc, [pc, #-4]`.
+    const GO: u32 = 0xe51f_f004;
+    put(cpu, LENS_STOP.1, &[GO, END])?;
+    stock.run(LENS_STOP.0, &[0; 7], STACK, WATCH_TASK)?;
+    let level = |at: u32| at % 0x40 == 0;
+    Ok(stock.state.get_mut().effects.drain(..).filter(|effect| matches!(effect, Effect::Store(at, value) if !level(*at) || value & 0xffff == 0)).collect())
+}
+
+/// A lens that never lets go of pin 0.7 after a focus drive, lens control and the fault path in one guest. What it has to do
+/// is written here, beside the control that the lens does let go.
+#[derive(Serialize)]
+struct Deadline { begins: u32, lets_go: bool, armed: Vec<String>, cut_after: Option<u32>, cut: Vec<String>, not_done: Vec<&'static str> }
+fn deadline(stock: &mut Guest, owned: &mut Guest, path: &[(u32, u32)], scenario: &Scenario, begins: u32, lets_go: bool) -> Result<Deadline> {
+    const LIMIT: u32 = 300;
+    const ARMED: u32 = 1 << 31;
+    const EXPIRED: u32 = 1 << 30;
+    const TICKS: u32 = EXPIRED - 1;
+    const DRIVE: u32 = 0x76cbf0;
+    const RELEASED: u32 = 0x74;
+    let stop = lens_stop(stock)?;
+    owned.boot(&scenario.start)?;
+    for (address, word) in path { put(&*owned.cpu, *address, &[*word])?; }
+    put(&*owned.cpu, TICK_REST, &[RETURN])?;
+    put(&*owned.cpu, OFF_STATE, &[0; 16])?;
+    put(&*owned.cpu, OFF_LOG, &[0; 128])?;
+    owned.state.get_mut().armed.clear();
+    let mut now = begins;
+    let mut tick = |owned: &mut Guest| -> Result<Vec<Effect>> {
+        now = now.wrapping_add(1);
+        put(&*owned.cpu, TICK, &[now])?;
+        owned.state.get_mut().effects.clear();
+        owned.state.get_mut().world.noise = 0;
+        owned.run(TICK_ENTRY, &[0], STACK, 0)?;
+        Ok(owned.state.get_mut().effects.drain(..).filter(|effect| matches!(effect, Effect::Store(..))).collect())
+    };
+    let mut sources = BTreeMap::new();
+    let (mut stores, mut driven_at, mut due, mut exact) = (Vec::new(), None, 0, true);
+    put(&*owned.cpu, TICK, &[begins])?;
+    let mut passed = 0;
+    for (step, _) in &scenario.steps {
+        let drives = matches!(step.0, Event::Control { entry: DRIVE, .. });
+        if !lets_go && driven_at.is_some() && matches!(&step.0, Event::Handle(handle) if sources.get(handle) == Some(&RELEASED)) { break; }
+        let before = owned.state.get_mut().armed.len();
+        let seen = owned.step(step)?;
+        for effect in &seen.effects { if let Effect::Call { entry: REGISTER, arguments } = effect { sources.insert(arguments[2], arguments[0]); } }
+        exact &= owned.state.get_mut().armed[before..].iter().all(|word| *word == ARMED | begins.wrapping_add(passed + LIMIT) & TICKS);
+        if drives { (driven_at, due) = (Some(passed), passed + LIMIT); }
+        stores.extend(tick(owned)?);
+        passed += 1;
+    }
+    let armed: Vec<String> = owned.state.get_mut().armed.iter().map(|word| format!("{word:08x}")).collect();
+    let mut done = vec![("each focus drive arms its tick and 300 more before it goes to the link", exact && !armed.is_empty()), ("the path stores nothing before a deadline", stores.is_empty())];
+    let mut cut_after = None;
+    if lets_go {
+        for _ in 0..2 * LIMIT { stores.extend(tick(owned)?); }
+        done.push(("every movement ends, the word is 0 and the path stores nothing", armed.len() >= 3 && owned.word(DEADLINE)? == 0 && stores.is_empty()));
+    } else {
+        let word = owned.word(DEADLINE)?;
+        while passed < due + 20 {
+            let found = tick(owned)?;
+            passed += 1;
+            if !found.is_empty() && cut_after.is_none() { cut_after = Some(passed - (due - LIMIT)); }
+            stores.extend(found);
+        }
+        done.push(("the path stops the lens once, 300 ticks after the drive, with the stores of stock's own stop", cut_after == Some(LIMIT) && stores == stop && stop.len() == 14));
+        done.push(("the power hold is left alone", !stores.iter().any(|store| matches!(store, Effect::Store(at, _) if *at & !0xfff == HOLD))));
+        done.push(("the word stays, with the mark that it is over", word & ARMED != 0 && owned.word(DEADLINE)? == word | EXPIRED));
+        let timers: Vec<[u32; 2]> = owned.state.get_mut().own_timers.values().copied().collect();
+        let &[[3200, end]] = timers.as_slice() else { return Err(format!("lens control has the timers {timers:x?}")) };
+        let told = |effects: &[Effect], asker: u32| effects.iter().filter(|effect| matches!(effect, Effect::Callback { number, .. } if *number == asker)).count() == 1;
+        owned.state.get_mut().effects.clear();
+        owned.run(end, &[0, 0], STACK, 0)?;
+        done.push(("lens control lets the asker go", told(&owned.state.get_mut().effects, MOVED)));
+        owned.state.get_mut().effects.clear();
+        put(&*owned.cpu, CONTROL_STACK, &[0, 5, 1, 0])?;
+        owned.run(DRIVE, &[callback(MOVED + 2), 40, 0, 0], CONTROL_STACK, OTHER_TASK)?;
+        let effects = std::mem::take(&mut owned.state.get_mut().effects);
+        done.push(("the next drive is refused and its asker told at once", told(&effects, MOVED + 2) && !effects.iter().any(|effect| matches!(effect, Effect::Post { .. })) && owned.word(DEADLINE)? == word | EXPIRED));
+        let mut later = Vec::new();
+        for _ in 0..2 * LIMIT { later.extend(tick(owned)?); }
+        done.push(("nothing is stored after that", later.is_empty()));
+    }
+    let cut = stores.iter().map(|store| match store { Effect::Store(at, value) => format!("{at:08x}={value:08x}"), _ => String::new() }).collect();
+    Ok(Deadline { begins, lets_go, armed, cut_after, cut, not_done: done.into_iter().filter(|(_, done)| !done).map(|(what, _)| what).collect() })
+}
+/// The words an update of the fault path stores.
+fn switch_off(json: &[u8]) -> Result<Vec<(u32, u32)>> {
+    let json: serde_json::Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
+    let number = |word: &serde_json::Value, key: &str| word[key].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or(format!("a word without {key}"));
+    json["patches"].as_array().ok_or("no words")?.iter().map(|word| Ok((number(word, "address")?, number(word, "new")?))).filter(|word| !matches!(word, Ok((..0x61c400, _)))).collect()
 }
 
 #[derive(Serialize)]
 struct Failure { seed: u64, step: usize, what: String, event: String, before: Vec<String> }
 #[derive(Default, Serialize)]
 struct Report {
+    /// The variables stock's functions read, and those that had one value in all runs.
+    read: usize, never_varied: Vec<String>,
     image4: String, link: String, watch: String, load: String, asked_by: String, moved_by: String, scenarios: usize, events: usize, effects: usize, sent_words: usize, sent_pages: usize,
     /// Events by the watch's state after them, and the requests between the two units.
     states: BTreeMap<u32, usize>, requests: BTreeMap<String, usize>, attached: usize, dropped: usize, loads: BTreeMap<String, usize>, control: BTreeMap<String, usize>,
-    recorded: Vec<Recorded>, not_done: Vec<&'static str>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
+    recorded: Vec<Recorded>, deadline: Vec<Deadline>, not_done: Vec<&'static str>, failures: Vec<Failure>, executed: usize, faults: usize, missed: Vec<Mutation>, passed: bool,
 }
-const SCENARIOS: u64 = 600;
+const SCENARIOS: u64 = 640;
 const EVENTS: usize = 2500;
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [image4, link, watch, load, requests, control, captured, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let [image4, link, watch, load, requests, control, captured, output, path @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
     let stock = read(&PathBuf::from(image4))?;
     let [link, watch, load, requests, control] = [link, watch, load, requests, control].map(|path| read(&PathBuf::from(path)));
     let (link, watch, load, requests, control) = (link?, watch?, load?, requests?, control?);
@@ -1155,13 +1315,24 @@ fn report() -> Result<bool> {
 
     let ram = read(&PathBuf::from(captured))?;
     for from in [Source::Store, Source::Lens, Source::Driven] {
-        report.recorded.push(recorded(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &Capture { ram: &ram }, from)?);
+        let (recorded, scenario) = recorded(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &Capture { ram: &ram }, from)?;
+        report.recorded.push(recorded);
+        if let (Source::Driven, [path]) = (from, path) {
+            let path = switch_off(&read(&PathBuf::from(path))?)?;
+            // The second and third begin where the word's 30 bits and the tick's 32 run over.
+            for (begins, lets_go) in [1000, 0x3fff_fff0, 0xffff_fff0].into_iter().flat_map(|begins| [(begins, false), (begins, true)]) {
+                report.deadline.push(deadline(&mut Guest::open(&stock, None, None)?, &mut Guest::open(&stock, Some(&owned_sections), None)?, &path, &scenario, begins, lets_go)?);
+            }
+        }
     }
     drop(ram);
 
+    let (reads, replaced) = (Reads::default(), OWNED.concat());
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
-        let scenario = scenario(&mut Guest::open(&stock, None, None)?, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
+        let mut guest = Guest::open(&stock, None, None)?;
+        let _watched = reads.watch(&*guest.cpu, &replaced)?;
+        let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, Some(&owned_sections), None)?;
         owned.state.get_mut().traced = true;
         let found = compare(&mut owned, &scenario)?;
@@ -1204,6 +1375,7 @@ fn report() -> Result<bool> {
         }
     }
     report.executed = executed.len();
+    (report.read, report.never_varied) = reads.never_varied();
         // What stock has to have done for an equal run to count.
     let loads = |way: &str| report.loads.get(way).copied().unwrap_or(0);
     let polled = |recorded: &Recorded| recorded.watch_state == 4 && recorded.profile_like_the_capture;
@@ -1211,13 +1383,15 @@ fn report() -> Result<bool> {
         ("the captured lens attaches, is polled and gets its own profile from the store", report.recorded.iter().any(|recorded| recorded.from == Source::Store && polled(recorded) && recorded.prepared == [0] && recorded.memory_unlike_the_capture.is_empty())),
         ("the wire repeats the 64 captured words", report.recorded.iter().any(|recorded| recorded.recorded_words_found_at.is_some())),
         ("the captured lens gives its own profile page by page", report.recorded.iter().any(|recorded| recorded.from == Source::Lens && polled(recorded) && recorded.prepared == [1])),
-        ("the captured lens starts, moves its focus twice and its aperture, and each end is reported", report.recorded.iter().any(|recorded| recorded.from == Source::Driven && recorded.driven == [0x7218, 0x424c, 0x721d, MOVED, 0x721d, MOVED, 0x7222, MOVED + 1])),
+        ("the captured lens starts, goes to its first place, moves its focus twice more and its aperture, and each end is reported", report.recorded.iter().any(|recorded| recorded.from == Source::Driven && recorded.driven == [0x7218, 0x424c, 0x424c, 0x721d, 0x4233, 0x721d, MOVED, 0x721d, MOVED, 0x7222, MOVED + 1])),
         ("random lenses start and move, and the ends come later", ["7218", "721d", "7222"].iter().all(|request| report.requests.get(*request).is_some_and(|sent| *sent >= 100)) && report.control.get("ended later").is_some_and(|ends| *ends >= 200) && report.control.get("started").is_some_and(|ends| *ends >= 100)),
+        ("random lenses start by stock's machines", [START_NEW, START_AGAIN].iter().all(|start| report.control.get(&format!("{start:x}")).is_some_and(|asked| *asked >= 200))),
+        ("random lenses move their focus by a distance", report.control.get("75f078").is_some_and(|asked| *asked >= 200)),
         ("random lenses attach and are polled", report.attached >= 50 && report.states.get(&4).is_some_and(|events| *events > 1000)),
         ("random lenses get a profile from the store, from the lens and by default", loads("stored") >= 20 && loads("prepared 1") >= 20 && loads("default") >= 20),
     ];
     report.not_done = done.into_iter().filter(|(_, done)| !done).map(|(what, _)| what).collect();
-    report.passed = report.failures.is_empty() && report.not_done.is_empty() && report.recorded.iter().all(|recorded| recorded.difference.is_none());
+    report.passed = report.failures.is_empty() && report.not_done.is_empty() && report.recorded.iter().all(|recorded| recorded.difference.is_none()) && report.deadline.iter().all(|deadline| deadline.not_done.is_empty());
     if report.passed && std::env::var_os("WITHOUT_FAULTS").is_none() {
         let faults: Vec<Mutation> = owned_sections.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap()))))
             .filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(word).map(|word| Mutation { address, word })).collect();

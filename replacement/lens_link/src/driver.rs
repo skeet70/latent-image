@@ -57,7 +57,10 @@ enum Device { Closed = 0, Idle = 1, Running = 2 }
 /// Stock's `0x95d3c0`.
 #[repr(C)]
 pub(crate) struct Registers {
-    setup: Shared<Setup>,
+    waits: Shared<Waits>,
+    before_recovery: Shared<Wait>,
+    most_recoveries: Shared<u32>,
+    most_busy_replies: Shared<u32>,
     /// Stock blinks a lamp for ever on a failure where this is 1.
     unused_blink: Shared<u32>,
     /// Taken over at the next wait's end. None where the first is 0.
@@ -136,6 +139,7 @@ impl Commands {
         self.read.set(0);
         self.write.set(0);
     }
+    pub(crate) fn room(&self) -> u32 { MOST_WAITING.saturating_sub(self.waiting.get()) }
     fn push(&self, record: QueuedCommand) -> bool {
         let (write, waiting) = (self.write.get(), self.waiting.get());
         let Some(slot) = self.records.get(write as usize).filter(|_| waiting < MOST_WAITING) else { return false };
@@ -271,7 +275,7 @@ const RESET_ANSWER: CommandWord = CommandWord::new(0xc33c_a55a);
 const WORD_BYTES: usize = 4;
 const SEQUENCE_BITS: u32 = 0x0700_0000;
 
-pub(crate) struct Driver<'a, B> { pub(crate) memory: Memory, pub(crate) board: &'a mut B }
+pub(crate) struct Driver<'a, B> { pub(crate) memory: &'a Memory, pub(crate) board: &'a mut B }
 
 impl<B: Board> Driver<'_, B> {
     pub(crate) fn open(&mut self, setup: Setup) {
@@ -279,7 +283,7 @@ impl<B: Board> Driver<'_, B> {
         registers.clear();
         commands.clear();
         states.reset();
-        registers.setup.set(setup);
+        registers.set_up(setup);
         self.step(Event::Initialize);
     }
 
@@ -305,10 +309,7 @@ impl<B: Board> Driver<'_, B> {
         self.step(Event::Stop);
     }
 
-    pub(crate) fn set_waits(&mut self, waits: Waits) {
-        let setup = &self.memory.registers.setup;
-        setup.set(Setup { waits, ..setup.get() });
-    }
+    pub(crate) fn set_waits(&mut self, waits: Waits) { self.memory.registers.waits.set(waits); }
     pub(crate) fn set_next_waits(&mut self, waits: Waits) { self.memory.registers.next_waits.set(waits); }
 
     /// [`Driver::request`] sends it.
@@ -353,14 +354,20 @@ impl<B: Board> Driver<'_, B> {
         let registers = self.memory.registers;
         self.board.stop_timer(registers.timer.get());
         registers.timer_state.set(Device::Idle);
-        let next = registers.next_waits.get();
-        if next.after_command != Wait(0) {
-            self.set_waits(next);
-            registers.next_waits.set(Waits { after_command: Wait(0), ..next });
-        }
+        self.take_waits();
         self.step(Event::TimerExpired);
     }
+    #[inline(never)]
+    fn take_waits(&self) {
+        let registers = self.memory.registers;
+        let next = registers.next_waits.get();
+        if next.after_command != Wait(0) {
+            registers.waits.set(next);
+            registers.next_waits.set(Waits { after_command: Wait(0), ..next });
+        }
+    }
 
+    /// Runs in the interrupt. What needs memory of its own is a function of its own.
     fn step(&mut self, mut event: Event) {
         let states = self.memory.states;
         loop {
@@ -395,17 +402,9 @@ impl<B: Board> Driver<'_, B> {
                 registers.sent.set(registers.command.get());
                 None
             }
-            Handler::ValidateCommand => {
-                let reply = self.board.first_received();
-                registers.reply.set(reply);
-                let read = classify_command(&reply.wire_bytes(), registers.sent_before.get(), registers.acknowledgement.get(), registers.recovery.get().mode(),
-                    self.memory.states.state(1) == Some(State::CompletionDelay) && self.memory.states.state(2) == Some(State::RecoveryTransmit)).ok()?;
-                registers.acknowledgement.set(read.acknowledgement);
-                registers.recovery.set(read.recovery.into());
-                outcome(read.outcome, read.recovery)
-            }
+            Handler::ValidateCommand => self.answered(),
             Handler::CommandDelay => {
-                let waits = registers.setup.get().waits;
+                let waits = registers.waits.get();
                 let answered = self.memory.states.state(1) == Some(State::CommandTransmit) && registers.command.get().command_id() != 0;
                 self.wait(if answered { waits.after_command } else { waits.after_reply });
                 None
@@ -417,7 +416,7 @@ impl<B: Board> Driver<'_, B> {
             }
             Handler::ValidateAcknowledgment => self.acknowledged(),
             Handler::CompletionDelay => {
-                let waits = registers.setup.get().waits;
+                let waits = registers.waits.get();
                 self.wait(match registers.pause.get() {
                     Pause::Reply => waits.after_reply,
                     Pause::SlowReply => waits.after_slow_reply,
@@ -427,13 +426,12 @@ impl<B: Board> Driver<'_, B> {
                 registers.pause.set(Pause::Reply);
                 None
             }
-            Handler::RetryDelay => { self.wait(registers.setup.get().waits.after_command); None }
+            Handler::RetryDelay => { self.wait(registers.waits.get().after_command); None }
             Handler::RecoveryDelay => {
                 let recoveries = registers.recoveries.get().increment();
                 registers.recoveries.set(recoveries);
-                let setup = registers.setup.get();
-                if RetryLimit::new(setup.recoveries).exceeded(recoveries) { return Some(Event::Exhausted); }
-                self.wait(setup.before_recovery);
+                if RetryLimit::new(registers.most_recoveries.get()).exceeded(recoveries) { return Some(Event::Exhausted); }
+                self.wait(registers.before_recovery.get());
                 None
             }
             Handler::TransmitRecovery => { self.exchange_word(RESET); None }
@@ -471,6 +469,7 @@ impl<B: Board> Driver<'_, B> {
         acknowledgement.set(CommandWord::new(acknowledgement.get().raw() & !SEQUENCE_BITS));
     }
 
+    #[inline(never)]
     fn open_devices(&mut self) {
         let registers = self.memory.registers;
         let port = self.board.open_port();
@@ -487,6 +486,7 @@ impl<B: Board> Driver<'_, B> {
         if port.is_err() || timer.is_err() { self.board.failed(); }
     }
 
+    #[inline(never)]
     fn select(&mut self) -> Option<Event> {
         let Memory { registers, commands, states, words, .. } = self.memory;
         match registers.page_request.get() {
@@ -518,6 +518,18 @@ impl<B: Board> Driver<'_, B> {
         None
     }
 
+    #[inline(never)]
+    fn answered(&mut self) -> Option<Event> {
+        let registers = self.memory.registers;
+        let reply = self.board.first_received();
+        registers.reply.set(reply);
+        let read = classify_command(&reply.wire_bytes(), registers.sent_before.get(), registers.acknowledgement.get(), registers.recovery.get().mode(),
+            self.memory.states.state(1) == Some(State::CompletionDelay) && self.memory.states.state(2) == Some(State::RecoveryTransmit)).ok()?;
+        registers.acknowledgement.set(read.acknowledgement);
+        registers.recovery.set(read.recovery.into());
+        outcome(read.outcome, read.recovery)
+    }
+    #[inline(never)]
     fn acknowledged(&mut self) -> Option<Event> {
         let registers = self.memory.registers;
         let read = classify_ack(&self.board.first_received().wire_bytes(), ResponseContext {
@@ -527,7 +539,7 @@ impl<B: Board> Driver<'_, B> {
             expected_sequence: registers.expected_sequence.get(),
             recovery: registers.recovery.get().mode(),
             busy_count: registers.busy_replies.get(),
-            busy_limit: RetryLimit::new(registers.setup.get().busy_replies),
+            busy_limit: RetryLimit::new(registers.most_busy_replies.get()),
         }).ok()?;
         registers.recovery.set(read.recovery.into());
         if read.acknowledges_previous {
@@ -570,9 +582,15 @@ fn outcome(outcome: ResponseOutcome, recovery: RecoveryMode) -> Option<Event> {
 }
 
 impl Registers {
+    fn set_up(&self, setup: Setup) {
+        self.waits.set(setup.waits);
+        self.before_recovery.set(setup.before_recovery);
+        self.most_recoveries.set(setup.recoveries);
+        self.most_busy_replies.set(setup.busy_replies);
+    }
     fn clear(&self) {
         let waits = Waits { after_command: Wait(0), after_reply: Wait(0), after_slow_reply: Wait(0), after_page: Wait(0), after_refused_page: Wait(0) };
-        self.setup.set(Setup { waits, before_recovery: Wait(0), recoveries: 0, busy_replies: 0 });
+        self.set_up(Setup { waits, before_recovery: Wait(0), recoveries: 0, busy_replies: 0 });
         self.next_waits.set(waits);
         for word in [&self.unused_blink, &self.unused_reply_callback, &self.write_checked, &self.unused_write_callback, &self.read_checked, &self.read_marked,
             &self.unused_read_callback, &self.port, &self.timer] { word.set(0); }

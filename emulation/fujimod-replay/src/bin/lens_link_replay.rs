@@ -3,7 +3,7 @@
 //! with a lens adds the words that lens exchanged. A second suite compares the port's DMA exchange by its registers.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use fujimod_replay::{files::{read, sha256, write}, replay::{Reads, UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -46,6 +46,9 @@ const COMMAND_BEFORE: u32 = 0x95d408;
 const NEXT_SEQUENCE: u32 = 0x95d44c;
 const EXPECTED_SEQUENCE: u32 = 0x95d450;
 const RING_COUNT: u32 = 0x9738c0;
+const BUSY_REPLIES: u32 = 0x95d458;
+const COMMANDS_WAITING: u32 = 0x95b2fc;
+const MOST_WAITING: u32 = 18;
 
 const ENTER: u32 = 0x7235d8;
 const LEAVE: u32 = 0x7236b0;
@@ -460,7 +463,9 @@ fn checksum(word: u32) -> u32 {
 const RESET: u32 = 0xa55a3cc3;
 const RESET_ANSWER: u32 = 0xc33ca55a;
 
-struct Scenario { settings: Settings, version: u16, steps: Vec<(Step, Seen)>, unasked: usize }
+struct Scenario { settings: Settings, version: u16, steps: Vec<(Step, Seen)>, unasked: usize,
+    /// Commands for which the queue to the lens has no room. Stock loses some of them, ours refuses them whole.
+    refused: Option<Message> }
 
 /// A lens that answers as the protocol asks, or in one of the ways the link has to survive.
 fn answer(random: &mut Random, guest: &Guest, sent: &[u8], wrong: u64) -> Result<Vec<u8>> {
@@ -481,6 +486,8 @@ fn answer(random: &mut Random, guest: &Guest, sent: &[u8], wrong: u64) -> Result
         let before = number(guest.word(COMMAND_BEFORE)?);
         if before == 0 && !random.one_in(4) { 0 } else { before | (random.next() as u32) << 16 }
     };
+    // A busy lens stays busy for a while.
+    if word & 0x8000 != 0 && guest.word(BUSY_REPLIES)? != 0 && !random.one_in(4) { return Ok(checksum(good | 0x0010_0000).to_be_bytes().to_vec()); }
     if !random.one_in(wrong) { return Ok(checksum(good).to_be_bytes().to_vec()); }
     let word = match random.below(12) {
         0 => RESET,
@@ -538,7 +545,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
     put(&*stock.cpu, PAGE_SOURCE, &page_source(seed))?;
     let mut queue: VecDeque<Message> = VecDeque::new();
     let (mut sent, mut timed, mut page_due) = (None, false, false);
-    let mut unasked = 0;
+    let (mut unasked, mut refused) = (0, None);
     let mut steps = Vec::new();
     let open = || Message { request: 0x7200, sender: 0x63, payload: vec![callback(LIFECYCLE), callback(OBSERVER)] };
     while steps.len() < length {
@@ -585,6 +592,8 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
             }
         };
         let Some(step) = step else { continue };
+        if let Step::Message(message @ Message { request: 0x7202..=0x7250 | 0x7256..=0x725c, payload, .. }, _) = &step
+            && is_open && stock.word(COMMANDS_WAITING)? + (payload[11] & 0xff) + 1 > MOST_WAITING { refused = Some(message.clone()); break; }
         let seen = stock.step(&step)?;
         for effect in &seen.effects {
             match effect {
@@ -600,7 +609,7 @@ fn scenario(stock: &mut Guest, seed: u64, length: usize) -> Result<Scenario> {
         if matches!(step, Step::Message(Message { request: 0x7253 | 0x7255, .. }, _)) || stock.word(LINK_STATE)? != 2 { page_due = false; }
         steps.push((step, seen));
     }
-    Ok(Scenario { settings, version, steps, unasked })
+    Ok(Scenario { settings, version, steps, unasked, refused })
 }
 
 fn page_source(seed: u64) -> Vec<u32> {
@@ -616,6 +625,13 @@ fn compare(owned: &mut Guest, seed: u64, scenario: &Scenario) -> Result<Option<(
             Err(error) => return Ok(Some((index, error))),
             Ok(owned) => if let Some(what) = difference(seen, &owned) { return Ok(Some((index, what))); }
         }
+    }
+    if let Some(message) = &scenario.refused {
+        let waiting = owned.word(COMMANDS_WAITING)?;
+        let seen = owned.step(&Step::Message(message.clone(), 1))?;
+        let told = seen.effects.iter().all(|effect| matches!(effect, Effect::Callback { number, status: Some(1), .. } if *number == u32::from(message.request) - 0x7200));
+        let asks = message.payload[0] != 0 && message.payload[11] & 0xff != 0;
+        if !told || seen.effects.len() != usize::from(asks) || owned.word(COMMANDS_WAITING)? != waiting { return Ok(Some((scenario.steps.len(), format!("commands without room: {:x?}", seen.effects)))); }
     }
     Ok(None)
 }
@@ -738,8 +754,10 @@ fn recorded(guests: [&mut Guest; 2], capture: &Capture) -> Result<Recorded> {
 struct Failure { seed: u64, step: usize, what: String, event: String, before: Vec<String> }
 #[derive(Default, Serialize)]
 struct Report {
+    /// The variables stock's functions read, and those that had one value in all runs.
+    read: usize, never_varied: Vec<String>,
     image4: String, link: String, exchange: String,
-    scenarios: usize, events: usize, effects: usize, stock_logs: usize, unasked_replies: usize, sent: usize, callbacks: usize, driver_states: BTreeSet<u32>, driver_pairs: usize, link_pairs: usize, failures: Vec<Failure>,
+    scenarios: usize, events: usize, effects: usize, stock_logs: usize, unasked_replies: usize, refused: usize, sent: usize, callbacks: usize, driver_states: BTreeSet<u32>, driver_pairs: usize, link_pairs: usize, failures: Vec<Failure>,
     recorded: Option<Recorded>,
     exchanges: usize, exchange_differences: Vec<usize>,
     /// The fewest instructions between two stores of an exchange, stock's and ours, by the first store's number.
@@ -775,9 +793,11 @@ fn report() -> Result<bool> {
     let owned_exchange = Unit { extents: &EXCHANGE, link: Some(&exchange_sections), mutation: None, stubs: &below, paced: true };
     let mut report = Report { image4: sha256(&stock), link: sha256(&link), exchange: sha256(&exchange), scenarios: SCENARIOS as usize, ..Report::default() };
 
+    let reads = Reads::default();
     let runs = on_threads(SCENARIOS as usize, |index| -> Result<_> {
         let seed = index as u64 + 1;
         let mut guest = Guest::open(&stock, stock_link)?;
+        let _watched = reads.watch(&*guest.cpu, &LINK)?;
         let scenario = scenario(&mut guest, seed, EVENTS).map_err(|error| format!("stock, seed {seed}: {error}"))?;
         let mut owned = Guest::open(&stock, owned_link)?;
         owned.state.get_mut().traced = true;
@@ -793,6 +813,7 @@ fn report() -> Result<bool> {
         report.events += scenario.steps.len();
         report.stock_logs += logs;
         report.unasked_replies += scenario.unasked;
+        report.refused += usize::from(scenario.refused.is_some());
         for (_, seen) in &scenario.steps {
             report.effects += seen.effects.len();
             report.sent += seen.effects.iter().filter(|effect| matches!(effect, Effect::Sent(_))).count();
@@ -810,6 +831,7 @@ fn report() -> Result<bool> {
     report.driver_states = driver_pairs.iter().map(|(state, _)| *state).collect();
     (report.driver_pairs, report.link_pairs) = (driver_pairs.len(), link_pairs.len());
     report.executed = executed.len();
+    (report.read, report.never_varied) = reads.never_varied();
     report.words = link_sections.iter().map(|(_, bytes)| bytes.len() / 4).sum();
 
     if captured != "-" {
@@ -832,7 +854,7 @@ fn report() -> Result<bool> {
     report.exchange_differences = (0..expected.len().max(found.len())).filter(|index| !matches!((expected.get(*index), found.get(*index)), (Some(stock), Some(owned)) if same_exchange(stock, owned))).collect();
 
     let recorded_well = report.recorded.as_ref().is_none_or(|recorded| recorded.differences.is_empty() && recorded.sent_as_recorded && recorded.waits_and_commands_equal_the_capture);
-    report.passed = report.failures.is_empty() && report.exchange_differences.is_empty() && recorded_well;
+    report.passed = report.failures.is_empty() && report.refused != 0 && report.exchange_differences.is_empty() && recorded_well;
     if report.passed {
         let link_faults = faults(&link_sections, &executed);
         report.faults = link_faults.len();

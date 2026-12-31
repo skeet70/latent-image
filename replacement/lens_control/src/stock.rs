@@ -3,7 +3,8 @@ use crate::memory::{Answers, FIRST_SIDE, Memory, Movement, Movements, REST, Runt
 use crate::reading::Failed;
 use crate::request::{Command, Commands, Number, Pair};
 use crate::shared::{Callback, Shared};
-use crate::start::{self, Kept, Machines, Stage, Start, StartServices, Wanted};
+use crate::distance::{Along, AlongEvent, DistanceEvent, DistanceJob, DistanceServices, Group};
+use crate::start::{self, Kept, Machines, Moving, Stage, Start, StartServices, Wanted};
 use core::num::NonZeroU32;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -19,7 +20,7 @@ const RELEASED: u32 = 1;
 const TICK: u32 = 0x400c_0800;
 /// The fault path's word for the lens, `switch_off_progress::ARMED` of class `LENS` in `replacement/trace/wire`.
 const DEADLINE: u32 = 0x40b2_0fc4;
-const ARMED: u32 = 1 << 31;
+const ARMED: NonZeroU32 = NonZeroU32::new(1 << 31).unwrap();
 const EXPIRED: u32 = 1 << 30;
 const DRIVE_TICKS: u32 = 300;
 /// Stock's status for a reading that failed.
@@ -181,7 +182,7 @@ impl Services for Camera {
     fn cancel_timer(&mut self, timer: u32) { unsafe { xm1_lens_timer_cancel(timer) }; }
     fn due(&mut self) -> NonZeroU32 {
         let tick = unsafe { read_volatile(TICK as *const u32) };
-        NonZeroU32::MIN | (tick.wrapping_add(DRIVE_TICKS) & (EXPIRED - 1)) | ARMED
+        ARMED | tick.wrapping_add(DRIVE_TICKS) & (EXPIRED - 1)
     }
     fn arm(&mut self, due: Option<NonZeroU32>) { if !self.expired() { unsafe { write_volatile(DEADLINE as *mut u32, due.map_or(0, NonZeroU32::get)) }; } }
     fn expired(&mut self) -> bool { unsafe { read_volatile(DEADLINE as *const u32) & EXPIRED != 0 } }
@@ -246,9 +247,10 @@ extern "C" fn xm1_lens_report_start() { send(TASK, STARTED, core::ptr::null(), 0
 #[no_mangle]
 extern "C" fn xm1_lens_begin(argument: u32) { lens(&mut Camera).start(argument as u8); }
 #[no_mangle]
+#[inline(never)]
 extern "C" fn xm1_lens_hold() -> u32 { lens(&mut Camera).hold(); 0 }
 #[no_mangle]
-extern "C" fn xm1_lens_hold_again() { lens(&mut Camera).hold(); }
+extern "C" fn xm1_lens_hold_again() { xm1_lens_hold(); }
 
 /// Readings.
 #[no_mangle]
@@ -325,8 +327,8 @@ impl StartServices for Camera {
     fn forget_wants(&mut self) { unsafe { xm1_lens_forget_wants() }; }
     fn moves_together(&mut self) -> u32 { unsafe { xm1_lens_moves_together() } }
     fn tell(&mut self, stage: Stage, wanted: Wanted) { unsafe { xm1_lens_tell_stage(stage as u32, wanted) }; }
-    fn announce(&mut self) { unsafe { xm1_lens_announce(0, 1) }; }
-    fn announce_end(&mut self) { unsafe { xm1_lens_announce_end(0, 1) }; }
+    fn announce(&mut self, moving: Moving, asked: bool) { unsafe { xm1_lens_announce(moving as u32, u32::from(asked)) }; }
+    fn announce_end(&mut self, moving: Moving, asked: bool) { unsafe { xm1_lens_announce_end(moving as u32, u32::from(asked)) }; }
     fn watch_values(&mut self) { unsafe { xm1_lens_watch_values() }; }
     fn finish(&mut self) { unsafe { xm1_lens_finish(0) }; }
     fn unknown(&mut self) -> bool { group(runtime(), 0, &runtime().zoom_moves) == 2 || group(runtime(), 1, &runtime().focus_moves) == 2 }
@@ -389,6 +391,60 @@ fn start_event(start: Start, event: u32, moved: Option<u32>, wanted: Wanted) -> 
 extern "C" fn xm1_lens_start_new(event: u32, wanted: Wanted) -> u32 { start_event(Start::New, event, Some(0x33), wanted) }
 #[no_mangle]
 extern "C" fn xm1_lens_start_again(event: u32, wanted: Wanted) -> u32 { start_event(Start::Again, event, None, wanted) }
+
+/// Requests of lens control as the events of its machines, and as the numbers of its answers.
+const BY_DISTANCE: u32 = 0xb;
+const APERTURE_ALONG: u32 = 0x13;
+extern "C" {
+    static xm1_lens_distance_job: DistanceJob;
+    static xm1_lens_along: Along;
+    fn xm1_lens_goes_alone(class: u32, groups: u32) -> u32;
+    fn xm1_lens_move_aperture();
+    fn xm1_lens_end_request(request: u32, goes_on: u32);
+    fn xm1_lens_forget_wait(wait: u32);
+}
+impl DistanceServices for Camera {
+    fn job(&self) -> &'static DistanceJob { unsafe { &xm1_lens_distance_job } }
+    fn along(&self) -> &'static Along { unsafe { &xm1_lens_along } }
+    fn zoom(&self) -> Group { Group::of(group(runtime(), 0, &runtime().zoom_moves)) }
+    fn focus(&self) -> Group { Group::of(group(runtime(), 1, &runtime().focus_moves)) }
+    fn aperture(&self) -> Group { Group::of(group(runtime(), 2, &runtime().aperture_moves)) }
+    fn focus_moved(&self) -> bool { moved(&runtime().focus_moves, &runtime().focus_side) != 0 }
+    fn aperture_moved(&self) -> bool { moved(&runtime().aperture_moves, &runtime().aperture_side) != 0 }
+    fn goes_alone(&mut self, class: u32) -> bool { unsafe { xm1_lens_goes_alone(class, 6) == 1 } }
+    fn move_aperture(&mut self) { unsafe { xm1_lens_move_aperture() }; }
+    fn end_distance(&mut self) { unsafe { xm1_lens_end_request(BY_DISTANCE, 0); xm1_lens_forget_wait(9); } }
+    fn end_along(&mut self) { unsafe { xm1_lens_end_request(APERTURE_ALONG, 0); xm1_lens_forget_wait(10); } }
+}
+#[no_mangle]
+extern "C" fn xm1_lens_by_distance(event: u32) -> u32 {
+    let event = match event {
+        0x5c => DistanceEvent::Asks,
+        BY_DISTANCE => DistanceEvent::Asked,
+        0x46 => DistanceEvent::Halts,
+        0x33 => DistanceEvent::Moved,
+        0x39 => DistanceEvent::Failed,
+        APERTURE_ALONG => DistanceEvent::ApertureAsked,
+        0x40 => DistanceEvent::ApertureMoved,
+        0x45 => DistanceEvent::Stops,
+        _ => return start::Progress::NotMine as u32,
+    };
+    lens(&mut Camera).distance_event(event) as u32
+}
+#[no_mangle]
+extern "C" fn xm1_lens_along_event(event: u32) -> u32 {
+    let event = match event {
+        0x55 => AlongEvent::Asks,
+        0x58 => AlongEvent::Begins,
+        APERTURE_ALONG => AlongEvent::Asked,
+        0x40 => AlongEvent::Moved,
+        0x45 => AlongEvent::Stops,
+        _ => return start::Progress::NotMine as u32,
+    };
+    lens(&mut Camera).along_event(event) as u32
+}
+#[no_mangle]
+extern "C" fn xm1_lens_forget_along() { unsafe { xm1_lens_along.clear() }; }
 
 #[inline(never)]
 fn clear_state() {

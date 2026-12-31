@@ -20,12 +20,18 @@ pub(crate) enum Progress { Refused, Over, GoesOn, NotMine }
 pub(crate) struct Machines([Shared<u16>; 17]);
 impl Machines {
     pub(crate) fn of(&self, start: Start) -> &Shared<u16> { let [_, _, _, _, _, _, _, _, new, again, ..] = &self.0; match start { Start::New => new, Start::Again => again } }
+    pub(crate) fn by_distance(&self) -> &Shared<u16> { let [_, _, _, machine, ..] = &self.0; machine }
 }
 
 /// What the other machine of the start hears, stock's events `0x51`, `0x52` and `0x54`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum Stage { Begun = 0x51, Started = 0x52, Over = 0x54 }
+
+/// What an announcement is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Moving { Start, Focus, Aperture }
 
 /// What the calculations know of the wanted place, handed through to stock's tables.
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +50,9 @@ pub(crate) trait StartServices: Services {
     fn forget_wants(&mut self);
     fn moves_together(&mut self) -> u32;
     fn tell(&mut self, stage: Stage, wanted: Wanted);
-    fn announce(&mut self);
-    fn announce_end(&mut self);
+    /// `asked` is 0 for a movement of the calculations' own.
+    fn announce(&mut self, moving: Moving, asked: bool);
+    fn announce_end(&mut self, moving: Moving, asked: bool);
     fn watch_values(&mut self);
     /// Ends request `0x4203` with its asker.
     fn finish(&mut self);
@@ -64,7 +71,7 @@ pub(crate) trait StartServices: Services {
 }
 
 /// Stock's function that tells the task `0x4233`, `0x4239` or `0x423a` after a focus drive.
-const MOVED: Callback = Callback(0x76_ed78);
+pub(crate) const MOVED: Callback = Callback(0x76_ed78);
 /// The class of a drive to a place the calculations gave.
 const CALCULATED: u32 = 0xb;
 /// No distance is wanted.
@@ -96,7 +103,7 @@ impl<S: StartServices> Lens<'_, S> {
     #[inline(never)]
     fn started_again(&mut self) {
         self.began();
-        self.services.announce_end();
+        self.services.announce_end(Moving::Start, true);
         self.services.finish();
     }
     #[inline(never)]
@@ -137,7 +144,7 @@ impl<S: StartServices> Lens<'_, S> {
             return Progress::Over;
         }
         self.services.machines().of(start).set(State::Starts as u16);
-        self.services.announce();
+        self.services.announce(Moving::Start, true);
         if at_rest { self.services.report_start(); } else { self.start(u8::from(start == Start::Again)); }
         Progress::GoesOn
     }

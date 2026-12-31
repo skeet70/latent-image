@@ -295,6 +295,7 @@ impl<S: Services> Lens<'_, S> {
         if !self.arrived(true) { self.ended(Mover::Start); }
     }
     /// Request `0x721f` with 0.
+    #[inline(never)]
     pub(crate) fn hold(&mut self) {
         if !self.services.ready() { return; }
         self.services.forget_events();
