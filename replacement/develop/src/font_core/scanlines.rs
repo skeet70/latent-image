@@ -261,7 +261,6 @@ fn outline<T: Storage>(config: Config,storage: &mut T) -> Result<(),T::Error> {
         let span=storage.scratch(source)?;
         if matches!(config.slant,Slant::Rows(_)) { outline_emit(config,storage,Row(source.0.wrapping_sub(prefix)),source,false)?; }
         else if span.first.0>=span.last.0 { break; }
-        else if matches!(config.output,Output::Runs) { storage.merge(Row(source.0.wrapping_sub(prefix)),Span::new(0,0))?; }
         else { outline_emit(config,storage,Row(source.0.wrapping_sub(prefix)),source,true)?; }
         i=i.wrapping_add(1);
     }
