@@ -223,9 +223,13 @@ struct SampleRange(u64, u64);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action> }
+struct Sample {
+    label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action>,
+    /// The run is good even if the action fails.
+    #[serde(default)] may_fail: bool,
+}
 
-/// What a native run does once its sample is taken. An action that fails is reported beside its sample.
+/// What a native run does once its sample is taken. An action that fails is reported beside its sample, and the run ends as failed.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 enum Action {
@@ -235,7 +239,7 @@ enum Action {
     Play,
     /// Turns the mode dial.
     ModeDial(ModeDialPosition),
-    /// Turns the sub-command dial by one step.
+    /// Turns the sub-command dial by one step: its push released first, then its two pins in four phases.
     Dial(DialTurn),
     DialPush,
     /// Sets one input pad from here on.
@@ -698,14 +702,19 @@ fn call_guest(machine: &mut Machine, at: u32, entry: u32, arguments: &[u32]) -> 
 impl Action {
     fn perform(&self, bridge: &mut Ff80, fetches: &mut FetchCount) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
-        /// As the RAM-push bridge turns the dial.
-        const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
+        const DIAL_PHASE: u64 = 20 * TICKS_PER_MS;
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
             Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
             Self::Dial(turn) => {
                 bridge.machine.release_dial_push(Hold::BoardTicks(100 * TICKS_PER_MS))?;
-                bridge.machine.turn_dial(*turn, DIAL_PULSE)?;
+                let gpio = bridge.machine.document.gpio.0.clone();
+                let (port, pins) = (bridge.machine.document.firmware.subcommand.port, bridge.machine.document.firmware.subcommand.pins);
+                for (pin8, pin9) in turn.phases() {
+                    bridge.machine.session.gpio(&gpio, port, pins[0], pin8)?;
+                    bridge.machine.session.gpio(&gpio, port, pins[1], pin9)?;
+                    bridge.advance_ticks(DIAL_PHASE)?;
+                }
                 open_menu(bridge)?
             }
             Self::Pad { port, pin, high } => {
@@ -1013,10 +1022,18 @@ fn run_plan(
         "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    let refused = failed_actions(&plan.samples, &progress.samples);
     match failure {
-        None => Ok(()),
         Some(error) => Err(error),
+        None if refused.is_empty() => Ok(()),
+        None => Err(format!("the run reached its end, but actions failed: {}", refused.join("; "))),
     }
+}
+
+/// The failed actions of the samples taken so far, without those that may fail.
+fn failed_actions(plan: &[Sample], taken: &[Value]) -> Vec<String> {
+    plan.iter().zip(taken).filter(|(sample, _)| !sample.may_fail)
+        .filter_map(|(sample, taken)| Some(format!("{}: {}", sample.label, taken["action"]["failed"].as_str()?))).collect()
 }
 
 pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
@@ -1166,6 +1183,18 @@ mod tests {
             json!([{"frame": 3, "level": 0, "to": 1}]), json!([{"frame": 0, "level": 0, "until_frame": 9, "to": 1}, {"frame": 5, "level": 0}])] {
             assert!(scene(refused.clone()).planes().is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_failed_action_fails_the_run_unless_its_sample_allows_it() {
+        let plan: Vec<Sample> = serde_json::from_value(json!([
+            {"label": "live", "after_vector_ticks": 1, "ranges": [], "action": null},
+            {"label": "wheel", "after_vector_ticks": 2, "ranges": [], "action": {"dial": "left"}},
+            {"label": "read", "after_vector_ticks": 3, "ranges": [], "action": "attach", "may_fail": true},
+        ])).unwrap();
+        let taken = |wheel: Value| [json!({"action": null}), json!({"action": wheel}), json!({"action": {"failed": "no host", "end_tick": 9}})];
+        assert_eq!(failed_actions(&plan, &taken(json!({"done": "turned", "end_tick": 5}))), [""; 0]);
+        assert_eq!(failed_actions(&plan, &taken(json!({"failed": "no pad", "end_tick": 5}))), ["wheel: no pad"]);
     }
 
     #[test]

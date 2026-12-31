@@ -1,0 +1,64 @@
+--- a/crates/emulator-devices/src/exr2/gpio.rs
++++ b/crates/emulator-devices/src/exr2/gpio.rs
+@@ -107,6 +107,8 @@
+ pub struct Pads {
+     state: Arc<Mutex<State>>,
+     irqs: Arc<Vec<InputIrq>>,
++    /// Per port, the pins whose input follows their output latch.
++    fed_back: Arc<Mutex<[u16; 16]>>,
+ }
+ impl crate::parts::pins::InputPins for Pads {
+     fn level(&self, pin: Pin) -> Result<bool, String> {
+@@ -114,6 +116,13 @@
+     }
+ }
+ impl Pads {
++    /// From the next output write on, the input of `pin` follows its latch, without an edge.
++    /// Declared by the board at construction; not part of a checkpoint.
++    pub fn feed_back(&self, pin: Pin) -> Result<(), String> {
++        Self::input_pin(pin)?;
++        self.fed_back.lock().unwrap()[pin.port as usize] |= 1 << pin.pin;
++        Ok(())
++    }
+     fn input_pin(pin: Pin) -> Result<(), String> {
+         pin.validate()?;
+         if pin.port >= 16 {
+@@ -269,6 +278,7 @@
+             pads: Pads {
+                 state: Arc::new(Mutex::new(s)),
+                 irqs: Arc::new(wiring.irqs),
++                fed_back: Arc::default(),
+             },
+         })
+     }
+@@ -345,6 +355,10 @@
+             let mask = (value >> 16) as u16;
+             s.outputs[port] = (s.outputs[port] & !mask) | (value as u16 & mask);
+             s.known[port] |= mask;
++            let fed_back = self.pads.fed_back.lock().unwrap();
++            let fed_back = u32::from(mask & fed_back.get(port).copied().unwrap_or(0));
++            let latch = u32::from(s.outputs[port]) & fed_back;
++            s.registers[port][5] = (s.registers[port][5] & !fed_back) | latch;
+         }
+     }
+     fn pollable(&self, address: u64, size: u8) -> bool {
+@@ -425,6 +439,19 @@
+         assert_eq!(cx.refusal(), Some("GPIO input status is read-only"));
+         assert!(Gpio::locate(BASE + 16 * 0x40 + 0x14, 4).is_none());
+         assert!(Gpio::locate(BASE + (1 << 40), 4).is_none());
++    }
++    #[test]
++    fn a_fed_back_pin_reads_its_written_level_and_its_neighbours_their_input() {
++        let mut gpio = Gpio::new(options(), Wiring { irqs: vec![] }).unwrap();
++        gpio.pads().feed_back(Pin { port: 5, pin: 7 }).unwrap();
++        let mut host = TestHost::new();
++        let port = BASE + 5 * 0x40;
++        write(&mut gpio, &mut host, port, 0x01800000);
++        assert_eq!(read(&mut gpio, &mut host, port + 0x14), 0xff7f);
++        write(&mut gpio, &mut host, port, 0x00800080);
++        assert_eq!(read(&mut gpio, &mut host, port + 0x14), 0xffff);
++        write(&mut gpio, &mut host, port, 0x01000000);
++        assert_eq!(read(&mut gpio, &mut host, port + 0x14), 0xffff);
+     }
+     #[test]
+     fn external_requests_wait_for_guest_work_and_part_edges_use_the_same_pads() {
