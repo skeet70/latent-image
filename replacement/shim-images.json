@@ -2058,6 +2058,20 @@
       "expected_sha256": "f783ed3e430dfe48fcfb5ac4f28421a8e63cf3065f5ae0a5a113ae59ac13b1ac"
     },
     {
+      "id": "//replacement/closed_diagnostics:closed-diagnostics-image",
+      "elf": "replacement/closed_diagnostics/closed-diagnostics-image.elf",
+      "units": [
+        "closed_diagnostics"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/closed_diagnostics/closed-diagnostics.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "02dc2d80126030dd59abd63c863d5d5f3ac7b3dbfeeec7a60d51e1f0af941b68"
+    },
+    {
       "id": "//replacement/closed_requests:closed-requests-image",
       "elf": "replacement/closed_requests/closed-requests-image.elf",
       "units": [

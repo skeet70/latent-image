@@ -3349,9 +3349,8 @@ stageColdRecordFaults oldPath newPath bootPath sysPath twinPath = do
 recordVectorChanges :: B.ByteString -> Either String [Guards.Change]
 recordVectorChanges parent = do
   let changes = [ Guards.Change (record + slot) (loops + stock) entry
-                | (entry, (record, loops, slot, stock)) <- zip [0x6020, 0x6024 ..]
-                    [ (record, loops, slot, stock) | (record, loops) <- [(0, 0), (0x10000, 0x3fff0000)]
-                    , (slot, stock) <- [(0x24, 0x4c), (0x2c, 0x50), (0x30, 0x58), (0x34, 0x60)] ] ]
+                | (record, loops) <- [(0, 0), (0x10000, 0x3fff0000)]
+                , (slot, stock, entry) <- [(0x24, 0x4c, 0x6020), (0x2c, 0x50, 0x6024), (0x30, 0x58, 0x6028), (0x34, 0x60, 0x602c)] ]
   unless (all (\(Guards.Change at old _) -> U.word32At parent (fromIntegral at) == old) changes) (Left "the records' vectors are not stock's")
   pure changes
 
@@ -3429,6 +3428,13 @@ stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twi
   H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
   stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
 
+-- | Traps over stock's diagnostics (`//replacement/closed_diagnostics`), with that link's answers at their entries.
+stageColdClosedDiagnostics :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdClosedDiagnostics datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  stageTraps "cold-closed-diagnostics-sd.json" "closed-diagnostics" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
+
 -- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
 stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
   -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
@@ -3439,7 +3445,9 @@ stageTraps reportName runName fields fill besides datPath analysis piecesPath bo
   placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
   others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
   receipts <- parentLineage (takeDirectory bootPath)
-  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
+  H.ensure (any (("-cold-vectors-sd.json" `isSuffixOf`) . fst) receipts
+      || or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]])
+    "no receipt of the parent names core 1's witness or both cores' owned vectors"
   parent <- H.readRegular 0x2000000 bootPath
   elves <- mapM (H.readRegular 0x4000000) links
   known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
@@ -4332,6 +4340,7 @@ main = getArgs >>= \args -> case args of
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
+  "cold-closed-diagnostics" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedDiagnostics dat analysis pieces elf parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin

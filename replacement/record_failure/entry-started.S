@@ -8,31 +8,25 @@
 xm1_record_start_entry:
     b xm1_record_meeting_missed
     b xm1_record_first_task_missing
-    b record_undefined_0
-    b record_prefetch_0
-    b record_data_0
-    b record_reserved_0
-    b record_undefined_1
-    b record_prefetch_1
-    b record_data_1
-    b record_reserved_1
+    b record_undefined
+    b record_prefetch
+    b record_data
+    b record_reserved
     .size xm1_record_start_entry, . - xm1_record_start_entry
 
-    .macro record_exception name, class, back, core
+    .macro record_exception name, class, back
 \name:
     sub lr, lr, #\back
-    movw r1, #0x800 + 0x100 * \class + 0x1000 * \core
+    movw r1, #0x800 + 0x100 * \class
     b record_exception
     .endm
 
-    .irp core, 0, 1
-    record_exception record_undefined_\core, 1, 4, \core
-    record_exception record_prefetch_\core, 3, 4, \core
-    record_exception record_data_\core, 4, 8, \core
-    record_exception record_reserved_\core, 5, 0, \core
-    .endr
+    record_exception record_undefined, 1, 4
+    record_exception record_prefetch, 3, 4
+    record_exception record_data, 4, 8
+    record_exception record_reserved, 5, 0
 
-    @ Leaves the fault frame in the core's cell (`RECORD_FAULTS`). r1 is its code word. The records run in SVC mode.
+    @ Leaves the fault frame in the core's cell (`RECORD_FAULTS`), the code word in r1 last. The records run in SVC mode.
 record_exception:
     mrs r0, spsr
     tst r0, #0x20
@@ -42,9 +36,14 @@ record_exception:
     mov r3, lr
     movw r0, #0x6fe0
     movt r0, #0x4000
-    tst r1, #0x1000
+    mrc p14, 0, r4, c2, c0, 0
+    movw r5, #0x4003
+    cmp r4, r5
     addne r0, r0, #0x10
-    stm r0, {r1, r2, r3}
+    addne r1, r1, #0x1000
+    stmib r0, {r2, r3}
+    dsb sy
+    str r1, [r0]
     dsb sy
     bne .
     movw sp, #0x6fe0

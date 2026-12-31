@@ -1,0 +1,55 @@
+{
+  "unit": "closed_diagnostics",
+  "summary": "Stock's error counters, event stream, start trace, start demo and service commands, answered at their stock entries.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "closed_diagnostics-01",
+      "shim": "One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's callers in images 4 and 5",
+      "owned": "no",
+      "removal": "the stock callers are gone",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/closed_diagnostics:closed-diagnostics-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_closed_copy_to",
+            "xm1_closed_copy_from",
+            "xm1_closed_append_event",
+            "xm1_closed_add_count",
+            "xm1_closed_count_7",
+            "xm1_closed_count_11",
+            "xm1_closed_count_10",
+            "xm1_closed_count_9",
+            "xm1_closed_count_2",
+            "xm1_closed_count_1",
+            "xm1_closed_find_tail",
+            "xm1_closed_initialize_records",
+            "xm1_closed_find_second_tail",
+            "xm1_closed_read_byte",
+            "xm1_closed_report_status",
+            "xm1_closed_initialize_trace",
+            "xm1_closed_set_load_test",
+            "xm1_closed_start_demo",
+            "xm1_closed_debug_command",
+            "xm1_closed_send_notification",
+            "xm1_closed_debug_event",
+            "xm1_closed_storage_command",
+            "xm1_closed_start_step",
+            "xm1_closed_watch_keys"
+          ],
+          "contract": "replacement/closed_diagnostics/closed-diagnostics.ld",
+          "requirement": "24 entries. 15 return nothing, five return 0, two return stock's refusal 2, two report an empty record store."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

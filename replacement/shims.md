@@ -67,6 +67,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/closed_diagnostics:closed-diagnostics-image` | Production | closed_diagnostics | 1 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
 | `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
@@ -356,6 +357,16 @@ Classification: `module`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## closed_diagnostics
+
+Stock's error counters, event stream, start trace, start demo and service commands, answered at their stock entries.
+
+Classification: `linked`. [Declarations](closed_diagnostics/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One entry per closed diagnostic at its stock address, by `closed-diagnostics.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | the stock callers are gone | required | unestablished | `//replacement/closed_diagnostics:closed-diagnostics-image` (Export, 24 symbols, 0 definite references) |
 
 ## closed_requests
 
