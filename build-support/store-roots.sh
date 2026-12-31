@@ -3,8 +3,8 @@
 # Cited: every store path in docs/evidence.jsonl, and every store path whose bin/ or lib/ a ledger
 # artifact names, derivations excepted. Artifacts over 1 GiB are not scanned.
 # Roots are indirect roots at private-data/store-roots/<store basename>.
-# list prints "rooted|unrooted|missing PATH"; check also exits 1 when any present path is unrooted;
-# pin roots every unrooted present path. A missing path is gone from the store and needs a rebuild.
+# list prints "rooted|packed|unrooted|missing PATH"; check also exits 1 when any path is unrooted;
+# pin roots every unrooted path. packed: private-data/kept-tools/ledger-sdks holds it. A missing path is gone from the store and needs a rebuild.
 set -euo pipefail
 mode="${1:-}"
 case "$mode" in
@@ -13,6 +13,7 @@ case "$mode" in
 esac
 root="$(git rev-parse --show-toplevel)"
 roots="$(realpath "$root/private-data")/store-roots"
+packed="$(realpath "$root/private-data")/kept-tools/ledger-sdks"
 ledger="$root/docs/evidence.jsonl"
 store='/nix/store/[a-z0-9]{32}-[^/"'"'"'`[:space:],;:)}\\]+'
 
@@ -33,8 +34,9 @@ find /nix/var/nix/gcroots/auto -maxdepth 1 -type l -exec readlink {} + > "$work/
 
 state() {
   local link="$roots/${1#/nix/store/}"
-  if [[ ! -e "$1" ]]; then echo missing
-  elif [[ "$(readlink "$link" 2>/dev/null)" == "$1" ]] && grep -qxF "$link" "$work/registered"; then echo rooted
+  if [[ -e "$1" && "$(readlink "$link" 2>/dev/null)" == "$1" ]] && grep -qxF "$link" "$work/registered"; then echo rooted
+  elif [[ -e "$packed/${1:11:32}.narinfo" ]]; then echo packed
+  elif [[ ! -e "$1" ]]; then echo missing
   else echo unrooted
   fi
 }
