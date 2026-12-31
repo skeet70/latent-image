@@ -52,6 +52,7 @@ main = do
     _ -> die "core 1's wait entry has not one last compare"
   let
     changed = chargerChanges linked charger
+    withIdle = write [(0xb359c8, 0xe35c00c7)] -- `IdlePark.bankShift`
     accepted = case changed image of
       Left message -> ["refused: " ++ message]
       Right (_, changes) ->
@@ -69,8 +70,9 @@ main = do
              , ("one word of its rare checks is another", runStart Ticks + 0x10, 0xe1a00000), ("one word of core 1's hooks is another", runStart Core1 + 0x10, 0xe1a00000)
              , ("its tick ends elsewhere", tickTail, 0xe12fff1e), ("the code's range is taken", codeStart + 0x67c, 1), ("the words are taken", wordsStart + 0x1c, 1) ] ]
     failures = accepted
-      ++ ["refused over the idle stage" | isLeft (changed (overIdle 0xb35a80))]
-      ++ ["admitted: core 1's wait goes on elsewhere" | not (isLeft (changed (overIdle 0xb35a84)))]
+      ++ ["refused over the idle stage" | isLeft (changed (withIdle (overIdle 0xb35a80)))]
+      ++ ["admitted: core 1's wait goes on in an idle stage that is not there" | not (isLeft (changed (overIdle 0xb35a80)))]
+      ++ ["admitted: core 1's wait goes on elsewhere" | not (isLeft (changed (withIdle (overIdle 0xb35a84))))]
       ++ ["admitted: " ++ name | (name, other) <- refused, not (isLeft (changed other))]
       ++ ["the charger's words lie in the fault path's" | any ((< wordsStart + 0x20) . fst) stateBlocks]
       ++ ["a cut charger is admitted" | not (isLeft (chargerChanges linked (B.take 0x10 charger) image))]

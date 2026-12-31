@@ -1,6 +1,6 @@
 -- | The last stage of a camera image: core 0 drives the known outputs idle before W2's first lamp store, and stops the shutter's
 -- motors after 200 ms in a bounded wait (`replacement/witness/idle-park.S`).
-module Replacement.RootTask.IdlePark (parents, idleParkChanges, idleParkChanged, Control (..), controlChanges) where
+module Replacement.RootTask.IdlePark (parents, bankShift, idleParkChanges, idleParkChanged, Control (..), controlChanges) where
 
 import Control.Monad (unless)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))

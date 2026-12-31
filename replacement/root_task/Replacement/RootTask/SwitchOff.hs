@@ -11,6 +11,7 @@ import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Numeric (showHex)
+import Replacement.RootTask.IdlePark (bankShift)
 import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
 
 data Run = Entries | Tails | Body | Core1 | Ticks deriving (Eq, Show, Enum, Bounded)
@@ -135,7 +136,7 @@ installedTickTarget linked boot = do
       let at = runStart run + offset
           word = wordAt (linked run) offset
       -- Over the idle stage core 1's wait goes on in that stage (`overIdleParkChanges`).
-      idle <- if run == Core1 && word == 0xe35c00c8 then Just <$> jump at (0xb28780 + moved) else pure Nothing
+      idle <- if run == Core1 && word == 0xe35c00c8 && bankShift boot == moved then Just <$> jump at (0xb28780 + moved) else pure Nothing
       unless (wordAt boot at == word || Just (wordAt boot at) == idle) (Left ("the image lacks the fault path's " ++ runName run ++ " run"))
   faultHook <- call faultCall faultEntry
   hooks <- mapM (\(at, to) -> (,) at <$> jump at to) [(tickExit, watchedTick), (leafCompare, core1Leaf), (waitCompare, core1Wait)]
