@@ -158,7 +158,6 @@ pub const fn record_field_getter(field: RecordField) -> Option<u32> {
         RecordField::At004a => Some(0x74fe84),
         RecordField::At004b => Some(0x7500bc),
         RecordField::At004d => Some(0x7501cc),
-        RecordField::At0053 => Some(0x7507a4),
         RecordField::At005b => Some(0x74ea10),
         RecordField::At006c => Some(0x750d54),
         RecordField::At20b0 => Some(0x754d9c),

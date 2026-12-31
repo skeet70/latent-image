@@ -98,7 +98,8 @@ pub fn capture_request(request: &CaptureRequest) -> [u8; CAPTURE_REQUEST_BYTES] 
         (0x80, request.at_0208),
         (0x81, request.at_0039),
         (0x82, request.at_004d),
-        (0x83, request.at_0053),
+        // Corrected: X-M1 1.50 sends LONG EXPOSURE NR here (record byte 0x53), and the image task takes a dark frame for it.
+        (0x83, 0),
         (0x84, request.secondary_latch),
         (0x85, request.secondary_blocked),
         (0x86, request.at_0042),

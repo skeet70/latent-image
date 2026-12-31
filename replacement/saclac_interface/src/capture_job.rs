@@ -158,7 +158,6 @@ pub struct CaptureRequest {
     pub at_003e: u8,
     pub at_0042: u8,
     pub at_004d: u8,
-    pub at_0053: u8,
     pub at_006c: u8,
     pub at_0188: u8,
     pub at_0198: u8,

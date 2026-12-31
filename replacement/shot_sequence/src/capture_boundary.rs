@@ -188,7 +188,6 @@ pub enum RecordField {
     At004a,
     At004b,
     At004d,
-    At0053,
     At005b,
     At006c,
     At20b0,

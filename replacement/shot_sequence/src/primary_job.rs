@@ -420,7 +420,6 @@ impl PrimaryJob {
             at_003e: field(boundary, RecordField::At003e) as u8,
             at_0042: field(boundary, RecordField::At0042) as u8,
             at_004d: field(boundary, RecordField::At004d) as u8,
-            at_0053: field(boundary, RecordField::At0053) as u8,
             at_006c: field(boundary, RecordField::At006c) as u8,
             at_0188: slot(boundary, SlotField::At0188) as u8,
             at_0198: kind,

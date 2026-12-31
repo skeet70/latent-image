@@ -176,7 +176,6 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> CaptureRecor
             RecordField::At004a => get!(group_00::AT_004A),
             RecordField::At004b => get!(group_00::AT_004B),
             RecordField::At004d => get!(group_00::AT_004D),
-            RecordField::At0053 => get!(group_00::AT_0053),
             RecordField::At005b => get!(group_00::AT_005B),
             RecordField::At006c => get!(group_00::AT_006C),
             RecordField::At20b0 => get!(group_13::AT_20B0_4),
