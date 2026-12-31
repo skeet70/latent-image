@@ -38,7 +38,7 @@ const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
-    scanout-pair tail BASE_DIR CANDIDATE_DIR REPORT_JSON [TRACED_OUTLIERS_JSON]";
+    scanout-pair tail BASE_DIR CANDIDATE_DIR REPORT_JSON [TRACED_OUTLIERS_JSON] [--band TICKS --drift TICKS]";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
@@ -1408,11 +1408,56 @@ struct TracedOutlier { commit: usize, cause: String }
 
 const COMMIT_OFFSET_TOLERANCE: i64 = 2;
 
+/// What `scanout-pair tail` accepts in place of `COMMIT_OFFSET_TOLERANCE`: every commit after the first within `band` ticks of
+/// the commonest offset, and the median offset of their last tenth within `drift` ticks of the first tenth's.
+#[derive(Clone, Copy, Debug, Serialize)]
+struct ShiftBounds { band: i64, drift: i64 }
+
+impl ShiftBounds {
+    fn take(arguments: &mut Vec<String>) -> Result<Option<Self>, String> {
+        let mut value = |name: &str| -> Result<Option<i64>, String> {
+            let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(None) };
+            let value = arguments.get(at + 1).and_then(|value| value.parse().ok()).filter(|value| *value >= 0).ok_or(format!("{name} needs a number"))?;
+            arguments.drain(at..at + 2);
+            Ok(Some(value))
+        };
+        match (value("--band")?, value("--drift")?) {
+            (None, None) => Ok(None),
+            (Some(band), Some(drift)) => Ok(Some(Self { band, drift })),
+            _ => Err("--band and --drift go together".into()),
+        }
+    }
+}
+
+/// The extremes of the offsets after the first, and the medians of their first and last tenth.
+#[derive(Debug, Serialize)]
+struct Shift { offsets: [i64; 2], medians: [i64; 2] }
+
+fn shift(offsets: &[i64], bounds: &ShiftBounds) -> Option<(Shift, Option<String>)> {
+    let settled = offsets.get(1..).filter(|settled| !settled.is_empty())?;
+    let median = |part: &[i64]| { let mut part = part.to_vec(); part.sort_unstable(); part[part.len() / 2] };
+    let tenth = settled.len().div_ceil(10);
+    let medians = [median(&settled[..tenth]), median(&settled[settled.len() - tenth..])];
+    let refusal = ((medians[1] - medians[0]).abs() > bounds.drift)
+        .then(|| format!("the offset drifts from {} to {} ticks, {} allowed", medians[0], medians[1], bounds.drift));
+    Some((Shift { offsets: [*settled.iter().min()?, *settled.iter().max()?], medians }, refusal))
+}
+
+/// The commonest offset of the commits after the first, and how often each occurs.
+fn commonest_offset(offsets: &[i64]) -> (i64, BTreeMap<i64, usize>) {
+    let mut counts = BTreeMap::new();
+    for offset in offsets.iter().skip(1) { *counts.entry(*offset).or_insert(0usize) += 1; }
+    let offset = counts.iter().max_by_key(|(offset, count)| (**count, std::cmp::Reverse(**offset))).map(|(offset, _)| *offset).unwrap_or(0);
+    (offset, counts)
+}
+
 /// Two owned roles with the same display contract that replayed one stock receipt, whose images differ outside the
 /// display, in mode `commit-offset`: equal when calls in order, checkpoints, retained display-bank writes and route
 /// point ticks are equal, and every commit after the first enters within `COMMIT_OFFSET_TOLERANCE` ticks of the
 /// route's commonest candidate-minus-base offset or is listed in `traced` with a cause; a traced commit that is not an
 /// outlier refuses.
+///
+/// `bounds` replaces the tolerance for a route whose start takes another time, and `shift` then judges the offsets too.
 ///
 /// Review accepts a class of traced outliers, with no cap on their number, when:
 /// - each instance is classified from its own data: the frame line's request, the vector that served it, the
@@ -1420,7 +1465,7 @@ const COMMIT_OFFSET_TOLERANCE: i64 = 2;
 /// - each outlier's offset agrees with the class's arithmetic;
 /// - the section owner is the same code in both roles;
 /// - calls, checkpoints, stores at the route's cut and SPI1 per endpoint are equal.
-fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -> Result<serde_json::Value, String> {
+fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier], bounds: Option<ShiftBounds>) -> Result<serde_json::Value, String> {
     let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
     let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
     let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
@@ -1452,11 +1497,12 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     let (base_heads, candidate_heads) = (heads(&base_calls), heads(&candidate_calls));
     if base_heads.len() != candidate_heads.len() || base_heads.is_empty() { reasons.push("the roles make different numbers of commits".into()); }
     let offsets: Vec<i64> = base_heads.iter().zip(&candidate_heads).map(|(a, b)| *b as i64 - *a as i64).collect();
-    let mut counts = BTreeMap::new();
-    for offset in offsets.iter().skip(1) { *counts.entry(*offset).or_insert(0usize) += 1; }
-    let offset = counts.iter().max_by_key(|(offset, count)| (**count, std::cmp::Reverse(**offset))).map(|(offset, _)| *offset).unwrap_or(0);
+    let (offset, counts) = commonest_offset(&offsets);
+    let tolerance = bounds.map_or(COMMIT_OFFSET_TOLERANCE, |bounds| bounds.band);
+    let shift = bounds.and_then(|bounds| shift(&offsets, &bounds));
+    if let Some((_, Some(refusal))) = &shift { reasons.push(refusal.clone()); }
     let by_core = commit_pairs(&base_calls, &candidate_calls);
-    let in_mode = |commit: usize| (offsets[commit] - offset).abs() <= COMMIT_OFFSET_TOLERANCE;
+    let in_mode = |commit: usize| (offsets[commit] - offset).abs() <= tolerance;
     // An outlier's change is measured from the latest earlier commit at the route's offset, else from the roles' start.
     let clock = |commit: usize| -> Option<serde_json::Value> {
         let reference = (0..commit).rev().find(|earlier| in_mode(*earlier));
@@ -1475,7 +1521,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if !stale.is_empty() { reasons.push(format!("traced commits {stale:?} are not outliers")); }
     Ok(serde_json::json!({
         "schema": 2, "mode": "commit-offset", "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
-        "commit_offset": offset, "commit_offset_tolerance": COMMIT_OFFSET_TOLERANCE, "first_commit_offset": offsets.first(),
+        "commit_offset": offset, "commit_offset_tolerance": tolerance, "shift_bounds": bounds, "shift": shift.map(|(shift, _)| shift), "first_commit_offset": offsets.first(),
         "commit_offsets": counts.iter().map(|(offset, count)| serde_json::json!([offset, count])).collect::<Vec<_>>(), "outliers": outliers,
         "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
         "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
@@ -1583,7 +1629,8 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
 }
 
 fn drive() -> Result<(), String> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    let bounds = if arguments.first().is_some_and(|mode| mode == "tail") { ShiftBounds::take(&mut arguments)? } else { None };
     match arguments.first().map(String::as_str) {
         Some("stock") if arguments.len() == 7 => {
             fujimod_emulator_exr2_board::register_board_builder();
@@ -1620,7 +1667,7 @@ fn drive() -> Result<(), String> {
                 Some(path) => serde_json::from_slice(&read(Path::new(path))?).map_err(|error| error.to_string())?,
                 None => Vec::new(),
             };
-            let report = tail_check(Path::new(&arguments[1]), Path::new(&arguments[2]), &traced)?;
+            let report = tail_check(Path::new(&arguments[1]), Path::new(&arguments[2]), &traced, bounds)?;
             write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
             require(report["verdict"] == "equal", "the two owned roles differ")
         }
@@ -1635,4 +1682,41 @@ fn drive() -> Result<(), String> {
 
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+
+    const BOUNDS: ShiftBounds = ShiftBounds { band: 170, drift: 5 };
+
+    /// The offsets of KD5a against KD4c: one far commit early on, and every ninth one 92 ticks before the others.
+    fn measured(commits: usize) -> Vec<i64> {
+        (0..commits).map(|commit| match commit { 10 => 2145, _ if commit % 9 == 1 => 2219, _ => 2311 }).collect()
+    }
+
+    /// Whether the offsets drift, and the commits outside the band.
+    fn judge(offsets: &[i64]) -> (bool, usize) {
+        let (offset, _) = commonest_offset(offsets);
+        let (_, refusal) = shift(offsets, &BOUNDS).unwrap();
+        (refusal.is_some(), offsets.iter().skip(1).filter(|value| (**value - offset).abs() > BOUNDS.band).count())
+    }
+
+    #[test]
+    fn a_constant_shift_with_a_repeating_pattern_passes() {
+        assert_eq!(judge(&measured(5000)), (false, 0));
+    }
+
+    #[test]
+    fn a_slow_drift_inside_the_band_is_refused() {
+        let drifting: Vec<i64> = measured(5000).iter().enumerate().map(|(commit, value)| value + 8 * commit as i64 / 5000).collect();
+        assert_eq!(judge(&drifting), (true, 0));
+    }
+
+    #[test]
+    fn one_commit_outside_the_band_is_an_outlier() {
+        let mut offsets = measured(5000);
+        offsets[2500] += 200;
+        assert_eq!(judge(&offsets), (false, 1));
+    }
 }
