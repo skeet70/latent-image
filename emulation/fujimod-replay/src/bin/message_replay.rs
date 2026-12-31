@@ -10,7 +10,7 @@ use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path
 
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...";
+const USAGE: &str = "message-replay 3c00|3c01|3c0f|3c11|3c0c|3d00|3d01[@STOP]|3d00-corrections|3d01-corrections|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...\n       message-replay inputs 3c00|3c01|3c0f|3c11|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...\n       message-replay edge PARENT_FFBOOT CONFIGURATION CORRECTION_ELF RECORDING";
 
 const IMAGE5: u32 = 0xbf1a00;
 const RAM_BYTES: usize = 0x2000000;
@@ -58,6 +58,9 @@ struct Message {
     stream: Stream,
     /// The word of the received message that names stock's diagnostic record; the owned message does not fill it.
     diagnostic: Option<u32>,
+    /// Whether stock's colour correction can read past its table of tones, which it does not check. The owned one holds the
+    /// last tone, so a stream is compared up to the first call in which stock does.
+    tones: bool,
 }
 
 const REQUEST: u32 = 0x146_00fc;
@@ -116,6 +119,7 @@ const MEASUREMENT: Message = Message {
     streams: 400,
     stream: measurements,
     diagnostic: None,
+    tones: false,
 };
 
 const BALANCE: Message = Message {
@@ -135,6 +139,7 @@ const BALANCE: Message = Message {
     streams: 400,
     stream: balances,
     diagnostic: None,
+    tones: false,
 };
 
 /// The lens's data in the configuration bank.
@@ -163,6 +168,7 @@ const CONTRAST: Message = Message {
     streams: 240,
     stream: evaluations,
     diagnostic: None,
+    tones: false,
 };
 
 /// Core 0's calculation task receives here.
@@ -183,6 +189,7 @@ const FLICKER: Message = Message {
     streams: 0,
     stream: |_, _, _, _, _| Ok(true),
     diagnostic: None,
+    tones: false,
 };
 
 const FLOOR: Message = Message {
@@ -201,6 +208,7 @@ const FLOOR: Message = Message {
     streams: 0,
     stream: |_, _, _, _, _| Ok(true),
     diagnostic: None,
+    tones: false,
 };
 
 const LEVELS: (u32, u32) = (0x5ffb_ece0, 0x5ffb_f640);
@@ -221,6 +229,7 @@ const EXPOSURE: Message = Message {
     streams: 600,
     stream: exposures,
     diagnostic: None,
+    tones: false,
 };
 
 /// Settings of a shot's reading of the light: ranges, curves and factors, the bounds of its steps, of the sensitivity
@@ -245,6 +254,7 @@ const LIGHT: Message = Message {
     streams: 600,
     stream: lights,
     diagnostic: None,
+    tones: false,
 };
 
 /// The levels of a half press, its scene of 8 by 8 cells, and the plane on another exposure.
@@ -274,10 +284,11 @@ const CORRECTION: Message = Message {
     streams: 600,
     stream: corrections,
     diagnostic: Some(RECEIVED + 0xc0),
+    tones: true,
 };
 
 /// Stock's `0x3d01` over the corrections that it shares with `0x3c01`.
-const LIVE_CORRECTION: Message = Message { command: "3d01-corrections", extents: CORRECTION_EXTENTS, unlike: &[CORRECTION_STATE, LIVE_ORDER], stream: live_corrections, ..CONTRAST };
+const LIVE_CORRECTION: Message = Message { command: "3d01-corrections", extents: CORRECTION_EXTENTS, unlike: &[CORRECTION_STATE, LIVE_ORDER], stream: live_corrections, tones: true, ..CONTRAST };
 /// Stock's `0x3d00` over the levels that it shares with `0x3c01`.
 const LIVE_LEVELS: Message = Message { command: "3d00-corrections", extents: CORRECTION_EXTENTS, dropped: None, ..MEASUREMENT };
 
@@ -300,6 +311,7 @@ const WHITE_BALANCE: Message = Message {
     streams: 600,
     stream: white_balances,
     diagnostic: None,
+    tones: false,
 };
 
 struct Dice(u64);
@@ -317,7 +329,7 @@ impl Dice {
 }
 
 #[derive(Default)]
-struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64, supplied: Vec<(u32, u32)>, own: BTreeSet<u32>, unsupplied: BTreeMap<u32, u32>, settings: BTreeSet<u32>, stops: BTreeMap<u32, u32> }
+struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64, supplied: Vec<(u32, u32)>, own: BTreeSet<u32>, unsupplied: BTreeMap<u32, u32>, settings: BTreeSet<u32>, stops: BTreeMap<u32, u32>, past_tones: bool }
 struct Context { cpu: *const dyn Cpu, seen: UnsafeCell<Seen> }
 /// The CPU drops first: its hooks and mapping point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing, stop: u32 }
@@ -335,6 +347,20 @@ unsafe fn store(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
     let seen = unsafe { &mut *(*data.cast::<Context>()).seen.get() };
     let from = physical(address as u32) & !63;
     seen.written.insert((from, from + 64));
+}
+
+/// Stock's colour correction, and what follows its table of tones.
+const COLOUR: (u32, u32) = (0xf5_5aec, 0xf5_5e98);
+const PAST_TONES: u32 = 0xf5_c220;
+/// Where the task's planes begin; past here a read is a plane's.
+const ALLOCATED: u32 = 0x146_0000;
+unsafe fn past_tones(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
+    if address < u64::from(PAST_TONES) || address >= u64::from(ALLOCATED) { return; }
+    let context = unsafe { &*data.cast::<Context>() };
+    let mut pc = [0; 4];
+    if unsafe { &*context.cpu }.read_register(arm::PC, &mut pc).is_ok() && (COLOUR.0..COLOUR.1).contains(&u32::from_le_bytes(pc)) {
+        unsafe { (*context.seen.get()).past_tones = true; }
+    }
 }
 
 /// The variables of image 4, and the RAM past the images. A load elsewhere finds what the camera's flash holds.
@@ -408,6 +434,7 @@ impl Guest {
         if observed {
             let data: *mut c_void = (&raw const *guest.context).cast_mut().cast();
             unsafe { guest.cpu.install_hooks(&[Hook::Instruction { callback: instruction, data, range: HookRange::All }, Hook::Memory { callback: store, data, read: false, write: true, range: HookRange::All }])? };
+            if role == Role::Stock && images.message.tones { unsafe { guest.cpu.install_hooks(&[Hook::Memory { callback: past_tones, data, read: true, write: false, range: HookRange::All }])? }; }
         }
         Ok(guest)
     }
@@ -425,7 +452,7 @@ impl Guest {
         self.put(ANSWER, &[0; 64])?;
         self.bytes(STACK - 0x800, &[0x5a; 0x800])?;
         for (from, to) in message.unlike { self.bytes(*from, &vec![0; (to - from) as usize])?; }
-        unsafe { (*self.context.seen.get()).instructions = 0; }
+        unsafe { ((*self.context.seen.get()).instructions, (*self.context.seen.get()).past_tones) = (0, false); }
         self.cpu.write_register(arm::CPSR, &0x13u32.to_le_bytes())?;
         for (register, value) in [(13, STACK), (14, END)] { self.cpu.write_register(arm::CORE[register], &value.to_le_bytes())?; }
         let exit = self.cpu.run(Run { begin: u64::from(message.entry), until: Some(u64::from(self.stop)), watchdog_us: 0, instructions: Some(LIMIT) });
@@ -823,10 +850,11 @@ fn corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         guest.put(PRESS_FACES, &[faces])?;
         guest.put(PRESS_FACES + 0x810, &[if dice.once_in(10) { 0 } else { 1 + dice.below(640) }, 1 + dice.below(480)])?;
         for face in 0..10 { guest.put(PRESS_FACES + 0x68 * face + 0xc, &[dice.below(300), dice.below(300)])?; }
-        // Stock's tables of tones end 4.8 stops above the scene's level.
+        // Most frames stay within stock's table of tones, 2.5 stops above the scene's level.
+        let ceiling = if dice.once_in(6) { 1000 } else { 120 };
         let planes: Vec<u8> = (0..4).flat_map(|plane| {
             let own = i32::from(middle) + if plane == 0 { 0 } else { i32::from(dice.around(0, 80)) };
-            (0..256).flat_map(|_| dice.around(own, reach).to_le_bytes()).collect::<Vec<_>>()
+            (0..256).flat_map(|_| dice.around(own, reach).min(middle.saturating_add(ceiling)).to_le_bytes()).collect::<Vec<_>>()
         }).collect();
         guest.bytes(PRESS_PLANES, &planes)?;
         guest.bytes(PRESS_FACE_LEVELS, &(0..10).flat_map(|_| dice.around(i32::from(middle), 200).to_le_bytes()).collect::<Vec<_>>())?;
@@ -936,7 +964,7 @@ fn recorded(name: &str, pieces: usize, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>
 fn recorded_ends(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> { recorded(&format!("{}-end", message.site), message.ends.len(), path) }
 
 #[derive(Serialize)]
-struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
+struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, past_tones: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -992,9 +1020,46 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     Ok(!calls.is_empty() && returned == calls.len() && seen.unsupplied.is_empty())
 }
 
+/// Raises eight cells of a uniform half press over the scene's level in hundredths of a stop, across the end of stock's
+/// table of tones, and prints the corrected level and the level a shot is exposed for: stock's, then the owned one's.
+fn edge(arguments: &[PathBuf]) -> Result<bool> {
+    let [parent, configuration, unit, recording] = arguments else { return Err(USAGE.into()) };
+    let (parent, configuration, unit) = (read(parent)?, read(configuration)?, Elf::parse(&read(unit)?)?);
+    let images = Images { message: &CORRECTION, parent: &parent, configuration: &configuration, unit: &unit, stop: END };
+    let calls = recorded(CORRECTION.site, CORRECTION.pieces.len(), recording)?;
+    let call = calls.first().ok_or("no recorded call")?;
+    let guests = [Guest::open(&images, Role::Stock, None, true)?, Guest::open(&images, Role::Owned, None, true)?];
+    // Red, green and blue beside the brightness.
+    // The spot, and a quarter and a half of the picture; near a neutral colour, reddish and bluish.
+    for (area, tint) in [(0..4, 6..10), (0..8, 0..8), (0..8, 0..16)].into_iter().flat_map(|area| [[4, 0, -4], [60, 0, -80], [-80, 0, 60]].map(|tint| (area.clone(), tint))) {
+        let (rows, columns) = area;
+        println!("cells {rows:?} {columns:?}, tint {tint:?}\nabove past stock-corrected stock-level owned-corrected owned-level");
+        for above in 0..=700 {
+            let planes: Vec<u8> = [0, tint[0], tint[1], tint[2]].iter().flat_map(|tint| (0..256).map(move |cell: i16| (*tint, cell))).flat_map(|(tint, cell)| {
+                let raised = rows.contains(&(cell >> 4)) && columns.contains(&(cell & 15));
+                (if raised { above + tint } else { 0i16 }).to_le_bytes()
+            }).collect();
+            let mut row = Vec::new();
+            for guest in &guests {
+                guest.bytes(BANK, &configuration)?;
+                guest.load(&CORRECTION, call)?;
+                guest.put(CORRECTION.callback, &[CALLBACK])?;
+                guest.put(RECEIVED + 0xc0, &[0])?;
+                guest.bytes(PRESS_PLANES, &planes)?;
+                if !guest.call(&CORRECTION)?.returned { return Err(format!("{above}: no return")); }
+                for at in [0x1c, 0x42] { let level = guest.get(ANSWER + at, 2)?; row.push(i16::from_le_bytes([level[0], level[1]])); }
+            }
+            let past = unsafe { (*guests[0].context.seen.get()).past_tones };
+            println!("{above} {} {} {} {} {}", u8::from(past), row[0], row[1], row[2], row[3]);
+        }
+    }
+    Ok(true)
+}
+
 fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if arguments.first().is_some_and(|verb| verb == "inputs") { return inputs(&arguments[1..]); }
+    if arguments.first().is_some_and(|verb| verb == "edge") { return edge(&arguments[1..]); }
     let [name, parent, image5, configuration, unit, output, recordings @ ..] = arguments.as_slice() else { return Err(USAGE.into()) };
     let name = name.to_str().ok_or(USAGE)?;
     // At STOP stock's part of the message ends; the owned one returns there.
@@ -1013,10 +1078,18 @@ fn report() -> Result<bool> {
     let images = Images { message, parent: &parent, configuration: &configuration, unit: &unit, stop };
     let mut stock = Vec::new();
     let guests = [Guest::open(&images, Role::Stock, None, true)?, Guest::open(&images, Role::Owned, None, true)?];
-    cases(&guests[0], &images, &recorded, &mut |_, left| { stock.push(left); true })?;
+    let (mut uncompared, mut past) = (Vec::new(), None::<String>);
+    cases(&guests[0], &images, &recorded, &mut |name, left| {
+        // Later calls of a stream go on from this one's results.
+        let stream = name.split(", ").next().unwrap_or_default();
+        if unsafe { (*guests[0].context.seen.get()).past_tones } { past = Some(stream.into()); }
+        uncompared.push(past.as_deref() == Some(stream));
+        stock.push(left);
+        true
+    })?;
     let (mut differences, mut index) = (Vec::new(), 0);
     cases(&guests[1], &images, &recorded, &mut |name, left| {
-        if let Some(difference) = difference(message, name, &stock[index], &left) { differences.push(difference); }
+        if !uncompared[index] { if let Some(difference) = difference(message, name, &stock[index], &left) { differences.push(difference); } }
         index += 1;
         differences.len() < 20
     })?;
@@ -1030,7 +1103,7 @@ fn report() -> Result<bool> {
     let survives = |mutation| -> Result<bool> {
         let guest = Guest::open(&images, Role::Owned, Some(mutation), false)?;
         let (mut index, mut same) = (0, true);
-        cases(&guest, &images, &recorded, &mut |_, left| { same = stock[index] == left; index += 1; same })?;
+        cases(&guest, &images, &recorded, &mut |_, left| { same = uncompared[index] || stock[index] == left; index += 1; same })?;
         Ok(same)
     };
     let trials = if differences.is_empty() { trials } else { Vec::new() };
@@ -1047,7 +1120,7 @@ fn report() -> Result<bool> {
     let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
     let stopped = stock.iter().filter(|left| !left.returned).count();
     let passed = differences.is_empty() && index == stock.len() && strays[0] == strays[1];
-    let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, stopped, stock_stops: seen[0].stops.clone(), differences, strays,
+    let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, past_tones: uncompared.iter().filter(|past| **past).count(), stopped, stock_stops: seen[0].stops.clone(), differences, strays,
         stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)

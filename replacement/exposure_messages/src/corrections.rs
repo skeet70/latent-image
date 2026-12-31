@@ -49,8 +49,8 @@ impl Look {
 /// By the wanted mean, how far an amount is scaled.
 const SCALES: Table = Table(0xf5_7c10);
 const TONE: Table = Table(0xf5_b220);
-/// The tone tables' end.
-const TONES: u32 = 0x3000;
+/// The table's last tone; the tables of the next targets follow it.
+const LAST_TONE: u32 = 0xfff;
 /// How far the mean may lie above the level for each target.
 const TARGETS: Setting = Setting(0x4a24);
 const TARGET_COUNT: Setting = Setting(0x4a23);
@@ -91,7 +91,7 @@ fn measure_contrast(level: i16, grid: &Grid, one_target: bool, live: bool, again
         while rounds != most {
             let sum: u32 = grid.iter().map(|cell| {
                 let amount = factor.wrapping_mul(scale.amount(cell.wrapping_sub(start))) / 100;
-                u32::from(scale.byte(look.tone, amount.min(0xfff)))
+                u32::from(scale.byte(look.tone, amount.min(LAST_TONE)))
             }).sum();
             found = (sum >> 8) as i16;
             let step = scale.between(u32::from(scale.half(look.mean, index)), u32::from(scale.half(look.mean, sum >> 8)));
@@ -175,7 +175,7 @@ pub fn colour(level: i16, planes: [&Grid; 3], live: bool, corrections: &mut Corr
     for cell in 0..CELLS {
         let Hue { hue, saturation, value } = Hue::of(planes.map(|plane| {
             let amount = factor.wrapping_mul(scale.amount(plane[cell].wrapping_sub(level))) / 100;
-            scale.byte(TONE, amount.min(TONES - 1))
+            scale.byte(TONE, amount.min(LAST_TONE))
         }));
         let kind = if first[1].holds(saturation) && first[0].holds(value) {
             &mut cells[0]
