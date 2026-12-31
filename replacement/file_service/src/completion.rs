@@ -1,11 +1,11 @@
 //! Filesystem results translated to the client status codes stock callbacks receive, and the
 //! media readiness test the posters run before posting.
 
-/// A raw filesystem result, 0 to 38; any other word translates as an unknown error.
+/// A raw filesystem result, 0 to 38 from stock, 40 "the card needs a check", 41 "another folder can take the picture" and 42 "a picture is being written" from the owned photo writer; any other word translates as an unknown error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStatus(pub u32);
 
-/// The status word a stock completion callback receives, 0 to 14.
+/// The status word a completion callback receives: 0 to 14 from stock, 15 "the card needs a check", 16 "another folder can take the picture", 17 "a picture is being written".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientStatus(pub u32);
 
@@ -42,8 +42,8 @@ fn row(row: Row) -> Translation {
     }
 }
 
-/// Indexed by raw status, from the jump table at 0x71d464.
-const TRANSLATIONS: [Row; 39] = [
+/// Indexed by raw status. The first 39 rows are the jump table at 0x71d464.
+const TRANSLATIONS: [Row; 43] = [
     quiet(0),
     reported(1, 0x50),
     quiet(5),
@@ -83,6 +83,10 @@ const TRANSLATIONS: [Row; 39] = [
     reported(8, 0x65),
     quiet(8),
     reported(5, 0x5b),
+    quiet(5),
+    quiet(15),
+    quiet(16),
+    quiet(17),
 ];
 
 #[cfg(not(file_service_control_translate_unknown_ok))]
