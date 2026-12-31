@@ -3253,9 +3253,10 @@ coldUnits =
   , coldCalendar
   , coldKeySounds
   , coldSilentSound
+  , coldFaceSearch
   , coldPanelTask ]
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldSilentSound, coldPanelTask :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldSilentSound, coldFaceSearch, coldPanelTask :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3271,6 +3272,7 @@ coldCalendar = ColdUnit "cold-calendar-sd.json" InPlace.calendar (const sameStoc
 coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const sameStock) []
 -- Without the key sounds' unit a request would go to a sound task that no longer starts.
 coldSilentSound = ColdUnit "cold-silent-sound-sd.json" InPlace.silentSound (const sameStock) [Report "cold-key-sounds-sd.json"]
+coldFaceSearch = ColdUnit "cold-face-search-sd.json" InPlace.faceSearch (const sameStock) []
 coldPanelTask = ColdUnit "cold-panel-task-sd.json" InPlace.panelTask (const sameStock) []
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
@@ -4383,6 +4385,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldKeySounds image4 elf root parentBoot parentSys twin
   ["cold-silent-sound", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldSilentSound image4 elf root parentBoot parentSys twin
+  ["cold-face-search", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFaceSearch image4 elf root parentBoot parentSys twin
   ["cold-lamps-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.lampControls ->
     stageChangesControl "cold-lamps-control-sd.json" (InPlace.lampControl control) parentBoot parentSys
   ["cold-panel-task", image4, elf, root, parentBoot, parentSys, twin] ->

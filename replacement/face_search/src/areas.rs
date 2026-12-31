@@ -207,9 +207,9 @@ fn in_part(centre: Pair, corner: Pair, part: Rectangle, size: Pair) -> Area {
     Area { centre, corner, extent: Pair { x: extent(centre.x, corner.x), y: extent(centre.y, corner.y) } }
 }
 
-/// The faces for `purpose`, the main one first. The second value is the angle of the first.
-pub fn list(purpose: Purpose, query: &Query, faces: &Faces, scale: Scale, main: &mut Main, history: &History, percent: u8, settings: &Settings) -> (Faces, Option<Angle>) {
-    let mut listed = Faces::default();
+/// Puts the faces for `purpose` into `listed`, the main one first. Gives the angle of the first.
+pub fn list(listed: &mut Faces, purpose: Purpose, query: &Query, faces: &Faces, scale: Scale, main: &mut Main, history: &History, percent: u8, settings: &Settings) -> Option<Angle> {
+    listed.clear();
     for &face in faces.as_slice() {
         let areas = [USED, SHOWN].map(|look| purpose.area(&face.looks[look], query, scale, percent, settings));
         if let [Some(used), Some(shown)] = areas {
@@ -221,12 +221,12 @@ pub fn list(purpose: Purpose, query: &Query, faces: &Faces, scale: Scale, main: 
     }
     listed.sort(settings);
     if settings.keep_main {
-        main.lead(&mut listed, history);
+        main.lead(listed, history);
     }
     let first = listed.as_slice().first().map(|face| face.looks[SHOWN].angle);
     for face in listed.as_mut_slice() {
         let look = &mut face.looks[purpose.look()];
         look.area = purpose.convert(look.area, query);
     }
-    (listed, first)
+    first
 }

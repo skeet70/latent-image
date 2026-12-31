@@ -1,6 +1,96 @@
 {
   "unit": "face_search",
-  "summary": "What the face search block is told and what its hits mean, compared with stock's sessions. No image links it yet.",
-  "classification": "module",
-  "rows": []
+  "summary": "Task 55's search for faces over stock's bodies: what the block at 0xfff14000 is told and what its hits mean. Names are not looked for.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "face_search-01",
+      "shim": "The entries in `image/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's live view, playback and correction, which start a search and ask for its list, and the constructor 0x1066280, which creates the task",
+      "owned": "partly",
+      "removal": "every caller uses the session's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/face_search:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_faces_cancel",
+            "xm1_faces_close",
+            "xm1_faces_entry_cancel",
+            "xm1_faces_entry_close",
+            "xm1_faces_entry_find_names",
+            "xm1_faces_entry_list",
+            "xm1_faces_entry_load",
+            "xm1_faces_entry_reset",
+            "xm1_faces_entry_root_list",
+            "xm1_faces_entry_root_reset",
+            "xm1_faces_entry_search",
+            "xm1_faces_entry_set_name",
+            "xm1_faces_entry_start",
+            "xm1_faces_entry_task",
+            "xm1_faces_list",
+            "xm1_faces_load",
+            "xm1_faces_no_names",
+            "xm1_faces_reset",
+            "xm1_faces_search",
+            "xm1_faces_start",
+            "xm1_faces_task"
+          ],
+          "contract": "replacement/face_search/in-place.ld",
+          "requirement": "The nine entries stock callers branch to, the two the Root calls and the task's entry, with stock's arguments and results. The two for names refuse."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "face_search-02",
+      "shim": "The kernel, timer, interrupt, clock, asset and configuration calls in `image/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "task 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, waits 0x723ce8, 0x723ffc, time 0x7257a8, memory barrier 0x42634, configuration 0x69f8fc, how the camera is held 0x6a3a6c, assets 0x73aca4, 0x6aa838, clock 0x6499d0, 0x649c4c, 0x649ddc, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4",
+      "owned": "partly",
+      "removal": "the search links the kernel's, the time and the clock crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/face_search:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_faces_attach",
+            "xm1_faces_await_assets",
+            "xm1_faces_close_gate",
+            "xm1_faces_configuration",
+            "xm1_faces_current_task",
+            "xm1_faces_detach",
+            "xm1_faces_enter_critical",
+            "xm1_faces_held",
+            "xm1_faces_hold",
+            "xm1_faces_leave_critical",
+            "xm1_faces_load_classifiers",
+            "xm1_faces_open_gate",
+            "xm1_faces_post",
+            "xm1_faces_receive",
+            "xm1_faces_set_clock",
+            "xm1_faces_settle_memory",
+            "xm1_faces_sleep_ticks",
+            "xm1_faces_ticks",
+            "xm1_faces_timer_cancel",
+            "xm1_faces_timer_start"
+          ],
+          "contract": "replacement/face_search/in-place.ld",
+          "requirement": "Each entry at its stock address, whichever bodies the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
 }

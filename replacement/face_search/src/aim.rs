@@ -7,7 +7,7 @@ use crate::settings::{Classifiers, Pace, Settings};
 use crate::{Pair, ANGLES, GRID, SIZES, UNIT};
 
 /// The sizes in the order the block tries them, a nibble each from the lowest; 15 is none.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Order(pub [u32; 2]);
 
 impl Order {
@@ -195,7 +195,7 @@ struct Counts {
 }
 
 /// What the block is told besides the picture.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Orders {
     pub order: Order,
     pub sides: Sides,
@@ -208,7 +208,7 @@ pub struct Orders {
     pub coarse: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Aim {
     pub orders: Orders,
     classifiers: Classifiers,
@@ -231,13 +231,12 @@ pub struct Aim {
 }
 
 impl Aim {
-    pub fn new(settings: &Settings) -> Self {
-        let windows = Windows::of(&settings.aim.settled);
-        Self {
-            orders: Orders { order: Order(Order::ALL), sides: FRONT, front_only: 0, angles: UPRIGHT, windows: Default::default(), effort: 0, coarse: true },
-            classifiers: Classifiers::First, available: ALL_SIDES, stage: Stage::Upright, windows, pace: settings.aim.settled, counts: Counts::default(),
-            timer: Timer::Off, turned: false, sweeping: None, size: 0, sides: 0, angles: 0, main: Angle::default(), spread: Spread::default(),
-        }
+    /// What `start` does not set.
+    pub fn begin(&mut self, settings: &Settings) {
+        self.windows = Windows::of(&settings.aim.settled);
+        (self.timer, self.turned, self.sweeping) = (Timer::Off, false, None);
+        (self.size, self.sides, self.angles) = (0, 0, 0);
+        (self.main, self.spread) = (Angle::default(), Spread::default());
     }
 
     pub fn start(&mut self, classifiers: Classifiers, front_only: bool, held: Held, settings: &Settings) {
@@ -249,7 +248,7 @@ impl Aim {
             Windows::Fixed(kind) => kind,
             Windows::Moving => 1,
         };
-        self.orders.windows = settings.aim.windows.map(|size| size[fixed]);
+        self.fixed(fixed, settings);
         match held {
             Some(angle) => {
                 self.stage = Stage::Following;
@@ -297,7 +296,9 @@ impl Aim {
     }
 
     fn fixed(&mut self, kind: usize, settings: &Settings) {
-        self.orders.windows = settings.aim.windows.map(|size| size[kind]);
+        for (window, kinds) in self.orders.windows.iter_mut().zip(&settings.aim.windows) {
+            *window = kinds[kind];
+        }
     }
 
     fn row(settings: &Settings, angle: Angle) -> Angles {

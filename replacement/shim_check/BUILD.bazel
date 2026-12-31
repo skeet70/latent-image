@@ -37,6 +37,7 @@ filegroup(
         "//replacement/general_heap:general-heap-fixed-image.elf",
         "//replacement/general_heap:general-heap-image.elf",
         "//replacement/general_heap:general-heap-recipe-image.elf",
+        "//replacement/face_search:in-place-image.elf",
         "//replacement/hdmi:in-place-image.elf",
         "//replacement/idle_task:idle-task-image.elf",
         "//replacement/image5_init:image5-init-image.elf",

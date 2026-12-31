@@ -143,40 +143,34 @@ pub struct Settings {
 impl Settings {
     const TENS: [u32; 7] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000];
 
-    pub fn read(byte: impl Fn(Item) -> u8) -> Self {
+    /// In place: the tables are as large as the task's stack.
+    pub fn read(&mut self, byte: &dyn Fn(Item) -> u8) {
         let item = |at: u16| byte(Item(at));
         let tens = |at: u16, most: u8| Self::TENS[usize::from(item(at).min(most))];
-        Self {
-            follow: item(0xa020) != 0,
-            threshold: item(0xa022),
-            extent: [0xa025, 0xa436, 0xa437].map(item),
-            place_first: item(0xa026) != 0,
-            keep_main: item(0xa027) == 1,
-            main_for: item(0xa028),
-            weight: Weight { place: tens(0xa02f, 6).wrapping_mul(item(0xa02e).into()), size: tens(0xa031, 4).wrapping_mul(item(0xa030).into()) },
-            same_face: SameFace { sides: item(0xa058), angles: item(0xa059), sizes: item(0xa05a), distance: item(0xa05b) },
-            live: Patience { pictures: item(0xa05c), hits: item(0xa05e), milliseconds: u32::from(item(0xa067)) * 10 },
-            still: Patience { pictures: item(0xa05d), hits: item(0xa05f), milliseconds: u32::from(item(0xa068)) * 10 },
-            earlier_too: item(0xa060) != 0,
-            edge: [0xa061, 0xa062].map(item).map(|percent| percent.min(40)),
-            average: match (item(0xa024), item(0xa065), item(0xa066)) {
-                (1, ..) => Average::Shown,
-                (_, 1, _) | (_, _, 1) => Average::Used,
-                _ => Average::Off,
-            },
-            average_over: item(0xa063),
-            shown: Steadiness { extent: item(0xa033), place: item(0xa034), slope: item(0xa035), divisor: item(0xa036) },
-            used: Steadiness { extent: item(0xa037), place: item(0xa038), slope: item(0xa039), divisor: item(0xa03a) },
-            aim: Aim::read(&byte),
-            borders: Borders {
-                focus: border(&byte, 0x7470),
-                exposure: border(&byte, 0xa4ae),
-                colour: border(&byte, 0xa780),
-                fifth: border(&byte, 0x889e),
-                sixth: border(&byte, 0xa560),
-                seventh: border(&byte, 0x1308),
-                eighth: border(&byte, 0x88b2),
-            },
+        self.follow = item(0xa020) != 0;
+        self.threshold = item(0xa022);
+        self.extent = [0xa025, 0xa436, 0xa437].map(item);
+        self.place_first = item(0xa026) != 0;
+        self.keep_main = item(0xa027) == 1;
+        self.main_for = item(0xa028);
+        self.weight = Weight { place: tens(0xa02f, 6).wrapping_mul(item(0xa02e).into()), size: tens(0xa031, 4).wrapping_mul(item(0xa030).into()) };
+        self.same_face = SameFace { sides: item(0xa058), angles: item(0xa059), sizes: item(0xa05a), distance: item(0xa05b) };
+        self.live = Patience { pictures: item(0xa05c), hits: item(0xa05e), milliseconds: u32::from(item(0xa067)) * 10 };
+        self.still = Patience { pictures: item(0xa05d), hits: item(0xa05f), milliseconds: u32::from(item(0xa068)) * 10 };
+        self.earlier_too = item(0xa060) != 0;
+        self.edge = [0xa061, 0xa062].map(item).map(|percent| percent.min(40));
+        self.average = match (item(0xa024), item(0xa065), item(0xa066)) {
+            (1, ..) => Average::Shown,
+            (_, 1, _) | (_, _, 1) => Average::Used,
+            _ => Average::Off,
+        };
+        self.average_over = item(0xa063);
+        self.shown = Steadiness { extent: item(0xa033), place: item(0xa034), slope: item(0xa035), divisor: item(0xa036) };
+        self.used = Steadiness { extent: item(0xa037), place: item(0xa038), slope: item(0xa039), divisor: item(0xa03a) };
+        self.aim.read(byte);
+        let Borders { focus, exposure, colour, fifth, sixth, seventh, eighth } = &mut self.borders;
+        for (slot, at) in [(focus, 0x7470), (exposure, 0xa4ae), (colour, 0xa780), (fifth, 0x889e), (sixth, 0xa560), (seventh, 0x1308), (eighth, 0x88b2)] {
+            *slot = border(byte, at);
         }
     }
 }
@@ -185,44 +179,46 @@ impl Aim {
     /// By the setting's value. The last four are one.
     const SWEEPS: [u32; 16] = [0, 0x803, 0x1c, 0x81f, 0x700, 0xf03, 0x71c, 0xf1f, 0xe0, 0x8e3, 0xfc, 0x8ff, 0x7e0, 0xfe3, 0x7fc, 0xfff];
 
-    fn read(byte: &impl Fn(Item) -> u8) -> Self {
+    fn read(&mut self, byte: &dyn Fn(Item) -> u8) {
+        /// By classifiers and side bits. 0 is a table without a class.
+        const CLASSES: [[u16; 8]; CLASSIFIERS] = [
+            [0, 0xa140, 0xa1a4, 0xa208, 0xa1a4, 0xa208, 0xa26c, 0xa2d0],
+            [0, 0xa340, 0xa340, 0xa340, 0xa340, 0xa340, 0xa340, 0xa340],
+            [0, 0xa3a5, 0xa3a5, 0xa3a5, 0xa3a5, 0xa3a5, 0xa3a5, 0xa3a5],
+        ];
         let item = |at: u16| byte(Item(at));
         let wide = |high: [u16; 4]| u32::from_be_bytes(high.map(item));
-        let table = |at: u16| core::array::from_fn(|size| core::array::from_fn(|before| item(at + (10 * size + before) as u16)));
-        let same = |at: u16| core::array::from_fn(|sides| if sides == 0 { [[0; SIZES]; SIZES] } else { table(at) });
-        Self {
-            settled: Pace {
-                size: item(0xa070), side: item(0xa071), every_side: item(0xa072), angle: item(0xa073), every_angle: item(0xa074),
-                front_only: item(0xa075), below: item(0xa076), every_size: item(0xa077), follow: item(0xa081),
-            },
-            turned: Pace {
-                size: item(0xa086), side: item(0xa087), every_side: item(0xa088), angle: item(0xa089), every_angle: item(0xa08a),
-                front_only: item(0xa08b), below: item(0xa08c), every_size: item(0xa08d), follow: item(0xa08e),
-            },
-            idle: [0xa078, 0xa079, 0xa07a, 0xa07b].map(item),
-            narrow: item(0xa07c) != 0,
-            misses: item(0xa07d),
-            quiet: item(0xa07e),
-            sweep: item(0xa07f),
-            angles: Self::SWEEPS[usize::from(item(0xa080) & 0xf)],
-            still: item(0xa082),
-            widen: item(0xa083),
-            restart: item(0xa084),
-            middle: item(0xa085),
-            classes: [
-                [0, 0xa140, 0xa1a4, 0xa208, 0xa1a4, 0xa208, 0xa26c, 0xa2d0].map(|at| if at == 0 { [[0; SIZES]; SIZES] } else { table(at) }),
-                same(0xa340),
-                same(0xa3a5),
-            ],
-            margin: [item(0xa0fe).into(), item(0xa0fd).into(), item(0xa0fc).into(), item(0xa0fb).into(), 0x96, 0xc0, 0xf0, 0x12f, 0x180, 0x1e6],
-            windows: Window::table(byte),
-            effort: [[0xa091, 0xa092, 0xa08f, 0xa090], [0xa40c, 0xa40d, 0xa40a, 0xa40b], [0xa411, 0xa412, 0xa40f, 0xa410]].map(wide),
+        self.settled = Pace {
+            size: item(0xa070), side: item(0xa071), every_side: item(0xa072), angle: item(0xa073), every_angle: item(0xa074),
+            front_only: item(0xa075), below: item(0xa076), every_size: item(0xa077), follow: item(0xa081),
+        };
+        self.turned = Pace {
+            size: item(0xa086), side: item(0xa087), every_side: item(0xa088), angle: item(0xa089), every_angle: item(0xa08a),
+            front_only: item(0xa08b), below: item(0xa08c), every_size: item(0xa08d), follow: item(0xa08e),
+        };
+        self.idle = [0xa078, 0xa079, 0xa07a, 0xa07b].map(item);
+        self.narrow = item(0xa07c) != 0;
+        self.misses = item(0xa07d);
+        self.quiet = item(0xa07e);
+        self.sweep = item(0xa07f);
+        self.angles = Self::SWEEPS[usize::from(item(0xa080) & 0xf)];
+        self.still = item(0xa082);
+        self.widen = item(0xa083);
+        self.restart = item(0xa084);
+        self.middle = item(0xa085);
+        for (table, &at) in self.classes.iter_mut().flatten().zip(CLASSES.as_flattened()) {
+            for (slot, offset) in table.as_flattened_mut().iter_mut().zip(0..) {
+                *slot = if at == 0 { 0 } else { item(at + offset) };
+            }
         }
+        self.margin = [item(0xa0fe).into(), item(0xa0fd).into(), item(0xa0fc).into(), item(0xa0fb).into(), 0x96, 0xc0, 0xf0, 0x12f, 0x180, 0x1e6];
+        Window::read(&mut self.windows, byte);
+        self.effort = [[0xa091, 0xa092, 0xa08f, 0xa090], [0xa40c, 0xa40d, 0xa40a, 0xa40b], [0xa411, 0xa412, 0xa40f, 0xa410]].map(wide);
     }
 }
 
 /// The configuration holds a border for three angles of a side. The others are those turned by quarters.
-fn border(byte: &impl Fn(Item) -> u8, at: u16) -> Border {
+fn border(byte: &dyn Fn(Item) -> u8, at: u16) -> Border {
     // The first of the five groups has no fourth byte; its third counts twice.
     let given = |index: u16| byte(Item(at + if index < 3 { index } else { index - 1 }));
     [[[2, 0, 3, 1], [6, 4, 7, 5], [5, 7, 4, 6]], [[10, 8, 11, 9], [14, 12, 15, 13], [17, 18, 16, 19]], [[11, 8, 10, 9], [19, 16, 18, 17], [13, 15, 12, 14]]].map(|side: [[u16; 4]; 3]| {
@@ -238,6 +234,6 @@ fn border(byte: &impl Fn(Item) -> u8, at: u16) -> Border {
     })
 }
 
-pub(crate) fn pair(byte: &impl Fn(Item) -> u8, at: u16) -> Pair {
+pub(crate) fn pair(byte: &dyn Fn(Item) -> u8, at: u16) -> Pair {
     Pair::from_word(u32::from_le_bytes([0, 1, 2, 3].map(|offset| byte(Item(at + offset)))))
 }

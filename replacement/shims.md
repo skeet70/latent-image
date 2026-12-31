@@ -32,6 +32,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
 | `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
+| `//replacement/face_search:in-place-image` | Production | face_search | 2 | reported |
 | `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | enforced |
 | `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 | reported |
 | `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 | reported |
@@ -546,12 +547,14 @@ Classification: `linked`. [Declarations](exif_writer/shims.json).
 
 ## face_search
 
-What the face search block is told and what its hits mean, compared with stock's sessions. No image links it yet.
+Task 55's search for faces over stock's bodies: what the block at 0xfff14000 is told and what its hits mean. Names are not looked for.
 
-Classification: `module`. [Declarations](face_search/shims.json).
+Classification: `linked`. [Declarations](face_search/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's live view, playback and correction, which start a search and ask for its list, and the constructor 0x1066280, which creates the task | partly | every caller uses the session's typed interface | required | unestablished | `//replacement/face_search:in-place-image` (Export, 21 symbols, 0 definite references) |
+| The kernel, timer, interrupt, clock, asset and configuration calls in `image/stock.rs` | trampoline into retained stock | task 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, waits 0x723ce8, 0x723ffc, time 0x7257a8, memory barrier 0x42634, configuration 0x69f8fc, how the camera is held 0x6a3a6c, assets 0x73aca4, 0x6aa838, clock 0x6499d0, 0x649c4c, 0x649ddc, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4 | partly | the search links the kernel's, the time and the clock crates | required | unestablished | `//replacement/face_search:in-place-image` (Import, 20 symbols, 0 definite references) |
 
 ## file_service
 

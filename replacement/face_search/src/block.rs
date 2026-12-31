@@ -226,9 +226,9 @@ impl Window {
         [fixed(Pair { x: 0, y: 0 }, Pair { x: 51, y: 38 }), fixed(Pair { x: 0, y: 0 }, Pair { x: 51, y: 38 }), fixed(Pair { x: 0, y: 0 }, Pair { x: 51, y: 38 }), fixed(Pair { x: 0, y: 0 }, Pair { x: 51, y: 38 }), fixed(Pair { x: 0, y: 0 }, Pair { x: 51, y: 38 })],
     ];
 
-    pub(crate) fn table(byte: &impl Fn(Item) -> u8) -> [[Self; Self::KINDS]; SIZES] {
+    pub(crate) fn read(table: &mut [[Self; Self::KINDS]; SIZES], byte: &dyn Fn(Item) -> u8) {
         const CONFIGURED: u16 = 0xa0bb;
-        let mut table = Self::STANDARD;
+        table.copy_from_slice(&Self::STANDARD);
         let choice = [0xa093, 0xa094, 0xa095, 0xa096].map(|at| byte(Item(at)));
         for (size, windows) in table.iter_mut().enumerate().take(4) {
             for (window, choice) in windows[1..].iter_mut().zip(choice) {
@@ -240,7 +240,6 @@ impl Window {
                 };
             }
         }
-        table
     }
 
     /// In fours of pixels and with eight more, in bytes; without them above.

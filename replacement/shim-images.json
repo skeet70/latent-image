@@ -727,6 +727,41 @@
       "expected_sha256": "c6188a28a895b11f9387fa8d7f0c8044d116beb1abdb915549ba08269d1ca0d5"
     },
     {
+      "id": "//replacement/face_search:in-place-image",
+      "elf": "replacement/face_search/in-place-image.elf",
+      "units": [
+        "face_search"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/face_search/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_faces_attach",
+        "xm1_faces_await_assets",
+        "xm1_faces_close_gate",
+        "xm1_faces_configuration",
+        "xm1_faces_current_task",
+        "xm1_faces_detach",
+        "xm1_faces_enter_critical",
+        "xm1_faces_held",
+        "xm1_faces_hold",
+        "xm1_faces_leave_critical",
+        "xm1_faces_load_classifiers",
+        "xm1_faces_open_gate",
+        "xm1_faces_post",
+        "xm1_faces_receive",
+        "xm1_faces_set_clock",
+        "xm1_faces_settle_memory",
+        "xm1_faces_sleep_ticks",
+        "xm1_faces_ticks",
+        "xm1_faces_timer_cancel",
+        "xm1_faces_timer_start"
+      ],
+      "expected_sha256": "f2af5476eea667308d0466b73d6941b61bd105bf90c0e14fe257f0b4601e1eaf"
+    },
+    {
       "id": "//replacement/first_stage:first-stage-fixed-image",
       "range_rule": "enforced",
       "elf": "replacement/first_stage/first-stage-fixed-image.elf",

@@ -31,7 +31,7 @@ module Replacement.RootTask.InPlace
   , television
   , calendar
   , keySounds
-  , silentSound
+  , silentSound, faceSearch
   , LampControl (..)
   , lampControls
   , lampControl
@@ -337,6 +337,23 @@ silentSound = bare
       , (0x12b9bb0, 0x6eb128), (0x12c5890, 0x6e7244), (0x12c7f68, 0x6e7148)
       -- The texts "pin" and "ton".
       , (0x131e898, 0x6e6970), (0x131ea48, 0x6e6f74), (0x13656e8, 0x6e6f74), (0x1365728, 0x6e6f74) ] }
+
+-- | The search for faces with its task (`//replacement/face_search:in-place-image`). The tables of the block at `0x106f3e8` and
+-- `0x1070408` stay, and so do the constructor at `0x1066280` and the task's name at `0x1066474`. The addresses in `unitTables` are the
+-- retired driver's; the pointers are text, fonts, pictures and Thumb instructions of the Root that read as branches or addresses.
+-- The Root calls the list and the reset past stock's entries, at `0x106a2f0` and `0x106d02c`.
+faceSearch :: Unit
+faceSearch = bare
+  { unitImage = Image5
+  , unitCode = [(0x1064850, 0x1065740), (0x1066230, 0x1066280), (0x106631c, 0x1066474), (0x106647c, 0x106f3e8), (0x1070808, 0x10713e4)]
+  , unitState = [(0x14d85f0, 0x14daa44)]
+  , unitEntries = [0x106631c, 0x106635c, 0x106636c, 0x106637c, 0x106638c, 0x106639c, 0x10663d0, 0x10663e0, 0x1066418, 0x106a2f0, 0x106ceec, 0x106d02c]
+  , unitTables = [(0x10713e4, 0x10713f4)]
+  , unitPointers =
+      [ (0x84821c, 0x1064fec), (0x854b84, 0x106ed5c), (0x854bbc, 0x106dd7c), (0x854bf8, 0x106d1d0), (0x1020f00, 0x1067708)
+      , (0x1021138, 0x1067d40), (0x1062008, 0x1068c0c), (0x109af94, 0x1069d48), (0x109f36c, 0x106ab18), (0x10a2bd4, 0x1065734)
+      , (0x10a3728, 0x106df3c), (0x10a5564, 0x106793c), (0x10cd510, 0x106abb0), (0x10d4fcc, 0x106e680)
+      , (0xb57ac8, 0x1069364), (0xb67238, 0x106a590), (0xb68834, 0x1066fe8), (0xbc6868, 0x106f108) ] }
 
 -- | Task 34, the panel (`//replacement/panel_task:in-place-image`), around the register write at `0x6d3e64`. Stock's step
 -- tables stay and nothing reads them any more.

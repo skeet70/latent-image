@@ -13,7 +13,7 @@ pub struct Face {
     /// For the camera's own use, and for display.
     pub looks: [Hit; 2],
     pub place: Place,
-    /// The two hits before it that steadied its place.
+    /// The two hits before it that steadied its place. With no steadying at all stock names the first hit of the newest picture.
     pub steadied: [Link; 2],
     pub order: u8,
 }
@@ -47,35 +47,38 @@ impl Faces {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
     fn take(&mut self, history: &History, place: Place) {
         let hit = history.found(place).hit;
-        self.push(Face { looks: [hit; 2], place, ..Face::default() });
+        self.push(Face { looks: [hit; 2], place, steadied: [Some(Place::default()); 2], ..Face::default() });
     }
 
     /// The faces of the last picture. `together` counts a hit only if it was there before.
-    pub fn choose(history: &History, still: bool, together: bool, score: u8, elapsed: impl Fn(u32) -> u32, settings: &Settings) -> Self {
-        let mut faces = Self::default();
+    pub fn choose(&mut self, history: &History, still: bool, together: bool, score: u8, elapsed: impl Fn(u32) -> u32, settings: &Settings) {
+        self.clear();
         if settings.follow && together {
             let mut candidates = Candidates { count: 0, places: [Place::default(); CANDIDATES] };
             candidates.gather(history, if still { settings.still } else { settings.live }, score, elapsed, settings);
             for &place in candidates.best(history, settings) {
-                faces.take(history, place);
+                self.take(history, place);
             }
         } else {
             for index in 0..history.picture(0).found().len() as u8 {
-                faces.take(history, Place { age: 0, index });
+                self.take(history, Place { age: 0, index });
             }
         }
-        faces.sort(settings);
-        for (order, face) in faces.as_mut_slice().iter_mut().enumerate() {
+        self.sort(settings);
+        for (order, face) in self.as_mut_slice().iter_mut().enumerate() {
             face.order = order as u8;
         }
-        faces
     }
 
     pub fn sort(&mut self, settings: &Settings) {
         let weight = settings.weight;
-        self.as_mut_slice().sort_unstable_by_key(|face| {
+        sort_by_key(self.as_mut_slice(), |face| {
             let look = face.looks[SHOWN];
             let far = distance_squared(look.grid(), MIDDLE);
             let size = look.size;
@@ -84,6 +87,18 @@ impl Faces {
             let order = if settings.place_first { (far, smaller) } else { (smaller, far) };
             (Reverse(attraction), order, Reverse(look.score))
         });
+    }
+}
+
+/// For the few faces of a picture. The library's sort takes 5 KB for each type.
+fn sort_by_key<T: Copy, K: Ord>(items: &mut [T], key: impl Fn(&T) -> K) {
+    for sorted in 1..items.len() {
+        for at in (1..=sorted).rev() {
+            if key(&items[at]) >= key(&items[at - 1]) {
+                break;
+            }
+            items.swap(at, at - 1);
+        }
     }
 }
 
@@ -122,7 +137,7 @@ impl Candidates {
     fn best(&mut self, history: &History, settings: &Settings) -> &[Place] {
         let places = &mut self.places[..self.count];
         if places.len() > HITS {
-            places.sort_unstable_by_key(|&place| {
+            sort_by_key(places, |&place| {
                 let hit = history.found(place).hit;
                 let far = distance_squared(hit.grid(), MIDDLE);
                 let smaller = u32::from(9 - hit.size.step());

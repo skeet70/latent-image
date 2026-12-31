@@ -1,12 +1,7 @@
 {
-  "source_roots": [
-    "src"
-  ],
+  "source_roots": ["image"],
   "boundary_files": [
-    {
-      "path": "lib.rs",
-      "reason": "The tick timer's count and reload registers."
-    }
+    {"path": "image/stock.rs", "reason": "The block's registers, the retained kernel, timer, interrupt, clock and asset entries, the search's shared state, and the entries stock callers use."}
   ],
   "boundary_items": [],
   "known_exceptions": []

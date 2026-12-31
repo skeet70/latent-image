@@ -6,7 +6,7 @@ use crate::block::{self, Block, Device, Lost, Refused, Search};
 use crate::choice::{Faces, SHOWN, USED};
 use crate::history::History;
 use crate::hit::Angle;
-use crate::settings::{Average, Classifiers, Settings};
+use crate::settings::{Average, Classifiers, Item, Settings};
 use crate::steady;
 
 pub trait Camera: Device + Quiet {
@@ -21,8 +21,9 @@ pub trait Camera: Device + Quiet {
     fn detach_interrupt(&mut self);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum State {
+    #[default]
     Closed,
     Ready,
     Searching,
@@ -51,7 +52,7 @@ pub enum Refusal {
     NothingYet,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Session {
     pub state: State,
     settings: Settings,
@@ -59,6 +60,8 @@ pub struct Session {
     aim: Aim,
     history: History,
     faces: Faces,
+    /// The last list.
+    listed: Faces,
     main: Main,
     /// The angle of the face that was shown first last.
     main_angle: Angle,
@@ -68,20 +71,20 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(settings: Settings, camera: &mut impl Camera) -> Self {
-        Self {
-            state: State::Closed,
-            settings,
-            block: Block::new(),
-            aim: Aim::new(&settings),
-            history: History::new(camera.ticks()),
-            faces: Faces::default(),
-            main: Main::default(),
-            main_angle: Angle::default(),
-            scale: Scale::default(),
-            classifiers: Classifiers::default(),
-            request: None,
-        }
+    /// Sets every part. In place: a session is larger than the task's stack.
+    pub fn begin(&mut self, byte: &dyn Fn(Item) -> u8, camera: &mut impl Camera) {
+        self.settings.read(byte);
+        self.block = Block::new();
+        self.aim.begin(&self.settings);
+        self.history.begin(camera.ticks());
+        self.faces.clear();
+        self.listed.clear();
+        self.main = Main::default();
+        self.main_angle = Angle::default();
+        self.scale = Scale::default();
+        self.classifiers = Classifiers::default();
+        self.request = None;
+        self.state = State::Closed;
     }
 
     pub fn start(&mut self, camera: &mut impl Camera, classifiers: Classifiers, front_only: bool) -> Result<(), Refusal> {
@@ -117,7 +120,7 @@ impl Session {
 
     fn lose(&mut self) -> Refusal {
         self.state = State::Lost;
-        self.faces = Faces::default();
+        self.faces.clear();
         Refusal::Camera
     }
 
@@ -149,7 +152,7 @@ impl Session {
         self.main.picture(&self.settings);
         let held = camera.held();
         self.aim.next(&self.history, self.main_angle, held, camera, &self.settings);
-        self.faces = Faces::choose(&self.history, request.still, request.together, request.score, |taken| now.wrapping_sub(taken).wrapping_mul(10), &self.settings);
+        self.faces.choose(&self.history, request.still, request.together, request.score, |taken| now.wrapping_sub(taken).wrapping_mul(10), &self.settings);
         let look = match self.settings.average {
             Average::Off => None,
             Average::Shown => Some((SHOWN, self.settings.shown)),
@@ -181,7 +184,7 @@ impl Session {
             return Err(Refusal::State);
         }
         self.history.reset(camera.ticks());
-        self.faces = Faces::default();
+        self.faces.clear();
         self.main = Main::default();
         self.state = State::Ready;
         Ok(())
@@ -206,15 +209,18 @@ impl Session {
         self.aim.expired();
     }
 
-    pub fn list(&mut self, purpose: Purpose, query: &Query) -> Result<Faces, Refusal> {
+    pub fn list(&mut self, purpose: Purpose, query: &Query) -> Result<&Faces, Refusal> {
         match self.state {
             State::Closed | State::Ready => Err(Refusal::NothingYet),
-            State::Lost => Ok(Faces::default()),
+            State::Lost => {
+                self.listed.clear();
+                Ok(&self.listed)
+            }
             State::Searching | State::Done => {
                 let percent = self.settings.extent[self.classifiers as usize];
-                let (faces, angle) = areas::list(purpose, query, &self.faces, self.scale, &mut self.main, &self.history, percent, &self.settings);
+                let angle = areas::list(&mut self.listed, purpose, query, &self.faces, self.scale, &mut self.main, &self.history, percent, &self.settings);
                 self.main_angle = angle.unwrap_or(self.main_angle);
-                Ok(faces)
+                Ok(&self.listed)
             }
         }
     }

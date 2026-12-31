@@ -42,8 +42,11 @@ pub struct Picture {
 impl Picture {
     const LONG_AGO: u32 = 10_000;
 
-    fn empty(now: u32) -> Self {
-        Self { taken: now.wrapping_sub(Self::LONG_AGO), ..Self::default() }
+    /// All but `seen`.
+    fn clear(&mut self, now: u32) {
+        self.count = 0;
+        self.found.fill(Found::default());
+        self.taken = now.wrapping_sub(Self::LONG_AGO);
     }
 
     pub fn found(&self) -> &[Found] {
@@ -51,7 +54,7 @@ impl Picture {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct History {
     pictures: [Picture; PICTURES],
     /// How many of `pictures` have been taken since the last reset.
@@ -59,14 +62,18 @@ pub struct History {
 }
 
 impl History {
-    pub fn new(now: u32) -> Self {
-        Self { pictures: [Picture::empty(now); PICTURES], taken: 0 }
+    pub fn begin(&mut self, now: u32) {
+        for picture in &mut self.pictures {
+            picture.clear(now);
+            picture.seen = Seen::default();
+        }
+        self.taken = 0;
     }
 
     /// Forgets the hits. As in stock, the next picture is still compared with what the last one had in common.
     pub fn reset(&mut self, now: u32) {
         for picture in &mut self.pictures {
-            *picture = Picture { seen: picture.seen, ..Picture::empty(now) };
+            picture.clear(now);
         }
         self.taken = 0;
     }
@@ -91,7 +98,7 @@ impl History {
 
     pub fn add(&mut self, hits: impl Iterator<Item = Hit>, now: u32, settings: &Settings) {
         self.pictures.copy_within(..PICTURES - 1, 1);
-        self.pictures[0] = Picture::empty(now);
+        self.pictures[0].clear(now);
         for (age, picture) in self.pictures.iter_mut().enumerate().skip(1) {
             for found in &mut picture.found {
                 found.earlier = found.earlier.filter(|link| age + usize::from(link.age) != PICTURES);
