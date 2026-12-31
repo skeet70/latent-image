@@ -24,7 +24,7 @@ fn binary_logarithm(tables: &impl SensorTables, value: u64) -> Option<u32> {
 /// 100,000,000 times log10 of `value` over that of `UNITY` (0x10034b4, used in pairs).
 fn below_unity(tables: &impl SensorTables, value: u64) -> i64 {
     let ten = binary_logarithm(tables, 10).unwrap_or(1) as u64;
-    let logarithm = |value| (binary_logarithm(tables, value).unwrap_or(0) as u64 * UNITY / ten) as u32 as i64;
+    let logarithm = |value| (binary_logarithm(tables, value).unwrap_or(0) as u64 * UNITY).checked_div(ten).unwrap_or(0) as u32 as i64;
     logarithm(value) - logarithm(UNITY)
 }
 
@@ -32,7 +32,7 @@ fn below_unity(tables: &impl SensorTables, value: u64) -> i64 {
 fn power_of_ten(tables: &impl SensorTables, exponent: i16) -> u64 {
     let (whole, rest) = (exponent / 10_000, exponent % 10_000 + 10_000);
     let fraction = tables.power_of_ten(rest as usize) as u64;
-    if whole < 0 { fraction / 10u64.pow(-whole as u32) } else { fraction * 10u64.pow(whole as u32) }
+    if whole < 0 { fraction.checked_div(10u64.pow(-whole as u32)).unwrap_or(0) } else { fraction * 10u64.pow(whole as u32) }
 }
 
 /// `UNITY` over the gain of `code`.

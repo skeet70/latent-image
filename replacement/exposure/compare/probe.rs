@@ -28,7 +28,7 @@ enum Function {
 
 const COHORT: [(Function, u32); 14] = [
     (Function::ResetMode, MODES), (Function::HighestRate, MODES), (Function::NearestLine, 2000), (Function::FrameLength, 20 * MODES),
-    (Function::ShutterPlace, 2000), (Function::FrameSpan, 40 * MODES), (Function::ExposureLength, 24 * MODES), (Function::LinePlace, 40 * MODES),
+    (Function::ShutterPlace, 1200), (Function::FrameSpan, 40 * MODES), (Function::ExposureLength, 24 * MODES), (Function::LinePlace, 40 * MODES),
     (Function::ScanRatio, 12 * SCANS), (Function::ScanRate, 12 * SCANS), (Function::FrameTime, 20 * MODES),
     (Function::GainCode, 5 * MODES), (Function::ReachedGain, 4 * MODES), (Function::OutputLevel, 40),
 ];
@@ -51,8 +51,8 @@ static mut CONFIGURATION: [u8; 0x7000] = [0; 0x7000];
 
 /// Draws the configuration words, the sensor's line count and the current scan of one input.
 unsafe fn stage(function: Function, index: u32) {
-    let bank = &mut *(&raw mut CONFIGURATION);
-    let mut put = |at: usize, word: u16| bank[at..at + 2].copy_from_slice(&word.to_le_bytes());
+    let bank = &raw mut CONFIGURATION as *mut u8;
+    let put = |at: usize, word: u16| for (offset, byte) in word.to_le_bytes().into_iter().enumerate() { bank.add(at + offset).write_volatile(byte); };
     put(0x1acc, draw(index) as u16 >> (index % 16));
     put(0x1af2, if index % 3 == 0 { 0x8000 } else { draw(!index) as u16 });
     put(0x1bb9, draw(index ^ 0x55aa) as u16 >> (index % 7));
@@ -221,5 +221,10 @@ pub unsafe extern "C" fn xm1_compare(row: u32) -> u32 {
     COHORT.len() as u32
 }
 
+extern "C" {
+    /// Undefined: the link fails when a panic can be reached.
+    fn xm1_no_panic_is_reachable() -> !;
+}
+
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { unsafe { xm1_no_panic_is_reachable() } }

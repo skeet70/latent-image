@@ -41,6 +41,6 @@ impl<M: Machine, P, I> RadialGeometry for GeometryBindings<M, P, I> {
     }
     fn radial_table(&mut self, clocks: (u32, u32), pair: [u32; 2], model: &RadialModel, extent: u16, scales: [u16; 2], gain: u16) -> u16 {
         let mut value = 0u16;
-        self.stages.machine.enter(0x6e_384c, &[clocks.0 as usize, clocks.1 as usize, pair[0] as usize, pair[1] as usize, model.0.as_ptr() as usize, extent as usize, scales[0] as usize, scales[1] as usize, gain as usize, &mut value as *mut u16 as usize]); value
+        self.stages.machine.enter(0x6e_384c, &[clocks.0 as usize, clocks.1 as usize, pair[1] as usize, pair[0] as usize, model.0.as_ptr() as usize, extent as usize, scales[0] as usize, scales[1] as usize, gain as usize, &mut value as *mut u16 as usize]); value
     }
 }
