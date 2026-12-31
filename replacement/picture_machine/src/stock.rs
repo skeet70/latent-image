@@ -102,6 +102,7 @@ pub fn repeat_notice() { unsafe { xm1_stock_repeat_notice() } }
 
 pub fn store_request() { unsafe { xm1_stock_store_request() } }
 pub fn single_press() -> RequestId { RequestId(unsafe { xm1_stock_request_number(SINGLE_PRESS, FULL, 1) }) }
+pub fn oldest_press() -> RequestId { RequestId(unsafe { xm1_stock_request_number(SINGLE_PRESS, FULL, 0) }) }
 pub fn show_request() -> RequestId { RequestId(unsafe { xm1_stock_request_number(END_SHOW, FULL, 0) }) }
 pub fn forget_show_request() { unsafe { xm1_stock_forget_request_of(END_SHOW, FULL) } }
 pub fn forget_request(picture: RequestId) { unsafe { xm1_stock_forget_request(picture.0) } }

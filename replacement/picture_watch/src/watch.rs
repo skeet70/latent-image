@@ -1,7 +1,7 @@
 use core::num::NonZeroU16;
 
 use xm1_picture_sequence::{
-    Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
+    Action, Actions, Ending, Fault, File, Input, Limits, NextName, Notice as SequenceNotice, Refusal, Request, RequestId, Sequence, ShutterWord, Tick, Ticks,
 };
 
 use crate::closing::{Closing, ClosingLimits, Order, Shutter};
@@ -61,6 +61,8 @@ pub trait Task {
     fn order(&mut self, order: Order);
     fn answer_power_part(&mut self);
     fn ask_for_restart(&mut self, restart: Restart);
+    /// Whether a full press is refused for the picture under way.
+    fn show_busy(&mut self, busy: bool);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +173,7 @@ impl Watch {
             if let Some(actions) = self.sequence.expire(now, shutter) { self.act(actions, task); }
         }
         if let Some(closing) = &mut self.closing { closing.advance(now, task); }
+        task.show_busy(self.sequence.admits() == Err(Refusal::Busy));
         match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()) {
             Some(due) => Wait::For(due.left(now)),
             None => Wait::Forever,

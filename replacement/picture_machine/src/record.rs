@@ -47,6 +47,8 @@ pub enum Word {
     /// The interface has asked to end the shown picture.
     EndShow = 0x4c90,
     FreeSpaceKnown = 0x4c98,
+    /// The picture that waits for the free space.
+    EndingNumber = 0x4c9c,
     Word4ca0 = 0x4ca0,
     Word4ca4 = 0x4ca4,
     Word4cb4 = 0x4cb4,

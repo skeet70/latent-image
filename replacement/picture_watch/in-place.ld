@@ -7,6 +7,7 @@ xm1_stock_send_notice = 0x72b680;
 xm1_stock_current_task = 0x723cb8;
 xm1_next_name_state = 0xf08f00;
 xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
+xm1_picture_watch_busy_uncached = 0x40000000 + 0xf9c728;
 /* Zero for good, until //replacement/device_reset is linked with it. */
 PROVIDE(xm1_lost_devices = 0xf9c724);
 
@@ -90,6 +91,14 @@ PROVIDE(xm1_picture_machine_end = 0xe195a0);
 PROVIDE(xm1_picture_machine_requested = 0xe1357c);
 PROVIDE(xm1_picture_machine_raw_frame = 0xe1557c);
 PROVIDE(xm1_picture_machine_live_view = 0xe1b410);
+PROVIDE(xm1_picture_machine_waiting = 0xe1356c);
+PROVIDE(xm1_picture_machine_next_development_with_live_view = 0xe16fb4);
+PROVIDE(xm1_picture_machine_can_be_shown_with_live_view = 0xe17aa4);
+PROVIDE(xm1_picture_machine_developed_with_live_view = 0xe17c24);
+PROVIDE(xm1_picture_machine_saved_with_live_view = 0xe18444);
+PROVIDE(xm1_picture_machine_end_after_free_space = 0xe18564);
+PROVIDE(xm1_picture_machine_machine_3_with_live_view = 0xe1bac4);
+PROVIDE(xm1_picture_machine_end_after_machine_3 = 0xe1bb40);
 
 MEMORY
 {
@@ -110,6 +119,14 @@ MEMORY
   REQUESTED (r) : ORIGIN = 0xe3bf44, LENGTH = 4
   RAW_FRAME (r) : ORIGIN = 0xe3bfa8, LENGTH = 4
   LIVE_VIEW (r) : ORIGIN = 0xe3c0a4, LENGTH = 4
+  WAITING (r) : ORIGIN = 0xe3bf40, LENGTH = 4
+  NEXT_DEVELOPMENT_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3bfd4, LENGTH = 4
+  CAN_BE_SHOWN_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3bff8, LENGTH = 4
+  DEVELOPED_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c010, LENGTH = 4
+  SAVED_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c028, LENGTH = 4
+  END_AFTER_FREE_SPACE (r) : ORIGIN = 0xe3c030, LENGTH = 4
+  MACHINE_3_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c0a8, LENGTH = 4
+  END_AFTER_MACHINE_3 (r) : ORIGIN = 0xe3c0ac, LENGTH = 4
   /* Stock's handlers for the request, the raw frame and live view, which nothing enters any more in an image with ours. */
   OLD_REQUESTED (rx) : ORIGIN = 0xe1357c, LENGTH = 0xe1399c - 0xe1357c
   OLD_RAW_FRAME (rx) : ORIGIN = 0xe1557c, LENGTH = 0xe15a3c - 0xe1557c
@@ -137,6 +154,14 @@ SECTIONS
   .requested : { LONG(xm1_picture_machine_requested) } > REQUESTED
   .raw_frame : { LONG(xm1_picture_machine_raw_frame) } > RAW_FRAME
   .live_view : { LONG(xm1_picture_machine_live_view) } > LIVE_VIEW
+  .waiting : { LONG(xm1_picture_machine_waiting) } > WAITING
+  .next_development_with_live_view : { LONG(xm1_picture_machine_next_development_with_live_view) } > NEXT_DEVELOPMENT_WITH_LIVE_VIEW
+  .can_be_shown_with_live_view : { LONG(xm1_picture_machine_can_be_shown_with_live_view) } > CAN_BE_SHOWN_WITH_LIVE_VIEW
+  .developed_with_live_view : { LONG(xm1_picture_machine_developed_with_live_view) } > DEVELOPED_WITH_LIVE_VIEW
+  .saved_with_live_view : { LONG(xm1_picture_machine_saved_with_live_view) } > SAVED_WITH_LIVE_VIEW
+  .end_after_free_space : { LONG(xm1_picture_machine_end_after_free_space) } > END_AFTER_FREE_SPACE
+  .machine_3_with_live_view : { LONG(xm1_picture_machine_machine_3_with_live_view) } > MACHINE_3_WITH_LIVE_VIEW
+  .end_after_machine_3 : { LONG(xm1_picture_machine_end_after_machine_3) } > END_AFTER_MACHINE_3
   .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) } > OLD_REQUESTED
   .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) } > OLD_RAW_FRAME
   .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_next_development)) } > OLD_LIVE_VIEW

@@ -46,7 +46,7 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart> }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
@@ -62,13 +62,14 @@ impl Task for Recording {
     fn order(&mut self, order: Order) { self.sent.push(To(order)); }
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
     fn ask_for_restart(&mut self, restart: Restart) { self.restart = Some(restart); }
+    fn show_busy(&mut self, busy: bool) { self.busy = busy; }
 }
 
 struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -185,6 +186,23 @@ fn after_a_fault_nothing_reaches_stock_and_no_press_is_taken() {
         assert!(camera.watch.keeps_all());
         assert_eq!((camera.stop(), camera.power_part()), (Verdict::Kept, Verdict::Kept));
     }
+}
+
+#[test]
+fn the_interface_sees_a_picture_as_busy_until_it_has_ended_or_is_given_up() {
+    let mut camera = Camera::new();
+    camera.half_press();
+    assert!(!camera.task.busy);
+    camera.press(PICTURE);
+    camera.task.single_picture = 2;
+    camera.wait(1);
+    assert!(camera.task.busy);
+    for (code, payload) in [(0x1354, vec![0, 0, 0, 0, 0, PICTURE.0]), (0x135d, vec![PICTURE.0]), (0x13a4, vec![])] { camera.receive(code, &payload); }
+    assert!(camera.task.busy);
+    assert!(camera.stock_notices(Notice::Done, PICTURE));
+    camera.wait(1);
+    assert!(!camera.task.busy);
+    assert!(!Camera::without_file().task.busy);
 }
 
 #[test]

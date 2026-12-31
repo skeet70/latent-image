@@ -25,6 +25,7 @@ const EXTENTS: [(u32, u32); 4] = [(RECEIVE_CALL, AFTER_RECEIVE), (NOTICE_ENTRY, 
 const RESTART: u32 = 0xf9c720;
 /// Where the link puts `xm1_lost_devices` until its owner is linked.
 const LOST_DEVICES: u32 = RESTART + 4;
+const BUSY: u32 = RESTART + 8;
 const RECEIVE: u32 = 0x725318;
 const SEND: u32 = 0x72503c;
 const SEND_NOTICE: u32 = 0x72b680;
@@ -36,9 +37,10 @@ const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
 const CURRENT_TASK: u32 = 0x723cb8;
 const SHORT_LENS_END: u32 = 0x152c984;
 const PICTURE_SETTINGS: u32 = 0x1529fb4;
+const FILE_LIMIT: u32 = 1_600;
 const SETTINGS: u32 = SCRATCH + 0x3000;
 /// Machine 20's words in stock's table, with stock's handlers in this image.
-const TABLE: (u32, u32) = (0xe3bf34, 0xe3c0a8);
+const TABLE: (u32, u32) = (0xe3bf34, 0xe3c0b0);
 
 const QUEUE: u32 = 3;
 const FOREVER: u32 = u32::MAX;
@@ -73,11 +75,12 @@ enum Step {
     /// Stock calls its notice function from another task.
     NoticeFrom(u32, u16, u32),
     ReadRestart,
+    ReadBusy,
     /// Lens control calls back.
     LensClosed,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u32>), Restart(u32) }
+enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u32>), Restart(u32), Busy(u32) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Seen { effects: Vec<Effect>, waits: Vec<u32>, state: Vec<u32> }
 type Script = Vec<(Step, Vec<Effect>)>;
@@ -167,7 +170,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -226,6 +229,7 @@ impl Guest {
             Step::Mode(number) => put(&*self.cpu, SETTINGS, &[*number])?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
             Step::ReadRestart => { let word = words(&*self.cpu, RESTART, 4)?[0]; self.state.get_mut().effects.push(Effect::Restart(word)); }
+            Step::ReadBusy => { let word = words(&*self.cpu, BUSY, 4)?[0]; self.state.get_mut().effects.push(Effect::Busy(word)); }
         }
         let state = self.state.get_mut();
         Ok(Seen { effects: std::mem::take(&mut state.effects), waits: std::mem::take(&mut state.waits), state: words(&*self.cpu, self.data.0, self.data.1.len())? })
@@ -257,6 +261,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
+        Step::ReadBusy => vec![Effect::Busy(0)],
     };
     (step, effects)
 }
@@ -366,7 +371,7 @@ fn losing(fine: &[Step], lost: u16, limit: u32, restart: u32) -> Script {
     script
 }
 
-/// The link's limits in ticks: exposure 10, taking 500, live view 151, file 300, free space 500, end 100.
+/// The link's limits in ticks: exposure 10, taking 500, live view 151, file 1,600, free space 500, end 100.
 fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     let mut all: Vec<(String, Script)> = Vec::new();
     for (index, steps) in recordings.iter().enumerate() {
@@ -375,7 +380,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         twice.push(sound(Step::ReadRestart));
         all.push((format!("recording {index}, twice"), twice));
     }
-    for (name, lost, limit, restart) in [("raw frame", 0x1354, 510, 1), ("sensor free", 0x135d, 151, 3), ("live view", 0x13a4, 151, 3), ("file", 0x136a, 300, 2), ("free space", 0xac27, 500, 3), ("end", 0x9334, 100, 3)] {
+    for (name, lost, limit, restart) in [("raw frame", 0x1354, 510, 1), ("sensor free", 0x135d, 151, 3), ("live view", 0x13a4, 151, 3), ("file", 0x136a, FILE_LIMIT, 2), ("free space", 0xac27, 500, 3), ("end", 0x9334, 100, 3)] {
         all.push((format!("without the {name}"), losing(fine, lost, limit, restart)));
     }
     let open = || vec![sound(press(PICTURE)), sound(Step::Machine(20, 2))];
@@ -403,7 +408,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         script.extend(events(codes));
         let file_open = !codes.iter().any(|code| [0x136a, 0x136c].contains(code));
         // The file's own limit runs from the raw frame and is the later one.
-        let limit = if file_open { 300 } else { limit };
+        let limit = if file_open { FILE_LIMIT } else { limit };
         script.push(sound(Step::Wait(limit - 1)));
         script.extend([(Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(if file_open { 2 } else { restart })])]);
         script.extend(after_the_fault(true));
@@ -414,7 +419,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         // Two other requests are under way, and one of them ends in time.
         script.splice(0..0, [0x22c1, 0x23c1].map(|number| sound(Step::Notice(ACCEPTED, number))));
         script.push(sound(Step::Notice(DONE, 0x22c1)));
-        let limit = if live_view_runs { script.extend(events(&[0x1354, 0x135d, 0x13a4])); 300 } else { 510 };
+        let limit = if live_view_runs { script.extend(events(&[0x1354, 0x135d, 0x13a4])); FILE_LIMIT } else { 510 };
         script.extend([sound(Step::Wait(limit - 1)), (Step::Wait(1), vec![notice(FAILED, PICTURE), notice(DONE, 0x23c1)]), (Step::Notice(DONE, 0x23c1), Vec::new())]);
         script.extend(switch_off(live_view_runs, parts));
         all.push((name.into(), script));
@@ -437,7 +442,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
 
     let mut control = open();
     control.extend(events(&[0x1354, 0x135d, 0x13a4]));
-    control.extend([sound(Step::Wait(299)), (Step::Wait(1), vec![notice(FAILED, PICTURE)])]);
+    control.extend([sound(Step::Wait(FILE_LIMIT - 1)), (Step::Wait(1), vec![notice(FAILED, PICTURE)])]);
     let through_43 = switch_off(true, Parts::Answer);
     let silent = through_43.iter().position(|(step, _)| matches!(step, Step::Message(0x1395, _))).expect("task 43's last answer");
     control.extend(through_43[..silent].iter().cloned());
@@ -465,6 +470,22 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     }
     all.push(("a press in every mode".into(), modes));
 
+    let busy = || (Step::ReadBusy, vec![Effect::Busy(1)]);
+    let mut seen = vec![sound(Step::Wait(1)), sound(Step::ReadBusy)];
+    seen.extend(open());
+    seen.extend([sound(Step::Wait(1)), busy()]);
+    for codes in [&[0x1354, 0x135d, 0x13a4][..], &[0x136a], &[0x9334]] {
+        seen.extend(events(codes));
+        seen.push(busy());
+    }
+    seen.extend(events(&[0xac27]));
+    seen.extend([Step::Machine(20, 0), Step::Wait(1), Step::ReadBusy].map(sound));
+    seen.extend(open());
+    seen.push(sound(Step::Wait(509)));
+    gone(&mut seen);
+    seen.push(sound(Step::ReadBusy));
+    all.push(("the word for the interface".into(), seen));
+
     let mut early = open();
     early.extend(events(&[0x1354, 0x135d]));
     for state in 1..=18 {
@@ -479,8 +500,8 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     late.extend(events(&[0x1354]));
     late.push(sound(Step::Wait(150)));
     late.extend(events(&[0x135d]));
-    late.extend([sound(Step::Wait(150)), (Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(2)])]);
-    all.push(("the file's limit before live view's".into(), late));
+    late.extend([sound(Step::Wait(FILE_LIMIT - 151)), (Step::Wait(1), vec![notice(FAILED, PICTURE)]), (Step::ReadRestart, vec![Effect::Restart(2)])]);
+    all.push(("live view's limit before the file's".into(), late));
 
     for codes in [[0x135d, 0x1354, 0x13a4, 0x136a, 0xac27, 0x9334], [0x1354, 0x136a, 0xac27, 0x135d, 0x13a4, 0x9334], [0x1354, 0x9334, 0x135d, 0x13a4, 0x136c, 0xac27], [0x1354, 0x135d, 0x136c, 0x9334, 0xac27, 0x13a4]] {
         let mut script = open();

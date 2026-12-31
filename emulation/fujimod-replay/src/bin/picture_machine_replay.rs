@@ -133,8 +133,18 @@ const EVENT_NUMBER: Cell = Cell { offset: 0x4534, values: &[0x2381, 0x2382] };
 const PERMIT_MODE: Cell = Cell { offset: 0x4540, values: &[0, 0, 0, 3] };
 const PERMIT_OPEN: Cell = Cell { offset: 0x45b8, values: &[0, 1, 2] };
 const PERMITTED: Cell = Cell { offset: 0x452c, values: &[0, 1, 2] };
+const WORD_4E60: Cell = Cell { offset: 0x4e60, values: &[0, 1, 1, 2] };
+const OUTCOME: Cell = Cell { offset: 0x453c, values: &[0, 1, 2, 8] };
 
-const HANDLERS: [Handler; 15] = [
+const HANDLERS: [Handler; 23] = [
+    Handler { name: "waiting", table: 0xe3bf40, stock: (0xe1356c, 0xe1357c), cells: &[], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
+    Handler { name: "next development with live view", table: 0xe3bfd4, stock: (0xe16fb4, 0xe171ec), cells: &[NUMBER, PERMIT_MODE, PERMITTED, PERMIT_OPEN, MACHINE_3_ANSWER, MACHINE_3_STEP], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
+    Handler { name: "can be shown with live view", table: 0xe3bff8, stock: (0xe17aa4, 0xe17af0), cells: &[WORD_3ED4], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
+    Handler { name: "developed with live view", table: 0xe3c010, stock: (0xe17c24, 0xe17c58), cells: &[NUMBER], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
+    Handler { name: "saved with live view", table: 0xe3c028, stock: (0xe18444, 0xe18538), cells: &[NUMBER, MODE], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[(0xe184bc, 0xe184c8), (0xe184f8, 0xe18520)] },
+    Handler { name: "end after free space", table: 0xe3c030, stock: (0xe18564, 0xe18650), cells: &[MODE, Cell { offset: 0x4c9c, values: &[0x2381, 0x2382] }, OUTCOME], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[(0xe18598, 0xe185e0)] },
+    Handler { name: "machine 3 with live view", table: 0xe3c0a8, stock: (0xe1bac4, 0xe1bb40), cells: &[MACHINE_3_ANSWER, PERMITTED, EVENT_NUMBER], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[] },
+    Handler { name: "end after machine 3", table: 0xe3c0ac, stock: (0xe1bb40, 0xe1bcc0), cells: &[MODE, FREE_SPACE_KNOWN, WORD_4CB4, WORD_4E60, OUTCOME], results: &[0, 1, 1, 2, 0x2381, 0x2382], left_out: &[(0xe1bbcc, 0xe1bc14)] },
     Handler { name: "requested", table: 0xe3bf44, stock: (0xe1357c, 0xe1399c), cells: &[
         Cell { offset: 0, values: &[0x206, 0x0377_0206, 0x207] }, MODE, Cell { offset: 0x1a0, values: &[0, 0x40, 0xffff_ffbf, 0xffff_ffff] }, Cell { offset: 0x3d60, values: &[0, 1, 2] },
         VIEW_AFTER, Cell { offset: 0x35ec, values: &[0, 4, 0xffff_fffb] }, SETTINGS_ADDRESS,
@@ -167,7 +177,7 @@ const HANDLERS: [Handler; 15] = [
         NUMBER, EVENT_NUMBER, PERMIT_MODE, PERMITTED, PERMIT_OPEN, MACHINE_3_ANSWER, MACHINE_3_STEP,
     ], results: &[0, 1, 2, 0x2381, 0x2382], left_out: &[] },
     Handler { name: "end", table: 0xe3c058, stock: (0xe195a0, 0xe198b4), cells: &[
-        NUMBER, MODE, FREE_SPACE_KNOWN, WORD_4CB4, Cell { offset: 0x4e60, values: &[0, 1, 1, 2] }, Cell { offset: 0x453c, values: &[0, 1, 2, 8] }, MACHINE_3_ANSWER,
+        NUMBER, MODE, FREE_SPACE_KNOWN, WORD_4CB4, WORD_4E60, OUTCOME, MACHINE_3_ANSWER,
     ], results: &[0, 1, 1, 0x83],
         // Mode 29, on both ways to the end.
         left_out: &[(0xe1962c, 0xe19674), (0xe197c4, 0xe1980c)] },

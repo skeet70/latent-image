@@ -58,6 +58,8 @@ struct NoticeMessage {
 extern "C" {
     /// Uncached, in a cache line of its own.
     static mut xm1_picture_watch_restart_uncached: u32;
+    /// 1 or 0, for the interface.
+    static mut xm1_picture_watch_busy_uncached: u32;
     /// One byte for each driver, not zero when its device is lost: JPEG decoder, warp, copy engine, still processor. Read
     /// uncached.
     static xm1_lost_devices: u32;
@@ -78,9 +80,9 @@ const FAULT_PATH: FaultPathLimits = FaultPathLimits { shutter: ticks(100), unask
 /// The lens drive's own 3 s (LENS1). Twice ST2's longest reading if that is more.
 const LENS_MOVEMENT: Ticks = ticks(300);
 
-/// From stock's emulated shots. ST1's readings replace them (`limits.md`).
+/// `taking` from stock's emulated shots, the picture's others from its shots on Body B (ST1).
 const DESK_LIMITS: WatchLimits = WatchLimits {
-    picture: match Limits::new(FAULT_PATH, ticks(500), ticks(151), ticks(300), ticks(500), ticks(100)) {
+    picture: match Limits::new(FAULT_PATH, ticks(500), ticks(151), ticks(1600), ticks(500), ticks(100)) {
         Ok(limits) => limits,
         Err(_) => panic!("the limits contradict each other"),
     },
@@ -155,6 +157,7 @@ impl Task for RecordingTask {
     fn answer_power_part(&mut self) { send(RECORDING_TASK, POWER_TASK, POWER_PART_DONE, &[]) }
 
     fn ask_for_restart(&mut self, restart: Restart) { unsafe { write_volatile(&raw mut xm1_picture_watch_restart_uncached, restart as u32) } }
+    fn show_busy(&mut self, busy: bool) { unsafe { write_volatile(&raw mut xm1_picture_watch_busy_uncached, busy as u32) } }
 }
 
 /// The word that Task 43 passes on from `0x3b05` to `0x4203` (`0xf151e8`).

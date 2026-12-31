@@ -1,4 +1,5 @@
-//! From live view's return to the picture's end: machine 20's states 10 and 11.
+//! From live view's return to the picture's end: machine 20's states 10, 11, 12 and 15. The development's events come in
+//! state 10 or, when live view is back before the file is closed, in state 11.
 use crate::record::{Ask, Mark, Notice, RequestId, Return, Setting, State, Word, LIVE_VIEW};
 use crate::{permission, stock, Outcome};
 
@@ -6,11 +7,25 @@ fn picture() -> RequestId { RequestId(Word::Picture.get()) }
 
 pub fn nothing() -> Outcome { 0 }
 
-/// Event `0x15`.
+pub fn waiting() -> Outcome { stock::outcome_of_waiting() }
+
+/// Event `0x15`, state 10.
 pub fn next_development() -> Outcome {
     let picture = picture();
     stock::remember_event_number();
     if Word::EventNumber.get() == stock::single_press().0 { Word::OwnEventCame.set(1); }
+    permit(picture)
+}
+
+/// Event `0x15`, state 11.
+pub fn next_development_with_live_view() -> Outcome {
+    let picture = picture();
+    stock::remember_event_number();
+    Word::OwnEventCame.set(1);
+    permit(picture)
+}
+
+fn permit(picture: RequestId) -> Outcome {
     let permits = if Word::PermitMode.get() != 0 { Word::Permitted.get() != 1 } else { permission::machine_3_permits(|| picture) };
     if permits { permission::open(|| picture); }
     if Word::PermitOpen.get() == 1 { permission::give(picture); }
@@ -27,11 +42,22 @@ pub fn can_be_shown() -> Outcome {
     0
 }
 
+/// Event `0x17`, state 11.
+pub fn can_be_shown_with_live_view() -> Outcome {
+    if Word::Word3ed4.get() != 1 { stock::notify(Notice::CanBeShown, stock::single_press()); }
+    waiting()
+}
+
 pub fn developed() -> Outcome {
     let picture = picture();
     stock::mark(picture, Mark::Developed);
     stock::notify(Notice::Developed, picture);
     0
+}
+
+pub fn developed_with_live_view() -> Outcome {
+    developed();
+    waiting()
 }
 
 pub fn step_19() -> Outcome {
@@ -53,6 +79,11 @@ pub fn saved() -> Outcome {
     0
 }
 
+pub fn saved_with_live_view() -> Outcome {
+    saved();
+    waiting()
+}
+
 pub fn free_space() -> Outcome {
     stock::store_free_space();
     stock::count_pictures_left();
@@ -65,10 +96,7 @@ pub fn live_view() -> Outcome {
     let runs = stock::ask_return(Return::IsComplete) == 1;
     stock::ask(Ask::IsAtRest);
     if !runs {
-        if Word::Machine3Answer.get() == 1 && Word::Permitted.get() != 1 {
-            Word::Permitted.set(1);
-            stock::permit_development(RequestId(Word::EventNumber.get()));
-        }
+        permit_waiting_development();
         return 0;
     }
     if display_follows() { Word::DisplayFollows.set(1); }
@@ -99,7 +127,21 @@ pub fn live_view() -> Outcome {
     } else {
         stock::enter(State::State16);
     }
-    stock::outcome_of_waiting()
+    waiting()
+}
+
+/// Event `0x23`, state 11.
+pub fn machine_3_with_live_view() -> Outcome {
+    stock::ask(Ask::IsAtRest);
+    permit_waiting_development();
+    waiting()
+}
+
+fn permit_waiting_development() {
+    if Word::Machine3Answer.get() == 1 && Word::Permitted.get() != 1 {
+        Word::Permitted.set(1);
+        stock::permit_development(RequestId(Word::EventNumber.get()));
+    }
 }
 
 /// Whether the display's part is over or not needed.
@@ -153,14 +195,34 @@ fn begin_next_press() {
 pub fn end() -> Outcome {
     if !machine_3_rests() {
         stock::enter(State::Machine3);
-        return stock::outcome_of_waiting();
+        return waiting();
     }
+    end_with_free_space(picture)
+}
+
+/// Event `0x23`, state 12.
+pub fn end_after_machine_3() -> Outcome {
+    if stock::ask(Ask::IsAtRest) != 1 { return waiting(); }
+    end_with_free_space(stock::oldest_press)
+}
+
+/// Event `0x1c`, state 15. The table leads to state 0.
+pub fn end_after_free_space() -> Outcome {
+    free_space();
+    end_picture(|| RequestId(Word::EndingNumber.get()))
+}
+
+fn end_with_free_space(picture: impl Fn() -> RequestId) -> Outcome {
     if Word::FreeSpaceKnown.get() != 1 && (Word::Word4cb4.get() != 1 || Word::Word4e60.get() != 1) {
         stock::enter(State::FreeSpace);
         stock::remember_ending(picture());
-        return stock::outcome_of_waiting();
+        return waiting();
     }
     stock::enter(State::AtRest);
+    end_picture(picture)
+}
+
+fn end_picture(picture: impl Fn() -> RequestId) -> Outcome {
     stock::notify_end(picture());
     if Word::Outcome.get() == 1 { stock::close_series(); }
     stock::clear_pictures();

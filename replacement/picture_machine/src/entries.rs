@@ -20,4 +20,12 @@ entries! {
     xm1_picture_machine_free_space => closing::free_space,
     xm1_picture_machine_live_view => closing::live_view,
     xm1_picture_machine_end => closing::end,
+    xm1_picture_machine_waiting => closing::waiting,
+    xm1_picture_machine_next_development_with_live_view => closing::next_development_with_live_view,
+    xm1_picture_machine_can_be_shown_with_live_view => closing::can_be_shown_with_live_view,
+    xm1_picture_machine_developed_with_live_view => closing::developed_with_live_view,
+    xm1_picture_machine_saved_with_live_view => closing::saved_with_live_view,
+    xm1_picture_machine_end_after_free_space => closing::end_after_free_space,
+    xm1_picture_machine_machine_3_with_live_view => closing::machine_3_with_live_view,
+    xm1_picture_machine_end_after_machine_3 => closing::end_after_machine_3,
 }
