@@ -64,6 +64,8 @@ extern "C" {
     static mut xm1_picture_watch_restart_uncached: u32;
     /// 1 or 0, for the interface.
     static mut xm1_picture_watch_busy_uncached: u32;
+    /// Pictures saved since the start.
+    static mut xm1_picture_watch_saved_uncached: u32;
     /// One byte for each driver, not zero when its device is lost: JPEG decoder, warp, copy engine, still processor. Read
     /// uncached.
     static xm1_lost_devices: u32;
@@ -165,6 +167,10 @@ impl Task for RecordingTask {
 
     fn ask_for_restart(&mut self, restart: Restart) { unsafe { write_volatile(&raw mut xm1_picture_watch_restart_uncached, restart as u32) } }
     fn show_busy(&mut self, busy: bool) { unsafe { write_volatile(&raw mut xm1_picture_watch_busy_uncached, busy as u32) } }
+    fn count_saved(&mut self) {
+        let word = &raw mut xm1_picture_watch_saved_uncached;
+        unsafe { write_volatile(word, read_volatile(word).wrapping_add(1)) }
+    }
 }
 
 /// The word that Task 43 passes on from `0x3b05` to `0x4203` (`0xf151e8`).

@@ -26,6 +26,7 @@ const RESTART: u32 = 0xf9c720;
 /// Where the link puts `xm1_lost_devices` until its owner is linked.
 const LOST_DEVICES: u32 = RESTART + 4;
 const BUSY: u32 = RESTART + 8;
+const SAVED: u32 = RESTART + 12;
 const RECEIVE: u32 = 0x725318;
 const SEND: u32 = 0x72503c;
 const SEND_NOTICE: u32 = 0x72b680;
@@ -80,11 +81,12 @@ enum Step {
     NoticeFrom(u32, u16, u32),
     ReadRestart,
     ReadBusy,
+    ReadSaved,
     /// Lens control calls back.
     LensClosed,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u32>), Restart(u32), Busy(u32) }
+enum Effect { Handed(u32, u16, Vec<u32>), Notice(u32, u32), Send(u32, u32, Vec<u32>), Restart(u32), Busy(u32), Saved(u32) }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Seen { effects: Vec<Effect>, waits: Vec<u32>, state: Vec<u32> }
 type Script = Vec<(Step, Vec<Effect>)>;
@@ -174,7 +176,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (SAVED, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -234,6 +236,7 @@ impl Guest {
             Step::Recognition(words) => put(&*self.cpu, RECOGNITION, words)?,
             Step::LostDevices(word) => put(&*self.cpu, LOST_DEVICES, &[*word])?,
             Step::ReadRestart => { let word = words(&*self.cpu, RESTART, 4)?[0]; self.state.get_mut().effects.push(Effect::Restart(word)); }
+            Step::ReadSaved => { let word = words(&*self.cpu, SAVED, 4)?[0]; self.state.get_mut().effects.push(Effect::Saved(word)); }
             Step::ReadBusy => { let word = words(&*self.cpu, BUSY, 4)?[0]; self.state.get_mut().effects.push(Effect::Busy(word)); }
         }
         let state = self.state.get_mut();
@@ -267,6 +270,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
         Step::ReadBusy => vec![Effect::Busy(0)],
+        Step::ReadSaved => vec![Effect::Saved(0)],
     };
     (step, effects)
 }
@@ -490,19 +494,22 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     all.push(("a press in every mode, and of every kind in every state".into(), modes));
 
     let busy = || (Step::ReadBusy, vec![Effect::Busy(1)]);
-    let mut seen = vec![sound(Step::Wait(1)), sound(Step::ReadBusy)];
+    let saved = |pictures| (Step::ReadSaved, vec![Effect::Saved(pictures)]);
+    let mut seen = vec![sound(Step::Wait(1)), sound(Step::ReadBusy), saved(0)];
     seen.extend(open());
     seen.extend([sound(Step::Wait(1)), busy()]);
     for codes in [&[0x1354, 0x135d, 0x13a4][..], &[0x136a], &[0x9334]] {
         seen.extend(events(codes));
         seen.push(busy());
     }
+    seen.push(saved(0));
     seen.extend(events(&[0xac27]));
     seen.extend([Step::Machine(20, 0), Step::Wait(1), Step::ReadBusy].map(sound));
+    seen.push(saved(1));
     seen.extend(open());
     seen.push(sound(Step::Wait(509)));
     gone(&mut seen);
-    seen.push(sound(Step::ReadBusy));
+    seen.extend([sound(Step::ReadBusy), saved(1)]);
     all.push(("the word for the interface".into(), seen));
 
     let mut early = open();

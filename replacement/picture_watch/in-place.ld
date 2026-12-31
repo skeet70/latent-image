@@ -8,6 +8,7 @@ xm1_stock_current_task = 0x723cb8;
 xm1_next_name_state = 0xf08f00;
 xm1_picture_watch_restart_uncached = 0x40000000 + 0xf9c720;
 xm1_picture_watch_busy_uncached = 0x40000000 + 0xf9c728;
+xm1_picture_watch_saved_uncached = 0x40000000 + 0xf9c72c;
 /* Zero for good, until //replacement/device_reset is linked with it. */
 PROVIDE(xm1_lost_devices = 0xf9c724);
 

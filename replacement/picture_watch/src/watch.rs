@@ -63,6 +63,7 @@ pub trait Task {
     fn ask_for_restart(&mut self, restart: Restart);
     /// Whether a full press is refused for the picture under way.
     fn show_busy(&mut self, busy: bool);
+    fn count_saved(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +271,9 @@ impl Watch {
     /// Stock carries out everything else.
     fn act(&mut self, actions: Actions, task: &mut impl Task) {
         for action in actions.iter() {
+            if let Action::Notify(SequenceNotice::Ended(Ending::Saved)) = action {
+                task.count_saved();
+            }
             if let Action::Notify(SequenceNotice::Ended(Ending::GivenUp(fault, file))) = action {
                 let shutter = if fault == Fault::NoRawFrame { Shutter::Unknown } else { Shutter::AtRest };
                 self.give_up(actions.id, shutter, match (fault, file) {

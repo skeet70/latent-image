@@ -46,7 +46,7 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, shutter: ShutterWord, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, shutter: ShutterWord, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, saved: u32 }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
@@ -63,13 +63,14 @@ impl Task for Recording {
     fn answer_power_part(&mut self) { self.sent.push(PowerPart); }
     fn ask_for_restart(&mut self, restart: Restart) { self.restart = Some(restart); }
     fn show_busy(&mut self, busy: bool) { self.busy = busy; }
+    fn count_saved(&mut self) { self.saved += 1; }
 }
 
 struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, shutter: ShutterWord::Clear, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, shutter: ShutterWord::Clear, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, saved: 0 };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -174,6 +175,8 @@ fn a_sound_picture_and_a_sound_stop_are_left_to_stock() {
         camera.wait(5000);
         assert_eq!(camera.sent(), []);
         assert_eq!((camera.watch.sequence().admits(), camera.watch.sequence().overruled(), camera.watch.counts().unrecorded_presses), (Ok(()), 0, 0));
+        let done = lines(recording).filter(|line| matches!(line, Line::Notice { code: 0x816, number: PICTURE })).count();
+        assert_eq!(camera.task.saved as usize, done);
     }
 }
 
@@ -202,7 +205,8 @@ fn the_interface_sees_a_picture_as_busy_until_it_has_ended_or_is_given_up() {
     assert!(camera.stock_notices(Notice::Done, PICTURE));
     camera.wait(1);
     assert!(!camera.task.busy);
-    assert!(!Camera::without_file().task.busy);
+    let lost = Camera::without_file();
+    assert_eq!((lost.task.busy, lost.task.saved), (false, 0));
 }
 
 #[test]
