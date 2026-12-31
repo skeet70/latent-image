@@ -168,9 +168,10 @@ overIdleParkChanges linked rows parent = do
       | otherwise = pure (at + moved, wordAt parent at)
 
 -- | The path staged by `overIdleParkChanges`, whose report lists @old@ and @oldState@, replaced by @linked@. Refused: a parent
--- that differs from that report in a word, holds anything else in the path's ranges, or keeps its state elsewhere.
+-- that differs from that report in a word, holds anything else in the path's ranges, or keeps its state elsewhere. First in
+-- the result: the new path's changes to what lay below the old one.
 replacedChanges :: (Run -> B.ByteString) -> [(Word32, Word32, Word32)] -> [(Word32, Word32)] -> [(Word32, Word32, Word32)] -> B.ByteString
-  -> Either String ([(Word32, Word32)], [Change])
+  -> Either String ([Change], ([(Word32, Word32)], [Change]))
 replacedChanges linked old oldState idle parent = do
   unless (B.length parent >= 0x1040000) (Left "the image is shorter than its witness")
   unless (not (null old) && not (null oldState) && all (`elem` stateBlocks) oldState) (Left "the old path's report is not one of a path with this state")
@@ -179,7 +180,7 @@ replacedChanges linked old oldState idle parent = do
       base = withWords parent before
   (occupied, changes) <- overIdleParkChanges linked idle base
   let words' = M.fromList [(changeAddress c, changeNew c) | c <- changes] `M.union` M.fromList before
-  pure (occupied, [Change at (wordAt parent at) word | (at, word) <- M.toList words', word /= wordAt parent at])
+  pure (changes, (occupied, [Change at (wordAt parent at) word | (at, word) <- M.toList words', word /= wordAt parent at]))
 
 withWords :: B.ByteString -> [(Word32, Word32)] -> B.ByteString
 withWords image = B.concat . go 0 . sortOn fst

@@ -269,7 +269,8 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         bus.store32(STATE + state::CAUSE, cause);
         bus.store32(STATE + state::DETAIL, detail);
         if core != 0 {
-            // Task 9's lamp code and core 0's bounded wait leave the lamp alone while it has another owner.
+            // Task 9's lamp code and core 0's bounded wait leave the lamp alone while it has another owner. A wait core 0
+            // already sends keeps it.
             let base = forms::k::FORM.core0;
             bus.claim(base + core0::OWNER, page::owner::CORE1);
             // A wait core 0 is stuck in writes its frame again within `RELEASE_TICKS`.
@@ -317,7 +318,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
 }
 
 /// The frame once: the code word with the armed classes, the cause with the steps that faulted, the detail, and the hold as
-/// read back. Core 1 sends the frame of a bounded wait core 0 is stuck in before it, and nothing while core 0 owns the lamp.
+/// read back. Core 1 sends the frame of a bounded wait core 0 is stuck in before it. Nothing while the other core owns the lamp.
 #[inline(always)]
 pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
     let mut first = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | UNIT << code::UNIT_SHIFT | armed(bus);
@@ -328,11 +329,11 @@ pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
         0 => DEFAULT_HALF_BIT,
         value => value,
     };
+    if !bus.claim(form.core0 + core0::OWNER, if core != 0 { page::owner::CORE1 } else { page::owner::CORE0 }) {
+        pause(bus, half);
+        return;
+    }
     if core != 0 {
-        if !bus.claim(form.core0 + core0::OWNER, page::owner::CORE1) {
-            pause(bus, half);
-            return;
-        }
         let wait = form.core0 + core0::SPIN_FRAME;
         if bus.load32(wait) != 0 {
             send(bus, half, 0, wait, spin::FRAME_WORDS as u32);

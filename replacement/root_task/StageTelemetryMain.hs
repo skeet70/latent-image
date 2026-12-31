@@ -3391,14 +3391,16 @@ readSwitchOffRuns prefix = do
     [ "state" .= [object ["start" .= start, "bytes" .= bytes] | (start, bytes) <- SwitchOff.stateBlocks]
     , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ])
 
--- | A `cold-switch-off-sd.json`: its patches, its state blocks and the digest of the idle stage's report below it.
+-- | The report of either switch-off stage: the path's words over what lies below it, its state blocks and the digest of the
+-- idle stage's report.
 data SwitchOffReport = SwitchOffReport [(Word32, Word32, Word32)] [(Word32, Word32)] String
 
 instance FromJSON SwitchOffReport where
   parseJSON value = do
-    IdleReport rows <- parseJSON value
-    withObject "switch-off report" (\o -> SwitchOffReport rows
-      <$> (o .: "state" >>= mapM (withObject "block" (\row -> (,) <$> row .: "start" <*> row .: "bytes")))
+    IdleReport patches <- parseJSON value
+    withObject "switch-off report" (\o -> SwitchOffReport
+      <$> (maybe patches (\(IdleReport rows) -> rows) <$> o .:? "path")
+      <*> (o .: "state" >>= mapM (withObject "block" (\row -> (,) <$> row .: "start" <*> row .: "bytes")))
       <*> o .: "idle_report_sha256") value
 
 -- | The fault path of a parent replaced by another link of it.
@@ -3410,9 +3412,11 @@ stageColdSwitchOffUpdate bootPath sysPath prefix idlePath oldPath = do
   IdleReport idleRows <- either H.failH pure (eitherDecodeStrict' idle)
   SwitchOffReport oldRows oldState below <- either H.failH pure (eitherDecodeStrict' old)
   H.ensure (below == sha idle) "the old path was staged over another idle stage"
+  let replaced = SwitchOff.replacedChanges linked oldRows oldState idleRows
+  path <- either H.failH (pure . fst) . replaced =<< H.readRegular 0x2000000 bootPath
   stageColdChanges "cold-switch-off-update-sd.json" TwinKeepsParent
-    (["idle_report_sha256" .= sha idle, "old_report_sha256" .= sha old] ++ fields)
-    (SwitchOff.replacedChanges linked oldRows oldState idleRows) bootPath sysPath bootPath
+    (["idle_report_sha256" .= sha idle, "old_report_sha256" .= sha old, "path" .= object ["patches" .= guardChangeRows path]] ++ fields)
+    (fmap snd . replaced) bootPath sysPath bootPath
 
 -- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
 stageColdIdlePark :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()

@@ -509,17 +509,19 @@ fn core_1_sends_the_frame_of_core_0s_wait_before_its_own() {
 }
 
 #[test]
-fn core_1_sends_nothing_while_core_0_owns_the_lamp() {
+fn a_core_sends_nothing_while_the_other_owns_the_lamp() {
     let form = &forms::k::FORM;
-    let mut machine = machine();
-    machine.put(form.core0 + page::core0::OWNER, page::owner::CORE0);
-    off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0);
-    machine.lamp.clear();
-    off::blink(&mut machine, form, 1);
-    assert!(machine.lamp.is_empty());
-    machine.put(form.core0 + page::core0::OWNER, page::owner::LEAF);
-    off::blink(&mut machine, form, 1);
-    assert_eq!(sent(&machine, &[4]).len(), 1);
+    for (core, other) in [(1, page::owner::CORE0), (0, page::owner::CORE1)] {
+        let mut machine = machine();
+        machine.put(form.core0 + page::core0::OWNER, other);
+        off::switch_off(&mut machine, core, Cause::Core0Stopped as u32, 0);
+        machine.lamp.clear();
+        off::blink(&mut machine, form, core);
+        assert!(machine.lamp.is_empty());
+        machine.put(form.core0 + page::core0::OWNER, page::owner::LEAF);
+        off::blink(&mut machine, form, core);
+        assert_eq!(sent(&machine, &[4]).len(), 1);
+    }
 }
 
 #[test]
