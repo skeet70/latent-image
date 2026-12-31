@@ -23,7 +23,7 @@ xm1_rust_elf(
     name = "probe",
     rust_staticlib = ":probe-rust",
     entry = "xm1_compare",
-    link_script = "probe.ld",
+    link_script = "//replacement/native_cohort:probe.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"],
 )
 
@@ -103,7 +103,7 @@ xm1_rust_elf(
     name = "state-probe",
     rust_staticlib = ":state-probe-rust",
     entry = "xm1_compare",
-    link_script = "probe.ld",
+    link_script = "state/probe.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"] + ["-Wl,-u,xm1_adjust_bytewise"] + ["-Wl,-u,xm1_record_" + name for name in _RECORDERS],
 )
 
@@ -151,5 +151,5 @@ haskell_binary(
     srcs = ["CompareMain.hs"],
     ghcopts = _GHC,
     main_file = "CompareMain.hs",
-    deps = _JUDGE_DEPS,
+    deps = ["//host:base", "//replacement/native_cohort"],
 )
