@@ -1,0 +1,8 @@
+{
+  "source_roots": ["image"],
+  "boundary_files": [
+    {"path": "image/stock.rs", "reason": "The retained kernel, timer, chip and settings entries, the clock the readers share with the task, and the entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

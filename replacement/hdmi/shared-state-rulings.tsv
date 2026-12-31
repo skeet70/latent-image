@@ -1,0 +1,2 @@
+from	to	kind	ruling	reason
+0x93a76c	0x93a76f	B	not needed	a received message's body address in stock's buffer, which stock's task gave the kernel

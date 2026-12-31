@@ -5,7 +5,7 @@ use crate::area::{decode, Place, Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
 use xm1_settings_table::{Codes, PropertyId, Setting, StoredCode, Table};
 
-use crate::raw::{Card, Raw};
+use crate::raw::{Card, Raw, Transfer};
 use crate::record::*;
 use crate::store::{Busy, MediumError, NotKept, Reading, Store};
 
@@ -438,6 +438,10 @@ struct FakeCard {
     unreadable: Option<(Unit, u32)>,
     refuses_writes: bool,
     loses_writes: bool,
+    /// The transfer that takes too long.
+    slow_at: Option<u32>,
+    /// These reads, counted from the next one, pass without moving anything.
+    empty_reads: core::ops::Range<usize>,
 }
 
 /// The tag at the end of one of our sectors, from the format's description.
@@ -503,6 +507,8 @@ impl FakeCard {
             unreadable: None,
             refuses_writes: false,
             loses_writes: false,
+            slow_at: None,
+            empty_reads: 0..0,
         };
         for unit in UNITS {
             card.put(unit.first(), &slot_of(&empty(number), number, unit));
@@ -524,6 +530,17 @@ impl FakeCard {
         self.attached = false;
         self.present &= self.pulled_at != Some(self.transfers);
         self.transfers += 1;
+    }
+
+    /// The transfer just made as its caller sees it.
+    fn answer(&self, passed: bool) -> Transfer {
+        if self.slow_at == Some(self.transfers - 1) {
+            Transfer::TooSlow
+        } else if passed {
+            Transfer::Passed
+        } else {
+            Transfer::Failed
+        }
     }
 }
 
@@ -549,29 +566,35 @@ impl Card for Reader<'_> {
         &mut self.page
     }
 
-    fn read(&mut self, first: Sector, count: usize) -> bool {
+    fn read(&mut self, first: Sector, count: usize) -> Transfer {
         let mut card = self.card.borrow_mut();
         card.transferred();
+        let empty = card.empty_reads.contains(&0);
+        card.empty_reads = card.empty_reads.start.saturating_sub(1)..card.empty_reads.end.saturating_sub(1);
+        if empty {
+            return card.answer(true);
+        }
         for at in 0..count {
             self.page[at * 512..][..512].copy_from_slice(&card.sector(Sector(first.0 + at as u32)));
         }
-        match &mut card.unreadable {
+        let passed = match &mut card.unreadable {
             Some((unit, times)) if unit.first() == first && *times > 0 => {
                 *times -= 1;
                 false
             }
             _ => true,
-        }
+        };
+        card.answer(passed)
     }
 
-    fn write(&mut self, first: Sector) -> bool {
+    fn write(&mut self, first: Sector) -> Transfer {
         let mut card = self.card.borrow_mut();
         card.transferred();
         card.writes.push(first);
         if !card.refuses_writes && !card.loses_writes {
             card.put(first, &self.page);
         }
-        !card.refuses_writes
+        card.answer(!card.refuses_writes)
     }
 
     fn attach_mark(&self) -> bool {
@@ -609,7 +632,7 @@ impl<'a> Session<'a> {
     }
 
     fn tick(&mut self, now: Tick) -> Option<Result<(), MediumError>> {
-        let answer = self.raw.replace(&self.store.begin(&mut self.notes, FREE, now, false)?);
+        let answer = self.raw.replace(&self.store.begin(&mut self.notes, FREE, now, false)?, || true);
         self.store.finished(&mut self.notes, answer, now);
         Some(answer)
     }
@@ -690,10 +713,12 @@ fn a_card_whose_table_reaches_into_the_area_or_is_no_table_is_not_written() {
         table(&[]),
         table(&[(0x0c, 127)]),
         table(&[(0x0c, 63)]),
+        table(&[(0x0c, 0)]),
         table(&[(0xee, 1)]),
         table(&[(0xee, 2048)]),
         table(&[(0x0c, 2048), (0xee, 1)]),
         table(&[(0x0c, 2048), (0x83, 4096)]),
+        table(&[(0x0c, 2048), (0, 63)]),
         table(&[(0x0c, 2048), (0x0c, 4096), (0x0c, 8192), (0x0c, 100)]),
         table(&[(0, 0), (0x0c, 2048)]),
         with(|sector| sector[510] = 0),
@@ -1110,6 +1135,39 @@ fn after_two_failed_writes_only_a_new_start_lifts_the_stop() {
 }
 
 #[test]
+fn after_one_transfer_that_took_too_long_nothing_is_transferred_until_the_next_start() {
+    for at in 0..6 {
+        let card = used();
+        let mut session = Session::on(&card);
+        let slow = card.borrow().transfers + at;
+        {
+            let mut card = card.borrow_mut();
+            card.attaches = 0;
+            card.slow_at = Some(slow);
+        }
+        assert_eq!(session.change(6, START), Some(Err(MediumError::TooSlow)), "transfer {at}");
+        session.look_again();
+        assert_eq!(session.tick(later(9000)), None);
+        assert_eq!(session.not_kept(), Some(NotKept::Failing));
+        assert_eq!((card.borrow().transfers, card.borrow().attaches), (slow + 1, 1));
+        assert_eq!(Session::on(&card).change(7, START), Some(Ok(())));
+    }
+}
+
+#[test]
+fn a_slow_transfer_at_the_start_is_the_last_one() {
+    for at in 0..4 {
+        let card = used();
+        let slow = card.borrow().transfers + at;
+        card.borrow_mut().slow_at = Some(slow);
+        let mut session = Session::on(&card);
+        assert_eq!(session.not_kept(), Some(NotKept::Unread));
+        assert_eq!(session.change(6, START), None);
+        assert_eq!(card.borrow().transfers, slow + 1, "transfer {at}");
+    }
+}
+
+#[test]
 fn a_success_between_two_failures_starts_the_count_again() {
     let card = prepared();
     let mut session = Session::on(&card);
@@ -1176,6 +1234,68 @@ fn an_exposure_or_a_clip_of_any_length_gives_no_sign() {
         }
         assert_eq!((sign(&camera, 55_999), sign(&camera, 56_000)), (None, Some(NotKept::Overdue)));
     }
+}
+
+#[test]
+fn a_capture_hold_that_is_never_lifted_gives_the_sign_after_an_hour() {
+    let hold = Busy { pictures_open: true, ..FREE };
+    let mut camera = Camera::with_empty_card();
+    let sign = |camera: &Camera, at: u32| camera.store.not_kept(&camera.notes, later(at));
+    for start in [0, 1_000_000] {
+        camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, later(start)).unwrap();
+        for at in (0..365_000).step_by(1000) {
+            assert!(camera.store.begin(&mut camera.notes, hold, later(start + at), false).is_none());
+            assert_eq!(sign(&camera, start + at), None);
+        }
+        assert!(camera.store.begin(&mut camera.notes, hold, later(start + 365_000), false).is_none());
+        assert_eq!(sign(&camera, start + 365_000), Some(NotKept::Overdue));
+        assert!(camera.tick(later(start + 370_000)));
+    }
+}
+
+#[test]
+fn a_refused_request_is_tried_again_without_a_sign_or_a_count() {
+    let mut camera = Camera::with_empty_card();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+    for round in 0..4 {
+        let at = later(round * 1000);
+        assert!(camera.store.begin(&mut camera.notes, FREE, at, false).is_some());
+        camera.store.finished(&mut camera.notes, Err(MediumError::Busy), at);
+        assert_eq!(camera.store.not_kept(&camera.notes, at), None);
+        assert!(camera.store.writes());
+    }
+    assert!(camera.tick(later(4000)));
+}
+
+#[test]
+fn the_numbers_of_the_reasons_stay() {
+    use NotKept::*;
+    let reasons = [Unread, NoArea, OtherBody, NewerFormat, Broken, OtherCard, Damaged, Locked, Absent, Exhausted, TooLong, Failing, Overdue, TooLate];
+    assert!(reasons.into_iter().zip(1..).all(|(reason, number)| reason as u8 == number));
+}
+
+/// Stock's driver answers so after four failed tries.
+#[test]
+fn a_read_that_moved_nothing_counts_as_failed_wherever_it_happens() {
+    for at in 0..5 {
+        let card = used();
+        let mut session = Session::on(&card);
+        card.borrow_mut().attaches = 0;
+        card.borrow_mut().empty_reads = at..at + 1;
+        assert_eq!(session.change(6, START), Some(Err(MediumError::Failed)), "read {at}");
+        assert_eq!(card.borrow().attaches, 1);
+        assert_eq!(session.tick(later(1000)), Some(Ok(())));
+        assert_eq!(Session::on(&card).film(), Some(6));
+    }
+    // A lost write whose read-back fails too.
+    let card = used();
+    let mut session = Session::on(&card);
+    card.borrow_mut().loses_writes = true;
+    card.borrow_mut().empty_reads = 4..5;
+    assert_eq!(session.change(6, START), Some(Err(MediumError::Failed)));
+    let card = used();
+    card.borrow_mut().empty_reads = 0..8;
+    assert_eq!(Session::on(&card).not_kept(), Some(NotKept::Unread));
 }
 
 #[test]

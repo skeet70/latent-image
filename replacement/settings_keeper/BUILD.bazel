@@ -1,0 +1,43 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+_SOURCES = [
+    "src/bank.rs",
+    "src/desk.rs",
+    "src/keeper.rs",
+    "src/wake.rs",
+]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_settings_keeper",
+    out = "arm/libxm1_settings_keeper.rlib",
+    data = _SOURCES,
+    rlib_deps = {
+        "xm1_settings_file": "//replacement/settings_file:arm",
+        "xm1_settings_table": "//replacement/settings_table:arm",
+    },
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "host-test-binary",
+    testonly = True,
+    srcs = ["src/lib.rs", "src/tests.rs", "//replacement/settings_file:host", "//replacement/settings_table:host"] + _SOURCES,
+    outs = ["host-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O -Dwarnings --extern xm1_settings_file=$(location //replacement/settings_file:host) --extern xm1_settings_table=$(location //replacement/settings_table:host) -Ldependency=$$(dirname $(location //replacement/settings_file:host)) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) --test $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+sh_test(
+    name = "host-tests",
+    srcs = [":host-test-binary"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

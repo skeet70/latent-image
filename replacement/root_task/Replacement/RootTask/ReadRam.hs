@@ -4,16 +4,18 @@
 module Replacement.RootTask.ReadRam
   ( Window (..)
   , planJson
+  , planWindows
   , loadPasses
   , digits
   ) where
 
-import Control.Monad (forM)
-import Data.Aeson (Value, object, (.=))
+import Control.Monad (forM, unless)
+import Data.Aeson (Value, object, withObject, (.:), (.=))
+import Data.Aeson.Types (Parser)
 import qualified Data.ByteString as B
 import Data.List (nub, sort)
 import Data.Word (Word32)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -23,6 +25,18 @@ planJson :: [Window] -> Value
 planJson windows = object ["windows" .= [object
   [ "index" .= (index :: Int), "address" .= ("0x" ++ digits (windowAddress w)), "length" .= windowBytes w, "purpose" .= windowPurpose w ]
   | (index, w) <- zip [0 ..] windows]]
+
+-- | The windows of a plan that `planJson` could have written.
+planWindows :: Value -> Parser [Window]
+planWindows value = do
+  windows <- withObject "plan" (.: "windows") value >>= mapM (withObject "window" $ \w -> do
+    text <- w .: "address"
+    address <- case text of
+      '0' : 'x' : hex | length hex == 8, [(parsed, "")] <- readHex hex -> pure parsed
+      _ -> fail ("window address " ++ text)
+    Window address <$> w .: "length" <*> w .: "purpose")
+  unless (planJson windows == value) (fail "the plan's fields or indices are not a read plan's")
+  pure windows
 
 -- | Each pass's name and its windows' bytes, empty for a window the pass lacks.
 loadPasses :: [Window] -> FilePath -> IO [(String, [B.ByteString])]

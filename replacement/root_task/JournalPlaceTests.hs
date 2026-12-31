@@ -52,6 +52,12 @@ main = do
   check "a parent without the old link is refused" (isLeft (copied (image [direct, entry] [11, 99] [])))
   check "a parent whose journal is copied already is refused" (isLeft (move never newService newService (after direct)))
   check "a link that keeps the file's journal is refused" (isLeft (move never oldService oldService (parent direct)))
+  let retiring at word s = s { coldRetired = [Span 0 (code [entry]), Span at (code [word])] }
+  check "links that differ outside their bodies and entries are refused, and an entry's own word may differ"
+    (isLeft (move never (retiring 12 1 oldService) (retiring 12 2 newService) (parent direct))
+      && isLeft (move never (retiring 12 1 oldService) (retiring 16 1 newService) (parent direct))
+      && move never (retiring 12 1 oldService) (retiring 12 1 newService) (parent direct) == move never oldService newService (parent direct)
+      && move never (retiring 4 1 oldService) (retiring 4 2 newService) (parent direct) == move never oldService newService (parent direct))
   check "a place that is not free is refused" (isLeft (copied (image [direct, entry] [11, 12, 13, 14, 0x31504a53, 77, 78, 79, 15, 16] [5])))
   check "the image holds the service it was given" (holdsService (parent direct) oldService && not (holdsService (parent direct) newService))
   putStrLn "journal-place tests passed"

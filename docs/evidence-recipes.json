@@ -12587,75 +12587,6 @@
     ]
   },
   {
-    "id": "E-XM1-ROOT-REGISTRATION-SD-150",
-    "claim": "The stock-first Root104 registration probe matches the unmodified stock call result in native FujiMod: retained status {{status}} and immediate token {{token}}. The probe records entry and return at core-0 tick {{entry_tick}} and {{return_tick}}, restores the original caller stack, and reaches unchanged detached shooting. Its exact header and 32-byte result match across one vendor pass with {{vendor_windows}} reads and unchanged modeled SD and NAND.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact synthetic FFBOOT {{ffboot}}, stock records, kernels, Root caller and callback service. The fixed image contains only a one-call observer with a {{owned_stack}}-byte owned stack bound and the existing bank reservation. A second bridge observes all {{owned_writes}} core-0 record stores, with no header writes, Intent before retained entry and Returned before the first observed modeled charger entry. The isolated controls preserve a create-refused result of {{create_failure}} with token {{create_token}}, a start-refused result of {{start_failure}} with token {{start_token}}, and an intent-only stop with no reported return. The two-window plan separately passes offline rehearsal.",
-    "notes": "A token alone does not prove cyclic start or callback delivery. A stopped or refused registration is not retried. The isolated control supplies retained call results; it is not a natural startup failure observation. No silicon timing, charger or lens clearance, retained stack closure, SD-writer admission or new approval for Body B.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043138Z-root-registration-stock-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/root-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/card.log",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/two-window-plan.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/transport.log",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/application.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/replay.sh"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"entry_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","entered_tick"],"expected":0},
-      {"name":"return_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","returned_tick"],"expected":0},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"pre_charge","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["registration_before_first_modeled_charge"],"expected":true},
-      {"name":"owned_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["owned_record_writes"],"expected":6},
-      {"name":"owned_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json","pointer":["entries","xm1_record_root_registration","owned_stack_bytes"],"expected":24},
-      {"name":"create_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_status"],"expected":-41},
-      {"name":"create_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_token"],"expected":-1},
-      {"name":"start_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_status"],"expected":-5},
-      {"name":"start_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_token"],"expected":30001},
-      {"name":"intent","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["retained_in_flight","state"],"expected":"intent"},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
-    "id": "E-XM1-ROOT-OWNED-REGISTRATION-SD-150",
-    "claim": "The stock-first native SD image with the owned app callback unit gives Root104 the same registration status {{status}} and immediate token {{token}} as stock. It calls the retained cyclic allocator and starter for ID {{cyclic_id}}. After Root returns, {{deliveries}} owned slot-64 dispatch entries pair with the retained guard callback on the same core and IRQ frame.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}} and exact synthetic FFBOOT {{ffboot}} using callback artifact {{app_callback}}. Only the app callback carriers change beyond the earlier registration probe and reservation. The six probe stores, two record aliases and exact linked carrier bytes are verified with one {{vendor_windows}}-window USB pass. Detached shooting matches stock and neither medium changes. The standalone linked app oracle passes {{cases}} cases including create and start refusal, token reuse and wrap, and unregister boundaries. The delivery comparator refuses omitted callbacks and wrong return addresses.",
-    "notes": "Cyclic service, timer delivery, guard callback, charger and lens behavior remain stock. The natural route does not qualify all registry users or indefinite callback lifetime. The standalone controls supply synthetic service outcomes. Not a physical admission or a replacement for Body B's reviewed telemetry image.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T045715Z-stage-owned-root-registration/result/owned-root-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"f30e36f5106082246873031f91110b5fff2de48bc42b3d8649ee5df20befd35f"},
-      {"name":"app_callback","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["inputs","owned_bin_sha256"],"expected":"c815915b8e5107ba42da76206806cce81c0655a7cb1c68e3af1fc09bc540b0c6"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"cyclic_id","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["retained_cyclic_id"],"expected":"0x10040"},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["paired_deliveries"],"expected":173},
-      {"name":"missing_callback_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["shortened_trace_refused"],"expected":true},
-      {"name":"wrong_lr_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["wrong_lr_refused"],"expected":true},
-      {"name":"cases","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["cases"],"operation":"length","expected":13},
-      {"name":"native_failures","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["failures"],"expected":0},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
     "id": "E-XM1-ROOT-GUARDED-REGISTRATION-SD-150",
     "claim": "The guarded owned-registration SD image completes the same normal shooting and {{vendor_windows}}-window vendor read in FujiMod. The CPU trace records {{refusals}} calls returning zero through the preloaded charger leaf, {{latch_low_writes}} charger latch deassertion writes, and no observed slot-3 program or enable attempts. Registration returns {{status}} with token {{token}}.",
     "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact FFBOOT {{ffboot}}, guarded stock base identity {{guarded_stock_ffboot}}. Compared with the unguarded owned-registration image, only the two charger leaf words and four-byte bank build ID differ; the {{callers}} known direct call sites are unchanged. The ROM loads the guard before application execution, the memory observer sees it unchanged through Finish, and the vendor pass reads back the exact leaf. Stock status-check and charger-stop paths are retained. The separate CPU peripheral-store census covers the modeled GPIO and slot-3 destinations; SD and NAND are unchanged.",
@@ -12684,36 +12615,6 @@
       {"name":"slot3_program","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_program_attempts"],"expected":0},
       {"name":"slot3_enable","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_enable_attempts"],"expected":0},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
-    ]
-  },
-  {
-    "id": "E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150",
-    "claim": "The guarded stock-first native SD image replaces registration for the Root104 caller alone. The fixed-bank Rust registration returns status {{status}} and token {{token}}, and the retained cyclic service receives ID {{cyclic_id}}. The retained dispatcher pairs {{deliveries}} slot-64 invocations with the stock Root guard callback, and {{stock_calls}} later calls to the stock registration entry still occur.",
-    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact FFBOOT {{ffboot}}. All stock registration, unregister and dispatch entry bytes are unchanged. The {{bank_bytes}}-byte fixed bank publishes the observed lane with {{owned_writes}} attributed stores. The mixed owned-to-stock registry, five creation words, later stock slot selection, detached shooting and {{vendor_windows}} readback windows pass. The same preloaded charger guard returns zero to {{charger_refusals}} requests, with no observed slot-3 program or enable attempt. Neither modeled medium changes. The two-window candidate plan separately passes offline rehearsal.",
-    "notes": "Scopes are one cold emulator route and synthetic linked app boundary comparisons, not a full callback cohort or a physical operation. No new unregister or IRQ-side implementation executes on this route. The modeled tick is not physical timing. Reset pad, electrical exclusion and independent approval for a new Body B image remain open.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T051946Z-stage-root-only-owned-registration/result/root-only-owned-registration-sd.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/charger-verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/replay.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052318Z-root-only-unchanged-callbacks/result/unchanged.txt",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052357Z-root-owned-transport-rehearsal/result/two-window-plan.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T052357Z-root-owned-transport-rehearsal/result/transport.log"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
-      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"d7dc00b8b3a25db90cc0457da0f7a8e27dd12dea1eed0d31820c8b2f54aa495e"},
-      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
-      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
-      {"name":"cyclic_id","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["retained_cyclic_id"],"expected":"0x10040"},
-      {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["paired_stock_dispatches"],"expected":173},
-      {"name":"stock_calls","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["later_stock_registration_entries"],"expected":5},
-      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
-      {"name":"owned_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["owned_record_writes"],"expected":6},
-      {"name":"bank_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T051946Z-stage-root-only-owned-registration/result/root-only-owned-registration-sd.json","pointer":["bank_bytes"],"expected":928},
-      {"name":"charger_refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/charger-verdict.json","pointer":["core0_leaf_returns"],"expected":2},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
   },
   {
@@ -13248,25 +13149,6 @@
       {"name":"seek","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["seek_offset"],"expected":102400},
       {"name":"stack_used","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["stack_used"],"expected":2096},
       {"name":"stack_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["stack_bytes"],"expected":3072}
-    ]
-  },
-  {
-    "id": "E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150",
-    "claim": "A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.",
-    "scope": "FujiMod on emulator-only FFBOOT {{firmware_sha256}}. Ordinary PLAY on Task4 posts the two page requests; the Rust worker on Task28 uses the mounted removable device. The observed SD commands read {{slot_sectors}} sectors each at LBAs {{slot_a}} and {{slot_b}}. Preparation verifies both FAT copies and exclusive cluster ownership of a fixed-length root file. The same PLAY photograph matches stock. The ordinary file-service image regenerates byte for byte without the probe.",
-    "notes": "The exact X-M1 1.50 stock poster checks readiness and can report a synchronous failure before enqueue. The two observed requests reach the owned worker and return only after the complete distinct markers reach their owned buffers. The stock device-kind branch comes from X-M1 bytes corresponding to x70view 55436fc85c0560dd252b0410af6f2427fe198cd3. These reads do not establish a writable lease across media changes, confinement of the retained writer's preflush, interruption recovery, physical durability or Body B admission.",
-    "camera_state_change": "none",
-    "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T214524Z-journal-card-layout-verification/result/journal-layout.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/run-play-dispatch-census.sh",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/PlayDispatchCensus.hs",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json"
-    ],
-    "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/cold-journal-read-probe-sd.json","pointer":["ffboot_sha256"],"expected":"cb6fe9f620c6fbe15278f5c7b1e42a279bfc5f8842a2ea6694328c522c533380"},
-      {"name":"slot_sectors","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","0","sectors"],"expected":8},
-      {"name":"slot_a","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","0","first_lba"],"expected":65776},
-      {"name":"slot_b","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T215940Z-native-queued-journal-read-probe/result/journal-probe-verdict.json","pointer":["physical_reads","1","first_lba"],"expected":65784}
     ]
   },
   {
@@ -15465,6 +15347,120 @@
       {"name":"lamp_terminal_frame","path":"private-data/scratch/main/runs/20261230T070335Z-kd1-lamp-decode/result/webcam-terminal.json","pointer":["terminal","frame"],"expected":"000bca66 00b256b4"},
       {"name":"lamp_terminal_count","path":"private-data/scratch/main/runs/20261230T070335Z-kd1-lamp-decode/result/webcam-terminal.json","pointer":["terminal","count"],"expected":3},
       {"name":"precheck_receipt","path":"private-data/scratch/CameraSession/runs/20261230T064039Z-kd1-candidate-validated/result/verified.json","pointer":["precheck_receipt_sha256"],"expected":"8dad4058d57663caa5d575ab093df5e4707b119ad48d7c1cea857e3c7919c99b"}
+    ]
+  },
+  {
+    "id": "E-BODY-B-BIG1-PL1-150",
+    "claim": "On body B, the cold ROM SD boot of FFBOOT {{firmware_sha256}} (build {{build}}) ran PL1 with the safety stage through live view, MENU, the Q menu and PLAY to five photos and a vendor USB read, and passed all rows of its page. Beyond KD1 it owns task records, the scheduler and the task switch on core 0, bounded lock waits, storage guards, memory helpers, picture loading, media routing and playback, Task 43 with exposure control in live view, the settings service and records, software timers and task creation. The card journal returned {{journal_status}}: generation {{slot_a_generation}} at tick {{slot_a_tick}}, statuses {{status_0}} and {{status_1}}; {{created}} tasks created, {{deleted}} deleted, {{misattributed}} misattributed ticks; helper checks {{helper_check_core0}} and {{helper_check_core1}}, Thumb probe {{thumb_probe}}. Over USB: {{timer_interrupts}} timer interrupts and {{timer_expired}} expiries by {{clock_ms}} ms, backlog {{timer_backlog}}. After the read core 1 ran our code from the bank, and the lamp sent the terminal {{lamp_terminal_frame}} {{lamp_terminal_count}} times. {{backup_requests}} clock-chip writes were admitted, {{guard_refusals}} storage calls refused. The FIFO-control guard corrected {{fifo_corrected_core0}} of {{fifo_stores}} stores on core 0 and {{fifo_corrected_core1}} on core 1. Interrupts nested up to {{nested_deepest}} deep, and the interrupt stack was used down to {{irq_low}}.",
+    "scope": "Body B, Card A, no lens, dummy battery; one cold boot by the ROM gesture with USB detached, about one minute of live view, no press on the shutter button, one {{usb_bytes}}-byte, {{usb_requests}}-window USB read {{clock_ms}} ms after the kernel start, then the test terminal. The seed check showed slot A {{seed_slot_a_status}} and slot B {{seed_slot_b_status}}. Stock precheck receipt {{precheck_receipt}}; restoration scope {{restoration_scope}} against the same receipt.",
+    "notes": "One boot and one image on one body. The page expected 0 to 5 FIFO corrections on core 0; the count above it passed with the deviation on record, because every store is checked by itself. The guard checks the upper half of the word only: after four short loops (0x69e1ec, 0x69e594, 0x69ea30, 0x69eacc) a stray lower half can be stored uncounted. KD1 corrected a single store, so its rate and this one do not contradict each other. The run whose settings check failed did so on byte 0x0096ccca, which stock also changes on MENU, Q, BACK; it was equal again after the stock start. Task 42 is not created, so Thumb code under interrupts is not measured. File numbering did not run. The interrupt stack has no static proof of its bound. No fault occurred, so the safety stage did not act. E-BODY-B-ST1-SHUTTER-150 shows that no shutter motor runs at the start of live view.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/main/runs/20261231T063746Z-big1-stock-pre/result/stock-pre-receipt.json",
+      "private-data/scratch/main/runs/20261231T063746Z-big1-stock-pre/result/conditions.txt",
+      "private-data/scratch/main/runs/20261231T063746Z-big1-stock-pre/result/r0.txt",
+      "private-data/scratch/main/runs/20261231T064036Z-big1-candidate-read/result/candidate-archive-1/journal.v1",
+      "private-data/scratch/main/runs/20261231T064036Z-big1-candidate-read/result/read-time.txt",
+      "private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/verdict.txt",
+      "private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/readback.sha256",
+      "private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/conditions.txt",
+      "private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/log-map.txt",
+      "private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/r0.txt",
+      "private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/settings.txt",
+      "private-data/scratch/FaultPath/bundles/pl1-0b419827/bundle.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["ffboot_sha256"],"expected":"0b4198273297347bbba0b99ddd2d7c33b07c154f14a0e7f5ee6c1bb1a65e6775"},
+      {"name":"build","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["build"],"expected":3222812068},
+      {"name":"seed_slot_a_status","path":"private-data/scratch/main/runs/20261231T063546Z-big1-card-seed/result/journal.json","pointer":["slot_a","status"],"expected":"seed"},
+      {"name":"seed_slot_b_status","path":"private-data/scratch/main/runs/20261231T063546Z-big1-card-seed/result/journal.json","pointer":["slot_b","status"],"expected":"empty"},
+      {"name":"journal_status","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["status"],"expected":"play-complete"},
+      {"name":"slot_a_generation","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","generation"],"expected":5},
+      {"name":"slot_a_tick","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","tick"],"expected":8407},
+      {"name":"status_0","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["statuses","0"],"expected":0},
+      {"name":"status_1","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["statuses","1"],"expected":0},
+      {"name":"fifo_stores","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","progress","entries","fifo_guard","entered"],"expected":19999},
+      {"name":"fifo_corrected_core0","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","fifo_guard_slow_path","core0"],"expected":6},
+      {"name":"fifo_corrected_core1","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","fifo_guard_slow_path","core1"],"expected":0},
+      {"name":"helper_check_core0","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","helper_check","core0","outcome"],"expected":"passed"},
+      {"name":"helper_check_core1","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","helper_check","core1","outcome"],"expected":"passed"},
+      {"name":"thumb_probe","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","thumb_probe"],"expected":"passed"},
+      {"name":"created","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","task_records","created"],"expected":74},
+      {"name":"deleted","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","task_records","deletes"],"expected":1},
+      {"name":"nested_deepest","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","witness","nested_ticks","deepest"],"expected":3},
+      {"name":"misattributed","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","witness","misattributed_ticks"],"expected":0},
+      {"name":"backup_requests","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","guard_requests","backup"],"expected":3},
+      {"name":"guard_refusals","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","guard","refusals"],"expected":0},
+      {"name":"irq_low","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","stacks","irq_lowest_touched_since_paint"],"expected":"0x70001c0c"},
+      {"name":"c1r_crc","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","core1_regions","crc32"],"expected":"0x504daec1"},
+      {"name":"c1r_match","path":"private-data/scratch/main/runs/20261231T070749Z-big1-card-post/result/journal.json","pointer":["slot_a","state","core1_regions","matches_body_prediction"],"expected":true},
+      {"name":"usb_passed","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["passed"],"expected":true},
+      {"name":"usb_requests","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["requests"],"expected":39},
+      {"name":"usb_bytes","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["usb_bytes"],"expected":4050},
+      {"name":"browsing","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["browsing"],"expected":"AnotherPhoto"},
+      {"name":"timer_interrupts","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["timers","interrupts"],"expected":51539},
+      {"name":"timer_expired","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["timers","expired"],"expected":76473},
+      {"name":"timer_backlog","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["timers","backlog"],"expected":0},
+      {"name":"clock_ms","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["kernel_clocks","core0"],"expected":129020},
+      {"name":"usb_refused","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["guards","refused"],"expected":false},
+      {"name":"precheck_receipt","path":"private-data/scratch/main/runs/20261231T064921Z-big1-validate/result/verified.json","pointer":["precheck_receipt_sha256"],"expected":"86fe4f7e1b8ef755a237ba65b96ae3bb1f03abf5fe2c4ab0ed65d2561439728f"},
+      {"name":"restoration_precheck","path":"private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/restoration.json","pointer":["precheck_receipt_sha256"],"expected":"86fe4f7e1b8ef755a237ba65b96ae3bb1f03abf5fe2c4ab0ed65d2561439728f"},
+      {"name":"restoration_scope","path":"private-data/scratch/main/runs/20261231T065112Z-big1-stock-post/result/restoration.json","pointer":["scope"],"expected":"body-b-stock-restoration-byte-match"},
+      {"name":"lamp_w0_frames","path":"private-data/scratch/main/runs/20261231T071538Z-big1-lamp-decode/result/w0.json","pointer":["w0_frames"],"expected":4},
+      {"name":"lamp_terminal_frame","path":"private-data/scratch/main/runs/20261231T071538Z-big1-lamp-decode/result/terminal.json","pointer":["terminal","frame"],"expected":"0013ca66 00b257cc"},
+      {"name":"lamp_terminal_count","path":"private-data/scratch/main/runs/20261231T071538Z-big1-lamp-decode/result/terminal.json","pointer":["terminal","count"],"expected":3}
+    ]
+  },
+  {
+    "id": "E-BODY-B-ST1-SHUTTER-150",
+    "claim": "Stock 1.50 on body B takes {{shot0_way_out}}, {{shot1_way_out}} and {{shot2_way_out}} ms from the capture request 0x3f49 to 0x3f50, the end of the shutter motor run out, in three shots at 1/4, 1/60 and 1/4 s. The way back begins at {{shot0_way_back_begins}}, {{shot1_way_back_begins}} and {{shot2_way_back_begins}} ms and its drive has ended by {{shot0_way_back_ended}}, {{shot1_way_back_ended}} and {{shot2_way_back_ended}} ms. The picture is taken at {{shot0_taken}}, {{shot1_taken}} and {{shot2_taken}} ms and written at {{shot0_written}} (FINE + RAW), {{shot1_written}} and {{shot2_written}} ms (FINE); live view is back at {{shot0_live_view}}, {{shot1_live_view}} and {{shot2_live_view}} ms. No shutter motor runs when live view starts: 0x3f26 comes once after the cold start, at {{first_start}} ms, and not after the USB plug ({{starts_after_plug_one}} and {{starts_after_plug_two}} times). In 50 ms steps between 1 and 3 kHz the way back reaches {{way_back_db0}}, {{way_back_db1}} and {{way_back_db2}} dB over a noise of {{st1_noise}} dB; the cold start reaches {{st1_cold_start}} dB and the wake {{st1_wake}} dB. The start of our image in E-BODY-B-BIG1-PL1-150 reaches {{big1_start}} dB over a noise of {{big1_noise}} dB.",
+    "scope": "Body B with stock 1.50, no lens, body cap on, dummy battery, Card B, USB attached during all shots; one cold start, three shots, one switch-off to sleep and one wake. Times from the message log in stock RAM, plugs at {{plug_one}} and {{plug_two}} ms. Sound from the C920 webcam, as in the BIG1 session.",
+    "notes": "One session, one shot per case, one card and an almost dark picture, so the file times are no upper limit. The cold start with the shutter away from its rest inputs was not seen; body B read 0, 1, 0 there once at a wake. The motor words 0x016f8648 and 0x016f864c read 0 in every pass, which does not show that they follow the command. Messages with filter code 0, 0x3f02 and 0x3f03 among them, are not in the log. The end of the drive back is a bound: 0x3b5e is sent after it, and the motor still brakes then, by the bytes. The camera clock stands still in sleep, so film and log times match only up to the switch-off. Camera and webcam stood slightly differently in the two sessions.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/messages.txt",
+      "private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/inputs.sha256",
+      "private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/verdict.txt",
+      "private-data/scratch/main/runs/20261231T071805Z-st1/result/marks.txt",
+      "private-data/scratch/main/runs/20261231T071805Z-st1/result/reads.txt",
+      "private-data/scratch/main/runs/20261231T071805Z-st1/result/check.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"shot0_way_out","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","way_out_ms"],"expected":43.7},
+      {"name":"shot0_way_back_begins","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","way_back_begins_ms"],"expected":473.5},
+      {"name":"shot0_way_back_ended","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","way_back_ended_ms"],"expected":528.3},
+      {"name":"shot0_taken","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","taken_ms"],"expected":530},
+      {"name":"shot0_live_view","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","live_view_ms"],"expected":674.6},
+      {"name":"shot0_written","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","written_ms"],"expected":5840.6},
+      {"name":"shot0_end","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","0","end_ms"],"expected":5851.1},
+      {"name":"shot1_way_out","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","way_out_ms"],"expected":43.7},
+      {"name":"shot1_way_back_begins","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","way_back_begins_ms"],"expected":248.9},
+      {"name":"shot1_way_back_ended","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","way_back_ended_ms"],"expected":303.8},
+      {"name":"shot1_taken","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","taken_ms"],"expected":305.4},
+      {"name":"shot1_live_view","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","live_view_ms"],"expected":461.3},
+      {"name":"shot1_written","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","written_ms"],"expected":782.5},
+      {"name":"shot1_end","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","1","end_ms"],"expected":792.7},
+      {"name":"shot2_way_out","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","way_out_ms"],"expected":43.9},
+      {"name":"shot2_way_back_begins","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","way_back_begins_ms"],"expected":473.7},
+      {"name":"shot2_way_back_ended","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","way_back_ended_ms"],"expected":528.1},
+      {"name":"shot2_taken","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","taken_ms"],"expected":529.8},
+      {"name":"shot2_live_view","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","live_view_ms"],"expected":674.6},
+      {"name":"shot2_written","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","written_ms"],"expected":1002.2},
+      {"name":"shot2_end","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["shots","2","end_ms"],"expected":1012.9},
+      {"name":"first_start","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["live_view_starts_ms","0"],"expected":876.2},
+      {"name":"plug_one","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["plugs_ms","0"],"expected":153655.0},
+      {"name":"plug_two","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["plugs_ms","1"],"expected":572250.2},
+      {"name":"starts_after_plug_one","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["starts_after_the_plugs","0"],"expected":0},
+      {"name":"starts_after_plug_two","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["starts_after_the_plugs","1"],"expected":0},
+      {"name":"st1_noise","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_quiet","mean"],"expected":-42.4},
+      {"name":"st1_cold_start","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_cold_start","largest"],"expected":-40.7},
+      {"name":"st1_wake","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_wake","largest"],"expected":-41.7},
+      {"name":"way_back_db0","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_way_back","0","largest"],"expected":-29.4},
+      {"name":"way_back_db1","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_way_back","1","largest"],"expected":-27.4},
+      {"name":"way_back_db2","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","st1_way_back","2","largest"],"expected":-25.5},
+      {"name":"big1_noise","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","big1_quiet","mean"],"expected":-40.6},
+      {"name":"big1_start","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","big1_start","largest"],"expected":-38.9}
     ]
   }
 ]

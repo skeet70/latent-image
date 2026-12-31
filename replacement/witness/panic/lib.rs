@@ -58,6 +58,14 @@ pub enum Unit {
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
     SerialPort = 0x30,
+    Input = 0x31,
+    Clocks = 0x32,
+    Adc = 0x33,
+    ClockChip = 0x34,
+    Lamps = 0x35,
+    Television = 0x36,
+    Calendar = 0x37,
+    KeySounds = 0x38,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

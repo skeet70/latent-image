@@ -476,6 +476,19 @@ index 9d98b4a..8c8e74a 100644
 +    assert_eq!(decoded(&JPEG_36X22[..JPEG_36X22.len() / 2], 0x1800).0, 1);
 +    assert_eq!(decoded(JPEG_36X22, 0x100), (1 << 17, empty));
 +}
+diff --git a/crates/emulator-exr2-gpu/src/lib.rs b/crates/emulator-exr2-gpu/src/lib.rs
+--- a/crates/emulator-exr2-gpu/src/lib.rs
++++ b/crates/emulator-exr2-gpu/src/lib.rs
+@@ -591,7 +591,8 @@
+         }
+         let destination = (start - alias) as u64;
+         let endpoint = (end - alias) as u64;
+-        if start & 0x7f != 0
++        // X-M1 1.50 clears a television plane from 0x5eef49c0 on. The block's own alignment is not known.
++        if start & 0x3f != 0
+             || endpoint <= destination
+             || (endpoint - destination) & 0xf != 0
+             || endpoint - destination > self.max_fill_bytes
 diff --git a/crates/emulator-exr2-io/src/usb/device.rs b/crates/emulator-exr2-io/src/usb/device.rs
 index 5e3bf30..5533669 100644
 --- a/crates/emulator-exr2-io/src/usb/device.rs

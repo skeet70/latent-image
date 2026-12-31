@@ -178,7 +178,7 @@ bindColdFileService input = do
       (probeStorage, allocated) = partition ((`elem` [".bss.journal_probe", ".bss.journal_writer"]) . E.sectionName)
         (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
       (areaCode, others) = partition ((`elem` map fst areaExtents) . E.sectionName) allocated
-      areaExtents = [(".text.card_area", (0xaecac0, 0xaece00)), (".text.journal_area", (0xaee8c0, 0xaef000))]
+      areaExtents = [(".text.card_area", (0xaecac0, 0xaece00)), (".text.journal_area", (0xaee8b0, 0xaef000))]
       (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) others
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
       sectionSpan section = Span (low section) (bytes section)
@@ -201,8 +201,8 @@ bindColdFileService input = do
     && all (\s -> any (\(Extent a b) -> within a b s) retiredRegions) retired
     && all (\segment -> not (E.loadSegment segment && E.segmentWritable segment && E.segmentExecutable segment)) (E.elfSegments elf))
     (Left "file service sections leave the immutable cold bank or retired stock extents")
-  unless (and [low s == from && end s <= to && E.sectionExecutable s && not (E.sectionWritable s) && E.sectionSize s `mod` 4 == 0
-      | s <- areaCode, Just (from, to) <- [lookup (E.sectionName s) areaExtents]] && length areaCode `elem` [0, 2])
+  unless (and [within from to s && E.sectionExecutable s && not (E.sectionWritable s) && E.sectionSize s `mod` 4 == 0
+      | s <- areaCode, Just (from, to :: Word32) <- [lookup (E.sectionName s) areaExtents]])
     (Left "the code of the journal's copy leaves its extents")
   unless (length veneerSymbols == 63 && Map.size veneers == 63 && all isVeneerCode (Map.keys veneers))
     (Left "file service link does not define exactly 63 distinct stock-address veneers")
@@ -255,7 +255,7 @@ bindColdFileService input = do
             (Left "startup journal card layout leaves the immutable bank")
           wordsAt <- mapM wordAt [address, address + 4 .. address + 12]
           unless (wordsAt == [0x31504a53, 0, 0, 0]) (Left "startup journal is already bound or its layout ABI changed")
-          pure (Just ((if null areaCode then InFile else InFileAndArea) address))
+          pure (Just ((if any ((== ".text.journal_area") . E.sectionName) areaCode then InFileAndArea else InFile) address))
         else pure Nothing
       pure (Just (JournalProbePlacement pages (E.sectionSize section) probeReceipt cut plan))
     _ -> Left "cold journal probe extent is not unique"

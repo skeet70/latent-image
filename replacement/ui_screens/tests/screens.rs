@@ -85,7 +85,7 @@ fn every_choice_of_every_editor_fits() {
         Iso::ALL.iter().map(|iso| Editor::Sensitivity(IsoChoice::Fixed(*iso))).chain([Editor::Sensitivity(IsoChoice::Auto)]).collect(),
     ].concat();
     for editor in editors {
-        let screen = ControlScreen::new(*base.settings(), base.card, base.battery, ControlFocus::Editor(editor)).expect("an editor of every position");
+        let screen = ControlScreen::new(*base.settings(), base.card, base.battery, base.not_kept, ControlFocus::Editor(editor)).expect("an editor of every position");
         let list = laid_out(&Screen::Control(screen));
         assert!(!list.overflowed(), "{editor:?} leaves shapes out");
         assert_eq!(overrun(&list), None, "{editor:?}: a text leaves its tile");
@@ -247,6 +247,23 @@ fn a_live_word_outside_the_steps_shows_no_value() {
 }
 
 #[test]
+fn every_reason_that_settings_are_not_kept_fits_and_is_shown() {
+    assert_eq!(NotKept::from_word(0), None);
+    let Screen::Control(base) = example("control-screen") else { panic!("a Control Screen") };
+    let mut shown: Vec<String> = Vec::new();
+    for word in 1..=16 {
+        let focus = ControlFocus::Tile(Tile::Film);
+        let screen = ControlScreen::new(*base.settings(), base.card, base.battery, NotKept::from_word(word), focus).expect("a tile");
+        let screen = Screen::Control(screen);
+        let list = laid_out(&screen);
+        assert_eq!(overrun(&list), None, "{word}");
+        shown.extend(texts(&screen).into_iter().filter(|text| !texts(&Screen::Control(base.clone())).contains(text)));
+    }
+    let distinct = shown.iter().collect::<std::collections::HashSet<_>>();
+    assert_eq!((shown.len(), distinct.len()), (16, 15), "{shown:?}");
+}
+
+#[test]
 fn frames_left_stop_at_four_digits() {
     assert_eq!(FramesLeft::from_count(99_999), FramesLeft(9999));
     assert_eq!(FramesLeft::from_count(412), FramesLeft(412));
@@ -256,12 +273,12 @@ fn the_control_screen_opens_on_the_bank_at_c_only() {
     let opened = |name: &str| {
         let Screen::Control(screen) = example(name) else { panic!("{name} is a Control Screen") };
         let left_on = OpenTile::new(Tile::Film).expect("a tile of every position");
-        ControlScreen::opened(*screen.settings(), screen.card, screen.battery, left_on).focus()
+        ControlScreen::opened(*screen.settings(), screen.card, screen.battery, screen.not_kept, left_on).focus()
     };
     assert_eq!(opened("control-screen-custom-bank"), ControlFocus::Tile(Tile::Bank));
     assert_eq!(opened("control-screen"), ControlFocus::Tile(Tile::Film));
     let Screen::Control(at_m) = example("control-screen") else { panic!("the Control Screen") };
-    assert_eq!(ControlScreen::new(*at_m.settings(), at_m.card, at_m.battery, ControlFocus::Tile(Tile::Bank)), None);
+    assert_eq!(ControlScreen::new(*at_m.settings(), at_m.card, at_m.battery, at_m.not_kept, ControlFocus::Tile(Tile::Bank)), None);
 }
 
 #[test]

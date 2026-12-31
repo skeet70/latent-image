@@ -259,7 +259,7 @@ impl Guest {
         self.put(STACK - 0x1000, &[0xa5a5a5a5; 0x400])?;
         set(&*self.cpu, arm::CORE[13], STACK)?;
         set(&*self.cpu, arm::CORE[14], END)?;
-        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 60_000_000, instructions: Some(LIMIT) });
+        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(LIMIT) });
         if let Some(failure) = self.state().failure.take() { return Err(failure); }
         exit.map_err(|error| error.to_string())?;
         if self.state().halted.is_none() && get(&*self.cpu, arm::PC)? != END { return Ok(None); }

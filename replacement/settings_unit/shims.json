@@ -1,0 +1,6 @@
+{
+  "unit": "settings_unit",
+  "summary": "The owner's settings on the card, hooked into the owned application task's receive at `0xc23214`, stock's setter at `0x61c924`, its commits, resets and restores, and the media task's idle call. Staged for the emulator only: the stager refuses its image as a parent.",
+  "classification": "module",
+  "rows": []
+}
