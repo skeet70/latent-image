@@ -377,6 +377,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fujimod_emulator_devices::{Device, exr2::gpio::Gpio};
 
     fn session(rom: &[u8]) -> Session {
         fujimod_emulator_exr2_board::register_board_builder();
@@ -417,11 +418,13 @@ mod tests {
     fn the_sensor_supply_reads_back_as_it_is_driven() {
         const PORT: u64 = 0xfff8_9140;
         let mut session = session(&[0; 0x4000]);
-        for (written, read) in [(0x0080_0080u32, 0x80), (0x0080_0000, 0)] {
-            session.board.write_memory(0, PORT, &written.to_le_bytes()).unwrap();
-            let mut input = [0; 4];
-            session.board.read_memory(0, PORT + 0x14, &mut input).unwrap();
-            assert_eq!(u32::from_le_bytes(input) & 0x80, read);
+        let node = session.node("serial_gpio").unwrap();
+        for (written, read) in [(0x0080_0080, 0x80), (0x0080_0000, 0)] {
+            let input = session.board.device_input::<Gpio, _>(node, |gpio, cx| {
+                gpio.write(cx, PORT, 4, written);
+                Ok(gpio.read(cx, PORT + 0x14, 4))
+            });
+            assert_eq!(input.unwrap() & 0x80, read);
         }
     }
 
