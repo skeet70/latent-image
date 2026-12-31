@@ -781,7 +781,9 @@ fn corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         guest.bytes(BANK + TARGET_COUNT + 1, &[0; 8].map(|_| dice.below(12) as u8))?;
         for shift in [0x656d, 0x656f] { guest.bytes(BANK + shift, &dice.around(0, 60).to_le_bytes())?; }
         // The coloured cells' hue in degrees, and how many cells near full scale start and complete their correction.
-        for hue in [0x654b, 0x654d] { guest.bytes(BANK + hue, &(dice.below(361) as u16).to_le_bytes())?; }
+        let least = dice.below(300);
+        for (at, hue) in [(0x654b, least + dice.below(200)), (0x654d, least)] { guest.bytes(BANK + at, &(hue as u16).to_le_bytes())?; }
+        for choice in [0x6567, 0x6584] { guest.bytes(BANK + choice, &[dice.below(2) as u8])?; }
         let fewest = dice.below(60);
         guest.bytes(BANK + 0x65b9, &[fewest as u8, (fewest + dice.below(196)) as u8])?;
         // Tenths of a stop, two bytes each.
@@ -839,6 +841,15 @@ fn live_corrections(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u
     if !dice.once_in(3) {
         guest.bytes(BANK + 0x6601, &(0..0x113).flat_map(|_| dice.around(0, 60).to_le_bytes()).collect::<Vec<_>>())?;
         guest.bytes(BANK + 0x7401, &(0x7401..0x74a6).map(|_| if dice.once_in(6) { dice.word() as u8 } else { dice.below(40) as u8 }).collect::<Vec<_>>())?;
+    }
+    // Each kind of coloured cell: its value and its saturation or hue, most and least; then whether the program corrects.
+    for (from, to) in [(0x653b, 0x653f), (0x6543, 0x6547), (0x654b, 0x6551), (0x6567, 0x6568)] { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
+    if !dice.once_in(3) {
+        for at in [0x653b, 0x653d, 0x6543, 0x6545, 0x654f] { let least = dice.below(60); guest.bytes(BANK + at, &[(least + dice.below(70)) as u8, least as u8])?; }
+        let least = dice.below(300);
+        for (at, hue) in [(0x654b, least + dice.below(200)), (0x654d, least)] { guest.bytes(BANK + at, &(hue as u16).to_le_bytes())?; }
+        guest.bytes(BANK + 0x6567, &[dice.below(2) as u8])?;
+        guest.bytes(LENS + 9, &[dice.below(2) as u8])?;
     }
     evaluations(guest, images, dice, seed, take)
 }
