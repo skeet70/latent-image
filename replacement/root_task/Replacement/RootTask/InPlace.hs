@@ -6,8 +6,6 @@ module Replacement.RootTask.InPlace
   , linkedInto
   , trapRuns
   , bothTrap
-  , branchTarget
-  , addressPairs
   , closedStart
   , numberingPlaced
   , playbackPlaced
@@ -82,8 +80,9 @@ import Replacement.FixedImage.Layout (imageBase)
 import Replacement.FixedImage.Record (Publication (..), reservationPublications)
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
+import Replacement.RootTask.AddressNames (How (..), Link, Name (..), addressNames, branchTarget)
 import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
-import Replacement.RootTask.WitnessPlacement (censusImages, trapFill)
+import Replacement.RootTask.WitnessPlacement (trapFill)
 
 -- | A span's stock bytes and the owned bytes that replace them.
 data Placed = Placed {placedStart :: Word32, placedStock :: B.ByteString, placedOwned :: B.ByteString}
@@ -270,7 +269,7 @@ input = bare
   , unitEntries = [ 0x6a0bb0, 0x6a0cc4, 0x6a0d00, 0x6a0d40, 0x6a1ad0, 0x6a1c50, 0x6a1e5c, 0x6a27a8, 0x6a282c, 0x6a2d00, 0x6a2f44, 0x6a2f58, 0x6a2f6c, 0x6a2f80
                   , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
-  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c), (0x7dd6c8, 0x6a2e54), (0xb50bf4, 0x6a24d0)] }
+  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c), (0x7dd6c8, 0x6a2e54)] }
 
 -- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise. The wait
 -- for the AV clock masks core 0 and holds the cross-core lock for up to 100 ms, which core 1's fault path does not allow.
@@ -316,15 +315,15 @@ lamps = bare
       ++ [(0x10a0740, 0x6a4c90), (0x10a2c9c, 0x6a55c4)] }
 
 -- | The television's driver and the forwarders that alone call it (`//replacement/hdmi:in-place-image`). The pointers are
--- stock's table of its messages and states, which only the retired task reads, four copies in Thumb code (@ldm@, @stm@), two
--- texts and a word of a table of numbers.
+-- stock's table of its messages and states, which only the retired task reads, two texts and
+-- a word of a table of numbers.
 television :: Unit
 television = bare
   { unitCode = [(0x6ce82c, 0x6ce8f0), (0x6d4834, 0x6d6e70)]
   , unitState = [(0x93a760, 0x93a80c)]
   , unitEntries = [0x6ce82c, 0x6ce84c, 0x6ce860, 0x6ce870, 0x6ce8a0, 0x6ce8b0]
   , unitPointers =
-      [ (0xb6e354, 0x6ce890), (0xb89068, 0x6ce890), (0xbb0ef0, 0x6ce894), (0xbcb08c, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
+      [ (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
       , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000), (0x1097330, 0x6d6bb0), (0x109a6a8, 0x6d6a4c) ]
       ++ [ (0x7cfb14, 0x6d6c88), (0x7cfb38, 0x6d5b6c), (0x7cfb5c, 0x6d60c8), (0x7cfb60, 0x6d60a8), (0x7cfb64, 0x6d6088), (0x7cfb68, 0x6d605c)
         , (0x7cfb6c, 0x6d6030), (0x7cfb70, 0x6d6004), (0x7cfb74, 0x6d5ff4), (0x7cfb78, 0x6d6c10), (0x7cfb84, 0x6d5f18), (0x7cfb88, 0x6d6818)
@@ -361,12 +360,12 @@ flickerDetector = bare {unitImage = Image5, unitCode = [(0xf7e624, 0xf7fb04)], u
 
 -- | Message 0x3d00 (`//replacement/frame_measurement:measurement-image`).
 frameMeasurement :: Unit
-frameMeasurement = bare {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitEntries = [0xf7448c], unitPointers = [(0xb521cc, 0xf761e4), (0xb63b6c, 0xf75a34)]}
+frameMeasurement = bare {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitEntries = [0xf7448c]}
 
 -- | Message 0x3d01 (`//replacement/frame_measurement:evaluation-image`).
 frameEvaluation :: Unit
 frameEvaluation = bare {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], unitEntries = [0xf7aa88]
-  , unitPointers = [(0xb722f4, 0xf7aafc), (0xb80e48, 0xf7b144), (0xb815f4, 0xf7d738), (0xbc9e3c, 0xf7deec), (0x109b13c, 0xf7cb38)] }
+  , unitPointers = [(0x109b13c, 0xf7cb38)] }
 
 -- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
 frameBalance :: Unit
@@ -464,53 +463,32 @@ unitHeldStock unit stockImage boot = do
   code <- unitStock unit stockImage
   keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - stockBase (unitImage unit))) stockImage)) | (from, to) <- unitReliesOn unit]) boot
 
--- | The A32 branches in `censusImages`, outside the unit and its @unitPointers@, to a word of its code that is not an entry: site and target.
-strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
-strayBranches unit boot =
-  [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
-  , Just target <- [branchTarget at (wordAt boot at)]
-  , inUnit target, target `notElem` unitEntries unit, (at, target) `notElem` unitPointers unit ]
-  where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+-- | The branches outside the unit and its @unitPointers@ to a word of its code that is not an entry: site and target.
+strayBranches :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+strayBranches unit links boot = [(at, target) | Name at target Jump _ <- addressNames links boot, pastEntries unit at target]
 
 -- | What the image does at a branch of @unitExcludes@: site and effect.
 excluded :: Unit -> B.ByteString -> [(Word32, String)]
 excluded unit boot = [(at, does) | Branch at (from, to) does <- unitExcludes unit, Just target <- [branchTarget at (wordAt boot at)], target >= from, target < to]
 
--- | An A32 branch's target. `Nothing` for another word.
-branchTarget :: Word32 -> Word32 -> Maybe Word32
-branchTarget at word
-  | word .&. 0x0e000000 /= 0x0a000000 || word >= 0xf0000000 = Nothing
-  | otherwise = Just (at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0))
-  where field = word .&. 0xffffff
-
--- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
--- state by its cached or uncached address: site and address.
-stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
-stateNames unit boot =
-  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
-  , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)] ]
+-- | The constants and register pairs outside the unit that name its state by the cached or uncached address: site and
+-- address.
+stateNames :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+stateNames unit links boot = [(at, named) | Name at named how _ <- addressNames links boot, how /= Jump, inState named, not (inCode unit at)]
   where
-    inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
     inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
 
--- | The addresses an A32 @movt@ in the image at @base@ makes with each @movw@ to its register in the 16 words before it, the
--- nearest first. None for another word.
-addressPairs :: B.ByteString -> Word32 -> Word32 -> Word32 -> [Word32]
-addressPairs boot base at word
-  | word .&. 0x0ff00000 /= 0x03400000 = []
-  | otherwise = [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
-                , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000 ]
-  where immediate half = (half `shiftR` 4 .&. 0xf000) .|. (half .&. 0xfff)
+-- | The constants and register pairs outside the unit and its @unitPointers@ that hold the address of an instruction in its
+-- code past its entries: site and value.
+strayPointers :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+strayPointers unit links boot = [(at, named) | Name at named how _ <- addressNames links boot, how `elem` [Constant, Pair], named .&. 3 == 0, pastEntries unit at named]
 
--- | The words and the @movw@ and @movt@ pairs in `censusImages`, outside the unit and its @unitPointers@, that hold the
--- address of an instruction in its code past its entries: site and value.
-strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
-strayPointers unit boot =
-  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , named <- word : take 1 (addressPairs boot base at word)
-  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit ]
-  where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+inCode :: Unit -> Word32 -> Bool
+inCode unit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+pastEntries :: Unit -> Word32 -> Word32 -> Bool
+pastEntries unit at named = inCode unit named && named `notElem` unitEntries unit && not (inCode unit at) && (at, named) `notElem` unitPointers unit
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
 -- parent's and its mark.
