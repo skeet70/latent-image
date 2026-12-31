@@ -1,4 +1,4 @@
-use super::device_reset::{Reset, ResetLine, SensorProgress};
+use super::device_reset::{Awaited, Reset, ResetLine, SensorProgress};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -69,7 +69,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_trace_begin(operation: u32);
     fn xm1_pipeline_image_trace_end(operation: u32);
     fn xm1_pipeline_image_current_task() -> u32;
-    fn xm1_pipeline_image_wait_all(mask: u32, result: *mut u32, timeout: i32) -> i32;
     fn xm1_pipeline_image_send_notification(task: u32, bits: u32) -> i32;
     fn xm1_pipeline_image_geometry_finish() -> u32;
     fn xm1_pipeline_image_crop_initialize() -> i32;
@@ -112,11 +111,10 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_crop(stage: u32, para
         xm1_pipeline_image_trace_begin(0x06023360);
         xm1_pipeline_image_trace(Address32(0xe666a4));
         Address32(0x0157bcfc).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_crop_begin();
+        if !Awaited::Crop.silent() { xm1_pipeline_image_crop_begin(); }
     }
-    let mut events = 0;
+    let events = unsafe { Awaited::Crop.completion(0x10) };
     unsafe {
-        xm1_pipeline_image_wait_all(0x10, &mut events, -1);
         Address32(0x0157bcfc).write_word(0);
         xm1_pipeline_image_crop_wait();
         xm1_pipeline_image_trace(Address32(0xe666ac));
@@ -146,11 +144,10 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_scale_configuration(_stage: u
         xm1_pipeline_image_trace_begin(0x06023340);
         xm1_pipeline_image_trace(Address32(0xe666cc));
         Address32(0x0157bd00).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_scale_start();
+        if !Awaited::Scale.silent() { xm1_pipeline_image_scale_start(); }
     }
-    let mut events = 0;
+    let events = unsafe { Awaited::Scale.completion(0x10) };
     unsafe {
-        xm1_pipeline_image_wait_all(0x10, &mut events, -1);
         Address32(0x0157bd00).write_word(0);
         xm1_pipeline_image_scale_cancel();
         xm1_pipeline_image_trace(Address32(0xe666d4));
@@ -180,12 +177,12 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_configuration(_stage: u3
         xm1_pipeline_image_trace_begin(0x06023380);
         xm1_pipeline_image_trace(Address32(0xe666f0));
         Address32(0x0157bd04).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_copy_start();
+        if !Awaited::Copy.silent() { xm1_pipeline_image_copy_start(); }
     }
-    let mut events = 0;
+    let events = unsafe { Awaited::Copy.completion(0x10) };
     unsafe {
-        xm1_pipeline_image_wait_all(0x10, &mut events, -1);
         Address32(0x0157bd04).write_word(0);
+        if events & 0x20 != 0 { xm1_pipeline_image_copy_cancel(); }
         xm1_pipeline_image_copy_release();
         xm1_pipeline_image_trace_end(0x06023380);
         xm1_pipeline_image_trace(Address32(0xe666f8));
@@ -359,13 +356,11 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_planes(stage: u32, re
         xm1_pipeline_image_trace_begin(0x06023320);
         xm1_pipeline_image_trace(Address32(0xe66654));
         Address32(0x0157bcf0).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_sensor_start(packet.word());
+        if !Awaited::Still.silent() { xm1_pipeline_image_sensor_start(packet.word()); }
     }
-    let mut events = 0;
     let completed = loop {
         if ResetLine::StillPrimary.refused() { break false; }
-        unsafe { xm1_pipeline_image_wait_all(0x30, &mut events, -1) };
-        if events & 0x20 != 0 { break false; }
+        if unsafe { Awaited::Still.completion(0x30) } & 0x20 != 0 { break false; }
         match unsafe { xm1_pipeline_sensor_continue(packet.word()) } {
             SensorProgress::Finished => break true,
             SensorProgress::Running => {}

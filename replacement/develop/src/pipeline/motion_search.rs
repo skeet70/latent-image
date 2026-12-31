@@ -1,4 +1,4 @@
-use super::device_reset::{Reset, ResetLine};
+use super::device_reset::{Awaited, Reset, ResetLine, CANCELLED};
 use super::callbacks::{self, CallbackWord};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -64,7 +64,6 @@ extern "C" {
     fn xm1_motion_config_byte(key: u32) -> u8;
     fn xm1_motion_config_half(key: u32) -> u16;
     fn xm1_motion_current_task() -> u32;
-    fn xm1_motion_wait(event: u32, value: *mut u32, timeout: i32) -> i32;
     fn xm1_motion_debug(a: u32, data: *const u32, length: u32, d: u32, name: u32);
 }
 
@@ -98,12 +97,12 @@ pub unsafe extern "C" fn xm1_pipeline_image_motion_cost_hardware(threshold: *con
         unsafe {
             xm1_pipeline_image_motion_configure_candidate(x.0 as u32, y.0.wrapping_add(row) as u32, search.origin_x as u32, search.origin_y.wrapping_add(row) as u32, 0);
             store(0x014e2a30, xm1_motion_current_task());
-            xm1_pipeline_image_resample_start(xm1_pipeline_image_motion_complete as usize as u32);
-            if !ResetLine::Resample.refused() { xm1_motion_wait(0x30, &mut event, -1); }
+            if !Awaited::Resample.silent() { xm1_pipeline_image_resample_start(xm1_pipeline_image_motion_complete as usize as u32); }
+            if !ResetLine::Resample.refused() { event = Awaited::Resample.completion(0x30); }
             store(0x014e2a30, 0);
             xm1_pipeline_image_resample_cancel();
         }
-        if ResetLine::Resample.refused() { return unsafe { MotionCost((*threshold).0) }; }
+        if ResetLine::Resample.refused() || event & CANCELLED != 0 { return unsafe { MotionCost((*threshold).0) }; }
         let value = unsafe { xm1_pipeline_image_resample_get_status(0, 0) };
         cost = cost.wrapping_add(value);
         if value < 0 { cost = unsafe { (*threshold).0 }; break; }
@@ -197,11 +196,11 @@ unsafe fn prepare(s: *mut MotionSearch, best: [i32; 2], sample_key: MotionHalfKe
         }
         xm1_pipeline_image_resample_defaults();
         store(0x014e2a30, xm1_motion_current_task());
-        xm1_pipeline_image_resample_start(xm1_pipeline_image_motion_complete as usize as u32);
-        if !ResetLine::Resample.refused() { xm1_motion_wait(0x30, &mut event, -1); }
+        if !Awaited::Resample.silent() { xm1_pipeline_image_resample_start(xm1_pipeline_image_motion_complete as usize as u32); }
+        if !ResetLine::Resample.refused() { event = Awaited::Resample.completion(0x30); }
         store(0x014e2a30, 0);
         xm1_pipeline_image_resample_cancel();
-        if ResetLine::Resample.refused() {
+        if ResetLine::Resample.refused() || event & CANCELLED != 0 {
             xm1_pipeline_image_resample_release();
             return Reset::Lost;
         }
@@ -570,14 +569,13 @@ pub unsafe extern "C" fn xm1_pipeline_image_resample_complete() {
         release_active();
         let callback = word(RESAMPLE + 0x8c0);
         xm1_motion_unlock(lock);
-        if callback != 0 { let _ = callbacks::call_no_arguments(callbacks::registry(), CallbackWord(callback as usize)); }
+        if callback != 0 { let _ = callbacks::call_interface_no_arguments(callbacks::registry(), CallbackWord(callback as usize)); }
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_resample_start(callback: u32) -> u32 {
     unsafe {
-        let _ = callbacks::registry().admit_word::<unsafe extern "C" fn()>(CallbackWord(callback as usize));
         store(RESAMPLE + 0x8c0, callback);
         let width = word(RESAMPLE + 0x14);
         let format = word(RESAMPLE + 0x34);

@@ -1,3 +1,4 @@
+use super::device_reset::Awaited;
 use super::callbacks;
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{null, read_volatile, write_volatile};
@@ -84,7 +85,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_conversion_begin(mode: u32, packing: u32);
     fn xm1_pipeline_image_conversion_wait() -> i32;
     fn xm1_pipeline_image_conversion_release();
-    fn xm1_pipeline_image_wait_all(mask: u32, completion: *mut u32, timeout: u32) -> i32;
     fn xm1_pipeline_image_trace_begin(operation: u32);
     fn xm1_pipeline_image_trace_end(operation: u32);
     fn xm1_pipeline_image_send_notification(task: u32, event: u32) -> i32;
@@ -811,13 +811,10 @@ unsafe fn clear_words(address: Address32, bytes: u32) {
 unsafe fn conversion_completion(command: Address32, mode: u32) -> u32 {
     unsafe {
         Address32(0x015716d4).write_word(xm1_pipeline_image_current_task());
-        xm1_pipeline_image_conversion_begin(mode, command.offset(ByteOffset(4)).word());
+        if !Awaited::Conversion.silent() { xm1_pipeline_image_conversion_begin(mode, command.offset(ByteOffset(4)).word()); }
     }
-    let mut completion = 0;
-    unsafe {
-        xm1_pipeline_image_wait_all(0x10, &mut completion, u32::MAX);
-        Address32(0x015716d4).write_word(0);
-    }
+    let completion = unsafe { Awaited::Conversion.completion(0x10) };
+    unsafe { Address32(0x015716d4).write_word(0) };
     u32::from(completion & 0x20 == 0)
 }
 

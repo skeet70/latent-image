@@ -1,4 +1,4 @@
-use super::device_reset::{Reset, ResetLine};
+use super::device_reset::{Awaited, Reset, ResetLine, ResetRecord};
 use core::ptr::{read_volatile, write_volatile};
 
 #[derive(Clone, Copy)]
@@ -816,7 +816,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_interrupt_release(handle: u32) -> i32;
     fn xm1_encoder_cache(address: u32, length: u32);
     fn xm1_pipeline_image_signal_current_zero() -> i32;
-    fn xm1_pipeline_image_wait_all(mask: u32, result: *mut u32, timeout: i32) -> i32;
     fn xm1_pipeline_image_send_notification(task: u32, mask: u32) -> i32;
 }
 
@@ -1045,12 +1044,14 @@ pub unsafe extern "C" fn xm1_pipeline_image_dma_close(handle: u32) -> i32 {
     result
 }
 
+static DMA_IDLE: ResetRecord = ResetRecord::new();
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_dma_wait(handle: i32) -> i32 {
     let channel = match unsafe { dma_channel(handle as u32) } { Ok(channel) => channel, Err(error) => return error };
     let state = Address(0x00918b98).at(channel * 4);
     if unsafe { state.word() } != 2 { return -11; }
-    while unsafe { dma_register(channel, 0x24).word() } & 1 != 0 {}
+    if DMA_IDLE.wait(|| unsafe { dma_register(channel, 0x24).word() } & 1 == 0) == Reset::Lost { Awaited::Dma.silence(); }
     let interrupt = Address(0x00918bf8).at(channel * 4);
     let registration = unsafe { interrupt.word() };
     let result = if registration != 0 {
@@ -1145,8 +1146,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_stream_dma_completed() {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_stream_copy_blocks(destination: u32, source: u32, size: u32) {
     unsafe { xm1_pipeline_image_signal_current_zero(); xm1_pipeline_image_dma_aligned_transfer(destination, source, size.wrapping_add(31) >> 5, xm1_pipeline_image_stream_dma_completed as *const () as u32) };
-    let mut events = 0;
-    unsafe { xm1_pipeline_image_wait_all(2, &mut events, -1) };
+    unsafe { Awaited::Dma.completion(2) };
 }
 
 unsafe extern "C" {

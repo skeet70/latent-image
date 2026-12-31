@@ -1,4 +1,4 @@
-use super::device_reset::{Reset, ResetLine};
+use super::device_reset::{Awaited, Reset, ResetLine};
 use super::image_planes::{current_task, ImagePlane};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
@@ -325,8 +325,8 @@ pub unsafe extern "C" fn xm1_pipeline_image_resize_planes(
             resize_trace_begin(0x0602_3330);
             resize_log(0x00e6_667c as *const u8);
             Address32(0x0157_bcf4).write_word(current_task().0);
-            xm1_pipeline_image_warp_start();
-            if !ResetLine::Warp.refused() { xm1_pipeline_image_wait_all(0x10, &mut events, -1); }
+            if !Awaited::Warp.silent() { xm1_pipeline_image_warp_start(); }
+            if !ResetLine::Warp.refused() { events = Awaited::Warp.completion(0x10); }
             Address32(0x0157_bcf4).write_word(0);
         }
         let completed = u32::from(events & 0x20 == 0 && !ResetLine::Warp.refused());
@@ -419,6 +419,5 @@ unsafe extern "C" {
     fn xm1_pipeline_image_warp_cancel();
     fn xm1_pipeline_image_warp_release();
     fn xm1_pipeline_image_build_distortion(stage: *mut u8, configuration: *const ResizeConfiguration, output: *mut u32);
-    fn xm1_pipeline_image_wait_all(mask: u32, output: *mut u32, timeout: i32) -> i32;
     fn xm1_pipeline_image_send_notification(task: u32, value: u32) -> i32;
 }

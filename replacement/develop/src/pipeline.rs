@@ -35,6 +35,8 @@ mod outputs;
 mod packed_software;
 mod picture_failures;
 mod picture_order;
+mod picture_report;
+pub(super) mod picture_report_stock;
 pub(super) mod picture_order_stock;
 mod preparation;
 mod processing;
@@ -65,7 +67,7 @@ mod stage;
 mod strip_planner;
 mod transforms;
 mod warp_engine;
-mod device_reset;
+pub(super) mod device_reset;
 
 use shared::{OperationCode, StageContext};
 

@@ -68,7 +68,7 @@ pub fn call_signed_argument(registry: &CallbackRegistry, word: CallbackWord, arg
 }
 
 pub fn call_reclaim(registry: &CallbackRegistry, word: CallbackWord, heap: u32, amount: u32, attempt: u32) -> Result<i32, CallbackError> {
-    let callback: unsafe extern "C" fn(u32, u32, u32) -> i32 = registry.resolve(word)?;
+    let callback: unsafe extern "C" fn(u32, u32, u32) -> i32 = interface_call(registry, word)?;
     Ok(unsafe { callback(heap, amount, attempt) })
 }
 
