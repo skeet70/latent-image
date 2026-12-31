@@ -138,6 +138,10 @@ name = "fujimod-xm1-serial-replay"
 path = "src/serial_replay.rs"
 
 [[bin]]
+name = "fujimod-xm1-picture-watch-replay"
+path = "src/picture_watch_replay.rs"
+
+[[bin]]
 name = "fujimod-xm1-startup-oracle"
 path = "src/startup_oracle.rs"
 

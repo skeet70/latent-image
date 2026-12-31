@@ -64,6 +64,7 @@ peer_witness_primary_root0.rs
 peer_witness_startup.rs
 peer_witness_vectors.rs
 peer_witness_wait.rs
+picture_watch_replay.rs
 plain_check.rs
 plain_program.rs
 plain_runtime.rs
