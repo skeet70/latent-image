@@ -249,21 +249,23 @@ mod lensless {
     #[cfg(xm1_c1_lens_detect)]
     pub type C1LensSource<M> = StockLensDetect<M>;
 
-    /// Posts requests that cannot reach a lens drive, and the others only while the source reports
-    /// Absent.
+    /// Posts requests that cannot reach a lens drive, the others while the source reports Absent, and with `HALF_PRESS` what
+    /// a half press sends an attached lens (`AttachedLens::HalfPress`).
     #[derive(Clone, Copy, Debug)]
-    pub struct LenslessAccess<S> { source: S }
-    impl<S: LensPresenceSource> LenslessAccess<S> {
-        /// `marker` is the image's `XM1_LENS_ABSENT_ONLY`, from which the fixed-image stager marks
-        /// the image `lens_absent_only`.
+    pub struct LenslessAccess<S, const HALF_PRESS: bool> { source: S }
+    impl<S: LensPresenceSource, const HALF_PRESS: bool> LenslessAccess<S, HALF_PRESS> {
+        const ATTACHED: AttachedLens = if HALF_PRESS { AttachedLens::HalfPress } else { AttachedLens::Refused };
+
+        /// `marker` is the image's word for the policy, `XM1_LENS_ABSENT_ONLY` or `XM1_LENS_BY_LAYER`, by which the stage
+        /// tells them apart.
         pub fn new(marker: &'static u32, source: S) -> Option<Self> { (*marker == 1).then_some(Self { source }) }
     }
 
-    impl<S: LensPresenceSource> sealed::Sealed for LenslessAccess<S> {}
+    impl<S: LensPresenceSource, const HALF_PRESS: bool> sealed::Sealed for LenslessAccess<S, HALF_PRESS> {}
 
-    impl<S: LensPresenceSource> LensAccess for LenslessAccess<S> {
-        fn admits(&self, effect: LensEffect) -> bool {
-            !effect.requires_lens_safety_contract() || self.source.presence() == LensPresence::Absent
+    impl<S: LensPresenceSource, const HALF_PRESS: bool> LensAccess for LenslessAccess<S, HALF_PRESS> {
+        fn admits(&self, operation: PeerOperation, effect: LensEffect) -> bool {
+            !effect.requires_lens_safety_contract() || Self::ATTACHED.admits(self.source.presence(), in_af_s_half_press(operation))
         }
     }
 }
