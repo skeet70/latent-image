@@ -1,6 +1,6 @@
 -- | KD4c: the owned interrupt vectors of both loaders (`vectors-a.ld`, `vectors-b.ld`), which each core's slots reach once
 -- the journal's writer has taken `xm1_trace_wire::vector_progress`'s steps, and the wait they call (`vector-wait.ld`).
-module Replacement.RootTask.Vectors (Links (..), vectorChanges) where
+module Replacement.RootTask.Vectors (Links (..), vectorChanges, Control (..), controls, controlChange) where
 
 import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
@@ -64,3 +64,23 @@ vectorChanges links boot = do
     inside (at, bytes) (low, high) = B.length bytes `mod` 4 == 0 && low <= at && at + fromIntegral (B.length bytes) <= high
     wordsOf (at, bytes) = [(at + offset, wordAt bytes offset) | offset <- [0, 4 .. fromIntegral (B.length bytes) - 4]]
     splitRuns runs = ([run | run <- runs, fst run < fst waitSpace], [run | run <- runs, fst run >= fst waitSpace])
+
+-- | What an image with KD4c does wrong on purpose.
+data Control
+  = ExitKeepsStaleBits -- ^ Core 0's exit writes the flags and the control byte of SPSR alone, so the IT bits are the last ones there.
+  | PrimaryExitHang -- ^ Core 0 stops in its first outermost owned exit, in place of the global lock's release.
+  | SecondaryExitHang -- ^ The same on core 1.
+  deriving (Eq, Show)
+
+controls :: [(String, Control)]
+controls = [("exit-stale-it", ExitKeepsStaleBits), ("core0-exit-hang", PrimaryExitHang), ("core1-exit-hang", SecondaryExitHang)]
+
+controlChange :: Control -> B.ByteString -> Either String [Change]
+controlChange control boot = do
+  let (at, before, after) = case control of
+        ExitKeepsStaleBits -> (0x458e4, 0xe16ff001, 0xe169f001) -- msr SPSR_fsxc, r1; msr SPSR_fc, r1
+        PrimaryExitHang -> (0x48c90, 0xebffe6d9, here) -- bl 0x427fc; b .
+        SecondaryExitHang -> (0xd8bfc, 0xebffe6fe, here) -- bl 0xd27fc; b .
+      here = 0xeafffffe
+  unless (wordAt boot at == before) (Left ("0x" ++ showHex at " does not hold KD4c's word"))
+  pure [Change at before after]
