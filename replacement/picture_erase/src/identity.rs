@@ -47,6 +47,13 @@ impl PictureName {
     pub fn file(&self) -> ShortName {
         self.file
     }
+    pub fn is_raw(&self) -> bool {
+        self.file.0[8..] == *b"RAF"
+    }
+    /// The picture's name with its other file.
+    pub fn with_partner(&self) -> Option<Self> {
+        self.partner().map(|file| Self { file, ..*self })
+    }
     /// The picture's other file, if it can have one.
     pub fn partner(&self) -> Option<ShortName> {
         let mut name = self.file;

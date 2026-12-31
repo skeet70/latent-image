@@ -1,10 +1,11 @@
 //! The erase of one picture, in stock's delete on Task 28. A picture on a FAT card goes only by an order of the player.
 
 use super::*;
+use crate::below_dcim;
 use crate::chain::uncrossed;
-use crate::erase::{erase_picture, identify, DamagedChain, Failure, Volume as ErasedFrom, Workspace};
+use crate::erase::{erase_picture, identify, DamagedChain, Failure, Partner, Refusal, Space, Volume as ErasedFrom, Workspace};
 use crate::identity::{Conditions, PictureIdentity, PictureName, Supply};
-use crate::order::{Answer, Ask, EraseOrder};
+use crate::order::{Answer, Ask, EraseOrder, Identity};
 use core::mem::{align_of, size_of};
 
 core::arch::global_asm!(
@@ -39,21 +40,23 @@ unsafe extern "C" fn xm1_picture_erase(path: *const OpenPath, first: u32) -> u32
     // SAFETY: the player writes the order before its request and does not touch it until the answer.
     let ask = Ask::from_word(unsafe { read_volatile(&order.ask) });
     order.ask = 0;
-    let volume = match (volume_for(bytes), PictureName::from_path(bytes)) {
-        (Ok(Some(volume)), Some(name)) => ask.map(|ask| (volume, name, ask)).ok_or(Raw::TooManyOpen),
-        (_, _) if ask.is_some() => Err(Raw::NoCard),
-        _ => return unsafe { picture_stock_erase(path, first) },
-    };
-    let (answer, raw) = match volume {
-        Ok((volume, name, ask)) => {
-            let answer = run(volume, name, ask, order);
-            (answer, raw_of(answer))
-        }
-        Err(raw) => (Answer::CardGone, raw),
+    let (on_card, name) = (volume_for(bytes), PictureName::from_path(bytes));
+    let answer = match (ask, &on_card, name) {
+        (Some(ask), Ok(Some(volume)), Some(name)) => run(*volume, name, ask, order),
+        (Some(_), Ok(_), _) => Answer::Unsupported,
+        (Some(_), Err(_), _) => Answer::CardGone,
+        // Stock's erase and its next step take patterns.
+        (None, Ok(Some(_)), name) if name.is_some() || names_pictures(bytes) => return Raw::TooManyOpen as u32,
+        (None, ..) => return unsafe { picture_stock_erase(path, first) },
     };
     // SAFETY: as above. The answer is written last.
     unsafe { write_volatile(&mut order.answer, answer as u32) };
-    raw as u32
+    raw_of(answer) as u32
+}
+
+/// A pattern below `DCIM`.
+fn names_pictures(path: &OpenPath) -> bool {
+    path.first_chunk().is_some_and(below_dcim) && path.iter().take_while(|byte| **byte != 0).any(|byte| matches!(byte, b'?' | b'*'))
 }
 
 /// What stock's service does with it: it reads the card's folders again after either.
@@ -101,30 +104,53 @@ fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name:
     let Some((workspace, marks)) = split(order.memory, order.memory_bytes) else { return Answer::Unsupported };
     let damaged = match ask {
         Ask::Identify => {
-            return match identify(card, from, name, workspace) {
-                Ok(picture) => {
-                    order.identity = picture.into();
-                    Answer::Identified
-                }
-                Err(refusal) => Failure::Refused(refusal).into(),
-            };
+            return identify_both(card, from, name, workspace, order).unwrap_or_else(|refusal| Failure::Refused(refusal).into());
         }
-        Ask::CheckCard => return uncrossed(card, from.layout, marks, workspace.page()).into(),
+        Ask::CheckCard => {
+            order.identity = Identity { insertions: from.card.0, ..Identity::NONE };
+            return uncrossed(card, from.layout, marks, workspace.page()).into();
+        }
         Ask::Erase => DamagedChain::Refuse,
         Ask::EraseNameOnly => DamagedChain::EraseNameOnly,
     };
-    let Some(picture) = PictureIdentity::from_order(&order.identity).filter(|picture| picture.name == name) else { return Answer::Changed };
-    let answer = match erase_picture(card, from, conditions, &picture, damaged, marks, workspace) {
-        Ok(space) => Answer::from(space),
-        Err(failure) => failure.into(),
+    let Some(shown) = PictureIdentity::from_order(&order.identity).filter(|picture| picture.name == name) else { return Answer::Changed };
+    let mut erase = |picture: &PictureIdentity, partner| {
+        let erased = erase_picture(card, from, conditions, picture, partner, damaged, marks, workspace);
+        if erased == Ok(Space::Returned) {
+            let free = volume.record() + FREE_CLUSTERS;
+            let cluster = u32::from(from.layout.cluster_sectors) * u32::from(from.layout.sector_bytes);
+            store(free, load(free).wrapping_add(picture.size.div_ceil(cluster)));
+        }
+        erased.map_or_else(Answer::from, Answer::from)
     };
-    if answer == Answer::Erased {
-        let free = volume.record() + FREE_CLUSTERS;
-        let cluster = u32::from(from.layout.cluster_sectors) * u32::from(from.layout.sector_bytes);
-        store(free, load(free).wrapping_add(picture.size.div_ceil(cluster)));
-    }
+    let answer = match PictureIdentity::from_order(&order.partner) {
+        None => erase(&shown, Partner::Refuse),
+        Some(other) => {
+            // The RAW first: after a cut the JPEG is still there to be seen.
+            let (first, second) = if other.name.is_raw() { (other, shown) } else { (shown, other) };
+            match erase(&first, Partner::Goes) {
+                Answer::Erased => match erase(&second, Partner::Refuse) {
+                    answer if answer.erased() => answer,
+                    _ => Answer::HalfErased,
+                },
+                answer if answer.erased() => Answer::HalfErased,
+                answer => answer,
+            }
+        }
+    };
     drop_caches();
     answer
+}
+
+#[inline(never)]
+fn identify_both(card: &mut CameraCard, from: &ErasedFrom<'_>, name: PictureName, workspace: &mut Workspace, order: &mut EraseOrder) -> Result<Answer, Refusal> {
+    order.identity = identify(card, from, name, Partner::Goes, workspace)?.into();
+    order.partner = match name.with_partner().map(|other| identify(card, from, other, Partner::Goes, workspace)) {
+        Some(Ok(other)) => other.into(),
+        None | Some(Err(Refusal::PictureChanged)) => Identity::NONE,
+        Some(Err(refusal)) => return Err(refusal),
+    };
+    Ok(Answer::Identified)
 }
 
 fn split(memory: u32, bytes: u32) -> Option<(&'static mut Workspace, &'static mut [u8])> {

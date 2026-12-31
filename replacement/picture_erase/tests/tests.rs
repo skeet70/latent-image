@@ -4,7 +4,7 @@ mod disk;
 
 use xm1_picture_erase::chain::{uncrossed, CardFault, Damage};
 use disk::{entry, Cut, Disk, Fault, File, BOOT_FILE_CLUSTERS, PARTITION};
-use xm1_picture_erase::erase::{erase_picture, identify, DamagedChain, Failure, Refusal, Space, Volume, Workspace};
+use xm1_picture_erase::erase::{Partner, erase_picture, identify, DamagedChain, Failure, Refusal, Space, Volume, Workspace};
 use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
 use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, Sector, SectorCount};
 use xm1_picture_erase::filesystem_sector::SectorIo;
@@ -72,14 +72,17 @@ impl Session {
         Volume { layout: &self.mounted.layout, card: Insertions(1) }
     }
     fn identify(&mut self, disk: &mut Disk, file: &[u8; 11]) -> Result<PictureIdentity, Refusal> {
+        self.identify_with(disk, file, Partner::Refuse)
+    }
+    fn identify_with(&mut self, disk: &mut Disk, file: &[u8; 11], partner: Partner) -> Result<PictureIdentity, Refusal> {
         let mut workspace = std::mem::replace(&mut self.workspace, Box::new(Workspace::new()));
-        let identity = identify(disk, &self.volume(), name(file), &mut workspace);
+        let identity = identify(disk, &self.volume(), name(file), partner, &mut workspace);
         self.workspace = workspace;
         identity
     }
     fn erase_with(&mut self, disk: &mut Disk, picture: &PictureIdentity, conditions: Conditions, damaged: DamagedChain) -> Result<Space, Failure> {
         let volume = Volume { layout: &self.mounted.layout, card: Insertions(1) };
-        erase_picture(disk, &volume, conditions, picture, damaged, &mut self.marks, &mut self.workspace)
+        erase_picture(disk, &volume, conditions, picture, Partner::Refuse, damaged, &mut self.marks, &mut self.workspace)
     }
     fn erase(&mut self, disk: &mut Disk, picture: &PictureIdentity) -> Result<Space, Failure> {
         self.erase_with(disk, picture, GOOD, DamagedChain::Refuse)
@@ -701,6 +704,14 @@ fn neither_file_of_a_raw_and_jpeg_pair_goes_alone() {
         disk.folder_slot(slot, &entry(b"DSCF0003JPG", 0x20, 0, 0, 1));
         assert_eq!(session.erase(&mut disk, &alone), Err(Failure::Refused(Refusal::Pair)));
         assert!(disk.writes.is_empty());
+
+        // Together, the RAW first.
+        let raw = session.identify_with(&mut disk, b"DSCF0002RAF", Partner::Goes).unwrap();
+        let jpeg = session.identify_with(&mut disk, b"DSCF0002JPG", Partner::Goes).unwrap();
+        let volume = Volume { layout: &session.mounted.layout, card: Insertions(1) };
+        assert_eq!(erase_picture(&mut disk, &volume, GOOD, &raw, Partner::Goes, DamagedChain::Refuse, &mut session.marks, &mut session.workspace), Ok(Space::Returned));
+        assert_eq!(session.erase(&mut disk, &jpeg), Ok(Space::Returned));
+        assert!([60, 61].iter().all(|&cluster| disk.get(0, cluster) == 0) && disk.get(0, 62) != 0);
     }
 }
 

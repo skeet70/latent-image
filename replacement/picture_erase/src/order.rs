@@ -44,15 +44,17 @@ pub enum Answer {
     Unsupported = 17,
     /// No two chains cross.
     CardSound = 18,
-    /// The RAW or the JPEG of the same picture lies beside it.
+    /// The RAW or the JPEG of the same picture has come beside it since the question.
     Pair = 19,
+    /// One file of the pair is gone, the other stays.
+    HalfErased = 20,
 }
 impl Answer {
     pub fn from_word(word: u32) -> Option<Self> {
         use Answer::*;
         [
             Identified, Erased, ErasedSpaceKept, ErasedCardClosed, Protected, WriteProtected, SupplyLow, FileOpen, CardClosed, Changed,
-            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound, Pair,
+            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound, Pair, HalfErased,
         ]
         .into_iter()
         .find(|answer| *answer as u32 == word)
@@ -87,6 +89,10 @@ pub fn digest(of: u32, bytes: &[u8]) -> u32 {
     bytes.iter().fold(of, |crc, &byte| (0..8).fold(crc ^ u32::from(byte), |word, _| (word >> 1) ^ ((word & 1).wrapping_neg() & 0xedb8_8320)))
 }
 
+impl Identity {
+    pub const NONE: Self = Self { folder: [0; 11], file: [0; 11], reserved: [0; 2], bytes: 0, first: 0, modified: 0, head: 0, insertions: 0 };
+}
+
 /// Another word stands at [`EraseOrder::present`] in an image without the worker.
 pub const PRESENT: u32 = u32::from_le_bytes(*b"ERS1");
 
@@ -101,12 +107,14 @@ pub struct EraseOrder {
     /// Memory no device uses until the answer.
     pub memory: u32,
     pub memory_bytes: u32,
+    /// After [`Ask::CheckCard`] it holds the insertions alone.
     pub identity: Identity,
+    /// The other file of a RAW and JPEG pair, which goes with it. Without a pair its name is zeros.
+    pub partner: Identity,
 }
 impl EraseOrder {
     pub const fn new() -> Self {
-        let identity = Identity { folder: [0; 11], file: [0; 11], reserved: [0; 2], bytes: 0, first: 0, modified: 0, head: 0, insertions: 0 };
-        Self { present: PRESENT, ask: 0, answer: 0, memory: 0, memory_bytes: 0, identity }
+        Self { present: PRESENT, ask: 0, answer: 0, memory: 0, memory_bytes: 0, identity: Identity::NONE, partner: Identity::NONE }
     }
 }
 impl Default for EraseOrder {
