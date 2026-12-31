@@ -181,7 +181,7 @@ impl PictureFile {
 fn player_words(reason: PlayerReason) -> &'static str {
     match reason {
         PlayerReason::NoCard => "There is no card in the camera.",
-        PlayerReason::File => "The file cannot be read.",
+        PlayerReason::File => "The card cannot be read. Switch the camera off, then on.",
         PlayerReason::Damaged => "The file is damaged.",
         PlayerReason::TooLarge => "The picture is too large for this camera.",
         PlayerReason::Unsupported => "This camera cannot show the file.",
