@@ -187,6 +187,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The requests `0x7241` and `0x7242` (`0x6bb050`, `0x6bafa0`) | are sent | are never sent and end with status 1; `0x96b04c` and `0x96b050` count them and hold the last caller's task (`lens_requests`) | written |
 | `0x96b054` and `0x96b056` | unused | count the focus drives (`0x721d`) and aperture drives (`0x7222`) sent (`lens_requests`) | written |
 | The lens link's answer to an order or a question does not come | waits without a limit (`0x76a734`) | after 5,000 ticks the movement ends like a failed one (`lens_control`) | written |
+| A movement of the lens is ordered while pin 0.7 still belongs to the one before | takes the pin from the first, whose asker is never called | waits until the first has ended; if that one misses its deadline, the second is not sent (`lens_control`) | written |
+| The lens starts anew | leaves out the place kept for the same lens while the load test is set (`0x742054`), and writes log lines | goes to the kept place, writes no log lines, and closes the deadlines of the movements before it; their askers are not called, as in stock (`lens_control`) | written |
 | The wait for pin 0.7 is over at once | calls the asker back and drives all the same | ends the movement, and no drive goes out (`lens_control`) | written |
 | An aperture drive fails while the focus moves | gives up pin 0.7 (`0x76a910`), and the end of the focus drive is never reported | leaves the pin to the focus (`lens_control`) | written |
 | Two focus drives nothing in the camera orders (`0x76c8f4`, `0x76ca68`) | drive the lens | only call the asker back (`lens_control`) | written |
