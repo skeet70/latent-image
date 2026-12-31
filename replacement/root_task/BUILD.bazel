@@ -646,6 +646,7 @@ haskell_test(
     data = _IN_PLACE_UNITS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":address-names",
         ":in-place",
         ":nand-guards",
         "//host:base",

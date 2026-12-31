@@ -7,6 +7,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
+import Replacement.RootTask.AddressNames (readLink)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
 import System.Environment (getArgs)
@@ -89,7 +90,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"]}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -116,6 +117,9 @@ main = do
   check "a pointer past the entries is found and a declared one passes"
     ( map (strayPointers unit []) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
       && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0x61c40c)) )
+  let table = readLink (E.Elf 0 [E.Section "s" 1 2 0xaf0000 0 4] [] [] (code [0x61c40c]))
+      numbered links = strayPointers unit {unitNumbers = [0x61c40c]} links (naming 0xaf0000 0x61c40c)
+  check "a number passes in the data of an owned link alone" (null (numbered [table]) && numbered [] == [(0xaf0000, 0x61c40c)])
   check "a branch past the entries is found and a declared one passes"
     ( map (strayBranches unit []) [naming 0xaf0000 0xeaecb101, naming 0xaf0000 0xeaecb100] == [[(0xaf0000, 0x61c40c)], []]
       && null (strayBranches unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0xeaecb101)) )

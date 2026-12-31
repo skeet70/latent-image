@@ -229,12 +229,12 @@ stockBase Image5 = 0xbf1a00
 
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
--- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
--- hold none of @unitExcludes@.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch]}
+-- are the words that name its code past its entries, or read as a branch there, and stay: site and address. @unitNumbers@
+-- are such addresses that the data of owned links holds as numbers. The parent may hold none of @unitExcludes@.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch]}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -497,10 +497,12 @@ stateNames unit links boot = [(at, named) | Name at named how _ <- addressNames 
     uncached a = a .|. 0x40000000
     inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
 
--- | The constants and register pairs outside the unit and its @unitPointers@ that hold the address of an instruction in its
+-- | The constants and register pairs outside the unit, its @unitPointers@ and its @unitNumbers@ that hold the address of an instruction in its
 -- code past its entries: site and value.
 strayPointers :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
-strayPointers unit links boot = [(at, named) | Name at named how _ <- addressNames links boot, how `elem` [Constant, Pair], named .&. 3 == 0, pastEntries unit at named]
+strayPointers unit links boot =
+  [ (at, named) | Name at named how linked <- addressNames links boot, how `elem` [Constant, Pair], named .&. 3 == 0, pastEntries unit at named
+  , not (linked && named `elem` unitNumbers unit) ]
 
 inCode :: Unit -> Word32 -> Bool
 inCode unit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
