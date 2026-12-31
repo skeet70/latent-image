@@ -5,7 +5,7 @@ use xm1_movie::clip::{BusAddress, Part, Ring};
 use xm1_movie::engine::{Banks, Source};
 use xm1_movie::file::{FileTime, Indexes, HEADER_BYTES};
 use xm1_movie::format::{Format, Rate, Size};
-use xm1_movie::task::{CardOutcome, Event, Opening, Question, Status, Task};
+use xm1_movie::task::{Event, Opening, Question, Status, Task};
 
 use crate::card::{self, Step};
 use crate::devices::{self, Camera};
@@ -145,8 +145,7 @@ impl Running {
             Code::Tick => self.tick(),
             Code::Card => match card::go_on(value) {
                 Step::Busy => {}
-                Step::Done => self.task.event(Event::Card(CardOutcome::Done)),
-                Step::Failed => self.task.event(Event::Card(CardOutcome::Failed)),
+                Step::Ended(outcome) => self.task.event(Event::Card(outcome)),
             },
         }
     }

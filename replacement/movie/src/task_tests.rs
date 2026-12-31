@@ -249,7 +249,6 @@ impl Devices for Bench {
             CardWork::LengthSector(sector) => lab.write(sector, Some(LENGTH_SECTOR)),
             CardWork::Header(header) => lab.write(&header[SECTOR..LENGTH_SECTOR], Some(SECTOR)),
             CardWork::FirstSector(header) => lab.write(&header[..SECTOR], Some(0)),
-            CardWork::LastLength(header) => lab.write(&header[LENGTH_SECTOR..], Some(LENGTH_SECTOR)),
             CardWork::Close => lab.closed = true,
             CardWork::Drop => lab.dropped = true,
         }

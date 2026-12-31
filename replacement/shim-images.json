@@ -1177,7 +1177,7 @@
         "xm1_stock_write_header",
         "xm1_stock_writer_clock"
       ],
-      "expected_sha256": "5447a93e7e1b3ed1cdc04c38ea63f12e79c756a3379577e8267f95789fcc9046"
+      "expected_sha256": "67a83a464d9e91d80798299133e2297588ce6bb2cc33cff2418c55dd9e644f48"
     },
     {
       "id": "//replacement/movie_machine:in-place-image",

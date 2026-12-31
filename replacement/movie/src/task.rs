@@ -3,7 +3,7 @@
 
 use crate::clip::{BusAddress, Clip, Coded, Command, End, Part, Ring, Taken};
 use crate::engine::{self, Bank, Banks, Coder, Coding, CodingStep, FinishStep, Finishing, Port, Source};
-use crate::file::{FileTime, Indexes, ParameterSets, StoredLength, FIRST_DATA_BYTES, HEADER_BYTES, SECTOR};
+use crate::file::{FileTime, Indexes, ParameterSets, StoredLength, FIRST_DATA_BYTES, HEADER_BYTES, LENGTH_SECTOR, SECTOR};
 use crate::format::Format;
 use crate::sound::{self, Heard, Recording, Speed};
 
@@ -46,7 +46,7 @@ pub enum CardOutcome {
     Out,
 }
 
-/// One operation. The next one follows its [`Event::Card`].
+/// One operation. The next one follows its [`Event::Card`], and what it names stays until then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardWork<'a> {
     /// Creates the file, with this at its front.
@@ -61,8 +61,6 @@ pub enum CardWork<'a> {
     Header(&'a [u8; HEADER_BYTES]),
     /// Writes the header's first sector in place.
     FirstSector(&'a [u8; HEADER_BYTES]),
-    /// Writes the header's part of [`LENGTH_SECTOR`](crate::file::LENGTH_SECTOR) in place.
-    LastLength(&'a [u8; HEADER_BYTES]),
     Close,
     Drop,
 }
@@ -151,6 +149,8 @@ pub struct Task<'a, D: Devices, const SLOTS: usize> {
     sets: Option<ParameterSets>,
     /// The beginning of the first second's sound.
     first: Option<[u8; FIRST_DATA_BYTES]>,
+    /// For [`CardWork::LengthSector`].
+    sector: [u8; SECTOR],
     /// Goes back to the engine when the picture has been copied.
     bank: Option<Bank>,
     copying: bool,
@@ -178,6 +178,7 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
             created,
             sets: None,
             first: None,
+            sector: [0; SECTOR],
             bank: None,
             copying: false,
             held: None,
@@ -279,8 +280,8 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
             },
             Command::Commit => self.devices.card(CardWork::Commit),
             Command::WriteLength { seconds } => {
-                let sector = self.clip.length_sector(seconds, &self.first.unwrap_or([0; FIRST_DATA_BYTES]));
-                self.devices.card(CardWork::LengthSector(&sector));
+                self.sector = self.clip.length_sector(seconds, &self.first.unwrap_or([0; FIRST_DATA_BYTES]));
+                self.devices.card(CardWork::LengthSector(&self.sector));
             }
             Command::StopDevices => self.stop_devices(),
             Command::WriteHeader | Command::Close | Command::Drop if self.leaving == Leaving::No => {
@@ -289,7 +290,12 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
             }
             Command::WriteHeader => {}
             Command::WriteFirstSector => self.devices.card(CardWork::FirstSector(self.clip.beginning())),
-            Command::WriteLastLength => self.devices.card(CardWork::LastLength(self.clip.beginning())),
+            Command::WriteLastLength => {
+                let (header, data) = self.sector.split_at_mut(SECTOR - FIRST_DATA_BYTES);
+                header.copy_from_slice(&self.clip.beginning()[LENGTH_SECTOR..]);
+                data.copy_from_slice(&self.first.unwrap_or([0; FIRST_DATA_BYTES]));
+                self.devices.card(CardWork::LengthSector(&self.sector));
+            }
             Command::Close => self.devices.card(CardWork::Close),
             Command::Drop => self.devices.card(CardWork::Drop),
         }

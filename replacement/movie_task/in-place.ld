@@ -1,4 +1,4 @@
-/* The file task over stock's, whose entries it keeps, and in three places of the sound code that //replacement/silent_sound
+/* The file task over stock's, whose entries it keeps, and in four places of the sound code that //replacement/silent_sound
    retires. Stock's `0x11d8988`, which fills the thumbnail's request, its copy at `0x11d7ef8` with `0x11d7708`, the pause at
    `[0x11d8a88, 0x11d8b28)`, its header code below `0x11d752c` and everything from `0x11daa50` stay. */
 ENTRY(xm1_movie_task_open)
@@ -64,9 +64,10 @@ MEMORY
   CLOSE (rx) : ORIGIN = 0x11d8b78, LENGTH = 0x11d8bcc - 0x11d8b78
   FRONT (rx) : ORIGIN = 0x11d7728, LENGTH = 0x11d7ef8 - 0x11d7728
   MIDDLE (rx) : ORIGIN = 0x11d8098, LENGTH = 0x11d886c - 0x11d8098
-  SOUND_START (rwx) : ORIGIN = 0x6e50b0, LENGTH = 0x6e6200 - 0x6e50b0
+  SOUND_START (rx) : ORIGIN = 0x6e50b0, LENGTH = 0x6e6200 - 0x6e50b0
   SOUND_FRONT (rx) : ORIGIN = 0x6e6300, LENGTH = 0x6e7850 - 0x6e6300
   SOUND_BODY (rx) : ORIGIN = 0x6e7900, LENGTH = 0x6ea4cc - 0x6e7900
+  SOUND_END (rwx) : ORIGIN = 0x6eb120, LENGTH = 0x6ec510 - 0x6eb120
   BODY (rx) : ORIGIN = 0x11d8bcc, LENGTH = 0x11daa50 - 0x11d8bcc
 }
 
@@ -80,14 +81,15 @@ SECTIONS
   .close : { KEEP(*(.text.xm1_movie_task_close)) } > CLOSE
   .front : { *(.text.*7devices6follow* .text.*4tags* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
   .middle : { *(.text.*5sound* .text.*4clip* .text.*4card*) } > MIDDLE
-  .sound_front : { *(.text.*8messages7receive* .text.*4taskINt*6follow*) } > SOUND_FRONT
+  .sound_front : { *(.text.*4taskINt*6follow*) } > SOUND_FRONT
+  .sound_end : { *(.text.*8messages7receive*) } > SOUND_END
   .sound_body : { *(.text.*4file*) } > SOUND_BODY
   .sound_body_data : { *(.rodata..L*) } > SOUND_BODY
   .body : { *(.text.*4taskINt*5event* .text.*6engine*) } > BODY
   .sound_start : { *(.text .text.*) } > SOUND_START
   .sound_start_data : { *(.rodata .rodata.*) } > SOUND_START
-  .state : ALIGN(8) { *(.data.state) } > SOUND_START
-  .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > SOUND_START
+  .state : ALIGN(8) { *(.data.state) } > SOUND_END
+  .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > SOUND_END
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
