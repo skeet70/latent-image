@@ -10,7 +10,7 @@ import Data.List (isSuffixOf)
 import Data.Word (Word32)
 import Replacement.RootTask.FlashCharger (chargerChanges, codeStart, wordsStart)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, wordAt)
-import Replacement.RootTask.SwitchOff (Run (..), runName, runStart, stateBlock, switchOffChanges, tickTail)
+import Replacement.RootTask.SwitchOff (Run (..), runName, runStart, stateBlocks, switchOffChanges, tickTail)
 import System.Environment (getArgs)
 import System.Exit (die, exitFailure)
 
@@ -46,6 +46,10 @@ main = do
       install name parent = either (\message -> die (name ++ ": " ++ message)) (\(_, changes) -> pure (apply changes parent)) (switchOffChanges linked parent)
   onlyCore0 <- install "core 0's witness" alone
   image <- install "core 1's own witness" watched
+  -- The word the path's stage changes over the idle stage: core 1's wait goes on in that stage.
+  overIdle <- case [runStart Core1 + at | at <- [0, 4 .. fromIntegral (B.length (linked Core1)) - 4], wordAt (linked Core1) at == 0xe35c00c8] of
+    [at] -> pure (\to -> write [(at, 0xea000000 + ((to - at - 8) `shiftR` 2) `mod` 0x1000000)] image)
+    _ -> die "core 1's wait entry has not one last compare"
   let
     changed = chargerChanges linked charger
     accepted = case changed image of
@@ -65,8 +69,10 @@ main = do
              , ("one word of its rare checks is another", runStart Ticks + 0x10, 0xe1a00000), ("one word of core 1's hooks is another", runStart Core1 + 0x10, 0xe1a00000)
              , ("its tick ends elsewhere", tickTail, 0xe12fff1e), ("the code's range is taken", codeStart + 0x67c, 1), ("the words are taken", wordsStart + 0x1c, 1) ] ]
     failures = accepted
+      ++ ["refused over the idle stage" | isLeft (changed (overIdle 0xb35a80))]
+      ++ ["admitted: core 1's wait goes on elsewhere" | not (isLeft (changed (overIdle 0xb35a84)))]
       ++ ["admitted: " ++ name | (name, other) <- refused, not (isLeft (changed other))]
-      ++ ["the charger's words lie in the fault path's" | wordsStart + 0x20 > fst stateBlock]
+      ++ ["the charger's words lie in the fault path's" | any ((< wordsStart + 0x20) . fst) stateBlocks]
       ++ ["a cut charger is admitted" | not (isLeft (chargerChanges linked (B.take 0x10 charger) image))]
   mapM_ putStrLn failures
   unless (null failures) exitFailure

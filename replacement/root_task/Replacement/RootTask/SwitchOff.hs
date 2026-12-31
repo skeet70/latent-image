@@ -1,10 +1,14 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
-module Replacement.RootTask.SwitchOff (Run (..), runName, runStart, runSpace, stateBlock, tickTail, switchOffChanges, installedTickTarget, armedFaultChanges) where
+module Replacement.RootTask.SwitchOff
+  ( Run (..), runName, runStart, runSpace, stateBlocks, tickTail, switchOffChanges, installedTickTarget, overIdleParkChanges, Armed (..), armedFaultChanges, armedTerminalChanges
+  ) where
 
 import Control.Monad (forM_, unless)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
+import Data.List (sortOn)
+import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
@@ -27,17 +31,21 @@ runStart run = case run of
   Tails -> faultTail
   Body -> 0xb27800
   Core1 -> 0xb35800
-  Ticks -> 0xb35900
+  Ticks -> 0xb26800
 runSpace run = case run of
   Entries -> 0x1f8
   Tails -> 8
   Body -> 0x800
   Core1 -> 0x100
-  Ticks -> 0x300
+  Ticks -> 0x800
 
--- | `xm1_trace_wire::switch_off_progress`, start and bytes.
-stateBlock :: (Word32, Word32)
-stateBlock = (0xb20fc0, 0x40)
+-- | `xm1_trace_wire::switch_off_progress`: its log and its words, start and bytes.
+stateBlocks :: [(Word32, Word32)]
+stateBlocks = [(0xb20cc0, 0x200), (0xb20fc0, 0x40)]
+
+-- | `xm1_trace_wire::switch_off_progress::IDLE_MARKER`.
+idleMarker :: Word32
+idleMarker = 0xb20cbc
 
 faultEntry, tickEntry, faultTail, tickTail :: Word32
 faultEntry = 0xb28600
@@ -57,7 +65,7 @@ tickExit = 0x40b58
 leafCompare = 0xb2ac58
 waitCompare = 0xb2a0e0
 
--- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its and `Ticks`' range in an image whose core 1 has its own witness.
+-- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its range in an image whose core 1 has its own witness.
 watchedTick, core1Leaf, core1Wait, filler :: Word32
 watchedTick = 0xb35800
 core1Leaf = 0xb3580c
@@ -78,8 +86,8 @@ switchOffChanges linked boot = do
   forM_ runs $ \run -> do
     let bytes = B.length (linked run)
     unless (bytes > 0 && bytes .&. 3 == 0 && bytes <= fromIntegral (runSpace run)) (Left ("the " ++ runName run ++ " run does not fit"))
-    holds (if own && run `elem` [Core1, Ticks] then filler else 0) (runName run) (runStart run) (runSpace run)
-  holds 0 "state" (fst stateBlock) (snd stateBlock)
+    holds (if run == Core1 then filler else 0) (runName run) (runStart run) (runSpace run)
+  mapM_ (uncurry (holds 0 "state")) stateBlocks
   fault <- target 0xeb faultCall
   toFault <- jump faultCall faultEntry
   fromFault <- jump faultTail fault
@@ -121,8 +129,14 @@ installedTickTarget linked boot = do
   unless (B.length boot >= 0x1040000) (Left "the image is shorter than its witness")
   toWitness <- jump core1Park 0xb2a00c
   unless (wordAt boot core1Park == toWitness) (Left "core 1 has no witness of its own, so no core acts when core 0's tick stops")
-  forM_ [Body, Entries, Ticks, Core1] $ \run ->
-    unless (not (B.null (linked run)) && linked run `B.isPrefixOf` B.drop (fromIntegral (runStart run)) boot) (Left ("the image lacks the fault path's " ++ runName run ++ " run"))
+  forM_ [Body, Entries, Ticks, Core1] $ \run -> do
+    unless (not (B.null (linked run))) (Left ("the fault path's " ++ runName run ++ " run is empty"))
+    forM_ [0, 4 .. fromIntegral (B.length (linked run)) - 4] $ \offset -> do
+      let at = runStart run + offset
+          word = wordAt (linked run) offset
+      -- Over the idle stage core 1's wait goes on in that stage (`overIdleParkChanges`).
+      idle <- if run == Core1 && word == 0xe35c00c8 then Just <$> jump at (0xb28780 + moved) else pure Nothing
+      unless (wordAt boot at == word || Just (wordAt boot at) == idle) (Left ("the image lacks the fault path's " ++ runName run ++ " run"))
   faultHook <- call faultCall faultEntry
   hooks <- mapM (\(at, to) -> (,) at <$> jump at to) [(tickExit, watchedTick), (leafCompare, core1Leaf), (waitCompare, core1Wait)]
   forM_ ((faultCall, faultHook) : hooks) $ \(at, word) -> unless (wordAt boot at == word) (Left ("the word at 0x" ++ showHex at " does not enter the fault path"))
@@ -131,21 +145,104 @@ installedTickTarget linked boot = do
   pure watch
   where watch = 0xb2a040
 
--- | A control over an image with the path: the shutter's word is armed and an undefined instruction runs in place of the
--- timeout handler of the shutter's motor A at the start of live view, with the motor still driven.
-armedFaultChanges :: B.ByteString -> Either String [Change]
-armedFaultChanges boot = do
+-- | The same for a parent with the idle stage (`IdlePark.hs`), whose report lists @rows@, each an address with its old and new
+-- word. The stage's code moves to `idleMoved` and runs where the path finds nothing armed.
+overIdleParkChanges :: (Run -> B.ByteString) -> [(Word32, Word32, Word32)] -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
+overIdleParkChanges linked rows parent = do
+  unless (B.length parent >= 0x1040000) (Left "the image is shorter than its witness")
+  let hooks = [faultCall, spinCompare, waitCompare]
+      (code, others) = (filter inBank rows, filter (not . inBank) rows)
+      inBank (at, _, _) = any (\(low, high) -> low <= at && at < high) idleBlocks
+  unless (sortOn id [at | (at, _, _) <- others] == sortOn id hooks && not (null code) && all (\(_, old, _) -> old == 0) code)
+    (Left "the idle stage's report is not one for an image whose core 1 has its own witness")
+  forM_ rows $ \(at, _, new) -> unless (wordAt parent at == new) (Left ("the idle stage's word at 0x" ++ showHex at " is changed"))
+  let base = restored [(at, old) | (at, old, _) <- rows]
+  unless (all ((== 0) . wordAt base) [0xb28600, 0xb28604 .. 0xb287fc]) (Left "the idle stage's bank holds more than its report")
+  (occupied, plain) <- switchOffChanges linked base
+  unless (all ((== filler) . wordAt parent) (concat [[low + moved, low + moved + 4 .. high + moved - 4] | (low, high) <- idleBlocks])) (Left "the idle stage's new place is taken")
+  unless (wordAt parent idleMarker == 0) (Left "the idle marker is not clear")
+  unless (wordAt parent idleBank == 0xe30827fc && wordAt parent (idleBank + 4) == 0xe34420b2) (Left "the idle stage's marker is elsewhere")
+  words' <- concat <$> mapM (\(low, high) -> mapM relocated [low, low + 4 .. high - 4]) idleBlocks
+  unless (length (filter leaves [at | (low, high) <- idleBlocks, at <- [low, low + 4 .. high - 4]]) == 5) (Left "the idle stage's code leaves its bank elsewhere")
+  compare' <- case [runStart Core1 + at | at <- [0, 4 .. fromIntegral (B.length (linked Core1)) - 4], wordAt (linked Core1) at == 0xe35c00c8] of
+    [at] -> pure at
+    _ -> Left "core 1's wait entry has not one last compare"
+  toFault <- jump faultTail (idleBank + moved)
+  toWait <- jump spinCompare (0xb28690 + moved)
+  toOwn <- jump compare' (0xb28780 + moved)
+  let new = M.unions
+        [ M.fromList ([(faultTail, toFault), (spinCompare, toWait), (compare', toOwn)] ++ words')
+        , M.fromList [(changeAddress c, changeNew c) | c <- plain]
+        , M.fromList [(at, old) | (at, old, _) <- rows] ]
+  pure (occupied ++ [(low + moved, high + moved) | (low, high) <- idleBlocks], [Change at (wordAt parent at) word | (at, word) <- M.toList new, word /= wordAt parent at])
+  where
+    -- The bounded waits' compare in W2's bank.
+    spinCompare = 0xb2806c
+    leaves at = word `shiftR` 25 .&. 7 == 5 && not (any (\(low, high) -> low <= to && to < high) idleBlocks)
+      where (word, to) = branch at
+    branch at = (word, at + 8 + (if offset >= 0x800000 then offset - 0x1000000 else offset) `shiftL` 2)
+      where word = wordAt parent at
+            offset = word .&. 0xffffff
+    relocated at
+      | at == idleBank = pure (at + moved, 0xe3002000 .|. (idleMarker .&. 0xf000) `shiftL` 4 .|. idleMarker .&. 0xfff)
+      | leaves at = do
+          to <- jump (at + moved) (snd (branch at))
+          pure (at + moved, fst (branch at) .&. 0xff000000 .|. to .&. 0xffffff)
+      | otherwise = pure (at + moved, wordAt parent at)
+    restored = B.concat . go 0 . sortOn fst
+      where go from [] = [B.drop from parent]
+            go from ((at, word) : rest) = B.take (fromIntegral at - from) (B.drop from parent) : bytes word : go (fromIntegral at + 4) rest
+            bytes word = B.pack [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]]
+
+-- | The idle stage's bank, its distance to the place behind the fault path, and that place.
+idleBank, moved, idleMoved :: Word32
+idleBank = 0xb28600
+moved = 0xd300
+idleMoved = idleBank + moved
+
+-- | The bank's code. The outputs' list ends with a zero, for which the report has no row.
+idleBlocks :: [(Word32, Word32)]
+idleBlocks = [(0xb28600, 0xb286d0), (0xb28780, 0xb287c0)]
+
+-- | What a control arms.
+data Armed = Shutter | MotorReset deriving (Eq, Show)
+
+-- | A control over an image with the path: the word is armed and an undefined instruction runs in place of the timeout handler of
+-- the shutter's motor A at the start of live view, with the motor still driven.
+armedFaultChanges :: Armed -> B.ByteString -> Either String [Change]
+armedFaultChanges armed boot = do
   toFault <- jump motorTimeout code
   let words' =
-        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        [ if armed == Shutter then 0xe3001fc0 else 0xe3001fd0, 0xe34410b2 -- r1 = 0x40b20fc0 or 0x40b20fd0, the word
         , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
         , 0xe5810000 -- str r0, [r1]
         , 0xf57ff04f -- dsb
         , 0xe7f000f0 ] -- udf #0
       placed = zip [code, code + 4 ..] words'
   unless (wordAt boot motorTimeout == 0xe92d4800 && wordAt boot faultCall `shiftR` 24 == 0xeb && wordAt boot faultEntry /= 0) (Left "the image lacks the path or the motor's handler")
-  unless (all ((== 0) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
-  pure (Change motorTimeout 0xe92d4800 toFault : [Change at 0 word | (at, word) <- placed])
+  unless (all ((`elem` [0, filler]) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+  pure (Change motorTimeout 0xe92d4800 toFault : [Change at (wordAt boot at) word | (at, word) <- placed])
   where
     motorTimeout = 0xff3b3c
     code = 0xb35be0
+
+-- | Over an image of `overIdleParkChanges`: the witness's test terminal arms the charger's class before its `svc`. Refused in an
+-- image with charger code, which would act on that word.
+armedTerminalChanges :: B.ByteString -> Either String [Change]
+armedTerminalChanges boot = do
+  toIdle <- jump faultTail idleMoved
+  unless (wordAt boot faultTail == toIdle && wordAt boot terminal == 0xef57544e && wordAt boot (terminal + 4) == 0xeafffffe) (Left "the image lacks the path behind the idle stage or the test terminal")
+  unless (all ((== 0) . wordAt boot) [0xb27180, 0xb27184 .. 0xb277fc]) (Left "the image holds charger code")
+  unless (all ((== filler) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
+  toCode <- jump terminal code
+  pure (Change terminal 0xef57544e toCode : [Change at filler word | (at, word) <- placed])
+  where
+    terminal = 0xb257c8
+    code = 0xb35ac0
+    placed = zip [code, code + 4 ..]
+      [ 0xe300cfc8, 0xe344c0b2 -- r12 = 0x40b20fc8, the charger's word
+      , 0xe3a0220a -- mov r2, #0xa0000000: armed, due far ahead
+      , 0xe58c2000 -- str r2, [r12]
+      , 0xf57ff04f -- dsb
+      , 0xef57544e -- svc #0x57544e
+      , 0xeafffffe ]

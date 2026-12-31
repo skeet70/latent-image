@@ -44,6 +44,8 @@ rows =
   , ("fault-shutter", Row Fault [(0, armed 2000)]), ("fault-cleaning", Row Fault [(3, armed 2000)]), ("panic-shutter", Row Panic [(0, armed 2000)])
   , ("tick-before-due", Row Tick [(2, armed 1001)]), ("tick-due", Row Tick [(2, armed 1000)]), ("tick-damaged", Row Tick [(1, 5)])
   , ("core1-shutter", Row Core1 [(0, armed 2000)]), ("test", Row Test [])
+  , ("fault-reset", Row Fault [(4, armed 2000)]), ("panic-reset", Row Panic [(4, armed 2000)]), ("core1-reset", Row Core1 [(4, armed 2000)])
+  , ("fault-reset-shutter", Row Fault [(0, armed 2000), (4, armed 2000)])
   , ("lens-due", Row Tick [(1, armed 1000)]), ("still-powered", Row Released []), ("released-armed", Row Released [(2, armed 1001)])
   , ("watched-tick-unarmed", Row WatchedTick []), ("watched-tick-due", Row WatchedTick [(2, armed 1000)])
   , ("leaf-unarmed", Row Leaf []), ("leaf-armed", Row Leaf [(0, armed 2000)])
@@ -89,12 +91,15 @@ spec images label row =
         ]
           ++ [ region | not stock, region <-
                  [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
-                 , mkRegion (RegionId "ticks") (ga 0xb35900) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "ticks") (ga 0xb26800) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "log") (ga 0x40b20cc0) 0x200 ReadWrite (B.replicate 0x200 0)
+                 , mkRegion (RegionId "motor-commands") (ga 0x016f8648) 8 ReadOnly (le [0, 0])
+                 , mkRegion (RegionId "parts-done") (ga 0x015c1e5c) 4 ReadOnly (le [0x1ff])
                  , mkRegion (RegionId "backup-calls") (ga 0x40adc004) 4 ReadOnly (le [4])
                  , mkRegion (RegionId "screen-state") (ga 0x009500ec) 4 ReadOnly (le [if rowEntry row == Released then 0xd else 0])
                  , mkRegion (RegionId "guard-refusal") (ga 0x40b20bfc) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "core1") (ga 0xb35800) (B.length (core1 images)) ReadExecute (core1 images)
-                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if rowEntry row /= Released then 0 else case class' of 8 -> tickNow - 200; 6 -> 0xc0000003; _ -> 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
+                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if rowEntry row /= Released then 0 else case class' of 8 -> tickNow - 200; 6 -> 0xd0000003; _ -> 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
                  , mkRegion (RegionId "tick-cell") (ga 0x400c0800) 4 ReadOnly (le [tickNow])
                  , withCountingTimer 3750 30000 [] (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, 30000, 0x23]))
                  , mkRegion (RegionId "timers") (ga 0xfffa9000) 4 ReadWrite (le [0])
@@ -103,7 +108,7 @@ spec images label row =
                  , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
                  , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
-    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35900, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb26800, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
     , caseInitial = initial
     , caseExpectedStatus = if switches row || rowEntry row == Released && null (rowArmed row) then InstructionBudget else Returned
     , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
@@ -189,7 +194,7 @@ checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
   | rowEntry row == Released && null (rowArmed row) =
       ["the outputs are not driven low first " ++ show stores | not (idleStores `isPrefixOf` stores) || any ((/= 0) . (.&. 0xffff) . snd) [store | store@(at, _) <- stores, at .&. 0x3f == 0]]
-        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x20107]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x1ff60107]
   | not (switches row) =
       ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- lensOff]]
         ++ ["lamp stores" | lampStores subject /= 0]
@@ -198,6 +203,10 @@ checks stock row subject
         ++ ["r0" | rowEntry row `elem` [Fault, Tick, Released], registerValue subject R0 /= argument]
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
         ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]
+  | map fst (rowArmed row) == [4] =
+      ["the outputs are not set idle twice and the lens stopped " ++ show stores | stores /= idleStores ++ idleStores ++ lensOff]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim is not core " ++ show core | claim `shiftR` 8 /= core + 1]
+        ++ ["the frame's hold" | hold /= 1]
   | otherwise =
       ["the outputs, the ports or the hold differ from stock's: " ++ difference | not (wanted `isPrefixOf` stores)]
         ++ ["the timers do not follow the hold" | take 1 (drop (length wanted) stores) /= [(0xfffa9000, 0x0fff0000)]]
@@ -214,6 +223,7 @@ checks stock row subject
     core = if onCore1 row then 1 else 0
     cause = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x1c
     claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14
+    hold = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x18
 
 main :: IO ()
 main = do

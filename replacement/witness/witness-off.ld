@@ -1,5 +1,5 @@
-/* The switch-off path (`src/off.rs`): its entries behind the bounded waits' code (witness-spin.ld), the rest in the free half
-   of K10's bank (k10-a.ld). */
+/* The switch-off path (`src/off.rs`): its entries behind the bounded waits' code (witness-spin.ld), the rest in the
+   free halves of K9's and K10's banks (k9-a.ld, k10-a.ld). */
 ENTRY(xm1_off_fault)
 
 MEMORY
@@ -8,7 +8,7 @@ MEMORY
   TAILS (rx) : ORIGIN = 0xb287f8, LENGTH = 8
   BODY (rx) : ORIGIN = 0xb27800, LENGTH = 0x800
   CORE1 (rx) : ORIGIN = 0xb35800, LENGTH = 0x100
-  TICKS (rx) : ORIGIN = 0xb35900, LENGTH = 0x300
+  TICKS (rx) : ORIGIN = 0xb26800, LENGTH = 0x800
 }
 
 /* The lamp code's stacks (witness-spin.ld). */

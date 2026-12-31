@@ -313,7 +313,7 @@ switchOffFields code rest =
       ] ++ progress word
     progress word
       | word .&. 0xff /= 7 = [("faulted_steps", named steps (word `shiftR` 8))]
-      | otherwise = [("backup_calls_since_begun", if testBit word 17 then show (word `shiftR` 8 .&. 0xff) else "no switch-off seen"), ("backup_call_refused", if testBit word 16 then "yes" else "no")]
+      | otherwise = [("backup_calls_since_begun", if testBit word 17 then show (word `shiftR` 8 .&. 0xff) else "no switch-off seen"), ("backup_call_refused", if testBit word 16 then "yes" else "no"), ("hold_read_1_in_this_boot", if testBit word 18 then "yes" else "no, so power_hold says nothing about a release"), ("motor_reset_ended_by_time", if testBit word 19 then "yes" else "no"), ("parts_answered_of_0x1ff", if testBit word 17 then hex (word `shiftR` 20 .&. 0x1ff) else "no switch-off seen")]
     causes = zip [1 ..] ["fault", "deadline", "motor limit", "core 0 stopped", "Root panic", "test", "still running after stock's switch-off"]
     named names bits = case [name | (bit, name) <- zip [0 ..] names, testBit bits bit] of
       [] -> "none"
