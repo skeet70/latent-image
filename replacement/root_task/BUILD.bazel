@@ -115,6 +115,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
@@ -135,6 +136,7 @@ haskell_binary(
         ":app1-controls",
         ":held-loops",
         ":in-place",
+        ":journal-place",
         ":helper-check",
         ":idle-park",
         ":lamp-frames",
@@ -475,6 +477,37 @@ haskell_library(
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
         "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+haskell_library(
+    name = "journal-place",
+    srcs = ["Replacement/RootTask/JournalPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_test(
+    name = "journal-place-tests",
+    size = "small",
+    srcs = ["JournalPlaceTests.hs"],
+    main_file = "JournalPlaceTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":journal-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
     ],
 )
 
