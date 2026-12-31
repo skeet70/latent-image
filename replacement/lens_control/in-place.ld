@@ -49,9 +49,39 @@ xm1_lens_iris_first = 0x768788;
 xm1_lens_iris_next = 0x7687f8;
 xm1_lens_zoom_parts = 0x7689c0;
 xm1_lens_zoom_index = 0x76d9c8;
+xm1_lens_take_request = 0x767ae4;
+xm1_lens_forget_wants = 0x768938;
+xm1_lens_moves_together = 0x768bbc;
+xm1_lens_tell_stage = 0x766804;
+xm1_lens_announce = 0x7677c0;
+xm1_lens_announce_end = 0x767830;
+xm1_lens_watch_values = 0x767eac;
+xm1_lens_finish = 0x76d5e0;
+xm1_lens_keep_place = 0x768040;
+xm1_lens_aim = 0x766fc4;
+xm1_lens_same_lens = 0x744ce0;
+xm1_lens_way = 0x76dad4;
+xm1_lens_place_for_scale = 0x74a76c;
+xm1_lens_wanted_place = 0x7670c0;
+xm1_lens_far_place = 0x748730;
+xm1_lens_no_distance = 0x7503ec;
+xm1_lens_distance = 0x74f9a4;
+xm1_lens_has_distance = 0x74fa2c;
+xm1_lens_distance_width = 0x74e648;
+xm1_lens_distance_kind = 0x74fc64;
+xm1_lens_place_at_zoom = 0x74bdd4;
+xm1_lens_range = 0x74b5fc;
+xm1_lens_machines = 0x957060;
+xm1_lens_slept = 0x91988c;
+xm1_lens_kept_lens = 0x942bd0;
 
 MEMORY
 {
+  START_NEW (rx) : ORIGIN = 0x75f680, LENGTH = 0x75f728 - 0x75f680
+  START_AGAIN (rx) : ORIGIN = 0x75f728, LENGTH = 0x75f7a8 - 0x75f728
+  START (rx) : ORIGIN = 0x764720, LENGTH = 0x764a24 - 0x764720
+  RANGE (rx) : ORIGIN = 0x7680f4, LENGTH = 0x768170 - 0x7680f4
+  PLACES (rx) : ORIGIN = 0x768188, LENGTH = 0x768584 - 0x768188
   A (rx) : ORIGIN = 0x769e84, LENGTH = 0x76a1d8 - 0x769e84
   C (rx) : ORIGIN = 0x76a4cc, LENGTH = 0x76a5fc - 0x76a4cc
   D (rx) : ORIGIN = 0x76a610, LENGTH = 0x76a768 - 0x76a610
@@ -115,6 +145,11 @@ MEMORY
 
 SECTIONS
 {
+  .start_new : { KEEP(*(.text.xm1_lens_start_new)) *(.text._RN*7reading*5began*) } > START_NEW
+  .start_again : { KEEP(*(.text.xm1_lens_start_again)) *(.text._RN*13started_again*) *(.text._RN*9over_with*) } > START_AGAIN
+  .start : { *(.text._RN*11start_event*) *(.text._RN*9place_now*) } > START
+  .range : { *(.text._RN*5stock5range) } > RANGE
+  .places : { *(.text._RN*17go_to_first_place*) *(.text._RN*11begin_start*) } > PLACES
   .same_76a1d8 : { KEEP(*(.text.xm1_lens_same_76a1d8)) } > SAME_76A1D8
   .switch_100 : { KEEP(*(.text.xm1_lens_switch_100)) } > SWITCH_100
   .nothing_76a20c : { KEEP(*(.text.xm1_lens_nothing_76a20c)) } > NOTHING_76A20C
@@ -178,6 +213,8 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
 
+ASSERT(xm1_lens_start_new == 0x75f680, "start_new moved")
+ASSERT(xm1_lens_start_again == 0x75f728, "start_again moved")
 ASSERT(xm1_lens_same_76a1d8 == 0x76a1d8, "same_76a1d8 moved")
 ASSERT(xm1_lens_switch_100 == 0x76a1ec, "switch_100 moved")
 ASSERT(xm1_lens_nothing_76a20c == 0x76a20c, "nothing_76a20c moved")

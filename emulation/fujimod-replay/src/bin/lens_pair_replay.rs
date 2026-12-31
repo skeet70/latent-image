@@ -19,7 +19,7 @@ const LOAD: [(u32, u32); 5] = [(0x6bf944, 0x6c0948), (0x6c09bc, 0x6c0b48), (0x6c
 const REQUESTS: [(u32, u32); 23] = [(0x6b9f30, 0x6b9ffc), (0x6ba1b4, 0x6ba4c0), (0x6ba648, 0x6ba6d4), (0x6bad28, 0x6badc8), (0x6bafa0, 0x6bb1c8), (0x6bb53c, 0x6bb5c8), (0x6bb9e8, 0x6bbb14), (0x6bbdc0, 0x6bbf00),
     (0x6bbfa0, 0x6bc224), (0x6bc538, 0x6bc6a8), (0x6bc798, 0x6bcaa4), (0x6bcb44, 0x6bcbec), (0x6bcbec, 0x6bcc78), (0x6bcc78, 0x6bcd04), (0x6bcd04, 0x6bcd90), (0x6bcd90, 0x6bce18), (0x6bceb8, 0x6bcf44),
     (0x6bcf44, 0x6bcfd0), (0x6bcfd0, 0x6bd334), (0x6bd45c, 0x6bd680), (0x6bd680, 0x6bd71c), (0x6bd71c, 0x6bd7b8), (0x6bd8d0, 0x6bd9a0)];
-const CONTROL: [(u32, u32); 1] = [(0x769e84, 0x76ceb4)];
+const CONTROL: [(u32, u32); 5] = [(0x75f680, 0x75f7a8), (0x764720, 0x764a24), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
 const OWNED: [&[(u32, u32)]; 5] = [&LINK, &WATCH, &LOAD, &REQUESTS, &CONTROL];
 /// Stock's lens service, whose functions take the lens's answers, up to the end of lens control's part.
 const ANSWERED: (u32, u32) = (0x743000, 0x76ceb4);
@@ -386,7 +386,8 @@ fn serve(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         Ok(state.next_handle)
     };
     // Its deadlines are ours alone.
-    let of_control = (CONTROL[0].0..CONTROL[0].1).contains(&get(cpu, arm::CORE[14])?);
+    let caller = get(cpu, arm::CORE[14])?;
+    let of_control = CONTROL.iter().any(|(start, end)| (*start..*end).contains(&caller));
     match pc {
         MASK if of_control => { if std::mem::replace(&mut state.masked, true) { return Err("masks twice".into()); } return answer(TOKEN); }
         UNMASK if of_control => { if !std::mem::replace(&mut state.masked, false) { return Err("unmasks without a mask".into()); } return Ok(()); }

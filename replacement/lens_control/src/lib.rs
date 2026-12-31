@@ -5,6 +5,7 @@
 mod drive;
 mod memory;
 mod reading;
+mod start;
 #[allow(dead_code)]
 #[path = "../../lens_requests/src/request.rs"]
 mod request;
