@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -3281,6 +3281,32 @@ stageColdUiInterface elfPath bootPath sysPath twinPath = do
   stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
     (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
+-- | The shot sequence on a parent with ROOT1's traps, the next name's check and a fault path that waits 60 s for a switch-off nobody has asked for.
+-- With @control@ the result is marked as no parent for a later stage.
+stagePictureWatch :: Bool -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stagePictureWatch control image5Path elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  image5 <- H.readRegular 0x1000000 image5Path
+  let image5Base = 0xbf1a00
+      stock at = B.take 4 (B.drop (fromIntegral (at - image5Base)) image5)
+      starts = [E.sectionAddress s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      entries = [0xdcb6c0, 0xe00aac] ++ [0xe3bf34, 0xe3bf38 .. 0xe3c0b0]
+      handlers = [row | (start, row) <- [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe16d34, "0xe16d34 0xe171ec\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")], start `elem` starts]
+      traps = B.concat (replicate ((0xf9c740 - 0xf99ad0) `div` 4) (U.putWord32 InPlace.bothTrap))
+      tickRun = [0xb26800, 0xb26804 .. 0xb277fc]
+      compares boot ticks = or [Guards.wordAt boot at .&. 0x0fff0fff == 0x03000000 .|. (ticks `shiftR` 12) `shiftL` 16 .|. ticks .&. 0xfff | at <- tickRun]
+      changesOf boot = do
+        unless (compares boot 6000 && compares boot 1500) (Left "the parent's fault path does not know both 60 s and 15 s")
+        when (Guards.wordAt boot 0xf08f00 == InPlace.bothTrap) (Left "the parent has no answer whether the next name is free")
+        old <- if null handlers then pure [] else InPlace.trapsOver [(image5Base, image5)] (concat handlers)
+        placed <- InPlace.linkedInto elf (InPlace.Placed 0xf99ad0 traps traps : [InPlace.Placed at (stock at) (stock at) | at <- entries] ++ old)
+        InPlace.placeOver placed boot
+  H.ensure (all (`elem` starts) [0xdcb6c0, 0xe00aac, 0xf9c720]) "the link has no receive call, notice entry or restart word"
+  let marked = if control then (controlMarker :) else id
+  stageInPlace (if control then "picture-watch-control-sd.json" else "picture-watch-sd.json") ["elf_sha256" .= sha linked, "own_handlers" .= not (null handlers)]
+    (fmap marked . changesOf) bootPath sysPath twinPath
+
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
 stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
@@ -4182,6 +4208,8 @@ main = getArgs >>= \args -> case args of
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
+  ["picture-watch", image5, elf, parentBoot, parentSys, twin] -> stagePictureWatch False image5 elf parentBoot parentSys twin
+  ["picture-watch-control", image5, elf, parentBoot, parentSys, twin] -> stagePictureWatch True image5 elf parentBoot parentSys twin
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
