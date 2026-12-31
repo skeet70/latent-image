@@ -2,7 +2,7 @@ module Main (main) where
 
 import qualified ArmElf as E
 import Control.Monad (unless)
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (isInfixOf, sort)
@@ -125,6 +125,17 @@ main = do
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
   check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
   check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  let entered = [0x102dec8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c]
+      gates = [0x10327b8, 0x1032a98]
+      reach kind to at = kind .|. (((to - at - 8) `shiftR` 2) .&. 0xffffff)
+      viewed words' = E.Elf 0 (section 1 6 0x13e1770 0 4 : [section 1 2 at offset 4 | ((at, _), offset) <- zip words' [4, 8 ..]]) [] [] (code (ret : map snd words'))
+      inside' = [(at, reach 0xea000000 0x13e1770 at) | at <- entered] ++ [(at, reach 0xeb000000 0x13e1770 at) | at <- gates]
+      views = liveViewPlaced (B.replicate 0x500000 0) . viewed
+      without at = [word | word@(at', _) <- inside', at' /= at]
+  check "the live view takes its range, its entries and its two calls" (fmap (map placedStart) (views inside') == Right (0x13e1770 : entered ++ gates))
+  check "a live view without one of its entries or calls is refused" (all (isLeft . views . without) (entered ++ gates))
+  check "a live view whose readout starts outside its range is refused"
+    (all (\at -> isLeft (views ((at, reach 0xeb000000 0x102e2a4 at) : without at)) && isLeft (views ((at, reach 0xeb000000 0x13e2f70 at) : without at))) gates)
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

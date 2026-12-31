@@ -18,6 +18,7 @@ xm1_stock_aperture_position = 0x76da84;
 xm1_stock_place = 0xeeb888;
 xm1_stock_hide_picture = 0xeeb75c;
 xm1_stock_flush_display = 0xeeb5b4;
+xm1_stock_start_readout = 0x102e2a4;
 xm1_stock_start_display_signals = 0xeeb7c0;
 xm1_stock_reduce = 0x10547b8;
 xm1_stock_change_area = 0x102de7c;
@@ -48,6 +49,8 @@ SECTIONS
   .entry.1031ca8 0x1031ca8 : { LONG(0xea000000 | (((xm1_live_on_second_field - 0x1031ca8 - 8) >> 2) & 0xffffff)) }
   .entry.1031dc0 0x1031dc0 : { LONG(0xea000000 | (((xm1_live_on_display - 0x1031dc0 - 8) >> 2) & 0xffffff)) }
   .entry.103243c 0x103243c : { LONG(0xea000000 | (((xm1_live_on_first_field - 0x103243c - 8) >> 2) & 0xffffff)) }
+  .gate.10327b8 0x10327b8 : { LONG(0xeb000000 | (((xm1_live_start_readout - 0x10327b8 - 8) >> 2) & 0xffffff)) }
+  .gate.1032a98 0x1032a98 : { LONG(0xeb000000 | (((xm1_live_start_readout - 0x1032a98 - 8) >> 2) & 0xffffff)) }
   .text 0x13e1770 : { KEEP(*(.text.xm1_live_*)) *(.text .text.*) *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*) }
   .forbidden : { *(.data .data.* .bss .bss.* .got .got.* COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

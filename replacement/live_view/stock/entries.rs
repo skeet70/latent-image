@@ -30,6 +30,7 @@ extern "C" {
     fn xm1_stock_place(placement: *const Placement, placed: *mut u32, _: u32, _: u32) -> i32;
     fn xm1_stock_hide_picture(hidden: u32) -> i32;
     fn xm1_stock_flush_display(output: u32) -> i32;
+    fn xm1_stock_start_readout(second_field: Entry);
     fn xm1_stock_start_display_signals(signal: Entry) -> i32;
     fn xm1_stock_reduce(done: Entry, reducing: *const Reducing) -> i32;
 
@@ -133,6 +134,10 @@ impl Unwritten for Stock {
 static LIVE_VIEW: LiveView<'static, Stock> =
     unsafe { LiveView { state: &xm1_stock_live_state, callbacks: &xm1_stock_live_callbacks, overlay_held: &xm1_stock_overlay_held, face_search: &xm1_stock_face_search, services: Stock } };
 
+/// Where stock's start and restart of live view call `0x102e2a4`, before they register a field callback. The task that
+/// comes here waits until the loader has opened the range of this code, so no interrupt can enter it earlier.
+#[no_mangle]
+pub extern "C" fn xm1_live_start_readout(second_field: Entry) { unsafe { xm1_stock_start_readout(second_field) } }
 /// Stock `0x1031ad4`.
 #[no_mangle]
 pub extern "C" fn xm1_live_first_field() { LIVE_VIEW.first_field(); }

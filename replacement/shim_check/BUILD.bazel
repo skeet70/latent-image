@@ -117,6 +117,7 @@ filegroup(
         "//replacement/application_pump:shim-catalog-data",
         "//replacement/bank:shim-catalog-data",
         "//replacement/calculation_messages:shim-catalog-data",
+        "//replacement/live_view:shim-catalog-data",
         "//replacement/calibration_core:shim-catalog-data",
         "//replacement/calibration_liveview:shim-catalog-data",
         "//replacement/callback_core:shim-catalog-data",
