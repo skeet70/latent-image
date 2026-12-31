@@ -1,0 +1,37 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_live_view",
+    data = _MODULES,
+    out = "arm/libxm1_live_view.rlib",
+    rlib_deps = {"xm1_image_messages": "//replacement/image_messages:arm"},
+)
+
+xm1_rust_staticlib(
+    name = "stock-rust",
+    src = "stock/entries.rs",
+    crate_name = "xm1_live_view_stock",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {"xm1_image_messages": "//replacement/image_messages:arm", "xm1_live_view": ":arm"},
+)
+
+xm1_rust_elf(
+    name = "compare",
+    rust_staticlib = ":stock-rust",
+    entry = "xm1_live_first_field",
+    link_script = "compare.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)

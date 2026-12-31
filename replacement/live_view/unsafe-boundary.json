@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/shared.rs", "reason": "Volatile access to the words of stock's state block, which interrupt callbacks and retained code also change."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
