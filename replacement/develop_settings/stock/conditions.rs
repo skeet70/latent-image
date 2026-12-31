@@ -1,7 +1,7 @@
 //! The controller's memory under [`xm1_develop_settings::conditions`], in stock's layout.
 #![no_std]
 
-use xm1_develop_settings::{conditions::*, record::StockData};
+use xm1_develop_settings::{conditions::*, record::StockData, shot::Scene};
 
 const CONTROLLER: u32 = 0x157_bdf0;
 const RECORDS: u32 = CONTROLLER + 0x1_a800;
@@ -31,6 +31,7 @@ mod capture {
     pub const DRIVE: u32 = 0x4a8;
     pub const MULTIPLE_EXPOSURE: u32 = 0x4ac;
     pub const MODE: u32 = 0x4b4;
+    pub const RECOGNISED: u32 = 0x638;
     pub const FLASH: u32 = 0x4e8;
     pub const REVIEW: u32 = 0x550;
     pub const FILES: u32 = 0x578;
@@ -53,7 +54,7 @@ mod capture {
 pub enum Refusal {
     /// The controller holds no such picture.
     Unknown = 1,
-    /// Not P, S, A or M.
+    /// Not P, S, A, M or SR+ with a scene that has coefficients.
     Mode,
     /// Continuous shooting, or a code no menu gives.
     Drive,
@@ -143,9 +144,10 @@ unsafe fn picture(index: Index, failed: &impl Fn(u32, Event) -> bool, stock: &im
     let (controller, record, capture) = (Place(CONTROLLER), index.record(), unsafe { index.capture() });
     let word = |offset| unsafe { capture.at(offset).word() };
     if controller::SERVICE.iter().any(|flag| unsafe { controller.at(*flag).byte() } == 1) { return Err(Refusal::Service); }
-    if !(0x21..0x25).contains(&word(capture::MODE)) { return Err(Refusal::Mode); }
+    if !matches!(word(capture::MODE), 1 | 0x21..=0x24) { return Err(Refusal::Mode); }
     let drive = unsafe { drive(capture)? };
     if word(capture::MULTIPLE_EXPOSURE) == 1 || word(capture::NOT_SAVED) == 1 || drive == Drive::Single && word(capture::ORIGIN) & 0x400 != 0 { return Err(Refusal::Combined); }
+    if Scene::new(word(capture::MODE), word(capture::RECOGNISED), false).is_none() { return Err(Refusal::Mode); }
     let dark_frame = unsafe { dark_frame(capture)? };
     Ok(Picture {
         drive,

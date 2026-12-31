@@ -20,6 +20,7 @@ pub struct Words {
     sensitivity: u32, sensor_sensitivity: u32, exposure_values: [i32; 2], focal_length: u32, aperture: u32, apertures: [i32; 2], distance: u32, corrected: u32,
     light: u32, lift: u32, gain_blend: u32, threshold: i32, sensor_level: u32, noise_gain: u32, noise_tag: u32, noise_scale: u32, second_preset: u32,
     second_capture: u32, flash: u32, largest_face: u32, grid: [u32; 2], reduction_percent: u32, filtered: u32, reduction: u32, iso: u32,
+    position: u32, recognised: u32,
 }
 
 fn record(words: &Words) -> Option<Record> {
@@ -34,6 +35,7 @@ fn record(words: &Words) -> Option<Record> {
         noise_reduction: NoiseReduction(step(words.noise_reduction)?),
     };
     let shot = Shot {
+        scene: Scene::new(words.position, words.recognised, false)?,
         iso: *IsoSetting::ALL.get(words.iso as usize)?,
         sensitivity: Sensitivity(words.sensitivity as u16),
         sensor_sensitivity: Sensitivity(words.sensor_sensitivity as u16),
@@ -58,7 +60,7 @@ fn record(words: &Words) -> Option<Record> {
     Some(Record::new(&picture, &shot, &pass, &Camera))
 }
 
-/// Answers 0 and leaves the record alone for a setting the menus do not offer.
+/// Answers 0 and leaves the record alone for a setting the menus do not offer and for a scene without a kind.
 #[no_mangle]
 pub unsafe extern "C" fn xm1_compare_develop_record(words: *const Words, output: *mut Record) -> u32 {
     let Some(record) = record(unsafe { &*words }) else { return 0 };
@@ -67,14 +69,16 @@ pub unsafe extern "C" fn xm1_compare_develop_record(words: *const Words, output:
 }
 
 #[repr(C)]
-pub struct FaceWords { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32 }
+pub struct FaceWords { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32, position: u32, recognised: u32 }
 
 /// Bit 0 for the picture, bit 1 for the RAW file's.
 #[no_mangle]
 pub unsafe extern "C" fn xm1_compare_faces_measured(words: *const FaceWords) -> u32 {
     let words = unsafe { &*words };
     let Some(&film) = FilmSimulation::ALL.get(words.film as usize) else { return u32::MAX };
+    let Some(scene) = Scene::new(words.position, words.recognised, false) else { return u32::MAX };
     let measured = FaceShot {
+        scene,
         detection: words.detection != 0,
         found: words.found as u16,
         first_exposure: words.first_exposure != 0,
@@ -111,15 +115,16 @@ pub unsafe extern "C" fn xm1_compare_readout(words: *const ReadoutWords) -> u32 
 }
 
 #[repr(C)]
-pub struct ReadWords { drive: u32, files: u32, faces: u32, face_detection: u32, red_eye_removal: u32, lighting: u32, review_waits: u32 }
+pub struct ReadWords { drive: u32, files: u32, faces: u32, face_detection: u32, red_eye_removal: u32, lighting: u32, review_waits: u32, position: u32, recognised: u32 }
 
 /// Bit 0 for the search, bit 1 for the development.
 #[no_mangle]
 pub unsafe extern "C" fn xm1_compare_read_picture(words: *const ReadWords) -> u32 {
     let words = unsafe { &*words };
     let (Some(&drive), Some(&files)) = (DRIVES.get(words.drive as usize), FILES.get(words.files as usize)) else { return u32::MAX };
+    let Some(scene) = Scene::new(words.position, words.recognised, false) else { return u32::MAX };
     let picture = ReadPicture {
-        drive, files, faces: words.faces, face_detection: words.face_detection != 0, red_eye_removal: words.red_eye_removal != 0,
+        scene, drive, files, faces: words.faces, face_detection: words.face_detection != 0, red_eye_removal: words.red_eye_removal != 0,
         lighting: Lighting(words.lighting), review_waits: words.review_waits != 0,
     };
     u32::from(picture.red_eyes_searched(&Camera)) | u32::from(picture.developed()) << 1

@@ -58,12 +58,12 @@ const TICKS: u32 = 0xad8;
 const SENDER: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, StopScalerJob, ClearOverlayCounts, FinishPressStop, FinishMovieStop, Ticks, Callback }
+enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, StopScalerJob, ClearOverlayCounts, Ticks, Callback }
 impl Service {
-    const ALL: [(u32, Self); 25] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
+    const ALL: [(u32, Self); 23] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
         (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (0x7411c4, Self::Attach), (0x74140c, Self::Detach),
         (0xed9040, Self::StartReadout), (0xed95cc, Self::StartWideReadout), (0xed9af0, Self::StartShotReadout), (0xeed7e4, Self::StartScaler), (0x1042c38, Self::ClearFrameMemory),
-        (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x105182c, Self::StopScalerJob), (0x10393b4, Self::ClearOverlayCounts), (0x10332ac, Self::FinishPressStop), (0x10301a4, Self::FinishMovieStop), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
+        (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x105182c, Self::StopScalerJob), (0x10393b4, Self::ClearOverlayCounts), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
     /// The words behind the pointer in one of the arguments, with the bits the caller sets.
     fn described(self) -> &'static [u32] {
         const ALL: u32 = u32::MAX;
@@ -76,7 +76,7 @@ impl Service {
             _ => &[],
         }
     }
-    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs | Self::StopScalerJob | Self::ClearOverlayCounts | Self::FinishPressStop | Self::FinishMovieStop) }
+    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs | Self::StopScalerJob | Self::ClearOverlayCounts) }
     fn described_by(self) -> usize { usize::from(self != Self::StartShotReadout) }
     /// Of the controller. Its starts wait for the sensor, the display or the scaler, so nothing of them runs here.
     fn is_controllers(self) -> bool { matches!(self, Self::StartReadout | Self::StartWideReadout | Self::StartShotReadout | Self::StartScaler | Self::StartDisplaySignals

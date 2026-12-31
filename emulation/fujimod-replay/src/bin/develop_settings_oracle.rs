@@ -69,6 +69,13 @@ impl Dice {
     fn bytes(&mut self, count: usize) -> Vec<u8> { (0..count.div_ceil(4)).flat_map(|_| self.word().to_le_bytes()).take(count).collect() }
 }
 
+/// SR+, which takes the recognised scene.
+const RECOGNISING: u32 = 1;
+/// The codes with a kind in stock's switch at `0xd78088`, without the two for several exposures.
+const SCENE_CODES: [std::ops::RangeInclusive<u32>; 9] = [0x02..=0x18, 0x1a..=0x1d, 0x1f..=0x1f, 0x21..=0x25, 0x2c..=0x2c, 0x2e..=0x3a, 0x3e..=0x3e, 0x40..=0x49, 0x4c..=0x67];
+const SCENES: u32 = 86;
+fn listed_scene(index: u32) -> u32 { SCENE_CODES.into_iter().flatten().nth((index % SCENES) as usize).unwrap() }
+
 /// The request in the word order of the owned comparison entry.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[repr(C)]
@@ -77,6 +84,7 @@ struct Case {
     sensitivity: u32, sensor_sensitivity: u32, exposure_values: [i32; 2], focal_length: u32, aperture: u32, apertures: [i32; 2], distance: u32, corrected: u32,
     light: u32, lift: u32, gain_blend: u32, threshold: i32, sensor_level: u32, noise_gain: u32, noise_tag: u32, noise_scale: u32, second_preset: u32,
     second_capture: u32, flash: u32, largest_face: u32, grid: [u32; 2], reduction_percent: u32, filtered: u32, reduction: u32, iso: u32,
+    position: u32, recognised: u32,
 }
 const CASE_WORDS: usize = size_of::<Case>() / 4;
 impl Case {
@@ -86,6 +94,7 @@ impl Case {
         sensitivity: 600, sensor_sensitivity: 600, exposure_values: [600, 600], focal_length: 28, aperture: 15, apertures: [434, 497], distance: 0x500, corrected: 1,
         light: 0, lift: 0, gain_blend: 0, threshold: 0, sensor_level: 0x100, noise_gain: 0x2ba, noise_tag: 0, noise_scale: 0x7e, second_preset: 0,
         second_capture: 0, flash: 0, largest_face: 0, grid: [4896, 3264], reduction_percent: 100, filtered: 1, reduction: 4096, iso: 2,
+        position: 0x22, recognised: 0,
     };
     fn words(&self) -> [u32; CASE_WORDS] { unsafe { std::mem::transmute(*self) } }
     fn random(dice: &mut Dice) -> Self {
@@ -97,6 +106,7 @@ impl Case {
             noise_gain: dice.below(0x1000), noise_tag: dice.below(8), noise_scale: dice.below(0x400), second_preset: dice.below(2),
             second_capture: dice.below(2), flash: dice.below(2), largest_face: dice.below(3) * dice.below(2000), grid: [dice.below(6000), dice.below(4000)], reduction_percent: dice.below(256),
             filtered: dice.below(2), reduction: dice.below(0xc000), iso: dice.below(20),
+            position: match dice.below(3) { 0 => RECOGNISING, 1 => 0x21 + dice.below(5), _ => listed_scene(dice.word()) }, recognised: listed_scene(dice.word()),
         }
     }
 }
@@ -104,24 +114,30 @@ impl Case {
 /// The words of the owned entry for the faces.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[repr(C)]
-struct FaceCase { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32 }
+struct FaceCase { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32, position: u32, recognised: u32 }
 impl FaceCase {
-    fn words(&self) -> [u32; 8] { unsafe { std::mem::transmute(*self) } }
+    fn words(&self) -> [u32; 10] { unsafe { std::mem::transmute(*self) } }
 }
 
 /// Every light, film, flash, sensor window and readout for a shot that may measure faces, then drawn shots.
 fn face_cases() -> Vec<FaceCase> {
     let mut cases = Vec::new();
     for light in 0..70 { for film in 0..7 { for flash in 0..5 { for window in 0..3 { for combined_readout in 0..2 {
-        cases.push(FaceCase { film, light, flash, window, detection: 1, found: 1, first_exposure: 1, combined_readout });
+        cases.push(FaceCase { film, light, flash, window, detection: 1, found: 1, first_exposure: 1, combined_readout, position: 0x22, recognised: 0 });
+    } } } } }
+    for scene in 0..SCENES { for light in [0, 5] { for film in 0..7 { for flash in [1, 3] { for bits in 0..16 {
+        let [chosen, detection, first_exposure, combined_readout] = [0, 1, 2, 3].map(|bit| bits >> bit & 1);
+        let code = listed_scene(scene);
+        let (position, recognised) = if chosen == 1 { (code, 0) } else { (RECOGNISING, code) };
+        cases.push(FaceCase { film, light, flash, window: 0, detection, found: 1, first_exposure, combined_readout, position, recognised });
     } } } } }
     let mut dice = Dice::new(5);
-    cases.extend((0..4000).map(|_| FaceCase { film: dice.below(7), light: dice.below(256), flash: dice.below(5), window: dice.below(256), detection: dice.below(2), found: dice.below(3) * 0x7fff, first_exposure: dice.below(2), combined_readout: dice.below(2) }));
+    cases.extend((0..4000).map(|_| FaceCase { film: dice.below(7), light: dice.below(256), flash: dice.below(5), window: dice.below(256), detection: dice.below(2), found: dice.below(3) * 0x7fff, first_exposure: dice.below(2), combined_readout: dice.below(2), position: 0x21 + dice.below(5), recognised: 0 }));
     cases
 }
 
 /// The adjustment bytes that permit measuring.
-const PERMISSIONS: [usize; 7] = [0x8300, 0x871f, 0xa63e, 0xa63f, 0xa640, 0xa641, 0xa642];
+const PERMISSIONS: [usize; 13] = [0x794e, 0x7951, 0x7952, 0x7953, 0x7954, 0x7955, 0x8300, 0x871f, 0xa63e, 0xa63f, 0xa640, 0xa641, 0xa642];
 /// The update's adjustment image, then the same with other permissions.
 fn face_adjustments(payload: &[u8]) -> Vec<Vec<u8>> {
     let mut dice = Dice::new(6);
@@ -236,6 +252,7 @@ impl Guest {
             threshold: i32::from(half(0x2264) as i16), sensor_level: half(0x2290), noise_gain: half(0x2700), noise_tag: byte(0x2702), noise_scale: half(0x2704), second_preset: u32::from(word(0x2708) != 0),
             second_capture: u32::from(word(0x548) == 1), flash: u32::from(half(0x6c2) != 0), largest_face: (0..faces).map(|face| half(0x1b74 + 44 * face + 30)).max().unwrap_or(0),
             grid: [word(0x448), word(0x44c)], reduction_percent: byte(0x270e), filtered: 1, reduction: quarters << 10, iso: chosen(Property::Iso, 0x4bc, 20)?,
+            position: word(0x4b4), recognised: word(0x638),
         })
     }
 
@@ -245,7 +262,10 @@ impl Guest {
         let mut word = |offset: usize, value: u32| capture[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         word(0x78, 0);
         word(0x4a8, 0);
-        word(0x4b4, 0x21 + noise.below(4));
+        word(0x4b4, case.position);
+        word(0x638, case.recognised);
+        // Bit 10 is for a picture made of several exposures.
+        word(0x710, noise.word() & !0x400);
         // Codes 1 to 4 are AUTO as well.
         let limit = if case.iso == 0 { noise.below(5) } else { 0 };
         word(0x4bc, given(Property::Iso, case.iso)? + limit);
@@ -291,7 +311,7 @@ impl Guest {
         if self.role == Role::Owned { self.put(WORDS, &case.words())?; return self.call(entries.faces, &[WORDS]); }
         let film = self.given(Property::Film, case.film)?;
         let readout = noise.word() & !0x3000 | if case.combined_readout == 1 { 0x3000 } else { noise.below(3) << 12 };
-        let mode = 0x21 + noise.below(4);
+        let mode = if case.position == RECOGNISING { case.recognised } else { case.position };
         let mut measured = 0;
         for (bit, light) in [case.light, 0].into_iter().enumerate() {
             self.put(PACKET, &[2 - case.first_exposure | case.found << 16, noise.word(), mode, 0, noise.word(), light, case.flash, film, noise.word(), readout, case.detection, [1, 2, 0][case.window.min(2) as usize]])?;
@@ -404,6 +424,8 @@ fn singles() -> Vec<Case> {
         sweep(0..5, &|case, value| case.sharpness = value);
         sweep(0..5, &|case, value| case.noise_reduction = value);
         sweep(0..20, &|case, value| case.iso = value);
+        sweep(0..SCENES, &|case, value| case.position = listed_scene(value));
+        sweep(0..SCENES, &|case, value| { case.position = RECOGNISING; case.recognised = listed_scene(value); });
         sweep(300..1500, &|case, value| { case.sensitivity = value; case.sensor_sensitivity = value; });
         sweep(300..1500, &|case, value| case.sensor_sensitivity = value);
         sweep(0..256, &|case, value| case.focal_length = value);
@@ -574,7 +596,7 @@ impl Shots {
         let any = |dice: &mut Dice, values: &[u32]| values[dice.below(values.len() as u32) as usize];
         let exposed = (0..1 + dice.below(4)).map(|place| (dice.below(PICTURES), if place == 0 { 1 } else { any(dice, &[1, 1, 1, 2]) })).collect::<Vec<_>>();
         let captures = (0..PICTURES).map(|_| vec![
-            (0x4a8, any(dice, &[0, 0, 0, 4, 5, 6, 8])), (0x4ac, any(dice, &[0, 0, 2])), (0x4b4, 0x21 + dice.below(4)), (0x4e8, dice.below(6)), (0x550, any(dice, &[0x81, 0x96, 0x97, 0x98])),
+            (0x4a8, any(dice, &[0, 0, 0, 4, 5, 6, 8])), (0x4ac, any(dice, &[0, 0, 2])), (0x4b4, any(dice, &[RECOGNISING, 0x21, 0x22, 0x23, 0x24])), (0x638, listed_scene(dice.word())), (0x4e8, dice.below(6)), (0x550, any(dice, &[0x81, 0x96, 0x97, 0x98])),
             (0x578, dice.below(3)), (0x5a0, dice.below(3)), (0x5a8, dice.below(3)), (0x5b0, dice.below(3)), (0x5c4, dice.below(3)), (0x614, any(dice, &[0, 0, 0, 1, 2])), (0x61c, any(dice, &[0, 0, 0, 1])),
             (0x640, any(dice, &[0, 1, 2, 2])), (0x710, dice.word() & !0x400), (0x1680, dice.below(4) | dice.word() << 16), (0x275c, dice.below(3)), (0x27ac, any(dice, &[0, 2])), (0x2fa0, dice.below(3)),
         ]).collect();
@@ -645,12 +667,12 @@ fn exposures() -> Vec<[u32; 4]> {
     all
 }
 
-/// Every picture read out: drive, files, faces, face detection, red-eye removal, lighting, review, then the use of faces.
-fn read_pictures() -> Vec<([u32; 7], u32)> {
+/// Every picture read out: drive, files, faces, face detection, red-eye removal, lighting, review, dial position, recognised scene, then the use of faces.
+fn read_pictures() -> Vec<([u32; 9], u32)> {
     let mut all = Vec::new();
-    for drive in 0..5 { for files in 0..3 { for faces in 0..3 { for flags in 0..4 { for lighting in 0..3 { for review in 0..4 { for face_use in 0..5 {
-        all.push(([drive, files, faces, flags & 1, flags >> 1, lighting, review], face_use));
-    } } } } } } }
+    for drive in 0..5 { for files in 0..3 { for faces in 0..3 { for flags in 0..4 { for lighting in 0..3 { for review in 0..4 { for face_use in 0..5 { for [position, recognised] in [[0x22, 8], [RECOGNISING, 0x05], [RECOGNISING, 0x08], [RECOGNISING, 0x49]] {
+        all.push(([drive, files, faces, flags & 1, flags >> 1, lighting, review, position, recognised], face_use));
+    } } } } } } } }
     all
 }
 
@@ -683,18 +705,18 @@ impl Guest {
         self.put(CONTROLLER + 0x1_8e64, &[0])
     }
     /// Bit 0 for the search, bit 1 for the development.
-    fn read_picture(&self, entries: &Entries, picture: [u32; 7], face_use: u32) -> Result<u32> {
+    fn read_picture(&self, entries: &Entries, picture: [u32; 9], face_use: u32) -> Result<u32> {
         self.bytes(ADJUSTMENT + FACE_USE, &[face_use as u8])?;
-        let [drive, files, faces, face_detection, red_eye_removal, lighting, review] = picture;
+        let [drive, files, faces, face_detection, red_eye_removal, lighting, review, position, recognised] = picture;
         if self.role == Role::Owned {
-            self.put(WORDS, &[drive, files, faces, face_detection, red_eye_removal, lighting, u32::from(review > 1)])?;
+            self.put(WORDS, &[drive, files, faces, face_detection, red_eye_removal, lighting, u32::from(review > 1), position, recognised])?;
             return self.call(entries.read, &[WORDS]);
         }
         self.controller()?;
         // The list of faces comes from the readout, which is silenced.
         self.bytes(ADJUSTMENT + 0xa015, &[0])?;
         self.put(CONTROLLER + 0x7940, &[faces])?;
-        for (offset, word) in [(0x4a8, DRIVE_CODES[drive as usize]), (0x4b4, 0x22), (0x578, files), (0x5a0, face_detection), (0x5a8, 7), (0x644, 0), (0x2760, 7)] { self.put(CAPTURES + offset, &[word])?; }
+        for (offset, word) in [(0x4a8, DRIVE_CODES[drive as usize]), (0x4b4, position), (0x638, recognised), (0x578, files), (0x5a0, face_detection), (0x5a8, 7), (0x644, 0), (0x2760, 7)] { self.put(CAPTURES + offset, &[word])?; }
         let record = PICTURE_RECORDS;
         for (offset, word) in [(0x204, SILENCED[0]), (0x388, lighting), (0x38c, [0x81, 0x96, 0x97, 0x98][review as usize]), (0x390, red_eye_removal)] { self.put(record + offset, &[word])?; }
         self.call(READ, &[0])?;
@@ -710,7 +732,7 @@ impl Guest {
 }
 
 /// What the owned entry must refuse: a word of the capture record, and the refusal.
-const REFUSED: [(u32, u32, u32); 11] = [(0x4b4, 0x01, 2), (0x4b4, 0x0f, 2), (0x4b4, 0x19, 2), (0x4b4, 0x20, 2), (0x4a8, 1, 3), (0x4a8, 7, 3), (0x4a8, 3, 3), (0x4ac, 1, 4), (0x27ac, 1, 4), (0x710, 0x400, 4), (0x640, 3, 6)];
+const REFUSED: [(u32, u32, u32); 11] = [(0x4b4, 0x02, 2), (0x4b4, 0x0f, 2), (0x4b4, 0x19, 2), (0x4b4, 0x20, 2), (0x4a8, 1, 3), (0x4a8, 7, 3), (0x4a8, 3, 3), (0x4ac, 1, 4), (0x27ac, 1, 4), (0x710, 0x400, 4), (0x640, 3, 6)];
 /// The service interface's flags in the controller, and their refusal.
 const SERVICE: ([u32; 2], u32) = ([0x1f44, 0x1f45], 5);
 

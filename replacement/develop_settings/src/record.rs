@@ -1,6 +1,6 @@
 //! The record that the coefficient tables are read by, in stock's layout.
 
-use crate::{settings::{IsoSetting, PictureSettings}, shot::{LightSource, Pass, Sensitivity, Shot}};
+use crate::{settings::{IsoSetting, PictureSettings}, shot::{LightSource, Pass, Scene, Sensitivity, Shot}};
 
 /// Data of the owner's camera that no image of ours carries.
 pub trait StockData {
@@ -81,9 +81,10 @@ pub struct Record {
     pub noise_scale: u16,
     pub gain_percent: u16,
     pub reduction_step: u32,
-    pub _1ac: u8,
+    pub converted: u8,
     pub reduction_percent: u8,
-    pub _1ae: u16,
+    pub _1ae: u8,
+    pub conversion_kind: u8,
     pub _1b0: u32,
     pub flash: u32,
     pub _1b8: u32,
@@ -92,7 +93,8 @@ pub struct Record {
     pub filter_level: u32,
     pub lens_uncorrected: u32,
     pub apertures: [i16; 2],
-    pub _1ec: [u32; 15],
+    pub conversion_block: [u8; 57],
+    pub _225: [u8; 3],
     pub _228: u32,
     pub _22c: u32,
     pub threshold: i32,
@@ -102,6 +104,15 @@ pub struct Record {
 }
 
 const _: () = assert!(size_of::<Record>() == 0x244);
+
+/// What selects the coefficients when a RAW is developed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Conversion {
+    /// Third stops, from -3 to 9.
+    pub push: i8,
+    pub kind: u8,
+    pub block: [u8; 57],
+}
 
 fn band(sensitivity: Sensitivity, stock: &impl StockData) -> u32 {
     (0..9).take_while(|index| sensitivity.0 >= stock.configured_half(key::SENSITIVITY_BANDS + 2 * index)).count() as u32
@@ -135,13 +146,24 @@ fn light_group(LightSource(code): LightSource, stock: &impl StockData) -> u32 {
 }
 
 impl Record {
+    pub fn converted(self, conversion: &Conversion) -> Self {
+        Self {
+            reduction_step: self.reduction_step.wrapping_add_signed(-i32::from(conversion.push)),
+            converted: 1,
+            _1ae: 1,
+            conversion_kind: conversion.kind,
+            conversion_block: conversion.block,
+            ..self
+        }
+    }
+
     pub fn new(picture: &PictureSettings, shot: &Shot, pass: &Pass, stock: &impl StockData) -> Self {
         Self {
             stages: [0; 55],
             _dc: [0; 2],
-            kind: 1,
+            kind: shot.scene.number(),
             effect: 0,
-            scene_recognised: 0,
+            scene_recognised: u32::from(matches!(shot.scene, Scene::Recognised(_))),
             reduction_quarters: pass.reduction.quarters(),
             sensitivity_band: band(shot.sensitivity, stock),
             _f8: 2,
@@ -183,9 +205,10 @@ impl Record {
             noise_scale: shot.noise.scale,
             gain_percent: 100,
             reduction_step: 9,
-            _1ac: 0,
+            converted: 0,
             reduction_percent: shot.reduction_percent,
             _1ae: 0,
+            conversion_kind: 0,
             _1b0: 0,
             flash: u32::from(shot.flash),
             _1b8: 0,
@@ -194,7 +217,8 @@ impl Record {
             filter_level: filter_level(stock),
             lens_uncorrected: u32::from(!shot.lens.corrected),
             apertures: shot.lens.apertures.map(|stops| stops.0),
-            _1ec: [0; 15],
+            conversion_block: [0; 57],
+            _225: [0; 3],
             _228: 1,
             _22c: 0,
             threshold: i32::from(shot.tone.threshold),

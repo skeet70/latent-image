@@ -14,6 +14,7 @@ impl StockData for Camera {
     fn light_source(&self, row: LightRow) -> [u16; 2] { if row.index() == 3 { [7, 5] } else { [0, 0] } }
 }
 
+const MANUAL: Scene = Scene::Set(SceneCode::MANUAL);
 const PICTURE: PictureSettings = PictureSettings {
     film: FilmSimulation::Provia,
     dynamic_range: DynamicRange::Percent100,
@@ -24,6 +25,7 @@ const PICTURE: PictureSettings = PictureSettings {
     noise_reduction: NoiseReduction(Step::Zero),
 };
 const SHOT: Shot = Shot {
+    scene: MANUAL,
     iso: IsoSetting::Auto,
     sensitivity: Sensitivity(600),
     sensor_sensitivity: Sensitivity(600),
@@ -57,6 +59,23 @@ fn every_choice_of_a_setting_gives_another_record() {
         PictureSettings { noise_reduction: NoiseReduction(step), ..PICTURE },
     ]).map(|picture| record(picture, SHOT));
     assert_eq!(distinct(steps), 5 * 4 + 1);
+}
+
+#[test]
+fn a_scene_reaches_the_record_and_says_whether_it_was_recognised() {
+    const SR_PLUS: u32 = 1;
+    let scene = |position, recognised| record(PICTURE, Shot { scene: Scene::new(position, recognised, false).unwrap(), ..SHOT });
+    for ordinary in [0x1f, 0x21, 0x22, 0x23, 0x24, 0x25] { assert_eq!(scene(ordinary, 8), record(PICTURE, SHOT)); }
+    let (chosen, recognised) = (scene(8, 5), scene(SR_PLUS, 8));
+    assert_eq!((chosen.kind, chosen.scene_recognised), (8, 0));
+    assert_eq!((recognised.kind, recognised.scene_recognised), (8, 1));
+}
+
+#[test]
+fn a_scene_that_the_record_cannot_hold_is_refused() {
+    for (position, recognised, several) in [(1, 0, false), (1, 0x68, false), (1, u32::MAX, false), (0, 8, false), (0x20, 8, false), (0x19, 8, false), (0x3f, 8, false), (1, 0x19, false), (1, 8, true)] {
+        assert_eq!(Scene::new(position, recognised, several), None);
+    }
 }
 
 #[test]
@@ -94,12 +113,18 @@ fn a_smaller_picture_has_more_quarters_of_reduction_up_to_forty() {
     assert_eq!(quarters, [0, 0, 1, 6, 40, 40]);
 }
 
-const FACE: FaceShot = FaceShot { detection: true, found: 1, first_exposure: true, film: FilmSimulation::Provia, light: LightSource(0), flash: FlashLight::NONE, window: SensorWindow(2), combined_readout: false };
+const FACE: FaceShot = FaceShot { scene: MANUAL, detection: true, found: 1, first_exposure: true, film: FilmSimulation::Provia, light: LightSource(0), flash: FlashLight::NONE, window: SensorWindow(2), combined_readout: false };
 
 #[test]
 fn a_raw_file_measures_faces_in_light_that_hides_skin() {
     assert_eq!(FACE.measured(&Camera), Measured { picture: true, raw: true });
     assert_eq!(FaceShot { light: LightSource(5), ..FACE }.measured(&Camera), Measured { picture: false, raw: true });
+}
+
+#[test]
+fn light_hides_no_skin_in_a_recognised_portrait() {
+    let portrait = Scene::new(1, 5, false).unwrap();
+    assert_eq!(FaceShot { scene: portrait, light: LightSource(5), ..FACE }.measured(&Camera), Measured { picture: true, raw: true });
 }
 
 #[test]
