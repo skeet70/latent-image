@@ -1159,6 +1159,7 @@ bazel-bin/replacement/calendar/calendar-image-compare-bin private-data/sessions/
 
 - `format.rs` has the sizes and rates of stock's table `0x11da460` that carry sound.
 - `file.rs` writes the MOV header, stock `0x11d60ac`, `0x11d6e40`, `0x11d7154` and `0x11cb4a0`. It has a fixed length and stands in front of the data. Each second is one piece: its sound, then its pictures. A clip consists of whole seconds. While it runs, a `free` box holds the header's place, and an index behind the first and every tenth second takes its part, so that a file cut at any write opens with the seconds of its last index.
+- `task.rs` is the file task without its hardware: it takes the recording task's requests and the devices' interrupts, follows `clip.rs`, gives the card one operation at a time, and answers.
 - `clip.rs` says what comes next while a clip is recorded: sound, pictures, writes, the header, and what stays in the file after each reason to end.
 - `engine.rs` drives the H.264 engine at `0xfff60000`, stock `0xd9a420` to `0xd9b1b0`, for coding and decoding. A call in the wrong state does not compile. The caller sets the time limit.
 - `codec.rs` has what the chip's sound part gets for the camera's own microphones at 48 kHz, stock's lists `0x8291cc`, `0x7d1c90`, `0x7d1e80` and `0x7d1b34`: start, recording, rest and off. Levels come from configuration bytes.

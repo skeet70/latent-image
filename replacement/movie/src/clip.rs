@@ -79,7 +79,7 @@ pub enum Taken {
 const MOST_LOST: u32 = 10;
 const SOUND_AHEAD: u32 = 2;
 /// A power cut costs no more than so many seconds and those in the ring.
-const INDEXES: Indexes = Indexes::FirstAndEvery(10);
+pub const SAFE_FROM_CUTS: Indexes = Indexes::FirstAndEvery(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ring {
@@ -158,6 +158,7 @@ pub struct Clip<'a, const SLOTS: usize> {
     header: Header<'a>,
     format: Format,
     ring: Ring,
+    indexes: Indexes,
     pieces: [Option<Piece>; SLOTS],
     stage: Stage,
     card: Card,
@@ -182,12 +183,13 @@ pub struct Clip<'a, const SLOTS: usize> {
 impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     /// `most_seconds` is stock's limit for the format or the space on the card, whichever is less.
     /// `most_bytes` is the space on the card, `u32::MAX` for more of it, on exFAT too: PTP counts a file in 32 bits.
-    pub fn new(header: &'a mut [u8; HEADER_BYTES], format: Format, ring: Ring, most_seconds: u32, most_bytes: u32) -> Self {
+    pub fn new(header: &'a mut [u8; HEADER_BYTES], format: Format, ring: Ring, most_seconds: u32, most_bytes: u32, indexes: Indexes) -> Self {
         const { assert!(SLOTS as u32 > SOUND_AHEAD) };
         Self {
-            header: Header::new(header, format, most_bytes, INDEXES),
+            header: Header::new(header, format, most_bytes, indexes),
             format,
             ring,
+            indexes,
             pieces: [None; SLOTS],
             stage: Stage::Opening,
             card: Card::Idle,
@@ -312,7 +314,7 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
                 self.pieces[self.written as usize % SLOTS] = None;
                 self.written += 1;
                 self.length = self.length.max(self.written);
-                if INDEXES.follows(self.written) {
+                if self.indexes.follows(self.written) {
                     self.due = Some(Work::Index { seconds: self.written });
                 }
             }
@@ -329,6 +331,11 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     /// The card takes nothing more. What the last index names stays.
     pub fn write_failed(&mut self) {
         self.lose_card(End::WriteFailed);
+    }
+
+    /// The card has no room for the write under way.
+    pub fn card_full(&mut self) {
+        self.lose_card(End::CardFull);
     }
 
     pub fn card_out(&mut self) {
@@ -457,6 +464,7 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
 
     fn leave(&mut self) -> Option<Command> {
         self.stage = Stage::Done;
-        Some(if self.indexed == 0 { Command::Drop } else { Command::Close })
+        let has_file = self.indexed > 0 || self.indexes == Indexes::None && self.length > 0;
+        Some(if has_file { Command::Close } else { Command::Drop })
     }
 }

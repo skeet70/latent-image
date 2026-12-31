@@ -20,3 +20,6 @@ pub mod format;
 pub mod sound;
 #[cfg(test)]
 mod sound_tests;
+pub mod task;
+#[cfg(test)]
+mod task_tests;

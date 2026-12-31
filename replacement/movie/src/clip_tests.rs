@@ -1,4 +1,4 @@
-use crate::clip::{BusAddress, Clip, Coded, Command, End, Part, Ring, Taken};
+use crate::clip::{BusAddress, Clip, Coded, Command, End, Part, Ring, Taken, SAFE_FROM_CUTS};
 use crate::file::{FileTime, ParameterSets, FIRST_DATA_BYTES, HEADER_BYTES, LENGTH_SECTOR, SECTOR};
 use crate::format::{Format, Rate, Size};
 
@@ -79,7 +79,7 @@ impl<'a> Bench<'a> {
     fn new(header: &'a mut [u8; HEADER_BYTES], seconds: u32, bytes: u32) -> Self {
         let format = Format::new(Size::Hd, Rate::Thirty).unwrap();
         Self {
-            clip: Clip::new(header, format, RING, seconds, bytes),
+            clip: Clip::new(header, format, RING, seconds, bytes, SAFE_FROM_CUTS),
             now: 0,
             engine_time: 0,
             picture_bytes: 1000,

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use xm1_movie::clip::{BusAddress, Clip, Coded, Command as Work, Part, Ring, Taken};
+use xm1_movie::clip::{BusAddress, Clip, Coded, Command as Work, Part, Ring, Taken, SAFE_FROM_CUTS};
 use xm1_movie::file::{FileTime, Header, Indexes, ParameterSets, StoredLength, FIRST_DATA_BYTES, HEADER_BYTES, LENGTH_SECTOR, SECTOR};
 use xm1_movie::format::{Format, Rate, Size, SOUND_FRAME_BYTES, SOUND_RATE};
 
@@ -121,7 +121,7 @@ fn record(format: Format, stream: &[u8], sound: &[u8], mut cut: impl FnMut(&[u8]
     }
     let seconds = pictures.len() as u32 / rate.pictures();
     let mut header = vec![0; HEADER_BYTES];
-    let mut clip = Clip::<4>::new((&mut header[..]).try_into().unwrap(), format, RING, seconds, u32::MAX);
+    let mut clip = Clip::<4>::new((&mut header[..]).try_into().unwrap(), format, RING, seconds, u32::MAX, SAFE_FROM_CUTS);
     let mut ring = vec![0u8; 4 * RING.slot_bytes as usize];
     let place = |at: BusAddress| (at.0 - RING.at.0) as usize;
     let (mut file, mut named, mut indexed): (Vec<u8>, usize, u32) = (Vec::new(), 0, 0);
