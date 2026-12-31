@@ -86,6 +86,7 @@ spec images label row =
           else mkRegion (RegionId "entries") (ga 0xb28600) 0x200 ReadExecute (B.take 0x1f8 (entries images <> B.replicate 0x200 0) <> le [tail' 0xb287f8, tail' 0xb287fc])
         , mkRegion (RegionId "return") (ga back) 4 ReadExecute (le [0xe12fff1e])
         , mkRegion (RegionId "ports") (ga 0xfff89000) 0x400 ReadWrite (B.concat (map port [0 .. 15]))
+        , mkRegion (RegionId "gap") (ga 0x40b20cb8) 4 ReadWrite (le [3])
         , mkRegion (RegionId "hold") (ga 0xfff88084) 4 ReadWrite (le [if rowEntry row == Released then 0 else 1])
         , mkRegion (RegionId "stack") (ga (stackTop - 0x100)) 0x100 ReadWrite (B.replicate 0x100 0)
         ]
@@ -206,6 +207,7 @@ checks stock row subject
         ++ ["lamp stores" | lampStores subject /= 0]
         ++ ["the hook's count or a live register" | (register, value) <- hookCount row ++ [(register, value) | not (null (hookCount row)), rowEntry row /= Leaf, (register, value) <- [(R0, argument), (R1, vectorFrame), (R2, 0xa5a50000 + fromIntegral (fromEnum R2)), (Lr, 0xb2a0e4)]], registerValue subject register /= value]
         ++ ["the compare's flags" | not (null (hookCount row)), registerValue subject Cpsr `shiftR` 28 /= 8]
+        ++ ["the longest gap" | rowEntry row == Leaf, readWordAt (fromMaybe B.empty (lookup (RegionId "gap") (nativeMemory subject))) 0 /= 5]
         ++ ["r0" | rowEntry row `elem` [Fault, Tick, Released], registerValue subject R0 /= argument]
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
         ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]

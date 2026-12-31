@@ -146,8 +146,8 @@ xm1_off_watched_tick:
     .global xm1_off_core1_leaf
     .type xm1_off_core1_leaf, %function
 xm1_off_core1_leaf:
-    cmp r2, #{leaf_ticks}
-    blo 1f
+    b 4f
+3:  blo 1f
     mov r0, r2
     bl xm1_off_core0_stopped
     mov r2, r0
@@ -174,6 +174,14 @@ xm1_off_core1_wait:
 2:  and r12, r3, #255
 1:  cmp r12, #200
     b __off_wait_back
+
+    @ The leaf's, here since the wait's address is fixed.
+4:  ldr r0, ={gap}
+    ldr r1, [r0]
+    cmp r2, r1
+    strhi r2, [r0]
+    cmp r2, #{leaf_ticks}
+    b 3b
     .ltorg
     .popsection
 
@@ -187,6 +195,7 @@ xm1_off_tick_tail:
     .popsection
 "#,
     state = const (state::ALIAS | state::BASE),
+    gap = const (state::ALIAS | state::LONGEST_GAP),
     frame_pc = const crate::fault::FRAME_PC,
     fault = const Cause::Fault as u32,
     panic = const Cause::Panic as u32,

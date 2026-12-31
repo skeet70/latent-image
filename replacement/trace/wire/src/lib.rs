@@ -959,8 +959,10 @@ pub mod switch_off_progress {
     /// Set by core 0 before the first of its idle stores (`replacement/witness/idle-park.S`), so that a fault in one does not
     /// repeat them.
     pub const IDLE_MARKER: u32 = 0xb2_0cbc;
+    /// The most ticks for which core 1's leaf saw core 0's tick stand still in this boot.
+    pub const LONGEST_GAP: u32 = 0xb2_0cb8;
     /// The flash charger's words end at 0xb20c40.
-    const _: () = assert!(IDLE_MARKER + 4 <= LOG && IDLE_MARKER >= 0xb2_0c40);
+    const _: () = assert!(IDLE_MARKER + 4 <= LOG && LONGEST_GAP + 4 <= IDLE_MARKER && LONGEST_GAP >= 0xb2_0c40);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d
