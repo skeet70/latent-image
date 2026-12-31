@@ -772,15 +772,15 @@ Classification: `linked`. [Declarations](lens_transport/shims.json).
 
 ## live_view
 
-The steady live view of task 48 behind branches at its stock entries.
+Live view, half press and shot of task 48 behind branches at their stock entries.
 
 Classification: `reference-only`. [Declarations](live_view/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Eight branches at stock's entries: four message handlers, three interrupt callbacks and the end of a reduction | stock-ABI export | task 48's message tables and the start and stop of live view; its start and restart call the readout's start through this unit | no | half press, shot and start of live view are owned; the code then moves to its own stock extents or stays in the closed range | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13e1770, 0x13e2f70)`. |
+| Twenty-three branches at stock's entries: message handlers and interrupt callbacks | stock-ABI export | task 48's message tables; stock's restart calls the readout's start through this unit | no | task 48's message tables are owned | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`. |
 | The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
-| Thirteen branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
+| Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
 | Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
 
 ## loader_orchestration
