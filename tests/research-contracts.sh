@@ -188,6 +188,13 @@ if (( ${#fuji_af_unlisted[@]} > 0 )); then
   printf '%s\n' "${fuji_af_unlisted[@]}" >&2
   exit 1
 fi
+# A listed file that is gone stops the fetch in a fresh worktree; one with the repository already fetched does not notice.
+while IFS= read -r fuji_af_listed; do
+  [[ -f $fuji_af_checkout/emulation/$fuji_af_listed ]] || {
+    printf 'build-support/repositories.bzl lists a crate source that does not exist: emulation/%s\n' "$fuji_af_listed" >&2
+    exit 1
+  }
+done < <(sed -n 's#^ *"//emulation:\(fujimod-[a-z0-9]*/src/[^"]*\)",$#\1#p' "$fuji_af_checkout/build-support/repositories.bzl")
 
 # New code cannot define its own output root: the literals live only in the admission module and in
 # tests/output-root-allowlist.txt, which shrinks as writers move to run-output.

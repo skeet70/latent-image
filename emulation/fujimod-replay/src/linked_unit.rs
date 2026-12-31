@@ -35,6 +35,14 @@ impl Elf {
     }
 }
 
+/// `mrc p14, 0, rd, c2, c0, 0`, which the CPU model refuses, as `movw rd` of 0x4003 on core 0 and 0x5003 on core 1.
+pub fn with_identity(bytes: &[u8], core: u32) -> Vec<u8> {
+    bytes.chunks_exact(4).flat_map(|word| {
+        let word = u32::from_le_bytes(word.try_into().unwrap());
+        (if word & 0xffff0fff == 0xee120e10 { 0xe3040003 | core << 16 | word & 0xf000 } else { word }).to_le_bytes()
+    }).collect()
+}
+
 pub const NOP: u32 = 0xe320f000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -474,6 +474,7 @@ bridgeUsbApi exchange = UsbApi
           ["command" .= String "transfer", "transfer" .= String "bulk-out", "endpoint" .= endpoint, "bytes" .= P.hexBytes bytes])
         P.BulkIn endpoint count -> bridgeRpc exchange (object
           ["command" .= String "transfer", "transfer" .= String "bulk-in", "endpoint" .= endpoint, "count" .= count])
+      optionalTextField "failed" fields >>= mapM_ (ioError . userError . ("USB transfer: " ++))
       count <- integerField "count" fields
       bytes <- B.unpack <$> hexField "bytes" fields
       pure (count, bytes)

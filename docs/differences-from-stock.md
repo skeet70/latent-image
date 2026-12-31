@@ -1,0 +1,179 @@
+# Intended differences from stock, X-M1 1.50
+
+Where owned code behaves differently from stock on purpose. A unit adds its row when it settles the difference, with the case, both behaviors and what someone could notice. Corrections with longer contracts stay where they are: [the measurement and saclac corrections](../spec/11-incremental-firmware-replacement.md#compatibility-and-redesign) and [the general heap](../reports/general-heap-cutover.md#declared-corrections-and-caller-evidence).
+
+**State:** *decided*, *written* (code and host comparison), *image* (in a staged image), *body* (ran on a camera). A state says nothing about whether the case itself ever occurred.
+
+## What the owner can notice
+
+| Case | Stock | Ours | State |
+| --- | --- | --- | --- |
+| The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
+| Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
+| Core 1 does not come to the loaders' meeting | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted (`loader_start`) | written |
+| A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the picture takes the next free number, and the old file stays (`card_create`, `next_name`) | image |
+| RAW with JPEG, and one of the two names is taken | opens each file by itself, so it overwrites or damages the taken one | both files take the next number (`card_create`) | image |
+| No picture name is free | finds out after the shot | refuses the shot before it is taken, with stock's own message FRAME NO. FULL | image |
+| A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | written |
+| A write to the card would damage the root folder | the camera loops forever | the write reports an error and is counted, and the camera goes on (`card_host`) | image |
+| A write to the card fails four times, and the card then answers ready | counts as good | an error, which the caller learns | image |
+| The card reports an error only after the data of a write | not noticed: the answer to the command comes before the data | the card is asked once more after the data, and an error repeats the write | image |
+| A write to the card makes no progress | up to four tries of 20 s each | two tries, each ends after 2 s without progress and at the latest after 20 s | image |
+| An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
+| The red-eye search, its correction or its JPEG fails | keeps the corrected picture's route whatever its steps gave (conditions `0x0d`, `0x0e`, set at `0xe804c0`) | takes the plain picture's route: the picture is saved without the correction (`develop_settings`) | written |
+| The exposure or the dark frame of a series fails | waits for its end mark (conditions `0x1c`, `0x1d`, `0x32`, marks `0xd4` to `0xd6`) | a failed one counts as over, and what follows the series still runs (`develop_settings`) | written |
+| A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
+| The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
+| The display's clock does not answer at the start | waits forever with a dark screen and no sign | after 100 ms the camera stops: the screen stays dark and the lamp blinks panic unit `0x32`, about two seconds after switching on (`clocks`) | written |
+| The ADC finishes no first round at the start | waits forever with a dark screen and no sign | after 100 ms the camera stops: the screen stays dark and the lamp blinks panic unit `0x33`, about two seconds after switching on (`adc`) | written |
+| The sensor's clock is not ready | waits forever, with interrupts masked | after 100 ms the request is taken back and -255 is returned and counted (`clocks`). Stock's sensor code still drops that answer and goes on; once it is owned: no sensor start, one error, no shot | written |
+| Zoomed picture, last move to the photo's edge | up to 88 pixels in one move | stops at the edge; every move is at most 64 | written |
+| Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
+| IMAGE SEARCH, or PHOTOBOOK ASSIST with SELECT BY IMAGE SEARCH | searches the pictures | shows stock's "SEARCH ERROR" and returns to the photo (`closed_requests`) | image |
+| WIRELESS TRANSFER, all three rows | connects to a phone | shows stock's "CONNECTION LOST" and returns to the photo (`closed_requests`) | image |
+| HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
+| A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
+| The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
+| The camera starts with another card, without one, or with one another camera wrote | keeps his settings | starts with the settings the stock firmware saved last; the screen says that settings are not kept | written |
+| Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |
+| Core 0 waits 200 ms for a kernel lock | waits on, the motors as they were | sets both shutter motors to their idle level and waits on (`idle-park`) | image |
+| A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
+| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after the last part's answer, the outputs go idle, the lamp says so and names the parts that answered, and core 0 parks. A part that never answers is reported too. Only a file task that never answers gives no sign, as in stock, so that no card write is cut | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
+| A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
+| The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
+| The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
+| A device does not answer its reset within the limit | waits forever | the device is lost until the next start | written for the four resets of development (`develop`, 1,000,000 polls), decided for the others |
+| A service refuses an operation of development, or its configuration is invalid | the task stops for good | the operation never starts and ends as cancelled (`develop`: still processor, warp engine, motion search) | written |
+| The output of a raw frame or of the finished picture does not start or never answers, or a frame fails (`0x3f0a`), in Tasks 47 and 48 | ignores the failed start, and waits forever; no capture state handles `0x3f0a` | one limit for each unit: requested exposure, readout and a stated margin. Then, or at a failed start, it stops its outputs, reports one error and is ready again, without a second try. What follows for the picture is in the next row. Shutter motors and curtain follow SHOT0 | decided |
+| No raw frame comes after the press | the picture never ends, and the switch does not turn the camera off | after a limit the picture ends without a file. If the unit answers -1, nothing has moved and the next shot is allowed. At -2 or without an answer the shutter's position is unknown: further shots are refused until the next start, and the screen asks for a restart and names the battery (`picture_sequence`) | decided |
+| Live view does not come back after a shot | waits forever | the file is still saved, then further shots are refused until the next start, with the same notice | decided |
+| The still processor, the card or the media task (free space) never answers a shot | waits forever | after a limit the picture ends, and further shots are refused until the next start. A file may be incomplete; it is not deleted | decided |
+| The switch is turned off after a picture that did not end | the camera does not go off | it goes off, without stopping live view first (`picture_watch`) | written |
+| The JPEG decoder, the warp, copy or resample engine or the still processor did not come back from a reset | the next picture may wait forever | every full press is refused until the next start, and the screen asks for a restart (`picture_watch`) | written |
+| A message of the recording task cannot be posted | Task 3 loops at `0xdcb6b4` and holds every task below it | the picture ends, and further shots are refused until the next start | decided |
+| The capture unit reports that an exposure never started | no such report exists | the picture ends with a notice, and the next one is allowed once live view runs | decided |
+| The still processor never answers | waits forever | the picture ends without a file, further shots are refused, and the screen asks for a restart | decided |
+| A shutter motor is still commanded to run when the image unit is about to start again | starts it, which clears the command and leaves the pins | waits up to 450 ms from the run's start, then never starts it, and the outputs go off | written |
+| A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
+| Focus mode TRACKING, or face detection on with a face in live view | asks Task 65 to follow the subject (`0x5100`) | never asks. Task 65 does not run, and in TRACKING nothing follows the subject. The list of faces and every message to Task 43 stay the same | decided: not in 0.1 |
+| Live view in P, S, A and M | stock's overlay, which DISP/BACK changes | our overlay, one layout (`ui_interface`) | image |
+| Q is pressed | stock's Quick Menu | our Control Screen | image |
+| An arrow key is pressed in live view | opens one of stock's menus (white balance, drive and others) | does what the owner's list says | image |
+| MENU/OK is pressed briefly in live view | opens the menu | does nothing. Held for 2 s it opens stock's menu | image |
+| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. AUTO, SR+ and C keep stock's screens for now | image |
+| A burst drive or another value that 0.1 leaves out is stored | uses it | the default takes its place when live view opens | image |
+| The aperture without a lens | F0 or F--- | a dash | image |
+| White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
+| A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
+| A television never ends the read of a capability block | waits until the cable is out | gives it up after 100 polls, 1.2 s (`cold-television`) | written |
+| The television is connected | gets picture and sound | gets no sound (`cold-television`) | written |
+| The clock chip gives no usable date at a reading | sets it to the start of 2000 at once | sets it only after three lost readings in a row, only when there was no good date since the start, and once (`cold-calendar`) | written |
+
+## What only another part of the firmware can notice
+
+| Case | Stock | Ours | State |
+| --- | --- | --- | --- |
+| A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
+| A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| A word-aligned copy with both addresses below `0x40000000`: 8 to 1,024 bytes in image 4, 4 bytes or more in the loaders | loads and stores halfwords (image 4) or bytes (loaders) | loads and stores words (`runtime_helpers`) | image |
+| An unsigned number is written as decimal digits | pads the whole width, then writes the digits over it | stores each digit and pad once, from the end (`runtime_helpers`) | image |
+| A picture is erased | the search part is also asked to update its list | that request is refused and counted; the erase itself is unchanged (`closed_requests`) | image |
+| A service command arrives over USB (configuration `+0x80`, 66 to 73) | runs the service function | the settings byte is stored, the function is refused with -255 and counted (`closed_requests`) | image |
+| The kernel refuses a message or a flag signal of the image task's callbacks | loses it without a sign | loses it too, and counts it with the first one's header at `0xbf19f8` (Root) | image |
+| Live view starts or stops (`0x3f26`, `0x3f27`) | sends the message | first marks the shutter's motors as watched for 3 s and keeps the position inputs at `0xbf19b4` (Root) | image |
+| The settings task starts | takes its first message at once | first waits for the settings on the card, 1 s at most (`settings_unit`) | written |
+| The start-up image loader gets no answer | waits forever | after 30 s Task 59 parks and the start does not finish | image |
+| A display register is not ready when a capture is reset | waits forever | goes on after 0.5 s and counts it in the journal (`display_scanout`) | image |
+| The panel does not acknowledge a frame | stock only writes that register | the frame goes to stock's renderer | image |
+| The tick timer stands still in a short delay | waits forever | stops with panic unit `0x25`, line 1000 (PL2a) | image |
+| A log name shorter than 8 characters (`0x42188`) | stores the stack bytes behind it | stores zeros | written |
+| The log is off (`0x41a34`) | copies a record over the header | does nothing | written |
+| An interface table of another version, or no tick at the first wait | hangs later without a sign | stops with a numbered panic (`time_services`, `startup_dispatch`) | image |
+| A task's first delay while another task waits | the delay can end at once | the delay lasts its time (`time_services`) | written |
+| A timer entry that has already run is removed again | disturbs another entry | does nothing (K1) | body |
+| Task creation or deletion for slot 0, a slot above 120, a priority outside 1 to 16 or a size above `0xfffffffc` | returns 0 | returns -18 (KD2; core 1's kernel since KD3a) | image |
+| A cyclic handler with a number outside 1 to 64 is created or deleted | indexes outside its table | create returns -18, delete 0; nothing is written (`rtos_cyclic`) | image |
+| A semaphore with a number outside its table is created or deleted | indexes outside the table | refused as an invalid number (`rtos_semaphore`) | image |
+| A task waits for a held kernel lock | the lock word holds 1 | it holds the waiter's return address (core 1 since KD3b) | image |
+| A nested interrupt or a task switch ends | the status word's abort mask stays as it is | the exit clears it (`rtos_scheduler`; the interrupt exit with KD4c) | image; KD4c written |
+| An interrupt line with a negative number | addresses outside table and controller | returns -1 (`rtos_irq_control`) | image |
+| The interrupt mask is restored with I and F moving in opposite directions | one write | up to two; the end state is equal (`rtos_irq_control`) | image |
+| A fast interrupt arrives | pushes on its own stack | takes the lamp code's stack first (KD4c) | written |
+| Core 1's vectors cannot be switched | the call for it stops forever | the journal says "core 1 not switched" and the camera goes on (KD4c) | written |
+| A clock number above 9, or an AV user above 1 | writes past its tables | the clock number returns -30, the AV user stops with panic unit `0x32` (`clocks`) | written |
+| The tick's timer stands still while a clock or the ADC is waited for | waits forever | the wait ends after 1,000 equal readings (`bounded_wait`) | written |
+| Message `0x3d00`: a start with 12 or more history slots | writes past the planes | writes only the planes (`frame_measurement`). Recorded value: 2 | written |
+| Message `0x3d00`: more than 10 selected areas | reads past the table | uses 10 | written |
+| Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
+| Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
+| Message `0x3d01`: configuration `0xe8` bits 3 and 11, the text dump and two log lines | written to the log when the bits are set | never written (`frame_measurement`) | written |
+| Message `0x3c00`, the evaluation at the half press: a grid other than 16 by 16 | is followed | 16 by 16 is always taken. No recorded call and no call of Root's sends another | written |
+| Message `0x3c00`: more than 10 faces | reads and writes past its tables | takes 10 | written |
+| Message `0x3c00`: a divisor wraps to 0 | divides by 0 | divides by 1 | written |
+| The image input block does not end its reset, or a channel of it does not stop | waits forever | after 100 ms the wait ends, -255 is returned and counted, and the channel is given back (`image_input`). Stock's caller of the reset still drops that answer | written |
+| A request to the image input block has one field out of range | writes the registers before that field, then refuses with -30 | refuses with -30 and writes nothing (`image_input`) | written |
+| The interrupt of an image input channel cannot be attached | the channel counts as started, so every later start is refused | the start fails with -255 and can be tried again (`image_input`) | written |
+| The USB service command `0xdc0e08` reads a sensor register back | returns the register | returns zeros and -30 (`image_input`) | written |
+| Bits 1 to 31 of `0xfff1035c` when a raw frame's channel is set up | whatever the stack held: `0x662f90` at the channel's start, the channel's handle at a new address | always `0x662f90` (`image_input`). Zero comes later as a change of its own | written |
+| The image input block refuses a request | writes a log line | counts it in its telemetry (`image_input`) | written |
+| A channel of the statistics block `0xfff18000`, or the whole block, does not come to rest after a stop (`0x67ba44`, `0x676344`) | waits forever | after 100 ms the stop goes on as stock does after its wait, returns -255 and counts the lost wait (`image_statistics`) | written |
+| A statistics channel keeps its end mark (`+0x8f4`, `+0x9f4`) in the interrupt | `0x67bfdc` waits forever inside the interrupt | after 10 ms for each channel the interrupt goes on, tells the callers and counts the lost wait (`image_statistics`) | written |
+| The statistics interrupt cannot be attached at a channel's start | the channel stays marked as started and keeps its caller | the channel is free again and has no caller; the result is stock's -255 (`image_statistics`) | written |
+| A setting of the statistics block is refused | the registers before the bad field are written | nothing is written; only the two tables of ten windows (`0x6771b0`, `0x678f60`) are written up to the bad entry, as in stock (`image_statistics`) | written |
+| Bits 1 to 31 of the statistics block's `+0x000`, `+0x880` and `+0x980` at its stop | whatever the stack held (0 in the emulator's runs) | 0 (`image_statistics`) | written |
+| The statistics block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request in its telemetry; writes nothing for a foreign session, which both let pass (`image_statistics`) | written |
+| The level block `0xfff28000` does not take a reset (`0x685100`) | waits forever for bit 28 of its control register | after 100 ms the reset returns -255 and counts the lost wait (`image_levels`) | written |
+| An output channel (`0xfff12000`, `0xfff13000`) does not come to rest after a reset (`0x673f1c`, `0x671cc0`) | waits forever for bit 0 of its control register | after 100 ms the reset goes on as stock does after its wait, returns -255 and counts the lost wait (`image_outputs`) | written |
+| The interrupt of an output channel cannot be attached at its start | the channel stays marked as started and keeps its caller | the channel is free again and has no caller; the result is stock's -255 (`image_outputs`) | written |
+| A request names an output channel other than 0 or 1 | stores in the page of that number, outside the block | is refused with -30, and nothing is written (`image_outputs`) | written |
+| The last operation in the session records of the statistics, level and output blocks (`0x820f44`, `0x820f8c`, `0x820f34`) | every request writes its number there | only taking and giving back a session write it. Only stock's log reads it | written |
+| The level or output block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request; writes nothing for a foreign session, which both let pass (`image_levels`, `image_outputs`) | written |
+| The lens link: a port, timer or transfer is refused | writes a log line, and the request never ends | the request ends with a failure and the link closes (`lens_link`) | written |
+| The lens link fails and setting `0x4051` is 1 | blinks the lamp at `0xfff893c0` forever inside an interrupt | reports the failure, whatever the setting holds (`lens_link`) | written |
+| More commands to the lens than the 16 places of its reply queue | are sent, and later replies go to the wrong callers | are refused whole with status 1 (`lens_link`) | written |
+| The lens replies when no command waits | is answered from a record on the stack that was never filled | is ignored (`lens_link`) | written |
+| A page for the lens is asked for while another is on its way | is built at once, over a word that may still be sent | is built when it is sent (`lens_link`) | written |
+| A page for the lens is longer than the 2,080-byte buffers | writes past them | is refused (`lens_link`) | written |
+| The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
+| The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
+| The lens link's log lines | written | never written (`lens_link`) | written |
+| The acknowledgement flags at the start of a DMA exchange on a serial port | carry the bits of a stack word that was never set | hold the flags alone (`serial_port`) | written |
+| The green or red light is switched while the witness has the status lamp | stores into the running frame | leaves them alone and counts the change. Stock's green-off at each start, which falls into the frames, is left out (`lamps`) | written |
+| A television's capability block has a wrong checksum or length | is used | adds nothing (`cold-television`) | written |
+| The date turns over while it is read, or names a day that does not exist | is taken | is read again; such a day is no date (`cold-calendar`) | written |
+| The date is set | writes a line to the text log | writes none (`cold-calendar`) | written |
+| The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
+| A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |
+| Fields 0 to 4 of the companion chip are read | sends a write command | reads 0 and sends nothing (`clock_chip`). No caller reads them | written |
+| One read of the date from the companion chip gets no answer | waits forever | that read gives stock's default date and counts as a silent transfer (`clock_chip`) | written |
+| The clock stands past 2050 | reads as its year | reads as year 51, for which stock's calendar takes the same default (`clock_chip`) | written |
+| The camera switches off and item `0x3ba` is not 0 | makes four more writes to the companion chip | leaves them out (`clock_chip`). The item is 0 on Body B | written |
+| The light on pin 15.1 is told to blink | its timer changes another light, because `0x828538` names one handler twice | changes pin 15.1 (`lamps`). No caller asks for it | written |
+| The crop of a picture is aligned (`0xee71fc`) while the byte at `0x1698b28` is 0 | divides by it, throws the quotient away, and the task stops | does not divide and goes on (`saclac/profile_geometry`). The byte was never 0 in the recorded calls | image |
+| The frame length is worked out during the load test (`0x10058ec`, `0x742054`) | has a branch for it | the branch is left out (`exposure`). The load test is a service mode | written |
+| The scan rate is worked out while the first configuration word is 0 (`0x1007ce0`) | the division stops the task | gives 0 (`exposure`). No table read so far holds a 0 there | written |
+| The gain is worked out for a speed about 17 stops below the base (`0x1006360`) | takes the logarithm of a value from its stack | takes a defined value (`exposure`). No setting asks for that speed | written |
+| The coefficient record of a still picture, words `+0x178` to `+0x188` | keep the values of an earlier picture made from several frames | are 0 (`develop_settings`). Stock reads them only for record kind `0x35`, so not for a still in P, S, A or M | written |
+| The journal writes its 8 sectors | in one command through the data port | in 8 commands by DMA through the bounce buffer | image |
+| Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
+| The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
+
+## Only until a later image
+
+| Case | Stock | Ours | Ends with |
+| --- | --- | --- | --- |
+| The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | OFF2 |
+| The shutter is pressed all the way | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | SHOT0 |
+| A shot in a mode other than P, S, A or M, a burst, a multiple exposure, a picture made from several frames, one that is not saved, or a service shot | is developed | its conditions are refused, and the picture ends without a file (`develop_settings`) | MODE1 for SR+ and Auto; the others stay closed in 0.1 |
+| The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | the image whose request no longer depends on the measured table |
+| White balance is set to custom | the choice and its gains are kept | both work while the camera is on; after the next start it has the white balance stored last | their entry in the settings area, before 0.1 |
+
+## Only while images start from the SD card
+
+| Case | Stock | Ours |
+| --- | --- | --- |
+| A write to internal memory: settings header, calendar, calibration | writes it | refused. The admitted keys are listed with the guards |
+| The built-in flash's capacitor | charges when the camera starts | the charge is refused |
+| A fault on either core | the reaction depends on the place | both cores stop and the lamp reports it. USB can read the fault's words only while task 100 still runs |
+| A core waits longer than about 2 s for a kernel lock | waits without a sign | goes on waiting; the lamp names the lock and its holder |
+| Core 1 has no tick for about 2 s | no sign | the lamp says "core 1 stopped" (KD3a) |

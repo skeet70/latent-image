@@ -1,21 +1,33 @@
-//! Failure reporting for the stock first boot record: blinks the green lamp with the failure's
-//! code until the POWER switch stays off.
+//! Failure reporting for the stock first boot record and loader A's start: blinks the green lamp with the failure's code
+//! until the POWER switch stays off.
 
 #![cfg_attr(not(test), no_std)]
+
+#[path = "../trace/wire/src/lib.rs"]
+#[allow(dead_code)]
+mod wire;
 
 #[cfg(test)]
 mod tests;
 
+use wire::witness_progress;
+
 const TIMER: u32 = 0xfff9_1000;
+const TIMER_RELOAD: u32 = TIMER + 4;
+/// Its prescale in bits 4 to 6: `BOOT_PRESCALE` from the boot records, 2 from the tick start. One less doubles the rate.
+const TIMER_CONTROL: u32 = TIMER + 8;
+const BOOT_PRESCALE: u32 = 6;
 const LAMP_PAD: u32 = 0xfff8_93c0;
 /// Holds `PEER_PENDING` until core 1 finishes its record, its last use of the serial link.
 const PEER_CELL: u32 = 0x4002_0004;
 const PEER_PENDING: u32 = 0x22b;
+const PEER_FAULTS: u32 = witness_progress::ALIAS | witness_progress::FAULTS_B;
 
 /// Pad writes carry a write mask in the upper half. Pin 2 low lights the lamp.
 const LAMP_LIT: u32 = 0x0004_0000;
 const LAMP_DARK: u32 = 0x0004_0004;
 
+/// In counts at the boot records' prescale.
 const fn milliseconds(count: u32) -> u32 {
     count * 375 / 2
 }
@@ -36,6 +48,9 @@ pub enum Failure {
     Trailer = 3,
     ImageStep = 4,
     PeerMissing = 5,
+    MeetingMissed = 6,
+    PeerFaulted = 7,
+    FirstTaskMissing = 8,
 }
 
 pub trait Registers {
@@ -48,21 +63,33 @@ pub trait Registers {
     }
 }
 
-/// Extends the timer's low half; callers read it at least once per 0.35 s.
+/// Extends the timer, whose count wraps at 0x10000 or at the tick's reload. A step is the shorter way round, so callers read
+/// at least once per 0.17 s, or twice per tick.
 struct Clock {
-    last: u16,
+    last: u32,
+    wrap: u32,
+    shift: u32,
+    counts: u32,
     ticks: u32,
 }
 
 impl Clock {
     fn start(registers: &mut impl Registers) -> Self {
-        Clock { last: registers.read(TIMER) as u16, ticks: 0 }
+        let wrap = match registers.read(TIMER_RELOAD) {
+            reload @ 1..0x1_0000 => reload,
+            _ => 0x1_0000,
+        };
+        let prescale = registers.read(TIMER_CONTROL) >> 4 & 7;
+        Clock { last: registers.read(TIMER) & 0xffff, wrap, shift: BOOT_PRESCALE.saturating_sub(prescale), counts: 0, ticks: 0 }
     }
 
     fn now(&mut self, registers: &mut impl Registers) -> u32 {
-        let count = registers.read(TIMER) as u16;
-        self.ticks = self.ticks.wrapping_add(u32::from(count.wrapping_sub(self.last)));
+        let count = registers.read(TIMER) & 0xffff;
+        let step = count.abs_diff(self.last);
+        self.counts += step.min(self.wrap - step);
         self.last = count;
+        self.ticks = self.ticks.wrapping_add(self.counts >> self.shift);
+        self.counts &= (1 << self.shift) - 1;
         self.ticks
     }
 
@@ -170,7 +197,15 @@ impl SwitchWatch {
     }
 }
 
-pub fn report(registers: &mut impl Registers, failure: Failure) {
+pub fn meeting_failure(registers: &mut impl Registers) -> Failure {
+    match registers.read(PEER_FAULTS) & 0xffff {
+        0 => Failure::MeetingMissed,
+        _ => Failure::PeerFaulted,
+    }
+}
+
+/// Asks for the failure again before every group of blinks.
+pub fn report<R: Registers>(registers: &mut R, failure: impl Fn(&mut R) -> Failure) {
     let mut clock = Clock::start(registers);
     let mut switch = SwitchWatch { polled: 0, off_since: None };
     'reporting: loop {
@@ -178,7 +213,7 @@ pub fn report(registers: &mut impl Registers, failure: Failure) {
         if switch.off_within(registers, &mut clock, CODE_GAP) {
             break;
         }
-        for _ in 0..failure as u32 {
+        for _ in 0..failure(registers) as u32 {
             for (lamp, period) in [(LAMP_LIT, BLINK_HALF), (LAMP_DARK, BLINK_HALF)] {
                 registers.write(LAMP_PAD, lamp);
                 if switch.off_within(registers, &mut clock, period) {
@@ -202,7 +237,7 @@ pub fn wait_for_peer(registers: &mut impl Registers) -> Result<(), Failure> {
 
 #[cfg(not(test))]
 mod target {
-    use super::{report, wait_for_peer, Failure, Registers};
+    use super::{meeting_failure, report, wait_for_peer, Failure, Registers};
     use core::ptr::{read_volatile, write_volatile};
 
     extern "C" {
@@ -229,7 +264,7 @@ mod target {
     }
 
     #[inline(never)]
-    fn stop(failure: Failure) -> ! {
+    fn stop(failure: fn(&mut Device) -> Failure) -> ! {
         report(&mut Device, failure);
         unsafe { xm1_record_release_pads_and_power() }
         halt()
@@ -237,28 +272,38 @@ mod target {
 
     #[no_mangle]
     extern "C" fn xm1_record_nand_setup_failed() -> ! {
-        stop(Failure::NandSetup)
+        stop(|_| Failure::NandSetup)
     }
 
     #[no_mangle]
     extern "C" fn xm1_record_block_scan_failed() -> ! {
-        stop(Failure::BlockScan)
+        stop(|_| Failure::BlockScan)
     }
 
     #[no_mangle]
     extern "C" fn xm1_record_trailer_failed() -> ! {
-        stop(Failure::Trailer)
+        stop(|_| Failure::Trailer)
     }
 
     #[no_mangle]
     extern "C" fn xm1_record_image_step_failed() -> ! {
-        stop(Failure::ImageStep)
+        stop(|_| Failure::ImageStep)
+    }
+
+    #[no_mangle]
+    extern "C" fn xm1_record_meeting_missed() -> ! {
+        stop(meeting_failure)
+    }
+
+    #[no_mangle]
+    extern "C" fn xm1_record_first_task_missing() -> ! {
+        stop(|_| Failure::FirstTaskMissing)
     }
 
     #[no_mangle]
     extern "C" fn xm1_record_wait_for_peer() {
-        if let Err(failure) = wait_for_peer(&mut Device) {
-            stop(failure)
+        if wait_for_peer(&mut Device).is_err() {
+            stop(|_| Failure::PeerMissing)
         }
     }
 

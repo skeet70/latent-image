@@ -54,6 +54,9 @@ pub enum Unit {
     StartUp = 0x24,
     /// The message, handle and delay wrappers.
     KernelWrappers = 0x25,
+    CalculationMessages = 0x26,
+    LoaderServices = 0x27,
+    FrameMeasurement = 0x28,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,

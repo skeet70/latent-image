@@ -109,7 +109,7 @@ Required information:
 
 - Target identity: body, firmware, source/input provenance, replacement identity and compatibility or redesign mode.
 - Owned capability: behavior moved into our code, explicit non-goals and accepted differences.
-- Boundary: arguments/results, ABI, retained stock symbols, shared structures, device protocols and all known callers, callbacks and indirect references. Unresolved references remain explicit obligations.
+- Boundary: arguments/results, ABI, retained stock symbols, shared structures, device protocols and all known callers, callbacks and indirect references. Unresolved references remain explicit obligations. Code that switches a cache or invalidates the data cache keeps nothing on the stack and calls nothing.
 - Lifetime: admitted initial states, task/interrupt context, synchronization, ownership, asynchronous completion, cancellation, repeated entry, teardown and host-loss behavior where applicable.
 - Effects: permitted memory changes, device operations, persistent changes and resource budgets. Bounds cover the operation lifetime, not only an entry snapshot.
 - Verification: independently grounded expectations, reproducible input generators and seeds, scenario selection, observation projections, timing bounds and negative controls.
@@ -152,6 +152,8 @@ Compatibility targets compare original and replacement results at the consumer b
 Redesign targets define intended behavior independently of the candidate and preserve compatibility checks for unaffected behavior. Correct known stock defects rather than copying them to satisfy a stock comparison. The remaining reproduction edge determines which interfaces and dependencies still constrain the replacement.
 
 Record each deliberate correction with the firmware-bound trigger, original behavior, intended behavior, remaining retained boundary and signs that a consumer depends on the defect. If such a dependence appears, fix the consumer or recreate the old behavior at a named compatibility shim with a removal condition.
+
+[Intended differences from stock](../docs/differences-from-stock.md) lists every one in a line, across the units.
 
 The [general-heap correction table](../reports/general-heap-cutover.md#declared-corrections-and-caller-evidence) applies this form to checked calloc multiplication, oversized resize locking, capacity rejection before locking, invalid-pointer refusal and fixed-pool trim. Zero-size resize preserves the pointer with the selected backend. Caller evidence is bounded to the X-M1 1.50 image-4/5/6 direct-call census and named graphics/Wi-Fi clients; unresolved computed callers remain final-pass obligations.
 

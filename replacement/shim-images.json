@@ -2517,7 +2517,7 @@
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit"
       ],
-      "expected_sha256": "7ca8aabced7fd563ecb6a893fe30844d1257e1129fe7d0bcb77646fd3f8ddec7"
+      "expected_sha256": "b6fd18ed188ce1ea0ec74c89357c40d3e9388b69d949e068a102e6cf5f318882"
     },
     {
       "id": "//replacement/validator:area3-arm",
@@ -2732,7 +2732,7 @@
         "file_service_wake",
         "file_service_write_pages"
       ],
-      "expected_sha256": "e1f083b34834b355fc7f02f333512150b347bba3cfd5409b23fde366a17b305d",
+      "expected_sha256": "6e598945810df7422d9c0da7c2f4f5900c14005c4b414b22d2484113ee6530da",
       "range_rule": "enforced"
     },
     {
