@@ -521,7 +521,7 @@ impl<I:SectorIo> Catalog<'_,I> {
     }
     pub fn delete(&mut self,path:&MediaPath)->Result<(),CatalogError> {
         let entry=self.owned(path)?;if entry.attributes.readonly() {return Err(CatalogError::ReadOnly);}
-        if entry.attributes.directory() {let mut cursor=Cursor::directory(&entry);if read_entry(self.io,&self.layout,&mut cursor,&mut {Entry::EMPTY})? {return Err(CatalogError::DirectoryNotEmpty);}}
+        if entry.attributes.directory() {let mut cursor=Cursor::directory(&entry);if next_entry(self.io,&self.layout,&mut cursor,&mut Damaged::Refuse,&mut {Entry::EMPTY})? {return Err(CatalogError::DirectoryNotEmpty);}}
         let bitmap=self.allocation_bitmap()?;
         let mut cursor=entry.position;let (mut raw,location)=cursor.raw(self.io,&self.layout)?.ok_or(CatalogError::NotFound)?;
         if self.layout.kind==FatKind::ExFat {

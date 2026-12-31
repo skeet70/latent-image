@@ -220,6 +220,8 @@ impl PictureWriter {
     #[inline(never)]
     fn look(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
         self.admit(card, insertions, layout)?;
+        // An open that was refused leaves what it had found.
+        (self.looked.exfat, self.looked.found) = (None, None);
         let Self { folder: path, dcim, wanted, search, looked, .. } = self;
         path.set(folder).map_err(|error| catalog_error(card, insertions, error))?;
         dcim.set(DCIM).map_err(|error| catalog_error(card, insertions, error))?;

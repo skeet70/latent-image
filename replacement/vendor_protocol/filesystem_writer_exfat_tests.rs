@@ -383,6 +383,34 @@ fn a_folder_with_a_damaged_entry_set_takes_no_picture() {
 }
 
 #[test]
+fn a_folder_can_be_deleted_once_its_last_picture_is() {
+    let (mut card, layout) = card();
+    let mut io = Medium::new(&mut card, None);
+    create(&mut io, layout).unwrap();
+    save_in(&mut io, layout, NEW_FOLDER, "DSCF0102.JPG", &picture(900)).unwrap();
+    let mut delete = |path: &str| Catalog::new(&mut io, layout, Drive::A).unwrap().delete(&MediaPath::parse(path).unwrap());
+    assert_eq!(delete(NEW_FOLDER), Err(CatalogError::DirectoryNotEmpty));
+    delete(&format!("{NEW_FOLDER}/DSCF0102.JPG")).unwrap();
+    delete(NEW_FOLDER).unwrap();
+    assert!(!items(&card, &layout).unwrap().contains_key(NEW_FOLDER));
+}
+
+#[test]
+fn a_refused_save_on_exfat_leaves_nothing_for_the_next_card() {
+    let mut writer = PictureWriter::new();
+    let (mut first, layout) = card();
+    assert_eq!(writer.open(&mut Medium::new(&mut first, None), CARD, layout, FOLDER, "DSCF0001.RAF", None), Err(SaveError::NameTaken));
+    let (mut second, layout) = fixture(CardKind::Fat16);
+    let mut io = Medium::new(&mut second, None);
+    io.insertions = 2;
+    writer.open(&mut io, Insertions(2), layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+    writer.write(&mut io, &picture(3000)).unwrap();
+    writer.close(&mut io, WRITTEN).unwrap();
+    let entry = found(&second, layout, "DSCF0102.JPG").unwrap();
+    assert!(content(&second, layout, &entry) == picture(3000));
+}
+
+#[test]
 fn a_taken_name_is_refused_in_every_spelling() {
     let (mut card, layout) = card();
     let mut io = Medium::new(&mut card, None);
