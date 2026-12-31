@@ -6,7 +6,11 @@ use crate::cold_receipt::{self, CompletedPlayback as Sample};
 #[cfg(file_service_journal_startup_probe)]
 use crate::cold_receipt;
 use crate::completion::{self, ClientStatus, Media, ReadinessMode};
+#[cfg(file_service_journal_startup_probe)]
+use crate::completion::RawStatus;
 use crate::handles::Tag;
+#[cfg(file_service_journal_startup_probe)]
+use crate::journal_area::{self, is_generation};
 #[cfg(file_service_journal_startup_probe)]
 use crate::journal_rows::copy_rows;
 use crate::media_io::{Device, Sectors};
@@ -20,7 +24,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, journal::state, journal_rows, queue_progress, semaphore_progress};
+use xm1_trace_wire::{display_progress, journal::state, journal_area_progress, journal_rows, queue_progress, semaphore_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -49,7 +53,7 @@ const OPEN_REQUEST: u16 = 0x2c17;
 const CAPACITY_REQUEST: u16 = 0x2c26;
 
 #[derive(Clone, Copy)]
-struct Lba(u32);
+pub(crate) struct Lba(u32);
 
 #[cfg(file_service_journal_startup_probe)]
 #[no_mangle]
@@ -771,7 +775,7 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
     receipt.write_next.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
     if passed {
-        found.restore();
+        copied(found, journal_area::Written { generation: 2, build: completion.sample.build, source: card.next.0 }, card.page, expected);
         let first_volume = &XM1_JOURNAL_RING.first_volume;
         first_volume[0].store(expected.registration, Relaxed);
         first_volume[1].store(expected.capacity.0, Relaxed);
@@ -813,8 +817,41 @@ fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step
     };
     step.write_status.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
-    if passed { found.restore(); }
+    if passed {
+        copied(found, journal_area::Written { generation: step.generation, build: completion.sample.build, source: write_slot.0 }, card.page, expected);
+    }
     passed
+}
+
+/// The copy's transfers, which leave the lane's ring to the start they would push out of it.
+#[cfg(file_service_journal_startup_probe)]
+struct AreaPort { page: u32, expected: Volume }
+
+#[cfg(file_service_journal_startup_probe)]
+impl AreaPort {
+    #[inline(never)]
+    fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, first: u32, count: Sectors) -> Result<(), RawStatus> {
+        if volume() != Some(self.expected) { return Err(RawStatus(0)); }
+        write_word(ATTACH_STATE, u32::MAX);
+        let raw = unsafe { service(DEVICE.0, first, count.0, self.page) };
+        if raw == 0 && volume() == Some(self.expected) { Ok(()) } else { Err(RawStatus(raw)) }
+    }
+}
+
+#[cfg(file_service_journal_startup_probe)]
+impl journal_area::Port for AreaPort {
+    fn page(&mut self) -> &mut [u8; BYTES] { unsafe { &mut *(self.page as *mut [u8; BYTES]) } }
+    fn read(&mut self, first: u32, count: Sectors) -> Result<(), RawStatus> { self.transfer(file_service_read_pages, first, count) }
+    fn write(&mut self, first: u32) -> Result<(), RawStatus> { self.transfer(file_service_write_pages, first, SECTORS) }
+    fn word(&self, at: u32) -> u32 { read_word(at | journal_area_progress::ALIAS) }
+    fn set_word(&mut self, at: u32, value: u32) { write_word(at | journal_area_progress::ALIAS, value) }
+}
+
+/// The copy in the card area, then the attach state as it was found unless one of its transfers failed.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn copied(found: FoundAttachState, written: journal_area::Written, page: u32, expected: Volume) {
+    if journal_area::copy(&mut AreaPort { page, expected }, &written) { found.restore(); }
 }
 
 #[cfg(file_service_journal_startup_probe)]
@@ -1235,18 +1272,6 @@ fn encode_summary(bytes: &mut [u8]) {
         }
         at += RETAINED_ROW_BYTES as usize;
     }
-}
-
-#[cfg(file_service_journal_startup_probe)]
-fn is_generation(bytes: &[u8; BYTES], generation: u32, build: u32) -> bool {
-    let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    let ringHeader = (RECORDS_OFFSET - RING_HEADER_BYTES) as usize;
-    &bytes[..16] == HEADER && word(16) == generation && word(20) == build
-        && word(ringHeader) == RECORD_BYTES && word(ringHeader + 4) == CAPACITY
-        && word(ringHeader + 8) <= CAPACITY
-        && word(WRAP_OFFSET as usize) == RECORD_BYTES && word(WRAP_OFFSET as usize + 4) == WRAP_CAPACITY
-        && word(WRAP_OFFSET as usize + 8) <= word(WRAP_OFFSET as usize + 12)
-        && bytes[CRC_AT..] == crc32(&bytes[..CRC_AT]).to_le_bytes()
 }
 
 fn is_seed(bytes: &[u8; BYTES]) -> bool {

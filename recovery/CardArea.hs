@@ -1,10 +1,12 @@
 -- | Our area on a card, sectors 64 to 127: behind a GUID table's sectors 1 to 33 and before the first partition, which
--- stock's format starts at 128 on cards from 268 MB. `//replacement/settings_file` reads and writes the settings slots.
+-- stock's format starts at 128 on cards from 268 MB. `//replacement/settings_file` reads and writes the settings slots,
+-- `replacement/file_service/src/journal_writer.rs` the journal's.
 module CardArea
   ( CardNumber, cardNumber, cardNumberText
   , Unit (..), unitFirst, slotBytes
   , areaIsFree, withArea, readArea
   , SlotState (..), Slots (..), settingsSlots, slotState, looksUsed, unused, repair, outsideArea
+  , journalRecords, journalUnused
   ) where
 
 import Control.Monad (guard, unless)
@@ -98,12 +100,21 @@ put :: Unit -> B.ByteString -> B.ByteString -> B.ByteString
 put unit bytes card = B.concat [B.take at card, bytes, B.drop (at + B.length bytes) card]
   where at = fromIntegral (unitFirst unit) * sectorBytes
 
--- | A card prefix with the marker and two empty settings slots in its area, which must be zero.
+journalMagic, generationMagic :: B.ByteString
+journalMagic = BC.pack "XM1JNL01BOOTJ001"
+generationMagic = BC.pack "XM1JNL01BOOTJ004"
+
+-- | A journal slot before its first generation (`xm1_trace_wire::journal::SEED_TAG`): 1 in slot A, 0 in slot B.
+journalSeed :: Unit -> B.ByteString
+journalSeed unit = withRecordCrc (padded (recordBytes - 4) (journalMagic <> littleEndian 4 (if unit == JournalA then 1 else 0)))
+
+-- | A card prefix with the marker, two empty settings slots and two empty journal slots in its area, which must be zero.
 withArea :: CardNumber -> B.ByteString -> Either String B.ByteString
 withArea number card = do
   unless (areaIsFree card && B.length card > 128 * sectorBytes && B.all (== 0) (B.take (64 * sectorBytes) (B.drop (64 * sectorBytes) card)))
     (Left "the card's area is not free")
-  pure (foldr (\unit -> put unit (encodeSlot number unit (emptyRecord number))) (put Marker (marker number) card) [SettingsA, SettingsB])
+  let records = [(unit, emptyRecord number) | unit <- [SettingsA, SettingsB]] ++ [(unit, journalSeed unit) | unit <- [JournalA, JournalB]]
+  pure (foldr (\(unit, record) -> put unit (encodeSlot number unit record)) (put Marker (marker number) card) records)
 
 -- | The number of a card whose partitions leave the area free and whose marker is whole.
 readArea :: B.ByteString -> Maybe CardNumber
@@ -128,15 +139,34 @@ settingsSlots number card = Slots (state SettingsA) (state SettingsB)
 
 -- | What a unit's bytes are; fewer than a slot's are foreign.
 slotState :: CardNumber -> Unit -> B.ByteString -> SlotState
-slotState number unit bytes
-  | B.length bytes /= slotBytes || encodeSlot number unit record /= bytes = Foreign
-  | B.take 8 record == recordMagic && withRecordCrc (B.take (recordBytes - 4) record) == record = Whole (word32At record 16) record
-  | otherwise = Torn
+slotState number unit bytes = case ourRecord number unit bytes of
+  Nothing -> Foreign
+  Just record
+    | B.take 8 record == recordMagic && withRecordCrc (B.take (recordBytes - 4) record) == record -> Whole (word32At record 16) record
+    | otherwise -> Torn
+
+-- | What a slot's sectors hold, if we wrote all of them for this place.
+ourRecord :: CardNumber -> Unit -> B.ByteString -> Maybe B.ByteString
+ourRecord number unit bytes = record <$ guard (B.length bytes == slotBytes && encodeSlot number unit record == bytes)
   where record = B.concat (map (B.take payloadBytes) (chunks sectorBytes bytes))
 
--- | A slot starts like a record of generation 1 or later, whatever the marker and the tags say.
-looksUsed :: B.ByteString -> Bool
-looksUsed card = or [B.take 8 slot == recordMagic && word32At slot 16 /= 0 | unit <- [SettingsA, SettingsB], let slot = unitBytes card unit sectorBytes, B.length slot == sectorBytes]
+-- | The records of journal slot A and B; none for a slot with a sector that is not ours.
+journalRecords :: CardNumber -> B.ByteString -> (Maybe B.ByteString, Maybe B.ByteString)
+journalRecords number card = (record JournalA, record JournalB)
+  where record unit = ourRecord number unit (unitBytes card unit slotBytes)
+
+-- | Both journal slots are as 'withArea' leaves them.
+journalUnused :: CardNumber -> B.ByteString -> Bool
+journalUnused number card = journalRecords number card == (Just (journalSeed JournalA), Just (journalSeed JournalB))
+
+-- | Whether a settings slot, and whether a journal slot, starts like a record of a write, whatever the marker and the
+-- tags say.
+looksUsed :: B.ByteString -> (Bool, Bool)
+looksUsed card = (any settings [SettingsA, SettingsB], any journal [JournalA, JournalB])
+  where
+    first unit = unitBytes card unit sectorBytes
+    settings unit = let slot = first unit in B.length slot == sectorBytes && B.take 8 slot == recordMagic && word32At slot 16 /= 0
+    journal unit = B.take 16 (first unit) == generationMagic
 
 -- | Both slots are as 'withArea' leaves them.
 unused :: CardNumber -> Slots -> Bool
@@ -150,7 +180,6 @@ repair number slots = case (slotA slots, slotB slots) of
   (_, Whole _ record) -> Right (SettingsA, encodeSlot number SettingsA record)
   _ -> Left "neither settings slot is whole"
 
--- | A card prefix with the marker and the settings slots blanked.
+-- | A card prefix with the marker and the four slots blanked.
 outsideArea :: B.ByteString -> B.ByteString
-outsideArea = put Marker (B.replicate sectorBytes 0) . put SettingsA zeros . put SettingsB zeros
-  where zeros = B.replicate slotBytes 0
+outsideArea card = put Marker (B.replicate sectorBytes 0) (foldr (`put` B.replicate slotBytes 0) card [SettingsA, SettingsB, JournalA, JournalB])

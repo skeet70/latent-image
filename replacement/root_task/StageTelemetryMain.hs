@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_)
+import Control.Monad (foldM, forM, forM_, unless)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -11,7 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
+import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
@@ -45,6 +45,7 @@ import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.IdlePark as IdlePark
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
+import qualified Replacement.RootTask.JournalPlace as JournalPlace
 import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
@@ -3102,23 +3103,53 @@ serviceChanges :: B.ByteString -> B.ByteString -> B.ByteString -> Either String 
 serviceChanges oldElf newElf parent = do
   old <- FS.bindColdFileService oldElf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal
   new <- FS.bindColdFileService newElf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal
-  let FS.Span start oldBody = FS.coldBody old
-      FS.Span newStart newBody = FS.coldBody new
-      plan service = FS.journalPlanAddress =<< FS.coldJournalProbe service
-      size = max (B.length oldBody) (B.length newBody)
-      held = atOffset parent start size
-      bound = case plan new of
-        Just at -> let offset = fromIntegral (at + 4 - start) in
-          B.take offset newBody <> B.take 12 (B.drop offset held) <> B.drop (offset + 12) newBody
-        Nothing -> newBody
-      wanted = bound <> B.replicate (size - B.length bound) 0
-      entries service = [(pc, bytes) | FS.Span pc bytes <- FS.coldRetired service]
-  if not (holdsFileService parent old) || B.any (/= 0) (B.drop (B.length oldBody) held)
-    then Left "the parent bank does not hold the old file service link below zero bytes"
-    else if start /= newStart || plan old /= plan new || entries old /= entries new || size `mod` 4 /= 0
-      then Left "the two file service links differ outside their bodies"
-      else pure [Guards.Change (start + fromIntegral at) (U.word32At held at) (U.word32At wanted at)
-        | at <- [0, 4 .. size - 4], U.word32At held at /= U.word32At wanted at]
+  let entries service = [(pc, bytes) | FS.Span pc bytes <- FS.coldRetired service]
+      layout = maybe [] (\at -> [at + 4, at + 8, at + 12]) (FS.journalPlanAddress =<< FS.coldJournalProbe new)
+      (was, is) = (JournalPlace.serviceWords old, JournalPlace.serviceWords new)
+      held at = U.word32At parent (fromIntegral at)
+  unless (FS.journalPlace old == FS.journalPlace new) (Left "the two file service links keep their journals in different places")
+  unless (JournalPlace.holdsService parent old && all ((== 0) . held) (M.keys (is `M.difference` was)))
+    (Left "the parent bank does not hold the old file service link below zero bytes")
+  unless (FS.spanAddress (FS.coldBody old) == FS.spanAddress (FS.coldBody new) && entries old == entries new)
+    (Left "the two file service links differ outside their bodies")
+  pure [Guards.Change at (held at) word | (at, word) <- M.toAscList (is <> (0 <$ was)), at `notElem` layout, held at /= word]
+
+-- | Adds the startup journal's copy in the card area ('JournalPlace.copyJournal'). The changed ELF goes beside the image.
+-- Each of @groups@ leaves the journal's row table with a "-" before its name, or joins it with a "+".
+stageColdJournalArea :: [String] -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdJournalArea groups oldPath newPath bootPath sysPath twinPath = do
+  oldElf <- H.readRegular 0x800000 oldPath
+  newElf <- H.readRegular 0x800000 newPath
+  old <- checked (FS.bindColdFileService oldElf)
+  new <- checked (FS.bindColdFileService newElf)
+  declared <- checked (FS.bindJournalRows newElf)
+  let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)
+        (FS.rowsSlotStart declared) (FS.rowsSlotEnd declared) (FS.rowsWindows declared)
+      changesOf parent = (<>) <$> serviceOf parent <*> tableOf parent
+      tableOf parent = do
+        let word at = U.word32At parent (fromIntegral at)
+        wanted <- if null groups then Right [] else Table.regroup layout [name | '-' : name <- groups] [name | '+' : name <- groups] word
+        pure [Guards.Change at (word at) new' | (at, new') <- wanted, word at /= new']
+      serviceOf parent = JournalPlace.copyJournal (fst InPlace.routingBody + 4) (hooked parent) old new parent
+      hooked parent pc = pc == Check.runAddress Check.MediaHook
+        && Guards.jump pc (Check.runAddress Check.Check) == Right (U.word32At parent (fromIntegral pc))
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . (\parent -> InPlace.applyChanges parent <$> changesOf parent)
+  patched <- checked (boundElf newElf new bound)
+  H.ensure (all ((`elem` ["-", "+"]) . take 1) groups) "a group is not named with - or +"
+  stageInPlace "cold-journal-area-sd.json" ["row_groups" .= groups, "elf_sha256" .= sha patched, "linked_elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf] changesOf bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | The linked ELF with the words the image holds.
+boundElf :: B.ByteString -> FS.ColdFileService -> B.ByteString -> Either String B.ByteString
+boundElf input service image = do
+  elf <- E.parseElf input
+  let place at = [fromIntegral (E.sectionOffset s + at - E.sectionAddress s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1
+        , at >= E.sectionAddress s, at < E.sectionAddress s + E.sectionSize s]
+      changed = [(offset, word) | (at, linked) <- M.toList (JournalPlace.serviceWords service), let word = U.word32At image (fromIntegral at)
+        , word /= linked, at `notElem` layout, offset <- place at]
+      layout = maybe [] (\at -> [at + 4, at + 8, at + 12]) (FS.journalPlanAddress =<< FS.coldJournalProbe service)
+  pure (foldl (\bytes (offset, word) -> B.take offset bytes <> U.putWord32 word <> B.drop (offset + 4) bytes) input changed)
 
 -- | An APP1a stage: `stageInPlace` with the settings extents still stock.
 stageApp1 :: FilePath -> [Pair] -> B.ByteString -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3684,7 +3715,8 @@ stageColdDomainB step loaderPath bootPath sysPath links = do
     pure (unit, sha bytes, link)
   let linked = [(unit, link) | (unit, _, link) <- files]
   parent <- H.readRegular 0x2000000 bootPath
-  made <- checked (DomainB.domainBChanges step stock parent linked)
+  safety <- safetyReport (takeDirectory bootPath)
+  made <- checked (DomainB.domainBChanges step safety stock parent linked)
   composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
   let stray = DomainB.strayReferences composed linked (DomainB.replacedRuns made)
       span' (unit, (low, high)) = object ["unit" .= DomainB.unitName unit, "start" .= low, "end" .= high]
@@ -3695,7 +3727,23 @@ stageColdDomainB step loaderPath bootPath sysPath links = do
     , "preconditions" .= ["KD2's core-1 step succeeded on the body, and KD1's region reading there matches what the emulator shows before core 1's first bank fetch" :: String]
     , "links" .= [object ["unit" .= DomainB.unitName unit, "elf_sha256" .= digest] | (unit, digest, _) <- files]
     , "bodies" .= map span' (DomainB.bodies made), "replaced" .= map span' (DomainB.replacedRuns made) ]
-    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step stock boot linked) bootPath sysPath bootPath
+    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step safety stock boot linked) bootPath sysPath bootPath
+
+-- | The runs of the safety stage under the image in @directory@, from its lineage; none without the stage.
+safetyReport :: FilePath -> IO [DomainB.SafetyRun]
+safetyReport directory = do
+  receipts <- parentLineage directory
+  spans <- forM (nub [bytes | (name, bytes) <- receipts, "cold-idle-park-sd.json" `isSuffixOf` name]) $ \bytes ->
+    checked (eitherDecodeStrict' bytes) :: IO ChangedSpans
+  H.ensure (length spans <= 1) "the lineage has two reports of the safety stage"
+  pure (concatMap (\(ChangedSpans rows) -> DomainB.safetyRuns rows) spans)
+
+newtype ChangedSpans = ChangedSpans [((Word32, Word32), String)]
+
+instance FromJSON ChangedSpans where
+  parseJSON = withObject "stage report" $ \o -> do
+    rows <- o .: "changed_spans"
+    ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -3975,12 +4023,7 @@ composeColdTail parent image4 elf = do
 
 -- | Whether @parent@'s bank holds @whole@'s linked body, the card layout words the journal stage binds aside.
 holdsFileService :: B.ByteString -> FS.ColdFileService -> Bool
-holdsFileService parent whole =
-  let FS.Span bodyStart linked = FS.coldBody whole
-      bound = [(at + 4 - bodyStart, 12) | Just at <- [FS.journalPlanAddress =<< FS.coldJournalProbe whole]]
-      unbound bytes = foldl (\acc (offset, count) -> B.take (fromIntegral offset) acc <> B.replicate count 0
-        <> B.drop (fromIntegral offset + count) acc) bytes bound
-  in unbound (atOffset parent bodyStart (B.length linked)) == unbound linked
+holdsFileService = JournalPlace.holdsService
 
 stageColdTail :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdTail bootPath sysPath image4Path elfPath = do
@@ -4071,6 +4114,7 @@ main = getArgs >>= \args -> case args of
         , (Helpers.LoaderB, HelperFiles loaderB contractB prefixB) ] (listToMaybe twin)
   ["cold-clear-delay-control", loops, parentBoot, parentSys] | [(turns, "")] <- reads loops -> stageColdClearDelayControl turns parentBoot parentSys
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  "cold-journal-area" : oldElf : newElf : parentBoot : parentSys : twin : groups -> stageColdJournalArea groups oldElf newElf parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
   ["cold-core1-step", prefix, parentBoot, parentSys, twin] -> stageColdCore1Step prefix parentBoot parentSys twin
@@ -4203,6 +4247,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-journal-area OLD_SERVICE_ELF NEW_SERVICE_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT [(+|-)ROW_GROUP ...]"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
