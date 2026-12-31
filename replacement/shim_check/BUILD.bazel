@@ -169,6 +169,7 @@ filegroup(
         "//replacement/kernel_install:shim-catalog-data",
         "//replacement/lens_transport/native:actor.ld",
         "//replacement/key_sounds:shim-catalog-data",
+        "//replacement/movie:shim-catalog-data",
         "//replacement/movie_machine:shim-catalog-data",
         "//replacement/movie_task:shim-catalog-data",
         "//replacement/lamps:shim-catalog-data",

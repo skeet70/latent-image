@@ -24,6 +24,10 @@ struct Film {
     pictures: Vec<Vec<u8>>,
     /// All of one length.
     sounds: Vec<Vec<u8>>,
+    /// The four tag parts of the close request. The last one may be missing.
+    tags: Vec<u8>,
+    has_last_part: bool,
+    thumbnail: Vec<u8>,
 }
 impl Film { fn sound_bytes(&self) -> usize { self.sounds[0].len() } }
 struct Clip { sets: Vec<u8>, pictures: Vec<Vec<u8>>, sounds: Vec<Vec<u8>>, data: Vec<u8> }
@@ -51,6 +55,8 @@ const NOTES: u32 = 0x7001_0000;
 const MESSAGE: u32 = 0x7003_0000;
 const REQUEST: u32 = 0x7003_1000;
 const TAG_PARTS: u32 = 0x7004_0000;
+const TAG_PART_BYTES: u32 = 0x400;
+const THUMBNAIL: u32 = 0x7007_0000;
 const ANSWERS: [(&str, u32); 5] = [("open", 0x7005_0000), ("start", 0x7005_0010), ("picture", 0x7005_0020), ("stop", 0x7005_0030), ("close", 0x7005_0040)];
 /// Stock's readers find the configuration here. The copy has it in the cached view alone.
 const CONFIGURATION_PLACE: u32 = 0x0096_ca50;
@@ -74,13 +80,16 @@ const NOTED: [(u32, u32); 12] = [
     (POST, 5), (ATTACH, 3), (CREATE, 3), (WRITE, 4), (SEEK, 5), (CLOSE, 2), (DROP, 2), (CODE_THUMBNAIL, 3), (SOUND_START, 4), (SOUND_STOP, 1), (SOUND_BUFFER, 3), (ENTER, 1),
 ];
 /// They answer 0, and what they do shows elsewhere or not at all.
-const SILENT: [u32; 32] = [
+const SILENT: [u32; 25] = [
     0x64_eb20, 0x69_b328, 0x69_b7a4, 0x72_3ffc, 0x72_3ce8, 0x04_2634, 0x66_9a8c, 0x66_9b18, 0x6f_ae80, 0x72_6c74, 0x6e_2c70, 0x72_35d8, 0x72_36b0, 0x64_a65c, 0x64_bd1c,
-    0x64_bf40, 0x64_c1cc, 0x64_c4e0, 0xed_5d38, 0xd9_9138, 0x70_fbfc, 0x6e_c520, 0x6e_c554, 0x71_ce84, 0x11c_14f0, 0x11c_170c, 0x11c_17cc, 0x11c_19c8, 0x11c_1b30,
-    0x11c_1d18, 0x11c_1e4c, 0x6e_2808,
+    0x64_bf40, 0x64_c1cc, 0x64_c4e0, 0xed_5d38, 0xd9_9138, 0x70_fbfc, 0x6e_c520, 0x6e_c554, 0x71_ce84, 0x6e_2808,
 ];
 
 const ENGINE: u32 = 0xfff6_0000;
+/// Stock's table: line, priority and kind of each source.
+const INTERRUPTS: u32 = 0x007c_9124;
+const ENGINE_LINE: u32 = 0x4b;
+const SOUND_LINE: u32 = 0x5c;
 const COMMAND: u32 = ENGINE + 0xc00;
 const NOTICES: u32 = ENGINE + 0xc24;
 const TIMER: u32 = 0xfff9_1000;
@@ -231,7 +240,7 @@ impl<'a> Side<'a> {
                 ENTER => self.this = a,
                 POST if a == self.this => self.messages.push_back([b, c, d, e]),
                 POST => {}
-                ATTACH => { self.handlers.insert(a, b); }
+                ATTACH => { self.handlers.insert(self.machine.words(INTERRUPTS + 12 * a, 1)[0], b); }
                 CREATE | SEEK | CLOSE if self.is_stock => {
                     assert!(WAITED_FOR.contains(&a));
                     if function == SEEK { self.place = c as usize; }
@@ -320,7 +329,7 @@ impl<'a> Side<'a> {
         for _ in 0..4 {
             machine.set_register(NOTICES, self.notices);
             if self.notices == 0 { return; }
-            self.call(self.handlers[&0x52], &[]);
+            self.call(self.handlers[&ENGINE_LINE], &[]);
         }
         panic!("a notice stays");
     }
@@ -339,7 +348,7 @@ impl<'a> Side<'a> {
         if self.machine.register(CHANNEL + 0x2c) & 1 << 28 != 0 {
             self.piece = Some((self.machine.register(CHANNEL + 0x10), self.machine.register(CHANNEL + 0x14)));
         }
-        self.call(self.handlers[&0x5c], &[]);
+        self.call(self.handlers[&SOUND_LINE], &[]);
         if self.machine.register(0xfffa_0008) & 1 << 16 == 0 { self.piece = None; }
     }
 
@@ -380,6 +389,8 @@ impl<'a> Side<'a> {
         let pictures = self.film.pictures.len();
         let answer = |name: &str| ANSWERS.iter().find(|answer| answer.0 == name).unwrap().1;
         let bank_bytes = self.film.bank_bytes as u32;
+        self.machine.write(TAG_PARTS, &self.film.tags);
+        self.machine.write(THUMBNAIL, &self.film.thumbnail);
         let mut open = vec![0, self.film.size, self.film.rate as u32, self.film.sound_bytes() as u32 / 4, 2, FIRST_BANK, bank_bytes, FIRST_BANK + bank_bytes, bank_bytes, 0x4733_7200, 0x1857_a8e0, 0x1f8b_dfc0, 1 << 20, 0x4733_5200, 0x1000, 0x4733_6200, 0x1000];
         open.push(answer("open"));
         self.machine.write_words(REQUEST, &open);
@@ -390,6 +401,8 @@ impl<'a> Side<'a> {
         let mut start = vec![0; 84];
         start[0] = answer("start");
         start[2] = 0x4363_8000;
+        start[46] = THUMBNAIL;
+        start[49] = self.film.thumbnail.len() as u32;
         self.ask(0x11d_8938, &start);
         self.until(2);
         for index in 0..pictures {
@@ -402,7 +415,8 @@ impl<'a> Side<'a> {
         }
         self.ask(0x11d_8b28, &[answer("stop"), 0, 0]);
         self.until(3 + pictures);
-        self.ask(0x11d_8b78, &[TAG_PARTS, TAG_PARTS + 0x100, TAG_PARTS + 0x200, 0, 0, answer("close")]);
+        let parts: [u32; 4] = std::array::from_fn(|part| TAG_PARTS + TAG_PART_BYTES * part as u32);
+        self.ask(0x11d_8b78, &[parts[0], parts[1], parts[2], if self.film.has_last_part { parts[3] } else { 0 }, 0, answer("close")]);
         self.until(4 + pictures);
         self.settle();
     }
@@ -431,6 +445,8 @@ fn requests(side: Side) -> Requests {
     answers.chain(engine).chain(banks).chain(file).collect()
 }
 
+fn bytes(random: &mut Random, count: u32) -> Vec<u8> { (0..count).map(|_| random.below(256) as u8).collect() }
+
 fn clip(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
     let seconds = random.within(1, CLIP.sounds.len() as u32 + 1) as usize;
     let film = Film {
@@ -441,6 +457,9 @@ fn clip(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
         sets: CLIP.sets.clone(),
         pictures: CLIP.pictures[..seconds * PICTURES].to_vec(),
         sounds: CLIP.sounds[..seconds].to_vec(),
+        tags: bytes(random, 4 * TAG_PART_BYTES),
+        has_last_part: random.within(0, 2) == 1,
+        thumbnail: { let count = random.within(100, 9000); bytes(random, count) },
     };
     let sides = record(&film, stock, owned);
     let pieces = sides[0].file.len() - HEADER_BYTES;
@@ -467,6 +486,9 @@ fn format(random: &mut Random, stock: &Stock, owned: &Stock) -> Case<()> {
         sets: CLIP.sets.clone(),
         pictures: (0..count).map(|index| picture(index, random.within(1, largest))).collect(),
         sounds: (0..count.div_ceil(rate as u32)).map(|second| (0..sound_bytes).map(|at| (at as u32 / 5 + 31 * second) as u8).collect()).collect(),
+        tags: bytes(random, 4 * TAG_PART_BYTES),
+        has_last_part: random.within(0, 2) == 1,
+        thumbnail: { let count = random.within(100, 9000); bytes(random, count) },
     };
     let sides = record(&film, stock, owned);
     let [theirs, ours] = sides.map(requests);

@@ -2,13 +2,15 @@
 //! the block is taken from it.
 use xm1_movie::engine::level;
 use xm1_movie::file::HEADER_BYTES;
-use xm1_movie::format::{Format, Size, SOUND_RATE};
+use xm1_movie::format::{Format, Size};
 
 use crate::messages::{post, Code};
 use crate::stock::*;
 
 /// Behind the clip's slots, in stock's ring.
 const SPARE: u32 = 0x0b80_0000;
+/// As in stock's request. The planner needs more than the header takes.
+const SPARE_BYTES: u32 = 1 << 20;
 const BOXES: u32 = DATA + 744;
 const PLACES: u32 = DATA + 660;
 const HEADER_PLACE: u32 = DATA + 656;
@@ -29,14 +31,14 @@ pub fn prepare(format: Format, limit: u16, seconds: u16, space: u64) {
     write_byte(DATA + 491, pictures as u8 / 2);
     write(DATA + 492, level(format).into());
     for offset in [472, 476, 496, 616, 620, 624, 632, 640, 644, BOXES - DATA, BOXES + 4 - DATA] { write(DATA + offset, 0); }
-    write(DATA + 636, SOUND_RATE * 2 * 2);
+    write(DATA + 636, format.rate().sound_bytes());
     write(DATA + 648, space as u32);
     write(DATA + 652, (space >> 32) as u32);
     write(BOXES + 12, DATA + 776);
     write_half(BOXES + 8, pictures as u16);
     write_half(BOXES + 10, seconds);
     unsafe {
-        xm1_stock_plan_header(BOXES, SPARE, HEADER_BYTES as u32, PLACES);
+        xm1_stock_plan_header(BOXES, SPARE, SPARE_BYTES, PLACES);
         write(HEADER_PLACE, read(DATA + 736).wrapping_sub(read(PLACES)));
         xm1_stock_begin_header(BOXES);
     }

@@ -15,8 +15,9 @@ use crate::card;
 use crate::messages::{self, post, Code};
 use crate::stock::*;
 
+/// Rows of stock's table at `0x7c9124`, which has the lines `0x4b` and `0x5c` for them.
 const ENGINE_INTERRUPT: u32 = 0x52;
-const SOUND_INTERRUPT: u32 = 0x5c;
+const SOUND_INTERRUPT: u32 = 0x26;
 /// Bank done, coded and finished.
 const NOTICE_BITS: u32 = 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 15;
 /// Between the two readings, as in stock's handler.

@@ -1,0 +1,6 @@
+{
+  "unit": "movie",
+  "summary": "Recording a clip: engine, sound, codec, file header and the task, without unsafe code. Its embedder gives the registers, the memory and the card.",
+  "classification": "module",
+  "rows": []
+}

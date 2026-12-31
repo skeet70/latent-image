@@ -15,6 +15,12 @@ xm1_rust_rlib(
     data = _SOURCES,
 )
 
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
 genrule(
     name = "host-tests",
     srcs = ["src/lib.rs"] + _TESTS + _SOURCES,

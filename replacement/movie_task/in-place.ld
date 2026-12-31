@@ -45,11 +45,14 @@ xm1_stock_finish_header = 0x11d7154;
 xm1_stock_copy_stream = 0x11d7ef8;
 xm1_stock_code_thumbnail = 0x11daab8;
 xm1_stock_name_tags = 0x11db370;
-__aeabi_uidiv = 0x4d978;
-__aeabi_uidivmod = 0x4da6c;
-__aeabi_memcpy = 0x89d908;
-__aeabi_memcpy4 = 0x89d908;
-__aeabi_memcpy8 = 0x89d908;
+xm1_stock_divide = 0x4d978;
+xm1_stock_divide_with_rest = 0x4da6c;
+xm1_stock_copy = 0x89d908;
+__aeabi_uidiv = xm1_stock_divide;
+__aeabi_uidivmod = xm1_stock_divide_with_rest;
+__aeabi_memcpy = xm1_stock_copy;
+__aeabi_memcpy4 = xm1_stock_copy;
+__aeabi_memcpy8 = xm1_stock_copy;
 
 MEMORY
 {
@@ -78,9 +81,11 @@ SECTIONS
   .front : { *(.text.*7devices6follow* .text.*4tags* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
   .middle : { *(.text.*5sound* .text.*4clip* .text.*4card*) } > MIDDLE
   .sound_front : { *(.text.*8messages7receive* .text.*4taskINt*6follow*) } > SOUND_FRONT
-  .sound_body : { *(.text.*4file*) *(.rodata..L*) } > SOUND_BODY
+  .sound_body : { *(.text.*4file*) } > SOUND_BODY
+  .sound_body_data : { *(.rodata..L*) } > SOUND_BODY
   .body : { *(.text.*4taskINt*5event* .text.*6engine*) } > BODY
-  .sound_start : { *(.text .text.*) *(.rodata .rodata.*) } > SOUND_START
+  .sound_start : { *(.text .text.*) } > SOUND_START
+  .sound_start_data : { *(.rodata .rodata.*) } > SOUND_START
   .state : ALIGN(8) { *(.data.state) } > SOUND_START
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > SOUND_START
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

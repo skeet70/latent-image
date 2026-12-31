@@ -47,6 +47,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
 | `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
 | `//replacement/key_sounds:in-place-image` | Production | key_sounds | 1 | reported |
+| `//replacement/movie_task:in-place-image` | Production | movie_task | 2 | reported |
 | `//replacement/movie_machine:in-place-image` | Production | movie_machine | 3 | reported |
 | `//replacement/lamps:in-place-image` | Production | lamps | 2 | reported |
 | `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 | reported |
@@ -922,6 +923,15 @@ Classification: `module`. [Declarations](modal_runtime/shims.json).
 | `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue | callback registry for guest words | the retained prehook `0xd0cc68` and stock action/transition callbacks | no | every callback is owned | required | unestablished | `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 2 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 2 symbols, 0 definite references); reference-only: `rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned; `//replacement/saclac:render-s2` (RetainedEntry, 2 symbols, 0 definite references) |
 | `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services | trampoline into retained stock | stock modal and bank services | no | those services are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); reference-only: `rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned; `//replacement/saclac:render-s2` (Import, 4 symbols, 0 definite references) |
 
+## movie
+
+Recording a clip: engine, sound, codec, file header and the task, without unsafe code. Its embedder gives the registers, the memory and the card.
+
+Classification: `module`. [Declarations](movie/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## movie_machine
 
 The handlers of the recording task's machine that records a clip, in stock's table.
@@ -933,6 +943,17 @@ Classification: `linked`. [Declarations](movie_machine/shims.json).
 | The handlers in `src/entries.rs`, by their words in stock's table at `0xe6bc28` | stock-ABI export | stock's machine of the recording task, at 0xe83104 | partly | the owned recording task runs the machine | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 21 symbols, 0 definite references) |
 | The requests in `src/requests.rs` and the writer's answers in `src/answers.rs`, at their stock addresses | stock-ABI export | stock's shot control at 0xdddecc, 0xdddf48 and 0xdddf6c, and the clip writer | partly | the owned shot control and clip writer call them as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Export, 8 symbols, 0 definite references) |
 | The calls in `src/stock.rs` | trampoline into retained stock | kernel 0x723a14, 0x723cb8, 0x72503c, the recording task's functions in 0xe4e744 to 0xef97f4, the clip writer's entries in 0x11d886c to 0x11d8b78, and 0x72d334, 0x11d5850, 0x11db3bc, 0x11dbe40 | partly | the owned recording task, image path and clip writer give these as Rust | required | unestablished | `//replacement/movie_machine:in-place-image` (Import, 50 symbols, 0 definite references) |
+
+## movie_task
+
+The task that writes a clip: engine, sound, buffer and file.
+
+Classification: `linked`. [Declarations](movie_task/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The six entries in `src/messages.rs`, at the stock addresses of the clip writer | stock-ABI export | the handlers of `movie_machine`, and stock's callers at 0xe71e74, 0xe7220c and 0xe7237c | partly | `movie_machine` calls them as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Export, 6 symbols, 0 definite references) |
+| The calls in `src/stock.rs` | trampoline into retained stock | stock's machine, timer, interrupt, serial, cache and file services, the stream copy, the thumbnail and the header code that makes the Exif block | partly | the owned kernel, file backend and Exif block give these as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Import, 42 symbols, 0 definite references) |
 
 ## next_name
 
