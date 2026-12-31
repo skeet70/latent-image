@@ -2,6 +2,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_te
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/stock/geometry_radial.rs"])
+
 _SOURCES = glob(["src/**/*.rs"], exclude = ["src/lib.rs", "src/*_tests.rs", "src/fake.rs"])
 
 _HOST_SEARCH_DEPS = [
