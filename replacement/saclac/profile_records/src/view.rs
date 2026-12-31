@@ -46,6 +46,7 @@ impl<M: Memory> ProfileRecords<M> {
     }
 
     /// The handle's own record, or the selected one when its slot names neither.
+    #[inline(always)]
     fn slot_record(&self, handle: Handle) -> Result<RecordIndex, Refusal> {
         match self.memory.read_u32(Location::new(Block::Registry, layout::slot_record(handle.slot))) {
             0 => Ok(RecordIndex::First),
@@ -54,10 +55,12 @@ impl<M: Memory> ProfileRecords<M> {
         }
     }
 
+    #[inline(always)]
     fn is_open(&self, handle: Handle) -> bool {
         self.memory.read_u32(Location::new(Block::Registry, layout::slot_serial(handle.slot))) == u32::from(handle.serial.get())
     }
 
+    #[inline(always)]
     fn grant(&self, handle: Handle, group: AccessGroup) -> u8 {
         self.memory.read_u8(Location::new(Block::Registry, layout::slot_grant(handle.slot, group)))
     }

@@ -59,6 +59,7 @@ impl<T: Value> Location<T> {
     }
 
     /// The same place holding a `U` of the same width.
+    #[inline(always)]
     pub(crate) const fn retype<U: Value>(self) -> Location<U> { Location::new(self.block, self.offset) }
 }
 

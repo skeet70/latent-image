@@ -129,7 +129,7 @@ impl<M: Machine> StateMemory for ShotMemory<'_, M> {
     fn copy(&mut self, to: StateAddress, from: StateAddress, bytes: usize) {
         let (to, from) = (to.get(), from.get());
         let overlaps_forward = to > from && u64::from(to) < u64::from(from) + bytes as u64;
-        let words_move = !overlaps_forward && (to | from) & 3 == 0;
+        let words_move = to.abs_diff(from) as usize >= bytes && (to | from) & 3 == 0;
         let mut offset = 0;
         while offset < bytes {
             let (source, destination) = (from + offset as u32, to + offset as u32);

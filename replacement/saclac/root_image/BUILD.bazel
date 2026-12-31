@@ -63,7 +63,7 @@ _PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for
     xm1_rust_elf(
         name = name,
         rust_staticlib = ":%s-archive" % name,
-        asm_srcs = ["entry.S", "soak.S", ":placed-units.S"],
+        asm_srcs = ["entry.S", "memory.S", "soak.S", ":placed-units.S"],
         link_script = "root-image.ld",
         link_includes = [":%s-core-text" % name],
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0", "-Wl,--defsym=__root_enforce=0"] + RUST_PROFILES[profile].link,
@@ -90,7 +90,7 @@ _PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for
 xm1_rust_elf(
     name = "root-image-fits-link",
     rust_staticlib = ":root-image-thumb-size-archive",
-    asm_srcs = ["entry.S", "soak.S", ":placed-units.S"],
+    asm_srcs = ["entry.S", "memory.S", "soak.S", ":placed-units.S"],
     link_script = "root-image.ld",
     link_includes = [":root-image-thumb-size-core-text"],
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--defsym=__root_enforce=1"] + RUST_PROFILES["thumb-size"].link,
