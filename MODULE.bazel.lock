@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "OFbJ5LQlnc0QfZs3MrRHc/jUNjxYF57zcdSiyIXiAvI=",
+        "bzlTransitiveDigest": "ncDi625/1roixVsHgtBHTpGN2FOxBbVD/MgRGhGgQvI=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -720,7 +720,6 @@
                 "@@//emulation:fujimod-xm1/src/heap_replay_state.rs": "//emulation:fujimod-xm1/src/heap_replay_state.rs",
                 "@@//emulation:fujimod-xm1/src/heap_state.rs": "//emulation:fujimod-xm1/src/heap_state.rs",
                 "@@//emulation:fujimod-xm1/src/kernel_install.rs": "//emulation:fujimod-xm1/src/kernel_install.rs",
-                "@@//emulation:fujimod-xm1/src/linked_unit.rs": "//emulation:fujimod-xm1/src/linked_unit.rs",
                 "@@//emulation:fujimod-xm1/src/continuation_view.rs": "//emulation:fujimod-xm1/src/continuation_view.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations.rs": "//emulation:fujimod-xm1/src/loader_continuations.rs",
                 "@@//emulation:fujimod-xm1/src/decoder_continuations.rs": "//emulation:fujimod-xm1/src/decoder_continuations.rs",
@@ -983,7 +982,6 @@
                 "@@//emulation:fujimod-xm1/src/heap_replay_state.rs": "//emulation:fujimod-xm1/src/heap_replay_state.rs",
                 "@@//emulation:fujimod-xm1/src/heap_state.rs": "//emulation:fujimod-xm1/src/heap_state.rs",
                 "@@//emulation:fujimod-xm1/src/kernel_install.rs": "//emulation:fujimod-xm1/src/kernel_install.rs",
-                "@@//emulation:fujimod-xm1/src/linked_unit.rs": "//emulation:fujimod-xm1/src/linked_unit.rs",
                 "@@//emulation:fujimod-xm1/src/continuation_view.rs": "//emulation:fujimod-xm1/src/continuation_view.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations.rs": "//emulation:fujimod-xm1/src/loader_continuations.rs",
                 "@@//emulation:fujimod-xm1/src/decoder_continuations.rs": "//emulation:fujimod-xm1/src/decoder_continuations.rs",
@@ -1317,7 +1315,6 @@
                 "@@//emulation:fujimod-xm1/src/heap_replay_state.rs": "//emulation:fujimod-xm1/src/heap_replay_state.rs",
                 "@@//emulation:fujimod-xm1/src/heap_state.rs": "//emulation:fujimod-xm1/src/heap_state.rs",
                 "@@//emulation:fujimod-xm1/src/kernel_install.rs": "//emulation:fujimod-xm1/src/kernel_install.rs",
-                "@@//emulation:fujimod-xm1/src/linked_unit.rs": "//emulation:fujimod-xm1/src/linked_unit.rs",
                 "@@//emulation:fujimod-xm1/src/continuation_view.rs": "//emulation:fujimod-xm1/src/continuation_view.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations.rs": "//emulation:fujimod-xm1/src/loader_continuations.rs",
                 "@@//emulation:fujimod-xm1/src/decoder_continuations.rs": "//emulation:fujimod-xm1/src/decoder_continuations.rs",
@@ -1583,7 +1580,6 @@
                 "@@//emulation:fujimod-xm1/src/heap_replay_state.rs": "//emulation:fujimod-xm1/src/heap_replay_state.rs",
                 "@@//emulation:fujimod-xm1/src/heap_state.rs": "//emulation:fujimod-xm1/src/heap_state.rs",
                 "@@//emulation:fujimod-xm1/src/kernel_install.rs": "//emulation:fujimod-xm1/src/kernel_install.rs",
-                "@@//emulation:fujimod-xm1/src/linked_unit.rs": "//emulation:fujimod-xm1/src/linked_unit.rs",
                 "@@//emulation:fujimod-xm1/src/continuation_view.rs": "//emulation:fujimod-xm1/src/continuation_view.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations.rs": "//emulation:fujimod-xm1/src/loader_continuations.rs",
                 "@@//emulation:fujimod-xm1/src/decoder_continuations.rs": "//emulation:fujimod-xm1/src/decoder_continuations.rs",
@@ -1849,7 +1845,6 @@
                 "@@//emulation:fujimod-xm1/src/heap_replay_state.rs": "//emulation:fujimod-xm1/src/heap_replay_state.rs",
                 "@@//emulation:fujimod-xm1/src/heap_state.rs": "//emulation:fujimod-xm1/src/heap_state.rs",
                 "@@//emulation:fujimod-xm1/src/kernel_install.rs": "//emulation:fujimod-xm1/src/kernel_install.rs",
-                "@@//emulation:fujimod-xm1/src/linked_unit.rs": "//emulation:fujimod-xm1/src/linked_unit.rs",
                 "@@//emulation:fujimod-xm1/src/continuation_view.rs": "//emulation:fujimod-xm1/src/continuation_view.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations.rs": "//emulation:fujimod-xm1/src/loader_continuations.rs",
                 "@@//emulation:fujimod-xm1/src/decoder_continuations.rs": "//emulation:fujimod-xm1/src/decoder_continuations.rs",
