@@ -324,6 +324,7 @@ haskell_library(
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
     ],
 )
 
