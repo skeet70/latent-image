@@ -1732,6 +1732,22 @@ Scope: Body B, Card A disposable prefix 0e6d83192719226e9311fc5e0f3f2f8e0e9e2bfd
 
 <!-- /evidence-record E-BODY-B-KD1-TASKS-LIFECYCLE-CYCLIC-150 -->
 
+<!-- evidence-record E-BODY-B-BIG1-PL1-150 -->
+
+E-BODY-B-BIG1-PL1-150: On body B, the cold ROM SD boot of FFBOOT 0b4198273297347bbba0b99ddd2d7c33b07c154f14a0e7f5ee6c1bb1a65e6775 (build 3222812068) ran PL1 with the safety stage through live view, MENU, the Q menu and PLAY to five photos and a vendor USB read, and passed all rows of its page. Beyond KD1 it owns task records, the scheduler and the task switch on core 0, bounded lock waits, storage guards, memory helpers, picture loading, media routing and playback, Task 43 with exposure control in live view, the settings service and records, software timers and task creation. The card journal returned play-complete: generation 5 at tick 8407, statuses 0 and 0; 74 tasks created, 1 deleted, 0 misattributed ticks; helper checks passed and passed, Thumb probe passed. Over USB: 51539 timer interrupts and 76473 expiries by 129020 ms, backlog 0. After the read core 1 ran our code from the bank, and the lamp sent the terminal 0013ca66 00b257cc 3 times. 3 clock-chip writes were admitted, 0 storage calls refused. The FIFO-control guard corrected 6 of 19999 stores on core 0 and 0 on core 1. Interrupts nested up to 3 deep, and the interrupt stack was used down to 0x70001c0c.
+
+Scope: Body B, Card A, no lens, dummy battery; one cold boot by the ROM gesture with USB detached, about one minute of live view, no press on the shutter button, one 4050-byte, 39-window USB read 129020 ms after the kernel start, then the test terminal. The seed check showed slot A seed and slot B empty. Stock precheck receipt 86fe4f7e1b8ef755a237ba65b96ae3bb1f03abf5fe2c4ab0ed65d2561439728f; restoration scope body-b-stock-restoration-byte-match against the same receipt.
+
+<!-- /evidence-record E-BODY-B-BIG1-PL1-150 -->
+
+<!-- evidence-record E-BODY-B-ST1-SHUTTER-150 -->
+
+E-BODY-B-ST1-SHUTTER-150: Stock 1.50 on body B takes 43.7, 43.7 and 43.9 ms from the capture request 0x3f49 to 0x3f50, the end of the shutter motor run out, in three shots at 1/4, 1/60 and 1/4 s. The way back begins at 473.5, 248.9 and 473.7 ms and its drive has ended by 528.3, 303.8 and 528.1 ms. The picture is taken at 530, 305.4 and 529.8 ms and written at 5840.6 (FINE + RAW), 782.5 and 1002.2 ms (FINE); live view is back at 674.6, 461.3 and 674.6 ms. No shutter motor runs when live view starts: 0x3f26 comes once after the cold start, at 876.2 ms, and not after the USB plug (0 and 0 times). In 50 ms steps between 1 and 3 kHz the way back reaches -29.4, -27.4 and -25.5 dB over a noise of -42.4 dB; the cold start reaches -40.7 dB and the wake -41.7 dB. The start of our image in E-BODY-B-BIG1-PL1-150 reaches -38.9 dB over a noise of -40.6 dB.
+
+Scope: Body B with stock 1.50, no lens, body cap on, dummy battery, Card B, USB attached during all shots; one cold start, three shots, one switch-off to sleep and one wake. Times from the message log in stock RAM, plugs at 153655.0 and 572250.2 ms. Sound from the C920 webcam, as in the BIG1 session.
+
+<!-- /evidence-record E-BODY-B-ST1-SHUTTER-150 -->
+
 ## Authoritative references
 
 | Question | Home |
