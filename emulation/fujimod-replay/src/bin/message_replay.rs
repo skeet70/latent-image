@@ -125,6 +125,8 @@ const BALANCE: Message = Message {
 /// The lens's data in the configuration bank.
 const LENS: u32 = BANK + 0x3e_0000;
 const LENS_TABLE: u32 = BANK + 0x3f_2400;
+/// The first stream of `0x3d01` with a field that no recording varies: such a stream can stop stock, and memory stays as it left it.
+const ODD_STREAMS: u64 = 240;
 /// The number of live exposure times; by frame time the first and the last one, each twice; their levels. Recordings have one.
 const TIME_COUNT: u32 = LENS + 0xf82;
 const FIRST_TIMES: [u32; 2] = [LENS + 0x22c8, LENS + 0x47c6];
@@ -143,7 +145,7 @@ const CONTRAST: Message = Message {
     unset: Some((without_profile, &[(0x16d_54a4, 0x16d_54a8), (0x16d_551c, 0x16d_5520)])),
     dropped: None,
     callback: REQUEST + 0xe4,
-    streams: 240,
+    streams: ODD_STREAMS + 60,
     stream: evaluations,
 };
 
@@ -456,13 +458,13 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
             guest.bytes(LENS_TABLE + 2 * EXPOSURE_TIMES * frame, &(0..EXPOSURE_TIMES as i16).flat_map(|time| (base + step * time).to_le_bytes()).collect::<Vec<_>>())?;
         }
     }
-    // One field in each stream that no recording varies and no line below names.
-    let (field, small) = (4 * dice.below(0xe4 / 4) as usize, dice.below(4));
+    // Not the three words that hold addresses.
+    let odd = (seed >= ODD_STREAMS).then(|| (4 * dice.below(0xbc / 4) as usize, dice.below(4)));
     for call in 0..CALLS {
         let mut request = recorded.clone();
         let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
         let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
-        set(field, &word(small));
+        if let Some((field, small)) = odd { set(field, &word(small)); }
         set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
         // Every recorded call has time 0 in all of these.
