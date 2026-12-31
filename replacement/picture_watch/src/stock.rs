@@ -27,8 +27,8 @@ const LENS_ENDED: u32 = 0xde_fb50;
 const LENS_CONTROL_ENDED: u32 = 0xde_fd88;
 const LENS_LINK_CLOSED: u32 = 0xde_8784;
 
-/// Task 43's own words for the end of the lens (`0xf151e8`).
-const LENS_END_WORDS: [*const u32; 2] = [0x0169_d054 as *const u32, 0x0169_d058 as *const u32];
+/// Task 43 passes them on from `0x3b05` to `0x4203` (`0xf151e8`).
+const LENS_END_WORDS: [u32; 2] = [15, 0];
 
 const UNITS_PER_TICK: u32 = 10;
 const FOREVER: u32 = u32::MAX;
@@ -139,10 +139,9 @@ impl Task for RecordingTask {
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b25, &[LENS_FOLLOWED, 0, 0]);
                 send(RECORDING_TASK, SENSOR_TASK, 0x3b03, &[LIVE_VIEW_STOPPED, 3, 2, 0, 0, 0]);
             }
-            Order::EndLens(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b05, &[LENS_ENDED, 15, 0]),
+            Order::EndLens(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b05, &[LENS_ENDED, LENS_END_WORDS[0], LENS_END_WORDS[1]]),
             Order::EndLens(Route::Direct) => {
-                let [first, second] = LENS_END_WORDS.map(|word| unsafe { read_volatile(word) });
-                send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, first, second, 0]);
+                send(RECORDING_TASK, LENS_TASK, 0x4203, &[xm1_picture_watch_lens_closed as *const () as u32, LENS_END_WORDS[0], LENS_END_WORDS[1], 0]);
             }
             Order::EndLensControl(Route::SensorTask) => send(RECORDING_TASK, SENSOR_TASK, 0x3b01, &[LENS_CONTROL_ENDED]),
             Order::EndLensControl(Route::Direct) => send(RECORDING_TASK, LENS_TASK, 0x4201, &[]),

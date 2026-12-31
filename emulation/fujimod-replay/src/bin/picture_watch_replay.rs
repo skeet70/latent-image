@@ -33,9 +33,6 @@ const TICK: u32 = 0xc0800;
 const SHUTTER: u32 = 0xb20fc0;
 const STATES: u32 = 0x1545850;
 const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
-const LENS_END_WORDS: u32 = 0x169d054;
-/// Not what a run has shown, so that a recorded word is noticed.
-const LENS_WORDS: [u32; 2] = [0x51, 0x62];
 const CURRENT_TASK: u32 = 0x723cb8;
 
 const QUEUE: u32 = 3;
@@ -164,7 +161,6 @@ impl Guest {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
         for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0)] { put(&*self.cpu, address, &[value])?; }
-        put(&*self.cpu, LENS_END_WORDS, &LENS_WORDS)?;
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -277,7 +273,7 @@ fn switch_off(live_view_runs: bool, parts: Parts) -> Script {
     let (accepted, stopped) = (notice(ACCEPTED, 0x2041), notice(DONE, 0x2041));
     let live_view = || vec![Effect::Send(43, 0x2b03_3b25, vec![0xdf6b48, 0, 0]), Effect::Send(43, 0x2b03_3b03, vec![0xdefc10, 3, 2, 0, 0, 0])];
     let by_sensor_task = live_view_runs && matches!(parts, Parts::Answer | Parts::OnlyLiveViewAnswers);
-    let lens = if by_sensor_task { Effect::Send(43, 0x2b03_3b05, vec![0xdefb50, 15, 0]) } else { Effect::Send(50, LENS_END, vec![LENS_CALLBACK, LENS_WORDS[0], LENS_WORDS[1], 0]) };
+    let lens = if by_sensor_task { Effect::Send(43, 0x2b03_3b05, vec![0xdefb50, 15, 0]) } else { Effect::Send(50, LENS_END, vec![LENS_CALLBACK, 15, 0, 0]) };
     let link = Effect::Send(99, 0x6303_7302, vec![0xde8784, 0, 0, 0, 0, 0]);
     let power = |phase| Step::Message(0x13e7, vec![phase, 0, 0xec6a50]);
     let answered = Effect::Send(2, 0x0203_93e7, Vec::new());
