@@ -69,11 +69,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_setting_is_found_and_allows_its_default_unless_that_is_left_out() {
+    fn every_setting_is_found_and_allows_its_default() {
         for setting in SETTINGS.iter() {
             assert_eq!(SETTINGS.get(setting.id), Some(setting));
-            let left_out = setting.id == long_exposure_noise_reduction::ID;
-            assert_eq!(setting.default.is_none_or(|code| setting.allows(code)), !left_out, "{:?}", setting.id);
+            assert!(setting.default.is_none_or(|code| setting.allows(code)), "{:?}", setting.id);
         }
     }
 
