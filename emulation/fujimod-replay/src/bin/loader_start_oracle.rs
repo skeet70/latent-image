@@ -71,6 +71,9 @@ const MEETING: u32 = 0xc0808;
 const PAGE: u32 = 0xa0600;
 const LENS_POWER: u32 = 0xa0140;
 const OWNER: u32 = 0xb20634;
+/// The witness's owner numbers.
+const HELD_BY_CORE1: u32 = 1;
+const HELD_BY_CORE0: u32 = 2;
 const PEER_STEP: u32 = 0xb20730;
 const HALF_BIT: u32 = 0xb20608;
 /// The blocks both cores share, undefined at the hand-over like the loader's data and stack.
@@ -444,7 +447,7 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
         guest.put(PAGE, &[0xa5a5_a5a5; 5])?;
         guest.put(RELEASE, &[0])?;
         guest.put(MEETING, &[1; 4])?;
-        guest.put(OWNER, &[if holds { 2 } else { 0 }])?;
+        guest.put(OWNER, &[if holds { HELD_BY_CORE1 } else { 0 }])?;
         guest.put(PEER_STEP, &[7])?;
         (guest.state().peer.after, guest.state().per_read, guest.state().count) = (None, 750, 0xffff_0000);
         guest.state().gives_back = (half_bit == 0xffff_ffff).then_some(30 * 187_500);
@@ -456,20 +459,20 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
         let waited = state.count.wrapping_sub(page[3]);
         let expected = match (holds, half_bit) { (false, _) => 1_875_000, (_, 10) => 2_250_000, (_, 100) => 2_625_000, _ => 5_625_000 };
         executed.append(&mut state.executed);
-        checks.push((name, state.ended == Some(MEETING_MISSED) && lamp == [1, 1] && page[0] == 0x80 && page[4] == 0 && released == 0 && owner == if holds && half_bit != 0xffff_ffff { 2 } else { 1 } && (expected - 5_000..expected + 5_000).contains(&waited)));
+        checks.push((name, state.ended == Some(MEETING_MISSED) && lamp == [1, 1] && page[0] == 0x80 && page[4] == 0 && released == 0 && owner == if holds && half_bit != 0xffff_ffff { HELD_BY_CORE1 } else { HELD_BY_CORE0 } && (expected - 5_000..expected + 5_000).contains(&waited)));
     }
     for (name, holds) in [("no first task: code 8", false), ("no first task: a still fault frame loses the lamp", true)] {
         let mut guest = Guest::open(images, Role::Owned, mutation)?;
         guest.put(HALF_BIT, &[10])?;
         guest.put(RELEASE, &[0])?;
-        guest.put(OWNER, &[if holds { 2 } else { 0 }])?;
+        guest.put(OWNER, &[if holds { HELD_BY_CORE1 } else { 0 }])?;
         (guest.state().first_task, guest.state().per_read) = (false, 750);
         guest.call(images.loader.service(ENTRY), [PHASE; 4], SVC)?;
         let (step, owner) = (words(&*guest.cpu, PAGE, 1)?[0], words(&*guest.cpu, OWNER, 1)?[0]);
         let state = guest.state();
         let phases: Vec<_> = state.effects.iter().filter_map(|effect| match effect { Effect::Call { entry: PHASE, arguments } => Some(arguments[0]), _ => None }).collect();
         executed.append(&mut state.executed);
-        checks.push((name, state.ended == Some(FIRST_TASK_MISSING) && step == 0x81 && phases == [0, 1] && owner == if holds { 2 } else { 1 }));
+        checks.push((name, state.ended == Some(FIRST_TASK_MISSING) && step == 0x81 && phases == [0, 1] && owner == if holds { HELD_BY_CORE1 } else { HELD_BY_CORE0 }));
     }
     Ok(checks)
 }
