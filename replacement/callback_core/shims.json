@@ -52,32 +52,6 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
-    },
-    {
-      "id": "callback_core-ladder-publication",
-      "shim": "Entries and labels of the camera image's links of this unit",
-      "kind": "veneer or carrier at a stock address",
-      "other_side": "stock callers of the replaced addresses",
-      "owned": "partly",
-      "removal": "every caller uses the typed interface",
-      "state": "required",
-      "evidence": [
-        {
-          "image": "//replacement/develop:develop-candidate",
-          "kind": "publication",
-          "symbols": [
-            "xm1_loading_deadline_after_ms",
-            "xm1_loading_request_sync"
-          ],
-          "contract": "replacement/develop/develop.ld",
-          "requirement": "The linked symbols and references of this image."
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
     }
   ]
 }

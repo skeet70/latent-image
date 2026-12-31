@@ -1,3 +1,4 @@
+use super::device_reset::{Awaited, Reset, ResetLine, ResetRecord};
 use core::ptr::{read_volatile, write_volatile};
 
 #[derive(Clone, Copy)]
@@ -75,7 +76,7 @@ unsafe extern "C" {
     fn xm1_pipeline_image_diagnostic_event(group: u32, code: u32);
     fn xm1_pipeline_image_configure_task(task: u32, priority: u32) -> i32;
     fn xm1_develop_append_stream_text(category: u32, text: u32);
-    fn xm1_pipeline_image_warp_initialize() -> u32;
+    fn xm1_pipeline_image_warp_initialize() -> Reset;
     fn xm1_pipeline_image_warp_configure(configuration: u32) -> u32;
     fn xm1_pipeline_image_warp_start();
     fn xm1_pipeline_image_warp_cancel();
@@ -695,6 +696,10 @@ pub unsafe extern "C" fn xm1_pipeline_image_prepare_compression_tables(channel: 
     }
 }
 
+unsafe fn reject_compression(request: Address) {
+    unsafe { request.at(0xb8).put(0); request.at(0xbc).put(3); xm1_pipeline_image_metadata_request_completed() };
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_submit_compression(request: u32) {
     let request = Address(request);
@@ -702,11 +707,21 @@ pub unsafe extern "C" fn xm1_pipeline_image_submit_compression(request: u32) {
     let previous = request.at(0x20u32.wrapping_add(index.wrapping_sub(1).wrapping_mul(8)));
     let quality = unsafe { xm1_pipeline_image_metadata_request_value(request.at(16).word(), request.at(20).word(), previous.at(4).word() as i32, previous.word() as i32, index as i32) };
     unsafe { request.at(0x20u32.wrapping_add(index.wrapping_mul(8))).put(quality as u32); xm1_pipeline_image_prepare_compression_tables(request.at(0xa0).0, quality, request.at(24).word(), request.at(28).word()) };
-    if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_initialize() }; }
+    let warp = if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_initialize() } } else { Reset::Ready };
     unsafe { xm1_pipeline_image_channel8_acquire() };
+    if warp == Reset::Lost {
+        unsafe { reject_compression(request) };
+        return;
+    }
     if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_configure(request.at(0xdc).0) }; }
     unsafe { xm1_pipeline_image_channel8_configure(request.at(0xa0).0) };
-    if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_start() }; }
+    if unsafe { request.at(0xc0).word() } == 1 {
+        unsafe { xm1_pipeline_image_warp_start() };
+        if ResetLine::Warp.refused() {
+            unsafe { reject_compression(request) };
+            return;
+        }
+    }
     unsafe { xm1_pipeline_image_channel8_submit(request.at(0xa0).0) };
 }
 
@@ -801,7 +816,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_interrupt_release(handle: u32) -> i32;
     fn xm1_encoder_cache(address: u32, length: u32);
     fn xm1_pipeline_image_signal_current_zero() -> i32;
-    fn xm1_pipeline_image_wait_all(mask: u32, result: *mut u32, timeout: i32) -> i32;
     fn xm1_pipeline_image_send_notification(task: u32, mask: u32) -> i32;
 }
 
@@ -1030,12 +1044,14 @@ pub unsafe extern "C" fn xm1_pipeline_image_dma_close(handle: u32) -> i32 {
     result
 }
 
+static DMA_IDLE: ResetRecord = ResetRecord::new();
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_dma_wait(handle: i32) -> i32 {
     let channel = match unsafe { dma_channel(handle as u32) } { Ok(channel) => channel, Err(error) => return error };
     let state = Address(0x00918b98).at(channel * 4);
     if unsafe { state.word() } != 2 { return -11; }
-    while unsafe { dma_register(channel, 0x24).word() } & 1 != 0 {}
+    if DMA_IDLE.wait(|| unsafe { dma_register(channel, 0x24).word() } & 1 == 0) == Reset::Lost { Awaited::Dma.silence(); }
     let interrupt = Address(0x00918bf8).at(channel * 4);
     let registration = unsafe { interrupt.word() };
     let result = if registration != 0 {
@@ -1130,8 +1146,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_stream_dma_completed() {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_stream_copy_blocks(destination: u32, source: u32, size: u32) {
     unsafe { xm1_pipeline_image_signal_current_zero(); xm1_pipeline_image_dma_aligned_transfer(destination, source, size.wrapping_add(31) >> 5, xm1_pipeline_image_stream_dma_completed as *const () as u32) };
-    let mut events = 0;
-    unsafe { xm1_pipeline_image_wait_all(2, &mut events, -1) };
+    unsafe { Awaited::Dma.completion(2) };
 }
 
 unsafe extern "C" {

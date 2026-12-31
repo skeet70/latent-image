@@ -325,14 +325,16 @@ impl std::str::FromStr for ReadFault {
     }
 }
 
-/// Ends the next `times` writes that touch `count` sectors from `first` in the data CRC error interrupt. Each stores its
-/// sectors before `first` and no other.
+/// Ends the next `times` writes that touch `count` sectors from `first` in the data CRC error interrupt, or in no interrupt
+/// at all. Each stores its sectors before `first` and no other.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WriteFault {
     pub first: u32,
     pub count: NonZeroU32,
     pub times: NonZeroU32,
+    #[serde(default)]
+    pub silent: bool,
 }
 
 impl WriteFault {
@@ -349,14 +351,16 @@ impl WriteFault {
 impl std::str::FromStr for WriteFault {
     type Err = String;
 
-    /// `FIRST:COUNT:TIMES`.
+    /// `FIRST:COUNT:TIMES[:silent]`.
     fn from_str(text: &str) -> Result<Self, String> {
-        let refuse = || format!("SD write fault {text} is not FIRST:COUNT:TIMES with COUNT and TIMES from 1");
-        let [first, count, times] = text.split(':').collect::<Vec<_>>().try_into().map_err(|_| refuse())?;
+        let refuse = || format!("SD write fault {text} is not FIRST:COUNT:TIMES[:silent] with COUNT and TIMES from 1");
+        let (range, silent) = text.strip_suffix(":silent").map_or((text, false), |range| (range, true));
+        let [first, count, times] = range.split(':').collect::<Vec<_>>().try_into().map_err(|_| refuse())?;
         Ok(Self {
             first: first.parse().map_err(|_| refuse())?,
             count: count.parse().map_err(|_| refuse())?,
             times: times.parse().map_err(|_| refuse())?,
+            silent,
         })
     }
 }
@@ -880,7 +884,7 @@ impl SdHost {
             }
             self.write_fault = fault.spent_once();
             self.accept(word);
-            return self.fail_after_latency(cx, DATA_CRC);
+            return if fault.silent { Ok(()) } else { self.fail_after_latency(cx, DATA_CRC) };
         }
         if request.command == 18 {
             self.reads += 1;
@@ -1070,7 +1074,7 @@ impl SdHost {
         if let Some(fault) = self.write_fault.filter(|fault| fault.stored(first as u32, 1).is_some()) {
             self.write_fault = fault.spent_once();
             self.write_failed = true;
-            return self.fail_after_latency(cx, DATA_CRC);
+            return if fault.silent { Ok(()) } else { self.fail_after_latency(cx, DATA_CRC) };
         }
         self.card.write_bytes(first * SECTOR as u64, &pio.buffer)?;
         self.counters.accepted_writes = AcceptedWrites(writes);
@@ -2022,6 +2026,23 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_write_fault_raises_nothing_and_the_card_takes_the_next_write() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        rig.host.fail_writes("8:4:1:silent".parse().unwrap());
+        assert_eq!(write_four(&mut rig, 8, 2) & 0x8003, 0);
+        assert_eq!(rig.read(0x32, 2), 0);
+        assert_eq!(held(&rig, 8), [0; 4]);
+        assert_eq!(rig.command(0x0cdb_0000, 0), 3);
+        assert_eq!(write_four(&mut rig, 8, 3), 3);
+        assert_eq!(held(&rig, 8), [3; 4]);
+        rig.host.fail_writes("10:1:1:silent".parse().unwrap());
+        write_by_pio(&mut rig, 8, 4, 3);
+        assert_eq!((rig.read(0x30, 2) & 0x8002, rig.read(0x32, 2)), (0, 0));
+        assert_eq!(held(&rig, 8), [4, 4, 3, 3]);
+    }
+
+    #[test]
     fn a_write_that_fails_in_the_middle_leaves_the_old_sectors_behind_the_fault() {
         let mut rig = Rig::selected();
         rig.write(0x36, 2, 0xffff).unwrap();
@@ -2068,7 +2089,7 @@ mod tests {
 
     #[test]
     fn a_write_fault_needs_a_range_and_a_number_of_times() {
-        for text in ["", "8", "8:1", "8:0:1", "8:1:0", "x:1:1", "8:1:1:1"] {
+        for text in ["", "8", "8:1", "8:0:1", "8:1:0", "x:1:1", "8:1:1:1", "8:1:silent", "8:1:1:loud"] {
             assert!(text.parse::<WriteFault>().is_err(), "{text}");
         }
     }

@@ -53,7 +53,6 @@ filegroup(
 
 xm1_rust_staticlib(
     name = "save-rust-qualify",
-    testonly = True,
     src = "src/qualify.rs",
     crate_name = "xm1_save",
     data = [
@@ -117,6 +116,18 @@ xm1_rust_elf(
     entry = "xm1_save_probe",
     extra_ldflags = ["-Wl,--gc-sections"],
     link_script = "save.ld",
+    rust_staticlib = ":save-rust-qualify",
+)
+
+xm1_rust_elf(
+    name = "save-image",
+    asm_srcs = [
+        "save_image.S",
+        "save_stock.S",
+    ],
+    entry = "xm1_save_facade",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    link_script = "save-image.ld",
     rust_staticlib = ":save-rust-qualify",
 )
 

@@ -94,6 +94,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-video-starts.patch",
     "//build-support:fujimod-rprofile-substitution.patch",
     "//build-support:fujimod-run-faults.patch",
+    "//build-support:fujimod-output-feedback.patch",
     "//build-support:fujimod-timer-upcount.patch",
     "//build-support:fujimod-translation-admission.patch",
     "//build-support:fujimod-unicorn-context-align.patch",

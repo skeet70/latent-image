@@ -30,7 +30,7 @@ completion = publication 0x6defbc "warp_completion"
 
 warpEnginePublications :: [StagePublication]
 warpEnginePublications = [configure,build,program,selectFormat,geometry,filterWrite,initialize,release,cancel,start,completion] ++
-  [publication address name | (address,name) <- [(0x6499d0,"route_request"),(0x649c4c,"route_acquire"),(0x649ddc,"route_release"),(0x64a0bc,"route_resolve"),(0x64a224,"route_apply"),(0x65722c,"driver_allocate"),(0x657384,"driver_find"),(0x65744c,"driver_clear"),(0x64e918,"interrupt_acquire"),(0x64eb20,"interrupt_release"),(0x726c74,"diagnostic_event"),(0x726a38,"diagnostic_trigger"),(0x726b30,"diagnostic_selected"),(0x726a80,"diagnostic_driver_text")]]
+  [publication address name | (address,name) <- [(0x65722c,"driver_allocate"),(0x657384,"driver_find"),(0x65744c,"driver_clear"),(0x64e918,"interrupt_acquire"),(0x64eb20,"interrupt_release"),(0x726c74,"diagnostic_event"),(0x726a38,"diagnostic_trigger"),(0x726b30,"diagnostic_selected"),(0x726a80,"diagnostic_driver_text")]]
   ++ [publication 0x723870 "irq_configure",publication 0x7239a0 "irq_release"]
 
 warpConfigurationFixture :: [Word32]
@@ -53,7 +53,7 @@ diagnosticEventInitial :: [Patch]
 diagnosticEventInitial = [wordsAt 0x40a5b660 [0,0],wordsAt 0x4089ea9c (replicate 80 0xffffffff)]
 
 diagnosticEventCalls :: Word32 -> Word32 -> [Call]
-diagnosticEventCalls category event = [call 0x422e0 [category,event] 0]
+diagnosticEventCalls category event = [call 0x422d8 [category,event] 0]
 
 diagnosticEventEffects :: Word32 -> Word32 -> [Patch]
 diagnosticEventEffects category event = [word (0x40a5b660+(category-1)*4) event | category == 1 || category == 2]
@@ -103,7 +103,7 @@ routeReleaseCalls startupPreservesClock = routeRequestCalls (not startupPreserve
 
 
 warpEngineScenarios :: B.ByteString -> (StagePublication -> Address) -> [StageScenario]
-warpEngineScenarios _ resolve = buildCases ++ programCases ++ configureCases ++ formatCases ++ filterCases ++ releaseCases ++ startCases ++ completionCases ++ driverCases ++ routeCases ++ interruptCases ++ diagnosticCases
+warpEngineScenarios _ resolve = buildCases ++ programCases ++ configureCases ++ formatCases ++ filterCases ++ releaseCases ++ startCases ++ completionCases ++ driverCases ++ interruptCases ++ diagnosticCases
  where
   make name stagePublication args initial final result pointers calls = StageScenario (StageCaseName name) stagePublication args initial final result pointers calls
   c = warpConfigurationFixture
@@ -140,9 +140,6 @@ warpEngineScenarios _ resolve = buildCases ++ programCases ++ configureCases ++ 
     [make ("driver-allocate-error-"++show slot) (pub 0x65722c) [slot,4,output] [wordsAt output [1,2,3,4],word 0x409c2804 42] [word 0x409c2804 42] (Just result) [] [] | (slot,result) <- [(0,0xffffffec),(4,0xffffffe2)]]++
     [make ("driver-find-"++show handle) (pub 0x657384) [handle,4,output,request] [wordsAt output [7,88,9,10],word request sentinel] [word request expected] (Just result) [] [] | (handle,expected,result) <- [(88,1,0),(0,sentinel,0xffffffe2),(99,sentinel,0xffffffe2)]]++
     [make ("driver-clear-"++show slot) (pub 0x65744c) [slot,4,output] [wordsAt output [7,8,9,10]] [wordsAt output expected] (Just result) [] [] | (slot,expected,result) <- [(2,[7,8,0,10],0),(4,[7,8,9,10],0xffffffe2)]]
-  routeCases = [make "route-request-select-level10" (pub 0x6499d0) [0x508,20,10] (routeInitial++[word 0xfff88014 0xabcdef07]) [word (0x409c1e84+5*0xa0+22*4) 10,word (0x409c1e84+5*0xa0+156) 10,word 0xfff88014 0xabcdef00] (Just 0) [] (criticalEnterCalls++[call 0x42574 [] 3,call 0x4257c [3] 0]++criticalLeaveCalls)]++
-    [make ("route-request-invalid-"++show selector++"-"++show slot++"-"++show level) (pub 0x6499d0) [selector,slot,level] routeInitial [] (Just 0xffffffe2) [] (criticalEnterCalls++criticalLeaveCalls) | (selector,slot,level) <- [(0x513,20,10),(0x508,37,10),(0x508,20,12)]]++
-    [make "route-acquire42-clock-mask" (pub 0x649c4c) [42,output] (routeInitial++[word 0xfff88030 0xf]) [word output 1,word 0x409c2804 1,word (0x409c1e30+0x758+42*4) 1,word (0x409c1e30+0x69c+42*4) 1,word 0xfff88030 0x10f] (Just 0) [] (criticalEnterCalls++[call 0x42574 [] 3,call 0x4257c [3] 0]++criticalLeaveCalls)]
   interruptCases = [make "interrupt-acquire-source57" (pub 0x64e918) [57,0x800000,output] interruptInitial [word output 1,word 0x409c2804 1,word (0x940e9c+74*4) 1,word (0x940e9c+(74+128)*4) 57] (Just 0) [] (interruptAcquireCalls 74 13 1 0x800000)]++
     [make "interrupt-acquire-invalid-source" (pub 0x64e918) [123,0x800000,output] interruptInitial (diagnosticEventEffects 2 15) (Just 0xffffffe2) [] (diagnosticEventCalls 2 15)]
   calendar = CalendarFields 26 11 10 12 34 56

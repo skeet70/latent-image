@@ -263,7 +263,7 @@ fourRows rows = B.concat (replicate 4 (B.concat [B.pack row <> B.replicate 8 0xa
 data CopyErrorProtocol = CopyErrorProtocol { copyErrorEffects :: [Patch], copyErrorCalls :: [Call] }
 
 hardwareInitial :: [Patch]
-hardwareInitial = Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 44
+hardwareInitial = Strip.resetEnded : Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 44
 copyPointers :: [(Address, StagePublication)]
 copyPointers = [(Address (0x1575844+27*4),operationComplete),(Address (0x14ce578+27*4),operationComplete)]
 
@@ -282,7 +282,7 @@ copyErrorProtocol image resolve input output = CopyErrorProtocol effects calls
      word 0x157bd08 0, wordsAt 0x96eb9c [1,0,0], wordsAt 0x14ce570 [2,0], word 0x942d8c 4,
      word 0xfff48004 0x24, word 0xfff480c8 1, word 0xfff480c4 0x331] ++ Warp.interruptReleaseEffects 68
   calls = [call 0x42188 [0xe66708] 0] ++ reservedWaitCalls 44 0xffffffff 0 ++ Warp.routeRequestCalls True ++ Warp.routeAcquireCalls ++
-    [Strip.resetCall] ++ Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
+    Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
     [call 0x42188 [0xe66710] 0] ++ currentTaskCalls task ++ [call 0x42634 [0,0] 0] ++ waitCalls task 0x10 0x30 0 ++
-    [Strip.resetCall] ++ Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0,Strip.resetCall] ++
+    Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0] ++
     Warp.routeReleaseCalls False ++ Warp.routeRequestCalls True ++ reservedSignalCalls 44 0 0 ++ [call 0x42188 [0xe66720] 0]

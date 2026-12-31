@@ -41,3 +41,4 @@ entry table_count
 entry write_filtered_directory
 entry write_exif_header
 entry finish
+entry number_taken

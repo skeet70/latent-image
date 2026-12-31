@@ -9,7 +9,7 @@ use super::super::vendor_wireless_network::transport::socket_task::{SocketTaskRu
 use super::super::vendor_wireless_network::transport::TransportTick;
 use super::super::wireless_association::station::StationRuntime;
 use crate::filesystem_catalog::Catalog;
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServiceSelection { SocketSlots, Station }
