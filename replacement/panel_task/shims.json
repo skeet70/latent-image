@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "panel_task-01",
-      "shim": "The task's 13 entries at stock's addresses",
+      "shim": "The task's 22 entries at stock's addresses",
       "kind": "stock-ABI export",
       "other_side": "the display code of `0x6c6d6c` to `0x6d2700` and the menus",
       "owned": "no",

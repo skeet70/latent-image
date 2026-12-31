@@ -157,7 +157,7 @@ pub fn execute(state: &mut DeviceState, step: SequenceStep, runtime: &mut impl D
         SequenceStep::EnableAudio => { runtime.read_colour(); runtime.route(); runtime.audio_output(true); }
         SequenceStep::DisableAudio => { runtime.read_colour(); runtime.route(); runtime.audio_output(false); }
         SequenceStep::ProgramLevel => { runtime.read_colour(); runtime.route(); let outcome = program_level(state, runtime); if outcome == ProgrammingOutcome::Held { return outcome; } runtime.panel_control_write(0x80008000); }
-        SequenceStep::InitializePanel => { program_registers(0, runtime); program(&RESET_TAIL, runtime); runtime.delay(DelayTicks(84)); reset_pin(runtime); if runtime.calibration(CalibrationKey(0xfb2)) != 0 { match runtime.timer_start(DelayTicks(500)) { Ok(token) => { state.timer = TimerToken(token); runtime.timer_store(state.timer); } Err(_) => { runtime.notify_error(); state.timer = TimerToken(0); runtime.timer_store(state.timer); } } } }
+        SequenceStep::InitializePanel => { initialize_registers(runtime); runtime.delay(DelayTicks(84)); reset_pin(runtime); if runtime.calibration(CalibrationKey(0xfb2)) != 0 { match runtime.timer_start(DelayTicks(500)) { Ok(token) => { state.timer = TimerToken(token); runtime.timer_store(state.timer); } Err(_) => { runtime.notify_error(); state.timer = TimerToken(0); runtime.timer_store(state.timer); } } } }
         SequenceStep::StopPanel => { if runtime.calibration(CalibrationKey(0xfb2)) != 0 && state.timer.0 != 0 { runtime.timer_cancel(state.timer.0); state.timer = TimerToken(0); runtime.timer_store(state.timer); } let data = runtime.calibration(CalibrationKey(0xeb6)); let _ = runtime.serial_write(PanelRegister(1), u16::from(data)); runtime.delay(DelayTicks(100)); }
         SequenceStep::Noop => (),
     }
@@ -255,6 +255,8 @@ const RESET_TAIL: [ProgrammingStep; 9] = [
     ProgrammingStep::Delay(ValueSource::Constant(1)),
     ProgrammingStep::Write(PanelRegister(1), ValueSource::Calibration(CalibrationKey(0xeb5))),
 ];
+/// The initial program and the tail.
+pub fn initialize_registers(runtime: &mut impl DeviceRuntime) { program_registers(0, runtime); program(&RESET_TAIL, runtime); }
 /// The initial program from its first wait on, and the tail.
 pub fn reset_pin(runtime: &mut impl DeviceRuntime) { program_registers(1, runtime); program(&RESET_TAIL, runtime); }
 

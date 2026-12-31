@@ -38,29 +38,29 @@ SECTIONS
   .entry_6d293c 0x6d293c : { LONG(0xea000000 | (((xm1_panel_request - 0x6d293c - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d29a0 0x6d29a0 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d29bc 0x6d29bc : { LONG(0xea000000 | (((xm1_panel_set_source - 0x6d29bc - 8) >> 2) & 0xffffff)) } > ENTRIES
-  .entry_6d29ec 0x6d29ec : { LONG(0xe7f0def0) } > ENTRIES
+  .entry_6d29ec 0x6d29ec : { LONG(0xea000000 | (((xm1_panel_source - 0x6d29ec - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2a1c 0x6d2a1c : { LONG(0xea000000 | (((xm1_panel_set_channel - 0x6d2a1c - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2a7c 0x6d2a7c : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2abc 0x6d2abc : { LONG(0xea000000 | (((xm1_panel_set_alternate - 0x6d2abc - 8) >> 2) & 0xffffff)) } > ENTRIES
-  .entry_6d2ae8 0x6d2ae8 : { LONG(0xe7f0def0) } > ENTRIES
+  .entry_6d2ae8 0x6d2ae8 : { LONG(0xea000000 | (((xm1_panel_alternate - 0x6d2ae8 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2b18 0x6d2b18 : { LONG(0xea000000 | (((xm1_panel_set_timing - 0x6d2b18 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2b60 0x6d2b60 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2b90 0x6d2b90 : { LONG(0xea000000 | (((xm1_panel_set_enabled - 0x6d2b90 - 8) >> 2) & 0xffffff)) } > ENTRIES
-  .entry_6d2bbc 0x6d2bbc : { LONG(0xe7f0def0) } > ENTRIES
+  .entry_6d2bbc 0x6d2bbc : { LONG(0xea000000 | (((xm1_panel_enabled - 0x6d2bbc - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2bec 0x6d2bec : { LONG(0xea000000 | (((xm1_panel_configure - 0x6d2bec - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2c90 0x6d2c90 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2d20 0x6d2d20 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2d50 0x6d2d50 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2d80 0x6d2d80 : { LONG(0xea000000 | (((xm1_panel_set_second_flag - 0x6d2d80 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2db0 0x6d2db0 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2de0 0x6d2de0 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2df0 0x6d2df0 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2e00 0x6d2e00 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2e10 0x6d2e10 : { LONG(0xe7f0def0) } > ENTRIES
+  .entry_6d2de0 0x6d2de0 : { LONG(0xea000000 | (((xm1_panel_reset - 0x6d2de0 - 8) >> 2) & 0xffffff)) } > ENTRIES
+  .entry_6d2df0 0x6d2df0 : { LONG(0xea000000 | (((xm1_stock_register_write - 0x6d2df0 - 8) >> 2) & 0xffffff)) } > ENTRIES
+  .entry_6d2e00 0x6d2e00 : { LONG(0xea000000 | (((xm1_panel_accept - 0x6d2e00 - 8) >> 2) & 0xffffff)) } > ENTRIES
+  .entry_6d2e10 0x6d2e10 : { LONG(0xea000000 | (((xm1_panel_accept - 0x6d2e10 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2e24 0x6d2e24 : { LONG(0xea000000 | (((xm1_panel_output_class - 0x6d2e24 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2eb4 0x6d2eb4 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2ee0 0x6d2ee0 : { LONG(0xe7f0def0) } > ENTRIES
-  .entry_6d2f04 0x6d2f04 : { LONG(0xe7f0def0) } > ENTRIES
+  .entry_6d2ee0 0x6d2ee0 : { LONG(0xea000000 | (((xm1_panel_hold_refresh - 0x6d2ee0 - 8) >> 2) & 0xffffff)) } > ENTRIES
+  .entry_6d2f04 0x6d2f04 : { LONG(0xea000000 | (((xm1_panel_allow_refresh - 0x6d2f04 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2f28 0x6d2f28 : { LONG(0xea000000 | (((xm1_panel_set_transition - 0x6d2f28 - 8) >> 2) & 0xffffff)) } > ENTRIES
   .entry_6d2f70 0x6d2f70 : { LONG(0xe7f0def0) } > ENTRIES
   .entry_6d2fa0 0x6d2fa0 : { LONG(0xe7f0def0) } > ENTRIES

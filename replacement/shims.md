@@ -817,7 +817,7 @@ Classification: `reference-only`. [Declarations](panel_task/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The task's 13 entries at stock's addresses | stock-ABI export | the display code of `0x6c6d6c` to `0x6d2700` and the menus | no | their callers are owned | required | unestablished | reference-only: `panel.ld` places a branch at each entry. |
+| The task's 22 entries at stock's addresses | stock-ABI export | the display code of `0x6c6d6c` to `0x6d2700` and the menus | no | their callers are owned | required | unestablished | reference-only: `panel.ld` places a branch at each entry. |
 | The task's block at `0x96bd58` | guest-memory layout view | the journal and the readers of the panel's state | no | the readers use the crate's getters | required | unestablished | reference-only: `Block` has stock's offsets. |
 | Kernel calls, configuration bytes, timers, the register write, the light and the television's switches | trampoline into retained stock | stock's services and drivers | no | the services and drivers are owned | required | unestablished | reference-only: The link script gives the addresses. |
 

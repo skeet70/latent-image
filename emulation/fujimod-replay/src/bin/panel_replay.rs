@@ -14,6 +14,7 @@ const UNIT: [(u32, u32); 2] = [(0x6d28a8, 0x6d3e64), (0x6d3f38, 0x6d4834)];
 const TASK_ENTRY: u32 = 0x6d35e0;
 /// Stock's list builder and its loop for a format without a level.
 const BUILD_LIST: u32 = 0x6d3d24;
+const BUILD_LIST_WORD: u32 = 0xe92d49f8;
 const STUCK: u32 = 0x6d3c20;
 const BLOCK: u32 = 0x96bd58;
 const BLOCK_BYTES: usize = 0x250;
@@ -45,7 +46,7 @@ const PLAIN: [(u32, usize); 9] =
     [(0x723a14, 2), (0x69b9c4, 1), (0x69b7a4, 1), (0x6d3e64, 2), (0x64e860, 2), (0x6cfcac, 1), (0x6ce860, 0), (0x6ce84c, 0), (0x6e4c84, 1)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Entry { Create, Request, Source, Channel, Alternate, Timing, Enabled, Configure, SecondFlag, OutputClass, Transition }
+enum Entry { Create, Request, Source, Channel, Alternate, Timing, Enabled, Configure, SecondFlag, OutputClass, Transition, SourceNow, AlternateNow, EnabledNow, Reset, Write, HoldRefresh, AllowRefresh }
 impl Entry {
     /// Its address, how many arguments it takes and the largest value to try for each.
     fn shape(self) -> (u32, &'static [u32]) {
@@ -61,9 +62,16 @@ impl Entry {
             Self::SecondFlag => (0x6d2d80, &[2]),
             Self::OutputClass => (0x6d2e24, &[]),
             Self::Transition => (0x6d2f28, &[2]),
+            Self::SourceNow => (0x6d29ec, &[]),
+            Self::AlternateNow => (0x6d2ae8, &[]),
+            Self::EnabledNow => (0x6d2bbc, &[]),
+            Self::Reset => (0x6d2de0, &[]),
+            Self::Write => (0x6d2df0, &[86, 256]),
+            Self::HoldRefresh => (0x6d2ee0, &[]),
+            Self::AllowRefresh => (0x6d2f04, &[]),
         }
     }
-    const SETTINGS: [Self; 9] = [Self::Source, Self::Channel, Self::Alternate, Self::Timing, Self::Enabled, Self::Configure, Self::SecondFlag, Self::OutputClass, Self::Transition];
+    const SETTINGS: [Self; 16] = [Self::SourceNow, Self::AlternateNow, Self::EnabledNow, Self::Reset, Self::Write, Self::HoldRefresh, Self::AllowRefresh, Self::Source, Self::Channel, Self::Alternate, Self::Timing, Self::Enabled, Self::Configure, Self::SecondFlag, Self::OutputClass, Self::Transition];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -146,7 +154,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
             return halt(cpu, state, Halt::Waiting);
         }
         STUCK if word(cpu, pc)? == 0xeafffffe => return halt(cpu, state, Halt::Stuck),
-        BUILD_LIST if unbounded(cpu, argument(0)?, argument(1)?)? && word(cpu, pc)? != UNDEFINED => return halt(cpu, state, Halt::Unbounded),
+        BUILD_LIST if word(cpu, pc)? == BUILD_LIST_WORD && unbounded(cpu, argument(0)?, argument(1)?)? => return halt(cpu, state, Halt::Unbounded),
         COMPLETION => { state.effects.push(Effect::Completion); return Ok(()); }
         ERROR => { state.effects.push(Effect::Error); return Ok(()); }
         CURRENT => return answer(0x21),
@@ -247,7 +255,7 @@ impl Guest {
         let exit = self.cpu.run(Run { begin: u64::from(begin), until: None, watchdog_us: 0, instructions: Some(LIMIT) });
         let state = self.state.get_mut();
         if let Some(failure) = state.failure.take() { return Err(failure); }
-        exit.map_err(|error| error.to_string())?;
+        if let Err(error) = exit { return Err(format!("{error} at {:#x}, from {:#x}", get(&*self.cpu, arm::PC)?, get(&*self.cpu, arm::CORE[14])?)); }
         match state.halt { Some(halt) => Ok(halt), None => Err(format!("stops at {:#x}", get(&*self.cpu, arm::PC)?)) }
     }
 
@@ -301,9 +309,11 @@ impl Guest {
         const OUTPUT: u32 = 0x60002000;
         put(&*self.cpu, OUTPUT, &[0])?;
         let (address, _) = entry.shape();
-        let halt = self.call(address, if entry == Entry::OutputClass { &[OUTPUT] } else { arguments })?;
+        let halt = self.call(address, if matches!(entry, Entry::OutputClass | Entry::SourceNow | Entry::AlternateNow | Entry::EnabledNow) { &[OUTPUT] } else { arguments })?;
         if halt == Halt::Returned {
-            let answer = Effect::Answer(entry, get(&*self.cpu, arm::CORE[0])? as i32, word(&*self.cpu, OUTPUT)?);
+            // These three answer nothing that a caller reads.
+            let result = if matches!(entry, Entry::Reset | Entry::HoldRefresh | Entry::AllowRefresh) { 0 } else { get(&*self.cpu, arm::CORE[0])? };
+            let answer = Effect::Answer(entry, result as i32, word(&*self.cpu, OUTPUT)?);
             self.state.get_mut().effects.push(answer);
         }
         Ok(halt)

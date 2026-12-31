@@ -172,11 +172,26 @@ extern "C" fn xm1_panel_configure(format: u32, second: u32, third: u32, fourth: 
 extern "C" fn xm1_panel_set_second_flag(flag: u32) -> i32 { setter(task::set_second_flag(block(), flag)) }
 #[no_mangle]
 extern "C" fn xm1_panel_set_transition(transition: u32) -> i32 { setter(task::set_transition(block(), transition)) }
-#[no_mangle]
-extern "C" fn xm1_panel_output_class(class: *mut u32) -> i32 {
-    if class.is_null() { return -30; }
-    unsafe { *class = task::output_class(block()) };
+/// Stores `value` at `output`; a null pointer is refused.
+fn getter(output: *mut u32, value: u32) -> i32 {
+    if output.is_null() { return -30; }
+    unsafe { *output = value };
     0
 }
+
+#[no_mangle]
+extern "C" fn xm1_panel_output_class(class: *mut u32) -> i32 { getter(class, task::output_class(block())) }
+#[no_mangle]
+extern "C" fn xm1_panel_source(source: *mut u32) -> i32 { getter(source, block().source.get()) }
+#[no_mangle]
+extern "C" fn xm1_panel_alternate(alternate: *mut u32) -> i32 { getter(alternate, block().alternate.get()) }
+#[no_mangle]
+extern "C" fn xm1_panel_enabled(enabled: *mut u32) -> i32 { getter(enabled, block().enabled.get()) }
+#[no_mangle]
+extern "C" fn xm1_panel_reset() { task::reset(block()); }
+#[no_mangle]
+extern "C" fn xm1_panel_hold_refresh() { block().refreshes.set(0); }
+#[no_mangle]
+extern "C" fn xm1_panel_allow_refresh() { block().refreshes.set(1); }
 #[no_mangle]
 extern "C" fn xm1_panel_accept() -> i32 { 0 }

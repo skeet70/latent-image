@@ -4,7 +4,7 @@ use display_scanout::{
     panel::PanelCommand,
     panel_actor::{select_target, PanelMode, SourceClass},
     panel_device::{
-        self, execute, program_level, reset_pin, segments, ActiveTarget, CalibrationKey, ChannelValue, DelayTicks, DeviceRuntime, DeviceState, FeatureValue, FormatCode, OverrideValue,
+        self, execute, initialize_registers, program_level, reset_pin, segments, ActiveTarget, CalibrationKey, ChannelValue, DelayTicks, DeviceRuntime, DeviceState, FeatureValue, FormatCode, OverrideValue,
         PanelLevel, PanelRegister, PhaseCode, ProgrammingOutcome, SequenceStep, TimerToken,
     },
 };
@@ -159,6 +159,9 @@ pub fn signal(block: &Block, event: u32) { if stock::set_flags(event).is_err() {
 
 /// Asks the task for a refresh; the timer calls it.
 pub fn ask_refresh(block: &Block) { if stock::post(operation::REFRESH, &[]).is_err() { report(block); } }
+
+/// Writes the registers again, for the service that shows and changes them.
+pub fn reset(block: &Block) { initialize_registers(&mut Device(block)); }
 
 fn refresh(block: &Block) {
     stock::set_priority(7);
