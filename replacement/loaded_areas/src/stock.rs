@@ -10,7 +10,7 @@ pub(crate) struct Area {
     bytes: u32,
     _unused: u32,
     open: UnsafeCell<u32>,
-    pub(crate) semaphore: u32,
+    _semaphore: u32,
 }
 
 /// A callback that waits for an area, in stock's list at `0x914838`.
@@ -28,20 +28,15 @@ const _: () = assert!(size_of::<Area>() == 24 && size_of::<Waiting>() == 8);
 const FIRST: u32 = 0x110_0000;
 /// The id behind the last row.
 const END: u32 = u32::MAX;
-pub(crate) const FOREVER: u32 = u32::MAX;
 
 unsafe extern "C" {
     static xm1_stock_areas: [Area; 4];
     static xm1_stock_waiting: List;
-    safe fn xm1_stock_take(semaphore: u32, timeout: u32) -> i32;
-    safe fn xm1_stock_give(semaphore: u32) -> i32;
     safe fn xm1_stock_delay(ticks: u32) -> i32;
     safe fn xm1_stock_mask() -> u32;
     fn xm1_stock_unmask(before: u32);
 }
 
-pub(crate) fn take(semaphore: u32, timeout: u32) -> i32 { xm1_stock_take(semaphore, timeout) }
-pub(crate) fn give(semaphore: u32) { xm1_stock_give(semaphore); }
 
 pub(crate) fn delay(ticks: u32) { xm1_stock_delay(ticks); }
 

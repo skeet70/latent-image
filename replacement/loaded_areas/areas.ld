@@ -4,8 +4,6 @@ ENTRY(xm1_areas_start)
 /* Stock reads the table through the address without a cache. */
 xm1_stock_areas = 0x4061c1b0;
 xm1_stock_waiting = 0x914838;
-xm1_stock_take = 0x724b68;
-xm1_stock_give = 0x724c00;
 xm1_stock_delay = 0x69b9c4;
 xm1_stock_mask = 0x7235d8;
 xm1_stock_unmask = 0x7236b0;

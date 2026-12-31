@@ -9,13 +9,11 @@ use stock::{Area, Callback};
 
 /// What stock answers for a closed area without a wait.
 const CLOSED: i32 = -50;
+const FOREVER: u32 = u32::MAX;
 
-/// Takes the areas' semaphores, on which other tasks wait. Zero for the start-up code.
+/// Stock creates its Task 95 here. Zero for the start-up code.
 #[no_mangle]
-extern "C" fn xm1_areas_start() -> i32 {
-    for area in stock::areas() { stock::take(area.semaphore, stock::FOREVER); }
-    0
-}
+extern "C" fn xm1_areas_start() -> i32 { 0 }
 
 /// What the loader reads in one go, and the ticks stock waits for it when it is there already.
 const BLOCK: u32 = 0x2_0000;
@@ -31,7 +29,6 @@ extern "C" fn xm1_areas_load() -> i32 {
         read = blocks;
         for start in area.starts() { start(); }
         area.set_open();
-        stock::give(area.semaphore);
         while let Some(callback) = stock::next_waiting(area) { callback(); }
     }
     0
@@ -39,13 +36,16 @@ extern "C" fn xm1_areas_load() -> i32 {
 
 fn closed(id: u32) -> Option<&'static Area> { stock::areas().find(|area| area.id == id && !area.is_open()) }
 
+/// `timeout` is in ticks. Stock's callers wait on the area's semaphore, which only the task that took it can give back.
 #[no_mangle]
 extern "C" fn xm1_area_ready(id: u32, timeout: u32) -> i32 {
-    let Some(area) = closed(id) else { return 0 };
-    if timeout == 0 { return CLOSED; }
-    let status = stock::take(area.semaphore, timeout);
-    if status == 0 { stock::give(area.semaphore); }
-    status
+    let mut left = timeout;
+    while closed(id).is_some() {
+        if left == 0 { return CLOSED; }
+        if left != FOREVER { left -= 1; }
+        stock::delay(1);
+    }
+    0
 }
 
 #[no_mangle]

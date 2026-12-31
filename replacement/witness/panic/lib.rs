@@ -60,7 +60,7 @@ pub enum Unit {
     /// Task 34, the panel.
     PanelTask = 0x2a,
     /// Image 6's areas.
-    LoadedAreas = 0x2e,
+    LoadedAreas = 0x3f,
     SerialPort = 0x30,
 }
 
