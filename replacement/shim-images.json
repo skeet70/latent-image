@@ -694,7 +694,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
+      "expected_sha256": "94fe023767d935368c2f54bf727cff1959285979978a0dedc84f68ffa71faa2b"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
