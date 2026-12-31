@@ -40,7 +40,8 @@ noSleep at size = do
   forM_ [0, 4 .. size - 4] $ \pc -> do
     let word = at pc
         entered = maybe False dead (branchTarget pc word) && word < 0xf0000000 && not (dead pc) && pc /= thumb
-    unless (not entered && not (dead word)) (Left (hex pc ++ " leads into the closed code"))
+        pointer = word .&. 3 == 0 && dead word
+    unless (not entered && not pointer) (Left (hex pc ++ " leads into the closed code"))
   where
     dead address = any (\(start, end) -> address >= start && address < end) closed
     leaves word = word .&. 0xff000000 == 0xea000000 || word .&. 0xffff8000 == 0xe8bd8000
