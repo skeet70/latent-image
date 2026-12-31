@@ -1,4 +1,4 @@
-use crate::{colour::{self, Weights}, correction::{self, Limited}, corrections::{self, Areas, Bends, ContrastQuestion, Corrections, Mask, Program}, dynamic, evaluation, faces::{self, Face, FACES}, levels::{Grid, Scale, Sum, Table}, light, settings::{Setting, Settings}};
+use crate::{colour::{self, Weights}, correction::{self, Limited}, corrections::{self, Areas, Bends, ContrastQuestion, Corrections, Mask, Program}, dynamic, evaluation, faces::{self, Face, FACES}, levels::{Grid, Scale, Sum, Table}, light, settings::{Setting, Settings}, white_balance};
 use core::{mem::transmute, ptr::read_volatile};
 
 /// The payload in the calculation task's receive buffer: the callback, then the request.
@@ -13,6 +13,7 @@ extern "C" {
     fn xm1_stock_level(value: u32, reference: u32) -> i32;
     fn xm1_stock_long_level(value: u64, reference: u64) -> i32;
     fn xm1_stock_setting(setting: Setting) -> u8;
+    fn xm1_stock_setting_word(setting: Setting) -> u16;
     fn xm1_stock_tone_curve(number: u32, curve: *mut u32);
     fn xm1_stock_profile_level(profile: u32) -> i32;
     fn xm1_stock_sensitivity_class(sensitivity: i32, second: i32) -> u32;
@@ -42,7 +43,7 @@ struct Frame<'a>(&'a evaluation::Request);
 /// The four planes' sums of a cell.
 unsafe fn cell(statistics: u32, cell: usize) -> [u32; 4] { [0, 0x400, 0x800, 0xc00].map(|plane| unsafe { load(statistics + plane + 4 * cell as u32) }) }
 
-fn white_balance(variant: i32) -> Weights {
+fn weights(variant: i32) -> Weights {
     let mut weights = [0; 4];
     unsafe { xm1_stock_white_balance(5, variant as u32, &mut weights) };
     let [green, red, blue, _] = weights;
@@ -56,7 +57,7 @@ impl colour::Stock for Frame<'_> {
         unsafe { xm1_stock_gains(feature, red, blue) };
         gains
     }
-    fn white_balance(&self) -> Weights { white_balance(0) }
+    fn white_balance(&self) -> Weights { weights(0) }
     fn cell_size(&self, pixels: u32) -> u32 { unsafe { xm1_stock_cell_size(pixels) } }
     #[inline(always)]
     fn scaled(&self, sum: u64) -> u64 { unsafe { xm1_stock_scaled(sum) } }
@@ -100,7 +101,7 @@ impl Settings for Reading<'_> {
 impl light::Stock for Reading<'_> {
     #[inline(always)]
     fn cell(&self, at: usize) -> [u32; 4] { unsafe { cell(self.0.statistics, at) } }
-    fn white_balance(&self, variant: i16) -> Weights { white_balance(i32::from(variant)) }
+    fn white_balance(&self, variant: i16) -> Weights { weights(i32::from(variant)) }
     fn tone_curve(&self, number: u8) -> light::ToneCurve {
         let mut curve = 0;
         unsafe { xm1_stock_tone_curve(u32::from(number), &mut curve) };
@@ -121,6 +122,29 @@ pub extern "C" fn xm1_exposure_light_message() {
     let answer = light::read(request, &Reading(request));
     unsafe { xm1_stock_trace(0x1401_0400) };
     if callback != 0 { unsafe { transmute::<usize, extern "C" fn(*const light::Answer)>(callback as usize)(&answer) }; }
+}
+
+struct Measured<'a>(&'a white_balance::Request);
+
+impl Settings for Measured<'_> {
+    fn setting(&self, setting: Setting) -> u8 { unsafe { xm1_stock_setting(setting) } }
+    fn word(&self, setting: Setting) -> u16 { unsafe { xm1_stock_setting_word(setting) } }
+}
+
+impl white_balance::Stock for Measured<'_> {
+    fn amount(&self, plane: white_balance::Plane, cell: u32) -> u32 { unsafe { load(self.0.statistics + 0x400 * plane.0 + 4 * cell) } }
+    fn white_balance(&self, variant: i16) -> Weights { weights(i32::from(variant)) }
+}
+
+/// Stock's handler `0xf49728`.
+#[no_mangle]
+pub extern "C" fn xm1_white_balance_message() {
+    let callback = unsafe { load(PAYLOAD) };
+    let request = unsafe { &*((PAYLOAD + 4) as *const white_balance::Request) };
+    unsafe { xm1_stock_trace(0x401_0300) };
+    let answer = white_balance::measure(request, &Measured(request));
+    unsafe { xm1_stock_trace(0x1401_0300) };
+    if callback != 0 { unsafe { transmute::<usize, extern "C" fn(*const white_balance::Answer)>(callback as usize)(&answer) }; }
 }
 
 /// What stock's scale leaves out of an amount's level.

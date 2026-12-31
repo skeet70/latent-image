@@ -7,7 +7,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_exposure_messages",
-    data = ["src/colour.rs", "src/correction.rs", "src/corrections.rs", "src/dynamic.rs", "src/evaluation.rs", "src/faces.rs", "src/levels.rs", "src/light.rs", "src/settings.rs", "src/stock.rs"],
+    data = ["src/colour.rs", "src/correction.rs", "src/corrections.rs", "src/dynamic.rs", "src/evaluation.rs", "src/faces.rs", "src/levels.rs", "src/light.rs", "src/settings.rs", "src/stock.rs", "src/white_balance.rs"],
     out = "arm/libxm1_exposure_messages.rlib",
 )
 
@@ -46,6 +46,15 @@ xm1_rust_elf(
     entry = "xm1_exposure_correction_message",
     link_script = "correction.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--enable-non-contiguous-regions"],
+    link_map = True,
+)
+
+xm1_rust_elf(
+    name = "white-balance-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_white_balance_message",
+    link_script = "white-balance.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
     link_map = True,
 )
 

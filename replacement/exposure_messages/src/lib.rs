@@ -12,3 +12,4 @@ mod levels;
 mod light;
 mod settings;
 mod stock;
+mod white_balance;

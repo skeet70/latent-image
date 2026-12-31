@@ -28,6 +28,7 @@ module Replacement.RootTask.InPlace
   , captureFloor
   , exposureEvaluation
   , exposureLight
+  , whiteBalance
   , exposureCorrection
   , frameMeasurement
   , frameEvaluation
@@ -254,6 +255,10 @@ exposureEvaluation = bare {unitImage = Image5, unitCode = [(0xf496b0, 0xf496d4),
 -- | Message 0x3c11 (`//replacement/exposure_messages:light-image`).
 exposureLight :: Unit
 exposureLight = bare {unitImage = Image5, unitCode = [(0xf49614, 0xf49668), (0xfe765c, 0xfe7f3c)], unitEntries = [0xf49614]}
+
+-- | Message 0x3c0f (`//replacement/exposure_messages:white-balance-image`).
+whiteBalance :: Unit
+whiteBalance = bare {unitImage = Image5, unitCode = [(0xf49728, 0xf4977c), (0xfe7300, 0xfe765c)], unitEntries = [0xf49728]}
 
 -- | Message 0x3c01 (`//replacement/exposure_messages:correction-image`). Message 0x3d01 calls its other entries.
 exposureCorrection :: Unit
