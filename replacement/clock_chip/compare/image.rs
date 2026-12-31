@@ -9,7 +9,7 @@ use stock_compare::{Fault, PlacedCheck, Random, Requests, Stock};
 
 type Case = stock_compare::Case<Fault>;
 
-const CHECKS: [PlacedCheck<Fault>; 10] = [
+const CHECKS: [PlacedCheck<Fault>; 11] = [
     ("field", field_check, 5000),
     ("write", write_check, 3000),
     ("refused", refused_check, 2000),
@@ -17,6 +17,8 @@ const CHECKS: [PlacedCheck<Fault>; 10] = [
     ("kind", kind_check, 20_000),
     ("date", date_check, 20_000),
     ("set", set_check, 3000),
+    // Of the link that sets the clock, instead of `set`.
+    ("clock", clock_check, 0),
     ("off", off_check, 500),
     ("ports", ports_check, 500),
     ("answers", answers_check, 200),
@@ -159,6 +161,15 @@ fn set_check(random: &mut Random, stock: &Stock, owned: &Stock) -> Case {
     stock.take_writes();
     let untouched = owned.take_writes().is_empty() && link::registers(owned) == before;
     Case { input: format!("{date:?}"), owned: owned_answer.map(|answer| vec![vec![answer, untouched.into()]]), stock: stock_answer.map(|answer| vec![vec![answer, 1]]) }
+}
+
+fn clock_check(random: &mut Random, stock: &Stock, owned: &Stock) -> Case {
+    chip(random, [stock, owned]);
+    let date = [random.below(51), random.below(14), random.below(33), random.below(24), random.below(60), random.below(60)].map(|part| part as u8);
+    both(format!("{date:?}"), stock, owned, |machine| {
+        machine.write(RESULT, &date);
+        machine.call(0x006a_5ed0, &[RESULT])
+    })
 }
 
 /// The sleep's announcement, the switch-off's, then the ports and the power hold.

@@ -63,6 +63,30 @@ xm1_rust_elf(
     link_map = True,
 )
 
+# The camera's clock is set only by this link.
+xm1_rust_staticlib(
+    name = "in-place-sets-clock-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_clock_chip_image",
+    data = ["image/stock.rs"],
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "--cfg", "sets_clock"],
+    rlib_deps = {
+        "bounded_wait": "//replacement/bounded_wait:arm",
+        "xm1_clock_chip": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-sets-clock-image",
+    rust_staticlib = ":in-place-sets-clock-rust",
+    entry = "xm1_clock_chip_start_kind",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
 stock_compare(
     name = "clock-chip-image-compare",
     crate = "src/lib.rs",

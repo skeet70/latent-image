@@ -378,6 +378,34 @@
       "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
     },
     {
+      "id": "//replacement/clock_chip:in-place-sets-clock-image",
+      "elf": "replacement/clock_chip/in-place-sets-clock-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_state",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "2abd067820affa2205bf5d8bbe700c92573cbf484c01a09e2e67f226b26d2551"
+    },
+    {
       "id": "//replacement/clocks:in-place-image",
       "elf": "replacement/clocks/in-place-image.elf",
       "units": [
@@ -1085,6 +1113,20 @@
         "xm1_kernel_cache"
       ],
       "expected_sha256": "de6da2ed2024f77acbe97221d9bb47a0625f16fa901e2b093325b47853317dfb"
+    },
+    {
+      "id": "//replacement/key_sounds:in-place-image",
+      "elf": "replacement/key_sounds/in-place-image.elf",
+      "units": [
+        "key_sounds"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/key_sounds/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "999e0128a3183d95e8996ff456622c87d6bff28a85af25b5a0899bbe4786ca5a"
     },
     {
       "id": "//replacement/lamps:in-place-image",

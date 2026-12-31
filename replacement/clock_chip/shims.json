@@ -41,6 +41,36 @@
           ],
           "contract": "replacement/clock_chip/in-place.ld",
           "requirement": "The entries stock callers branch to, with stock's arguments and results."
+        },
+        {
+          "image": "//replacement/clock_chip:in-place-sets-clock-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_clock_chip_acknowledge_start",
+            "xm1_clock_chip_acknowledged",
+            "xm1_clock_chip_announce_off",
+            "xm1_clock_chip_announce_sleep",
+            "xm1_clock_chip_announced",
+            "xm1_clock_chip_answers",
+            "xm1_clock_chip_bus_done_0",
+            "xm1_clock_chip_bus_done_1",
+            "xm1_clock_chip_configure_ports",
+            "xm1_clock_chip_date_part",
+            "xm1_clock_chip_guard_return",
+            "xm1_clock_chip_kind",
+            "xm1_clock_chip_read",
+            "xm1_clock_chip_release_ports",
+            "xm1_clock_chip_set_date",
+            "xm1_clock_chip_set_functions",
+            "xm1_clock_chip_sleep_announced",
+            "xm1_clock_chip_start_kind",
+            "xm1_clock_chip_switch_off",
+            "xm1_clock_chip_wait_bus_0",
+            "xm1_clock_chip_wait_bus_1",
+            "xm1_clock_chip_write"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments and results."
         }
       ],
       "predicates": {
@@ -72,6 +102,21 @@
           ],
           "contract": "replacement/clock_chip/in-place.ld",
           "requirement": "The serial port's seven entries at their stock addresses, whichever bodies the image holds there."
+        },
+        {
+          "image": "//replacement/clock_chip:in-place-sets-clock-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clock_chip_serial_close",
+            "xm1_clock_chip_serial_open",
+            "xm1_clock_chip_serial_receive",
+            "xm1_clock_chip_serial_send",
+            "xm1_clock_chip_serial_start",
+            "xm1_clock_chip_serial_status",
+            "xm1_clock_chip_serial_stop"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The serial port's seven entries at their stock addresses, whichever bodies the image holds there."
         }
       ],
       "predicates": {
@@ -91,6 +136,20 @@
       "evidence": [
         {
           "image": "//replacement/clock_chip:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clock_chip_configuration",
+            "xm1_clock_chip_guarded_write",
+            "xm1_clock_chip_mask",
+            "xm1_clock_chip_state",
+            "xm1_clock_chip_unmask",
+            "xm1_clock_chip_yield"
+          ],
+          "contract": "replacement/clock_chip/in-place.ld",
+          "requirement": "The five at their stock entries. The write goes through the persistence guard."
+        },
+        {
+          "image": "//replacement/clock_chip:in-place-sets-clock-image",
           "kind": "retained-import",
           "symbols": [
             "xm1_clock_chip_configuration",

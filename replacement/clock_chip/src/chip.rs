@@ -200,12 +200,17 @@ impl<L: Link> Chip<L> {
 
     /// Stock `0x6a5ed0`. After a failure the counter may stand still; [`Self::clock`] then says so.
     pub fn set_clock(&mut self, counter: Counter) -> Result<(), Silent> {
-        self.write(Address::Running as u8, 0)?;
-        for (address, byte) in SECONDS.into_iter().zip(counter.seconds().to_le_bytes()) {
-            self.write(address as u8, byte)?;
-        }
-        self.write(Address::Running as u8, 1)?;
-        self.write(Address::AfterSetting as u8, 0)
+        let [first, second, third, fourth] = counter.seconds().to_le_bytes();
+        let writes = [
+            (Address::Running, 0),
+            (Address::Seconds0, first),
+            (Address::Seconds1, second),
+            (Address::Seconds2, third),
+            (Address::Seconds3, fourth),
+            (Address::Running, 1),
+            (Address::AfterSetting, 0),
+        ];
+        writes.into_iter().try_for_each(|(address, value)| self.write(address as u8, value))
     }
 
     /// One reading, which a tick between two of its bytes spoils.

@@ -1068,6 +1068,8 @@ bazel-bin/replacement/hdmi/hdmi-image-compare-bin private-data/sessions/20261025
 
 `clock-chip-compare` runs stock's functions in Unicorn and compares results and every request to the serial port in its order. The arguments are those of `player-compare`. `clock-chip-image-compare` runs the linked image beside stock and takes its ELF as the second argument.
 
+`:in-place-sets-clock-image` is the same link with one difference: a date set in the menu reaches the chip, with stock's seven writes and past the persistence guard. The stage step is `cold-clock-chip-sets-date`, over an image with the first link. It changes the camera's clock and belongs in no image without the owner's go.
+
 ```sh
 devenv shell -- host-build build //replacement/clock_chip:all
 bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
@@ -1081,6 +1083,15 @@ bazel-bin/replacement/clock_chip/clock-chip-image-compare-bin private-data/sessi
 ```sh
 devenv shell -- host-build build //replacement/lamps:all
 bazel-bin/replacement/lamps/lamps-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/lamps/in-place-image.elf 7
+```
+
+## Key sounds
+
+`replacement/key_sounds:in-place-image` answers the UI's request for the sound of a key or another operation at once and plays none, over stock's `0x6e62a0` and `0x6eaf90`; the stage step is `cold-key-sounds`. The sound of clips does not pass it. `key-sounds-image-compare` checks the answer against stock's.
+
+```sh
+devenv shell -- host-build build //replacement/key_sounds:all
+bazel-bin/replacement/key_sounds/key-sounds-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/key_sounds/in-place-image.elf 7
 ```
 
 ## Calendar

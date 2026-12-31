@@ -15,6 +15,8 @@ const TRANSFER_TICKS: u32 = 2;
 const BOOT_PINS: u32 = 0x400a_0000;
 const BOOT_STATUS: u32 = 0x400a_00c0;
 const UNKNOWN_DATE: i32 = -255;
+#[cfg(sets_clock)]
+const NOT_SET: i32 = -255;
 
 extern "C" {
     static mut xm1_clock_chip_state: State;
@@ -30,6 +32,7 @@ extern "C" {
     fn xm1_clock_chip_unmask(saved: u32);
     fn xm1_clock_chip_yield(ticks: u32);
     /// `0x6a59b8`, whose first word is the persistence guard's.
+    #[cfg(not(sets_clock))]
     fn xm1_clock_chip_guarded_write(field: u32, value: u32, keep: u32) -> i32;
     fn xm1_clock_chip_acknowledge_start();
 }
@@ -149,6 +152,15 @@ fn date(counter: Counter) -> DateTime { counter.into() }
 #[no_mangle]
 unsafe extern "C" fn xm1_clock_chip_set_date(date: *const [u8; 6]) -> i32 {
     let Some(counter) = counter(unsafe { &*date }) else { return UNKNOWN_DATE };
+    set(counter)
+}
+
+/// Not through the guard, which goes on refusing these writes to stock.
+#[cfg(sets_clock)]
+fn set(counter: Counter) -> i32 { chip().set_clock(counter).map_or(NOT_SET, |()| 0) }
+/// The guard refuses them.
+#[cfg(not(sets_clock))]
+fn set(counter: Counter) -> i32 {
     let [first, second, third, fourth] = counter.seconds().to_le_bytes();
     for (field, value) in [(13, 0), (9, first), (10, second), (11, third), (12, fourth), (13, 1), (14, 0)] {
         unsafe { xm1_clock_chip_guarded_write(field, value.into(), 0) };

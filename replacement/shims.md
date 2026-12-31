@@ -22,6 +22,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/calibration_liveview:calibration-liveview` | Production | calibration_liveview | 5 | reported |
 | `//replacement/capture:capture-candidate` | Production | capture | 4 | reported |
 | `//replacement/clock_chip:in-place-image` | Production | clock_chip | 3 | reported |
+| `//replacement/clock_chip:in-place-sets-clock-image` | Production | clock_chip | 3 | reported |
 | `//replacement/clocks:in-place-image` | Production | clocks | 3 | reported |
 | `//replacement/card_host:card-read-image` | Production | card_host | 2 | reported |
 | `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 | reported |
@@ -45,6 +46,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/input_driver:in-place-image` | Production | input_driver | 3 | reported |
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
 | `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
+| `//replacement/key_sounds:in-place-image` | Production | key_sounds | 1 | reported |
 | `//replacement/lamps:in-place-image` | Production | lamps | 2 | reported |
 | `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 | reported |
 | `//replacement/loader_orchestration:loader-a-orchestration-image` | Production | loader_orchestration | 3 | reported |
@@ -393,9 +395,9 @@ Classification: `linked`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, calendar, settings, sleep, lamp and flash code, the owned key driver, and the persistence guard's return | partly | every caller uses the crate's typed interface | required | unestablished | `//replacement/clock_chip:in-place-image` (Export, 22 symbols, 0 definite references) |
-| The serial entries in `image/stock.rs` | trampoline into retained stock | serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c | partly | the driver links the serial port's crate | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 7 symbols, 0 definite references) |
-| The configuration, interrupt mask, yield and guarded write in `image/stock.rs` | trampoline into retained stock | configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8, the driver's state 0x89f814 | partly | the settings and kernel crates are linked, and the guard's rows are the crate's own `PowerWrite` | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 6 symbols, 0 definite references) |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, calendar, settings, sleep, lamp and flash code, the owned key driver, and the persistence guard's return | partly | every caller uses the crate's typed interface | required | unestablished | `//replacement/clock_chip:in-place-image` (Export, 22 symbols, 0 definite references); `//replacement/clock_chip:in-place-sets-clock-image` (Export, 22 symbols, 0 definite references) |
+| The serial entries in `image/stock.rs` | trampoline into retained stock | serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc, 0x64c4e0, 0x64d1f0, 0x64d29c | partly | the driver links the serial port's crate | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 7 symbols, 0 definite references); `//replacement/clock_chip:in-place-sets-clock-image` (Import, 7 symbols, 0 definite references) |
+| The configuration, interrupt mask, yield and guarded write in `image/stock.rs` | trampoline into retained stock | configuration 0x69f8fc, mask 0x42574, unmask 0x4257c, yield 0x723ce8, guarded write 0x6a59b8, the driver's state 0x89f814 | partly | the settings and kernel crates are linked, and the guard's rows are the crate's own `PowerWrite` | required | unestablished | `//replacement/clock_chip:in-place-image` (Import, 6 symbols, 0 definite references); `//replacement/clock_chip:in-place-sets-clock-image` (Import, 6 symbols, 0 definite references) |
 
 ## clocks
 
@@ -729,6 +731,16 @@ Classification: `linked`. [Declarations](kernel_install/shims.json).
 | `xm1_kernel_install` and `xm1_kernel_install_entry` in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock phase entry and installer callers | no | the phase entry and installer callers are owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_kernel_cache` retained service | trampoline into retained stock | the stock cache-maintenance helper | no | cache maintenance is owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
+
+## key_sounds
+
+The answer to a request for an operation's sound, over stock's request.
+
+Classification: `linked`. [Declarations](key_sounds/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entry in `src/lib.rs`, at its stock address by `in-place.ld` | stock-ABI export | stock's UI at 0xdb50a8 | partly | the owned UI asks for no sound | required | unestablished | `//replacement/key_sounds:in-place-image` (Export, 1 symbols, 0 definite references) |
 
 ## lamps
 
