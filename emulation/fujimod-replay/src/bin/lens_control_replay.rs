@@ -1,0 +1,730 @@
+//! Runs what moves the lens beside stock's: the drives, their ends and the readings after them.
+//! A RAM capture of a camera with a lens gives that lens's tables and the settings. The lens's answers are the case's.
+use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Model, Run, arm};
+use fujimod_emulator_cpu_unicorn::Library;
+use fujimod_replay::{files::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
+use serde::Serialize;
+use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::PathBuf, process::ExitCode};
+
+type Result<T, E = String> = std::result::Result<T, E>;
+const USAGE: &str = "lens-control-replay IMAGE4 ELF CAPTURE OUTPUT_JSON";
+
+const IMAGE4: u32 = 0x61c400;
+const OWNED: (u32, u32) = (0x769e84, 0x76ceb4);
+const RAM_BYTES: usize = 0x1000000;
+const END: u32 = 0x60000000;
+/// Guest code that hands the lens's answers to a waiting task.
+const WAITER: u32 = END + 0x100;
+const NEXT: u32 = END + 0x200;
+const CHECK: u32 = END + 0x204;
+const ASKER: u32 = END + 0x208;
+const STACK: u32 = 0x60010000;
+const DATA: u32 = 0x60012000;
+const ENDS: u32 = 0x60013000;
+const RETURN: u32 = 0xe12fff1e;
+const BANK_POINTER: u32 = 0x96ca50;
+const BANK_BYTES: usize = 0x430000;
+
+const RUNTIME: u32 = 0x942ab0;
+const ANSWERS: u32 = 0x95b304;
+const MOVEMENTS: u32 = 0x9160c8;
+const PLACE: u32 = RUNTIME + 0xd4;
+const FOCUS_MOVES: u32 = RUNTIME + 0xe0;
+const DEADLINE: u32 = 0x40b20fc4;
+const TICK: u32 = 0x400c0800;
+const APERTURE_KIND: u32 = 0x829d10;
+const RATE_SHIFT: u32 = 0x3e162f;
+const STOP_CLASS: u32 = 0x3e2740;
+const STOP_COUNT: u32 = 0x3e0f82;
+/// The tables of the travel, a halfword for each place of the zoom.
+const LOW_ENDS: [u32; 4] = [0x3e0317, 0x3e0704, 0x3e07e2, 0x3e07f7];
+const HIGH_ENDS: [u32; 4] = [0x3e0572, 0x3e063b, 0x3e07cd, 0x3e0572];
+const MARGINS: [u32; 4] = [0x3e0b40, 0x3e0c09, 0x3e0cd2, 0x3e0d9b];
+const TABLES: (u32, usize) = (0x3e0300, 0xc90);
+/// The number of the zoom's places, 1 for a lens without a zoom.
+const ZOOM_COUNT: u32 = 0x3e0f80;
+/// Bytes 2 and 3 are the lens's version.
+const VERSION: u32 = 0x93c5a4;
+/// Byte 1 is not 0 for a lens that is asked which of its tables counts.
+const CONTEXT: u32 = 0x93adf0;
+
+const MASK: u32 = 0x42574;
+const UNMASK: u32 = 0x4257c;
+const TIMER_START: u32 = 0x69b328;
+const TIMER_CANCEL: u32 = 0x69b7a4;
+const HOLD_PIN: u32 = 0x6b8194;
+const AWAIT_EDGE: u32 = 0x6b8284;
+const PHASE: u32 = 0x6c5b44;
+const WATCH: u32 = 0x6c5b54;
+const UNWATCH: u32 = 0x6c5bd8;
+const CURRENT_TASK: u32 = 0x723cb8;
+const WAIT: u32 = 0x7243a8;
+const NOTIFY: u32 = 0x724558;
+const FORGET: u32 = 0x724638;
+const SEND: u32 = 0x72503c;
+const LOG: u32 = 0x726658;
+const ASK_PLACE: u32 = 0x744388;
+const ASK_APERTURE: u32 = 0x7443e4;
+const ASK_SWITCHES: u32 = 0x7448d0;
+const ASK_ZOOM: u32 = 0x744c48;
+const ASK_UNKNOWN: u32 = 0x744c6c;
+const ASK_IRIS: u32 = 0x744c90;
+const REST: u32 = 0x744cb4;
+const TRAVEL: u32 = 0x74b05c;
+const FOCUS_CONTEXT: u32 = 0x746054;
+const ZOOM_INDEX: u32 = 0x76d9c8;
+/// Stock keeps other tasks out here while it copies.
+const COPYING: [u32; 2] = [0x7235d8, 0x7236b0];
+const SERVICES: [u32; 28] = [COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM,
+    ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154];
+
+const FOCUS_BY: u32 = 0x76cbf0;
+const FOCUS_AT_RATE: u32 = 0x76b564;
+const APERTURE_TO: u32 = 0x76c51c;
+const BEGIN: u32 = 0x76b2d8;
+/// Entries that need no argument.
+const PLAIN: [u32; 37] = [0x76a1d8, 0x76a1ec, 0x76a20c, 0x76a224, 0x76a244, 0x76a258, 0x76a270, 0x76a290, 0x76a2b0, 0x76a2c8, 0x76a2dc, 0x76a2f8, 0x76a310, 0x76a328, 0x76a3d8, 0x76a42c, 0x76a490, 0x76a4a8,
+    0x76a768, 0x76aab8, 0x76af94, 0x76b00c, 0x76b45c, 0x76b494, 0x76b4b4, 0x76b50c, 0x76b8b4, 0x76b9ac, 0x76b9f8, 0x76be84, 0x76bfb0, 0x76c188, 0x76c328, 0x76c338, 0x76c39c, 0x76a5fc, 0x76c318];
+const READINGS: [u32; 6] = [0x76be84, 0x76be84, 0x76bfb0, 0x76c188, 0x76c39c, 0x76a42c];
+/// Entries whose result stock leaves to chance.
+const NOTHING: [u32; 13] = [0x76a1d8, 0x76a244, 0x76a2c8, 0x76a3d8, 0x76a42c, 0x76aab8, 0x76b00c, 0x76b2d8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c338];
+/// Requests stock can make and the camera never does. Ours only calls the asker back.
+const REFUSED: [u32; 2] = [0x76c8f4, 0x76ca68];
+
+struct Random(u64);
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+    }
+    fn below(&mut self, count: u64) -> u32 { (self.next() % count) as u32 }
+    fn one_in(&mut self, count: u64) -> bool { self.below(count) == 0 }
+    fn pick(&mut self, from: &[u32]) -> u32 { from[self.below(from.len() as u64) as usize] }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+enum Effect {
+    /// Whether the message gives a function for the answer, then the commands.
+    Post { task: u32, request: u16, sender: u8, asks: bool, commands: Vec<u32> },
+    Ask(u32, [u32; 3]),
+    HoldPin(u32),
+    AwaitRelease(bool),
+    WatchAperture(bool),
+    WatchOther(Vec<u32>),
+    WaitAtRest(u32),
+    AskerCalled,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+enum Own { TimerStarted(u32), TimerCancelled, Drive(u32) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Step { Call { entry: u32, arguments: [u32; 8] }, Released, AtRest, IrisChanged, Late }
+/// What the lens says to the readings of one step, and which of its answers fails.
+#[derive(Clone, Debug, Serialize)]
+struct Lens { phase: u32, unknown: [u32; 3], zoom: [u32; 2], place: u32, aperture: [u32; 2], switches: [u32; 3], failing: Option<usize>, at_rest: u32, ticks: u32 }
+#[derive(Clone, Debug, Serialize)]
+struct Case { tick: u32, words: Vec<(u32, u32)>, settings: Vec<(u32, u8)>, steps: Vec<(Step, Lens)> }
+
+#[derive(Clone, Copy, Debug)]
+struct Pending { callback: u32, status: u32, value: Answer }
+#[derive(Clone, Copy, Debug)]
+enum Answer { None, Word(u32), Words([u32; 3]) }
+
+#[derive(Default)]
+struct State {
+    lens: Option<Lens>,
+    answered: usize,
+    pending: VecDeque<Pending>,
+    events: u32,
+    pin: u32,
+    poll: u32,
+    iris: u32,
+    /// The pin is free already when a movement waits for it.
+    released: bool,
+    /// The link answers nothing.
+    silent: bool,
+    timers: BTreeMap<u32, u32>,
+    next_timer: u32,
+    effects: Vec<Effect>,
+    own: Vec<Own>,
+    masked: bool,
+    finished: bool,
+    executed: BTreeSet<u32>,
+    failure: Option<String>,
+}
+struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
+/// The CPU drops first: its hooks point into the other fields.
+struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _context: Box<Context>, bank: u32, image: Vec<(u32, Vec<u32>)> }
+
+unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State) {
+    let context = unsafe { &*data.cast::<Context>() };
+    unsafe { (&*context.cpu, &mut *(*context.state).get()) }
+}
+unsafe fn trace(address: u64, _: u32, data: *mut c_void) { unsafe { parts(data) }.1.executed.insert(address as u32); }
+unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
+    let (cpu, state) = unsafe { parts(data) };
+    if let Err(error) = serve(cpu, state, address as u32) { state.failure.get_or_insert(error); let _ = cpu.stop(); }
+}
+
+fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
+    let argument = |index: usize| get(cpu, arm::CORE[index]);
+    let answer = |value: u32| set(cpu, arm::CORE[0], value);
+    let lens = state.lens.clone().ok_or("no lens")?;
+    let later = |state: &mut State, callback: u32, value: Answer| {
+        if state.silent { return; }
+        let status = u32::from(lens.failing == Some(state.answered));
+        state.answered += 1;
+        state.pending.push_back(Pending { callback, status, value });
+    };
+    match at {
+        END => { state.finished = true; cpu.stop() }
+        MASK => { state.masked = true; answer(0x13) }
+        UNMASK => if std::mem::take(&mut state.masked) { Ok(()) } else { Err("changes the deadline with interrupts on".into()) },
+        LOG | 0x7235d8 | 0x7236b0 => Ok(()),
+        0x742154 => cpu.write_memory(u64::from(argument(0)?), &vec![argument(1)? as u8; argument(2)? as usize]),
+        CURRENT_TASK => answer(0x32),
+        PHASE => answer(lens.phase),
+        FORGET => { state.events = 0; answer(0) }
+        NOTIFY => {
+            if argument(0)? != 0x32 { return Err("wakes another task".into()); }
+            state.events |= argument(1)?;
+            answer(0)
+        }
+        NEXT => {
+            let pending = state.pending.pop_front().ok_or("waits for what nothing brings")?;
+            let value = match pending.value { Answer::Word(word) => word, _ => DATA };
+            if let Answer::Words(data) = pending.value { put(cpu, DATA, &data)?; }
+            for (register, value) in [(0, pending.status), (1, value), (12, pending.callback)] { set(cpu, arm::CORE[register], value)?; }
+            Ok(())
+        }
+        CHECK => {
+            let (bits, seen) = (argument(0)?, argument(1)?);
+            let there = state.events & bits;
+            if state.silent && there == 0 {
+                if argument(2)? != 5000 { return Err("waits for another time".into()); }
+                set(cpu, arm::CORE[12], 1)?;
+                return answer(1);
+            }
+            if there != 0 && seen != 0 { put(cpu, seen, &[there])?; }
+            set(cpu, arm::CORE[12], there)?;
+            answer(0)
+        }
+        ASKER => { state.effects.push(Effect::AskerCalled); Ok(()) }
+        HOLD_PIN => { state.effects.push(Effect::HoldPin(argument(0)?)); Ok(()) }
+        AWAIT_EDGE => {
+            if argument(0)? != 1 { return Err("waits for the other edge".into()); }
+            state.pin = argument(1)?;
+            state.effects.push(Effect::AwaitRelease(state.pin != 0));
+            // The service then runs the function itself, and the caller's return address is still in place.
+            if state.pin != 0 && std::mem::take(&mut state.released) { set(cpu, arm::CORE[15], std::mem::take(&mut state.pin))?; }
+            answer(0)
+        }
+        WATCH => {
+            let given = [argument(0)?, argument(1)?, argument(2)?];
+            if given == [2, 10, 1] { state.poll = argument(3)?; state.effects.push(Effect::WatchAperture(true)); } else { if given[0] == 31 { state.iris = argument(3)?; } state.effects.push(Effect::WatchOther(given.to_vec())); }
+            answer(0)
+        }
+        UNWATCH => {
+            if argument(0)? == 2 { state.poll = 0; state.effects.push(Effect::WatchAperture(false)); } else { state.effects.push(Effect::WatchOther(vec![argument(0)?])); }
+            answer(0)
+        }
+        TIMER_START => {
+            let (ticks, repeats, callback, handle) = (argument(0)?, argument(1)?, argument(2)?, argument(3)?);
+            if repeats != 0 { return Err("a repeating timer".into()); }
+            state.next_timer += 1;
+            state.timers.insert(state.next_timer, callback);
+            state.own.push(Own::TimerStarted(ticks));
+            put(cpu, handle, &[state.next_timer])?;
+            answer(0)
+        }
+        TIMER_CANCEL => {
+            let handle = argument(0)?;
+            state.timers.remove(&handle).ok_or("cancels no timer")?;
+            state.own.push(Own::TimerCancelled);
+            answer(0)
+        }
+        REST => { state.effects.push(Effect::WaitAtRest(argument(0)?)); answer(lens.at_rest) }
+        ASK_UNKNOWN => { state.effects.push(Effect::Ask(at, [0; 3])); later(state, argument(0)?, Answer::Words(lens.unknown)); Ok(()) }
+        ASK_ZOOM => { state.effects.push(Effect::Ask(at, [0; 3])); later(state, argument(0)?, Answer::Words([lens.zoom[0], lens.zoom[1], 0])); Ok(()) }
+        ASK_SWITCHES => { state.effects.push(Effect::Ask(at, [0; 3])); later(state, argument(0)?, Answer::Words(lens.switches)); Ok(()) }
+        ASK_IRIS => { state.effects.push(Effect::Ask(at, [0; 3])); later(state, argument(0)?, Answer::None); Ok(()) }
+        ASK_PLACE | ASK_APERTURE => {
+            state.effects.push(Effect::Ask(at, [argument(1)? & 0xff, argument(2)? & 0xff, argument(3)? & 0xff]));
+            later(state, argument(0)?, if at == ASK_PLACE { Answer::Word(lens.place) } else { Answer::Words([lens.aperture[0], lens.aperture[1], 0]) });
+            Ok(())
+        }
+        SEND => {
+            let header = words(cpu, argument(1)?, 12)?;
+            let request = header[0] as u16;
+            let (asks, commands) = if header[1] == 0x30 {
+                let payload = words(cpu, header[2], 0x30)?;
+                if payload[0] != 0 { later(state, payload[0], Answer::Words([0; 3])); }
+                let count = payload[11] & 0xff;
+                if count > 10 { return Err(format!("{count} commands")); }
+                (payload[0] != 0, payload[1..=count as usize].to_vec())
+            } else if header[1] == 0 { (false, Vec::new()) } else { return Err(format!("posts {header:x?}")) };
+            if drives(request).is_some() { state.own.push(Own::Drive(words(cpu, DEADLINE, 4)?[0])); }
+            state.effects.push(Effect::Post { task: argument(0)?, request, sender: (header[0] >> 16) as u8, asks, commands });
+            answer(0)
+        }
+        _ => Err(format!("no service at {at:#x}")),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Mutation { address: u32, word: u32 }
+/// What one step leaves: the result where stock gives one, the effects, the lens's state and its last answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Outcome { result: Option<u32>, effects: Vec<Effect>, runtime: Vec<u32>, answers: Vec<u32>, forgets: bool }
+
+impl Guest {
+    fn open(stock: &[u8], capture: &[u8], owned: Option<&[(u32, Vec<u8>)]>, mutation: Option<Mutation>) -> Result<Self> {
+        let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
+        cpu.map_zeroed(0, RAM_BYTES, 7)?;
+        cpu.map_zeroed(u64::from(END), 0x20000, 7)?;
+        cpu.map_zeroed(0x400c_0000, 0x1000, 3)?;
+        cpu.map_zeroed(0x40b2_0000, 0x1000, 3)?;
+        cpu.write_memory(0, &capture[..RAM_BYTES])?;
+        cpu.write_memory(u64::from(IMAGE4), stock)?;
+        let bank = words(&*cpu, BANK_POINTER, 4)?[0];
+        let (page, inside) = (bank & !0xfff, (bank & 0xfff) as usize);
+        let from = (page & 0x3fff_ffff) as usize;
+        cpu.map_zeroed(u64::from(page), BANK_BYTES + 0x1000, 3)?;
+        cpu.write_memory(u64::from(page), capture.get(from..from + BANK_BYTES + inside).ok_or("the capture lacks the settings")?)?;
+        let state = Box::new(UnsafeCell::new(State::default()));
+        let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
+        let data = (&raw mut *context).cast();
+        if let Some(sections) = owned {
+            put(&*cpu, OWNED.0, &vec![UNDEFINED; ((OWNED.1 - OWNED.0) / 4) as usize])?;
+            for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
+            if mutation.is_none() {
+                let range = HookRange::Inclusive { begin: u64::from(OWNED.0), end: u64::from(OWNED.1 - 1) };
+                unsafe { cpu.install_hook(Hook::Instruction { callback: trace, data, range })? };
+            }
+        }
+        for at in SERVICES {
+            put(&*cpu, at, &[RETURN])?;
+            unsafe { cpu.install_hook(Hook::Instruction { callback: stub, data, range: HookRange::Inclusive { begin: u64::from(at), end: u64::from(at) } })? };
+        }
+        let call = |from: u32, to: u32| 0xeb00_0000 | (to.wrapping_sub(from + 8) >> 2 & 0xff_ffff);
+        put(&*cpu, WAIT, &[0xe51f_f004, WAITER])?;
+        put(&*cpu, WAITER, &[
+            0xe92d_4070, // push {r4, r5, r6, lr}
+            0xe1a0_4000, // mov r4, r0
+            0xe1a0_5001, // mov r5, r1
+            0xe1a0_0004, // mov r0, r4
+            0xe1a0_1005, // mov r1, r5
+            call(WAITER + 20, CHECK),
+            0xe35c_0000, // cmp r12, #0
+            0x18bd_8070, // popne {r4, r5, r6, pc}
+            call(WAITER + 32, NEXT),
+            0xe12f_ff3c, // blx r12
+            0xeaff_fff7, // b to mov r0, r4
+        ])?;
+        if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
+        let image = [(RUNTIME, 0x150), (ANSWERS, 0x98), (MOVEMENTS, 0x28), (APERTURE_KIND, 4), (0x914e00, 0x100), (VERSION, 4), (CONTEXT, 4), (bank + TABLES.0, TABLES.1)].into_iter().map(|(at, bytes)| Ok((at, words(&*cpu, at, bytes)?))).collect::<Result<_>>()?;
+        Ok(Self { cpu, state, _context: context, bank, image })
+    }
+    fn run(&mut self, entry: u32, arguments: [u32; 8]) -> Result<u32> {
+        let cpu = &*self.cpu;
+        for (register, value) in arguments[..4].iter().enumerate() { set(cpu, arm::CORE[register], *value)?; }
+        put(cpu, STACK, &arguments[4..])?;
+        for (register, value) in [(13, STACK), (14, END)] { set(cpu, arm::CORE[register], value)?; }
+        set(cpu, arm::CPSR, 0x13)?;
+        self.state.get_mut().finished = false;
+        let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(60_000) });
+        let state = self.state.get_mut();
+        if let Some(failure) = state.failure.take() { return Err(failure); }
+        exit.map_err(|error| error.to_string())?;
+        if !state.finished { return Err(format!("{entry:x} does not return")); }
+        if state.masked { return Err(format!("{entry:x} leaves interrupts masked")); }
+        get(cpu, arm::CORE[0])
+    }
+    fn begin(&mut self, case: &Case) -> Result<()> {
+        let executed = std::mem::take(&mut self.state.get_mut().executed);
+        *self.state.get_mut() = State { executed, ..State::default() };
+        for (at, words) in &self.image { put(&*self.cpu, *at, words)?; }
+        put(&*self.cpu, MOVEMENTS, &[0; 10])?;
+        put(&*self.cpu, DEADLINE, &[0])?;
+        for (at, word) in &case.words { put(&*self.cpu, *at, &[*word])?; }
+        for (key, value) in &case.settings { self.cpu.write_memory(u64::from(self.bank + key), &[*value])?; }
+        Ok(())
+    }
+    /// `None` for a step that this guest has nothing to do for.
+    fn step(&mut self, step: Step, lens: &Lens) -> Result<Option<Outcome>> {
+        let state = self.state.get_mut();
+        state.lens = Some(lens.clone());
+        // Every event is there from before, so that a wait without a clean slate ends too early.
+        (state.answered, state.pending, state.effects, state.own, state.events) = (0, VecDeque::new(), Vec::new(), Vec::new(), u32::MAX);
+        let (entry, arguments) = match step {
+            Step::Call { entry, arguments } => (entry, arguments),
+            // The edge takes the function with it.
+            Step::Released => (std::mem::take(&mut state.pin), [0; 8]),
+            Step::Late => (state.timers.pop_last().map_or(0, |(_, late)| late), [0; 8]),
+            Step::AtRest => (state.poll, [0; 8]),
+            Step::IrisChanged => (state.iris, [0; 8]),
+        };
+        if entry == 0 { return Ok(None); }
+        put(&*self.cpu, STACK - 0x800, &[0xa5a5_a5a5; 0x200])?;
+        let result = self.run(entry, arguments)?;
+        let nothing = !matches!(step, Step::Call { .. }) || NOTHING.contains(&entry);
+        let state = self.state.get_mut();
+        if !state.pending.is_empty() { return Err(format!("{entry:x} leaves an answer unread")); }
+        Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events == 0, runtime: words(&*self.cpu, RUNTIME, 0x150)?, answers: self.answers()? }))
+    }
+    /// Without the failures of orders: stock has a word for each kind, ours one for all.
+    fn answers(&self) -> Result<Vec<u32>> {
+        let mut answers = words(&*self.cpu, ANSWERS, 0x98)?;
+        for at in (0x24..0x54).chain(0x58..0x6c).step_by(4) { answers[at / 4] = 0; }
+        answers.extend(words(&*self.cpu, APERTURE_KIND, 4)?);
+        Ok(answers)
+    }
+    /// The lens's travel as stock's own function gives it: the lowest and the highest place of its two halves, with margins.
+    fn travel(&mut self) -> Result<Option<[i32; 2]>> {
+        let context = self.run(FOCUS_CONTEXT, [0; 8])?;
+        let zoom = self.run(ZOOM_INDEX, [0; 8])?;
+        let iris = words(&*self.cpu, RUNTIME + 0x138, 4)?[0];
+        let mut ends = Vec::new();
+        for half in 0..2 {
+            put(&*self.cpu, STACK, &[0, ENDS, ENDS + 2, iris, 0, 1, 0, context])?;
+            let cpu = &*self.cpu;
+            for (register, value) in [(0, 0), (1, half), (2, zoom), (3, 0), (13, STACK), (14, END)] { set(cpu, arm::CORE[register], value)?; }
+            self.state.get_mut().finished = false;
+            cpu.run(Run { begin: u64::from(TRAVEL), until: None, watchdog_us: 0, instructions: Some(200_000) }).map_err(|error| error.to_string())?;
+            if !self.state.get_mut().finished { return Err("the travel's function does not return".into()); }
+            let word = words(cpu, ENDS, 4)?[0];
+            ends.extend([i32::from(word as i16), i32::from((word >> 16) as i16)]);
+        }
+        let (low, high) = (*ends.iter().min().unwrap(), *ends.iter().max().unwrap());
+        Ok((low < high).then_some([low, high]))
+    }
+}
+
+fn case(index: usize) -> Case {
+    let mut random = Random((index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let flag = |random: &mut Random, count: u64| u32::from(random.one_in(count));
+    let place = if random.one_in(4) { random.below(0x3000) as i32 - 0x800 } else { random.below(0x300) as i32 };
+    let mut words = vec![(PLACE, place as u32 & 0xffff), (RUNTIME + 0xd8, random.below(0x40))];
+    for at in [0xdc, 0xe0, 0xe4] { words.push((RUNTIME + at, flag(&mut random, 8))); }
+    for at in [0xe8, 0xec, 0xf0] { words.push((RUNTIME + at, random.below(3))); }
+    for at in [0xf4, 0xf8, 0xfc] { words.push((RUNTIME + at, flag(&mut random, 6))); }
+    words.push((RUNTIME + 0x100, 1 + random.below(2)));
+    for at in [0x104, 0x108, 0x10c] { words.push((RUNTIME + at, random.below(2))); }
+    words.push((APERTURE_KIND, random.pick(&[0, 1, 2, 10])));
+    for at in [0, 4, 0x1c, 0x20] { words.push((RUNTIME + at, random.below(8))); }
+    words.push((CONTEXT, random.below(2) << 8));
+    words.push((VERSION, random.pick(&[0, 0xa1a2, 0xffff, 0x2525]) << 16));
+    let tick = random.next() as u32;
+    let mut settings = vec![(RATE_SHIFT, random.below(5) as u8), (ZOOM_COUNT, random.pick(&[1, 1, 4, 100]) as u8)];
+    settings.extend((0..0x40).map(|stop| (STOP_CLASS + stop, random.below(4) as u8)));
+    settings.push((STOP_COUNT, random.pick(&[0, 1, 8, 31]) as u8));
+    let without = random.one_in(20);
+    if without || random.one_in(3) {
+        for (tables, from, count) in [(LOW_ENDS, 0xff00, 0x140), (HIGH_ENDS, 0, 0x800), (MARGINS, 0, 0x80)] {
+            for key in tables {
+                for place in 0..4 { let end = if without { 0 } else { from + random.below(count) & 0xffff }; settings.extend([(key + 2 * place, end as u8), (key + 2 * place + 1, (end >> 8) as u8)]); }
+            }
+        }
+    }
+    words.extend([(RUNTIME + 0x134, random.pick(&[0, 1, 3])), (RUNTIME + 0x138, if random.one_in(2) { u32::MAX } else { random.below(0x100) })]);
+    let steps = (0..2 + random.below(4)).map(|number| {
+        let lens = Lens {
+            phase: if random.one_in(12) { random.below(6) } else { 2 },
+            unknown: std::array::from_fn(|_| u32::from(random.one_in(8))),
+            zoom: [flag(&mut random, 8), if random.one_in(2) { random.below(5) } else { random.below(100) | random.below(0x100) << 8 }],
+            place: if random.one_in(10) { 0xffff_8000 } else { i32::from(random.next() as i16 >> 2) as u32 },
+            aperture: [flag(&mut random, 8), random.next() as u32 & 0xffff], switches: std::array::from_fn(|_| random.below(2)),
+            failing: random.one_in(6).then(|| random.below(5) as usize), at_rest: random.below(2), ticks: random.below(300),
+        };
+        let step = if number > 0 && random.one_in(2) { [Step::Released, Step::Released, Step::AtRest, Step::IrisChanged][random.below(4) as usize] } else {
+            let asker = if random.one_in(6) { 0 } else { ASKER };
+            let distance = random.below(0x1800) as i32 - 0xc00;
+            let distance = if random.one_in(12) { i32::from(random.next() as i16) } else if random.one_in(2) { distance / 16 } else { distance } as u32;
+            let (side, last) = (random.below(3), random.below(3));
+            let class = random.below(0x18);
+            let argument = random.next() as u32;
+            let approach = random.below(3);
+            let rate = if random.one_in(2) { random.below(0x1_0000) } else { argument };
+            let (entry, arguments) = match random.below(13) {
+                10 if random.one_in(2) => (random.pick(&REFUSED), [asker, argument, argument, argument, argument, argument, argument, argument]),
+                0 | 1 => (FOCUS_BY, [asker, distance, approach, argument, side, class, last, argument]),
+                2 | 3 => (FOCUS_AT_RATE, [asker, distance, approach, rate, argument, side, class, last]),
+                4 | 5 => (APERTURE_TO, [asker, random.below(0x40), random.below(3), argument, side, random.pick(&[0, 1, 2, 10]), argument, argument]),
+                6 => (BEGIN, [random.below(3), argument, argument, argument, argument, argument, argument, argument]),
+                7 => (0x76b3cc, [rate, argument, argument, argument, argument, argument, argument, argument]),
+                8 => (0x76ac60, [random.below(5), argument, argument, argument, argument, argument, argument, argument]),
+                9 => (0x76c068, [random.below(2), (random.below(3) as i32 - 1) as u32, random.below(4), argument, argument, argument, argument, argument]),
+                10 => (0x76b900, [random.below(0x40), random.below(3), random.below(3), argument, argument, argument, argument, argument]),
+                11 => (random.pick(&PLAIN), [argument; 8]),
+                _ => (random.pick(&READINGS), [argument; 8]),
+            };
+            Step::Call { entry, arguments }
+        };
+        (step, lens)
+    }).collect();
+    Case { tick, words, settings, steps }
+}
+
+/// What a step of stock's did, with the travel the lens had then.
+struct Known { outcome: Option<Outcome>, before: [Vec<u32>; 2], travel: Option<[i32; 2]>, place: i32, pin: bool, polled: bool }
+impl Known {
+    fn drives(&self) -> bool { self.outcome.iter().flat_map(|outcome| &outcome.effects).any(|effect| matches!(effect, Effect::Post { request, .. } if drives(*request).is_some())) }
+    /// Stock moves the focus of a lens whose tables give no travel. Ours does not.
+    fn travels_nowhere(&self, step: Step) -> bool { matches!(step, Step::Call { entry: FOCUS_BY | FOCUS_AT_RATE, .. }) && self.travel.is_none() && self.drives() }
+}
+
+fn focus_target(effect: &mut Effect) -> Option<&mut u32> {
+    match effect { Effect::Post { request: 0x721d, commands, .. } => commands.get_mut(2), _ => None }
+}
+
+#[derive(Default, Serialize)]
+struct Counts(BTreeMap<String, usize>);
+impl Counts { fn add(&mut self, what: impl Into<String>) { *self.0.entry(what.into()).or_default() += 1; } }
+
+/// Stock's outcome with what ours does otherwise on purpose: a target beyond the lens's travel becomes its nearest end.
+fn expected(step: Step, known: &Known, counts: &mut Counts) -> Option<Outcome> {
+    let mut outcome = known.outcome.clone()?;
+    if let Step::Call { arguments, .. } = step && known.travels_nowhere(step) {
+        let [runtime, answers] = known.before.clone();
+        return Some(Outcome { effects: vec![Effect::AskerCalled; usize::from(arguments[0] != 0)], runtime, answers, forgets: false, ..outcome });
+    }
+    if let Step::Call { entry: FOCUS_BY | FOCUS_AT_RATE, arguments } = step {
+        for effect in &mut outcome.effects {
+            let Some(word) = focus_target(effect) else { continue };
+            let asked = known.place + i32::from(arguments[1] as i16);
+            let [low, high] = known.travel?;
+            let target = asked.clamp(low, high);
+            counts.add(if target == asked { "focus within the travel" } else { "focus beyond the travel" });
+            if target != asked { *word = *word & 0xffff | (target as u32) << 16; }
+        }
+    }
+    if polled_fails(step, known) { outcome.effects.retain(|effect| *effect != Effect::AwaitRelease(false)); }
+    Some(outcome)
+}
+fn polled_fails(step: Step, known: &Known) -> bool {
+    let effects = known.outcome.iter().flat_map(|outcome| &outcome.effects);
+    matches!(step, Step::Call { entry: APERTURE_TO, .. }) && !effects.clone().any(|effect| *effect == Effect::AwaitRelease(true)) && effects.clone().any(|effect| *effect == Effect::AwaitRelease(false))
+}
+
+/// The movement a request begins, as its place in `Open`.
+fn drives(request: u16) -> Option<usize> { [0x721d, 0x7222, 0x7218].iter().position(|drive| *drive == request) }
+
+/// The ticks at which the movements under way began, and which of them waits for the pin.
+#[derive(Default)]
+struct Open { began: [Option<u32>; 3], pin: Option<usize> }
+/// The deadline: the fault path's word holds the earliest one under way, 300 ticks after its movement began, and each
+/// movement has a timer of 3,200 ms. Which movements are under way comes from stock's effects.
+fn guarded(guest: &mut Guest, own: &[Own], tick: u32, known: &Known, outcome: &Outcome, open: &mut Open, step: Step) -> Result<()> {
+    let drive = outcome.effects.iter().find_map(|effect| match effect { Effect::Post { request, .. } => drives(*request), _ => None });
+    if own.iter().filter(|own| matches!(own, Own::Drive(_))).count() != usize::from(drive.is_some()) { return Err("another number of drives".into()); }
+    match step {
+        Step::Released => if let Some(mover) = open.pin.take() { open.began[mover] = None; },
+        Step::AtRest => open.began[1] = None,
+        Step::Call { entry: 0x76a42c | 0x76aab8, .. } => open.began = [None; 3],
+        _ => {}
+    }
+    if let Some(mover) = drive {
+        let takes_pin = outcome.effects.contains(&Effect::AwaitRelease(true));
+        if takes_pin { open.pin = known.pin.then_some(mover); }
+        open.began[mover] = (if takes_pin { known.pin } else { known.polled }).then_some(tick);
+        for own in own { if let Own::Drive(word) = own { if word & 0xc000_0000 != 0x8000_0000 { return Err(format!("a drive with the deadline {word:x}")); } } }
+    }
+    if own.iter().any(|own| matches!(own, Own::TimerStarted(ticks) if *ticks != 3200)) { return Err("a timer of another length".into()); }
+    let under_way = open.began.iter().flatten().count();
+    let timers = guest.state.get_mut().timers.len();
+    if timers != under_way { return Err(format!("{timers} timers for {under_way} movements")); }
+    let word = words(&*guest.cpu, DEADLINE, 4)?[0];
+    let earliest = open.began.iter().flatten().copied().max_by_key(|began| tick.wrapping_sub(*began));
+    let right = match earliest { None => word == 0, Some(began) => word & 0xc000_0000 == 0x8000_0000 && matches!(word.wrapping_sub(began) & 0x3fff_ffff, 300 | 301) };
+    if right { Ok(()) } else { Err(format!("the deadline {word:x} at tick {tick:x} for {:x?}", open.began)) }
+}
+
+const DRIVES: [(u32, [u32; 8]); 4] = [
+    (FOCUS_BY, [ASKER, 5, 0, 0, 0, 0, 0, 0]), (FOCUS_AT_RATE, [ASKER, 5, 0, 0x100, 0, 0, 0, 0]), (APERTURE_TO, [ASKER, 0x25, 0, 0, 1, 10, 0, 0]), (BEGIN, [0; 8]),
+];
+/// What ours does and stock does not: a movement that does not end in time ends all, and nothing moves after the fault
+/// path's deadline, for a lens without a travel, or when the pin is let go of at once.
+fn alone(guest: &mut Guest) -> Result<()> {
+    let lens = Lens { phase: 2, unknown: [0; 3], zoom: [0, 1], place: 100, aperture: [0, 0x1200], switches: [0; 3], failing: None, at_rest: 0, ticks: 0 };
+    let case = |together: u32| Case { tick: 0, words: [(0xd4, 100), (0xd8, 0x1f), (0xe0, 0), (0xe4, 0), (0xec, 0), (0xf0, 0), (0x10c, together)].map(|(at, word)| (RUNTIME + at, word)).into_iter().chain([(APERTURE_KIND, 0), (TICK, 0x3fff_ff80)]).collect(), settings: Vec::new(), steps: Vec::new() };
+    let told = |entry: u32| if entry == BEGIN { Effect::Post { task: 0x32, request: 0x424c, sender: 0x32, asks: false, commands: Vec::new() } } else { Effect::AskerCalled };
+    let moves = |outcome: &Outcome| outcome.effects.iter().any(|effect| matches!(effect, Effect::Post { request, .. } if drives(*request).is_some()));
+    let word = |guest: &Guest| -> Result<u32> { Ok(words(&*guest.cpu, DEADLINE, 4)?[0]) };
+    for (entry, arguments) in DRIVES {
+        let step = Step::Call { entry, arguments };
+        for (polled, expired) in [(false, false), (false, true), (entry == APERTURE_TO, false)] {
+            guest.begin(&case(u32::from(polled)))?;
+            let outcome = guest.step(step, &lens)?.ok_or("no drive")?;
+            if !moves(&outcome) || outcome.effects.contains(&Effect::WatchAperture(true)) != polled { return Err(format!("{entry:x} does not drive: {outcome:x?}")); }
+            // 300 ticks later, over the end of the 30 bits.
+            if word(guest)? & !1 != 0x8000_00ac { return Err(format!("{entry:x} arms {:x}", word(guest)?)); }
+            let armed = word(guest)?;
+            if expired { put(&*guest.cpu, DEADLINE, &[armed | 0x4000_0000])?; }
+            let late = guest.step(Step::Late, &lens)?.ok_or("no timer")?;
+            let mut ends = vec![Effect::AwaitRelease(false), told(entry)];
+            if entry == APERTURE_TO { ends.insert(0, Effect::WatchAperture(false)); }
+            if late.effects != ends { return Err(format!("{entry:x} late: {:x?}", late.effects)); }
+            if word(guest)? != if expired { armed | 0x4000_0000 } else { 0 } { return Err(format!("{entry:x} late leaves {:x}", word(guest)?)); }
+            put(&*guest.cpu, FOCUS_MOVES, &[0, 0])?;
+            for (entry, arguments) in DRIVES {
+                let refused = guest.step(Step::Call { entry, arguments }, &lens)?.ok_or("no call")?;
+                if refused.effects != [told(entry)] { return Err(format!("{entry:x} after a movement that did not end: {:x?}", refused.effects)); }
+            }
+        }
+        guest.begin(&case(0))?;
+        put(&*guest.cpu, DEADLINE, &[0x4000_1234])?;
+        let refused = guest.step(step, &lens)?.ok_or("no call")?;
+        if refused.effects != [told(entry)] || word(guest)? != 0x4000_1234 { return Err(format!("{entry:x} after the deadline: {:x?}", refused.effects)); }
+
+        guest.begin(&case(0))?;
+        guest.state.get_mut().released = true;
+        let over = guest.step(step, &lens)?.ok_or("no call")?;
+        if over.effects != [Effect::HoldPin(0), Effect::AwaitRelease(true), Effect::AwaitRelease(false), told(entry)] || word(guest)? != 0 || !guest.state.get_mut().timers.is_empty() { return Err(format!("{entry:x} with the pin free: {:x?}", over.effects)); }
+
+        guest.begin(&case(0))?;
+        guest.state.get_mut().silent = true;
+        let unanswered = guest.step(step, &lens)?.ok_or("no call")?;
+        if !moves(&unanswered) || unanswered.effects[4..] != [Effect::AwaitRelease(false), told(entry)] || word(guest)? != 0 || !guest.state.get_mut().timers.is_empty() { return Err(format!("{entry:x} without an answer: {:x?}", unanswered.effects)); }
+
+        // A second movement begins later: the first one's deadline stays, until it ends.
+        if entry == FOCUS_BY {
+            guest.begin(&case(1))?;
+            guest.step(step, &lens)?;
+            let first = word(guest)?;
+            put(&*guest.cpu, TICK, &[0x3fff_ffc0])?;
+            let second = guest.step(Step::Call { entry: DRIVES[2].0, arguments: DRIVES[2].1 }, &lens)?.ok_or("no call")?;
+            if !moves(&second) { return Err(format!("no second drive: {second:x?}")); }
+            if word(guest)? != first { return Err(format!("two movements: {:x}, not {first:x}", word(guest)?)); }
+            guest.step(Step::Released, &lens)?;
+            if word(guest)? & !1 != 0x8000_00ec { return Err(format!("the second movement alone: {:x}", word(guest)?)); }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Failure { case: usize, step: usize, what: String, given: Option<Step>, before: Vec<Step>, lens: Option<Lens> }
+#[derive(Default, Serialize)]
+struct Report { image4: String, elf: String, capture: String, cases: usize, steps: usize, did: Counts, not_done: Vec<String>, failures: Vec<Failure>, failed: usize, executed: usize, not_executed: Vec<u32>, faults: usize, missed: Vec<Mutation>, passed: bool }
+const CASES: usize = 12_000;
+/// What stock has to have done for the comparison to count.
+const CONDITIONS: [&str; 30] = [
+    "focus within the travel", "focus beyond the travel", "76cbf0 sends 721d", "76b564 sends 721d", "76c51c sends 7222", "76b2d8 sends 7218", "76b3cc sends 721e", "76af94 sends 721f", "76b00c sends 721f",
+    "76c51c watches the aperture", "76c51c reports 80042800", "76c51c reports 80022800", "76cbf0 reports 80022800", "76b2d8 reports 80012800", "76c51c calls back", "76cbf0 calls back", "76b564 calls back", "76b2d8 sends 424c",
+    "a watched aperture fails", "a lens without a travel", "76c8f4 calls back", "76ca68 calls back", "76c39c asks 1", "iris", "released calls back", "released sends 424c", "at rest calls back", "76be84 asks 5", "76bfb0 asks 3", "76c188 asks 3",
+];
+
+fn describe(step: Step, outcome: &Outcome, counts: &mut Counts) {
+    let name = match step { Step::Call { entry, .. } => format!("{entry:x}"), Step::Released => "released".into(), Step::AtRest => "at rest".into(), Step::IrisChanged => "iris".into(), Step::Late => "late".into() };
+    counts.add(name.clone());
+    let mut asks = 0;
+    for effect in &outcome.effects {
+        match effect {
+            Effect::Post { request: 0x722b, commands, .. } => counts.add(format!("{name} reports {}", report_of(commands))),
+            Effect::Post { request, .. } => counts.add(format!("{name} sends {request:x}")),
+            Effect::WatchAperture(true) => counts.add(format!("{name} watches the aperture")),
+            Effect::AskerCalled => counts.add(format!("{name} calls back")),
+            Effect::Ask(..) => asks += 1,
+            _ => {}
+        }
+    }
+    if asks > 0 { counts.add(format!("{name} asks {asks}")); }
+}
+fn report_of(commands: &[u32]) -> String { commands.iter().map(|word| format!("{word:x}")).collect::<Vec<_>>().join(", ") }
+
+fn stock_run(guest: &mut Guest, case: &Case) -> Result<Vec<Known>> {
+    guest.begin(case)?;
+    let mut known = Vec::new();
+    for (step, lens) in &case.steps {
+        guest.state.get_mut().lens = Some(lens.clone());
+        let travel = if matches!(step, Step::Call { entry: FOCUS_BY | FOCUS_AT_RATE, .. }) { guest.travel()? } else { None };
+        let place = i32::from(words(&*guest.cpu, PLACE, 4)?[0] as i16);
+        let before = [words(&*guest.cpu, RUNTIME, 0x150)?, guest.answers()?];
+        let outcome = match step {
+            Step::Call { entry, arguments } if REFUSED.contains(entry) => Some(Outcome { result: Some(0), effects: vec![Effect::AskerCalled; usize::from(arguments[0] != 0)], forgets: false, runtime: words(&*guest.cpu, RUNTIME, 0x150)?, answers: guest.answers()? }),
+            _ => guest.step(*step, lens)?,
+        };
+        let state = guest.state.get_mut();
+        known.push(Known { outcome, before, travel, place, pin: state.pin != 0, polled: state.poll != 0 });
+    }
+    Ok(known)
+}
+
+/// The step at which ours differs, and how.
+fn compare(guest: &mut Guest, case: &Case, stock: &[Known], counts: &mut Counts) -> Option<(usize, String)> {
+    if let Err(error) = guest.begin(case) { return Some((0, error)); }
+    let mut open = Open::default();
+    let mut tick = case.tick;
+    for (index, ((step, lens), known)) in case.steps.iter().zip(stock).enumerate() {
+        tick = tick.wrapping_add(lens.ticks);
+        if let Err(error) = put(&*guest.cpu, TICK, &[tick]) { return Some((index, error)); }
+        let expected = expected(*step, known, counts);
+        let ours = match guest.step(*step, lens) { Ok(ours) => ours, Err(error) => return Some((index, error)) };
+        if let (Some(ours), Some(expected)) = (&ours, &expected) {
+            if ours.result != expected.result { return Some((index, format!("result {:x?}, not {:x?}", ours.result, expected.result))); }
+            if expected.forgets && !ours.forgets { return Some((index, "leaves events".into())); }
+            if ours.effects != expected.effects { return Some((index, format!("effects {:x?}, not {:x?}", ours.effects, expected.effects))); }
+            for (name, ours, expected) in [("state", &ours.runtime, &expected.runtime), ("answers", &ours.answers, &expected.answers)] {
+                if let Some(at) = (0..ours.len()).find(|at| ours[*at] != expected[*at]) { return Some((index, format!("{name}+{:x}: {:x}, not {:x}", 4 * at, ours[at], expected[at]))); }
+            }
+            if known.travels_nowhere(*step) { counts.add("a lens without a travel"); return None; }
+            let own = std::mem::take(&mut guest.state.get_mut().own);
+            if let Err(error) = guarded(guest, &own, tick, known, expected, &mut open, *step) { return Some((index, error)); }
+            // Stock gives up the pin here, for which the focus may wait. Ours does not, and the two part.
+            if polled_fails(*step, known) { counts.add("a watched aperture fails"); return None; }
+        } else if ours.is_some() != expected.is_some() { return Some((index, format!("{} what stock {}", if ours.is_some() { "does" } else { "lacks" }, if ours.is_some() { "does not" } else { "does" }))); }
+    }
+    None
+}
+
+fn report() -> Result<bool> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [image4, elf, capture, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let stock = read(&PathBuf::from(image4))?;
+    let elf = read(&PathBuf::from(elf))?;
+    let capture = read(&PathBuf::from(capture))?;
+    let owned = sections(&elf, &[OWNED])?;
+    let mut report = Report { image4: sha256(&stock), elf: sha256(&elf), capture: sha256(&capture), cases: CASES, ..Report::default() };
+    let mut guest = Guest::open(&stock, &capture, None, None)?;
+    let cases: Vec<(Case, Vec<Known>)> = (0..CASES).map(|index| { let case = case(index); let known = stock_run(&mut guest, &case).map_err(|error| format!("stock: {error} in case {index}: {:x?}", case.steps))?; Ok((case, known)) }).collect::<Result<_>>()?;
+    for (case, known) in &cases { for ((step, _), known) in case.steps.iter().zip(known) { if let Some(outcome) = &known.outcome { report.steps += 1; describe(*step, outcome, &mut report.did); } } }
+    let mut unchanged = Guest::open(&stock, &capture, Some(&owned), None)?;
+    if let Err(what) = alone(&mut unchanged) { report.failed += 1; report.failures.push(Failure { case: 0, step: 0, what, given: None, before: Vec::new(), lens: None }); }
+    for (index, (case, known)) in cases.iter().enumerate() {
+        if let Some((step, what)) = compare(&mut unchanged, case, known, &mut report.did) {
+            report.failed += 1;
+            if report.failures.len() < 400 { report.failures.push(Failure { case: index, step, what, given: case.steps.get(step).map(|step| step.0), before: case.steps[..step].iter().map(|step| step.0).collect(), lens: case.steps.get(step).map(|step| step.1.clone()) }); }
+        }
+    }
+    report.not_done = CONDITIONS.iter().filter(|condition| !report.did.0.contains_key(**condition)).map(|condition| (*condition).to_owned()).collect();
+    let executed = std::mem::take(&mut unchanged.state.get_mut().executed);
+    report.executed = executed.len();
+    let instructions: Vec<(u32, u32)> = owned.iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
+    report.not_executed = instructions.iter().map(|(at, _)| *at).filter(|at| !executed.contains(at)).collect();
+    report.passed = report.failed == 0 && report.not_done.is_empty();
+    if report.passed && std::env::var_os("WITHOUT_FAULTS").is_none() {
+        let only = std::env::var("ONLY").ok().and_then(|only| u32::from_str_radix(&only, 16).ok());
+        let faults: Vec<Mutation> = instructions.iter().filter(|(address, _)| only.is_none_or(|only| only == *address)).filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(*word).map(|word| Mutation { address: *address, word })).collect();
+        report.faults = faults.len();
+        report.missed = on_threads(faults.len(), |index| -> Result<Option<Mutation>> {
+            let mut guest = Guest::open(&stock, &capture, Some(&owned), Some(faults[index]))?;
+            let own = alone(&mut guest);
+            if only.is_some() { eprintln!("{own:?}"); }
+            if own.is_err() { return Ok(None); }
+            for (case, known) in &cases { if compare(&mut guest, case, known, &mut Counts::default()).is_some() { return Ok(None); } }
+            Ok(Some(faults[index]))
+        }).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+    }
+    write(&PathBuf::from(output), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    Ok(report.passed)
+}
+
+fn main() -> ExitCode {
+    match report() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => { eprintln!("lens-control-replay: {error}"); ExitCode::from(2) }
+    }
+}

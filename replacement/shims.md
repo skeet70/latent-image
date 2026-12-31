@@ -104,6 +104,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
 | `//replacement/lens_link:in-place-image` | Production | lens_link | 4 | reported |
 | `//replacement/lens_power:compare-image` | Qualification | lens_power | 1 | reported |
+| `//replacement/lens_control:in-place-image` | Production | lens_control | 5 | reported |
 | `//replacement/lens_data:in-place-image` | Production | lens_data | 5 | reported |
 | `//replacement/lens_requests:in-place-image` | Production | lens_requests | 3 | reported |
 | `//replacement/lens_watch:in-place-image` | Production | lens_watch | 5 | reported |
@@ -632,6 +633,20 @@ Classification: `linked`. [Declarations](kernel_install/shims.json).
 | `xm1_kernel_install` and `xm1_kernel_install_entry` in `entry.S`/`src.rs` | veneer or carrier at a stock address | the stock phase entry and installer callers | no | the phase entry and installer callers are owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
 | `xm1_kernel_cache` retained service | trampoline into retained stock | the stock cache-maintenance helper | no | cache maintenance is owned | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/kernel_install:kernel-install-image` (Publication, 2 symbols, 0 definite references) |
+
+## lens_control
+
+What moves in the lens, with its limits, and the readings after a movement, over stock's bodies.
+
+Classification: `linked`. [Declarations](lens_control/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | the state machines of stock's lens control | no | the state machines are owned and give the typed orders | required | unestablished | `//replacement/lens_control:in-place-image` (Export, 47 symbols, 0 definite references) |
+| Kernel services and timers in `src/stock.rs` | trampoline into retained stock | mask 0x42574, unmask 0x4257c, timer_start 0x69b328, timer_cancel 0x69b7a4, current_task 0x723cb8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, send 0x72503c | partly | the unit links the kernel and timer crates | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 9 symbols, 0 definite references) |
+| The questions, pin 0.7 and the watched values in `src/stock.rs` | trampoline into retained stock | hold_pin 0x6b8194, wait_for_edge 0x6b8284, watch_value 0x6c5b54, forget_value 0x6c5bd8, ask_place 0x744388, ask_aperture 0x7443e4, ask_switches 0x7448d0, iris_ready 0x744b00, watch_zoom 0x744b20, forget_zoom 0x744b64, watch_iris 0x744b84, forget_iris 0x744bc0, iris 0x744be0, ask_zoom 0x744c48, ask_unknown 0x744c6c, ask_iris 0x744c90, wait_at_rest 0x744cb4 | partly | the link and the watch take typed requests | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 17 symbols, 0 definite references) |
+| The lens's tables and settings in `src/stock.rs` | trampoline into retained stock | setting 0x69f8fc, phase 0x6c5b44, program_version 0x6c6744, zoom_has_parts 0x746018, focus_context 0x746054, stop_group 0x7467a4, stop_index 0x746804, stop_number 0x746834, order_class 0x748018, zoom_known 0x74a214, zoom_table 0x74a740, travel 0x74b05c, keep_zoom 0x767ac8, iris_first 0x768788, iris_next 0x7687f8, zoom_parts 0x7689c0, zoom_index 0x76d9c8 | no | the rest of lens control is owned | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 17 symbols, 0 definite references) |
+| `Runtime`, `Answers` and `Movements` over stock's memory, and the fault path's word `0x40b20fc4` | guest-memory layout view | the state machines of stock's lens control; the fault path of `replacement/witness` | partly | the unit has storage of its own and arms the fault path by its interface | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 4 symbols, 0 definite references) |
 
 ## lens_data
 

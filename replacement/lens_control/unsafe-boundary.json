@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/stock.rs",
+      "reason": "The entries stock calls, the functions its services call back, the memory it shares, core 0's tick and the fault path's word."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

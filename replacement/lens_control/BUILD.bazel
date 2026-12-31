@@ -1,0 +1,39 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
+    "//replacement/lens_link:src/shared.rs",
+    "//replacement/lens_requests:src/request.rs",
+]
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_lens_control",
+    data = _MODULES,
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    entry = "xm1_lens_focus_by",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+    link_script = "in-place.ld",
+    rust_staticlib = ":in-place-rust",
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "in-place.ld", "shims.json", "unsafe-boundary.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    srcs = glob(["src/**/*.rs"]),
+    declaration = "unsafe-boundary.json",
+)

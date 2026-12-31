@@ -111,6 +111,7 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/adc_replay.rs",
     "//emulation:fujimod-replay/src/bin/clock_replay.rs",
     "//emulation:fujimod-replay/src/bin/input_replay.rs",
+    "//emulation:fujimod-replay/src/bin/lens_control_replay.rs",
     "//emulation:fujimod-replay/src/bin/lens_data_replay.rs",
     "//emulation:fujimod-replay/src/bin/lens_link_replay.rs",
     "//emulation:fujimod-replay/src/bin/lens_pair_replay.rs",

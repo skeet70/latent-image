@@ -61,7 +61,16 @@ const WIDE_CLASS_VERSION: u16 = 200;
 /// The focus group's drive, request `0x721d`. The target is a place, not a distance.
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct Drive { speed: u16, first: u8, second: u8, third: u8, fourth: u8, class: u8, unused_7: u8, target: i16 }
+pub(crate) struct Drive {
+    pub(crate) speed: u16,
+    pub(crate) first: u8,
+    pub(crate) second: u8,
+    pub(crate) third: u8,
+    pub(crate) fourth: u8,
+    pub(crate) class: u8,
+    pub(crate) unused_7: u8,
+    pub(crate) target: i16,
+}
 impl Drive {
     pub(crate) fn commands(self, caller: Callback, version: u16) -> Commands {
         let class = u16::from(self.class);
@@ -74,7 +83,7 @@ impl Drive {
 /// The aperture's drive, request `0x7222`.
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct Aperture { speed: u16, first: u8, second: u8, third: u8, fourth: u8, target: u16 }
+pub(crate) struct Aperture { pub(crate) speed: u16, pub(crate) first: u8, pub(crate) second: u8, pub(crate) third: u8, pub(crate) fourth: u8, pub(crate) target: u16 }
 impl Aperture {
     pub(crate) fn commands(self, caller: Callback) -> Commands {
         let how = bit(self.first, 15) | bit(self.second, 13) | bit(self.third, 14) | bit(self.fourth, 12) | self.target & 0xfff;

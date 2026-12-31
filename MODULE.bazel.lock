@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "yfAUeGxS5kybc4Ey6p1NXq2S4f+vUSobh/bQniN5GPk=",
+        "bzlTransitiveDigest": "BU6AEGovce7A8k+6yerrho/YlcgurE2k3JFp1SZju14=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1192,6 +1192,7 @@
                 "@@//emulation:fujimod-replay/src/bin/adc_replay.rs": "//emulation:fujimod-replay/src/bin/adc_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/clock_replay.rs": "//emulation:fujimod-replay/src/bin/clock_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/lens_control_replay.rs": "//emulation:fujimod-replay/src/bin/lens_control_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/lens_data_replay.rs": "//emulation:fujimod-replay/src/bin/lens_data_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/lens_link_replay.rs": "//emulation:fujimod-replay/src/bin/lens_link_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/lens_pair_replay.rs": "//emulation:fujimod-replay/src/bin/lens_pair_replay.rs",
