@@ -16,6 +16,8 @@ mod journal_writer;
 pub mod journal_area;
 pub mod journal_rows;
 pub mod completion;
+#[allow(unsafe_code)]
+pub mod raw_card;
 pub mod counts;
 pub mod handles;
 pub mod media_io;

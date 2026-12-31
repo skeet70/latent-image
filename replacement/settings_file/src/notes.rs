@@ -1,6 +1,6 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{judge, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
+use crate::record::{judge, Bank, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
 use xm1_settings_table::{PropertyId, StoredCode, Table};
 
 /// Kernel time in ticks of 10 ms. It wraps.
@@ -20,6 +20,7 @@ impl Tick {
 const SETTLED: u32 = 200;
 const DEFERRED: u32 = 1000;
 const OVERDUE: u32 = 6000;
+const LONGEST_CAPTURE: u32 = 360_000;
 const PICTURES: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct Notes<const N: usize> {
     deferred: Option<Tick>,
     /// From when a change that is not stored counts as late.
     owed: Option<Tick>,
+    /// The start of what is being taken.
+    capture: Option<Tick>,
 }
 
 impl<const N: usize> Default for Notes<N> {
@@ -79,6 +82,7 @@ impl<const N: usize> Notes<N> {
             settled: None,
             deferred: None,
             owed: None,
+            capture: None,
         }
     }
 
@@ -168,12 +172,15 @@ impl<const N: usize> Notes<N> {
         [self.settled, self.deferred].into_iter().flatten().any(|deadline| now.reached(deadline))
     }
 
-    /// Something is being taken, which holds the write.
-    pub fn capturing(&mut self, now: Tick) {
-        self.owed = self.owed.map(|_| now);
+    /// Whether something is being taken, which holds the write. A hold of more than an hour counts as one never lifted.
+    pub fn capturing(&mut self, running: bool, now: Tick) {
+        self.capture = running.then(|| self.capture.unwrap_or(now));
+        if self.capture.is_some_and(|since| !now.reached(since.after(LONGEST_CAPTURE))) {
+            self.owed = self.owed.map(|_| now);
+        }
     }
 
-    /// A change has been due for a minute since the last key and the last picture or clip.
+    /// A change has been due for a minute since the last change and the last picture or clip.
     pub fn overdue(&self, now: Tick) -> bool {
         self.owed.is_some_and(|due| now.reached(due.after(OVERDUE)))
     }
@@ -181,6 +188,23 @@ impl<const N: usize> Notes<N> {
     /// At power-off everything noted is due.
     pub fn any(&self) -> bool {
         self.settled.is_some() || self.deferred.is_some() || self.pictures > 0
+    }
+
+    /// The entry with this session's changes over `base`.
+    pub fn entry(&self, base: &Bank, at: EntryIndex) -> Option<BankEntry> {
+        match self.entries[at.index()] {
+            EntryChange::Kept => base.entry(at),
+            EntryChange::Cleared => None,
+            EntryChange::Saved(entry) => Some(entry),
+        }
+    }
+
+    pub fn default_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.default.unwrap_or(base.default()).filter(|&at| self.entry(base, at).is_some())
+    }
+
+    pub fn current_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.current.or(base.current()).filter(|&at| self.entry(base, at).is_some())
     }
 
     pub fn stamp(&self) -> Stamp {

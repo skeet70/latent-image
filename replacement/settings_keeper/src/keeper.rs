@@ -1,0 +1,159 @@
+use xm1_settings_file::notes::{Notes, Tick, Urgency};
+use xm1_settings_file::record::Note;
+use xm1_settings_file::store::{Busy, MediumError, NotKept};
+use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
+use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
+
+use crate::bank::{Custom, Dial};
+use crate::desk::{Answer, Desk};
+
+/// The camera, from the settings task.
+pub trait Body: Custom {
+    fn now(&self) -> Tick;
+    /// What holds a write, except for the shutter button.
+    fn holds(&self) -> Busy;
+    /// The value in the ordinary record, whatever the dial's position.
+    fn ordinary(&self, id: PropertyId) -> StoredCode;
+    /// Puts the values into the ordinary record and into the copies stock restores it from. The setter's hook does not see it.
+    fn put(&mut self, settings: impl Iterator<Item = Note>);
+    /// Tells the media task that something is asked for.
+    fn tell_media(&mut self) -> bool;
+    /// Has `Keeper::step` called in about a second.
+    fn wake_later(&mut self);
+    fn sleep(&mut self);
+    /// The sign on the screens.
+    fn show(&mut self, not_kept: Option<NotKept>);
+}
+
+/// How long the start waits for the slots, in `Body::sleep`s of a tick.
+const START_TICKS: u32 = 100;
+
+/// How long switching off waits for a write. The longest of 32 slots measured on Body B took 202 ms.
+const CLOSING_TICKS: u32 = 100;
+
+/// Set with a dial, one step after the other.
+const DIALLED: [PropertyId; 7] = [exposure_compensation::ID, aperture_manual::ID, aperture_priority::ID, shutter_manual::ID, shutter_priority::ID,
+    focus_point_x::ID, focus_point_y::ID];
+
+/// The settings task's part.
+pub struct Keeper<const N: usize> {
+    table: &'static Table<N>,
+    notes: Notes<N>,
+    dial: Dial,
+    /// The camera has started. What is read from now on is not applied.
+    started: bool,
+    late: bool,
+    not_kept: Option<NotKept>,
+}
+
+impl<const N: usize> Keeper<N> {
+    pub const fn new(table: &'static Table<N>) -> Self {
+        Self { table, notes: Notes::new(), dial: Dial::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
+    }
+
+    /// Before the settings task takes its first message. It has the slots read and applies them.
+    ///
+    /// # Safety
+    /// Only the settings task calls this and `step`.
+    pub unsafe fn start(&mut self, desk: &Desk, body: &mut impl Body) {
+        let asked = body.tell_media();
+        for _ in 0..START_TICKS {
+            if !asked || !desk.starting() {
+                break;
+            }
+            body.sleep();
+        }
+        desk.end_start(asked);
+        unsafe { self.step(desk, body) };
+        self.started = true;
+    }
+
+    /// The setter has been called for the owner. `before` is what the ordinary record held.
+    pub fn set(&mut self, body: &impl Body, id: PropertyId, before: StoredCode, at_custom: bool) {
+        let code = body.ordinary(id);
+        // At C most values go into C's record.
+        if at_custom && code == before {
+            return;
+        }
+        let urgency = if DIALLED.contains(&id) { Urgency::Deferred } else { Urgency::Settled };
+        let _ = self.notes.setting(self.table, Note { id, code }, urgency, body.now());
+    }
+
+    /// Whether the dial has come to C or left it since the last `step` that had the slots.
+    pub fn dial_moved(&self, body: &impl Body) -> bool {
+        self.dial.moved(body)
+    }
+
+    /// Stock took the whole record back.
+    pub fn restored(&mut self, body: &impl Body) {
+        self.notes.bank_restored(self.table, |id| body.ordinary(id), body.now());
+    }
+
+    /// The camera is about to switch off. Returns once every change is written, or the time is up. A write that failed is begun again at once.
+    ///
+    /// # Safety
+    /// See `start`.
+    pub unsafe fn write_now(&mut self, desk: &Desk, body: &mut impl Body) {
+        for _ in 0..CLOSING_TICKS {
+            unsafe { self.look(desk, body, true) };
+            if !desk.writing() {
+                break;
+            }
+            body.sleep();
+        }
+    }
+
+    /// After each message and at each wake.
+    ///
+    /// # Safety
+    /// See `start`.
+    pub unsafe fn step(&mut self, desk: &Desk, body: &mut impl Body) {
+        unsafe { self.look(desk, body, false) }
+    }
+
+    unsafe fn look(&mut self, desk: &Desk, body: &mut impl Body, at_once: bool) {
+        let now = body.now();
+        let card_moved = desk.has_card_moved();
+        let mut writes = !card_moved;
+        if let Some(shared) = unsafe { desk.settings_side() } {
+            let store = &mut shared.store;
+            if card_moved {
+                store.card_out();
+            }
+            match core::mem::replace(&mut shared.answer, Answer::None) {
+                Answer::None => {}
+                Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
+                Answer::Read(answer) => {
+                    if let Ok(slot) = store.read(answer) {
+                        if self.started {
+                            self.late = true;
+                        } else {
+                            body.put(slot.settings(self.table));
+                            self.dial.start(&self.notes, &slot.bank(), body);
+                        }
+                    }
+                }
+            }
+            let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
+            self.dial.follow(&mut self.notes, store, body, busy.any(), now);
+            let asks = store.begin(&mut self.notes, busy, now, at_once).is_some();
+            self.not_kept = store.not_kept(&self.notes, now);
+            writes = store.writes();
+            if asks {
+                desk.ask();
+                if !body.tell_media() {
+                    // The media task has not run since.
+                    if let Some(shared) = unsafe { desk.withdraw() } {
+                        shared.store.finished(&mut self.notes, Err(MediumError::Busy), now);
+                    }
+                }
+            }
+        } else if self.notes.overdue(now) {
+            self.not_kept = Some(NotKept::Overdue);
+        }
+        body.show(if card_moved { Some(NotKept::OtherCard) } else { self.not_kept.or(self.late.then_some(NotKept::TooLate)) });
+        if writes && self.notes.any() {
+            body.wake_later();
+        }
+    }
+}

@@ -49,6 +49,10 @@ impl<const N: usize> Table<N> {
         Self(settings)
     }
 
+    pub const fn len(&self) -> usize {
+        N
+    }
+
     pub fn get(&self, id: PropertyId) -> Option<&Setting> {
         self.0.binary_search_by_key(&id, |setting| setting.id).ok().map(|at| &self.0[at])
     }

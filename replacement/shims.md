@@ -1338,6 +1338,15 @@ Classification: `module`. [Declarations](settings_file/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## settings_keeper
+
+The two tasks' parts in keeping the settings: what is noted, applied and asked for in the settings task, and the card's turn in the media task. It presents no stock shape.
+
+Classification: `module`. [Declarations](settings_keeper/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## settings_storage
 
 The owned settings storage, bank projections, custom record lifecycle and header mirror.
@@ -1360,6 +1369,15 @@ Classification: `linked`. [Declarations](settings_storage/shims.json).
 The generated table of 0.1's settings: property ids, stored codes and defaults. It holds stock's codes as data and presents no stock shape.
 
 Classification: `module`. [Declarations](settings_table/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## settings_unit
+
+The owner's settings on the card, hooked into the owned application task's receive at `0xc23214`, stock's setter at `0x61c924`, its commits, resets and restores, and the media task's idle call. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](settings_unit/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1525,7 +1543,7 @@ Classification: `module`. [Declarations](ui_interface/shims.json).
 
 ## ui_measure
 
-Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+Task 84, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
 
 Classification: `module`. [Declarations](ui_measure/shims.json).
 

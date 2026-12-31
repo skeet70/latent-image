@@ -3,7 +3,7 @@ use input::ModePosition;
 use settings_table::{PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
-use ui_screens::{BatteryFlags, LiveExposure};
+use ui_screens::{BatteryFlags, LiveExposure, NotKept};
 use ui_session::{Body, Request, Screens, StockCode};
 
 use crate::{application, message::wake_application};
@@ -76,6 +76,11 @@ impl Body for Xm1 {
         let mut flags = 0;
         unsafe { xm1_stock_battery(&mut flags) };
         BatteryFlags(flags)
+    }
+    fn not_kept(&self) -> Option<NotKept> {
+        /// The settings store's word. Without the store nothing is kept, and Wi-Fi code or a trap word stands there.
+        const KEPT: u32 = 0x012f_8000;
+        NotKept::from_word(unsafe { stock(KEPT) })
     }
     fn request(&mut self, request: Request) {
         application::REQUESTS.push(request.words());

@@ -90,6 +90,51 @@ pub enum Battery {
     Low,
 }
 
+/// Why changed settings are lost at switch-off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotKept {
+    Unreadable,
+    NoPlace,
+    OtherCamera,
+    NewerFirmware,
+    Damaged,
+    CardChanged,
+    PartlyDamaged,
+    CardLocked,
+    NoCard,
+    CardWornOut,
+    TooMany,
+    CardRefused,
+    LastChangePending,
+    CardTooSlow,
+    /// A reason this version has no words for.
+    Other,
+}
+
+impl NotKept {
+    /// The word that the settings store leaves. `None` while settings are kept.
+    pub const fn from_word(word: u32) -> Option<Self> {
+        Some(match word {
+            0 => return None,
+            1 => Self::Unreadable,
+            2 => Self::NoPlace,
+            3 => Self::OtherCamera,
+            4 => Self::NewerFirmware,
+            5 => Self::Damaged,
+            6 => Self::CardChanged,
+            7 => Self::PartlyDamaged,
+            8 => Self::CardLocked,
+            9 => Self::NoCard,
+            10 => Self::CardWornOut,
+            11 => Self::TooMany,
+            12 => Self::CardRefused,
+            13 => Self::LastChangePending,
+            14 => Self::CardTooSlow,
+            _ => Self::Other,
+        })
+    }
+}
+
 /// Live view with the Standard overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveView {
@@ -97,6 +142,7 @@ pub struct LiveView {
     pub gain: Gain,
     pub battery: Battery,
     pub readiness: Readiness,
+    pub not_kept: Option<NotKept>,
 }
 
 /// A fault takes the place of the status line and the focus frame.
@@ -235,19 +281,20 @@ pub struct ControlScreen {
     settings: Settings,
     pub card: CardStatus,
     pub battery: Battery,
+    pub not_kept: Option<NotKept>,
     focus: ControlFocus,
 }
 
 impl ControlScreen {
     /// `None` for a focus on the bank outside C.
-    pub fn new(settings: Settings, card: CardStatus, battery: Battery, focus: ControlFocus) -> Option<Self> {
+    pub fn new(settings: Settings, card: CardStatus, battery: Battery, not_kept: Option<NotKept>, focus: ControlFocus) -> Option<Self> {
         let at_custom = matches!(settings.shooting, Shooting::Custom { .. });
-        (at_custom || focus.tile() != Tile::Bank).then_some(Self { settings, card, battery, focus })
+        (at_custom || focus.tile() != Tile::Bank).then_some(Self { settings, card, battery, not_kept, focus })
     }
     /// As Q opens it: on the bank at C, else on the tile it was left on.
-    pub fn opened(settings: Settings, card: CardStatus, battery: Battery, left_on: OpenTile) -> Self {
+    pub fn opened(settings: Settings, card: CardStatus, battery: Battery, not_kept: Option<NotKept>, left_on: OpenTile) -> Self {
         let tile = match settings.shooting { Shooting::Custom { .. } => Tile::Bank, _ => left_on.0 };
-        Self { settings, card, battery, focus: ControlFocus::Tile(tile) }
+        Self { settings, card, battery, not_kept, focus: ControlFocus::Tile(tile) }
     }
     pub const fn settings(&self) -> &Settings {
         &self.settings
