@@ -27,6 +27,11 @@ impl Screen {
             Self::Countdown(left) => countdown(list, *left),
             Self::WhiteBalance(step) => white_balance(list, *step),
             Self::NotInThisVersion(position) => excluded(list, *position),
+            Self::Waiting => {}
+            Self::Storing => {
+                list.fill(Rect::new(610, 6, 104, 32), Radius::new(6), BACKGROUND);
+                list.text(at(700, 30), Align::End, ROW, ACCENT, "SAVING");
+            }
             Self::Restart(reason) => notice(list, "Restart needed. Switch the camera off.", restart_words(*reason)),
             Self::DialUnknown => notice(list, "Turn the mode dial to a position", "The camera cannot read it yet."),
         }
@@ -184,9 +189,9 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
     match view.readiness {
         Readiness::Ready { focus, .. } if view.marks == LiveMarks::FrameOnly => {
             focus_marks(list, focus);
-            if view.saving {
+            if let Some(words) = view.shutter.words() {
                 band(list, 0, 44);
-                list.text(at(700, 30), Align::End, ROW, ACCENT, "SAVING");
+                list.text(at(700, 30), Align::End, ROW, ACCENT, words);
             }
             return;
         }
@@ -216,10 +221,10 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                 Some(_) => { list.text(at(end.x + 18, 30), Align::Start, ROW, ACCENT, "NOT SAVED"); }
                 None => list.nothing(),
             }
-            let (card, colour) = match frames.0 {
-                _ if view.saving => (Short::default().text("SAVING"), ACCENT),
-                0 => (Short::default().number(0), FAULT),
-                left => (Short::default().number(left.into()), TEXT),
+            let (card, colour) = match (view.shutter.words(), frames.0) {
+                (Some(words), _) => (Short::default().text(words), ACCENT),
+                (None, 0) => (Short::default().number(0), FAULT),
+                (None, left) => (Short::default().number(left.into()), TEXT),
             };
             list.text(at(650, 30), Align::End, ROW, colour, card);
             battery(list, at(664, 14), view.battery);
@@ -466,7 +471,7 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
     }
     match screen.card {
         CardStatus::Frames(frames) => list.text(at(650, 38), Align::End, ROW, TEXT, Short::default().text("SD ").number(frames.0.into())),
-        CardStatus::Saving => list.text(at(650, 38), Align::End, ROW, ACCENT, "SAVING"),
+        CardStatus::Held(shutter) => list.text(at(650, 38), Align::End, ROW, ACCENT, shutter.words().unwrap_or_default()),
         CardStatus::Fault(fault) => list.text(at(650, 38), Align::End, ROW, FAULT, fault_words(fault).0),
     };
     battery(list, at(664, 22), screen.battery);

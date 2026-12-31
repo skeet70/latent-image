@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicI8, AtomicU32, AtomicU8, Ordering};
 use input::Tick;
-use settings_table::{flash_mode, focus_area_size, image_size, PropertyId, StoredCode, SETTINGS};
+use settings_table::{flash_mode, focus_area_size, image_size, sunlight_mode, PropertyId, StoredCode, SETTINGS};
 use ui_screens::{Aspect, Change, DateTime, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
@@ -37,11 +37,14 @@ pub struct ReceiveRequest {
 
 unsafe extern "C" {
     fn xm1_parent_application_receive(request: *const ReceiveRequest) -> i32;
+    fn xm1_stock_property(property: u32, record: u32) -> u32;
     fn xm1_stock_set_property(property: u32, code: u32, record: u32);
     /// Column 0 is the row's number in the property's table, 1 the stored code and 3 the live value.
     fn xm1_stock_convert(property: u32, value: u32, from_column: u32, to_column: u32) -> u32;
     static xm1_stock_convert_failed: AtomicU32;
     fn xm1_stock_commit(property: u32, row: u32);
+    /// Changes the setting to its other value and tells live view, which `xm1_stock_commit` leaves out for this one.
+    fn xm1_stock_toggle_sunlight();
     /// Copies the live cells to the task that takes the pictures. A photo has the values last published.
     fn xm1_stock_publish_settings() -> i32;
     /// Not 0 from a publication to its answer `0x837`, which only the receive at the start of a round of stock's loop
@@ -70,6 +73,15 @@ unsafe extern "C" {
 }
 
 fn commit(change: Change) {
+    if change.property == sunlight_mode::ID {
+        // SAFETY: stock's held Q makes this call in this task.
+        unsafe {
+            if xm1_stock_property(change.property.0.into(), 0) != u32::from(change.code.0) {
+                xm1_stock_toggle_sunlight();
+            }
+        }
+        return;
+    }
     /// AUTO and SR+ keep a flash mode of their own.
     const AUTOMATIC_FLASH: [PropertyId; 2] = [PropertyId(0x1ef), PropertyId(0x209)];
     let menu = if AUTOMATIC_FLASH.contains(&change.property) { Some(&flash_mode::SETTING) } else { SETTINGS.get(change.property) };

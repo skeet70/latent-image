@@ -27,6 +27,7 @@ unsafe extern "C" {
     /// Year since 2000, month, day, hour, minute and second.
     fn xm1_stock_clock(fields: *mut [u8; 6]);
     fn xm1_stock_schedule_frame(slot: u32, completion: u32) -> i32;
+    static xm1_ui_takes_pictures: u32;
 }
 
 pub struct Xm1 {
@@ -70,7 +71,11 @@ impl Body for Xm1 {
     }
     fn stock_screen(&self) -> StockScreen {
         match unsafe { stock::<u16>(STOCK_SCREEN) } {
-            2 => StockScreen::Shooting,
+            // 3 is the card with the mode's name, over live view.
+            2 | 3 => StockScreen::Shooting,
+            1 | 331 => StockScreen::Changing,
+            334 => StockScreen::Waiting,
+            336 => StockScreen::Storing,
             43 => StockScreen::Magnified,
             // While the camera focuses, and with its result.
             4 => StockScreen::Focusing,
@@ -169,6 +174,10 @@ impl Body for Xm1 {
     }
     fn refused_to_keep(&self) -> bool {
         bank::refused()
+    }
+    fn takes_pictures(&self) -> bool {
+        // SAFETY: the stage changes the word in the image, where the compiler does not see it.
+        unsafe { read_volatile(&raw const xm1_ui_takes_pictures) != 0 }
     }
     fn is_saving(&self) -> bool {
         /// The picture sequence's word. Other images have code there.

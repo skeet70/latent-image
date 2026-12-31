@@ -38,6 +38,8 @@ struct Camera {
     playing: Option<Playing>,
     losses: Option<Losses>,
     saving: bool,
+    ready: bool,
+    takes_pictures: bool,
     not_kept: Option<NotKept>,
     refuses_to_keep: bool,
     asked_to_keep: u32,
@@ -85,6 +87,8 @@ impl Camera {
             playing: None,
             losses: None,
             saving: false,
+            ready: true,
+            takes_pictures: true,
             not_kept: None,
             refuses_to_keep: false,
             asked_to_keep: 0,
@@ -112,7 +116,7 @@ impl Camera {
             gain: settings.gain,
             battery: Battery::Full,
             not_kept: None,
-            saving: false, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
+            shutter: ShutterRelease::Free, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
             readiness: Readiness::Ready {
                 frames: FramesLeft(512),
                 film: settings.film,
@@ -160,7 +164,7 @@ impl Body for Camera {
         self
     }
     fn is_ready(&self) -> bool {
-        true
+        self.ready
     }
     fn stock_screen(&self) -> StockScreen {
         self.stock
@@ -182,6 +186,9 @@ impl Body for Camera {
     }
     fn playing(&self) -> Option<Playing> {
         self.playing
+    }
+    fn takes_pictures(&self) -> bool {
+        self.takes_pictures
     }
     fn is_saving(&self) -> bool {
         self.saving
@@ -310,6 +317,46 @@ fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     bench.camera.stock = StockScreen::Shooting;
     bench.settle();
     assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn stock_draws_nothing_on_the_way_to_a_photo_and_back() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.press(Key::DispBack);
+    bench.press(Key::DispBack);
+    let shown = bench.camera.panel().clone();
+    assert!(shown != bench.camera.live_view(), "DISP/BACK chose other marks");
+    bench.camera.stock = StockScreen::Changing;
+    bench.camera.ready = false;
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::default(), "stock has the controls");
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    bench.camera.ready = true;
+    bench.settle();
+    assert_eq!(bench.camera.stock_draws, 0);
+    assert_eq!(bench.camera.screens, OURS);
+    assert!(bench.camera.panel() == &shown, "the marks stay as chosen");
+}
+
+#[test]
+fn an_image_that_takes_no_pictures_holds_the_shutter_and_says_so() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let free = bench.camera.panel().clone();
+    bench.camera.takes_pictures = false;
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::Ours { shoots: false });
+    assert!(bench.camera.panel() != &free);
+}
+
+#[test]
+fn a_display_that_stays_away_goes_back_to_stock() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.camera.ready = false;
+    for _ in 0..100 {
+        bench.settle();
+    }
+    assert_eq!(bench.camera.stock_draws, 1);
 }
 
 #[test]

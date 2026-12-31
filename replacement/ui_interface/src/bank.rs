@@ -83,11 +83,12 @@ pub fn keep_settings() {
     request(KEEP);
 }
 
-/// The unit does not begin the last request.
+/// The unit did not do the last request.
 pub fn refused() -> bool {
     const NOT_NOW: u32 = 3;
+    const CARD_FAILED: u32 = 4;
     // SAFETY: plain memory in every image.
-    unsafe { read_volatile(REQUEST) == 0 && read_volatile(ANSWER) == NOT_NOW }
+    unsafe { read_volatile(REQUEST) == 0 && matches!(read_volatile(ANSWER), NOT_NOW | CARD_FAILED) }
 }
 
 fn request(word: u32) {

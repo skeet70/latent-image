@@ -54,3 +54,12 @@ xm1_parent_application_receive:
 xm1_ui_parent_receive:
     .word 0
 .size xm1_parent_application_receive, .-xm1_parent_application_receive
+
+@ The stage writes 1 when the parent image can take a picture.
+.section .rodata.xm1_ui_takes_pictures,"a",%progbits
+.balign 4
+.global xm1_ui_takes_pictures
+.type xm1_ui_takes_pictures,%object
+xm1_ui_takes_pictures:
+    .word 0
+.size xm1_ui_takes_pictures, .-xm1_ui_takes_pictures

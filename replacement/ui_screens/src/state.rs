@@ -17,6 +17,10 @@ pub enum Screen {
     Countdown(SecondsLeft),
     /// Over live view, around the measurement of a custom white balance.
     WhiteBalance(WhiteBalanceStep),
+    /// Over black, or over a picture that is on its way.
+    Waiting,
+    /// Over the pictures just taken, while they go to the card.
+    Storing,
     /// Nothing but the power switch acts any more.
     Restart(RestartReason),
     /// The mode dial is on a position this version does not shoot with.
@@ -298,8 +302,7 @@ pub struct LiveView {
     pub battery: Battery,
     pub readiness: Readiness,
     pub not_kept: Option<NotKept>,
-    /// The last picture is on its way to the card, and a full press is refused.
-    pub saving: bool,
+    pub shutter: ShutterRelease,
     pub marks: LiveMarks,
     pub guidelines: Guidelines,
 }
@@ -483,10 +486,30 @@ impl Release {
     }
 }
 
+/// What a full press does, apart from faults.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CardStatus {
+pub enum ShutterRelease {
+    Free,
     /// The last picture is on its way to the card, and a full press is refused.
     Saving,
+    /// This image takes no pictures.
+    Off,
+}
+
+impl ShutterRelease {
+    pub(crate) const fn words(self) -> Option<&'static str> {
+        match self {
+            Self::Free => None,
+            Self::Saving => Some("SAVING"),
+            Self::Off => Some("SHUTTER OFF"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CardStatus {
+    /// Something besides the card holds a full press back.
+    Held(ShutterRelease),
     Frames(FramesLeft),
     Fault(Fault),
 }

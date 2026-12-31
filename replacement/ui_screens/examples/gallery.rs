@@ -13,7 +13,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
     let ready = |focus| Readiness::Ready { frames: FramesLeft(412), film: FilmSimulation::Provia, focus };
     let locked = LiveView {
         not_kept: None,
-        saving: false, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
+        shutter: ShutterRelease::Free, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
         shooting: Shooting::Dial(Exposure::AperturePriority { shutter: Some(speed("1/1000")), aperture: Aperture::named("F2.8"), compensation: stops(-4) }),
         gain: gain("200", DynamicRange::Dr100),
         battery: Battery::TwoThirds,
@@ -21,7 +21,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
     };
     let unmetered = LiveView {
         not_kept: None,
-        saving: false, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
+        shutter: ShutterRelease::Free, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
         shooting: Shooting::Automatic { program: AutomaticProgram::SceneRecognition, shutter: None, aperture: None, iso_limit: None },
         gain: Gain::new(Sensitivity::Auto { picked: None }, DynamicRange::Auto).expect("an allowed range"),
         battery: Battery::Low,
@@ -83,7 +83,8 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("live-view-auto", Screen::LiveView(LiveView { battery: Battery::Full, readiness: ready(Focus::Auto { area: FocusArea::CENTRE, state: FocusState::Idle }), ..auto })),
         ("live-view-manual-focus", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { area: FocusArea::CENTRE, magnified: false, units: DistanceUnits::Feet, marks: DistanceMarks::new(62, 55, 74) }), ..live.clone() })),
         ("live-view-manual-focus-no-distance", Screen::LiveView(LiveView { readiness: ready(Focus::Manual { area: FocusArea::CENTRE, magnified: true, units: DistanceUnits::Meters, marks: None }), ..live.clone() })),
-        ("live-view-saving", Screen::LiveView(LiveView { saving: true, ..live.clone() })),
+        ("live-view-saving", Screen::LiveView(LiveView { shutter: ShutterRelease::Saving, ..live.clone() })),
+        ("live-view-shutter-off", Screen::LiveView(LiveView { shutter: ShutterRelease::Off, ..live.clone() })),
         ("live-view-lines", Screen::LiveView(LiveView { marks: LiveMarks::ValuesAndLines, ..live.clone() })),
         ("live-view-fine-lines", Screen::LiveView(LiveView { marks: LiveMarks::ValuesAndLines, guidelines: Guidelines::SixByFour, ..live.clone() })),
         ("live-view-hd-frame", Screen::LiveView(LiveView { marks: LiveMarks::ValuesAndLines, guidelines: Guidelines::HdFrame, ..live.clone() })),

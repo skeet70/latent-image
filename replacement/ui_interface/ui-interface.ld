@@ -15,6 +15,7 @@ xm1_stock_set_property = 0x61c91c;
 xm1_stock_convert = 0x61d514;
 xm1_stock_convert_failed = 0x89edc8;
 xm1_stock_commit = 0xd4fc74;
+xm1_stock_toggle_sunlight = 0xd13d60;
 xm1_stock_publish_settings = 0xd15938;
 xm1_stock_holds_keys = 0x949dd4;
 xm1_stock_set_focus_column = 0x633fec;
@@ -43,8 +44,8 @@ MEMORY {
   CODE (rx) : ORIGIN = 0x12a0000, LENGTH = 0x20000
   FACES (r) : ORIGIN = 0x12c8000, LENGTH = 0x18000
   STATE (rw) : ORIGIN = 0x12c0000, LENGTH = 0x8000
-  /* Free in APP1b, and open from the start. */
-  HOOK (rwx) : ORIGIN = 0xb29c00, LENGTH = 16
+  /* The end of the queue unit's bank, open from the start. */
+  HOOK (rwx) : ORIGIN = 0xb17ff0, LENGTH = 16
 }
 
 SECTIONS

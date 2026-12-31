@@ -3,7 +3,7 @@
 -- | The owned UI's units that are placed in free space of an image: the interface
 -- (`//replacement/ui_interface`), the settings on the card (`//replacement/settings_unit`) and the drawing measurement
 -- (`//replacement/ui_measure`).
-module Replacement.RootTask.UiUnits (Trial (..), interfaceChanges, settingsChanges, StripUse (..), measureChanges) where
+module Replacement.RootTask.UiUnits (interfaceChanges, settingsChanges, StripUse (..), measureChanges) where
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
@@ -15,13 +15,11 @@ import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, call, jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (trapFill)
 
--- | What the emulated runs of an image do. 'WithoutPhotos' admits a Root that takes the full press and has no capture.
-data Trial = WithPhotos | WithoutPhotos deriving (Eq)
-
 -- | The linked unit over stock's Wi-Fi code, a branch to it at the frame step, and its receives in the loops of the
--- interface task and the owned application task.
-interfaceChanges :: Trial -> E.Elf -> B.ByteString -> Either String [Change]
-interfaceChanges trial elf parent = do
+-- interface task and the owned application task. It holds the shutter where the parent's Root takes the full press and has
+-- no capture.
+interfaceChanges :: E.Elf -> B.ByteString -> Either String [Change]
+interfaceChanges elf parent = do
   frame <- symbolAddress elf "xm1_ui_frame_hook"
   hookStep <- symbolAddress elf "xm1_ui_frame_step"
   receive <- symbolAddress elf "xm1_ui_receive"
@@ -34,9 +32,10 @@ interfaceChanges trial elf parent = do
   heldReceive <- maybe (Left "the parent's application task has no receive for held keys") Right (branchTarget applicationHeldReceive (wordAt parent applicationHeldReceive))
   unless (heldReceive == stockApplicationReceive) (Left "the parent's application task does not call stock's receive for held keys")
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
-  unless (trial == WithoutPhotos || wordAt parent saclacDispatch == 0xe92d4ff0 || takesShots) (Left "the parent's Root takes the full press and has no capture")
+  takesPictures <- symbolAddress elf "xm1_ui_takes_pictures"
   placed <- overWifi elf parent (0x12a0000, 0x12e0000)
-    [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)]
+    [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)
+    , (takesPictures, if wordAt parent saclacDispatch == 0xe92d4ff0 || takesShots then 1 else 0)]
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application

@@ -3084,12 +3084,12 @@ controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
 -- | An emulator image: @elfPath@ is `//replacement/ui_interface`'s link.
-stageColdUiInterface :: UiUnits.Trial -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUiInterface trial elfPath bootPath sysPath twinPath = do
+stageColdUiInterface :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterface elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
   stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
-    (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges trial elf) bootPath sysPath twinPath
+    (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
 
 -- | Places the settings on the card above the interface, @uiPath@, which they also run without: then @uiPath@ is absent.
 stageColdSettings :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3099,7 +3099,7 @@ stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
   ui <- mapM (H.readRegular 0x100000) uiPath
   interface <- mapM (checked . E.parseElf) ui
   let changesOf parent = do
-        below <- maybe (Right []) (\ui' -> UiUnits.interfaceChanges UiUnits.WithPhotos ui' parent) interface
+        below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
         above <- UiUnits.settingsChanges elf (InPlace.applyChanges parent below)
         let words' = Map.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
         -- The unit fills the copy of C's record that stock appends to the NAND from.
@@ -3121,9 +3121,9 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
     UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
     UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
 
--- | The second composition's KD3b image.
+-- | The third composition's top.
 uiMeasureParent :: String
-uiMeasureParent = "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243"
+uiMeasureParent = "15a8269eb4428530d1f5d70b17b7ddf9ff1dbb9715678a33bfc205e112c2516c"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
@@ -3881,8 +3881,7 @@ main = getArgs >>= \args -> case args of
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface UiUnits.WithPhotos elf parentBoot parentSys twin
-  ["cold-ui-interface-playback", elf, parentBoot, parentSys, twin] -> stageColdUiInterface UiUnits.WithoutPhotos elf parentBoot parentSys twin
+  ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin

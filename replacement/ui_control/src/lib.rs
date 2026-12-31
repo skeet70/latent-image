@@ -124,13 +124,16 @@ fn turned(settings: &Settings, tile: Tile, steps: i8) -> Option<Command> {
 impl Controller {
     /// Takes the display over, at start or after stock's playback.
     pub fn new(now: Tick, snapshot: Snapshot) -> Self {
+        Self::with_marks(now, snapshot, LiveMarks::Values)
+    }
+    pub fn with_marks(now: Tick, snapshot: Snapshot, marks: LiveMarks) -> Self {
         Self {
             started: now,
             mode: snapshot.mode,
             place: Place::LiveView,
             left_on: OpenTile::FIRST,
             group_left_on: Group::Exposure,
-            marks: LiveMarks::default(),
+            marks,
             holding: Holding::Nothing,
             stale: snapshot.keys,
         }

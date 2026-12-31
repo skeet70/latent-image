@@ -31,7 +31,13 @@ pub enum StockScreen {
     WhiteBalances,
     /// The measurement of a custom one, and its result.
     WhiteBalance(WhiteBalanceStep),
-    /// A menu, a message, playback or a picture being taken.
+    /// Nothing for a moment, on the way to a photo, to playback or back.
+    Changing,
+    /// The sign that the owner has to wait, over black or over pictures.
+    Waiting,
+    /// The same while pictures go to the card.
+    Storing,
+    /// A menu or a message.
     Other,
 }
 
@@ -64,6 +70,8 @@ pub trait Body {
     fn fault(&self) -> Option<Fault>;
     /// Whether the last picture is on its way to the card and a full press is refused.
     fn is_saving(&self) -> bool;
+    /// Whether the image can take a picture. A full press without that leaves the display dark until the next start.
+    fn takes_pictures(&self) -> bool;
     fn losses(&self) -> Option<Losses>;
     /// Whether the settings store turned the last wish down.
     fn refused_to_keep(&self) -> bool;
@@ -94,6 +102,10 @@ pub struct Session {
     keep_asked: Option<Tick>,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
+    /// What DISP/BACK chose last.
+    marks: LiveMarks,
+    /// Since when the taken display has been stopped.
+    unready: Option<Tick>,
 }
 
 /// The way through stock's screens to the measurement of a white balance.
@@ -194,7 +206,8 @@ fn stock_frame(settings: &Settings, stock: StockScreen) -> bool {
         && match stock {
             StockScreen::HalfPressed => true,
             StockScreen::Focusing => !recognizes_scenes(settings),
-            StockScreen::Shooting | StockScreen::Magnified | StockScreen::Countdown(_) | StockScreen::WhiteBalances | StockScreen::WhiteBalance(_) | StockScreen::Playback | StockScreen::Other => false,
+            StockScreen::Shooting | StockScreen::Magnified | StockScreen::Countdown(_) | StockScreen::WhiteBalances | StockScreen::WhiteBalance(_) | StockScreen::Playback | StockScreen::Changing
+            | StockScreen::Waiting | StockScreen::Storing | StockScreen::Other => false,
         }
 }
 
@@ -227,7 +240,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
             gain: settings.gain,
             battery,
             not_kept: body.not_kept(),
-            saving: body.is_saving(),
+            shutter: shutter(body),
             marks,
             guidelines: Guidelines::from_code(body.property(framing_guideline::ID)),
             readiness: match fault {
@@ -254,7 +267,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
         View::Control(focus) => {
             let card = match fault {
                 Some(fault) => CardStatus::Fault(fault),
-                None if body.is_saving() => CardStatus::Saving,
+                None if shutter(body) != ShutterRelease::Free => CardStatus::Held(shutter(body)),
                 None => CardStatus::Frames(frames),
             };
             Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
@@ -267,9 +280,17 @@ fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen,
     })
 }
 
+fn shutter(body: &impl Body) -> ShutterRelease {
+    match (body.takes_pictures(), body.is_saving()) {
+        (false, _) => ShutterRelease::Off,
+        (true, true) => ShutterRelease::Saving,
+        (true, false) => ShutterRelease::Free,
+    }
+}
+
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, measurement: Measurement::NotAsked, playback: None, held: false, losses_seen: 0, keep_asked: None, replaced: None, marks: LiveMarks::Values, unready: None }
     }
 
     /// Ticks until `refresh` is due.
@@ -350,11 +371,11 @@ impl Session {
             return None;
         }
         let playing = body.playing()?;
-        if !self.held && !body.is_ready() {
+        if !self.keeps_display(body, now) {
             return None;
         }
         self.stock = StockScreen::Playback;
-        self.controller = None;
+        self.leave_controls(body);
         if self.playback.is_none() {
             // The player answers its first command with the state of the picture that stock opened.
             body.request(Request::Player(PlaybackControls::default().details()));
@@ -381,8 +402,13 @@ impl Session {
         let taken = self.held;
         let stock = body.stock_screen();
         match stock {
-            StockScreen::Shooting if taken || body.is_ready() => {}
-            StockScreen::Magnified | StockScreen::Focusing | StockScreen::HalfPressed if taken => {}
+            StockScreen::Changing if taken => {
+                self.leave_controls(body);
+                return Some(());
+            }
+            StockScreen::Waiting if taken => return Some(self.lay_over(body, now, stock, &Screen::Waiting)),
+            StockScreen::Storing if taken => return Some(self.lay_over(body, now, stock, &Screen::Storing)),
+            StockScreen::Shooting | StockScreen::Magnified | StockScreen::Focusing | StockScreen::HalfPressed if self.keeps_display(body, now) => {}
             StockScreen::Countdown(left) if taken => return Some(self.lay_over(body, now, stock, &Screen::Countdown(left))),
             StockScreen::WhiteBalance(step) if taken => {
                 self.measurement = Measurement::NotAsked;
@@ -398,7 +424,7 @@ impl Session {
             _ => return None,
         }
         let mut settings = self.settings(body)?;
-        let controller = self.controller.get_or_insert_with(|| Controller::new(now, snapshot(body.mode())));
+        let controller = self.controller.get_or_insert_with(|| Controller::with_marks(now, snapshot(body.mode()), self.marks));
         let command = controller.poll(now);
         let (view, shoots, marks) = (controller.view(now), controller.shoots(), controller.marks());
         if let Some(command) = command {
@@ -422,8 +448,26 @@ impl Session {
         self.stock = stock;
         self.put_up(body, now);
         // Stock refuses a press only for the faults it knows itself.
-        body.set_screens(Screens::Ours { shoots: shoots && shown_fault(body).is_none() });
+        body.set_screens(Screens::Ours { shoots: shoots && body.takes_pictures() && shown_fault(body).is_none() });
         Some(())
+    }
+
+    /// Stock gets the controls, and live view begins anew after it, with the marks as they were.
+    fn leave_controls(&mut self, body: &mut impl Body) {
+        if let Some(controller) = self.controller.take() {
+            self.marks = controller.marks();
+            body.set_screens(Screens::default());
+        }
+    }
+
+    /// The display is or can be taken. One that is taken may stop for a moment, as on the way back from a photo.
+    fn keeps_display(&mut self, body: &impl Body, now: Tick) -> bool {
+        const LONGEST_STOP: u32 = 50;
+        if body.is_ready() {
+            self.unready = None;
+            return true;
+        }
+        self.held && now.since(*self.unready.get_or_insert(now)) < LONGEST_STOP
     }
 
     /// Stock keeps every control, and its screen's end is the end of `screen`.
@@ -439,9 +483,12 @@ impl Session {
 
     /// Shows the list, and takes the display for it where stock still has it and lets go.
     fn put_up(&mut self, body: &mut impl Body, now: Tick) {
+        if !body.is_ready() {
+            return;
+        }
         if self.held {
             self.committer.show(body.display(), now, &self.list);
-        } else if body.is_ready() {
+        } else {
             self.committer.take(body.display(), now, &self.list);
             self.held = true;
         }
@@ -451,7 +498,7 @@ impl Session {
         body.set_screens(Screens::default());
         if self.held && self.committer.give_back(body.display()) {
             self.held = false;
-            self.controller = None;
+            self.leave_controls(body);
             self.playback = None;
             // Stock switches its frame off itself when it leaves the shooting screen.
             if !matches!(body.stock_screen(), StockScreen::Playback | StockScreen::Other) {
