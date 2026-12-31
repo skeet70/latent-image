@@ -2051,6 +2051,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "live-view-replay",
+    srcs = ["@lab_fujimod_replay//:bin/live-view-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "calculation-oracle",
     srcs = ["@lab_fujimod_replay//:bin/calculation-oracle"],
     visibility = ["//visibility:public"],
@@ -2059,6 +2065,12 @@ sh_binary(
 sh_binary(
     name = "panel-replay",
     srcs = ["@lab_fujimod_replay//:bin/panel-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "develop-settings-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/develop-settings-oracle"],
     visibility = ["//visibility:public"],
 )
 

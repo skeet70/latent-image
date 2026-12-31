@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "j4R7jXQSgfLKZVlOm5S2WM5QaJTGshYOk/RAUvyIQMU=",
+        "bzlTransitiveDigest": "ilI4GOGZjtwKB3s5hnNba7WNWZD6fYmQAkG/ho4ldVY=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1219,7 +1219,9 @@
                 "@@//emulation:fujimod-replay/src/bin/adc_replay.rs": "//emulation:fujimod-replay/src/bin/adc_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/calculation_oracle.rs": "//emulation:fujimod-replay/src/bin/calculation_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/clock_replay.rs": "//emulation:fujimod-replay/src/bin/clock_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/develop_settings_oracle.rs": "//emulation:fujimod-replay/src/bin/develop_settings_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/live_view_replay.rs": "//emulation:fujimod-replay/src/bin/live_view_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/loader_services_oracle.rs": "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/loader_start_oracle.rs": "//emulation:fujimod-replay/src/bin/loader_start_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/message_replay.rs": "//emulation:fujimod-replay/src/bin/message_replay.rs",

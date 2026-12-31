@@ -1,0 +1,49 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_live_view",
+    data = _MODULES,
+    out = "arm/libxm1_live_view.rlib",
+    rlib_deps = {"xm1_image_messages": "//replacement/image_messages:arm"},
+)
+
+xm1_rust_staticlib(
+    name = "stock-rust",
+    src = "stock/entries.rs",
+    crate_name = "xm1_live_view_stock",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_exposure": "//replacement/exposure",
+        "xm1_image_messages": "//replacement/image_messages:arm",
+        "xm1_live_view": ":arm",
+        "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry",
+    },
+    rlib_search_deps = ["//replacement/saclac/shared", "//replacement/saclac_interface:saclac-interface"],
+)
+
+xm1_rust_elf(
+    name = "image",
+    rust_staticlib = ":stock-rust",
+    entry = "xm1_live_first_field",
+    link_script = "image.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "image.ld", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
