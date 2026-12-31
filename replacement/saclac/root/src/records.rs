@@ -12,7 +12,6 @@ use xm1_focus_measurement_round::profile::{
 };
 use xm1_focus_measurement_round::stock::{availability, HISTORY_CLEARED_ENTRIES, HISTORY_ENTRY_BYTES, HISTORY_RING, RecordSelection};
 use xm1_saclac_interface::round::{GeometryPair, RetainedGeometryValue};
-use xm1_saclac_interface::stock::record_handle_from_a2;
 use xm1_saclac_interface::RecordHandle;
 use xm1_saclac_profile_records::field::{SharedField, SharedRead, SharedWrite, Value};
 use xm1_saclac_profile_records::stock::record::{group_00, group_04, group_13};
@@ -24,7 +23,6 @@ use xm1_saclac_shared::settings::{self, ProfileHeaders};
 use xm1_saclac_shared::stock::Machine;
 
 use crate::services::{Services, NO_HANDLE};
-use crate::stock;
 
 /// The group whose write grant covers the measurement history's position (0x756814).
 const HISTORY_GROUP: AccessGroup = match AccessGroup::new(16) {
@@ -110,8 +108,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecords for Servi
     }
 
     fn invalidate_focus_result(&mut self) {
-        let controller = record_handle_from_a2(self.machine.read_u32(stock::FOCUS_CONTROLLER_RECORD));
-        self.clear_shared(controller, &group_25::FOCUS_HISTORY, 0..4);
+        self.clear_shared(self.live_record, &group_25::FOCUS_HISTORY, 0..4);
     }
 
     fn grants_measurement_history(&mut self, record: RecordHandle) -> bool { self.records.may_write(record, HISTORY_GROUP) }

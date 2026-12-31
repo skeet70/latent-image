@@ -2880,7 +2880,34 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 ###### Declared turning of portrait photos
 
+`"sensor_supply_reads_back": true` in the run document lets the input of the sensor's supply pin (port 5 pin 7) follow its driven level. Stock then switches the sensor off for playback. A half press in SR+ then hangs in the emulator, so it is off by default; whether a camera's pin reads this way is not known.
+
 `"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
+
+###### A lens on the lens port
+
+`x_mount_lens` in the run document puts an X-mount lens on serial port 2. Stock then attaches it, reads its description and profile, drives its focus and gets each end on pin 0.7. Without the field the port keeps the plan's model and stock finds no lens that answers.
+
+```json
+"x_mount_lens": {
+  "data": {"path": "PRIVATE/lens.bin", "sha256": "..."},
+  "values": {"32": 769, "38": 28},
+  "travel": [-72, 435],
+  "top_speed": 11400,
+  "attached": true
+}
+```
+
+- `data` is the lens's description of 128 bytes, its second page of 128 bytes and its profile in pages of 2,048 bytes. It comes from a camera and stays under `private-data/`.
+- `values` holds answers by command number, in decimal. A command without a row is answered with 0; the focus place, the aperture and the number of profile pages come from the model.
+- `travel` is the first and the last focus place, `top_speed` its fastest drive in steps per second.
+- `kind` is `fixed-aperture` or `electronic-aperture`. The second is experimental: no such lens is recorded.
+- `fault` is `never-answers`, `stays-busy` or `movement-never-ends`, from reset on.
+- `contrast` `{"peak": P, "half_at": STEPS, "height": H, "floor": F}` fills the statistics block's first output with one number that is highest while the focus stands at P. It is synthetic and does not depend on the picture. Stock reads it once per sensor frame and crosses the whole travel in about 75 ms, so a search finds the peak only with a shorter sensor period than the documents' 1,199,832 ticks; with 119,983 (10 ms, a choice) it does.
+
+The action `lens` of an `observe-native-run` plan takes `attach`, `detach`, `detach-in-page`, `detach-in-word` or `{"fault": ...}`. `x_mount_lens` in the result lists every command with its answer, the pages, the movements and the changes of supply and pin 0.7.
+
+The words, registers, pins and edges are read in stock's bytes. The description, the profile and the durations of movements were recorded with one lens. The transfer rate, the time of the attention line at the attach, the order of the pages, the end of a drive at command `0x58` and what a lens does with a place outside its travel are choices.
 
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
@@ -2915,7 +2942,9 @@ The stock capture admits the scenario store and stops at the still-processor STA
 
 A still needs a sensor in the run document: `sensor` and `sensor_period_ticks` on `image_input` and the frame under `scene.sensors`. Without them the raw readout never ends and stock waits for it after the press, with no fault. The same happens on the default build, which lacks the choices `enable_readback` and `primary_gate`; use `build-support/fujimod-xm1-enable-readback.nix`. A run lasts at most 180 s of board time after the vector.
 
-An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `{"hold": [KEY, MILLISECONDS]}`, `{"movie": MILLISECONDS}` for the movie button, `{"dial": "left"}` or `"right"` for one click of the sub-command dial, which first lets go of the push that the boot gesture holds, `{"choose": {"row": R, "property": P, "entry": E}}` for a row of the shooting menu, `{"choose-at": {"key": KEY, "property": P, "entry": E}}` for the editor a key opens, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`. The following ones declare a fault or drive the guest from outside:
+An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `{"hold": [KEY, MILLISECONDS]}`, `{"movie": MILLISECONDS}` for the movie button, `{"dial": "left"}` or `"right"` for one click of the sub-command dial, driven on its two pins in four phases of 20 ms after the push that the boot gesture holds is let go, `{"main-dial": "up"}` or `"down"` for one position of the main command dial, whose voltage then stays, `{"choose": {"row": R, "property": P, "entry": E}}` for a row of the shooting menu, `{"choose-at": {"key": KEY, "property": P, "entry": E}}` for the editor a key opens, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`. The following ones declare a fault or drive the guest from outside:
+
+An action that fails stands beside its sample as `failed`. The run goes on to its end and then exits as failed, with the action named on the last line; `"may_fail": true` in the sample allows it.
 
 - `{"card-out": {"after-writes": N}}`: the card is gone once N more write commands have ended. `{"card-out": {"at-write-in": [FIRST, COUNT]}}`: in place of the first write command that touches those sectors. `"after-reads"` and `"at-read-in"` do the same for read commands. Its detect pad follows within 1 ms. `"card-in"` puts the same card back. `card-changes` is written either way.
 - `{"drop-interrupts": {"line": L, "count": N}}`: the next N requests of the interrupt line are lost. `lost_interrupts` in the result gives the tick, core and line of each. With a block's completion line this is a request that is never answered: 76 the JPEG decoder, 77 the encoder, 74 the warp, 59 the turning block.
@@ -2925,7 +2954,7 @@ An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"releas
 
 - `{"scene": "course.json"}`: from the next live frame on, the statistics block measures a declared brightness. The file is `{"level_zero": [R, G, B, G], "steps": [{"frame": 0, "level": 0}, {"frame": 60, "level": 0, "until_frame": 90, "to": -100}]}`: every cell's sum at level 0, then levels in 1/100 EV from the given frame on; the second form is a ramp. `"areas": [{"cells": [ROW, COLUMN, ROWS, COLUMNS], "steps": [...]}]` gives a rectangle of the 16 by 16 cells levels of its own from its first step on; a cell is word `16 * row + column` of each plane. The level does not follow the exposure the guest sets. `scene_start` gives the first frame's index and tick.
 - `{"trace": {"sites": {"0x6ce930": "select"}, "reads": {"0x6ce930": [{"register": 1, "offset": 0, "bytes": 24}]}, "thin": {"select": {"first": 10, "every": 100}}}}`: `trace-posts`, and a row of `sites` for every arrival of a core at one of the addresses: tick, core, label, r0, r1, the memory read at fixed addresses, the memory read through registers, r2, r3, sp, lr. A read is `[ADDRESS, BYTES]`, `{"sp": OFFSET, "bytes": N}`, `{"register": R, "offset": O, "bytes": N, "indirect": false}`, `{"message": R, "offset": O, "most": N}` for a kernel message of the length its header gives, or `{"pointer": ADDRESS, "bytes": N}`. A site may have none. `thin` limits the reads of a label, not its rows. All traces of a run together hold 200,000 arrivals.
-- `{"write-fault": {"first": SECTOR, "count": N, "times": T}}`: the next T writes that touch the sectors end in the data CRC error; the sectors before the first one are stored.
+- `{"write-fault": {"first": SECTOR, "count": N, "times": T}}`: the next T writes that touch the sectors end in the data CRC error; the sectors before the first one are stored. With `"silent": true` they end in no interrupt.
 - `"count-fetches"` and `"end-fetch-count"`: count the instruction fetches in `[0x40000, 0x1500000)` between them. `fetch-counts.json` holds `[window, core, pc, count]`, as `scanout-pair` writes it.
 - `{"flash": "raised"}` or `"lowered"`: moves the flash's switch.
 - `{"pad": {"port": 0, "pin": 9, "high": false}}`: the input pad has this level from here on.
@@ -2947,6 +2976,8 @@ With `"supply_stays": true` in the plan the board stays supplied after the guest
 - PLAN: `S/count-jpeg.json` for a FINE shot, `S/count-raw.json` for FINE + RAW. Live view stands 8 s after the vector; the plan then sets the quality and SHOOT WITHOUT LENS through the menu and presses at 31 s. The JPEG shot takes about 2 minutes of host time, the RAW shot 4, each with less than 3 GB.
 - Both plans count the executed code in three windows: 0 is a second of live view, 1 the half press, 2 from the full press past the closed file. `jq -r '.[]|@tsv' fetch-counts.json` and `awk -f emulation/executed-functions.awk FUNCTIONS COUNTS` give the executed bytes per function.
 - To record calls, add a `trace` action; to look at memory, add ranges to a sample.
+
+A clip needs four changes in the run document: `audio_registers` of the kind `serial-audio-duplex` with `receive` options (`ticks_per_second` 12000000, `sample_rate` 48000, `sample`) beside the old ones under `transmit` and `sinks` as two booleans, `diagnostic_reads` on `image_output_0` and `image_output_1`, and 400400 ticks for every picture clock (`statistics`, both outputs, `live_frames`, `image_input`). At a slower picture clock the sound overtakes the pictures and stock ends the clip with error 181. The plan presses `{"movie": 200}` once to start and once to stop. The engine's stream comes from a software encoder, and the live picture and the sound are constants.
 
 What such a run does not show: the lens and the exposure loop are not modelled, the sensor frame is a declared ramp, the development engine is a software model without noise reduction, and the time a device takes is declared.
 

@@ -20,7 +20,7 @@ impl<M, R, E, P, I, T, A, Q: Statistics> CapturePeers for Libraries<'_, M, R, E,
             Completion::Statistics7d => self.callbacks.capture_statistics.primary_setting,
             _ => panic!("capture setting completion outside its two native callbacks"),
         };
-        let bytes = crate::stock::capture_statistics::setting(setting, callback);
+        let bytes = stock::capture_job::statistics_message(setting, callback);
         assert!(Statistics::request(&mut self.peers, StatisticsRequest {
             operation: StatisticsOperation::Request05, parameters: stock::parameters(&bytes), completions: &[completion],
         }).is_ok(), "capture statistics setting enqueue");

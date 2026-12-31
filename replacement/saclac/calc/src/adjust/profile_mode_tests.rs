@@ -187,8 +187,8 @@ fn a_mode_reads_its_cell_from_row_seven_by_rate() {
 fn mode_world(first_position: i16) -> World {
     let mut world = world();
     world.header(SharedHeaderByte::At31, 1);
-    world.set(&group_00::AT_0022, 300);
-    world.set(&group_00::AT_001C, 30);
+    world.set(&group_00::ISO_SPEED, 300);
+    world.set(&group_00::EXPOSURE_COMPENSATION, 30);
     world.set_shared(&group_41::AT_0972, 50);
     world.set_shared(&group_41::AT_096C, first_position);
     world

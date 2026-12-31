@@ -118,7 +118,7 @@ pub(crate) fn install(graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, 
 }
 
 /// Holds a node's place while its device moves into the wrapper.
-struct Vacant;
+pub(crate) struct Vacant;
 
 impl Device for Vacant {
     fn name(&self) -> &'static str { "vacant" }

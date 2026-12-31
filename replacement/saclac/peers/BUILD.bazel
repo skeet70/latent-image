@@ -10,6 +10,7 @@ _HOST_DEPS = {
 xm1_rust_rlib(
     name = "peers",
     src = "src/lib.rs",
+    data = ["src/shot.rs"],
     crate_name = "xm1_saclac_peers",
     out = "arm/libxm1_saclac_peers.rlib",
     rlib_deps = {
@@ -22,6 +23,7 @@ xm1_rust_rlib(
 xm1_rust_host_rlib(
     name = "host",
     src = "src/lib.rs",
+    data = ["src/shot.rs"],
     crate_name = "xm1_saclac_peers",
     rlib_deps = _HOST_DEPS,
 )
@@ -30,6 +32,6 @@ xm1_rust_host_test(
     name = "host-tests",
     src = "src/lib.rs",
     crate_name = "xm1_saclac_peers",
-    data = ["src/tests.rs"],
+    data = ["src/shot.rs", "src/shot_tests.rs", "src/tests.rs"],
     rlib_deps = dict(_HOST_DEPS, xm1_saclac_shared = "//replacement/saclac/shared:host"),
 )

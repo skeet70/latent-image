@@ -251,14 +251,17 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Restarting { First, Second, Third, Fourth, Fifth, Sixth }
 
+/// The live view profile command applied last.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppliedProfile { Primary, Secondary }
+
 pub trait ProfileRecord {
     fn read(&mut self, record: RecordHandle, field: Field) -> u32;
     fn write(&mut self, record: RecordHandle, field: Field, value: u32);
     fn changed(&mut self, record: RecordHandle, change: Change) -> bool;
     fn read_block(&mut self, record: RecordHandle, block: Block, out: &mut [u32]);
     fn write_block(&mut self, record: RecordHandle, block: Block, words: &[u32]);
-    /// Clears the selection a profile command replaces.
-    fn clear_selection(&mut self, record: RecordHandle);
+    fn mark_applied(&mut self, record: RecordHandle, profile: AppliedProfile);
     fn select_descriptor(&mut self, record: RecordHandle, descriptor: u32);
     fn set_descriptor_pair(&mut self, record: RecordHandle, first: u32, second: u32);
     /// Enters the callback the selection owner left in the profile, if it left one.

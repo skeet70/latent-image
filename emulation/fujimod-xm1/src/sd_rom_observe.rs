@@ -223,9 +223,13 @@ struct SampleRange(u64, u64);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action> }
+struct Sample {
+    label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action>,
+    /// The run is good even if the action fails.
+    #[serde(default)] may_fail: bool,
+}
 
-/// What a native run does once its sample is taken. An action that fails is reported beside its sample.
+/// What a native run does once its sample is taken. An action that fails is reported beside its sample, and the run ends as failed.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 enum Action {
@@ -235,8 +239,10 @@ enum Action {
     Play,
     /// Turns the mode dial.
     ModeDial(ModeDialPosition),
-    /// Turns the sub-command dial by one step.
+    /// Turns the sub-command dial by one step: its push released first, then its two pins in four phases.
     Dial(DialTurn),
+    /// Turns the main command dial by one position, where its voltage then stays.
+    MainDial(MainDialTurn),
     DialPush,
     /// Sets one input pad from here on.
     Pad { port: u8, pin: u8, high: bool },
@@ -292,6 +298,34 @@ enum Action {
     /// Counts the instruction fetches in `FETCHED_CODE` from here to `end-fetch-count` or the run's end.
     CountFetches,
     EndFetchCount,
+    /// Puts the run document's lens on, takes it off or gives it a fault.
+    Lens(crate::x_mount::Change),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum MainDialTurn { Up, Down }
+
+const MAIN_DIAL_CHANNEL: usize = 4;
+const MAIN_DIAL_POSITIONS: usize = 16;
+/// The upper bounds of the dead range and of the 16 positions, filled from the configuration.
+const MAIN_DIAL_BOUNDS: u64 = 0x82_8510;
+/// Stock's key code by position, `17 * new + old`.
+const MAIN_DIAL_CODES: u64 = 0x7c_b240;
+
+impl MainDialTurn {
+    /// The middle of the neighbouring position that this turn's key code belongs to.
+    fn sample(self, bounds: &[u16; MAIN_DIAL_POSITIONS + 1], codes: &[u32], now: u16) -> Result<u16, String> {
+        if bounds.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("the main dial's bounds are not filled".into());
+        }
+        let position = bounds.iter().position(|&bound| now <= bound).filter(|&position| position != 0)
+            .ok_or_else(|| format!("the main dial's voltage {now} is no position"))?;
+        let code = match self { Self::Up => 0x1d, Self::Down => 0x1e };
+        let next = [position % MAIN_DIAL_POSITIONS + 1, (position + MAIN_DIAL_POSITIONS - 2) % MAIN_DIAL_POSITIONS + 1].into_iter()
+            .find(|next| codes.get(next * bounds.len() + position) == Some(&code)).ok_or("the main dial's table has no such turn")?;
+        Ok(bounds[next - 1] + (bounds[next] - bounds[next - 1]).div_ceil(2))
+    }
 }
 
 /// A declared brightness over time: the red, green, blue and second green sum of every cell at level 0, and steps in
@@ -698,15 +732,38 @@ fn call_guest(machine: &mut Machine, at: u32, entry: u32, arguments: &[u32]) -> 
 impl Action {
     fn perform(&self, bridge: &mut Ff80, fetches: &mut FetchCount) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
-        /// As the RAM-push bridge turns the dial.
-        const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
+        const DIAL_PHASE: u64 = 20 * TICKS_PER_MS;
+        /// Stock takes a position after four equal readings, 10 ms at most.
+        const MAIN_DIAL_HOLD: u64 = 20 * TICKS_PER_MS;
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
             Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
             Self::Dial(turn) => {
                 bridge.machine.release_dial_push(Hold::BoardTicks(100 * TICKS_PER_MS))?;
-                bridge.machine.turn_dial(*turn, DIAL_PULSE)?;
+                let gpio = bridge.machine.document.gpio.0.clone();
+                let (port, pins) = (bridge.machine.document.firmware.subcommand.port, bridge.machine.document.firmware.subcommand.pins);
+                for (pin8, pin9) in turn.phases() {
+                    bridge.machine.session.gpio(&gpio, port, pins[0], pin8)?;
+                    bridge.machine.session.gpio(&gpio, port, pins[1], pin9)?;
+                    bridge.advance_ticks(DIAL_PHASE)?;
+                }
                 open_menu(bridge)?
+            }
+            Self::MainDial(turn) => {
+                let session = &mut bridge.machine.session;
+                let mut bounds = [0; 2 * (MAIN_DIAL_POSITIONS + 1)];
+                session.board.read_physical(MAIN_DIAL_BOUNDS, &mut bounds)?;
+                let bounds = std::array::from_fn(|at| u16::from_le_bytes([bounds[2 * at], bounds[2 * at + 1]]));
+                let mut codes = [0; 4 * (MAIN_DIAL_POSITIONS + 1).pow(2)];
+                session.board.read_physical(MAIN_DIAL_CODES, &mut codes)?;
+                let codes: Vec<_> = codes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect();
+                let adc = bridge.machine.document.adc.clone();
+                let now = *session.adc_samples(&adc.0)?.get(MAIN_DIAL_CHANNEL).ok_or("ADC channel is absent")?;
+                let sample = turn.sample(&bounds, &codes, now)?;
+                set_adc(session, &adc, MAIN_DIAL_CHANNEL, sample)?;
+                bridge.advance_ticks(MAIN_DIAL_HOLD)?;
+                open_menu(bridge)?;
+                json!({"from": now, "to": sample})
             }
             Self::Pad { port, pin, high } => {
                 let gpio = bridge.machine.document.gpio.0.clone();
@@ -764,6 +821,7 @@ impl Action {
                 json!(fetches.window - 1)
             }
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
+            Self::Lens(change) => { crate::x_mount::apply(&mut bridge.machine.session, *change)?; json!("declared") }
             Self::DropInterrupts { line, count } => { bridge.machine.session.board.drop_interrupts(*line, *count); json!("declared lost") }
             Self::CardOut(pull) => { bridge.machine.pull_card(*pull)?; json!("declared") }
             Self::CardIn => { bridge.machine.return_card()?; json!("inserted") }
@@ -1000,7 +1058,7 @@ fn run_plan(
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
-    let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
+    let mut report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
         "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
         "face_search": crate::face_search::receipt(&machine.session)?, "image_turns": crate::image_turn::receipt(&machine.session)?,
@@ -1012,11 +1070,20 @@ fn run_plan(
         "lost_statistics": machine.session.board.inspect_device::<Block18000, _>(statistics, |block| Ok(block.dropped_records().to_vec()))?,
         "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
+    if let Some(lens) = crate::x_mount::receipt(&machine.session)? { report["x_mount_lens"] = lens; }
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    let refused = failed_actions(&plan.samples, &progress.samples);
     match failure {
-        None => Ok(()),
         Some(error) => Err(error),
+        None if refused.is_empty() => Ok(()),
+        None => Err(format!("the run reached its end, but actions failed: {}", refused.join("; "))),
     }
+}
+
+/// The failed actions of the samples taken so far, without those that may fail.
+fn failed_actions(plan: &[Sample], taken: &[Value]) -> Vec<String> {
+    plan.iter().zip(taken).filter(|(sample, _)| !sample.may_fail)
+        .filter_map(|(sample, taken)| Some(format!("{}: {}", sample.label, taken["action"]["failed"].as_str()?))).collect()
 }
 
 pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
@@ -1166,6 +1233,33 @@ mod tests {
             json!([{"frame": 3, "level": 0, "to": 1}]), json!([{"frame": 0, "level": 0, "until_frame": 9, "to": 1}, {"frame": 5, "level": 0}])] {
             assert!(scene(refused.clone()).planes().is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_main_dial_goes_one_position_on_and_over_the_end() {
+        let bounds: [u16; 17] = std::array::from_fn(|at| 20 + 60 * at as u16);
+        let mut codes = vec![0; 17 * 17];
+        for old in 1..=16 {
+            codes[(old % 16 + 1) * 17 + old] = 0x1e;
+            codes[((old + 14) % 16 + 1) * 17 + old] = 0x1d;
+        }
+        let turn = |turn: MainDialTurn, now| turn.sample(&bounds, &codes, now);
+        assert_eq!([turn(MainDialTurn::Down, 50), turn(MainDialTurn::Down, 980), turn(MainDialTurn::Up, 110), turn(MainDialTurn::Up, 50)],
+            [Ok(110), Ok(50), Ok(50), Ok(950)]);
+        assert!(turn(MainDialTurn::Up, 10).is_err() && turn(MainDialTurn::Up, 981).is_err());
+        assert!(MainDialTurn::Up.sample(&[0; 17], &codes, 50).is_err());
+    }
+
+    #[test]
+    fn a_failed_action_fails_the_run_unless_its_sample_allows_it() {
+        let plan: Vec<Sample> = serde_json::from_value(json!([
+            {"label": "live", "after_vector_ticks": 1, "ranges": [], "action": null},
+            {"label": "wheel", "after_vector_ticks": 2, "ranges": [], "action": {"dial": "left"}},
+            {"label": "read", "after_vector_ticks": 3, "ranges": [], "action": "attach", "may_fail": true},
+        ])).unwrap();
+        let taken = |wheel: Value| [json!({"action": null}), json!({"action": wheel}), json!({"action": {"failed": "no host", "end_tick": 9}})];
+        assert_eq!(failed_actions(&plan, &taken(json!({"done": "turned", "end_tick": 5}))), [""; 0]);
+        assert_eq!(failed_actions(&plan, &taken(json!({"failed": "no pad", "end_tick": 5}))), ["wheel: no pad"]);
     }
 
     #[test]

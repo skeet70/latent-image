@@ -81,7 +81,7 @@ impl ProfileRecord for Fake {
         out.copy_from_slice(&self.window[..out.len()]);
     }
     fn write_block(&mut self, _: RecordHandle, _: Block, _: &[u32]) { self.seen.push(Seen::Unexpected("write_block")) }
-    fn clear_selection(&mut self, _: RecordHandle) { self.seen.push(Seen::Unexpected("clear_selection")) }
+    fn mark_applied(&mut self, _: RecordHandle, _: AppliedProfile) { self.seen.push(Seen::Unexpected("mark_applied")) }
     fn select_descriptor(&mut self, _: RecordHandle, _: u32) {}
     fn set_descriptor_pair(&mut self, _: RecordHandle, _: u32, _: u32) {}
     fn notify_selection_owner(&mut self, _: RecordHandle) {}

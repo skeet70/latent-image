@@ -125,7 +125,7 @@ fn scene_twenty_eight_and_record_kind_seven_take_the_scene_factor() {
     assert_eq!(target_selection(&mut scene, query()), RateClass::Within);
     let mut kind = bench(10_000);
     kind.world.property(stock::SCENE_RATE_FACTOR, 200);
-    kind.world.set(&group_00::AT_0048, 7);
+    kind.world.set(&group_00::WHITE_BALANCE, 7);
     assert_eq!(target_selection(&mut kind, query()), RateClass::Within);
 }
 

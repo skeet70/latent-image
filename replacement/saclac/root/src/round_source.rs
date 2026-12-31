@@ -22,7 +22,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
             MeasurementSelection::Other(byte) => ProfileSelection::Other(byte),
         };
         let enabled = services.entries.header_byte(record, SharedHeaderByte::At63);
-        let mode = u32::from(services.field(record, &r::AT_0034));
+        let mode = u32::from(services.field(record, &r::FILES));
         let pair = services.field(record, &r::AT_0000);
         let window = match CaptureMode::new(mode) {
             None => [0; 2],
@@ -41,13 +41,13 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
                 // The unchecked stock caller leaves these two stack words unwritten when no scaling occurs.
                 window: window.map(RetainedWord),
                 words: [
-                    u32::from(services.field(record, &r::AT_003C)),
+                    u32::from(services.field(record, &r::FILM_SIMULATION)),
                     u32::from(services.field(record, &r::AT_003D)), 0,
-                    u32::from(services.field(record, &r::AT_0036)),
+                    u32::from(services.field(record, &r::COLOR)),
                     u32::from(services.field(record, &r::AT_0035)),
                     u32::from(services.field(record, &r::AT_0039)),
-                    u32::from(services.field(record, &r::AT_003A)),
-                    u32::from(services.field(record, &r::AT_003B)),
+                    u32::from(services.field(record, &r::HIGHLIGHT_TONE)),
+                    u32::from(services.field(record, &r::SHADOW_TONE)),
                     services.shared(record, &s::AT_0724), u32::from(enabled),
                     services.field(record, &xm1_saclac_profile_records::stock::record::group_13::AT_20B0_4),
                 ].map(RetainedWord),
@@ -63,7 +63,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
         let pair = self.geometry.level_pair(0, value);
         SampleProfile {
             words: [RetainedWord(services.records.chosen_word(record).unwrap_or(0)), RetainedWord(value)],
-            halfwords: [RetainedHalfword(self.geometry.record_decade(pair) as u16), RetainedHalfword(services.field(record, &r::AT_001C) as u16)],
+            halfwords: [RetainedHalfword(self.geometry.record_decade(pair) as u16), RetainedHalfword(services.field(record, &r::EXPOSURE_COMPENSATION) as u16)],
             level_offset: services.shared(record, &s::AT_025C) as u16,
             extension: RetainedWord(services.shared(record, &m::CAPTURE_BUFFER).map_or(0, |buffer| buffer.address())),
         }

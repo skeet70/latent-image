@@ -16,7 +16,13 @@ impl<B: Backend> xm1_saclac_peers::Poster for Poster<B> {
             Context::Interrupt(_) | Context::Masked(_) => None,
         }
     }
+    #[cfg(all(target_arch = "arm", xm1_root_placed))]
+    fn send_image(&self, operation: xm1_saclac_interface::ImgDcOperation, payload: &[u8], post: impl FnOnce() -> Result<(), PostError>)
+        -> Result<(), xm1_saclac_peers::PeerError> {
+        xm1_saclac_peers::shot::send(crate::measured_shot::limits(), &crate::stock::Shutter, operation, payload, post)
+    }
     fn post(&self, queue: MessageQueue, header: Header, payload: &[u8]) -> Result<(), PostError> {
+        crate::stock::before_post(header.operation);
         match self.kernel.context() {
             Context::Task(context) => queue.post(&context, header, payload),
             Context::Interrupt(context) => queue.post(&context, header, payload),

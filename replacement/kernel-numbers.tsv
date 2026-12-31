@@ -34,7 +34,6 @@
 31	s_playsub_0125a7e4	9	0xc00	stock	0x125a1e8
 32	s_wificont_0125f184	6	0xc00	stock	0x125f0f4
 33	uilib	9	0x1000	stock	0x110f960
-34	lcdevf	6	0xc00	stock	0x6d28a8
 35	mujin	9	0xc00	stock	0xed2b00
 36	usb	11	0xc00	stock	0xd80d44
 37	keytimer	4	0xc00	stock	0x6b789c
@@ -105,8 +104,12 @@
 6	delay	3	0xc00	cold-time-services-sd.json	0x69c364
 8	calendar	4	0xc00	cold-calendar-sd.json	0x6b153c
 9	timer	3	0xc00	cold-time-services-sd.json	0x69c648
+34	lcdevf	6	0xc00	stock	0x6d28a8
+34	lcdevf	6	0xc00	cold-panel-task-sd.json	0x6d28a8
 42	soak	14	0x400	cold-root-image-sd.json	-
 43	saclac	5	0x1000	cold-root-image-sd.json	0xef8c90
+42	soak	14	0x400	cold-root-update-sd.json	-
+43	saclac	5	0x1000	cold-root-update-sd.json	0xef8c90
 60	loader	4	0xc00	root-startup-resident-sd.json	0x73b028
 60	loader	4	0xc00	root-startup-task60-sd.json	0x73b028
 60	loader	4	0xc00	cold-loader-sd.json	0x73b028

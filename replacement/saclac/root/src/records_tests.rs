@@ -6,8 +6,9 @@ use xm1_focus_measurement_round::profile::{
     FrameInterval, GridCell, IntervalHistory, IntervalTracking, ProfileMode, ProfileRecords, ProfileSelection,
     PublishedResult, StatisticsInUse, WindowPosition, WindowStatus,
 };
+use xm1_saclac_controllers::layers::{AppliedProfile, ProfileRecord};
 use xm1_saclac_interface::round::{GeometryPair, RetainedGeometryValue};
-use xm1_saclac_interface::stock::{record_handle_from_a2, record_handle_word};
+use xm1_saclac_interface::stock::record_handle_from_a2;
 use xm1_saclac_profile_records::{Bytes, MeasurementSelection};
 use xm1_saclac_shared::settings::ProfileHeaders;
 
@@ -39,12 +40,12 @@ fn an_invalidated_result_loses_only_its_validity_word_and_only_under_its_grant()
 }
 
 #[test]
-fn the_focus_result_is_invalidated_under_the_focus_controllers_record() {
+fn the_focus_result_is_invalidated_under_live_views_record() {
     let mut bytes = Bytes::default();
     let controller = open(&mut bytes, &[25]);
     bytes.shared[0x1ac..0x1ac + 80].fill(0x33);
-    let (fake, mut granted) = root(bytes, Entries::default());
-    fake.set_word(0x16b_e01c, record_handle_word(controller));
+    let (_, mut granted) = root(bytes, Entries::default());
+    granted.live_record = controller;
     granted.invalidate_focus_result();
     let history = &granted.records().memory().shared[0x1ac..0x1ac + 80];
     assert_eq!(history[..4], [0; 4]);
@@ -53,10 +54,20 @@ fn the_focus_result_is_invalidated_under_the_focus_controllers_record() {
     let mut bytes = Bytes::default();
     let _ = open(&mut bytes, &[25]);
     bytes.shared[0x1ac..0x1b0].fill(0x33);
-    let (fake, mut root) = root(bytes, Entries::default());
-    fake.set_word(0x16b_e01c, u32::MAX);
+    let (_, mut root) = root(bytes, Entries::default());
     root.invalidate_focus_result();
     assert_eq!(root.records().memory().shared[0x1ac..0x1b0], [0x33; 4]);
+}
+
+#[test]
+fn the_applied_profile_is_one_for_the_primary_command_and_zero_for_the_secondary() {
+    let mut bytes = Bytes::default();
+    let record = open(&mut bytes, &[29]);
+    let (_, mut root) = root(bytes, Entries::default());
+    for (profile, expected) in [(AppliedProfile::Primary, 1), (AppliedProfile::Secondary, 0)] {
+        root.mark_applied(record, profile);
+        assert_eq!(word(&root.records().memory().shared[..], 0x79c), expected);
+    }
 }
 
 #[test]

@@ -9,11 +9,12 @@ use core::num::NonZeroU8;
 use xm1_kernel::{Backend, Header, InterruptContext, MessageQueue, PostError, QueueId, TaskContext};
 use xm1_saclac_interface::stock::peers::{self, PeerRoute};
 use xm1_saclac_interface::{
-    lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc,
-    ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcRequest, LensEffect, Parameters, PeerOperation, Statistics,
+    lens_effect, still_sequence, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor,
+    ImageProcessorRequest, ImgDc, ImgDcOperation, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcRequest, LensEffect, Parameters, PeerOperation, Statistics,
     StatisticsRequest,
 };
 
+pub mod shot;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,13 @@ pub trait Poster {
     fn header(&self, operation: PeerOperation) -> Header {
         let route = peers::route(operation);
         Header { operation: peers::operation_code(operation), sender: route.sender.byte(self.running_task()), destination: route.queue.number() }
+    }
+    /// The separate Root image sends a still only through a poster that holds the shot's state.
+    fn send_image(&self, operation: ImgDcOperation, _payload: &[u8], post: impl FnOnce() -> Result<(), PostError>) -> Result<(), PeerError> {
+        if cfg!(xm1_root_placed) && still_sequence(PeerOperation::ImgDc(operation)) {
+            return Err(PeerError::Shot(shot::ShotRefusal::NotMeasured));
+        }
+        post().map_err(PeerError::Refused)
     }
 }
 
@@ -82,9 +90,8 @@ impl LensAccess for EmulatorOnly {
 pub enum PeerError {
     /// Not posted: the policy refuses the request's lens effect.
     LensSafetyContract(LensEffect),
-    /// Not posted: the separate Root image takes no picture (`xm1_saclac_interface::still_sequence`).
-    #[cfg(xm1_root_placed)]
-    StillSequence,
+    /// Not posted: `shot::send` refuses it.
+    Shot(shot::ShotRefusal),
     /// The kernel refused the post and reported it as 0x72503c does.
     Refused(PostError),
 }
@@ -98,8 +105,6 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
     pub fn new(poster: &'c P, lens: L) -> Self { Self { poster, lens } }
 
     fn post(&self, operation: PeerOperation, parameters: Parameters<'_>) -> Result<(), PeerError> {
-        #[cfg(xm1_root_placed)]
-        if xm1_saclac_interface::still_sequence(operation) { return Err(PeerError::StillSequence); }
         let effect = lens_effect(operation);
         if !self.lens.admits(effect) {
             #[cfg(xm1_c1)]
@@ -107,9 +112,16 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
             return Err(PeerError::LensSafetyContract(effect));
         }
         let header = self.poster.header(operation);
-        #[cfg(xm1_c1)]
-        return c1::posted(self.poster.running_task(), header, self.poster.post(kernel_queue(operation), header, parameters.bytes())).map_err(PeerError::Refused);
-        self.poster.post(kernel_queue(operation), header, parameters.bytes()).map_err(PeerError::Refused)
+        let post = || {
+            let result = self.poster.post(kernel_queue(operation), header, parameters.bytes());
+            #[cfg(xm1_c1)]
+            let result = c1::posted(self.poster.running_task(), header, result);
+            result
+        };
+        match operation {
+            PeerOperation::ImgDc(image) => self.poster.send_image(image, parameters.bytes(), post),
+            _ => post().map_err(PeerError::Refused),
+        }
     }
 }
 

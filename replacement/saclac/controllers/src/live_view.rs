@@ -646,6 +646,11 @@ impl Controller {
             (S::Idle, E::Command29) => {
                 self.prepare(&mut call);
                 self.ready = Ready::default();
+                // The separate Root image does not clean the sensor. Stock's callback (0xdef650) goes on only on status 0.
+                if cfg!(xm1_root_placed) {
+                    self.reply(ReplyStatus::Accepted, &mut call);
+                    return Outcome::Complete;
+                }
                 call.view(ViewRequest::Window(call.parameter(1)));
                 self.state = S::Windowing;
                 Outcome::Pending

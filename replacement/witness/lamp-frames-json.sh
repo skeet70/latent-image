@@ -27,7 +27,7 @@ awk '
        held_loop: (if .loop == null then null elif .table == $image.held_loop_table then "0x" + .loop
          else error("held-loop table 0x" + .table + " in the decoder, " + ($image.held_loop_table // "none") + " in the image") end)};
   def clean: (.words | length) > 0 and all(.words[]; .parity);
-  def terminal: .kind == "Fault" and clean and (.words | length) == 2 and .words[0].value[0:6] == $image.terminal.code[0:6] and .words[1].value == $image.terminal.pc;
+  def terminal: .kind == "Fault" and clean and (.words | length) == ($image.terminal.words // 2) and .words[0].value[0:6] == $image.terminal.code[0:6] and .words[1].value == $image.terminal.pc;
   [inputs | split("\t")] as $rows
   | (reduce $rows[] as $row ([]; if $row[0] == "F" then . + [($row[1] | frame) + {fields: {}}]
       elif $row[0] == "N" and length > 0 then .[-1].fields[$row[1]] = $row[2] else . end)) as $frames

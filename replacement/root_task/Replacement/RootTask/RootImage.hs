@@ -4,9 +4,11 @@ module Replacement.RootTask.RootImage
   , ExitForm (..)
   , Control (..)
   , controlWords
+  , testStart
   , imageStart
   , parentDigest
   , linkDigest
+  , rootOneLinkDigest
   , exitStub
   , core1Stub
   , core1Leaving
@@ -14,13 +16,21 @@ module Replacement.RootTask.RootImage
   , rootChanges
   , SoakPace (..)
   , soakStart
+  , rootUpdate
+  , shotChanges
+  , Shot (..)
+  , shotOf
+  , ShotTable (..)
+  , shotTable
+  , refusedBytes
+  , twinDifferences
   ) where
 
 import Control.Monad (forM, unless)
 import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.List (sortOn)
-import Data.Word (Word32)
+import Data.List (sortOn, zip4)
+import Data.Word (Word16, Word32, Word8)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, trapFill)
@@ -81,13 +91,30 @@ controlWords control symbol imageWord = do
       , target .|. 1, here, 0, 777, 1 ]
     inThumb word = [0xe28fc001, 0xe12fff1c, word, 0xe7fee7fe] -- add r12, pc, #1; bx r12; the case; b .
 
+-- | Runs the fault path (`xm1_off_test`) from Task 43's first message at tick 5120 or later, 10 ms each, in place of the
+-- stack check. The words go below `core1Stub`, in an image that holds the link.
+testStart :: (B.ByteString, String -> Either String Word32) -> B.ByteString -> Either String [Change]
+testStart (link, symbol) boot = do
+  check <- (.&. complement 1) <$> symbol "xm1_saclac_check_stack_guard"
+  let at = fromIntegral (check - imageStart)
+      code = [0xe59fc00c, 0xe59cc000, 0xe35c0b05, 0x312fff1e, 0xe59ff000, 0x400c0800, 0xb2860c]
+        -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #5120; bxlo lr; ldr pc, [pc]
+      start = core1Stub - 4 * fromIntegral (length code)
+      spans = zip [start, start + 4 ..] code
+  unless (check .&. 3 == 0 && check > imageStart && at + 8 <= B.length link) (Left "the stack check is not at a word of the link")
+  unless (B.take 8 (B.drop at link) == B.take 8 (B.drop (fromIntegral check) boot)) (Left "the image does not hold the link's stack check")
+  unless (all ((== trapFill) . wordAt boot . fst) spans) (Left "the words below core 1's stub are taken")
+  pure ([Change address trapFill word | (address, word) <- spans]
+    ++ [Change check (wordAt boot check) 0xf000f8df, Change (check + 4) (wordAt boot (check + 4)) start]) -- ldr.w pc, [pc]
+
 imageStart :: Word32
 imageStart = 0xb3e000
 
--- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
-parentDigest, linkDigest :: String
+-- | The admitted parent FFBOOT, `root-image-fits-link.bin`, and that file in ROOT1.
+parentDigest, linkDigest, rootOneLinkDigest :: String
 parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
-linkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
+linkDigest = "68573e0fa26659a36ed04dfe2fe164ba1bb34df2da165f34d3ecd9324fb8a138"
+rootOneLinkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -182,7 +209,70 @@ taskStack = imageStart - 0x8000
 -- | What the USB read adds: the last message Task 43 staged, the image's CRC with its record, and core 1's exception
 -- record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("core1_exception", 0x400df0d8, 0x44)]
+usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("shot_refusal_holds_and_position_inputs", 0xbf19ac, 16), ("core1_exception", 0x400df0d8, 0x44)]
+
+-- | Whose shot the link's Root sends (`XM1_ROOT_SHOT_SOURCE` in `saclac/root_image/switch_off.rs`).
+data Shot = NoShot | CameraShot | EmulatorShot deriving (Eq, Show)
+
+-- | Refused: a Root that takes a shot and lets the image unit start over a running motor. The hold's code is what names
+-- its counter.
+shotOf :: (B.ByteString, String -> Either String Word32) -> Either String Shot
+shotOf (link, symbol) = do
+  at <- symbol "XM1_ROOT_SHOT_SOURCE"
+  shot <- case B.unpack (B.take 16 (B.drop (fromIntegral (at - imageStart)) link)) of
+    bytes | bytes == word "XM1:shot=none   " -> Right NoShot
+          | bytes == word "XM1:shot=camera " -> Right CameraShot
+          | bytes == word "XM1:shot=emulate" -> Right EmulatorShot
+    _ -> Left "the link does not say whose shot it takes"
+  holds <- symbol "XM1_ROOT_LIVE_VIEW_HOLDS"
+  unless (shot == NoShot || any ((== holds) . wordAt link) [0, 4 .. fromIntegral (B.length link) - 4])
+    (Left "the link takes a shot without the hold of live view's start")
+  pure shot
+  where word = map (fromIntegral . fromEnum)
+
+-- | The word changes that put a later link in the place of the one an image holds. A link is its bytes from `imageStart`
+-- and its symbols.
+rootUpdate :: (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32) -> B.ByteString -> Either String [Change]
+rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
+  oldBytes <- linked "old" old oldSymbol
+  newBytes <- linked "new" new newSymbol
+  let bank = B.take (0xbf1a00 - fromIntegral imageStart) (B.drop (fromIntegral imageStart) boot)
+      held = oldBytes <> B.replicate (B.length bank - B.length oldBytes) 0
+      next = newBytes <> B.replicate (B.length bank - B.length newBytes) 0
+  unless (bank == held) (Left "the bank does not hold the old link")
+  sites <- forM published $ \(at, link, name, needed) -> do
+    was <- (.|. link) <$> (oldSymbol name >>= jump at)
+    now <- (.|. link) <$> (newSymbol name >>= jump at)
+    let word = wordAt boot at
+    if word == was then pure [Change at word now]
+      else if needed then Left ("0x" ++ showHex at " does not enter the old link") else pure []
+  pure ([Change (imageStart + fromIntegral at) (wordAt held (fromIntegral at)) (wordAt next (fromIntegral at))
+      | at <- [0, 4 .. B.length bank - 4], B.take 4 (B.drop at held) /= B.take 4 (B.drop at next)]
+    ++ filter (\change -> changeOld change /= changeNew change) (concat sites))
+  where
+    linked which bytes symbol = do
+      size <- subtract imageStart <$> symbol "__root_end"
+      unless (size .&. 3 == 0 && fromIntegral size <= B.length bytes && size <= 0xbf19ac - imageStart) (Left ("the " ++ which ++ " link does not fit"))
+      pure (B.take (fromIntegral size) bytes)
+    -- Site, link bit, symbol, and whether every step publishes it.
+    published =
+      [ (0xef8d1c, 0x01000000, "xm1_root_create_task_bridge", True), (0xef8d48, 0x01000000, "xm1_root_start_soak", False)
+      , (0x437a4, 0, "xm1_root_count_resume", True), (exitStub + 20, 0, "xm1_root_count_return", True)
+      , (0xf01bc8, 0, "xm1_saclac_driver_bridge", True), (0xefcb88, 0, "xm1_saclac_router_entry_bridge", True)
+      , (0xefca6c, 0, "xm1_saclac_dispatch_entry_bridge", True) ]
+
+-- | Words of stock that change in an image whose Root can take a shot. `0xefbf58` sends 0x3f49 without Root's gate; only the
+-- USB service writes 0x84 and 0xa6 at configuration index 0x80 reach it (`0xdc7564`, `0xdc19a4`). Core 0's start code gives
+-- abort mode's stack `[0x70000a00,0x70000b00)` and its other half to the interrupt stack above: a photo without a lens nests
+-- up to 5,152 bytes, 36 more than stock's stack holds, and a fault takes 152.
+shotChanges :: Shot -> B.ByteString -> Either String [Change]
+shotChanges NoShot _ = pure []
+shotChanges _ boot = concat <$> forM [(0xefbf58, 0xe92d4ff0, trapFill), (0x1964, 0xe2477c02, 0xe2477c03), (0x1978, 0xe2477c02, 0xe2477c01)] change
+  where
+    change (at, old, new)
+      | wordAt boot at == new = pure []
+      | wordAt boot at == old = pure [Change at old new]
+      | otherwise = Left ("0x" ++ showHex at " holds neither stock's word nor the shot's")
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever
@@ -231,3 +321,57 @@ rootChanges step form symbol boot = do
       | word .&. 0xff000000 == 0xea000000 = Right (at + 8 + 4 * (word .&. 0xffffff) - (if testBit word 23 then 0x4000000 else 0))
       | otherwise = Left ("0x" ++ showHex at " is not a branch")
     bytes = B.concat . map (\word -> B.pack [fromIntegral (word `shiftR` place) | place <- [0, 8, 16, 24]])
+
+-- | `ShotLimits` of `replacement/saclac/peers/src/shot.rs` in the link.
+data ShotTable = ShotTable
+  { tableRequest, tableVaries :: [Word8]
+  , tableCallbacks :: [Word8]
+  , tableFollowing :: [Word16]
+  , tableTicks, tableMovement, tableDrive, tableExposure, tableFrame :: Word32
+  } deriving (Eq, Show)
+
+tableBytes :: Word32
+tableBytes = 348
+
+shotTable :: (B.ByteString, String -> Either String Word32) -> Either String ShotTable
+shotTable (link, symbol) = do
+  at <- subtract imageStart <$> symbol "XM1_ROOT_SHOT_TABLE"
+  let table = B.take (fromIntegral tableBytes) (B.drop (fromIntegral at) link)
+      bytes from count = B.unpack (B.take count (B.drop from table))
+  unless (B.length table == fromIntegral tableBytes) (Left "the shot table is not in the link")
+  pure ShotTable
+    { tableRequest = bytes 0 152, tableVaries = bytes 152 152, tableCallbacks = bytes 304 6
+    , tableFollowing = takeWhile (/= 0) [fromIntegral (wordAt table (312 + (n .&. complement 1) * 2) `shiftR` (16 * fromIntegral (n .&. 1))) | n <- [0 .. 7]]
+    , tableTicks = wordAt table 328, tableMovement = wordAt table 332, tableDrive = wordAt table 336
+    , tableExposure = wordAt table 340, tableFrame = wordAt table 344 }
+
+-- | The bytes of the second table's request that a Root with the first one refuses. It names the first of them.
+refusedBytes :: ShotTable -> ShotTable -> [Int]
+refusedBytes held sent =
+  [at | (at, mine, theirs, varies) <- zip4 [0 ..] (tableRequest held) (tableRequest sent) (tableVaries held), mine /= theirs, varies == 0]
+
+-- | Where an image for the camera and its twin with the emulator's shot differ, or what else differs. The first argument is
+-- the address of the images' record.
+twinDifferences :: Word32 -> (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32)
+  -> B.ByteString -> B.ByteString -> Either String [(String, Word32, Word32)]
+twinDifferences imageRecord body twin bodyBoot twinBoot = do
+  sources <- (,) <$> shotOf body <*> shotOf twin
+  unless (sources == (CameraShot, EmulatorShot)) (Left ("the links take the shots of " ++ show sources))
+  unless (B.length bodyBoot == B.length twinBoot) (Left "the images differ in length")
+  table <- same "XM1_ROOT_SHOT_TABLE"
+  marker <- same "XM1_ROOT_SHOT_SOURCE"
+  let allowed = [("shot table", table, tableBytes), ("shot marker", marker, 16), ("body checksum", imageRecord + 12, 4), ("build id", imageRecord + 16, 4)]
+      part at = [name | (name, start, size) <- allowed, at >= start && at < start + size]
+      differing = [fromIntegral at | (at, a, b) <- zip3 [0 :: Int ..] (B.unpack bodyBoot) (B.unpack twinBoot), a /= b] :: [Word32]
+  unless (all (holds bodyBoot body) [(table, tableBytes), (marker, 16)] && all (holds twinBoot twin) [(table, tableBytes), (marker, 16)])
+    (Left "an image does not hold its link's table and marker")
+  case [at | at <- differing, null (part at)] of
+    [] -> pure [(name, minimum found, maximum found + 1) | (name, _, _) <- allowed, let found = [at | at <- differing, name `elem` part at], not (null found)]
+    others -> Left (show (length others) ++ " other bytes differ, the first at 0x" ++ showHex (minimum others) "")
+  where
+    same name = do
+      at <- snd body name
+      other <- snd twin name
+      if at == other then pure at else Left (name ++ " lies at two places")
+    holds boot (link, _) (at, size) =
+      B.take (fromIntegral size) (B.drop (fromIntegral at) boot) == B.take (fromIntegral size) (B.drop (fromIntegral (at - imageStart)) link)

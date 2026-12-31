@@ -55,7 +55,7 @@ pub fn follow_word(ports: &mut impl ProfileAccess, record: RecordHandle) -> u16 
 /// The record's level, or the shared level step's when the record is selected for measurement or
 /// sets none.
 pub fn level(ports: &mut (impl ProfileAccess + Properties), record: RecordHandle) -> i16 {
-    let own: i16 = ports.profile().read(record, &group_00::AT_0022);
+    let own: i16 = ports.profile().read(record, &group_00::ISO_SPEED);
     if measurement_selection(ports, record) == MeasurementSelection::Record || own == 0 { settings::level_step(ports, RECORD_LEVEL_STEP) } else { own }
 }
 

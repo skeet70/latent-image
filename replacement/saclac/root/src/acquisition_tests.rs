@@ -8,7 +8,7 @@ use xm1_focus_measurement_round::acquisition::ports::{Branch, ExposureRecordUpda
 use xm1_focus_measurement_round::children::S1Acquisition;
 use xm1_focus_measurement_round::pipeline::{Exposure, GainStep, Pipeline};
 use xm1_saclac_controllers::children::{AcquisitionControl, ChildEvent, ChildOutcome};
-use xm1_saclac_interface::stock::{parameters, record_handle_word};
+use xm1_saclac_interface::stock::parameters;
 use xm1_saclac_interface::{Completed, Completion};
 use xm1_saclac_profile_records::Bytes;
 use xm1_saclac_shared::stock::Machine;
@@ -125,7 +125,8 @@ fn live_primary_round_publishes_completion_levels_and_releases_statistics_for_it
         for index in 0..256 { machine.set_word(base + 2 * index, 100 + bank); }
     }
     put(&mut result, 0x28, 6); half(&mut result, 0x2c, 200);
-    half(&mut result, 0x32, 15); half(&mut result, 0x38, 5);
+    half(&mut result, 0x2e, 30); half(&mut result, 0x30, 8);
+    half(&mut result, 0x32, 15); half(&mut result, 0x34, 3); half(&mut result, 0x36, 600); half(&mut result, 0x38, 5);
     put(&mut result, 0x3c, 2); put(&mut result, 0x44, 1);
     memory(&machine, 0x42000000, &result);
     machine.set_word(0x5ffc6340, 90 | (91 << 16));
@@ -136,6 +137,9 @@ fn live_primary_round_publishes_completion_levels_and_releases_statistics_for_it
     assert_eq!(root.published_exposure(record).primary_levels, [190, 180, 170, 160]);
     assert_eq!((root.acquisition_block(record).collected, root.acquisition_block(record).eligible), (1, 0));
     live.release(record, &mut root);
+    let shared = root.shared_bytes(record, &xm1_saclac_profile_records::stock::shared::group_14::FOCUS_RESULT);
+    assert_eq!((load_half(&shared, 0x4c), word(&shared, 0x50)), (200 - 38 - 10, 6));
+    assert_eq!([0x54, 0x56, 0x58, 0x5a, 0x5c].map(|at| load_half(&shared, at)), [200, 600, 38, 15, 3]);
     let block = root.acquisition_block(record);
     assert_eq!((block.offsets.0, block.classes.0, block.copy.0, block.extra.0, block.release_offset), (0x5ffbece0, 0x5ffbf930, 0x5ffb6120, 0x5ffbf4e0, 20));
     assert_eq!((machine.read_u16(0x5ffbece0), machine.read_u16(0x5ffbf2e0)), (90, 93));
@@ -241,17 +245,16 @@ fn an_unselected_banded_choice_without_an_entry_does_not_invent_a_program() {
 }
 
 #[test]
-fn controller_reuse_is_cleared_only_under_the_record_named_by_its_reply_block() {
+fn controller_reuse_is_cleared_only_under_live_views_record() {
     let kernel = fake::saclac_kernel(); let cx = kernel.task().unwrap();
     let mut bytes = Bytes::default(); let record = fake::open(&mut bytes, &[27]);
     put(&mut bytes.shared, 0x744, 1);
     let (machine, root) = fake::root_with(fake::peers(&cx), bytes, Entries::default());
     let recognition = RefCell::new(SceneRecognition::new());
     acquisition!(root, recognition, cx);
-    machine.set_word(0x16be01c, u32::MAX);
     root.clear_controller_reuse();
     assert_eq!(root.record_view(record).reuse_blocked, 1);
-    machine.set_word(0x16be01c, record_handle_word(record));
+    root.services.live_record = record;
     root.clear_controller_reuse();
     assert_eq!(root.record_view(record).reuse_blocked, 0);
 }

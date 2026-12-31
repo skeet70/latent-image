@@ -3,7 +3,7 @@
 use xm1_saclac_calc::exposure::ports::Placement;
 use xm1_saclac_controllers::{children::{ChildEvent, ChildOutcome, ChildRequest, Children, LensControl}, live::{ControllerEvent, DriveOrigin, Effect, LensEvent, Port, Profile}, live_replies, live_view::Signal, root::{Control, Input, Outcome}, s1_autofocus};
 use xm1_saclac_imaging::driver::Isp;
-use xm1_saclac_interface::{stock::{parameters, record_handle_from_a2, StockCallbackWord}, Calc, Calc1, CommandKind, Completed, Completion, CompletionStatus, ImageProcessor, ImgDc, LensDc, Message, RecordHandle, Statistics};
+use xm1_saclac_interface::{stock::{parameters, StockCallbackWord}, Calc, Calc1, CommandKind, Completed, Completion, CompletionStatus, ImageProcessor, ImgDc, LensDc, Message, RecordHandle, Statistics};
 use xm1_saclac_profile_geometry::controller::Tables;
 use xm1_saclac_profile_records::{stock::{record, shared}, ChangeSet, Memory, MeasurementSelection, SharedHeaderByte, StockEntries};
 use xm1_saclac_shared::{settings::{AdjustmentKey, Adjustments}, stock::Stock};
@@ -97,7 +97,7 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
             }
             Effect::ReportLensStatus(parameters) => live_replies::report_drive_progress(parameters, self.layers),
             Effect::CaptureLensPosition => {
-                let record = record_handle_from_a2(machine.read_u32(crate::stock::FOCUS_CONTROLLER_RECORD));
+                let record = self.layers.services.borrow().live_record;
                 let mut target = {
                     let mut services = self.layers.services.borrow_mut();
                     let mut options = services.shared_bytes(record, &shared::group_19::AT_0120);
