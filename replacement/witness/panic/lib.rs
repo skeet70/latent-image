@@ -54,16 +54,24 @@ pub enum Unit {
     StartUp = 0x24,
     /// The message, handle and delay wrappers.
     KernelWrappers = 0x25,
+    CalculationMessages = 0x26,
+    LoaderServices = 0x27,
+    FrameMeasurement = 0x28,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,
     Adc = 0x33,
-    ImageParameters = 0x38,
+    ClockChip = 0x34,
+    Lamps = 0x35,
+    Television = 0x36,
+    Calendar = 0x37,
+    KeySounds = 0x38,
     ImageInput = 0x39,
     ImageStatistics = 0x3a,
     ImageLevels = 0x3b,
     ImageOutputs = 0x3c,
     ImagePage11 = 0x3d,
+    ImageParameters = 0x3e,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

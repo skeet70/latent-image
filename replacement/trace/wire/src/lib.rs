@@ -181,6 +181,10 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        /// From KD5a on the interrupt stack takes in the FIQ and SYS stacks, and the loader paints it before the first
+        /// interrupt. The third word is then `PAINTED_AT_START`, the fourth 0.
+        pub const STARTED_IRQ_PAINTED: (u32, u32) = (0x7000_0c00, 0x7000_1ffc);
+        pub const PAINTED_AT_START: u32 = u32::MAX;
         /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
         /// and acknowledged sequences, owned frames, wait failures, drain.
         pub const FRAME_RECORD: u32 = 0x300;
@@ -979,7 +983,17 @@ pub mod witness_progress {
     pub const MAGIC_WORD: u32 = BASE;
     /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
     pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_STORES: u32 = BASE + 0x1c;
+    pub const HALF_BIT: u32 = BASE + 0x08;
+    pub const CORE1_FAULT_STEP: u32 = CORE1 + 0x30;
+    /// Core 1's fault count, in the low half.
+    pub const FAULTS_B: u32 = BASE + 0x4c;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
+    /// Core 0's phase, and its values while core 0's leaf sends nothing.
+    pub const LAMP_PHASE: u32 = BASE + 0x20;
+    pub const LAMP_IDLE_PHASES: [u32; 3] = [1, 3, 5];
+    /// The owner word while code of core 0 other than its tick leaf stores to the lamp.
+    pub const LAMP_OWNER_CORE0: u32 = 2;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;

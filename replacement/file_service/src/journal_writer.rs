@@ -5,7 +5,6 @@ use core::sync::atomic::{fence, AtomicU32, Ordering::{Acquire, Relaxed, Release}
 use crate::cold_receipt::{self, CompletedPlayback as Sample};
 #[cfg(file_service_journal_startup_probe)]
 use crate::cold_receipt;
-use crate::completion::{self, ClientStatus, Media, ReadinessMode};
 #[cfg(file_service_journal_startup_probe)]
 use crate::completion::RawStatus;
 use crate::handles::Tag;
@@ -13,7 +12,8 @@ use crate::handles::Tag;
 use crate::journal_area::{self, is_generation};
 #[cfg(file_service_journal_startup_probe)]
 use crate::journal_rows::copy_rows;
-use crate::media_io::{Device, Sectors};
+use crate::media_io::Sectors;
+use crate::raw_card::{self, AttachMark, file_service_read_pages, file_service_write_pages, volume, Volume, DEVICE};
 #[cfg(file_service_journal_startup_probe)]
 use crate::stock::{write_byte, write_half};
 use crate::stock::{address, read_byte, read_half, read_word, write_word, ATTACH_STATE};
@@ -41,8 +41,6 @@ const CRC_AT: usize = BYTES - 4;
 const SECTORS: Sectors = Sectors(8);
 #[cfg(file_service_journal_startup_probe)]
 const PARTITION_BOOT: Lba = Lba(2048);
-const DEVICE: Device = Device(0);
-const CONTEXT: u32 = 0x42163800;
 const DRAM_ALIAS: u32 = 0x40000000;
 pub(crate) const PLAY_CLOSE_CALLBACK: u32 = 0x0121a988;
 #[cfg(file_service_journal_startup_probe)]
@@ -488,27 +486,6 @@ fn write_slot(slot: u32, clock: u32, site: u16, context: u8, a: u32, b: u32) {
 
 extern "C" {
     fn file_service_current_task() -> u32;
-    fn file_service_read_pages(device: u32, first: u32, count: u32, buffer: u32) -> u32;
-    fn file_service_write_pages(device: u32, first: u32, count: u32, buffer: u32) -> u32;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Volume {
-    registration: u32,
-    capacity: Sectors,
-}
-
-fn volume() -> Option<Volume> {
-    if read_word(0x910204) != CONTEXT || read_word(CONTEXT + 0x114) != DEVICE.0
-        || read_word(0x917f6c) != 6 || read_word(0x95c9a4) != DEVICE.0
-        || read_word(0x9738c8) != 6 {
-        return None;
-    }
-    let registration = read_word(0x95c998);
-    let capacity = Sectors(read_word(CONTEXT + 0x16c50));
-    let flags = read_byte(CONTEXT + 0x16bd8);
-    (registration != 0 && completion::readiness(Media::Present { flags }, ReadinessMode(1)).status == ClientStatus::OK)
-        .then_some(Volume { registration, capacity })
 }
 
 pub(crate) fn offer(tag: u32) {
@@ -726,25 +703,12 @@ fn progress_put(offset: u32, word: u32) {
     unsafe { core::ptr::write_volatile((ALIAS | (BASE + offset)) as *mut u32, word) }
 }
 
-/// The attach-state word a transaction found, put back once its write passed. Stock's page workers leave the word
-/// detached after every raw transfer, so the next attach remounts the volume; the journal's transfers read the
-/// partition boot sector and read and write its own slots inside `xm1trace.bin`'s clusters, none of which the
-/// mounted volume's FAT, directory or catalog state holds.
-#[cfg(file_service_journal_startup_probe)]
-struct FoundAttachState(u32);
-
-#[cfg(file_service_journal_startup_probe)]
-impl FoundAttachState {
-    fn take() -> Self { Self(read_word(ATTACH_STATE)) }
-    fn restore(self) { write_word(ATTACH_STATE, self.0) }
-}
-
 /// Generation 2 from the seed. `ordinal` counts attach returns from 0.
 #[cfg(file_service_journal_startup_probe)]
 fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
     let Some(completion) = checkpoint() else { return Attach::Unwritten; };
     let expected = completion.volume;
-    let found = FoundAttachState::take();
+    let found = AttachMark::take();
     let Some(card) = card(expected, Some(lane)) else { return Attach::Unwritten; };
     if !read_pages(card.page, card.first, SECTORS, Some(&receipt.read_seed), expected, Some(lane))
         || !is_seed(unsafe { &*(card.page as *const [u8; BYTES]) }) {
@@ -788,7 +752,7 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
 fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step: &Step) -> bool {
     let expected = completion.volume;
     if !same_card(expected) { return false; }
-    let found = FoundAttachState::take();
+    let found = AttachMark::take();
     let Some(card) = card(expected, lane) else { return false; };
     let read_slot = card.lba(step.read);
     if !read_pages(card.page, read_slot, SECTORS, Some(step.read_status), expected, lane) { return false; }
@@ -828,27 +792,10 @@ fn transact(receipt: &Receipt, completion: Completion, lane: Option<&Lane>, step
 struct AreaPort { page: u32, expected: Volume }
 
 #[cfg(file_service_journal_startup_probe)]
-impl AreaPort {
-    #[inline(never)]
-    fn mounted(&self) -> bool { volume() == Some(self.expected) }
-
-    #[inline(never)]
-    fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, first: u32, count: Sectors) -> Result<(), RawStatus> {
-        if !self.mounted() { return Err(RawStatus(0)); }
-        const TICK: u32 = 0x400c0800;
-        write_word(ATTACH_STATE, u32::MAX);
-        let began = read_word(TICK);
-        let raw = unsafe { service(DEVICE.0, first, count.0, self.page) };
-        let raw = journal_area::timed(raw, read_word(TICK).wrapping_sub(began));
-        if raw == 0 && self.mounted() { Ok(()) } else { Err(RawStatus(raw)) }
-    }
-}
-
-#[cfg(file_service_journal_startup_probe)]
 impl journal_area::Port for AreaPort {
     fn page(&mut self) -> &mut [u8; BYTES] { unsafe { &mut *(self.page as *mut [u8; BYTES]) } }
-    fn read(&mut self, first: u32, count: Sectors) -> Result<(), RawStatus> { self.transfer(file_service_read_pages, first, count) }
-    fn write(&mut self, first: u32) -> Result<(), RawStatus> { self.transfer(file_service_write_pages, first, SECTORS) }
+    fn read(&mut self, first: u32, count: Sectors) -> Result<(), RawStatus> { raw_card::transfer(file_service_read_pages, self.page, first, count, self.expected) }
+    fn write(&mut self, first: u32) -> Result<(), RawStatus> { raw_card::transfer(file_service_write_pages, self.page, first, SECTORS, self.expected) }
     fn word(&self, at: u32) -> u32 { read_word(at | journal_area_progress::ALIAS) }
     fn set_word(&mut self, at: u32, value: u32) { write_word(at | journal_area_progress::ALIAS, value) }
 }
@@ -856,7 +803,7 @@ impl journal_area::Port for AreaPort {
 /// The copy in the card area, then the attach state as it was found unless one of its transfers failed.
 #[cfg(file_service_journal_startup_probe)]
 #[inline(never)]
-fn copied(found: FoundAttachState, written: journal_area::Written, page: u32, expected: Volume) {
+fn copied(found: AttachMark, written: journal_area::Written, page: u32, expected: Volume) {
     if journal_area::copy(&mut AreaPort { page, expected }, &written) { found.restore(); }
 }
 
@@ -1061,13 +1008,13 @@ fn heap_high() -> u32 {
 }
 
 /// The lowest nonzero word of `[low, high)`, or 0.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
 /// `state::STACKS`. The first generation encoded on a core paints its `state::IRQ_PAINTED`; later ones read it.
-#[cfg(file_service_journal_startup_probe)]
+#[cfg(all(file_service_journal_startup_probe, not(file_service_started)))]
 fn stack_readings() -> [u32; 4] {
     let mut words = [0; 4];
     masked(|| {
@@ -1303,3 +1250,10 @@ extern "C" {
 fn on_card(generation: u32) { unsafe { xm1_vector_after_write(generation) } }
 #[cfg(not(file_service_vector_switch))]
 fn on_card(_: u32) {}
+
+/// `state::STACKS` of an image whose loader paints the stack.
+#[cfg(all(file_service_journal_startup_probe, file_service_started))]
+fn stack_readings() -> [u32; 4] {
+    let (low, high) = state::STARTED_IRQ_PAINTED;
+    [current_core(), (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high), state::PAINTED_AT_START, 0]
+}

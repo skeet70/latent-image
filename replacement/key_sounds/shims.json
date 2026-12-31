@@ -1,0 +1,32 @@
+{
+  "unit": "key_sounds",
+  "summary": "The answer to a request for an operation's sound, over stock's request.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "key_sounds-01",
+      "shim": "The entry in `src/lib.rs`, at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's UI at 0xdb50a8",
+      "owned": "partly",
+      "removal": "the owned UI asks for no sound",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/key_sounds:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_key_sounds_request"
+          ],
+          "contract": "replacement/key_sounds/in-place.ld",
+          "requirement": "The function given with the request is called with the ticket, and the result is 0."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

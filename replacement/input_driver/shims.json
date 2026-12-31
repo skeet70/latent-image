@@ -16,6 +16,8 @@
           "image": "//replacement/input_driver:in-place-image",
           "kind": "export",
           "symbols": [
+            "xm1_input_deliver",
+            "xm1_input_early_start",
             "xm1_input_entry_6a0bb0",
             "xm1_input_entry_6a0cc4",
             "xm1_input_entry_6a0d00",
@@ -33,7 +35,19 @@
             "xm1_input_entry_6a2f94",
             "xm1_input_entry_6a33f0",
             "xm1_input_entry_6a3b4c",
-            "xm1_input_entry_6a406c"
+            "xm1_input_entry_6a406c",
+            "xm1_input_is_settled",
+            "xm1_input_release_all",
+            "xm1_input_scan",
+            "xm1_input_scan_dials",
+            "xm1_input_set_combination",
+            "xm1_input_set_repeat",
+            "xm1_input_set_settled",
+            "xm1_input_set_voltage_profile",
+            "xm1_input_shutter",
+            "xm1_input_start",
+            "xm1_input_start_dials",
+            "xm1_input_supply_state"
           ],
           "contract": "replacement/input_driver/in-place.ld",
           "requirement": "The entries, timer callbacks and interrupt handlers stock branches to, with stock's arguments and results."
@@ -49,7 +63,7 @@
       "id": "input_driver-02",
       "shim": "Services in `src/stock.rs`",
       "kind": "trampoline into retained stock",
-      "other_side": "post 0x6a1b40, card 0x71f68c and 0x6fae5c, performance request 0x64982c, interrupt attach 0x64e918 and detach 0x64eb20, ADC 0x6a03a8 and 0x6495b8, power word 0x6a5920 and 0x6a0108, configuration 0x69f8fc, early codes 0x73acb4, starts 0x6a01d4, 0x6a02ac and 0x6b795c, dispatcher 0x723efc and 0x723f7c, lens callbacks 0x6c5b54, 0x6a3f1c and 0x6a3ab0",
+      "other_side": "post 0x6a1b40, card 0x71f68c and 0x6fae5c, performance request 0x64982c, interrupt attach 0x64e918 and detach 0x64eb20, ADC 0x6a03a8 and 0x6495b8, power word 0x6a5920 and 0x6a0108, configuration 0x69f8fc, early codes 0x73acb4, starts 0x6a01d4, 0x6a02ac and 0x6b795c, dispatcher 0x723efc and 0x723f7c, lens callbacks 0x6c5b54, 0x6a3f1c and 0x6a3ab0, memcpy 0x89d908",
       "owned": "partly",
       "removal": "the driver links the time, serial port, ADC, settings and kernel crates, and the lens unit registers its own callbacks",
       "state": "required",
@@ -78,6 +92,9 @@
             "xm1_input_start_power",
             "xm1_input_start_scan_timer",
             "xm1_input_start_timer"
+          ],
+          "retained_targets": [
+            9033992
           ],
           "contract": "replacement/input_driver/in-place.ld",
           "requirement": "The services at their stock entries, whichever body the image holds there."

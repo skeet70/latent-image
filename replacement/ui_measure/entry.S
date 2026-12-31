@@ -1,10 +1,10 @@
     .syntax unified
     .arm
 
-    .equ MEASURE_TASK, 49           @ never created by stock; the class word 0x7cae5c puts it on core 0
+    .equ MEASURE_TASK, 84           @ free in kernel-numbers.tsv; the class word 0x7caee8 puts it on core 0
     .equ MEASURE_PRIORITY, 14       @ one above the idle tasks
     .equ MEASURE_STACK_BYTES, 0x400
-    .equ STACK_WORDS, 0x40a5b384    @ 0x725dd8 takes a stack left here (0x725e0c)
+    .equ STACK_WORDS, 0x40a5b49c    @ 0x725dd8 takes a stack left here (0x725e0c)
 
 @ Replaces the task constructor's call of 0xf4c368 at 0xef8d4c, which takes no argument.
     .section .text.xm1_ui_measure_start,"ax",%progbits

@@ -1,5 +1,4 @@
-use core::num::NonZeroU8;
-use input::{Dial, Direction, FlashLever, InputEvent, KeySet, ModePosition, ShutterStage, Snapshot, Tick};
+use input::{FlashLever, InputEvent, KeySet, ModePosition, ShutterStage, Snapshot, Tick};
 use settings_table::{sunlight_mode, PropertyId, StoredCode};
 use ui_commit::{Committer, Display};
 use ui_control::{Camera, Command, Controller, View};
@@ -27,6 +26,7 @@ pub trait Body {
     /// A count of stock's record, by the index of `frames_word`.
     fn frames_left(&self, word: usize) -> u32;
     fn battery(&self) -> BatteryFlags;
+    fn not_kept(&self) -> Option<NotKept>;
     fn request(&mut self, request: Request);
     fn set_screens(&mut self, screens: Screens);
     /// The focus frame that the display hardware lays over both stock's and the owned screens.
@@ -58,13 +58,10 @@ const fn exposure_mode(mode: ModePosition) -> Option<ExposureMode> {
     }
 }
 
-/// The dial's steps from the value in use to `to`.
-fn turn<T: Choice + PartialEq>(dial: Dial, from: T, to: T) -> Option<Request> {
-    let index = |value: T| T::ALL.iter().position(|choice| *choice == value);
-    let (from, to) = (index(from)?, index(to)?);
-    let direction = if to > from { Direction::Right } else { Direction::Left };
-    let steps = NonZeroU8::new(u8::try_from(to.abs_diff(from)).ok()?)?;
-    Some(Request::Turn { dial, direction, steps })
+/// The choices from `from` to `to`.
+fn distance<T: Choice + PartialEq>(from: T, to: T) -> Option<i8> {
+    let index = |value: T| T::ALL.iter().position(|choice| *choice == value).and_then(|index| i8::try_from(index).ok());
+    Some(index(to)? - index(from)?)
 }
 
 /// Keys pressed before the display was taken belong to stock until their release.
@@ -79,11 +76,8 @@ fn focus_area(body: &impl Body) -> FocusArea {
 fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
     let request = match command {
         Command::Apply(value, effect) => match (value, Editor::open(settings, value.tile())) {
-            (Editor::Shutter(to), Some(Editor::Shutter(from))) => {
-                let manual = matches!(settings.shooting, Shooting::Dial(Exposure::Manual { .. }));
-                turn(if manual { Dial::Main } else { Dial::Sub }, from, to)
-            }
-            (Editor::Aperture(to), Some(Editor::Aperture(from))) => turn(Dial::Sub, from, to),
+            (Editor::Shutter(to), _) => Some(Request::SetShutter(to.code())),
+            (Editor::Aperture(to), Some(Editor::Aperture(from))) => distance(from, to).map(Request::StepAperture),
             _ => {
                 for change in settings.changes(value, effect).iter() {
                     body.request(Request::Commit(change));
@@ -91,9 +85,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
                 None
             }
         },
-        Command::ShiftProgram(steps) => NonZeroU8::new(steps.unsigned_abs()).map(|count| Request::Turn {
-            dial: Dial::Sub, direction: if steps > 0 { Direction::Right } else { Direction::Left }, steps: count,
-        }),
+        Command::ShiftProgram(steps) => Some(Request::ShiftProgram(steps)),
         Command::SetFocusArea(area) => Some(Request::SetFocusArea(area)),
         Command::ToggleSunlight => {
             let code = match body.property(sunlight_mode::ID) { sunlight_mode::ON => sunlight_mode::OFF, _ => sunlight_mode::ON };
@@ -117,6 +109,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings) -> Option<Screen> {
             shooting: settings.shooting,
             gain: settings.gain,
             battery,
+            not_kept: body.not_kept(),
             readiness: match level {
                 None => Readiness::Blocked(Fault::BatteryExhausted),
                 Some(_) => Readiness::Ready {
@@ -133,7 +126,7 @@ fn screen(body: &impl Body, view: View, settings: &Settings) -> Option<Screen> {
         }),
         View::Control(focus) => {
             let card = if level.is_none() { CardStatus::Fault(Fault::BatteryExhausted) } else { CardStatus::Frames(frames) };
-            Screen::Control(ControlScreen::new(*settings, card, battery, focus)?)
+            Screen::Control(ControlScreen::new(*settings, card, battery, body.not_kept(), focus)?)
         }
         View::FocusArea(area) => Screen::FocusArea(area),
         View::NotInThisVersion(position) => Screen::NotInThisVersion(position),

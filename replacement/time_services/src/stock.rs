@@ -273,8 +273,9 @@ pub extern "C" fn xm1_time_shutdown() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_time_start(period: u32, repeat: u32, callback: u32, output: *mut u32) -> i32 {
     let repeat = if repeat == 1 { Repeat::Periodic } else { Repeat::Once };
-    match locked(|| TIMERS.start(Milliseconds(period), repeat, StockCode::new(callback), &mut Handles)) {
-        Ok(handle) => { unsafe { write_volatile(output, handle.word()) }; 0 }
+    let output = unsafe { &*output.cast::<Word>() };
+    match locked(|| TIMERS.start(Milliseconds(period), repeat, StockCode::new(callback), output, &mut Handles)) {
+        Ok(_) => 0,
         Err(error) => report(error).status(),
     }
 }
@@ -388,8 +389,7 @@ pub extern "C" fn xm1_time_delay(period: u32) -> i32 {
         let running = DELAY_TIMER.get() != 0;
         DELAYS.begin(task, Milliseconds(period), running);
         if running { return Ok(()); }
-        let handle = locked(|| TIMERS.start(Milliseconds(u32::from(period != 0)), Repeat::Periodic, StockCode::new(xm1_time_delay_tick as *const () as u32), &mut Handles)).map_err(report)?;
-        DELAY_TIMER.set(handle.word());
+        locked(|| TIMERS.start(Milliseconds(u32::from(period != 0)), Repeat::Periodic, StockCode::new(xm1_time_delay_tick as *const () as u32), &DELAY_TIMER, &mut Handles)).map_err(report)?;
         Ok::<(), Error>(())
     }).map(|()| 0).unwrap_or(-255)
 }

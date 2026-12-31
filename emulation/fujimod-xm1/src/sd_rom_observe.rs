@@ -2,7 +2,7 @@ use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, wr
 use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey};
+use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey, set_adc};
 use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
@@ -20,7 +20,7 @@ use fujimod_emulator_exr2_isp_statistics::Block18000;
 use fujimod_emulator_imaging::scene::{StatisticsFrames, StatisticsSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::{Path, PathBuf}, sync::atomic::{AtomicU32, Ordering}};
+use std::{collections::{BTreeMap, BTreeSet}, ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::{Path, PathBuf}, sync::atomic::{AtomicU32, Ordering}};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -243,6 +243,8 @@ enum Action {
     /// Raises or lowers the flash.
     Flash(FlashLever),
     Fn,
+    /// Holds the movie button for this many milliseconds.
+    Movie(u64),
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
     /// From here on records every message either kernel commits to a queue, whole, and every fault reaction of task 43 with
@@ -296,14 +298,19 @@ enum Action {
 /// 1/100 EV from there. The guest's exposure does not change it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Scene { level_zero: [u32; 4], steps: Vec<SceneStep> }
+struct Scene { level_zero: [u32; 4], steps: Vec<SceneStep>, #[serde(default)] areas: Vec<Area> }
+/// Cells with levels of their own from their first step on: the first row and column, then rows and columns. A cell's place in
+/// the block's output is 16 times its row plus its column. A later area covers an earlier one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Area { cells: [usize; 4], steps: Vec<SceneStep> }
 /// From `frame` on, counted from the course's first live frame, the level is `level`; with `until_frame` it runs in a line to `to`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SceneStep { frame: u64, level: i32, until_frame: Option<u64>, to: Option<i32> }
 
 impl Scene {
-    const CELLS: usize = 256;
+    const SIDE: usize = 16;
     /// The statistics block's third output, `0xfff18508`. Stock copies red, green and blue from there and fills the second
     /// green itself (`0xff29ec`, `0xff5fc4`).
     const DESTINATION: usize = 2;
@@ -312,10 +319,10 @@ impl Scene {
     const FRAMES: u64 = 20_000;
 
     /// The level from each frame offset on.
-    fn levels(&self) -> Result<std::collections::BTreeMap<u64, i32>, String> {
-        let mut levels = std::collections::BTreeMap::new();
+    fn levels(steps: &[SceneStep]) -> Result<BTreeMap<u64, i32>, String> {
+        let mut levels = BTreeMap::new();
         let mut free_from = 0;
-        for step in &self.steps {
+        for step in steps {
             if step.frame < free_from {
                 return Err(format!("the scene's step at frame {} begins before the one before it has ended", step.frame));
             }
@@ -337,10 +344,29 @@ impl Scene {
         Ok(levels)
     }
 
-    /// The three planes of one level, red, green and blue, every cell alike.
-    fn planes(&self, level: i32) -> Vec<u8> {
-        let factor = (f64::from(level) / 100.0).exp2();
-        self.level_zero[..3].iter().flat_map(|&sum| ((f64::from(sum) * factor).round() as u32).to_le_bytes().repeat(Self::CELLS)).collect()
+    /// The three planes, red, green and blue, from each frame offset on at which a level changes.
+    fn planes(&self) -> Result<BTreeMap<u64, Vec<u8>>, String> {
+        let whole = Self::levels(&self.steps)?;
+        let areas = self.areas.iter().map(|area| Ok((area.cells, Self::levels(&area.steps)?))).collect::<Result<Vec<_>, String>>()?;
+        for ([row, column, rows, columns], levels) in &areas {
+            let inside = |first: usize, count: usize| count > 0 && first < Self::SIDE && count <= Self::SIDE - first;
+            if !inside(*row, *rows) || !inside(*column, *columns) || levels.first_key_value().map(|step| step.0) < whole.first_key_value().map(|step| step.0) {
+                return Err(format!("an area lies within {0} by {0} cells and begins no earlier than the scene", Self::SIDE));
+            }
+        }
+        let at = |levels: &BTreeMap<u64, i32>, frame: u64| levels.range(..=frame).next_back().map(|step| *step.1);
+        let frames: BTreeSet<u64> = whole.keys().chain(areas.iter().flat_map(|area| area.1.keys())).copied().collect();
+        Ok(frames.into_iter().map(|frame| {
+            let factors: Vec<f64> = (0..Self::SIDE * Self::SIDE).map(|cell| {
+                let level = areas.iter().rev().filter(|([row, column, rows, columns], _)|
+                    (*row..row + rows).contains(&(cell / Self::SIDE)) && (*column..column + columns).contains(&(cell % Self::SIDE)))
+                    .find_map(|area| at(&area.1, frame)).or_else(|| at(&whole, frame)).unwrap_or_default();
+                (f64::from(level) / 100.0).exp2()
+            }).collect();
+            let planes = self.level_zero[..3].iter()
+                .flat_map(|&sum| factors.iter().flat_map(move |factor| ((f64::from(sum) * factor).round() as u32).to_le_bytes())).collect();
+            (frame, planes)
+        }).collect())
     }
 
     fn follow(path: &Path, machine: &mut Machine) -> Result<usize, String> {
@@ -348,8 +374,8 @@ impl Scene {
         if scene.level_zero[1] != scene.level_zero[3] {
             return Err("stock measures its first green twice, so both greens of level_zero are equal".into());
         }
-        let steps: Vec<_> = scene.levels()?.into_iter()
-            .map(|(frame, level)| (frame, vec![StatisticsSpan { destination: Self::DESTINATION, offset: 0, bytes: scene.planes(level) }])).collect();
+        let steps: Vec<_> = scene.planes()?.into_iter()
+            .map(|(frame, bytes)| (frame, vec![StatisticsSpan { destination: Self::DESTINATION, offset: 0, bytes }])).collect();
         let count = steps.len();
         live_statistics(machine)?.follow(steps)?;
         Ok(count)
@@ -693,6 +719,15 @@ impl Action {
                 json!("moved")
             }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
+            Self::Movie(milliseconds) => {
+                let (channel, pressed) = bridge.machine.document.firmware.movie_sample(&bridge.machine.session)?;
+                let adc = bridge.machine.document.adc.clone();
+                let released = *bridge.machine.session.adc_samples(&adc.0)?.get(channel).ok_or("ADC channel is absent")?;
+                set_adc(&mut bridge.machine.session, &adc, channel, pressed)?;
+                bridge.advance_ticks(milliseconds * TICKS_PER_MS)?;
+                set_adc(&mut bridge.machine.session, &adc, channel, released)?;
+                json!({"channel": channel, "sample": pressed})
+            }
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Hold(key, milliseconds) => {
                 bridge.key(*key, KeyPulse::ticks(milliseconds * TICKS_PER_MS, 100 * TICKS_PER_MS))?;
@@ -1116,19 +1151,37 @@ mod tests {
 
     const DOCUMENT: &[u8] = include_bytes!("../data/xm1-150.json");
 
+    fn word(planes: &[u8], at: usize) -> u32 { u32::from_le_bytes(planes[4 * at..4 * at + 4].try_into().unwrap()) }
+
     #[test]
     fn a_scene_ramps_between_its_steps_and_scales_each_plane_by_the_level() {
         let scene = |steps: Value| serde_json::from_value::<Scene>(json!({"level_zero": [1000, 3000, 2000, 3000], "steps": steps})).unwrap();
         let course = scene(json!([{"frame": 0, "level": -100}, {"frame": 4, "level": -100, "until_frame": 8, "to": 100}, {"frame": 9, "level": 0}]));
-        let levels: Vec<_> = course.levels().unwrap().into_iter().collect();
-        assert_eq!(levels, [(0, -100), (4, -100), (5, -50), (6, 0), (7, 50), (8, 100), (9, 0)]);
-        let planes = course.planes(-100);
-        assert_eq!(planes.len(), 3 * 1024);
-        let words = |at: usize| u32::from_le_bytes(planes[at..at + 4].try_into().unwrap());
-        assert_eq!([0, 1020, 1024, 2048].map(words), [500, 500, 1500, 1000]);
+        let planes = course.planes().unwrap();
+        let red: Vec<_> = planes.iter().map(|(&frame, planes)| (frame, word(planes, 0))).collect();
+        assert_eq!(red, [(0, 500), (4, 500), (5, 707), (6, 1000), (7, 1414), (8, 2000), (9, 1000)]);
+        assert_eq!(planes[&0].len(), 3 * 1024);
+        assert_eq!([0, 255, 256, 512].map(|at| word(&planes[&0], at)), [500, 500, 1500, 1000]);
         for refused in [json!([]), json!([{"frame": 0, "level": 281}]), json!([{"frame": 3, "level": 0, "until_frame": 3, "to": 1}]),
             json!([{"frame": 3, "level": 0, "to": 1}]), json!([{"frame": 0, "level": 0, "until_frame": 9, "to": 1}, {"frame": 5, "level": 0}])] {
-            assert!(scene(refused.clone()).levels().is_err(), "{refused}");
+            assert!(scene(refused.clone()).planes().is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_area_of_a_scene_has_its_own_levels_from_its_first_step_on() {
+        let scene = |cells: Value, from: u64| serde_json::from_value::<Scene>(json!({"level_zero": [1000, 3000, 2000, 3000],
+            "steps": [{"frame": 1, "level": -100}, {"frame": 5, "level": 0}],
+            "areas": [{"cells": cells, "steps": [{"frame": from, "level": 100}]}]})).unwrap();
+        let planes = scene(json!([6, 7, 4, 2]), 3).planes().unwrap();
+        assert_eq!(planes.keys().copied().collect::<Vec<_>>(), [1, 3, 5]);
+        let bright = |frame: u64, sum: u32| (0..256).filter(|&at| word(&planes[&frame], at) == sum).collect::<Vec<_>>();
+        assert_eq!(bright(1, 500).len(), 256);
+        let middle = [103, 104, 119, 120, 135, 136, 151, 152];
+        assert_eq!((bright(3, 2000), bright(3, 500).len()), (middle.into(), 248));
+        assert_eq!((bright(5, 2000), bright(5, 1000).len()), (middle.into(), 248));
+        for (cells, from) in [(json!([13, 0, 4, 1]), 1), (json!([0, 0, 0, 1]), 1), (json!([0, 16, 1, 1]), 1), (json!([0, 0, 1, 1]), 0)] {
+            assert!(scene(cells.clone(), from).planes().is_err(), "{cells}");
         }
     }
 

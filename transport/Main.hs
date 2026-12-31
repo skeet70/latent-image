@@ -31,6 +31,7 @@ import FujiAF.Ownership
 import FujiAF.StoredGate
 import FujiAF.Routes
 import FujiAF.ReadRam
+import FujiAF.WatchRam
 import FujiAF.ReadBulk
 import FujiAF.RamPush
 import FujiAF.KeyPress (HoldMs, Key, KeyPressOutcome(..), keyName, keyPressArguments, keyPressResultLine, runKeyPress)
@@ -47,7 +48,7 @@ import RamPushCcIconReviewedPins (reviewedCcIconContract)
 import RamPushToggleReviewedPins (reviewedToggleContract)
 
 data RouteSource = RoutesFixed | RoutesDerived FilePath
-data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
+data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | WatchRam FilePath Int | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
 data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
 
 -- | The guided debug-flag steps, each built from read-config or commit-f7.
@@ -73,6 +74,7 @@ operationName ReadMedia = "read-media"
 operationName (ArmAutoAct _) = "arm-auto-act"
 operationName (CommitF7 direction _) = directionName direction
 operationName (ReadRam _ _) = "read-ram"
+operationName (WatchRam _ _) = "watch-ram"
 operationName (ProbeSdHost _) = "probe-sd-host"
 operationName (ReadBulk _ _) = "read-bulk"
 
@@ -109,6 +111,7 @@ parse ("arm-auto-act":rest) = Live (ArmAutoAct RequirePresent) <$> output rest
 parse ("commit-f7-enable":reference:rest) = Live (CommitF7 EnableStoredGate reference) <$> output rest
 parse ("commit-f7-restore":reference:rest) = Live (CommitF7 RestoreStoredGate reference) <$> output rest
 parse ("read-ram":tokens) = (\(plan,pacing,directory) -> Live (ReadRam plan pacing) directory) <$> readRamArguments tokens
+parse ("watch-ram":tokens) = (\(plan,seconds,directory) -> Live (WatchRam plan seconds) directory) <$> watchRamArguments tokens
 parse ("probe-sd-host":tokens) = (\(pacing,directory) -> Live (ProbeSdHost pacing) directory) <$> pacingArguments tokens
 parse ("read-bulk":tokens) = (\(address,size,directory) -> Live (ReadBulk address size) directory) <$> readBulkArguments tokens
 parse ("ram-alloc":tokens) = (\(size,directory) -> Live (RamAlloc size) directory) <$> ramAllocArguments tokens
@@ -136,6 +139,9 @@ parse ["rehearse","commit-f7-enable",reference] = Just (Rehearse (CommitF7 Enabl
 parse ["rehearse","commit-f7-restore",reference] = Just (Rehearse (CommitF7 RestoreStoredGate reference))
 parse ("rehearse":"read-ram":tokens) = case readRamArguments tokens of
   Just (plan,pacing,Nothing) -> Just (Rehearse (ReadRam plan pacing))
+  _ -> Nothing
+parse ("rehearse":"watch-ram":tokens) = case watchRamArguments tokens of
+  Just (plan,seconds,Nothing) -> Just (Rehearse (WatchRam plan seconds))
   _ -> Nothing
 parse ("rehearse":"probe-sd-host":tokens) = case pacingArguments tokens of
   Just (pacing,Nothing) -> Just (Rehearse (ProbeSdHost pacing))
@@ -206,6 +212,7 @@ dispatch Help = putStr $ unlines
   , "commit-f7-enable REFERENCE_BIN [OUTDIR] stores adjustment index 0xf7 = 0x01 through the whole-area commit, which also stores 0x80 = 0x22, 0x81 = 0xff and every other cache byte: identity, start windows equal to the private at-rest window-0 capture REFERENCE_BIN outside 0x80/0x81/0xf7 with 0xa2 = 0, state precondition, 0xf7 write, 0x81 = 0xff arm, 0x80 = 0x22 trigger with its reply held up to 33 s, bounded result poll, 0x80 = 0x33 disarm, C4. Afterwards every ordinary-boot USB attach starts ff80 service mode 3 instead of PTP, runs a 41 MB 0xff fill and gives any host the debug RAM write, and a cable at a button-less boot gives mode 3; an ordinary firmware update with its refresh flags set returns 0xf7/0x80/0x81 to 0x00 and is the only reverse route not marked unproved; whether a jig session starts with 0xf7 stored, for verification or restore, is unproved. End by dummy-battery supply cut unless the result says to wait"
   , "commit-f7-restore REFERENCE_BIN [OUTDIR] the same sequence from stored 0xf7 = 0x01, storing 0xf7 = 0x00; stored 0x80 stays 0x22; needs a session to start with 0xf7 stored, which is unproved"
   , "read-ram PLAN_JSON [--repeat N --interval-ms M] [OUTDIR] read-only RAM watch on a body with 0xf7 already nonzero, in a jig boot or an ordinary boot's ff80 route: identity, config window 0x000000 refused unless 0xf7 != 0, then one 0x200001 function 2 request per plan window (1..248 bytes) for N passes M ms apart (N 1..600, M 100..10000, N * windows <= 2032), C4; no write is sent, so no supply cut is needed"
+  , "watch-ram PLAN_JSON --seconds N [OUTDIR] read-ram's session over 1..4 windows of 1..16 bytes, read round after round without a pause for N seconds (1..120) or until a read fails, which ends the watch without an error; prints WATCHING after the first round; no write sent"
   , "probe-sd-host [--repeat N --interval-ms M] [OUTDIR] read-only capture of the SD slot's host-controller registers on a body with 0xf7 already nonzero: identity, config window 0x000000 refused unless 0xf7 != 0, then per pass 0xfff50000 +0x00 (32 B), +0x24 (6 B), +0x2c (16 B) and +0x3e (2 B), never the +0x20 data port, for N passes M ms apart (N 1..508, M 100..10000), C4; no write is sent"
   , "read-bulk ADDRESS LENGTH [OUTDIR] read one DRAM window through the stock ff80 bulk path on a body with 0xf7 already nonzero: identity, config window 0x000000 refused unless 0xf7 != 0, one 0x450006 tag-0x80 query, a function 2 read pinning the published source pointer 0x4b2ece00, then one E1 and one bulk IN per 1 MiB chunk, C4; ADDRESS is 0x-hex and 4-byte aligned, LENGTH 0x-hex and a multiple of 64, the window inside [0x00000000,0x20000000) or [0x40000000,0x60000000) with its physical end at most 0x0b3f6e00; no write is sent"
   , "ram-alloc SIZE [OUTDIR]       allocate and peer-prepare an X-M1 RAM workspace; SIZE is a payload's fixed bound, 0x1dc98 (recipe bank, D3 and Classic Chrome), 0x1560 (Classic Chrome), 0x21fc (Classic Chrome with icon) or 0xd20 (USB toggle); retain ram-alloc-state.json"
@@ -247,6 +254,7 @@ dispatch (Rehearse (CommitF7 direction path)) = do
   putStrLn ("reference: "++path++" sha256="++referenceDigest reference)
   rehearseCommitF7 direction reference
 dispatch (Rehearse (ReadRam path pacing)) = ramWatch path pacing >>= rehearseReadRam
+dispatch (Rehearse (WatchRam path seconds)) = wordWatch path seconds >>= rehearseWatchRam
 dispatch (Rehearse (ProbeSdHost pacing)) = sdHostPacedWatch pacing >>= rehearseReadRam
 dispatch (Rehearse (ReadBulk address size)) = either P.reject pure (mkBulkWindow address size) >>= rehearseReadBulk
 dispatch (Rehearse (RamAlloc size)) = rehearseRamAlloc size
@@ -328,6 +336,10 @@ dispatch (Live operation requested) = case operation of
       requests <- runReadRam watch realClock nativeApi directory
       pure ("read-ram: "++show requests++" read requests;passes="++show (pacingPasses (watchPacing watch))
             ++";no write sent, so the session needs no supply cut")
+  WatchRam path seconds -> do
+    watch <- wordWatch path seconds
+    withOutput operation requested $ \directory ->
+      watchRamResultLine <$> runWatchRam watch (putStrLn "WATCHING" >> hFlush stdout) realClock nativeApi directory
   ProbeSdHost pacing -> do
     watch <- sdHostPacedWatch pacing
     withOutput operation requested $ \directory -> do
@@ -542,6 +554,9 @@ ramWatch :: FilePath -> Maybe (Int,Int) -> IO RamWatch
 ramWatch path pacing = do
   windows <- readRoutePlanFile path
   either P.reject pure (mkRamWatch windows =<< maybe (Right singlePass) (uncurry mkPacing) pacing)
+
+wordWatch :: FilePath -> Int -> IO WordWatch
+wordWatch path seconds = readRoutePlanFile path >>= \windows -> either P.reject pure (mkWordWatch windows seconds)
 
 sdHostPacedWatch :: Maybe (Int,Int) -> IO RamWatch
 sdHostPacedWatch pacing = either P.reject pure (sdHostWatch =<< maybe (Right singlePass) (uncurry mkPacing) pacing)

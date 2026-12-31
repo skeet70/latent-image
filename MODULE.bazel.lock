@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "+AoxduDx/YMas9H2KkTsA8A3fbCI+GD2v+QDWh+PaGs=",
+        "bzlTransitiveDigest": "cfd5nmugZ882/ArhJ+q1j5sNlcbNvbL1+xEJzgjhMD8=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1190,6 +1190,7 @@
                 "@@//emulation:fujimod-replay/Cargo.lock": "//emulation:fujimod-replay/Cargo.lock",
                 "@@//emulation:fujimod-replay/Cargo.toml": "//emulation:fujimod-replay/Cargo.toml",
                 "@@//emulation:fujimod-replay/src/bin/adc_replay.rs": "//emulation:fujimod-replay/src/bin/adc_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/calculation_oracle.rs": "//emulation:fujimod-replay/src/bin/calculation_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/clock_replay.rs": "//emulation:fujimod-replay/src/bin/clock_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/input.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/input.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/levels.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/levels.rs",
@@ -1199,6 +1200,9 @@
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/parameters.rs",
                 "@@//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs": "//emulation:fujimod-replay/src/bin/image_blocks_replay/statistics.rs",
                 "@@//emulation:fujimod-replay/src/bin/input_replay.rs": "//emulation:fujimod-replay/src/bin/input_replay.rs",
+                "@@//emulation:fujimod-replay/src/bin/loader_services_oracle.rs": "//emulation:fujimod-replay/src/bin/loader_services_oracle.rs",
+                "@@//emulation:fujimod-replay/src/bin/loader_start_oracle.rs": "//emulation:fujimod-replay/src/bin/loader_start_oracle.rs",
+                "@@//emulation:fujimod-replay/src/bin/message_replay.rs": "//emulation:fujimod-replay/src/bin/message_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/serial_replay.rs": "//emulation:fujimod-replay/src/bin/serial_replay.rs",
                 "@@//emulation:fujimod-replay/src/bin/startup_oracle.rs": "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
                 "@@//emulation:fujimod-replay/src/bin/time_oracle.rs": "//emulation:fujimod-replay/src/bin/time_oracle.rs",

@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load(":called_wait.bzl", "with_called_wait")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -19,6 +20,8 @@ _IMAGES = [
     ("witness-k-debug", "witness-k.ld"),
     ("witness-k-stream", "witness-k.ld"),
     ("witness-spin", "witness-spin.ld"),
+    # KD5a: core 0 waits for a held lock before the tick start too.
+    ("witness-spin-started", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
     ("witness-core1", "witness-core1.ld"),
 ]
@@ -36,6 +39,7 @@ _IMAGES = [
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
+                      (["--cfg", "xm1_witness_started"] if name.endswith("-started") else []) +
                       (["--cfg", "xm1_witness_core1"] if name.endswith("-core1") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
@@ -115,7 +119,7 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--orphan-handling=error"],
 )
 
-# Section and offset in the bounded waits' bank (vector-wait.ld).
+# Section and offset in the bounded waits' bank and in core 1's (vector-wait.ld).
 _VECTOR_WAIT_RUNS = {
     ".blink_site": 0x9c,
     ".row_site": 0xb4,
@@ -124,20 +128,25 @@ _VECTOR_WAIT_RUNS = {
     ".wait": 0x5b8,
 }
 
-# The bounded waits' runs with KD4c's called wait in their bank, for the native oracles.
+_VECTOR_WAIT_CORE1_RUNS = {
+    ".core1_row_site": 0x128,
+    ".core1_last_head": 0x164,
+    ".core1_frame_site": 0x1418,
+    ".core1_wait": 0x1bd8,
+}
+
+# The bounded waits' runs and core 1's bank with KD4c's called wait, for the native oracles.
 genrule(
     name = "witness-spin-vectors-runs",
-    srcs = [":vector-wait.elf"] + [":witness-spin-%s.bin" % run for run in _SPIN_RUNS],
-    outs = ["witness-spin-vectors-%s.bin" % run for run in _SPIN_RUNS],
+    srcs = [":vector-wait.elf", ":witness-core1-bank.bin"] + [":witness-spin-%s.bin" % run for run in _SPIN_RUNS],
+    outs = ["witness-spin-vectors-%s.bin" % run for run in _SPIN_RUNS] + ["witness-core1-vectors-bank.bin"],
     cmd = " && ".join(["set -e"] + [
         "cp $(location :witness-spin-%s.bin) $(location witness-spin-vectors-%s.bin)" % (run, run)
         for run in _SPIN_RUNS
+        if run != "bank"
     ] + [
-        "chmod u+w $(location witness-spin-vectors-bank.bin)",
-        "test $$(stat -L -c %s $(location witness-spin-vectors-bank.bin)) -le 1464",
-    ] + [
-        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :vector-wait.elf) $(@D)/run && dd if=$(@D)/run of=$(location witness-spin-vectors-bank.bin) bs=1 seek=%d conv=notrunc status=none" % (section, offset)
-        for section, offset in _VECTOR_WAIT_RUNS.items()
+        with_called_wait(":witness-spin-bank.bin", 0x5b8, "witness-spin-vectors-bank.bin", _VECTOR_WAIT_RUNS),
+        with_called_wait(":witness-core1-bank.bin", 0x1bd8, "witness-core1-vectors-bank.bin", _VECTOR_WAIT_CORE1_RUNS),
     ]),
     tools = ["@lab_llvm//:bin/llvm-objcopy"],
 )

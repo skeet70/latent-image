@@ -23,7 +23,7 @@ applied() {
     if [[ -z $owned || $got == "$owned" ]]; then printf '{"start":%d,"bytes":%d}\n' "$start" "$bytes"; fi
   done | jq -s . > "$2"
 }
-ghc -XGHC2021 -Wall -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+ghc -XGHC2021 -Wall -O1 -ibazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
   -outputdir "$w/build" -o "$w/nest-walk" "$s/NestWalk.hs" > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 for role in k1:$k1/k1/owned/ffboot.bin:yes twin:$k1/k1/owned/stock-role-ffboot.bin:no k2:$k2/ffboot.bin:yes k2-twin:$k2/stock-role-ffboot.bin:no; do
   IFS=: read -r name image owned <<< "$role"

@@ -4,6 +4,7 @@ SECTIONS
   . = 0x6000;
   .text : {
     KEEP(*(.text.entry))
+    KEEP(*(.text.entry_started))
     *(.text*)
   }
   .rodata : { *(.rodata*) }

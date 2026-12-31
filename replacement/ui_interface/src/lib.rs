@@ -7,6 +7,7 @@ mod body;
 mod message;
 
 use core::ptr::read_volatile;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use body::Xm1;
 use input::InputEvent;
 use message::{Message, CHANGED, INTERFACE_TASK};
@@ -19,6 +20,10 @@ const TIMED_OUT: i32 = -50;
 unsafe extern "C" {
     fn xm1_stock_receive(queue: u32, message: *mut Message, milliseconds: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
+    /// Where the display's task goes for a frame, and the application task for its next message.
+    static xm1_ui_frame_step: AtomicPtr<()>;
+    static xm1_ui_application_step: AtomicPtr<()>;
+    fn xm1_ui_frame_entry();
 }
 
 struct Interface {
@@ -60,6 +65,11 @@ extern "C" fn xm1_ui_receive(queue: u32, message: *mut Message, _forever: u32) -
     debug_assert!(queue == u32::from(INTERFACE_TASK));
     // SAFETY: the interface task alone calls this.
     let interface = unsafe { &mut *(&raw mut INTERFACE) };
+    // SAFETY: this task's own code lies in the place that is closed at the start, so the place is open.
+    unsafe {
+        xm1_ui_frame_step.store(xm1_ui_frame_entry as *mut (), Ordering::Release);
+        xm1_ui_application_step.store(application::xm1_ui_application_receive as *mut (), Ordering::Release);
+    }
     loop {
         interface.step();
         let result = unsafe { xm1_stock_receive(queue, message, interface.wait_ms()) };

@@ -283,7 +283,7 @@ impl Guest {
         for (index, value) in arguments.into_iter().enumerate() { set(cpu, arm::CORE[index], value)?; }
         set(cpu, arm::CORE[13], STACK)?;
         set(cpu, arm::CORE[14], END)?;
-        let exit = cpu.run(Run { begin: u64::from(step.kind.entry()), until: None, watchdog_us: 10_000_000, instructions: Some(20_000) });
+        let exit = cpu.run(Run { begin: u64::from(step.kind.entry()), until: None, watchdog_us: 0, instructions: Some(20_000) });
         let state = self.state.get_mut();
         if let Some(failure) = state.failure.take() { return Err(failure); }
         exit.map_err(|error| error.to_string())?;

@@ -1,0 +1,39 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+xm1_rust_staticlib(
+    name = "settings-unit-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_settings_unit",
+    data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
+    rlib_deps = {
+        "xm1_file_service": "//replacement/file_service:arm",
+        "xm1_settings_file": "//replacement/settings_file:arm",
+        "xm1_settings_keeper": "//replacement/settings_keeper:arm",
+        "xm1_settings_table": "//replacement/settings_table:arm",
+    },
+    rlib_search_deps = ["//replacement/trace/wire:arm"],
+)
+
+# For the emulator only; `stage-root-telemetry cold-settings` places it.
+xm1_rust_elf(
+    name = "settings-unit",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_settings_receive",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    link_script = "settings-unit.ld",
+    rust_staticlib = ":settings-unit-rust",
+    visibility = ["//visibility:public"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"] + glob(["*.ld"], allow_empty = True),
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
