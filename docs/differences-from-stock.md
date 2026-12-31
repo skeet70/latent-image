@@ -114,6 +114,16 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A setting of the statistics block is refused | the registers before the bad field are written | nothing is written; only the two tables of ten windows (`0x6771b0`, `0x678f60`) are written up to the bad entry, as in stock (`image_statistics`) | written |
 | Bits 1 to 31 of the statistics block's `+0x000`, `+0x880` and `+0x980` at its stop | whatever the stack held (0 in the emulator's runs) | 0 (`image_statistics`) | written |
 | The statistics block refuses a request, or gets one from a foreign session | writes a log line | counts a refused request in its telemetry; writes nothing for a foreign session, which both let pass (`image_statistics`) | written |
+| The lens link: a port, timer or transfer is refused | writes a log line, and the request never ends | the request ends with a failure and the link closes (`lens_link`) | written |
+| The lens link fails and setting `0x4051` is 1 | blinks the lamp at `0xfff893c0` forever inside an interrupt | reports the failure, whatever the setting holds (`lens_link`) | written |
+| More commands to the lens than the 16 places of its reply queue | are sent, and later replies go to the wrong callers | are refused whole with status 1 (`lens_link`) | written |
+| The lens replies when no command waits | is answered from a record on the stack that was never filled | is ignored (`lens_link`) | written |
+| A page for the lens is asked for while another is on its way | is built at once, over a word that may still be sent | is built when it is sent (`lens_link`) | written |
+| A page for the lens is longer than the 2,080-byte buffers | writes past them | is refused (`lens_link`) | written |
+| The receive channel of a DMA exchange on a serial port does not start (`0x64c61c`) | waits for it, then returns success | the transmit channel stops and an error is returned (`serial_port`) | written |
+| The DMA end functions of serial ports 0, 1 and 3 | exist; the ports' descriptors have no DMA | gone (`serial_port`) | written |
+| The lens link's log lines | written | never written (`lens_link`) | written |
+| The acknowledgement flags at the start of a DMA exchange on a serial port | carry the bits of a stack word that was never set | hold the flags alone (`serial_port`) | written |
 | The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
 | A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |
 | Fields 0 to 4 of the companion chip are read | sends a write command | reads 0 and sends nothing (`clock_chip`). No caller reads them | written |
