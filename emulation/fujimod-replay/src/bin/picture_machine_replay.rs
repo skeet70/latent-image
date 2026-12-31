@@ -81,7 +81,7 @@ const CALLEES: [Callee; 67] = [
     Callee { at: 0xdcd4a8, arguments: &[Value] },
     Callee { at: 0xdf6a24, arguments: &[Reads(2), Writes(1)] },
     Callee { at: 0xdd9694, arguments: &[Value] },
-    Callee { at: 0xdd8ef8, arguments: &[] },
+    Callee { at: COPY_SETTINGS, arguments: &[] },
     Callee { at: 0xdcd314, arguments: &[] },
     Callee { at: 0xdf6598, arguments: &[Reads(2), Writes(2)] },
     Callee { at: 0xdd7798, arguments: &[Value] },
@@ -110,6 +110,8 @@ const CALLEES: [Callee; 67] = [
     Callee { at: EMPTY[1], arguments: &[] },
     Callee { at: FILL, arguments: &[] },
 ];
+/// Copies the settings of the next picture, its mode among them.
+const COPY_SETTINGS: u32 = 0xdd8ef8;
 /// Refuses the request of the message under way with `0x838`.
 const REFUSE: u32 = 0xdcb764;
 /// They only return.
@@ -207,19 +209,19 @@ const HANDLERS: [Handler; 23] = [
 ];
 const RUNS_FOR_EACH_CELL: u32 = 600;
 
-/// `change`: the call at which a word changes, its offset and new value.
+/// `change`: the call at which a word changes, its offset and new value. `forced_mode`: what `COPY_SETTINGS` leaves as the mode.
 #[derive(Clone)]
-struct Case { seed: u32, cells: Vec<(u32, u32)>, answers: Vec<u32>, output: u32, change: Option<(usize, u32, u32)> }
+struct Case { seed: u32, cells: Vec<(u32, u32)>, answers: Vec<u32>, output: u32, change: Option<(usize, u32, u32)>, forced_mode: Option<u32> }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step { Call { at: u32, arguments: Vec<u32> }, Store { at: u32, bytes: u32, value: u32 } }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen { result: u32, steps: Vec<Step>, record: Vec<u32>, states: Vec<u32> }
+struct Seen { result: u32, steps: Vec<Step>, record: Vec<u32>, states: Vec<u32>, reports: bool }
 
 struct State { case: Case, calls: usize, steps: Vec<Step>, executed: BTreeSet<u32>, lowest: u32, failure: Option<String> }
 struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State> }
 /// The CPU drops first: its hooks and mappings point into the other fields.
-struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _context: Box<Context>, _ram: Backing }
+struct Guest { cpu: Box<dyn Cpu>, watch: Option<(u32, Vec<u8>)>, state: Box<UnsafeCell<State>>, _context: Box<Context>, _ram: Backing }
 
 struct Random(u32);
 impl Random {
@@ -248,6 +250,7 @@ fn call(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
             }
         }
         if let Some((_, offset, value)) = state.case.change.filter(|(when, ..)| *when == index) { put(cpu, RECORD.wrapping_add(offset), &[value])?; }
+        if let (COPY_SETTINGS, Some(mode)) = (at, state.case.forced_mode) { put(cpu, RECORD + MODE.offset, &[mode])?; }
         state.steps.push(Step::Call { at, arguments });
         state.calls += 1;
     }
@@ -275,9 +278,9 @@ unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State) {
 }
 
 #[derive(Clone, Copy)]
-enum Code<'a> { Stock(&'a [u8]), Ours(&'a [(u32, Vec<u8>)]) }
-/// Where our handlers lie: the piece, and the places of stock's three longest.
-const OURS: [(u32, u32); 4] = [PIECE, (0xe1357c, 0xe1399c), (0xe1557c, 0xe15a3c), (0xe1b410, 0xe1bac4)];
+enum Code<'a> { Stock(&'a [u8]), Ours(&'a Elf) }
+/// Where our handlers lie: the piece, and the places of stock's longest.
+const OURS: [(u32, u32); 5] = [PIECE, (0xe1357c, 0xe1399c), (0xe1557c, 0xe15a3c), (0xe16d34, 0xe171ec), (0xe1b410, 0xe1bac4)];
 
 impl Guest {
     fn open(code: Code, mutation: Option<(u32, u32)>) -> Result<Self> {
@@ -285,7 +288,7 @@ impl Guest {
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         unsafe { cpu.map_backing(0, RAM_BYTES, 7, NonNull::new(ram.as_ptr()).ok_or("null RAM")?)? };
         cpu.map_zeroed(u64::from(SCRATCH), 0x20000, 7)?;
-        let case = Case { seed: 0, cells: Vec::new(), answers: vec![0], output: 0, change: None };
+        let case = Case { seed: 0, cells: Vec::new(), answers: vec![0], output: 0, change: None, forced_mode: None };
         let state = Box::new(UnsafeCell::new(State { case, calls: 0, steps: Vec::new(), executed: BTreeSet::new(), lowest: STACK, failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data = (&raw mut *context).cast();
@@ -296,8 +299,8 @@ impl Guest {
                 for (start, end) in HANDLERS.iter().map(|handler| handler.stock) { cpu.write_memory(u64::from(start), &image[(start - IMAGE) as usize..(end - IMAGE) as usize])?; }
                 HANDLERS.iter().map(|handler| handler.stock).collect()
             }
-            Code::Ours(sections) => {
-                for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
+            Code::Ours(link) => {
+                for (address, bytes) in &link.sections { cpu.write_memory(u64::from(*address), bytes)?; }
                 OURS.to_vec()
             }
         };
@@ -318,10 +321,18 @@ impl Guest {
             for (offset, value) in [0, 0x7c, 0xfc].into_iter().zip(values) { put(&*cpu, address + offset, &[value])?; }
         }
         if let Some((address, word)) = mutation { put(&*cpu, address, &[word])?; }
-        Ok(Self { cpu, state, _context: context, _ram: ram })
+        let watch = match code {
+            Code::Stock(_) => None,
+            Code::Ours(link) => {
+                let at = link.symbols.get("xm1_picture_watch_state").ok_or("the link has no watch")?;
+                Some(link.sections.iter().find(|(address, _)| address == at).ok_or("the watch has no section of its own")?.clone())
+            }
+        };
+        Ok(Self { cpu, watch, state, _context: context, _ram: ram })
     }
     fn run(&mut self, entry: u32, case: &Case) -> Result<Seen> {
         let cpu = &*self.cpu;
+        if let Some((address, bytes)) = &self.watch { cpu.write_memory(u64::from(*address), bytes)?; }
         let (record, states) = untouched(case);
         put(cpu, RECORD, &record)?;
         put(cpu, STATES, &states)?;
@@ -338,7 +349,16 @@ impl Guest {
         if get(cpu, arm::PC)? != END { return Err("does not return".into()); }
         for register in 4..12 { if get(cpu, arm::CORE[register])? != 0x4b00 + register as u32 { return Err(format!("changes r{register}")); } }
         if get(cpu, arm::CORE[13])? != STACK { return Err("moves the stack".into()); }
-        Ok(Seen { result: get(cpu, arm::CORE[0])?, steps: std::mem::take(&mut state.steps), record: words(cpu, RECORD, RECORD_BYTES)?, states: words(cpu, STATES, STATES_BYTES)? })
+        // The watch hears of a mode it does not follow, and of nothing else.
+        let reports = match &self.watch {
+            None => false,
+            Some((address, before)) => {
+                let mut after = vec![0; before.len()];
+                cpu.read_memory(u64::from(*address), &mut after)?;
+                after != *before
+            }
+        };
+        Ok(Seen { reports, result: get(cpu, arm::CORE[0])?, steps: std::mem::take(&mut state.steps), record: words(cpu, RECORD, RECORD_BYTES)?, states: words(cpu, STATES, STATES_BYTES)? })
     }
 }
 
@@ -346,6 +366,28 @@ impl Guest {
 fn refused(handler: &Handler, case: &Case) -> bool {
     let value = |offset| case.cells.iter().find(|(cell, _)| *cell == offset).map(|(_, value)| *value);
     handler.table == REQUESTED && (value(SETTINGS_ADDRESS.offset).is_some_and(|address| LEFT_OUT.contains(&address)) || value(RECOGNITION) == Some(1) && value(FLAGS).is_some_and(|flags| flags & 0x400 != 0))
+}
+
+/// What stock did up to `COPY_SETTINGS`, where our request handler stops when that leaves a mode it does not follow.
+fn until_settings(case: &Case, stock: Seen, mode: u32) -> Result<Seen> {
+    let end = stock.steps.iter().position(|step| matches!(step, Step::Call { at: COPY_SETTINGS, .. })).ok_or("stock copies no settings")?;
+    let (mut record, states) = untouched(case);
+    let mut calls = 0;
+    for step in &stock.steps[..=end] {
+        match *step {
+            Step::Call { .. } => {
+                if let Some((_, offset, value)) = case.change.filter(|(when, ..)| *when == calls) { if let Some(word) = record.get_mut(offset as usize / 4) { *word = value; } }
+                calls += 1;
+            }
+            Step::Store { at, bytes, value } => {
+                let (word, shift) = ((at - RECORD) as usize / 4, 8 * (at % 4));
+                let mask = (u32::MAX >> (32 - 8 * bytes)) << shift;
+                record[word] = record[word] & !mask | value << shift & mask;
+            }
+        }
+    }
+    record[MODE.offset as usize / 4] = mode;
+    Ok(Seen { result: 0, steps: stock.steps[..=end].to_vec(), record, states, reports: true })
 }
 
 /// The task's memory and the machines' states as a case begins.
@@ -363,7 +405,7 @@ fn cases(handler: &Handler) -> Vec<Case> {
             let cell = &handler.cells[random.next() as usize % handler.cells.len()];
             (random.next() as usize % 5, cell.offset, random.of(cell.values))
         });
-        Case { seed, cells: handler.cells.iter().map(|cell| (cell.offset, random.of(cell.values))).collect(), answers: (0..7).map(|_| random.of(handler.results)).collect(), output: random.next() % 2, change }
+        Case { seed, cells: handler.cells.iter().map(|cell| (cell.offset, random.of(cell.values))).collect(), answers: (0..7).map(|_| random.of(handler.results)).collect(), output: random.next() % 2, change, forced_mode: (handler.table == REQUESTED && random.next() % 6 == 0).then(|| random.of(&LEFT_OUT_MODES)) }
     }).collect()
 }
 
@@ -374,19 +416,21 @@ struct Row { name: &'static str, runs: usize, stock_words: usize, stock_not_run:
 #[derive(Serialize)]
 struct Report { link: String, handlers: Vec<Row>, passed: bool }
 
-fn compare(image: &[u8], sections: &[(u32, Vec<u8>)], handler: &Handler, entry: u32) -> Result<Row> {
+fn compare(image: &[u8], link: &Elf, handler: &Handler, entry: u32) -> Result<Row> {
     let mut stock = Guest::open(Code::Stock(image), None)?;
-    let mut guest = Guest::open(Code::Ours(sections), None)?;
+    let mut guest = Guest::open(Code::Ours(link), None)?;
     let cases = cases(handler);
     let mut row = Row { name: handler.name, runs: cases.len(), ..Row::default() };
     let mut reference = Vec::new();
     for case in &cases {
-        let mut seen = stock.run(handler.stock.0, case).map_err(|error| format!("stock's {}: {error}", handler.name))?;
+        let mut seen = stock.run(handler.stock.0, &Case { forced_mode: None, ..case.clone() }).map_err(|error| format!("stock's {}: {error}", handler.name))?;
         if refused(handler, case) {
             let (mut record, states) = untouched(case);
             // The refusal is call 0, and a case may let it change a word.
             if let Some((0, offset, value)) = case.change { if let Some(word) = record.get_mut(offset as usize / 4) { *word = value; } }
-            seen = Seen { result: 0, steps: vec![Step::Call { at: REFUSE, arguments: Vec::new() }], record, states };
+            seen = Seen { result: 0, steps: vec![Step::Call { at: REFUSE, arguments: Vec::new() }], record, states, reports: false };
+        } else if let Some(mode) = case.forced_mode {
+            seen = until_settings(case, seen, mode)?;
         }
         reference.push(seen);
     }
@@ -407,7 +451,7 @@ fn compare(image: &[u8], sections: &[(u32, Vec<u8>)], handler: &Handler, entry: 
     let faults: Vec<(u32, Fault, u32)> = state.executed.iter().filter_map(|at| words(&*guest.cpu, *at, 4).ok().and_then(|word| fault(word[0])).map(|(kind, word)| (*at, kind, word))).collect();
     row.faults = faults.len();
     let survivors = on_threads(faults.len(), |index| -> Result<bool> {
-        let mut guest = Guest::open(Code::Ours(sections), Some((faults[index].0, faults[index].2)))?;
+        let mut guest = Guest::open(Code::Ours(link), Some((faults[index].0, faults[index].2)))?;
         Ok(cases.iter().zip(&reference).all(|(case, stock)| guest.run(entry, case).as_ref() == Ok(stock)))
     });
     for ((address, fault, _), survives) in faults.into_iter().zip(survivors) { if survives? { row.missed.push(Missed { address, fault }); } }
@@ -418,9 +462,9 @@ fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [image, link, output] = arguments.as_slice() else { return Err(USAGE.into()) };
     let (image, link) = (read(image)?, read(link)?);
-    let sections = Elf::parse(&link)?.sections;
-    let entry = |table: u32| sections.iter().find(|(address, _)| *address == table).map(|(_, bytes)| u32::from_le_bytes(bytes[..4].try_into().unwrap())).ok_or("the link has no such table word");
-    let handlers = HANDLERS.iter().map(|handler| compare(&image, &sections, handler, entry(handler.table)?)).collect::<Result<Vec<_>>>()?;
+    let elf = Elf::parse(&link)?;
+    let entry = |table: u32| elf.sections.iter().find(|(address, _)| *address == table).map(|(_, bytes)| u32::from_le_bytes(bytes[..4].try_into().unwrap())).ok_or("the link has no such table word");
+    let handlers = HANDLERS.iter().map(|handler| compare(&image, &elf, handler, entry(handler.table)?)).collect::<Result<Vec<_>>>()?;
     let passed = handlers.iter().all(|row| row.failure.is_none() && row.stock_not_run.is_empty());
     write(output, &serde_json::to_vec_pretty(&Report { link: sha256(&link), handlers, passed }).map_err(|error| error.to_string())?)?;
     Ok(passed)

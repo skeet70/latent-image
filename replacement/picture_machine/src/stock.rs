@@ -19,6 +19,7 @@ const FULL: u32 = 0x87;
 
 extern "C" {
     fn xm1_stock_notify_with_display(notice: u32, number: u32);
+    fn xm1_picture_watch_unfollowed_mode();
     /// Refuses the request of the message under way.
     fn xm1_stock_refuse_request();
     fn xm1_stock_post_notice(notice: u32, number: u32) -> u32;
@@ -103,6 +104,8 @@ pub fn mode_of_next_picture() -> Mode {
     let [recognition, flags] = [SCENE_RECOGNITION, SCENE_FLAGS].map(|word| unsafe { read_volatile(word) });
     Mode::of_next_picture(Setting::Mode.get(), recognition == 1 && flags & SHAKE_REDUCTION != 0)
 }
+/// The watch ends the request as a fault.
+pub fn report_unfollowed_mode() { unsafe { xm1_picture_watch_unfollowed_mode() } }
 pub fn refuse_press() { unsafe { xm1_stock_refuse_request() } }
 pub fn set_byte_4e64() { unsafe { write_volatile(BYTE_4E64, 1) } }
 pub fn enter(state: State) { unsafe { write_volatile(MACHINE_20, state as u16) } }

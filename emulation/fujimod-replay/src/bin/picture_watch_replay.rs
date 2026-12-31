@@ -467,8 +467,8 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     for number in 0..=44 {
         modes.push(sound(Step::Mode(number)));
         let left_out = [25, 26, 29, 30, 31, 32].contains(&number);
-        for code in [0x206, 0x207] {
-            let step = Step::Message(code, vec![0x87, 0x9f, 0x81, 0x262, 0, 1, 0x2383]);
+        for (code, key) in [(0x206, 0x87), (0x207, 0x87), (0x206, 0x9a)] {
+            let step = Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2383]);
             modes.push(if left_out { (step, vec![notice(REFUSED, 0x2383)]) } else { sound(step) });
         }
         modes.push(sound(Step::Message(0x20a, vec![0, 0])));
@@ -479,7 +479,15 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
         modes.push(if several { (press(0x2383), vec![notice(REFUSED, 0x2383)]) } else { sound(press(0x2383)) });
         modes.push(sound(Step::Message(0x20a, vec![0, 0])));
     }
-    all.push(("a press in every mode".into(), modes));
+    modes.push(sound(Step::Recognition([0, 0, 0])));
+    for state in 1..=18 {
+        modes.push(sound(Step::Machine(20, state)));
+        for (code, key) in [(0x207, 0x87), (0x206, 0x9a)] {
+            let step = Step::Message(code, vec![key, 0x9f, 0x81, 0x262, 0, 1, 0x2383]);
+            modes.push(if [11, 12, 15, 17].contains(&state) { (step, vec![notice(REFUSED, 0x2383)]) } else { sound(step) });
+        }
+    }
+    all.push(("a press in every mode, and of every kind in every state".into(), modes));
 
     let busy = || (Step::ReadBusy, vec![Effect::Busy(1)]);
     let mut seen = vec![sound(Step::Wait(1)), sound(Step::ReadBusy)];

@@ -221,6 +221,18 @@ fn a_press_in_a_mode_left_out_is_refused_and_the_next_mode_s_is_taken() {
 }
 
 #[test]
+fn a_mode_that_shows_only_after_the_press_ends_it_as_a_fault_and_the_camera_still_switches_off() {
+    let mut camera = Camera::new();
+    assert_eq!(camera.press(PICTURE), Verdict::ToStock);
+    camera.watch.found_unfollowed_mode();
+    camera.wait(1);
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Failed, PICTURE)]);
+    assert_eq!((camera.task.restart, camera.watch.counts().unfollowed_modes), (Some(Restart::PictureLost), 1));
+    assert_eq!((camera.press(NEXT), camera.stop()), (Verdict::Kept, Verdict::Kept));
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, NEXT), ACCEPTED, To(StopLiveView)]);
+}
+
+#[test]
 fn a_press_of_another_drive_is_refused_while_a_picture_is_under_way() {
     let mut camera = Camera::new();
     camera.press(PICTURE);

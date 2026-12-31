@@ -215,6 +215,10 @@ unsafe extern "C" fn xm1_picture_watch_receive(queue: u32, message: *mut TaskMes
     }
 }
 
+/// Called by //replacement/picture_machine in the recording task.
+#[no_mangle]
+extern "C" fn xm1_picture_watch_unfollowed_mode() { watch().found_unfollowed_mode() }
+
 #[no_mangle]
 extern "C" fn xm1_picture_watch_notice(code: u32, number: u32) -> i32 {
     let (code, number) = (code as u16, RequestId(number));

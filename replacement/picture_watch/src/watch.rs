@@ -114,6 +114,7 @@ pub struct Counts {
     pub late_ends: u32,
     pub unrecorded_power_steps: u32,
     pub last_power_step: u32,
+    pub unfollowed_modes: u32,
 }
 
 #[derive(Debug)]
@@ -127,6 +128,7 @@ pub struct Watch {
     closing: Option<Closing>,
     limits: ClosingLimits,
     counts: Counts,
+    unfollowed_mode: bool,
 }
 
 /// Machine 20's states before a picture's end in which stock begins the next one.
@@ -134,8 +136,8 @@ const TAKES_A_PRESS_BEFORE_THE_END: [u16; 4] = [11, 12, 15, 17];
 
 impl Watch {
     pub const fn new(limits: WatchLimits) -> Self {
-        let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0, unrecorded_power_steps: 0, last_power_step: 0 };
-        Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, counts }
+        let counts = Counts { unrecorded_presses: 0, last_press: [0; 3], refused: 0, withheld: 0, late_ends: 0, unrecorded_power_steps: 0, last_power_step: 0, unfollowed_modes: 0 };
+        Self { sequence: Sequence::new(limits.picture), pressed: None, open: OpenRequests([None; 20]), device_loss_told: false, closing: None, limits: limits.closing, counts, unfollowed_mode: false }
     }
 
     /// No message may reach stock any more.
@@ -147,6 +149,10 @@ impl Watch {
     /// Before every receive.
     pub fn before_wait(&mut self, exposure: Ticks, task: &mut impl Task) -> Wait {
         let now = task.now();
+        if core::mem::take(&mut self.unfollowed_mode) {
+            self.counts.unfollowed_modes = self.counts.unfollowed_modes.saturating_add(1);
+            if let Some(id) = self.pressed.take() { self.give_up(id, Shutter::AtRest, Restart::PictureLost, task); }
+        }
         if let Some(id) = self.pressed {
             if task.state(Machine::SinglePicture) != IDLE {
                 self.pressed = None;
@@ -164,6 +170,9 @@ impl Watch {
             None => Wait::Forever,
         }
     }
+
+    /// Our request handler found a mode after the press had been let through. Nothing has been started yet.
+    pub fn found_unfollowed_mode(&mut self) { self.unfollowed_mode = true; }
 
     /// Each message once, before stock sees it.
     pub fn message(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
@@ -250,20 +259,24 @@ impl Watch {
         Verdict::Kept
     }
 
+    fn give_up(&mut self, id: RequestId, shutter: Shutter, restart: Restart, task: &mut impl Task) {
+        self.closing = Some(Closing::new(self.limits, shutter));
+        task.ask_for_restart(restart);
+        task.notify(Notice::Failed, id);
+        self.open.close(id);
+        for place in &mut self.open.0 { if let Some(number) = place.take() { task.notify(Notice::Done, RequestId(number.get().into())); } }
+    }
+
     /// Stock carries out everything else.
     fn act(&mut self, actions: Actions, task: &mut impl Task) {
         for action in actions.iter() {
             if let Action::Notify(SequenceNotice::Ended(Ending::GivenUp(fault, file))) = action {
                 let shutter = if fault == Fault::NoRawFrame { Shutter::Unknown } else { Shutter::AtRest };
-                self.closing = Some(Closing::new(self.limits, shutter));
-                task.ask_for_restart(match (fault, file) {
+                self.give_up(actions.id, shutter, match (fault, file) {
                     (Fault::NoRawFrame, _) => Restart::ShutterFailed,
                     (_, File::NotSaved) => Restart::PictureLost,
                     (_, File::Closed) => Restart::PictureSaved,
-                });
-                task.notify(Notice::Failed, actions.id);
-                self.open.close(actions.id);
-                for place in &mut self.open.0 { if let Some(number) = place.take() { task.notify(Notice::Done, RequestId(number.get().into())); } }
+                }, task);
             }
         }
     }

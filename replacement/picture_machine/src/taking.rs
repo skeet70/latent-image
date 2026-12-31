@@ -28,6 +28,10 @@ pub fn requested() -> Outcome {
     stock::ask_df6a24();
     stock::set_word_4e88(stock::single_press());
     stock::copy_picture_settings();
+    if Mode::of_next_picture(Word::Mode.get(), false) == Mode::LeftOut {
+        stock::report_unfollowed_mode();
+        return 0;
+    }
     stock::dcd314();
     Word::Word4ea0.set(0);
     Word::Word4ea4.set(0);

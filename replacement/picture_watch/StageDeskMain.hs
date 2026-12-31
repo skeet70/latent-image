@@ -17,7 +17,7 @@ piece = "0xf99ad0 0xf9c744\n"
 
 -- | Stock's handlers that only its table of machine 20 enters.
 retired :: [(Word32, String)]
-retired = [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")]
+retired = [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe16d34, "0xe16d34 0xe171ec\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")]
 
 -- | The notice function's first word, the receive call, and machine 20's handlers in stock's table.
 entries :: [Word32]

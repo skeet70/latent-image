@@ -128,8 +128,9 @@ MEMORY
   END_AFTER_FREE_SPACE (r) : ORIGIN = 0xe3c030, LENGTH = 4
   MACHINE_3_WITH_LIVE_VIEW (r) : ORIGIN = 0xe3c0a8, LENGTH = 4
   END_AFTER_MACHINE_3 (r) : ORIGIN = 0xe3c0ac, LENGTH = 4
-  /* Stock's handlers for the request, the raw frame and live view, which nothing enters any more in an image with ours. */
+  /* Stock's handlers for the request, the raw frame, the next development and live view, which nothing enters any more in an image with ours. */
   OLD_REQUESTED (rx) : ORIGIN = 0xe1357c, LENGTH = 0xe1399c - 0xe1357c
+  OLD_NEXT_DEVELOPMENT (rx) : ORIGIN = 0xe16d34, LENGTH = 0xe171ec - 0xe16d34
   OLD_RAW_FRAME (rx) : ORIGIN = 0xe1557c, LENGTH = 0xe15a3c - 0xe1557c
   OLD_LIVE_VIEW (rx) : ORIGIN = 0xe1b410, LENGTH = 0xe1bac4 - 0xe1b410
   PIECE (rwx) : ORIGIN = 0xf99ad0, LENGTH = 0xf9c720 - 0xf99ad0
@@ -165,7 +166,8 @@ SECTIONS
   .end_after_machine_3 : { LONG(xm1_picture_machine_end_after_machine_3) } > END_AFTER_MACHINE_3
   .text.old_requested : { KEEP(*(.text.xm1_picture_machine_requested .text.xm1_picture_machine_while_exposing)) } > OLD_REQUESTED
   .text.old_raw_frame : { KEEP(*(.text.xm1_picture_machine_raw_frame .text.xm1_picture_machine_raw_ended)) } > OLD_RAW_FRAME
-  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_next_development)) } > OLD_LIVE_VIEW
+  .text.old_next_development : { KEEP(*(.text.xm1_picture_machine_next_development .text.xm1_picture_machine_next_development_with_live_view .text.xm1_picture_machine_end_after_machine_3)) } > OLD_NEXT_DEVELOPMENT
+  .text.old_live_view : { KEEP(*(.text.xm1_picture_machine_live_view .text.xm1_picture_machine_end .text.xm1_picture_machine_end_after_free_space)) } > OLD_LIVE_VIEW
   .text : { KEEP(*(.text.xm1_picture_watch_receive)) KEEP(*(.text.xm1_picture_watch_notice)) KEEP(*(.text.xm1_picture_machine_*)) *(.text .text.*) *(.rodata .rodata.*) } > PIECE
   .data : { *(.data .data.*) } > PIECE
   .restart : { FILL(0) . += 32; } > RESTART
