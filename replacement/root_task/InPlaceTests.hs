@@ -9,6 +9,7 @@ import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
+import Replacement.RootTask.TaskStack
 import System.Environment (getArgs)
 
 check :: String -> Bool -> IO ()
@@ -145,6 +146,14 @@ main = do
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
   check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
   check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  let task deepest = TaskStack
+        { stackEntry = 0x100, stackCode = (0x100, 0x120), stackBytes = 0x400, stackServices = [(0x180, 40)], stackCompletions = [(0x1c0, deepest)], stackLimits = [(0x118, 8)]
+        , stackHeld = [Held 0x120 7 "the priority is not 7"] }
+      taskImage = applyChanges (B.replicate 0x200 0) (zipWith (`Change` 0) [0x100, 0x108 ..] [0xea000000] <> zipWith (`Change` 0) [0x108, 0x10c ..] [0xe92d4010, 0xeb00001b, 0xe12fff32, 0xeafffffc, 0xe92d4010, 0xe8bd8010, 7])
+  check "a completion lies on the task's frame" (depth (task 672) taskImage == Right 680)
+  check "the task keeps its room" (map (length . (`refusals` taskImage) . task) [672, 676] == [0, 1])
+  check "a changed priority is refused" (refusals (task 672) (applyChanges taskImage [Change 0x120 7 5]) == ["the priority is not 7: 0x120 holds 0x5"])
+  check "an entry that outgrows its completion's figure is refused" (isLeft (depth (task 672) {stackLimits = [(0x118, 4)]} taskImage))
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

@@ -43,7 +43,7 @@ SECTIONS
   .task : { KEEP(*(.text.task)) } > TASK
   .list : { KEEP(*(.text.xm1_faces_list .text.xm1_faces_search)) *(.text.*steady*) } > LIST
   .constants : { *(.rodata .rodata.*) } > LIST
-  .search : { KEEP(*(.text.xm1_faces_task)) *(.text.*stock*collect*) } > SEARCH
+  .search : { KEEP(*(.text.xm1_faces_task)) *(.text.*stock*collect* .text.*stock*begin* .text.*stock*handle*) } > SEARCH
   .root_list : { KEEP(*(.text.root_list)) } > ROOT_LIST
   .root_reset : { KEEP(*(.text.root_reset)) } > ROOT_RESET
   .rest : { KEEP(*(.text.xm1_faces_*)) *(.text .text.*) } > REST

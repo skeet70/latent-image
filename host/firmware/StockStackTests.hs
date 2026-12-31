@@ -217,6 +217,13 @@ main = do
         , ("a conditional pop not followed by the same conditional return refuses",
             -- push {r4, r5, lr}; cmp r0, #0; popge {r4, r5, lr}; bx lr
             depth [0xe92d4030, cmp0, 0xa8bd4030, bxLr] none noTargets noSwitches == Left (Refusal (at 2) W.UnaccountedSpWrite))
+        , ("a conditional epilogue is a conditional return",
+            -- push {r11, lr}; mov r11, sp; sub sp, #16; cmp r0, #0; subeq sp, r11, #0; popeq {r11, pc}; sub sp, #8; sub sp, r11, #0; pop {r11, pc}
+            bytesOf (depth [0xe92d4800, 0xe1a0b00d, 0xe24dd010, cmp0, 0x024bd000, 0x08bd8800, 0xe24dd008, 0xe24bd000, 0xe8bd8800] none noTargets noSwitches) == Just 32)
+        , ("a conditional epilogue that keeps bytes refuses",
+            depth [0xe92d4800, 0xe1a0b00d, 0xe24dd010, cmp0, 0x024bd004, 0x08bd8800, 0xe24bd000, 0xe8bd8800] none noTargets noSwitches == Left (UnbalancedReturn (at 4)))
+        , ("a conditional epilogue whose return has another condition refuses",
+            depth [0xe92d4800, 0xe1a0b00d, 0xe24dd010, cmp0, 0x024bd000, 0x18bd8800, 0xe24bd000, 0xe8bd8800] none noTargets noSwitches == Left (Refusal (at 4) W.UnaccountedSpWrite))
         , ("mlas is stack-neutral", bytesOf (depth [pushR4Lr, 0xe0300392, popR4Pc] none noTargets noSwitches) == Just 8)
         , ("mlas into SP refuses", depth [pushR4Lr, 0xe03d0392, popR4Pc] none noTargets noSwitches == Left (Refusal (at 1) W.UnadmittedEncoding))
         , ("a jump table guarded by cmp against a movw constant takes that many slots",

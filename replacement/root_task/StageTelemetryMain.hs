@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -11,7 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn)
+import Data.List (find, intercalate, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
@@ -54,6 +54,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.TaskStack as TaskStack
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3220,7 +3221,13 @@ stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath 
     forM_ placed $ \(name, unit) -> case InPlace.stateNames unit image of
       [] -> pure ()
       names -> Left ("the image names the state of " ++ name ++ "'s unit: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 names])
+    when (faceSearchReport `elem` map fst placed) $ case TaskStack.refusals TaskStack.faceSearchStack image of
+      [] -> pure ()
+      problems -> Left ("the image and the face search: " ++ intercalate "; " problems)
     pure ([], changes)) bootPath sysPath twinPath
+
+faceSearchReport :: FilePath
+faceSearchReport = "cold-face-search-sd.json"
 
 -- | A stage's report, its unit, the unit's stock image as the parent and the twin hold it, and the reports of the stages
 -- the parent must come from, or `DomainBOwned`: KD3b in the parent itself.
@@ -3272,7 +3279,7 @@ coldCalendar = ColdUnit "cold-calendar-sd.json" InPlace.calendar (const sameStoc
 coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const sameStock) []
 -- Without the key sounds' unit a request would go to a sound task that no longer starts.
 coldSilentSound = ColdUnit "cold-silent-sound-sd.json" InPlace.silentSound (const sameStock) [Report "cold-key-sounds-sd.json"]
-coldFaceSearch = ColdUnit "cold-face-search-sd.json" InPlace.faceSearch (const sameStock) []
+coldFaceSearch = ColdUnit faceSearchReport InPlace.faceSearch (const sameStock) []
 coldPanelTask = ColdUnit "cold-panel-task-sd.json" InPlace.panelTask (const sameStock) []
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []

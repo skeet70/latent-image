@@ -305,9 +305,15 @@ core::arch::global_asm!(
 
 extern "C" fn quiet_ended() { STATE.quiet.store(true, Ordering::Release); }
 
-fn complete(completion: Completion, result: i32) {
-    if let Some(completion) = completion { completion(result); }
+/// A request that is done, and its result. Its completion asks for the list, more than 1,700 bytes deep, so the task calls it
+/// from its loop, when nothing else is on its stack.
+type Ended = Option<(extern "C" fn(i32), i32)>;
+
+fn complete(ended: Ended) {
+    if let Some((completion, result)) = ended { completion(result); }
 }
+
+fn ended(completion: Completion, result: i32) -> Ended { completion.map(|completion| (completion, result)) }
 
 fn code(result: Result<(), Refusal>) -> i32 { if result.is_ok() { DONE } else { REFUSED } }
 
@@ -322,6 +328,22 @@ fn classifiers(set: u32) -> Option<Classifiers> {
 
 #[no_mangle]
 extern "C" fn xm1_faces_task(_: *const c_void) -> ! {
+    begin();
+    loop {
+        let mut body = [0; 4];
+        let mut message = Received { code: 0, from: 0, to: 0, bytes: 0, body: &mut body };
+        let received = unsafe { xm1_faces_receive(TASK, &mut message, patience()) } == 0;
+        let ended = if received { handle(message.code, &body) }
+            // The queue was full when the search ended.
+            else if STATE.finished.load(Ordering::Acquire) { collect() }
+            else { None };
+        complete(ended);
+        complete(give_up_late());
+    }
+}
+
+#[inline(never)]
+fn begin() {
     let mut guard = Guard;
     // SAFETY: nobody else takes `shared` before `ready`. All of it may be zero: every enumeration has a first variant, and
     // nothing in it is a reference. Zero need not be `None`.
@@ -332,14 +354,6 @@ extern "C" fn xm1_faces_task(_: *const c_void) -> ! {
     session.begin(&|Item(item)| unsafe { xm1_faces_configuration(item.into()) } as u8, &mut machine);
     drop(guard);
     STATE.ready.store(true, Ordering::Release);
-    loop {
-        let mut body = [0; 4];
-        let mut message = Received { code: 0, from: 0, to: 0, bytes: 0, body: &mut body };
-        if unsafe { xm1_faces_receive(TASK, &mut message, patience()) } == 0 { handle(message.code, &body); }
-        // The queue was full when the search ended.
-        else if STATE.finished.load(Ordering::Acquire) { collect(); }
-        give_up_late();
-    }
 }
 
 /// Until the search has taken too long.
@@ -347,8 +361,9 @@ fn patience() -> i32 {
     if STATE.searching.load(Ordering::Acquire) { LONGEST_SEARCH.saturating_sub(searched_for()).max(1) as i32 } else { FOREVER }
 }
 
-fn give_up_late() {
-    if !STATE.searching.load(Ordering::Acquire) || searched_for() < LONGEST_SEARCH || STATE.finished.load(Ordering::Acquire) { return; }
+#[inline(never)]
+fn give_up_late() -> Ended {
+    if !STATE.searching.load(Ordering::Acquire) || searched_for() < LONGEST_SEARCH || STATE.finished.load(Ordering::Acquire) { return None; }
     let mut guard = Guard::wait();
     let (session, mut machine) = guard.split();
     session.cancel(&mut machine);
@@ -356,11 +371,12 @@ fn give_up_late() {
     let completion = guard.shared().completion;
     drop(guard);
     unsafe { (*STATE.telemetry.get()).given_up += 1 };
-    complete(completion, DONE);
+    ended(completion, DONE)
 }
 
 /// `body` holds what the code's sender gave.
-fn handle(code_word: u16, body: &Body) {
+#[inline(never)]
+fn handle(code_word: u16, body: &Body) -> Ended {
     let body: *const c_void = (&raw const *body).cast();
     match Code::of(code_word) {
         Some(Code::Ended) => collect(),
@@ -371,7 +387,7 @@ fn handle(code_word: u16, body: &Body) {
             session.cancel(&mut machine);
             STATE.searching.store(false, Ordering::Release);
             drop(guard);
-            complete(completion, DONE);
+            ended(completion, DONE)
         }
         Some(Code::Start) => {
             let Start { completion, front_only, classifiers: set, .. } = unsafe { body.cast::<Start>().read() };
@@ -379,7 +395,7 @@ fn handle(code_word: u16, body: &Body) {
             let (session, mut machine) = guard.split();
             let result = classifiers(set).map_or(REFUSED, |set| code(session.start(&mut machine, set, front_only == 1)));
             drop(guard);
-            complete(completion, result);
+            ended(completion, result)
         }
         Some(Code::Load) => {
             let Load { completion, classifiers: set } = unsafe { body.cast::<Load>().read() };
@@ -387,17 +403,18 @@ fn handle(code_word: u16, body: &Body) {
             let (session, mut machine) = guard.split();
             let result = classifiers(set).map_or(REFUSED, |set| code(session.load(&mut machine, set)));
             drop(guard);
-            complete(completion, result);
+            ended(completion, result)
         }
-        Some(Code::Searching) | None => {}
+        Some(Code::Searching) | None => None,
     }
 }
 
 /// A search that was cancelled may still have ended: its message then finds no mark, or no search.
-fn collect() {
-    if !STATE.finished.swap(false, Ordering::AcqRel) { return; }
+#[inline(never)]
+fn collect() -> Ended {
+    if !STATE.finished.swap(false, Ordering::AcqRel) { return None; }
     let mut guard = Guard::wait();
-    if guard.shared().session.state != State::Searching { return; }
+    if guard.shared().session.state != State::Searching { return None; }
     let took = searched_for();
     let longest = unsafe { &raw mut (*STATE.telemetry.get()).longest_search };
     unsafe { longest.write(longest.read().max(took)) };
@@ -407,7 +424,7 @@ fn collect() {
     STATE.searching.store(false, Ordering::Release);
     let completion = guard.shared().completion;
     drop(guard);
-    complete(completion, DONE);
+    ended(completion, DONE)
 }
 
 /// # Safety
