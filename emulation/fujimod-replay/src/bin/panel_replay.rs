@@ -329,9 +329,12 @@ impl Guest {
 }
 
 #[derive(Clone, Debug, Serialize)]
-enum Act { Request(u32, bool), Expire, Set(Entry, Vec<u32>) }
+enum Act { Request(u32, bool), Expire, Set(Entry, Vec<u32>), Polarity(u32), Unknown(u16) }
 
 fn act(random: &mut Random) -> Act {
+    // Nothing in stock sends these messages or changes the polarity, but its code branches on both.
+    if random.one_in(12) { return Act::Polarity(random.below(3)); }
+    if random.one_in(30) { return Act::Unknown(0x3202 + random.below(3) as u16); }
     match random.below(8) {
         0..=2 => Act::Request(if random.one_in(12) { 7 } else { [0, 1, 1, 2, 2, 3, 3, 4, 5, 6][random.below(10) as usize] }, !random.one_in(4)),
         3 => Act::Expire,
@@ -346,7 +349,7 @@ fn setting(random: &mut Random) -> Act {
     // Three timings and format 1 choose the levels of their own.
     match entry {
         Entry::Timing if random.one_in(2) => arguments[0] = [2, 4, 9][random.below(3) as usize],
-        Entry::Configure if random.one_in(3) => arguments[0] = random.below(4),
+        Entry::Configure if random.one_in(3) => arguments = vec![random.below(13), random.below(4), random.below(2), 0, 0, 0],
         Entry::Configure if random.one_in(2) => arguments = vec![0, 0, random.below(2), 0, 0, 0],
         _ => {}
     }
@@ -361,6 +364,8 @@ fn perform(guest: &mut Guest, act: &Act, during: &mut Random) -> Result<Option<H
         }
         Act::Expire => if let Some(action) = guest.state.get_mut().refresh { guest.call(action, &[])?; },
         Act::Set(entry, arguments) => { let halt = guest.setting(*entry, arguments)?; if halt != Halt::Returned { return Ok(Some(halt)); } }
+        Act::Polarity(value) => put(&*guest.cpu, BLOCK + 0x24c, &[*value])?,
+        Act::Unknown(operation) => guest.state.get_mut().messages.push_back((*operation, Vec::new())),
     }
     let mut waiting = guest.state.get_mut().messages.is_empty();
     let mut halted = Halt::Receiving;
@@ -375,7 +380,8 @@ fn perform(guest: &mut Guest, act: &Act, during: &mut Random) -> Result<Option<H
                 if let Act::Set(entry, arguments) = setting(during) { let halt = guest.setting(entry, &arguments)?; if halt != Halt::Returned { return Ok(Some(halt)); } }
             }
             if let Some(node) = guest.state.get_mut().submitted.take() { guest.serve(node)?; }
-            let flags = std::mem::take(&mut guest.state.get_mut().flags);
+            let mut flags = std::mem::take(&mut guest.state.get_mut().flags);
+            if flags != 0 && during.one_in(40) { flags |= 2; }
             if flags == 0 { return Err("waits for an event nobody sends".into()); }
             put(&*guest.cpu, BLOCK + 0x14, &[flags])?;
         }
@@ -389,7 +395,7 @@ fn perform(guest: &mut Guest, act: &Act, during: &mut Random) -> Result<Option<H
 }
 
 #[derive(Default, Serialize)]
-struct Outcome { acts: usize, effects: usize, stack: u32, ends: BTreeMap<String, usize>, targets: BTreeSet<u32>, difference: Option<String>, #[serde(skip)] executed: BTreeSet<u32> }
+struct Outcome { acts: usize, effects: usize, stack: u32, ends: BTreeMap<String, usize>, targets: BTreeSet<u32>, difference: Option<String>, #[serde(skip)] executed: BTreeSet<u32>, #[serde(skip)] stock_executed: BTreeSet<u32> }
 
 fn scenario(stock: &Images<'_>, owned: &Images<'_>, seed: u32) -> Result<Outcome> {
     let mut outcome = Outcome::default();
@@ -426,6 +432,7 @@ fn scenario(stock: &Images<'_>, owned: &Images<'_>, seed: u32) -> Result<Outcome
             break;
         }
     }
+    outcome.stock_executed = std::mem::take(&mut guests[0].state.get_mut().executed);
     let state = guests[1].state.get_mut();
     outcome.stack = TASK_STACK - state.lowest.min(TASK_STACK);
     outcome.executed = std::mem::take(&mut state.executed);
@@ -434,7 +441,7 @@ fn scenario(stock: &Images<'_>, owned: &Images<'_>, seed: u32) -> Result<Outcome
 
 #[derive(Serialize)]
 struct Report { stock: String, link: String, scenarios: usize, acts: usize, effects: usize, stack: u32, stock_ends: BTreeMap<String, usize>, targets: BTreeSet<u32>,
-    differences: Vec<(usize, String)>, faults: usize, unnoticed: Vec<u32>, unexecuted: Vec<u32>, passed: bool }
+    differences: Vec<(usize, String)>, faults: usize, unnoticed: Vec<u32>, unexecuted: Vec<u32>, stock_unexecuted: Vec<u32>, passed: bool }
 
 fn symbol(elf: &[u8], name: &str) -> Result<u32> {
     let word = |at: usize| elf.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).ok_or("short ELF");
@@ -462,8 +469,8 @@ fn report() -> Result<bool> {
     let owned = Images { stock: &stock_bytes, link: Some((&sections, task)), mutation: None };
     let outcomes = on_threads(count, |seed| scenario(&stock, &owned, seed as u32));
     let mut report = Report { stock: sha256(&stock_bytes), link: sha256(&elf), scenarios: count, acts: 0, effects: 0, stack: 0, stock_ends: BTreeMap::new(), targets: BTreeSet::new(),
-        differences: Vec::new(), faults: 0, unnoticed: Vec::new(), unexecuted: Vec::new(), passed: false };
-    let mut executed = BTreeSet::new();
+        differences: Vec::new(), faults: 0, unnoticed: Vec::new(), unexecuted: Vec::new(), stock_unexecuted: Vec::new(), passed: false };
+    let (mut executed, mut stock_executed) = (BTreeSet::new(), BTreeSet::new());
     for (seed, outcome) in outcomes.into_iter().enumerate() {
         let outcome = outcome?;
         report.acts += outcome.acts;
@@ -473,6 +480,7 @@ fn report() -> Result<bool> {
         for (end, count) in outcome.ends { *report.stock_ends.entry(end).or_default() += count; }
         if let Some(difference) = outcome.difference { report.differences.push((seed, difference)); }
         executed.extend(outcome.executed);
+        stock_executed.extend(outcome.stock_executed);
     }
     let code: Vec<(u32, u32)> = sections.iter().flat_map(|(address, bytes)| (*address..).step_by(4).zip(bytes.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())))).collect();
     let mutations: Vec<(u32, u32)> = code.iter().filter(|(address, _)| executed.contains(address)).filter_map(|(address, word)| fault(*word).map(|word| (*address, word))).collect();
@@ -485,10 +493,12 @@ fn report() -> Result<bool> {
         report.unnoticed = mutations.iter().zip(noticed).filter(|(_, noticed)| !noticed).map(|((address, _), _)| *address).collect();
     }
     report.unexecuted = code.iter().filter(|(address, word)| *address < UNIT[1].0 && !executed.contains(address) && *word != UNDEFINED).map(|(address, _)| *address).collect();
+    // Stock's words of the unit that no step ran, data included.
+    report.stock_unexecuted = UNIT.iter().flat_map(|(start, end)| (*start..*end).step_by(4)).filter(|address| !stock_executed.contains(address)).collect();
     report.passed = report.differences.is_empty();
     write(output, &serde_json::to_vec(&report).map_err(|error| error.to_string())?)?;
     println!("{}", serde_json::json!({"passed": report.passed, "acts": report.acts, "effects": report.effects, "stack": report.stack, "stock_ends": report.stock_ends, "targets": report.targets,
-        "differences": report.differences.len(), "first": report.differences.iter().take(6).collect::<Vec<_>>(), "faults": report.faults, "unnoticed": report.unnoticed.len(), "unexecuted": report.unexecuted.len()}));
+        "differences": report.differences.len(), "first": report.differences.iter().take(6).collect::<Vec<_>>(), "faults": report.faults, "unnoticed": report.unnoticed.len(), "unexecuted": report.unexecuted.len(), "stock_unexecuted": report.stock_unexecuted.len()}));
     Ok(report.passed)
 }
 
