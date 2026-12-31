@@ -503,8 +503,13 @@ impl DumpRegions for StockPorts {
 }
 
 impl StatisticsMemory for StockPorts {
-    fn statistics_word(&mut self, _: StatisticsBuffer, _: u32) -> u32 { unexpected() }
-    fn low_word(&mut self, _: LowAddress) -> u32 { unexpected() }
+    fn statistics_word(&mut self, buffer: StatisticsBuffer, offset: u32) -> u32 { unsafe { ((buffer.0 + offset) as *const u32).read_volatile() } }
+    /// Assembly, since an address of 0 is undefined in Rust.
+    fn low_word(&mut self, at: LowAddress) -> u32 {
+        let word;
+        unsafe { core::arch::asm!("ldr {word}, [{at}]", at = in(reg) at.0 as u32, word = out(reg) word) };
+        word
+    }
 }
 
 impl DeviceRegisters for StockPorts {

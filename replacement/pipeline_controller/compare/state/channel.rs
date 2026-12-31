@@ -8,12 +8,19 @@ use xm1_saclac_profile_geometry::{
         display::{Picture, PictureBuffers},
         live_picture::LivePicture,
         primary::{CropMode, RawRequest},
+        queries::QuadSelection,
+        statistics::{SummaryAreas, SummaryRequest},
         status_code, ProfileGeometry,
     },
     face_search::{FaceExposure, FacePicture},
-    ports::{StockCode, StockData},
+    ports::{StatisticsBuffer, StockCode, StockData},
     profile::{ProfileHandle, Profiles},
-    stock::{Parameters, StatusSnapshot, StockTables},
+    record_mode::RecordChannel,
+    services::LevelPair,
+    stock::{
+        statistics::{write_summary, RECORD_BYTES},
+        Parameters, StatusSnapshot, StockTables,
+    },
 };
 
 use crate::{
@@ -23,6 +30,16 @@ use crate::{
 
 const RAW_BYTES: usize = 56;
 const SELECTION_BYTES: usize = 126;
+/// The shot record before a summary, and the one that takes it.
+static UNWRITTEN: [u8; RECORD_BYTES] = [0x5a; RECORD_BYTES];
+static mut SUMMARIZED: Aligned<[u8; RECORD_BYTES]> = Aligned([0; RECORD_BYTES]);
+
+fn unwritten() -> &'static mut [u8; RECORD_BYTES] {
+    let record = unsafe { &mut (*(&raw mut SUMMARIZED)).0 };
+    record.copy_from_slice(&UNWRITTEN);
+    record
+}
+const REQUEST_WORDS: usize = 11;
 
 #[repr(C, align(4))]
 struct Aligned<T>(T);
@@ -48,6 +65,21 @@ pub struct Request {
 
 impl Request {
     fn has(&self, index: u32) -> bool { self.present >> index & 1 != 0 }
+
+    fn has_part(&self, bit: u32) -> bool { self.parts >> bit & 1 != 0 }
+
+    fn area(&self) -> [u32; 3] { [self.payloads, self.present, self.tracked] }
+
+    fn pair(&self) -> [u8; 2] { [self.parts as u8, self.payloads as u8] }
+
+    fn extended_word(&self, index: usize) -> u32 { u32::from_le_bytes(core::array::from_fn(|byte| self.extended[4 * index + byte])) }
+
+    /// The summary's request as stock reads it: `parts` has bits for the buffer, the areas, a measured summary and the
+    /// copy of the first half; `extended` holds ten area words, then three echoed ones.
+    fn summary_words(&self) -> [u32; REQUEST_WORDS] {
+        let [first, second, third] = [10, 11, 12].map(|index| self.extended_word(index));
+        [self.tracked & 0xff, 0, 0, first, second, third, self.parts >> 2 & 1, 0, 0, self.buffers[0], self.buffers[1]]
+    }
 
     fn pictures(&self) -> PictureBuffers { self.buffers.map(|address| (address != 0).then_some(StockData(address))) }
 
@@ -167,6 +199,13 @@ pub enum Action {
     LevelReached,
     LimitClass,
     LineLength,
+    WindowScale,
+    QuadSelection,
+    EnabledQuad,
+    RecordDecade,
+    LevelPairFor,
+    RecordMode,
+    SummarizeStatistics,
     HoldOutput,
     ReleaseOutput,
     ReadParameters,
@@ -345,6 +384,56 @@ pub fn on_stock(action: Action, request: &Request) {
             answered(enter(0xef68bc)(request.parts, 0, 0, 0, 0, 0, 0, 0));
             0
         }
+        Action::WindowScale => {
+            let (area, mut scale) = (request.area(), [0u32; 2]);
+            enter(0xedb0bc)(request.parts, 0, 0, area.as_ptr() as u32, scale.as_mut_ptr() as u32, 0, 0, 0);
+            answered(scale[0]);
+            answered(scale[1]);
+            0
+        }
+        Action::QuadSelection => {
+            answered(enter(0xedb9fc)(request.payloads as i16 as u32, request.parts, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::EnabledQuad => {
+            let mut quad = [0u32; 4];
+            enter(0xedba78)(request.payloads as i16 as u32, request.parts, quad.as_mut_ptr() as u32, 0, 0, 0, 0, 0);
+            quad.into_iter().for_each(answered);
+            0
+        }
+        Action::RecordDecade => {
+            let pair = Aligned(request.pair());
+            answered(enter(0xef74d0)(pair.0.as_ptr() as u32, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::LevelPairFor => {
+            let mut pair = Aligned([0u8; 4]);
+            enter(0xef7570)(request.parts, request.payloads, pair.0.as_mut_ptr() as u32, 0, 0, 0, 0, 0);
+            answered(u32::from_le_bytes(pair.0));
+            0
+        }
+        Action::RecordMode => {
+            answered(enter(0xef7d1c)(request.parts, 0, 0, 0, 0, 0, 0, 0));
+            0
+        }
+        Action::SummarizeStatistics => {
+            let (summarized, mut parameters) = (unwritten(), Aligned([0u8; Parameters::BYTES]));
+            let words = request.summary_words();
+            let given = |bit: u32, address: u32| if request.parts >> bit & 1 != 0 { address } else { 0 };
+            enter(0xed8af4)(&mut parameters as *mut _ as u32, 0, 0, 0, 0, 0, 0, 0);
+            let code = enter(0xedb05c)(
+                summarized.as_mut_ptr() as u32,
+                &parameters as *const _ as u32,
+                given(0, request.payloads),
+                0,
+                given(1, request.extended.as_ptr() as u32),
+                request.parts >> 3 & 1,
+                words.as_ptr() as u32,
+                0,
+            );
+            record::bytes(summarized, &UNWRITTEN);
+            code
+        }
         Action::HoldOutput => enter(0xee40e8)(0, 0, 0, 0, 0, 0, 0, 0),
         Action::ReleaseOutput => enter(0xee4128)(0, 0, 0, 0, 0, 0, 0, 0),
         Action::ReadParameters => {
@@ -485,6 +574,54 @@ pub fn on_port(action: Action, request: &Request) {
         }
         Action::LineLength => {
             answered(controller.line_length(request.parts).unwrap_or_else(|| record::unexpected()));
+            Ok(())
+        }
+        Action::WindowScale => {
+            controller.window_scale(ProfileHandle(request.parts), request.area()).into_iter().for_each(answered);
+            Ok(())
+        }
+        Action::QuadSelection => {
+            answered(match controller.quad_selection_of(ProfileHandle(request.parts)) {
+                QuadSelection::Off => 0,
+                QuadSelection::Gains => 1,
+                QuadSelection::Area => 2,
+            });
+            Ok(())
+        }
+        Action::EnabledQuad => {
+            controller.enabled_quad(request.payloads as i16, ProfileHandle(request.parts)).into_iter().for_each(|value| answered(value as u32));
+            Ok(())
+        }
+        Action::RecordDecade => {
+            answered(controller.record_decade(LevelPair(request.pair())) as i32 as u32);
+            Ok(())
+        }
+        Action::LevelPairFor => {
+            let [first, second] = controller.level_pair(request.parts, request.payloads).0;
+            answered(first as u32 | (second as u32) << 8);
+            Ok(())
+        }
+        Action::RecordMode => {
+            answered(controller.record_mode_available(RecordChannel(request.parts)) as u32);
+            Ok(())
+        }
+        Action::SummarizeStatistics => {
+            let summarized = unwritten();
+            let area = |first: usize| [request.extended_word(first), request.extended_word(first + 1)];
+            let areas = SummaryAreas { minimum: area(2), level: area(4), quadrant: area(8) };
+            let summary = controller.statistics_summary(
+                &controller.parameters(),
+                request.has_part(0).then_some(StatisticsBuffer(request.payloads)),
+                request.has_part(1).then_some(&areas),
+                &SummaryRequest {
+                    tag: request.tracked as u8,
+                    echoed: [10, 11, 12].map(|index| request.extended_word(index)),
+                    measured: request.has_part(2),
+                    references: request.buffers.map(StatisticsBuffer),
+                },
+            );
+            write_summary(summarized, summary.as_ref(), request.has_part(3));
+            record::bytes(summarized, &UNWRITTEN);
             Ok(())
         }
         Action::HoldOutput => controller.hold_output_stage(),

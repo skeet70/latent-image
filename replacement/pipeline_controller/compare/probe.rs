@@ -2,8 +2,10 @@
 #![no_std]
 
 use xm1_saclac_profile_geometry::{
+    controller::queries::centred_rectangle,
     numeric,
     profile::{self, ProfileHandle, Profiles, Rectangle, ScalePair},
+    services::LevelPair,
     stock::StockTables,
 };
 
@@ -61,6 +63,9 @@ enum Function {
     Flag14 = 0xef663c,
     ExtendedClass = 0xef6884,
     PairedMode = 0xef7820,
+    RectangleRow = 0xed7d64,
+    CentredRectangle = 0xedb0dc,
+    FirstComplement = 0xef75d4,
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +84,10 @@ enum Inputs {
     LongNumbers,
 }
 
-const COHORT: [(Function, Inputs); 47] = [
+const COHORT: [(Function, Inputs); 50] = [
+    (Function::RectangleRow, Inputs::Modes),
+    (Function::CentredRectangle, Inputs::WordPairs),
+    (Function::FirstComplement, Inputs::Small),
     (Function::PipelineGroup, Inputs::AnyMode),
     (Function::QuadGroup, Inputs::AnyMode),
     (Function::Policy, Inputs::AnyMode),
@@ -210,6 +218,13 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
             into(function, a, &mut out);
             out
         }
+        Function::CentredRectangle => {
+            let ([top, left, width, height], scale) = centring_of(a, b);
+            let entry: unsafe extern "C" fn(*const u32, *const u32, *mut u32) = core::mem::transmute(function as usize);
+            entry([top, left, width, height].as_ptr(), scale.as_ptr(), out.as_mut_ptr());
+            out
+        }
+        Function::FirstComplement => [one(function, [a as u8, 0].as_ptr() as u32), 0, 0, 0],
         Function::SortAscending => {
             let mut values = values_of(a, b);
             two(function, values.as_mut_ptr() as u32, count_of(a));
@@ -230,6 +245,9 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
         _ => [one(function, a), 0, 0, 0],
     }
 }
+
+/// A rectangle and its scale in ten-thousandths.
+const fn centring_of(a: u32, b: u32) -> ([u32; 4], [u32; 2]) { ([a >> 20, b >> 20, a & 0x3fff, b & 0x3fff], [(a >> 7) % 10001, (b >> 7) % 10001]) }
 
 const fn offset_of(word: u32) -> i32 { (word % 4001) as i32 - 2000 }
 
@@ -283,6 +301,12 @@ extern "C" fn xm1_owned(function: Function, a: u32, b: u32, out: &mut Results) {
             }
             return *out = halves(&values);
         }
+        Function::RectangleRow => profiles.row(mode).map_or(u32::MAX, |row| row.rectangle_row),
+        Function::CentredRectangle => {
+            let ([top, left, width, height], scale) = centring_of(a, b);
+            return *out = rectangle(centred_rectangle(Rectangle { top, left, width, height }, scale));
+        }
+        Function::FirstComplement => LevelPair([a as u8, 0]).first_complement() as u32,
         Function::Selector => profile::normalize_selector(a),
         Function::ClassLimit => profiles.class_limit(mode) as u32,
         Function::SelectionMultiplier => profiles.selection_multiplier(mode),
