@@ -14,7 +14,7 @@ module Replacement.RootTask.RootImage
   , usbWindows
   , rootChanges
   , rootUpdate
-  , serviceShotTrap
+  , shotChanges
   , Shot (..)
   , shotOf
   , ShotTable (..)
@@ -225,17 +225,18 @@ rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
       , (0xf01bc8, 0, "xm1_saclac_driver_bridge", True), (0xefcb88, 0, "xm1_saclac_router_entry_bridge", True)
       , (0xefca6c, 0, "xm1_saclac_dispatch_entry_bridge", True) ]
 
--- | Traps `0xefbf58`, the sender of 0x3f49 that does not pass Root's gate, in an image whose Root can take a shot. Only the
--- USB service writes 0x84 and 0xa6 at configuration index 0x80 reach it (`0xdc7564`, `0xdc19a4`).
-serviceShotTrap :: Shot -> B.ByteString -> Either String [Change]
-serviceShotTrap NoShot _ = pure []
-serviceShotTrap _ boot
-  | word == trapFill = pure []
-  | word == 0xe92d4ff0 = pure [Change sender word trapFill]
-  | otherwise = Left "0xefbf58 holds neither stock's sender nor the trap"
+-- | Words of stock that change in an image whose Root can take a shot. `0xefbf58` sends 0x3f49 without Root's gate; only the
+-- USB service writes 0x84 and 0xa6 at configuration index 0x80 reach it (`0xdc7564`, `0xdc19a4`). Core 0's start code gives
+-- abort mode's stack `[0x70000a00,0x70000b00)` and its other half to the interrupt stack above: a photo without a lens nests
+-- up to 5,152 bytes, 36 more than stock's stack holds, and a fault takes 152.
+shotChanges :: Shot -> B.ByteString -> Either String [Change]
+shotChanges NoShot _ = pure []
+shotChanges _ boot = concat <$> forM [(0xefbf58, 0xe92d4ff0, trapFill), (0x1964, 0xe2477c02, 0xe2477c03), (0x1978, 0xe2477c02, 0xe2477c01)] change
   where
-    sender = 0xefbf58
-    word = wordAt boot sender
+    change (at, old, new)
+      | wordAt boot at == new = pure []
+      | wordAt boot at == old = pure [Change at old new]
+      | otherwise = Left ("0x" ++ showHex at " holds neither stock's word nor the shot's")
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever

@@ -88,10 +88,11 @@ main = do
            , isLeft updated || updated /= staged step newLink]
         ++ ["a link's shot was read wrongly" | (name, wanted) <- [("none   ", NoShot), ("camera ", CameraShot), ("emulate", EmulatorShot)]
            , shotOf (shotLink name True) /= Right wanted]
-        ++ ["the second sender of a " ++ show shot ++ " image: " ++ show found
-           | (shot, word, wanted) <- [(NoShot, 0xe92d4ff0, Just []), (CameraShot, 0xe92d4ff0, Just [trapFill]), (EmulatorShot, 0xe92d4ff0, Just [trapFill])
-               , (CameraShot, trapFill, Just []), (CameraShot, 0, Nothing)]
-           , let found = either (const Nothing) (Just . map changeNew) (serviceShotTrap shot (image [(0xefbf58, [word])]))
+        ++ ["stock's words in a " ++ show shot ++ " image became " ++ show found
+           | (shot, words', wanted) <- [(NoShot, shotStock, Just []), (CameraShot, shotStock, Just shotOwned), (EmulatorShot, shotStock, Just shotOwned)
+               , (CameraShot, shotOwned, Just []), (CameraShot, (0xefbf58, 0) : drop 1 shotStock, Nothing)]
+           , let found = either (const Nothing) (Just . map (\change -> (changeAddress change, changeNew change)))
+                   (shotChanges shot (image [(at, [word]) | (at, word) <- words']))
            , found /= wanted]
         ++ ["a link that takes a shot without the hold was admitted" | not (isLeft (shotOf (shotLink "camera " False)))]
         ++ ["a link that names no source was admitted" | not (isLeft (shotOf (shotLink "?" True)))]
@@ -117,6 +118,8 @@ main = do
       tableLink first name =
         ( B.concat [B.replicate 8 0, B.singleton first, B.replicate 347 0, B.pack (map (fromIntegral . fromEnum) ("XM1:shot=" ++ name)), B.pack [0xb0, 0x19, 0xbf, 0]]
         , \symbol -> maybe (Left symbol) Right (lookup symbol [("XM1_ROOT_SHOT_TABLE", imageStart + 8), ("XM1_ROOT_SHOT_SOURCE", imageStart + 0x164), ("XM1_ROOT_LIVE_VIEW_HOLDS", 0xbf19b0)]) )
+      shotStock = [(0xefbf58, 0xe92d4ff0), (0x1964, 0xe2477c02), (0x1978, 0xe2477c02)]
+      shotOwned = [(0xefbf58, trapFill), (0x1964, 0xe2477c03), (0x1978, 0xe2477c01)]
       twinRecord = imageStart - 0x20
       bodyLink = tableLink 5 "camera "
       twinLink = tableLink 6 "emulate"
