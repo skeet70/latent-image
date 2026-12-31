@@ -18,6 +18,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/adc:in-place-image` | Production | adc | 2 | reported |
 | `//replacement/af_result:af-result` | Production | af_result | 4 | reported |
 | `//replacement/application_pump:application-pump-image` | Production | application_pump | 3 | reported |
+| `//replacement/calendar:in-place-image` | Production | calendar | 2 | reported |
 | `//replacement/calibration_liveview:calibration-liveview` | Production | calibration_liveview | 5 | reported |
 | `//replacement/capture:capture-candidate` | Production | capture | 4 | reported |
 | `//replacement/clock_chip:in-place-image` | Production | clock_chip | 3 | reported |
@@ -36,6 +37,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/general_heap:general-heap-fixed-image` | Production | general_heap | 5 | reported |
 | `//replacement/general_heap:general-heap-image` | Production | general_heap | 5 | reported |
 | `//replacement/general_heap:general-heap-recipe-image` | Production | general_heap | 5 | reported |
+| `//replacement/hdmi:in-place-image` | Production | hdmi | 2 | reported |
 | `//replacement/idle_task:idle-task-image` | Production | idle_task | 2 | reported |
 | `//replacement/image5_init:image5-init-image` | Production | image5_init | 3 | reported |
 | `//replacement/image5_load:image5-decoder-image` | Qualification | image5_load | 3 | reported |
@@ -286,6 +288,17 @@ Classification: `module`. [Declarations](bounded_wait/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## calendar
+
+The camera's clock with its task, over stock's bodies.
+
+Classification: `linked`. [Declarations](calendar/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, UI, capture and file code | partly | every caller uses the clock's typed interface | required | unestablished | `//replacement/calendar:in-place-image` (Export, 10 symbols, 0 definite references) |
+| The kernel, timer, chip and settings calls in `image/stock.rs` | trampoline into retained stock | queue 0x724cdc, 0x724f08, task 0x725dd8, 0x72612c, 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, timer 0x69b328, 0x69b7a4, chip 0x6a5ce8, 0x6a5ed0, settings 0x6a7854, 0x6a7878 | partly | the clock links the kernel's, the time, the chip's and the settings' crates | required | unestablished | `//replacement/calendar:in-place-image` (Import, 15 symbols, 0 definite references) |
 
 ## calibration_core
 
@@ -553,12 +566,14 @@ Classification: `linked`. [Declarations](general_heap/shims.json).
 
 ## hdmi
 
-The hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane and the transmitter's register values. A crate without unsafe code that no image links; it presents no stock shape.
+The television's driver over stock's bodies, and the hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane.
 
-Classification: `module`. [Declarations](hdmi/shims.json).
+Classification: `linked`. [Declarations](hdmi/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| The forwarders in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output and sound code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/hdmi:in-place-image` (Export, 6 symbols, 0 definite references) |
+| The kernel, timer, interrupt, clock gate, configuration, wait and UI calls in `image/stock.rs` | trampoline into retained stock | queue 0x724cdc, task 0x725dd8, message 0x72503c, 0x725318, UI 0x72b680, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4, clock gate 0x649c4c, configuration 0x69f8fc, waits 0x723ffc, 0x69b9c4, 0x723ce8 | partly | the driver links the kernel's, the time and the clock crates | required | unestablished | `//replacement/hdmi:in-place-image` (Import, 14 symbols, 0 definite references) |
 
 ## heap_replay
 
@@ -675,7 +690,7 @@ Classification: `linked`. [Declarations](lamps/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output, capture, service and key code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/lamps:in-place-image` (Export, 4 symbols, 0 definite references) |
-| The timer, output, configuration, task and log calls in `src/stock.rs` | trampoline into retained stock | timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74 | partly | the driver links the time crate and an owned timer output | required | unestablished | `//replacement/lamps:in-place-image` (Import, 9 symbols, 0 definite references) |
+| The timer, output, configuration, task, mask and log calls in `src/stock.rs` | trampoline into retained stock | timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74, interrupt mask 0x42574, 0x4257c | partly | the driver links the time crate and an owned timer output | required | unestablished | `//replacement/lamps:in-place-image` (Import, 11 symbols, 0 definite references) |
 
 ## lens_transport
 
