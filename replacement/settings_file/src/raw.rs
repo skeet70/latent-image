@@ -1,7 +1,8 @@
 //! Raw transfers of the two slots in our area, each path ended with the volume attached or an attach asked for.
 
-use crate::area::{decode, leaves_the_area_free, read_marker, Place, Sector, SectorPage, SlotPage, Unit, SECTOR_BYTES, SLOT_SECTORS};
-use crate::record::{may_follow, CardNumber, Record, RecordCrc, Side};
+use crate::area::{decode, encode_marker, is_erased, leaves_the_area_free, read_marker, read_unfinished, Place, Sector, SectorPage, SlotPage, Unit};
+use crate::area::{AREA, SECTOR_BYTES, SLOT_SECTORS};
+use crate::record::{crc32, empty_record, journal_seed, may_follow, BodyIdentity, CardNumber, Record, RecordCrc, Side};
 use crate::store::{Held, MediumError, Reading, Replace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,9 +77,13 @@ impl<C: Card> Session<'_, C> {
         self.card.page().first_chunk().ok_or(MediumError::Failed)
     }
 
-    fn slot(&mut self, unit: Unit) -> Result<&mut SlotPage, MediumError> {
-        self.read(unit.first(), SLOT_SECTORS)?;
+    fn slot_at(&mut self, first: Sector) -> Result<&mut SlotPage, MediumError> {
+        self.read(first, SLOT_SECTORS)?;
         Ok(self.card.page())
+    }
+
+    fn slot(&mut self, unit: Unit) -> Result<&mut SlotPage, MediumError> {
+        self.slot_at(unit.first())
     }
 
     /// The number of a card that still has our area.
@@ -125,6 +130,97 @@ impl<C: Card> Session<'_, C> {
     }
 }
 
+/// The units a layout fills, before the marker says that it is done.
+const FILLED: [Unit; 4] = [Unit::SettingsA, Unit::SettingsB, Unit::JournalA, Unit::JournalB];
+
+impl<C: Card> Session<'_, C> {
+    /// Which units are whole, on a card whose area is otherwise erased. `begun` is the card number of a layout that was
+    /// cut off; without it the marker's sector has to be erased too.
+    fn survey(&mut self, begun: Option<CardNumber>) -> Result<[bool; 4], MediumError> {
+        let mut whole = [false; 4];
+        for first in AREA.step_by(SLOT_SECTORS) {
+            let page = self.slot_at(Sector(first))?;
+            let known = match (FILLED.iter().position(|unit| unit.first().0 == first), begun) {
+                (Some(at), Some(card)) => {
+                    let place = Place { card, unit: FILLED[at] };
+                    whole[at] = place.wrote(page);
+                    place.began(page)
+                }
+                (None, Some(_)) if first == Unit::Marker.first().0 => page.as_chunks().0[1..].iter().all(is_erased),
+                _ => page.as_chunks().0.iter().all(is_erased),
+            };
+            if !known {
+                return Err(MediumError::NotOurs);
+            }
+        }
+        Ok(whole)
+    }
+
+    /// Writes the page and compares what the card then holds.
+    fn write_page(&mut self, first: Sector) -> Result<(), MediumError> {
+        let sent = crc32(&[&self.card.page()[..]]);
+        self.transfer(|card| card.write(first))?;
+        if crc32(&[&self.slot_at(first)?[..]]) == sent {
+            Ok(())
+        } else {
+            self.clean = false;
+            Err(MediumError::Failed)
+        }
+    }
+
+    fn mark(&mut self, card: CardNumber, unfinished_by: Option<&BodyIdentity>) -> Result<(), MediumError> {
+        let page = self.card.page();
+        page.fill(0);
+        let Some(sector) = page.first_chunk_mut() else { unreachable!() };
+        encode_marker(card, unfinished_by, sector);
+        self.write_page(Unit::Marker.first())
+    }
+
+    /// Fills the units that are not `whole` with empty slots, then ends the marker's "unfinished".
+    fn fill(&mut self, card: CardNumber, whole: [bool; 4]) -> Result<(), MediumError> {
+        for (unit, _) in FILLED.into_iter().zip(whole).filter(|&(_, whole)| !whole) {
+            let page = self.card.page();
+            page.fill(0);
+            let Some(record) = page.first_chunk_mut() else { unreachable!() };
+            match unit {
+                Unit::JournalA => journal_seed(Side::A, record),
+                Unit::JournalB => journal_seed(Side::B, record),
+                _ => empty_record(card, record),
+            }
+            Place { card, unit }.encode_in_place(page);
+            self.write_page(unit.first())?;
+        }
+        self.mark(card, None)
+    }
+
+    fn can_have_an_area(&mut self) -> Result<(), MediumError> {
+        if leaves_the_area_free(self.sector(Sector(0))?) && !self.sector(Sector(1))?.starts_with(b"EFI PART") {
+            Ok(())
+        } else {
+            Err(MediumError::NotOurs)
+        }
+    }
+
+    /// What a card without a whole marker is: one whose layout this body began, which is then finished, or one that can get
+    /// an area.
+    fn without_area(&mut self, body: &BodyIdentity, free: impl Fn() -> bool) -> Result<CardNumber, MediumError> {
+        self.can_have_an_area()?;
+        let Some(card) = read_unfinished(self.sector(Unit::Marker.first())?, body) else {
+            self.survey(None)?;
+            return Err(MediumError::Unclaimed);
+        };
+        if self.card.locked() {
+            return Err(MediumError::Locked);
+        }
+        let whole = self.survey(Some(card))?;
+        if !free() {
+            return Err(MediumError::Busy);
+        }
+        self.fill(card, whole)?;
+        Ok(card)
+    }
+}
+
 pub struct Raw<C>(C);
 
 impl<C: Card> Raw<C> {
@@ -132,14 +228,35 @@ impl<C: Card> Raw<C> {
         Self(card)
     }
 
-    /// Reads sector 0, the marker, slot A, then B, each once more if it fails.
-    pub fn read_candidates(&mut self, [a, b]: [&mut Record; 2]) -> Result<[Reading; 2], MediumError> {
+    /// Reads sector 0, the marker, slot A, then B, each once more if it fails. A layout by `body` that was cut off is finished
+    /// first, if `free` says so.
+    pub fn read_candidates(&mut self, body: &BodyIdentity, [a, b]: [&mut Record; 2], free: impl Fn() -> bool) -> Result<[Reading; 2], MediumError> {
         self.session(|session| {
             let card = match session.card_number() {
-                Err(MediumError::Failed) => session.card_number()?,
+                Err(MediumError::Failed) => session.card_number(),
+                answer => answer,
+            };
+            let card = match card {
+                Err(MediumError::NotOurs) => session.without_area(body, &free)?,
                 answer => answer?,
             };
             Ok([session.candidate(card, Side::A, a)?, session.candidate(card, Side::B, b)?])
+        })
+    }
+
+    /// Lays out the area on a card that has none, where nothing else lies. `free` is asked before the first write.
+    pub fn lay_out(&mut self, card: CardNumber, body: &BodyIdentity, free: impl Fn() -> bool) -> Result<(), MediumError> {
+        if self.0.locked() {
+            return Err(MediumError::Locked);
+        }
+        self.session(|session| {
+            session.can_have_an_area()?;
+            session.survey(None)?;
+            if !free() {
+                return Err(MediumError::Busy);
+            }
+            session.mark(card, Some(body))?;
+            session.fill(card, [false; 4])
         })
     }
 

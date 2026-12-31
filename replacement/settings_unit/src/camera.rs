@@ -1,12 +1,13 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_settings_file::notes::Tick;
-use xm1_settings_file::record::Note;
+use xm1_settings_file::record::{crc32, CardNumber, Counter, Gains, Note};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_keeper::{Body, Custom, Payload, Reply, Request, Shown};
 use xm1_settings_table::{PropertyId, StoredCode};
 
 use crate::bank;
+use crate::card::body;
 use crate::message::{tell_application_later, tell_media};
 
 /// Stock's record of the settings, its copies and its load address.
@@ -15,6 +16,9 @@ const RECORD_BYTES: u32 = 0x1c2;
 const NAMED_COPY: u32 = 0x0096_ce26;
 const PREVIOUS: u32 = 0x0089_ec00;
 const RECORD_BODY: u32 = RECORD + 0x10;
+/// The header's live copy: file number, folder number.
+const HEADER: u32 = 0x409c_281c;
+const GAINS: u32 = HEADER + 0x128;
 /// The record a value belongs to: 0 for C's own.
 const ORDINARY: u32 = 1;
 
@@ -23,6 +27,10 @@ unsafe extern "C" {
     fn xm1_stock_set(property: u32, code: u32, copy: u32, record: u32) -> u32;
     fn xm1_stock_load_record(body: u32) -> i32;
     fn xm1_stock_save_record(body: u32) -> i32;
+    fn xm1_stock_building_live(on: u32);
+    fn xm1_stock_build_live(mode: u32, reason: u32);
+    fn xm1_stock_copy_live(to: u32, from: u32);
+    fn xm1_stock_send_live(parts: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
     fn xm1_stock_input_event(code: u32, argument: u32) -> i32;
 }
@@ -143,6 +151,66 @@ impl Body for Camera {
         unsafe { xm1_stock_save_record(RECORD_BODY) };
         copy_record(NAMED_COPY);
         copy_record(PREVIOUS);
+    }
+
+    /// As stock does when the dial turns (`0xd1a7d8`). Its build at the start, `0x6439ac`, would also reset the count of
+    /// pictures left.
+    fn take_up(&mut self) {
+        const START: u32 = 0x0095_00ec;
+        const SHOOTING: u32 = 3;
+        const LIVE: u32 = 0x0095_6838;
+        const LIVE_COPY: u32 = 0x0095_a6b4;
+        const DIAL_TURNED: u32 = 0x1b;
+        const ALL: u32 = 0x7e;
+        unsafe {
+            if stock::<u32>(START) != SHOOTING {
+                return;
+            }
+            xm1_stock_building_live(1);
+            xm1_stock_build_live(stock(LIVE), DIAL_TURNED);
+            xm1_stock_building_live(0);
+            xm1_stock_copy_live(LIVE_COPY, LIVE);
+            xm1_stock_send_live(ALL);
+        }
+    }
+
+    fn counter(&self) -> Counter {
+        unsafe { Counter { folder: stock(HEADER + 2), file: stock(HEADER) } }
+    }
+
+    fn gains(&self) -> Gains {
+        unsafe { stock(GAINS) }
+    }
+
+    /// Stock has filled the live copy and the pictures' copy before the card was read, and a photo has what these hold.
+    /// Both start with green, the stored gains with red (`0xd1d368`).
+    fn put_gains(&mut self, gains: Gains) {
+        const LIVE: u32 = 0x0094_33f8;
+        const PICTURES: u32 = 0x0152_9fd8;
+        let Gains([r, g, b, r2, g2, b2]) = gains;
+        for (to, gains) in [(GAINS, gains.0), (LIVE, [g, r, b, g2, r2, b2]), (PICTURES, [g, r, b, g2, r2, b2])] {
+            for (at, gain) in (to..).step_by(2).zip(gains) {
+                unsafe { write_volatile(at as *mut u16, gain) };
+            }
+        }
+    }
+
+    /// From the ticks since the start, the timer's count below them and the body.
+    fn new_card_number(&self) -> CardNumber {
+        let ticks = self.now().0.to_le_bytes();
+        let timer = unsafe { stock::<u32>(0xfff9_1000) }.to_le_bytes();
+        let body = body().0;
+        let half = |salt: u8| crc32(&[&[salt], &ticks, &timer, &body]).to_le_bytes();
+        let ([a, b, c, d], [e, f, g, h]) = (half(1), half(2));
+        CardNumber([a, b, c, d, e, f, g, h])
+    }
+
+    /// Stock writes the header to the clock chip with its next save, which the guards refuse.
+    fn put_counter(&mut self, counter: Counter) {
+        unsafe {
+            write_volatile((HEADER + 2) as *mut u16, counter.folder);
+            write_volatile(HEADER as *mut u16, counter.file);
+        }
     }
 
     fn tell_media(&mut self) -> bool {

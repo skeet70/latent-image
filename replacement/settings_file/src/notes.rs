@@ -1,6 +1,6 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{judge, Bank, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
+use crate::record::{judge, Bank, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Gains, Note, Verdict, BANK_ENTRIES};
 use xm1_settings_table::{PropertyId, StoredCode, Table};
 
 /// Kernel time in ticks of 10 ms. It wraps.
@@ -51,6 +51,7 @@ pub struct Notes<const N: usize> {
     default: Option<Option<EntryIndex>>,
     current: Option<EntryIndex>,
     counter: Option<Counter>,
+    gains: Option<Gains>,
     pictures: u8,
     changes: u32,
     settled: Option<Tick>,
@@ -77,6 +78,7 @@ impl<const N: usize> Notes<N> {
             default: None,
             current: None,
             counter: None,
+            gains: None,
             pictures: 0,
             changes: 0,
             settled: None,
@@ -133,12 +135,21 @@ impl<const N: usize> Notes<N> {
         self.changed(Urgency::Deferred, now);
     }
 
-    pub fn picture_taken(&mut self, counter: Counter, now: Tick) {
+    /// The gains in use with custom white balance.
+    pub fn measured(&mut self, gains: Gains, now: Tick) {
+        self.gains = Some(gains);
+        self.changed(Urgency::Settled, now);
+    }
+
+    /// The last picture's number, after `count` new ones.
+    pub fn pictures_taken(&mut self, counter: Counter, count: u8, now: Tick) {
         self.counter = Some(counter);
-        self.pictures = self.pictures.saturating_add(1);
-        self.changes = self.changes.wrapping_add(1);
-        if self.pictures >= PICTURES {
-            self.changed(Urgency::Deferred, now);
+        self.pictures = self.pictures.saturating_add(count);
+        // Each picture of a series puts the write off, up to a number of them.
+        if self.pictures < PICTURES || self.settled.is_none() {
+            self.changed(Urgency::Settled, now);
+        } else {
+            self.changes = self.changes.wrapping_add(1);
         }
     }
 
@@ -187,7 +198,7 @@ impl<const N: usize> Notes<N> {
 
     /// At power-off everything noted is due.
     pub fn any(&self) -> bool {
-        self.settled.is_some() || self.deferred.is_some() || self.pictures > 0
+        self.settled.is_some() || self.deferred.is_some()
     }
 
     /// The entry with this session's changes over `base`.
@@ -219,6 +230,7 @@ impl<const N: usize> Notes<N> {
             default: self.default,
             current: self.current,
             counter: self.counter,
+            gains: self.gains,
         }
     }
 
@@ -233,6 +245,7 @@ impl<const N: usize> Notes<N> {
         self.default = None;
         self.current = None;
         self.counter = None;
+        self.gains = None;
         self.pictures = 0;
         self.settled = None;
         self.deferred = None;

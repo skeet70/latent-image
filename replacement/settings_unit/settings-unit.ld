@@ -15,6 +15,10 @@ xm1_stock_set = 0x624694;
 xm1_stock_get = 0x61e110;
 xm1_stock_load_record = 0x61d9ec;
 xm1_stock_save_record = 0x61d8dc;
+xm1_stock_building_live = 0x6379d8;
+xm1_stock_build_live = 0x6434f8;
+xm1_stock_copy_live = 0x63219c;
+xm1_stock_send_live = 0x6396ec;
 xm1_stock_restore_named = 0x61daa8;
 xm1_stock_restore_previous = 0x61db18;
 xm1_stock_commit = 0xd4fc74;
@@ -30,13 +34,15 @@ MEMORY {
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12f0000, LENGTH = 0x8000
   /* The interface reads its first words at these addresses. */
-  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x6000
+  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x4000
+  STORE_CODE (rx) : ORIGIN = 0x12fc000, LENGTH = 0x2000
   CONSTANTS (r) : ORIGIN = 0x12fe000, LENGTH = 0x2000
 }
 
 SECTIONS
 {
   .switches : { KEEP(*(.switches)) } > SWITCHES
+  .text.store : { *(.text.*xm1_settings_file5store* .text.*xm1_settings_file3raw*) . = ALIGN(4); } > STORE_CODE
   .text : { *(.text*) . = ALIGN(4); } > CODE
   .rodata : { *(.rodata*) . = ALIGN(4); } > CONSTANTS
   .sign (NOLOAD) : { KEEP(*(.bss.XM1_SETTINGS_NOT_KEPT)) KEEP(*(.bss.XM1_SETTINGS_BANK)) } > STATE

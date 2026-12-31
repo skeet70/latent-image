@@ -304,15 +304,15 @@ fn a_cleared_entry_is_neither_default_nor_current() {
 }
 
 #[test]
-fn the_counter_never_goes_back_and_is_written_after_twenty_pictures() {
+fn the_counter_never_goes_back_and_a_series_puts_its_write_off_for_twenty_pictures() {
     let mut camera = Camera::with_empty_card();
     for file in 1..=19 {
-        camera.notes.picture_taken(Counter { folder: 101, file }, START);
+        camera.notes.pictures_taken(Counter { folder: 101, file }, 1, later(100 * u32::from(file)));
+        assert!(!camera.tick(later(100 * u32::from(file) + 99)));
     }
-    assert!(!camera.tick(later(5000)));
-    camera.notes.picture_taken(Counter { folder: 101, file: 20 }, later(5000));
-    assert!(camera.tick(later(6000)));
-    camera.notes.picture_taken(Counter { folder: 100, file: 999 }, later(6000));
+    camera.notes.pictures_taken(Counter { folder: 101, file: 20 }, 1, later(2000));
+    assert!(camera.tick(later(2100)));
+    camera.notes.pictures_taken(Counter { folder: 100, file: 999 }, 1, later(6000));
     assert!(camera.write(later(6000), FREE, true, |_, _| true));
     assert_eq!(camera.store.slot().unwrap().counter(), Some(Counter { folder: 101, file: 20 }));
 }
@@ -438,6 +438,8 @@ struct FakeCard {
     unreadable: Option<(Unit, u32)>,
     refuses_writes: bool,
     loses_writes: bool,
+    /// The supply ends after this many sectors more.
+    sectors_left: Option<u32>,
     /// The transfer that takes too long.
     slow_at: Option<u32>,
     /// These reads, counted from the next one, pass without moving anything.
@@ -507,6 +509,7 @@ impl FakeCard {
             unreadable: None,
             refuses_writes: false,
             loses_writes: false,
+            sectors_left: None,
             slow_at: None,
             empty_reads: 0..0,
         };
@@ -592,7 +595,9 @@ impl Card for Reader<'_> {
         card.transferred();
         card.writes.push(first);
         if !card.refuses_writes && !card.loses_writes {
-            card.put(first, &self.page);
+            let left = card.sectors_left.map_or(8, |left| left.min(8)) as usize;
+            card.sectors_left = card.sectors_left.map(|all| all - left as u32);
+            card.put(first, &self.page[..left * 512]);
         }
         card.answer(!card.refuses_writes)
     }
@@ -621,7 +626,7 @@ impl<'a> Session<'a> {
     fn on(card: &'a RefCell<FakeCard>) -> Self {
         let mut raw = Raw::new(Reader { card, page: [0; 4096] });
         let mut store = Store::new(BODY, BuildId(1));
-        let answer = raw.read_candidates(store.candidates());
+        let answer = raw.read_candidates(&BODY, store.candidates(), || true);
         let _ = store.read(answer);
         Self { raw, store, notes: Notes::new() }
     }
@@ -758,7 +763,7 @@ fn a_format_that_clears_the_gap_is_seen_at_once_and_at_the_next_start() {
     assert_eq!(session.not_kept(), Some(NotKept::OtherCard));
     assert_eq!(session.change(6, START), None);
     let next = Session::on(&card);
-    assert_eq!((next.not_kept(), next.film()), (Some(NotKept::NoArea), None));
+    assert_eq!((next.not_kept(), next.film()), (Some(NotKept::Unclaimed), None));
     assert!(card.borrow().writes.is_empty());
 }
 
@@ -1394,4 +1399,117 @@ fn a_record_encoded_in_place_is_the_one_encoded_from_elsewhere() {
     place.encode_in_place(&mut in_place);
     assert!(in_place == apart && place.wrote(&in_place));
     assert!(*decode(&mut in_place) == record);
+}
+
+/// A card from a shop or a computer: a partition table, and `fill` in front of the partition.
+fn ordinary(fill: u8) -> RefCell<FakeCard> {
+    let mut card = FakeCard::prepared(CARD);
+    card.sectors.clear();
+    card.sectors.insert(Sector(0), table(&[(0x0c, 8192)]));
+    card.sectors.extend((64..128).map(|at| (Sector(at), [fill; 512])));
+    RefCell::new(card)
+}
+
+const NEW: CardNumber = CardNumber(*b"ordinary");
+
+impl Session<'_> {
+    fn claim(&mut self) -> Result<(), MediumError> {
+        assert!(self.store.claim(NEW));
+        let answer = self.store.claiming().map(|(card, body)| self.raw.lay_out(card, body, || true)).unwrap();
+        self.store.claimed(answer);
+        answer
+    }
+}
+
+#[test]
+fn an_ordinary_card_gets_the_card_tools_area_once_the_owner_agrees() {
+    for fill in [0, 0xff] {
+        let card = ordinary(fill);
+        let mut session = Session::on(&card);
+        assert_eq!((session.not_kept(), session.change(5, START)), (Some(NotKept::Unclaimed), None));
+        assert!(card.borrow().writes.is_empty() && ended(&card));
+        assert_eq!(session.claim(), Ok(()));
+        assert_eq!(card.borrow().sector(Sector(88)), marker(NEW));
+        let tool = FakeCard::prepared(NEW);
+        assert!(UNITS.iter().all(|unit| (0..8).all(|at| card.borrow().sector(Sector(unit.first().0 + at)) == tool.sector(Sector(unit.first().0 + at)))));
+        assert!(card.borrow().writes.iter().all(|first| (64..128).contains(&first.0)));
+        assert_eq!(session.tick(START), Some(Ok(())));
+        assert_eq!(Session::on(&card).film(), Some(5));
+    }
+}
+
+#[test]
+fn a_card_with_anything_in_front_of_its_pictures_gets_no_area() {
+    for at in 64..128 {
+        let card = ordinary(0);
+        card.borrow_mut().sectors.get_mut(&Sector(at)).unwrap()[at as usize] = 1;
+        let mut session = Session::on(&card);
+        assert_eq!((session.not_kept(), session.store.claim(NEW)), (Some(NotKept::NoArea), false), "sector {at}");
+    }
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().sectors.insert(Sector(1), core::array::from_fn(|at| *b"EFI PART".get(at).unwrap_or(&0)));
+    assert_eq!((session.claim(), session.not_kept()), (Err(MediumError::NotOurs), Some(NotKept::NoArea)));
+    assert!(card.borrow().writes.is_empty());
+}
+
+#[test]
+fn a_layout_cut_after_any_sector_is_finished_at_the_next_start() {
+    // Six writes of eight sectors: the marker, the four units, the marker.
+    for cut in 0..=48 {
+        let card = ordinary(0xff);
+        let mut session = Session::on(&card);
+        card.borrow_mut().sectors_left = Some(cut);
+        let _ = session.claim();
+        card.borrow_mut().sectors_left = None;
+        let next = Session::on(&card);
+        assert_eq!(next.not_kept(), (cut == 0).then_some(NotKept::Unclaimed), "cut {cut}");
+        drop(next);
+        if cut > 0 {
+            assert_eq!(Session::on(&card).change(5, START), Some(Ok(())), "cut {cut}");
+            assert_eq!(card.borrow().sector(Sector(88)), marker(NEW));
+        }
+    }
+}
+
+#[test]
+fn another_body_does_not_finish_a_layout() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().sectors_left = Some(20);
+    let _ = session.claim();
+    card.borrow_mut().sectors_left = None;
+    card.borrow_mut().writes.clear();
+    let mut raw = Raw::new(Reader { card: &card, page: [0; 4096] });
+    let mut other = Store::new(BodyIdentity([9; 16]), BuildId(1));
+    let answer = raw.read_candidates(&BodyIdentity([9; 16]), other.candidates(), || true);
+    assert_eq!((answer, card.borrow().writes.len()), (Err(MediumError::NotOurs), 0));
+}
+
+#[test]
+fn a_cut_layout_is_left_alone_while_the_camera_is_in_use_or_the_card_is_locked() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().sectors_left = Some(20);
+    let _ = session.claim();
+    card.borrow_mut().sectors_left = None;
+    card.borrow_mut().writes.clear();
+    let mut raw = Raw::new(Reader { card: &card, page: [0; 4096] });
+    let mut store = Store::new(BODY, BuildId(1));
+    assert_eq!(raw.read_candidates(&BODY, store.candidates(), || false), Err(MediumError::Busy));
+    card.borrow_mut().locked = true;
+    assert_eq!(raw.read_candidates(&BODY, store.candidates(), || true), Err(MediumError::Locked));
+    assert!(card.borrow().writes.is_empty());
+    card.borrow_mut().locked = false;
+    assert_eq!(Session::on(&card).not_kept(), None);
+}
+
+#[test]
+fn a_locked_ordinary_card_says_so_and_can_be_asked_for_again() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    card.borrow_mut().locked = true;
+    assert_eq!((session.claim(), session.not_kept()), (Err(MediumError::Locked), Some(NotKept::Locked)));
+    card.borrow_mut().locked = false;
+    assert_eq!((session.claim(), session.not_kept()), (Ok(()), None));
 }

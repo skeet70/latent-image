@@ -1,10 +1,10 @@
 use xm1_settings_file::notes::{Notes, Tick, Urgency};
-use xm1_settings_file::record::Note;
+use xm1_settings_file::record::{CardNumber, Counter, Gains, Note, MEASURED};
 use xm1_settings_file::store::{Busy, MediumError, NotKept};
 use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
 use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
 
-use crate::bank::{Custom, Dial};
+use crate::bank::{Custom, Dial, Reply, Request};
 use crate::desk::{Answer, Desk};
 
 /// The camera, from the settings task.
@@ -16,6 +16,16 @@ pub trait Body: Custom {
     fn ordinary(&self, id: PropertyId) -> StoredCode;
     /// Puts the values into the ordinary record and into the copies stock restores it from. The setter's hook does not see it.
     fn put(&mut self, settings: impl Iterator<Item = Note>);
+    /// Has the camera work with the records as they are now. Stock did it for the last time before the card was read.
+    fn take_up(&mut self);
+    /// The pair stock numbers from: the last picture's, and the lowest the next one may follow.
+    fn counter(&self) -> Counter;
+    fn put_counter(&mut self, counter: Counter);
+    /// What stock measured last for custom white balance.
+    fn gains(&self) -> Gains;
+    fn put_gains(&mut self, gains: Gains);
+    /// A number no card has yet.
+    fn new_card_number(&self) -> CardNumber;
     /// Tells the media task that something is asked for.
     fn tell_media(&mut self) -> bool;
     /// Has `Keeper::step` called in about a second.
@@ -40,6 +50,8 @@ pub struct Keeper<const N: usize> {
     table: &'static Table<N>,
     notes: Notes<N>,
     dial: Dial,
+    counter: Option<Counter>,
+    gains: Option<Gains>,
     /// The camera has started. What is read from now on is not applied.
     started: bool,
     late: bool,
@@ -48,7 +60,7 @@ pub struct Keeper<const N: usize> {
 
 impl<const N: usize> Keeper<N> {
     pub const fn new(table: &'static Table<N>) -> Self {
-        Self { table, notes: Notes::new(), dial: Dial::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
+        Self { table, notes: Notes::new(), dial: Dial::new(), counter: None, gains: None, started: false, late: false, not_kept: Some(NotKept::Unread) }
     }
 
     /// Before the settings task takes its first message. It has the slots read and applies them.
@@ -76,12 +88,17 @@ impl<const N: usize> Keeper<N> {
             return;
         }
         let urgency = if DIALLED.contains(&id) { Urgency::Deferred } else { Urgency::Settled };
-        let _ = self.notes.setting(self.table, Note { id, code }, urgency, body.now());
+        let note = Note { id, code };
+        if note == MEASURED && body.gains().are_measured() {
+            self.notes.measured(body.gains(), body.now());
+        }
+        let _ = self.notes.setting(self.table, note, urgency, body.now());
     }
 
-    /// Whether the dial has come to C or left it since the last `step` that had the slots.
-    pub fn dial_moved(&self, body: &impl Body) -> bool {
-        self.dial.moved(body)
+    /// Whether the dial has come to C or left it, a picture was taken or a white balance measured, since the last `step` that had the slots.
+    pub fn has_news(&self, body: &impl Body) -> bool {
+        self.dial.moved(body) || self.counter.is_some_and(|counter| counter != body.counter())
+            || self.gains.is_some_and(|gains| gains != body.gains())
     }
 
     /// Stock took the whole record back.
@@ -123,20 +140,57 @@ impl<const N: usize> Keeper<N> {
             match core::mem::replace(&mut shared.answer, Answer::None) {
                 Answer::None => {}
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
+                Answer::Claimed(answer) => {
+                    store.claimed(answer);
+                    body.reply(match answer {
+                        Ok(()) => {
+                            self.notes.pictures_taken(body.counter(), 1, now);
+                            Reply::Done
+                        }
+                        Err(MediumError::Busy) => Reply::NotNow,
+                        Err(_) => Reply::NotKept,
+                    });
+                }
                 Answer::Read(answer) => {
                     if let Ok(slot) = store.read(answer) {
+                        if let Some(counter) = slot.counter().filter(|&counter| counter > body.counter()) {
+                            body.put_counter(counter);
+                        }
                         if self.started {
                             self.late = true;
                         } else {
+                            if let Some(gains) = slot.gains() {
+                                body.put_gains(gains);
+                            }
                             body.put(slot.settings(self.table));
                             self.dial.start(&self.notes, &slot.bank(), body);
+                            body.take_up();
                         }
                     }
                 }
             }
             let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
-            self.dial.follow(&mut self.notes, store, body, busy.any(), now);
-            let asks = store.begin(&mut self.notes, busy, now, at_once).is_some();
+            let counter = body.counter();
+            if let Some(last) = self.counter.replace(counter).filter(|&last| last != counter) {
+                let count = if last.folder == counter.folder { counter.file.saturating_sub(last.file).clamp(1, 255) } else { 1 };
+                self.notes.pictures_taken(counter, count as u8, now);
+            }
+            let gains = body.gains();
+            if self.gains.replace(gains).is_some_and(|last| last != gains) && gains.are_measured() {
+                self.notes.measured(gains, now);
+            }
+            let claims = body.request() == Some(Request::KeepOnCard) && {
+                let claims = !busy.any() && store.claim(body.new_card_number());
+                if !claims {
+                    body.reply(Reply::NotNow);
+                }
+                claims
+            };
+            // A claim is answered when the area is there.
+            if !claims {
+                self.dial.follow(&mut self.notes, store, body, busy.any(), now);
+            }
+            let asks = claims || store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
             if asks {
@@ -144,6 +198,10 @@ impl<const N: usize> Keeper<N> {
                 if !body.tell_media() {
                     // The media task has not run since.
                     if let Some(shared) = unsafe { desk.withdraw() } {
+                        if claims {
+                            shared.store.claimed(Err(MediumError::Busy));
+                            body.reply(Reply::NotNow);
+                        }
                         shared.store.finished(&mut self.notes, Err(MediumError::Busy), now);
                     }
                 }

@@ -1,7 +1,7 @@
 //! Our area on a card: sectors 64 to 127, behind a GUID table's 1 to 33 and before the first partition.
 //! `recovery/CardArea.hs` lays it out.
 
-use crate::record::{crc32, CardNumber, Record, Side, RECORD_BYTES};
+use crate::record::{crc32, BodyIdentity, CardNumber, Record, Side, RECORD_BYTES};
 
 pub const SECTOR_BYTES: usize = 512;
 pub const SLOT_SECTORS: usize = 8;
@@ -17,7 +17,7 @@ const _: () = assert!(SLOT_SECTORS * PAYLOAD_BYTES == RECORD_BYTES);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Sector(pub u32);
 
-const AREA_END: u32 = 128;
+pub const AREA: core::ops::Range<u32> = 64..128;
 
 /// The area's units. The numbers are part of each sector's tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub fn leaves_the_area_free(sector: &SectorPage) -> bool {
     let free = |entry: &[u8; TABLE_ENTRY_BYTES]| {
         entry[0] & 0x7f == 0
             && ACCEPTED.contains(&entry[4])
-            && u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) >= AREA_END
+            && u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) >= AREA.end
             && entry[12..] != [0; 4]
     };
     sector[SECTOR_BYTES - 2..] == [0x55, 0xaa]
@@ -79,6 +79,38 @@ const MARKER_CARD_AT: usize = 8;
 const MARKER_MAP_AT: usize = 16;
 
 const MARKER_MAP: [Unit; 4] = [Unit::SettingsA, Unit::SettingsB, Unit::JournalA, Unit::JournalB];
+
+/// Follows the map in a marker whose slots are not all laid out yet, before the body that lays them out.
+const UNFINISHED_AT: usize = MARKER_MAP_AT + 4 * MARKER_MAP.len();
+const UNFINISHED: u32 = 1;
+
+/// The front of `sectors` becomes the marker; the rest is left as it is.
+pub fn encode_marker(card: CardNumber, unfinished_by: Option<&BodyIdentity>, sector: &mut SectorPage) {
+    sector.fill(0);
+    sector[..MARKER_CARD_AT].copy_from_slice(&MARKER_MAGIC);
+    sector[MARKER_CARD_AT..MARKER_MAP_AT].copy_from_slice(&card.0);
+    for (at, unit) in MARKER_MAP.iter().enumerate() {
+        sector[MARKER_MAP_AT + 4 * at..][..4].copy_from_slice(&unit.first().0.to_le_bytes());
+    }
+    if let Some(body) = unfinished_by {
+        sector[UNFINISHED_AT..][..4].copy_from_slice(&UNFINISHED.to_le_bytes());
+        sector[UNFINISHED_AT + 4..][..16].copy_from_slice(&body.0);
+    }
+    Place { card, unit: Unit::Marker }.tag(0, sector);
+}
+
+/// The card number of a marker that `body` has not finished.
+pub fn read_unfinished(sector: &SectorPage, body: &BodyIdentity) -> Option<CardNumber> {
+    let card = CardNumber(*sector[MARKER_CARD_AT..].first_chunk()?);
+    let mut expected = [0; SECTOR_BYTES];
+    encode_marker(card, Some(body), &mut expected);
+    (*sector == expected).then_some(card)
+}
+
+/// A card reports a block it has erased as zeros or as ones.
+pub fn is_erased(sector: &SectorPage) -> bool {
+    matches!(sector[0], 0 | 0xff) && sector.iter().all(|&byte| byte == sector[0])
+}
 
 /// The card number of a whole marker with this map.
 pub fn read_marker(sector: &SectorPage) -> Option<CardNumber> {
@@ -107,6 +139,11 @@ impl Place {
 
     fn tagged(&self, position: usize, sector: &SectorPage) -> bool {
         sector[PAYLOAD_BYTES..CRC_AT] == self.card.0[..4] && sector[CRC_AT..] == self.crc(position, sector)
+    }
+
+    /// Whether each sector is ours, as in `wrote`, or erased.
+    pub fn began(&self, page: &SlotPage) -> bool {
+        sectors(page).iter().enumerate().all(|(position, sector)| is_erased(sector) || self.tagged(position, sector))
     }
 
     /// Whether every sector was written by us for this place on this card, by one write or several.
