@@ -51,9 +51,18 @@ pub mod filesystem_capacity;
 pub mod filesystem_catalog;
 pub mod filesystem_exfat;
 pub mod filesystem_file_cpu;
+pub mod filesystem_card;
+#[cfg(test)]
+mod filesystem_card_fixture;
 pub mod filesystem_format;
 pub mod filesystem_ftl;
+pub mod filesystem_mount;
+pub mod filesystem_survey;
+pub mod filesystem_tables;
+pub mod filesystem_permit;
+pub mod filesystem_writer;
 pub mod filesystem_runtime;
+pub mod filesystem_sector;
 pub mod filesystem_service;
 pub mod imaging_driver66;
 pub mod lens_actuator_cpu;

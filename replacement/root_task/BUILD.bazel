@@ -23,7 +23,7 @@ xm1_rust_staticlib(
     testonly = True,
     src = "src.rs",
     data = ["telemetry.rs", "telemetry-entry.S"],
-    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
     rustc_flags = ["--cfg", "xm1_root_telemetry"],
 )
 
@@ -115,6 +115,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
@@ -144,6 +145,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":switch-off",
+        ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -342,6 +344,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        "//host/firmware:bank-allowlist",
         ":in-place",
         ":nand-guards",
         "//emulation:case-sha256",
@@ -352,6 +355,20 @@ haskell_library(
         "//replacement/media_permit:service-inventory",
         "//replacement/property_service:property-service-artifact",
         "//replacement/record_store_carrier:record-store-artifact",
+    ],
+)
+
+haskell_library(
+    name = "ui-units",
+    srcs = ["Replacement/RootTask/UiUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
     ],
 )
 
@@ -442,6 +459,7 @@ _IN_PLACE_UNITS = [
     "//replacement/playback_actor:playback-actor-image.elf",
     "//replacement/property_service:property-service-public-image.elf",
     "//replacement/record_store_carrier:record-store-image.elf",
+    "//replacement/card_host:card-host-image.elf",
 ]
 
 haskell_test(
@@ -684,6 +702,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

@@ -1,0 +1,6 @@
+{
+  "unit": "settings_table",
+  "summary": "The generated table of 0.1's settings: property ids, stored codes and defaults. It holds stock's codes as data and presents no stock shape.",
+  "classification": "module",
+  "rows": []
+}

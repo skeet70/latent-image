@@ -65,7 +65,7 @@ updateRender stock old new parent = do
     unless (wordAt parent (RenderUnit.rowAddress row) == before) $ Left ("the parent does not enter the old render link at " ++ hex (RenderUnit.rowAddress row))
     pure (RenderUnit.rowStock row, Row (RenderUnit.rowAddress row) before after)
   let unentered = applyChanges parent [Change (rowSite row) (rowOld row) word | (word, row) <- rows]
-  case newReferences [Carrier (GuestAddress start) (GuestAddress end)] [] stock unentered of
+  case newReferences [Carrier (GuestAddress start) (GuestAddress end)] [] mempty stock unentered of
     [] -> pure ()
     found -> Left ("the parent refers into the render unit outside its rows:\n" ++ unlines (take 20 found))
   (sizes, extra) <- sameFunctions (functionNames old) start (linkBody old, oldSymbols) (linkBody new, newSymbols)

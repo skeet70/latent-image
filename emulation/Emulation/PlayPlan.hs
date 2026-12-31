@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Root1 deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -20,6 +20,8 @@ parsePlan name = case name of
   "rt1" -> Just Rt1
   "app1a" -> Just App1a
   "app1b" -> Just App1b
+  "pl1" -> Just Pl1
+  "fb1" -> Just Fb1
   "root1" -> Just Root1
   _ -> Nothing
 
@@ -52,7 +54,23 @@ playWindows plan receipt =
     Kd2 -> guardedWindows (Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log") 0xb0
     Rt1 -> checkedWindows
     App1a -> routedWindows
-    App1b -> routedWindows ++
+    App1b -> settingsWindows
+    Pl1 -> timeWindows
+    Fb1 -> timeWindows ++ [ Window 0x40aecf4c 4 "owned sector read's failures" ]
+    Root1 -> routedWindows ++ rootWindows ++
+      -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
+      [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
+      , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
+      , Window 0x008e1f5c 4 "lens driver's power flag" ]
+  where alias = receipt + 0x40000000
+
+timeWindows :: [Window]
+timeWindows = settingsWindows ++
+  [ Window 0x40955160 16 "owned timer counters", Window 0x4096e97c 4 "timer interrupt count"
+  , Window 0x40054770 4 "core 0's kernel clock", Window 0x400e4730 4 "core 1's kernel clock" ]
+
+settingsWindows :: [Window]
+settingsWindows = routedWindows ++ rootWindows ++
       -- The settings bank, its saved header, area 3's live record, and the record store's registration state, which holds
       -- 0x89f8f0 and 0x89f9c0.
       [ Window 0x0096cc64 248 "settings bank, first 248 bytes", Window 0x0096cd5c 202 "settings bank, rest"
@@ -61,14 +79,11 @@ playWindows plan receipt =
       , Window 0x008e0080 12 "record store cache tags"
       -- Its header is the same with and without the boot failure codes.
       , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
-    Root1 -> routedWindows ++
-      [ Window 0x00bf19bc 68 "Root's image CRC and record", Window 0x400df0d8 68 "domain B's exception record"
-      , Window 0x4169d374 12 "Task 43's last message"
-      -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
-      , Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
-      , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
-      , Window 0x008e1f5c 4 "lens driver's power flag" ]
-  where alias = receipt + 0x40000000
+
+rootWindows :: [Window]
+rootWindows =
+  [ Window 0x00bf19bc 68 "Root's image CRC and record", Window 0x400df0d8 68 "domain B's exception record"
+  , Window 0x4169d374 12 "Task 43's last message" ]
 
 -- | RT1's windows with the loader's receipt and the routing session.
 routedWindows :: [Window]

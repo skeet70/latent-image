@@ -11,18 +11,14 @@ import Data.List (transpose)
 import Data.Word (Word32, Word8)
 import Replacement.RootTask.ReadRam (Window (..))
 
--- | The active settings bank (450 bytes, then 2 of the next bank), the settings header, and the area-2 rejection flag
+-- | The active settings bank, 450 bytes, the settings header, and the area-2 rejection flag
 -- with the live area-3 record.
 comparedWindows :: [Window]
-comparedWindows = map fst compared
-
--- | Each window and how many of its bytes are compared.
-compared :: [(Window, Int)]
-compared =
-  [ (Window 0x0096cc64 248 "active settings bank, bytes 0 to 247", 248)
-  , (Window 0x0096cd5c 204 "active settings bank, bytes 248 to 449", 202)
-  , (Window 0x409c281c 32 "settings header", 32)
-  , (Window 0x0089f834 56 "area-2 rejection flag, live area-3 record", 56) ]
+comparedWindows =
+  [ Window 0x0096cc64 248 "active settings bank, bytes 0 to 247"
+  , Window 0x0096cd5c 202 "active settings bank, bytes 248 to 449"
+  , Window 0x409c281c 32 "settings header"
+  , Window 0x0089f834 56 "area-2 rejection flag, live area-3 record" ]
 
 -- | Owned state whose layout is not stock's.
 ownedWindows :: [Window]
@@ -44,6 +40,6 @@ compareSettings stockBoots owned
       [Difference at expected found | (at, expected : rest, values) <- rows, all (== expected) rest, found <- take 1 (filter (/= expected) values)])
   where
     stock = concat stockBoots
-    addresses = concat [[windowAddress w .. windowAddress w + fromIntegral count - 1] | (w, count) <- compared]
-    bytes pass = concat [B.unpack (B.take count window) | ((_, count), window) <- zip compared pass]
+    addresses = concat [take (windowBytes w) [windowAddress w ..] | w <- comparedWindows]
+    bytes = concatMap B.unpack
     rows = zip3 addresses (transpose (map bytes stock)) (transpose (map bytes owned))

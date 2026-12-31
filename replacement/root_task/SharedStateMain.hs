@@ -1,7 +1,7 @@
 -- | Checks that every RAM word a retired stock unit's code shares with live stock code has a ruling, and that the
 -- replacement's link bears the rulings out. FFBOOT is the replacement's parent, and LINK the path of its link without a
--- suffix. `--retired` gives the unit's address ranges, `--entry` the entries the replacement takes over, `--tables` the
--- unit's own tables. With WORDS it also writes the shared words there.
+-- suffix. `--retired` gives the unit's address ranges, `--entry` the entries the replacement takes over or `--whole`
+-- that it is linked over all of them, `--tables` the unit's own tables. With WORDS it also writes the shared words there.
 module Main (main) where
 
 import Control.Monad (unless)
@@ -37,10 +37,11 @@ dataSpans =
 options :: [String] -> Maybe (Boundary, [String])
 options arguments = case arguments of
   "--retired" : range : rest | Just r <- rangeOf range -> add (\unit -> unit { unitRanges = r : unitRanges unit }) rest
-  "--entry" : entry : rest | Just a <- address entry -> add (\unit -> unit { replacedEntries = a : replacedEntries unit }) rest
+  "--entry" : entry : rest | Just a <- address entry -> add (\unit -> unit { replaced = case replaced unit of Entries es -> Entries (a : es); Whole -> Whole }) rest
+  "--whole" : rest -> add (\unit -> unit { replaced = Whole }) rest
   "--tables" : range : rest | Just r <- rangeOf range -> add (\unit -> unit { ownTables = r : ownTables unit }) rest
   first : _ | "--" `isPrefixOf` first -> Nothing
-  _ -> Just (Boundary [] [] [], arguments)
+  _ -> Just (Boundary [] (Entries []) [], arguments)
   where
     add change rest = (\(unit, others) -> (change unit, others)) <$> options rest
     rangeOf text = case break (== '-') text of
@@ -54,7 +55,7 @@ main :: IO ()
 main = getArgs >>= \arguments -> case options arguments of
   Just (unit@Boundary { unitRanges = _ : _ }, boot : link : rulings : rest) | length rest <= 1 -> do
     image <- B.readFile boot
-    names <- named <$> B.readFile (link ++ ".bin") <*> readFile (link ++ ".disasm")
+    names <- (if replaced unit == Whole then cachedNames else id) <$> (named <$> B.readFile (link ++ ".bin") <*> readFile (link ++ ".disasm"))
     rows <- either fail pure . parseRulings =<< readFile rulings
     let (shared, stockMissed) = sharedWords (code [(fromIntegral from, B.take (to - from) (B.drop from image)) | (from, to) <- stockImages] dataSpans) unit names
         missed = stockMissed ++ unplacedIn names
@@ -65,7 +66,7 @@ main = getArgs >>= \arguments -> case options arguments of
     mapM_ putStrLn [show who ++ concat ["  " ++ show how ++ " " ++ show n | how <- [minBound .. maxBound], let n = length [() | u <- missed, side u == who, form u == how], n > 0] | who <- [minBound .. maxBound]]
     putStrLn (show (length shared) ++ " shared words, " ++ show (length problems) ++ " problems")
     unless (null problems) exitFailure
-  _ -> fail "usage: check-shared-state --retired FROM-TO... [--entry ADDRESS]... [--tables FROM-TO]... FFBOOT LINK RULINGS [WORDS]"
+  _ -> fail "usage: check-shared-state --retired FROM-TO... (--whole | [--entry ADDRESS]...) [--tables FROM-TO]... FFBOOT LINK RULINGS [WORDS]"
   where
     hex a = "0x" ++ showHex a ""
     users = unwords . map hex . take 8

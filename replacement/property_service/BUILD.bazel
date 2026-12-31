@@ -49,7 +49,11 @@ _CORE_DEFECTS = [
     "storage_read_before_open", "storage_pair_before_close", "storage_record_save_at_bank",
     "storage_slot_defaults_moved", "storage_tail_defaults_moved", "storage_tail16_moved",
     "storage_tail16_byte", "storage_bank_slot_swap",
+    "storage_shared_mask", "storage_halfword_split",
 ]
+
+# The split halfword shows only to a second writer, in settings-race-cases.
+_FOCUS_DEFECTS = ["storage_shared_mask", "storage_halfword_split"]
 
 # The oracle's must-fail controls that change Rust code: each links the crate with one
 # `property_defect_*` cfg into a defect image the oracle stages like the candidate.
@@ -64,7 +68,7 @@ _DEFECTS = [
     "upper_bound_plus_one",
     "nonzero_means_default",
     "sentinel_plus_one",
-] + _CORE_DEFECTS
+] + [defect for defect in _CORE_DEFECTS if defect not in _FOCUS_DEFECTS]
 
 xm1_rust_staticlib(
     name = "property-service-rust",
@@ -175,7 +179,7 @@ xm1_rust_elf(
         data = _RUST_DATA + ["//replacement/settings_storage:property-core-" + defect.replace("_", "-") if defect in _CORE_DEFECTS else "//replacement/settings_storage:property-core"],
         rlib_deps = {"xm1_kernel": "//replacement/kernel:arm"},
     )
-    for defect in _DEFECTS
+    for defect in _DEFECTS + _FOCUS_DEFECTS
 ]
 
 [
@@ -187,7 +191,7 @@ xm1_rust_elf(
         link_script = "property-service.ld",
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
     )
-    for defect in _DEFECTS
+    for defect in _DEFECTS + _FOCUS_DEFECTS
 ]
 
 [
@@ -199,7 +203,7 @@ xm1_rust_elf(
         link_script = "property-service-public.ld",
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
     )
-    for defect in _DEFECTS
+    for defect in _DEFECTS + _FOCUS_DEFECTS
 ]
 
 # The four defects the rlib-linked oracle runs, built from the same rlib configuration.

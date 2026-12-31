@@ -228,7 +228,44 @@ haskell_library(
     ],
 )
 
-# The only command that writes a device is `write`, which a person runs with the card in a host reader.
+haskell_library(
+    name = "card-area",
+    srcs = ["CardArea.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+        "//replacement/settings_file:area-check",
+    ],
+)
+
+haskell_test(
+    name = "card-area-tests",
+    size = "small",
+    srcs = ["CardAreaTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-XGHC2021",
+    ],
+    deps = [
+        ":card-area",
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+# The commands that write a device are `write`, `journal-write` and `settings-repair`, which a person runs with the card in
+# a host reader.
 haskell_binary(
     name = "prepare-sd-boot-card",
     srcs = ["PrepareSdBootCard.hs"],
@@ -241,6 +278,7 @@ haskell_binary(
         "-threaded",
     ],
     deps = [
+        ":card-area",
         ":sd-boot-card",
         ":sd-telemetry-journal",
         "//host:aeson",

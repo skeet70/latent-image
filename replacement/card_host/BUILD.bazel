@@ -1,0 +1,44 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+# The control never restarts a transfer that stops at a buffer boundary.
+_VARIANTS = {
+    "": [],
+    "-control-no-resume": ["--cfg", "card_control_no_resume"],
+}
+
+[xm1_rust_staticlib(
+    name = "card-host-rust" + suffix,
+    src = "src/lib.rs",
+    crate_name = "xm1_card_host",
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    data = [
+        "src/sectors.rs",
+        "src/stock.rs",
+    ],
+    rustc_flags = ["-C", "overflow-checks=off"] + flags,
+) for suffix, flags in _VARIANTS.items()]
+
+# `stage-root-telemetry cold-card-write` places it over the frozen link of the read alone.
+[xm1_rust_elf(
+    name = "card-host-image" + suffix,
+    rust_staticlib = ":card-host-rust" + suffix,
+    asm_srcs = [
+        "entry.S",
+        "entry-write.S",
+    ],
+    entry = "card_entry_read",
+    link_script = "card-host.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+) for suffix in _VARIANTS]
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_host",
+    data = [
+        "src/sectors.rs",
+        "src/tests.rs",
+    ],
+)

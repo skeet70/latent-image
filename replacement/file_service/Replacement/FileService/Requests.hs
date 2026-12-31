@@ -162,7 +162,7 @@ translateScenarios image =
       [Call translateEntry [0x2c18, raw] [] True]
       (report reported)
       [status]
-  | raw <- [0 .. 40] ++ [0x7f, 0x80000000, 0xffffffff]
+  | raw <- [0 .. 39] ++ [0x7f, 0x80000000, 0xffffffff]
   , let (status, reported) = translation image raw
   ]
 

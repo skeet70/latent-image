@@ -17,8 +17,9 @@ check name ok = unless ok (ioError (userError name))
 code :: [Word32] -> B.ByteString
 code = B.pack . concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]])
 
-nop, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
+nop, panicSvc, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
 nop = 0xe320f000
+panicSvc = 0xef57544e
 yield = 0xe320f001
 load = 0xe5930000
 ret = 0xe12fff1e
@@ -75,17 +76,62 @@ main = do
   check "a parent that is not stock is refused" (isLeft (place (code [9, 9, 1, 2, 7, 4, 9])))
   check "owned code that spins is refused" (isLeft (placeOver [Placed 8 stock (code [1, 2, 3, self])] boot))
 
+  let pieces = trapsOver [(0x100, code [1 .. 8]), (0x200, code [9 .. 12])]
+      trapped = map (\(Placed start held new) -> (start, held, new)) <$> pieces "# start end\n0x104 0x10c\n0x200 0x204\n"
+  check "traps cover each piece and nothing else" (trapped == Right [(0x104, code [2, 3], code [0xe7f0def0, 0xe7f0def0]), (0x200, code [9], code [0xe7f0def0])])
+  check "pieces that overlap, descend, lie across an image's end or are not whole words are refused"
+    (all (isLeft . pieces) ["0x104 0x10c\n0x108 0x110", "0x200 0x204\n0x104 0x108", "0x11c 0x124", "0x105 0x10c", "0x104 0x104", ""])
+  check "a piece that already holds other code is refused" (isLeft (pieces "0x104 0x108" >>= (`placeOver` (B.replicate 0x100 0 <> code [1, 7]))))
+
   let service = code [0xe92d4800, 0xe1a0b00d, yield, back1, self, 5, 6, 7]
       stopped = applyChanges service . concat <$> mapM (serviceStops 20 service) (spins 0 service)
   check "both service spins become unit 3 panics at their lines"
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
+  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+      image4 = code [9, 9, 1, 2, 3, 4, 9]
+      section kind flags at offset size = E.Section "s" kind flags at offset size
+      linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
+      text at size = section 1 6 at 0 size
+      ownedOf elf' = concatMap (\(Placed _ _ bytes) -> [bytes]) <$> unitPlaced unit image4 elf'
+  check "a link is placed with traps where it leaves words" (ownedOf (linked [text 0x61c408 8, section 8 3 0x900000 0 16]) == Right [code [ret, load, 0xe7f0def0, 0xe7f0def0]])
+  check "a section past the unit's code is refused" (isLeft (ownedOf (linked [text 0x61c40c 16])))
+  check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
+  check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
+  check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  let guarded = unit {unitGuarded = [Change 0x61c40c 2 7]}
+      bootWith word = B.replicate 0x61c400 0 <> code [9, 9, 1, word, 3, 4, 9]
+      publish word = unitPlaced guarded image4 (linked [text 0x61c408 8]) >>= (`placeOver` bootWith word)
+  check "a guard's word is replaced with the unit's code" (publish 7 == Right [Change 0x61c408 1 ret, Change 0x61c40c 7 load, Change 0x61c410 3 0xe7f0def0, Change 0x61c414 4 0xe7f0def0])
+  check "a parent without the guard is refused" (isLeft (publish 2) && isLeft (unitHeldStock guarded image4 (bootWith 2)))
+  let relying = unit {unitReliesOn = [(0x61c418, 0x61c41c)]}
+      base = B.replicate 0x61c400 0 <> code [9, 9, 1, 2, 3, 4]
+  check "a unit's stock surroundings are held" (unitHeldStock relying image4 (base <> code [9]) == Right () && isLeft (unitHeldStock relying image4 (base <> code [8])))
+  let wide = base <> B.replicate (0x1500000 - B.length base) 0
+      naming at word = applyChanges wide [Change at 0 word]
+  check "a pointer past the entries is found and a declared one passes"
+    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
+      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+  check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
+  check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
+  check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
+  check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))
+
   getArgs >>= \units -> case units of
-    [numbering, playback, property, record] -> do
-      placed <- concat <$> mapM linkSpins [numbering, playback]
-      check ("numbering or playback spins: " ++ show placed) (null placed)
+    [numbering, playback, property, record, card] -> do
+      placed <- concat <$> mapM linkSpins [numbering, playback, card]
+      check ("numbering, playback or the sector read spins: " ++ show placed) (null placed)
+      read' <- B.readFile card >>= either fail pure . E.parseElf
+      (spans, occupied) <- either fail pure (cardWithWritePlaced (B.replicate 0x100000 0) read')
+      check "the sector read's code lies in its extents and traps fill the rest" (and
+        [ B.take 4 (B.drop (fromIntegral (at - placedStart s)) (placedOwned s)) == code [0xe7f0def0]
+        | s <- spans, at <- [placedStart s, placedStart s + 4 .. placedStart s + fromIntegral (B.length (placedOwned s)) - 4]
+        , not (any (\(low, high) -> low < at + 4 && at < high) occupied) ])
+      check "every extent of the sector read holds code" (and
+        [any (\(low, _) -> placedStart s == low) occupied | s <- spans])
       mapM_ settingsLink [property, record]
       records <- parsed record
       check "the record store does not branch into itself at each stock entry" (and [maybe False inside (E.wordAt records at >>= E.directBranchTarget at) | at <- recordEntries])
-    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE"
+    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE CARD_READ"

@@ -6,7 +6,7 @@ use super::packet::CommandPacket;
 use super::super::interface_modes::catalog::{CatalogGeneration, CatalogRuntime, ObjectMetadata};
 use crate::filesystem_catalog::Catalog;
 use crate::filesystem_file_cpu::{FileCpu, FileHandle, OpenMode, SeekFrom};
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 use crate::media_parser::{self, MediaFormat, MediaMetadata};
 use super::super::interface_modes::{InterfaceMode, InterfaceModes};
 

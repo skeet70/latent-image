@@ -1,0 +1,360 @@
+use core::num::NonZeroU8;
+use input::*;
+use settings_table::{PropertyId, StoredCode, SETTINGS};
+use std::collections::HashMap;
+use ui_commit::{Display, FrameCount};
+use ui_drawing::{BufferIndex, DisplayList, Pixel, Renderer, Surface, PANEL_PIXELS};
+use ui_screens::*;
+use ui_session::*;
+
+type Pixels = Box<[Pixel; PANEL_PIXELS]>;
+
+fn blank() -> Pixels {
+    vec![Pixel::CLEAR; PANEL_PIXELS].into_boxed_slice().try_into().expect("the panel's size")
+}
+fn picture(screen: &Screen) -> Pixels {
+    let mut list = DisplayList::new();
+    screen.lay_out(&mut list);
+    let mut pixels = blank();
+    Renderer::new().draw(BufferIndex::First, &mut Surface::new(&mut pixels), &list);
+    pixels
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StockScreen {
+    Shooting,
+    Playback,
+    Menu,
+}
+
+/// A camera whose application task carries out a request at once, and whose display switches at every frame.
+struct Camera {
+    properties: HashMap<u16, StoredCode>,
+    mode: ModePosition,
+    stock: StockScreen,
+    burst_stays: bool,
+    screens: Screens,
+    focus_rectangle: bool,
+    stock_draws: u32,
+    buffers: [Pixels; 2],
+    front: BufferIndex,
+    asked: BufferIndex,
+    on_show: BufferIndex,
+    frames: u32,
+    locked: bool,
+}
+
+const DRIVE: u16 = 0x1b1;
+const WHITE_BALANCE: u16 = 0xed;
+const SHUTTER_PRIORITY: u16 = 0x1ce;
+
+impl Camera {
+    fn new(mode: ModePosition) -> Self {
+        Self {
+            properties: SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).collect(),
+            mode,
+            stock: StockScreen::Shooting,
+            burst_stays: false,
+            screens: Screens::default(),
+            focus_rectangle: true,
+            stock_draws: 0,
+            buffers: [blank(), blank()],
+            front: BufferIndex::First,
+            asked: BufferIndex::First,
+            on_show: BufferIndex::First,
+            frames: 0,
+            locked: false,
+        }
+    }
+    fn live_view(&self) -> Pixels {
+        let mode = match self.mode {
+            ModePosition::Program => ExposureMode::Program,
+            ModePosition::Shutter => ExposureMode::ShutterPriority,
+            _ => panic!("not in these tests"),
+        };
+        let settings = Settings::read(mode, self.live(), |property| self.property(property)).expect("readable settings");
+        picture(&Screen::LiveView(LiveView {
+            shooting: settings.shooting,
+            gain: settings.gain,
+            battery: Battery::Full,
+            readiness: Readiness::Ready {
+                frames: FramesLeft(512),
+                film: settings.film,
+                focus: Focus::Auto { area: FocusArea::CENTRE, state: FocusState::Idle },
+            },
+        }))
+    }
+    fn panel(&self) -> &Pixels {
+        &self.buffers[self.on_show as usize]
+    }
+}
+
+impl Display for Camera {
+    fn lock(&mut self) {
+        assert!(!self.locked, "the task would wait for itself");
+        self.locked = true;
+    }
+    fn unlock(&mut self) {
+        self.locked = false;
+    }
+    fn set_owned(&mut self, _: bool) {}
+    fn front(&self) -> BufferIndex {
+        self.front
+    }
+    fn set_front(&mut self, buffer: BufferIndex) {
+        self.front = buffer;
+    }
+    fn surface(&mut self, buffer: BufferIndex) -> Surface<'_> {
+        Surface::new(&mut self.buffers[buffer as usize])
+    }
+    fn hand_off(&mut self, buffer: BufferIndex) {
+        self.asked = buffer;
+    }
+    fn watch_frame(&mut self) {}
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.frames)
+    }
+    fn scanned(&self) -> Option<BufferIndex> {
+        Some(self.on_show)
+    }
+}
+
+impl Body for Camera {
+    fn display(&mut self) -> &mut impl Display {
+        self
+    }
+    fn is_ready(&self) -> bool {
+        true
+    }
+    fn stock_shoots(&self) -> bool {
+        self.stock == StockScreen::Shooting
+    }
+    fn mode(&self) -> Option<ModePosition> {
+        Some(self.mode)
+    }
+    fn property(&self, property: PropertyId) -> StoredCode {
+        self.properties[&property.0]
+    }
+    fn live(&self) -> LiveExposure {
+        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400 }
+    }
+    fn frames_left(&self, _: usize) -> u32 {
+        512
+    }
+    fn battery(&self) -> BatteryFlags {
+        BatteryFlags(0)
+    }
+    fn request(&mut self, request: Request) {
+        match Request::from_words(request.words()).expect("a request survives its words") {
+            Request::Commit(change) if change.property.0 == DRIVE && self.burst_stays => {}
+            Request::Commit(change) => {
+                self.properties.insert(change.property.0, change.code);
+            }
+            Request::Turn { dial: Dial::Sub, direction, steps } if self.mode == ModePosition::Shutter => {
+                let code = self.properties.get_mut(&SHUTTER_PRIORITY).expect("the shutter speed");
+                match direction {
+                    Direction::Right => code.0 += u16::from(steps.get()),
+                    Direction::Left => code.0 -= u16::from(steps.get()),
+                }
+            }
+            Request::Turn { .. } => panic!("the wrong dial"),
+            Request::SetFocusArea(area) => {
+                for change in area.stored() {
+                    self.properties.insert(change.property.0, change.code);
+                }
+            }
+            Request::OpenPlayback => self.stock = StockScreen::Playback,
+            Request::OpenMenu => self.stock = StockScreen::Menu,
+        }
+    }
+    fn set_screens(&mut self, screens: Screens) {
+        self.screens = screens;
+    }
+    fn switch_focus_rectangle(&mut self, on: bool) {
+        self.focus_rectangle = on;
+    }
+    fn draw_stock(&mut self) {
+        assert!(!self.locked, "stock would wait for the lock");
+        self.stock_draws += 1;
+    }
+}
+
+struct Bench {
+    session: Session,
+    camera: Camera,
+    now: Tick,
+}
+
+impl Bench {
+    fn new(mode: ModePosition) -> Self {
+        let mut bench = Self { session: Session::new(), camera: Camera::new(mode), now: Tick(5000) };
+        bench.settle();
+        bench
+    }
+    fn settle(&mut self) {
+        for _ in 0..8 {
+            self.session.refresh(&mut self.camera, self.now);
+            self.camera.on_show = self.camera.asked;
+            self.camera.frames += 1;
+            self.now.0 += 1;
+        }
+    }
+    fn send(&mut self, kind: InputKind) {
+        self.session.handle(&mut self.camera, InputEvent { at: self.now, kind });
+        self.settle();
+    }
+    fn press(&mut self, key: Key) {
+        self.send(InputKind::Key(key, KeyChange::Pressed));
+        self.send(InputKind::Key(key, KeyChange::Released));
+    }
+}
+
+#[test]
+fn live_view_belongs_to_the_interface_and_playback_to_stock() {
+    let mut bench = Bench::new(ModePosition::Program);
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+    assert_eq!(bench.camera.screens, Screens { up: true, shoots: true });
+    assert!(!bench.camera.focus_rectangle);
+    bench.press(Key::Play);
+    assert_eq!(bench.camera.screens, Screens::default());
+    assert!(!bench.camera.focus_rectangle, "the frame would lie over the picture");
+    assert_eq!(bench.camera.stock_draws, 1);
+    assert_eq!(bench.session.next_refresh(&bench.camera, bench.now), None);
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn holding_menu_gives_stock_the_display_until_its_menu_closes() {
+    let mut bench = Bench::new(ModePosition::Program);
+    bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
+    bench.now.0 += ui_control::HOLD_TICKS;
+    bench.settle();
+    assert_eq!(bench.camera.screens, Screens::default());
+    bench.camera.properties.insert(WHITE_BALANCE, StoredCode(1));
+    bench.camera.stock = StockScreen::Shooting;
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn a_value_chosen_in_an_editor_is_committed_and_shown() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let before = bench.camera.properties[&WHITE_BALANCE];
+    for key in [Key::Right, Key::Right, Key::Right, Key::DispBack] {
+        bench.press(key);
+    }
+    assert_eq!(bench.camera.properties[&WHITE_BALANCE], before);
+    for key in [Key::DispBack, Key::Right, Key::Right, Key::Right, Key::MenuOk] {
+        bench.press(key);
+    }
+    assert_ne!(bench.camera.properties[&WHITE_BALANCE], before);
+    bench.send(InputKind::Shutter(Shutter::HalfPressed));
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn a_shutter_speed_is_reached_by_steps_of_its_dial() {
+    let mut bench = Bench::new(ModePosition::Shutter);
+    let before = bench.camera.properties[&SHUTTER_PRIORITY].0;
+    let turn = |direction, steps| InputKind::Turn { dial: Dial::Sub, direction, steps: NonZeroU8::new(steps).expect("a step") };
+    bench.send(turn(Direction::Right, 4));
+    assert_eq!(bench.camera.properties[&SHUTTER_PRIORITY].0, before + 4);
+    bench.send(turn(Direction::Left, 7));
+    assert_eq!(bench.camera.properties[&SHUTTER_PRIORITY].0, before - 3);
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn a_focus_area_is_stored_and_drawn_where_it_was_set() {
+    let mut bench = Bench::new(ModePosition::Program);
+    for key in [Key::Up, Key::Left, Key::Up, Key::Up] {
+        bench.press(key);
+    }
+    let chosen = FocusArea::new(2, 1, AreaSize::Percent100).expect("a cell of the grid");
+    assert!(bench.camera.panel() == &picture(&Screen::FocusArea(chosen)));
+    bench.press(Key::MenuOk);
+    assert_eq!(FocusArea::read(|property| bench.camera.property(property)), Some(chosen));
+}
+
+#[test]
+fn a_stock_value_that_0_1_leaves_out_is_replaced_or_stock_keeps_the_display() {
+    const BURST: StoredCode = StoredCode(1);
+    for burst_stays in [false, true] {
+        let mut bench = Bench { session: Session::new(), camera: Camera::new(ModePosition::Program), now: Tick(5000) };
+        bench.camera.properties.insert(DRIVE, BURST);
+        bench.camera.burst_stays = burst_stays;
+        bench.settle();
+        assert_eq!(bench.camera.screens.up, !burst_stays);
+        assert_eq!(bench.camera.properties[&DRIVE] == BURST, burst_stays);
+    }
+}
+
+#[test]
+fn the_dial_decides_between_the_screens_the_notice_and_stock() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let turn_to = |bench: &mut Bench, mode| {
+        bench.camera.mode = mode;
+        bench.send(InputKind::Mode(mode));
+    };
+    turn_to(&mut bench, ModePosition::Sport);
+    assert!(bench.camera.panel() == &picture(&Screen::NotInThisVersion(ExcludedPosition::Sport)));
+    assert_eq!(bench.camera.screens, Screens { up: true, shoots: false });
+    turn_to(&mut bench, ModePosition::Custom);
+    assert_eq!(bench.camera.screens, Screens::default());
+    assert!(bench.camera.focus_rectangle);
+    turn_to(&mut bench, ModePosition::Program);
+    assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+const OURS: Screens = Screens { up: true, shoots: true };
+const NOTICE: Screens = Screens { up: true, shoots: false };
+const STOCK: Screens = Screens { up: false, shoots: false };
+
+fn control(code: u32) -> InputKind {
+    StockCode(code).input().expect("a control's code")
+}
+
+#[test]
+fn a_release_goes_where_its_press_went() {
+    const Q: u32 = 0x32;
+    for (pressed_under, released_under) in [(STOCK, OURS), (OURS, STOCK), (OURS, OURS), (STOCK, STOCK)] {
+        let mut gate = Gate::new();
+        let press = gate.route(control(Q), pressed_under);
+        assert_eq!(press, Route { stock: !pressed_under.up, interface: pressed_under.up });
+        assert_eq!(gate.route(control(Q | 0x80), released_under), press);
+    }
+}
+
+#[test]
+fn a_picture_needs_a_position_that_shoots() {
+    let press = [0x07, 0x08, 0x88, 0x87];
+    let mut gate = Gate::new();
+    let mut told = |code, screens| gate.route(control(code), screens).stock;
+    assert_eq!(press.map(|code| told(code, OURS)), [true; 4]);
+    assert_eq!(press.map(|code| told(code, NOTICE)), [false; 4]);
+    assert_eq!(press.map(|code| told(code, STOCK)), [true; 4]);
+    assert_eq!([(0x07, NOTICE), (0x08, OURS), (0x88, OURS), (0x87, OURS)].map(|(code, screens)| told(code, screens)), [false; 4]);
+    assert_eq!([(0x07, OURS), (0x08, OURS), (0x88, NOTICE), (0x87, NOTICE)].map(|(code, screens)| told(code, screens)), [true; 4]);
+}
+
+#[test]
+fn stock_keeps_every_message_that_is_no_control() {
+    for code in [0x06, 0x86, 0x11, 0x38, 0x204, 0x600, 0x816] {
+        assert_eq!(StockCode(code).input(), None, "{code:#x}");
+    }
+}
+
+#[test]
+fn a_full_ring_keeps_the_oldest_and_reports_the_loss_once() {
+    let ring = Ring::<4>::new();
+    for start in [0, 10] {
+        (start..start + 6).for_each(|word| ring.push([word, word + 1]));
+        let read: Vec<_> = std::iter::from_fn(|| ring.pop()).collect();
+        assert_eq!(read, (start..start + 4).map(|word| [word, word + 1]).collect::<Vec<_>>());
+        assert!(ring.take_lost());
+        assert!(!ring.take_lost());
+    }
+}

@@ -387,7 +387,7 @@ fn connected(machine: &Machine) -> Result<bool, String> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct CardStatus { started: u64, completed: u64, accepted_writes: u64, accepted_write_bytes: u64, pending: bool }
+struct CardStatus { started: u64, completed: u64, failed: u64, accepted_writes: u64, accepted_write_bytes: u64, pending: bool }
 
 fn card_status(machine: &Machine) -> Result<CardStatus, String> {
     serde_json::from_value(machine.card_state()?).map_err(|error| error.to_string())
@@ -567,7 +567,7 @@ impl AppWatch {
         let state = card_status(machine)?;
         let after = media_state(machine)?;
         let sd = app_sd(&batch.transactions);
-        let coverage_complete = batch.omitted == 0 && !state.pending && state.started == state.completed
+        let coverage_complete = batch.omitted == 0 && !state.pending && state.started == state.completed + state.failed
             && sd.as_ref().is_ok_and(|sd| state.started.checked_sub(self.before.started) == Some(sd.command_count));
         let nand: Vec<_> = batch.transactions.iter().filter(|row| row.operation == "write" && row.address == NAND_COMMAND).collect();
         let mutating = nand.iter().filter(|row| nand_mutating(row)).count();

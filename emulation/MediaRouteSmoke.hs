@@ -28,6 +28,7 @@ import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject
 import qualified Emulation.CaptureStream as CS
 import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
 import Emulation.PlayPlan (Browsing (..), PlayPlan (..), parsePlan)
+import Emulation.ServiceCommand (runServiceCommands)
 import qualified Emulation.ComposedUnit as CU
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
@@ -115,12 +116,15 @@ data Options = Options
   , optPlayPlan :: PlayPlan
   , optBrowse :: [T.Text]
   , optToTerminal :: Bool
+  , optServiceCommands :: [Word8]
+  , optServiceWatch :: (Word32, Int)
   , optRead :: Bool
   , optTickRecords :: Bool
   , optPlug :: Bool
   , optAfterTerminal :: Int
   , optSetDial :: Bool
   , optMenuFirst :: Bool
+  , optNoPhoto :: Bool
   , optQuickMenu :: Bool
   }
 
@@ -137,9 +141,11 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|root1] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|root1|pl1] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
+  , "  [--service-command BYTE ADDRESS COUNT]... (after the plug, before the read; service-commands.json holds the camera's answer and COUNT bytes of guest memory at ADDRESS around it)"
   , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
+  , "--no-photo: PLAY on a card no photo comes from, 20 s, the USB read, 60 s more; no-photo.json holds the screen and the trigger at each step, and the photo's findings fail."
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
@@ -149,7 +155,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False True 0 True False False
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False [] (0, 0) True False True 0 True False False False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -210,12 +216,16 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
+    go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
     go s h out r o ("--tick-records" : rest) = go s h out r o { optTickRecords = True } rest
     go s h out r o ("--after-terminal" : v : rest)
       | [(seconds, "")] <- reads v, seconds >= 0 = go s h out r o { optAfterTerminal = seconds } rest
     go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
     go s h out r o ("--menu-first" : rest) = go s h out r o { optMenuFirst = True } rest
     go s h out r o ("--quick-menu" : rest) = go s h out r o { optQuickMenu = True } rest
+    go s h out r o ("--service-command" : code : address : count : rest)
+      | [(byte, "")] <- reads code, byte >= 0, byte < (256 :: Int), [(at, "")] <- reads address, [(size, "")] <- reads count =
+          go s h out r o { optServiceCommands = optServiceCommands o ++ [fromIntegral byte], optServiceWatch = (at, size) } rest
     go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
@@ -2880,7 +2890,18 @@ main = do
       forM_ mismatch (harness . ("booted composed image: " ++) . show)
       note journal "composed-image-verified" (CU.composedImageJson image)
     snapshot TraceReady
-    stopped <- try (runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
+    noPhoto <- newIORef []
+    let noPhotoStep label seconds = when (optNoPhoto options) $ do
+          replicateM_ seconds (idleSecond Unrecorded bridge)
+          step <- stepRecord bridge label
+          modifyIORef' noPhoto (step :)
+          readIORef noPhoto >>= writeJson (directory </> "no-photo.json") . toJSON . reverse
+    stopped <- try (if optNoPhoto options
+      then do
+        _ <- call bridge (command "mode-dial" ["position" .= windowDial])
+        key bridge "play" >>= note journal "no-photo-play" . Object
+        noPhotoStep "no-photo" 20
+      else runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
@@ -2917,6 +2938,10 @@ main = do
           plugged <- plugIn bridge
           writeJson (directory </> "plug-in.json") plugged
           note journal "plug-in" plugged
+        unless (null (optServiceCommands options)) $ do
+          answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
+          writeJson (directory </> "service-commands.json") (toJSON answers)
+          note journal "service-commands" (toJSON answers)
         when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
           (label, result) <- case playReceipt of
             Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
@@ -2924,6 +2949,7 @@ main = do
               (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
           writeJson (directory </> label ++ ".json") result
           note journal (T.pack label) result
+        noPhotoStep "after-read" 60
         terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
         when (optTickRecords options) $ readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
         unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))

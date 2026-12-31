@@ -46,6 +46,11 @@ pub enum Unit {
     RecordStore = 0x1e,
     /// Root's separate image.
     SaclacRoot = 0x1f,
+    /// Needs the witness bank with the 6-bit unit field.
+    TimeServices = 0x20,
+    /// The start of the time services; the line is `xm1_time_services`'s step and status.
+    TimeStart = 0x21,
+    SerialPort = 0x30,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
