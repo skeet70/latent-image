@@ -1,8 +1,9 @@
 //! The unit's part of stock's application task: its receive, and what it calls to change a setting.
 
-use xm1_settings_keeper::{Body, Keeper};
+use xm1_settings_keeper::{Body, Custom, Keeper};
 use xm1_settings_table::{PropertyId, SETTINGS};
 
+use crate::bank;
 use crate::camera::Camera;
 use crate::message::{look_after_change, LOOK, WAKE};
 use crate::DESK;
@@ -83,7 +84,7 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
         this.started = true;
         switch_on();
         this.keeper.start(&DESK, &mut Camera);
-    } else if WAKE.take() {
+    } else if WAKE.take() || this.keeper.dial_moved(&Camera) {
         this.keeper.step(&DESK, &mut Camera);
     }
     // The interface changes settings in its receive.
@@ -94,6 +95,7 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
     let this = application();
     match *(*request).code {
         LOOK => {
+            bank::refuse_unknown();
             this.keeper.step(&DESK, &mut Camera);
             return TAKEN;
         }

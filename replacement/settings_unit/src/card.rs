@@ -15,7 +15,7 @@ const ATTACH: u16 = 0x2c00;
 /// The uncached view of memory.
 const ALIAS: u32 = 0x4000_0000;
 
-/// Aligned, so that stock's driver moves it by DMA. Word by word, each try of a write that fails would take 20 s.
+/// Aligned, so that stock's driver moves it by DMA.
 #[repr(C, align(32))]
 struct Page(SlotPage);
 

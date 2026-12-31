@@ -77,8 +77,8 @@ pub struct Counter {
 }
 
 pub const BANK_ENTRIES: usize = 7;
-const NAME_BYTES: usize = 26;
-const PAYLOAD_BYTES: usize = 40;
+pub const NAME_BYTES: usize = 26;
+pub const PAYLOAD_BYTES: usize = 40;
 const ENTRY_BYTES: usize = NAME_BYTES + PAYLOAD_BYTES;
 const BANK_HEADER_BYTES: usize = 4;
 const BANK_BYTES: usize = BANK_HEADER_BYTES + BANK_ENTRIES * ENTRY_BYTES;

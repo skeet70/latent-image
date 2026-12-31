@@ -3,6 +3,7 @@
 #![no_std]
 
 mod application;
+mod bank;
 mod camera;
 mod card;
 mod message;

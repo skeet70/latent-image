@@ -4,10 +4,11 @@ use xm1_settings_file::store::{Busy, MediumError, NotKept};
 use xm1_settings_table::{exposure_compensation, focus_point_x, focus_point_y, shutter_manual, shutter_priority};
 use xm1_settings_table::{aperture_manual, aperture_priority, PropertyId, StoredCode, Table};
 
+use crate::bank::{Custom, Dial};
 use crate::desk::{Answer, Desk};
 
 /// The camera, from the settings task.
-pub trait Body {
+pub trait Body: Custom {
     fn now(&self) -> Tick;
     /// What holds a write, except for the shutter button.
     fn holds(&self) -> Busy;
@@ -38,6 +39,7 @@ const DIALLED: [PropertyId; 7] = [exposure_compensation::ID, aperture_manual::ID
 pub struct Keeper<const N: usize> {
     table: &'static Table<N>,
     notes: Notes<N>,
+    dial: Dial,
     /// The camera has started. What is read from now on is not applied.
     started: bool,
     late: bool,
@@ -46,7 +48,7 @@ pub struct Keeper<const N: usize> {
 
 impl<const N: usize> Keeper<N> {
     pub const fn new(table: &'static Table<N>) -> Self {
-        Self { table, notes: Notes::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
+        Self { table, notes: Notes::new(), dial: Dial::new(), started: false, late: false, not_kept: Some(NotKept::Unread) }
     }
 
     /// Before the settings task takes its first message. It has the slots read and applies them.
@@ -75,6 +77,11 @@ impl<const N: usize> Keeper<N> {
         }
         let urgency = if DIALLED.contains(&id) { Urgency::Deferred } else { Urgency::Settled };
         let _ = self.notes.setting(self.table, Note { id, code }, urgency, body.now());
+    }
+
+    /// Whether the dial has come to C or left it since the last `step` that had the slots.
+    pub fn dial_moved(&self, body: &impl Body) -> bool {
+        self.dial.moved(body)
     }
 
     /// Stock took the whole record back.
@@ -119,11 +126,17 @@ impl<const N: usize> Keeper<N> {
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
                 Answer::Read(answer) => {
                     if let Ok(slot) = store.read(answer) {
-                        if self.started { self.late = true } else { body.put(slot.settings(self.table)) }
+                        if self.started {
+                            self.late = true;
+                        } else {
+                            body.put(slot.settings(self.table));
+                            self.dial.start(&self.notes, &slot.bank(), body);
+                        }
                     }
                 }
             }
             let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
+            self.dial.follow(&mut self.notes, store, body, busy.any(), now);
             let asks = store.begin(&mut self.notes, busy, now, switched_off).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();

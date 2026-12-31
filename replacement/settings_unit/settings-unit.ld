@@ -9,6 +9,7 @@ xm1_stock_attach = 0xec6790;
 xm1_stock_send = 0x72503c;
 xm1_stock_sleep = 0x728c60;
 xm1_stock_timer = 0x69b328;
+xm1_stock_input_event = 0x6334dc;
 xm1_stock_set_outer = 0x6309c4;
 xm1_stock_set = 0x624694;
 xm1_stock_get = 0x61e110;
@@ -28,17 +29,19 @@ MEMORY {
   SWITCHES (rx) : ORIGIN = 0xaecdc0, LENGTH = 0x40
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12f0000, LENGTH = 0x8000
-  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x8000
+  /* The interface reads its first words at these addresses. */
+  STATE (rw) : ORIGIN = 0x12f8000, LENGTH = 0x6000
+  CONSTANTS (r) : ORIGIN = 0x12fe000, LENGTH = 0x2000
 }
 
 SECTIONS
 {
   .switches : { KEEP(*(.switches)) } > SWITCHES
-  .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > CODE
-  /* The sign's word, at a place of its own for the screens. */
-  .sign (NOLOAD) : { KEEP(*(.bss.XM1_SETTINGS_NOT_KEPT)) } > STATE
+  .text : { *(.text*) . = ALIGN(4); } > CODE
+  .rodata : { *(.rodata*) . = ALIGN(4); } > CONSTANTS
+  .sign (NOLOAD) : { KEEP(*(.bss.XM1_SETTINGS_NOT_KEPT)) KEEP(*(.bss.XM1_SETTINGS_BANK)) } > STATE
   .data : { *(.data*) . = ALIGN(4); } > STATE
   .state (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(4); } > STATE
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
-ASSERT(ADDR(.sign) == 0x12f8000 && SIZEOF(.sign) == 4, "the sign's word has moved")
+ASSERT(ADDR(.sign) == 0x12f8000 && SIZEOF(.sign) == 0xe8, "the words for the interface have moved")

@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::{Body, Desk, Event, Keeper, Wake};
+use crate::{Body, Custom, Desk, EntryName, Event, Keeper, Payload, Reply, Request, Shown, Wake};
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::raw::{Card, Raw, Transfer};
-use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Note, RECORD_BYTES};
+use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, EntryIndex, Note, RECORD_BYTES};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_table::{exposure_compensation, film_simulation, white_balance, PropertyId, StoredCode, SETTINGS};
 
@@ -93,6 +93,27 @@ struct Hands {
     told: usize,
     wakes: usize,
     sign: Option<NotKept>,
+    at_custom: bool,
+    /// C's record, and what stock took from it when the dial last came to C.
+    custom: Values,
+    in_use: Values,
+    request: Option<Request>,
+    reply: Option<Reply>,
+    bank: Option<Shown>,
+}
+
+/// The first of a payload's 40 bytes; the others are 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Values(u8);
+
+impl Custom for Hands {
+    fn at_custom(&self) -> bool { self.at_custom }
+    fn custom(&self) -> Payload { core::array::from_fn(|at| if at == 0 { self.custom.0 } else { 0 }) }
+    fn put_custom(&mut self, payload: &Payload) { self.custom = Values(payload[0]) }
+    fn enter_custom(&mut self) { self.in_use = self.custom }
+    fn request(&self) -> Option<Request> { self.request }
+    fn reply(&mut self, reply: Reply) { (self.request, self.reply) = (None, Some(reply)) }
+    fn show_bank(&mut self, bank: &Shown) { self.bank = Some(*bank) }
 }
 
 impl Body for Hands {
@@ -511,6 +532,16 @@ impl Body for Closing<'_, '_> {
     fn show(&mut self, not_kept: Option<NotKept>) { self.hands.show(not_kept) }
 }
 
+impl Custom for Closing<'_, '_> {
+    fn at_custom(&self) -> bool { self.hands.at_custom() }
+    fn custom(&self) -> Payload { self.hands.custom() }
+    fn put_custom(&mut self, payload: &Payload) { self.hands.put_custom(payload) }
+    fn enter_custom(&mut self) { self.hands.enter_custom() }
+    fn request(&self) -> Option<Request> { self.hands.request() }
+    fn reply(&mut self, reply: Reply) { self.hands.reply(reply) }
+    fn show_bank(&mut self, bank: &Shown) { self.hands.show_bank(bank) }
+}
+
 impl Session<'_> {
     fn switch_off(&mut self, every: u32) {
         self.hands.slept = 0;
@@ -571,4 +602,153 @@ fn a_camera_in_use_is_switched_off_without_a_write() {
     session.hands.holds.pictures_open = true;
     session.switch_off(1);
     assert_eq!((card.borrow().writes, session.hands.slept), (0, 0));
+}
+
+fn entry(number: usize) -> EntryIndex { EntryIndex::new(number - 1).unwrap() }
+
+fn name(text: &str) -> EntryName { core::array::from_fn(|at| text.as_bytes().get(at).copied().unwrap_or(0)) }
+
+impl Session<'_> {
+    fn turn(&mut self, to_custom: bool) {
+        self.hands.at_custom = to_custom;
+        if to_custom {
+            self.hands.enter_custom();
+        }
+        if self.keeper.dial_moved(&self.hands) {
+            self.step();
+        }
+    }
+
+    fn change_at_custom(&mut self, value: u8) { (self.hands.custom, self.hands.in_use) = (Values(value), Values(value)) }
+
+    fn ask(&mut self, request: Request) -> Option<Reply> {
+        self.hands.request = Some(request);
+        self.step();
+        if self.hands.reply.is_none() {
+            self.second(true);
+        }
+        self.hands.reply.take()
+    }
+
+    fn choices(&self) -> (Option<EntryIndex>, Option<EntryIndex>) { self.hands.bank.map(|bank| (bank.current, bank.default)).unwrap() }
+}
+
+/// A camera at C with the values 1 in entry 1, the default, and 2 in entry 2, the one in use, all on the card.
+fn with_bank(card: &RefCell<Medium>) {
+    let mut session = Session::started(card);
+    session.turn(true);
+    for number in 1..=2 {
+        session.change_at_custom(number);
+        assert_eq!(session.ask(Request::Save(entry(number.into()), Some(name("Street")))), Some(Reply::Done));
+    }
+    assert_eq!(session.ask(Request::MakeDefault(entry(1))), Some(Reply::Done));
+    (0..12).for_each(|_| session.second(true));
+}
+
+#[test]
+fn a_camera_switched_on_at_c_uses_the_entry_it_was_switched_off_with() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::new(&card);
+    session.hands.at_custom = true;
+    session.mount();
+    session.start();
+    assert_eq!(session.hands.custom, Values(2));
+    assert_eq!(session.choices(), (Some(entry(2)), Some(entry(1))));
+    assert_eq!(session.hands.bank.unwrap().names[..3], [Some(name("Street")), Some(name("Street")), None]);
+}
+
+#[test]
+fn turning_the_dial_to_c_uses_the_default_entry() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    assert_eq!((session.hands.in_use, session.choices().0), (Values(1), Some(entry(1))));
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::Done));
+    assert_eq!((session.hands.in_use, session.choices().0), (Values(2), Some(entry(2))));
+    session.turn(false);
+    session.turn(true);
+    assert_eq!((session.hands.in_use, session.choices().0), (Values(1), Some(entry(1))));
+}
+
+#[test]
+fn a_change_at_c_outlasts_a_turn_of_the_dial_but_not_the_camera_unless_it_is_saved() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    session.change_at_custom(9);
+    session.turn(false);
+    session.turn(true);
+    assert_eq!(session.hands.in_use, Values(9));
+    (0..12).for_each(|_| session.second(true));
+
+    let mut next = Session::started(&card);
+    next.turn(true);
+    assert_eq!(next.hands.in_use, Values(1));
+    next.change_at_custom(9);
+    assert_eq!(next.ask(Request::Save(entry(1), None)), Some(Reply::Done));
+    assert_eq!(next.hands.bank.unwrap().names[0], Some(name("Street")));
+    next.second(true);
+    let mut last = Session::started(&card);
+    last.turn(true);
+    assert_eq!(last.hands.in_use, Values(9));
+}
+
+#[test]
+fn a_cleared_entry_is_no_ones_choice_and_leaves_c_as_it_is() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    assert_eq!(session.ask(Request::Clear(entry(1))), Some(Reply::Done));
+    assert_eq!((session.choices(), session.hands.in_use), ((None, None), Values(1)));
+    assert_eq!(session.ask(Request::Use(entry(1))), Some(Reply::EmptyEntry));
+    assert_eq!(session.ask(Request::MakeDefault(entry(1))), Some(Reply::EmptyEntry));
+    session.second(true);
+    let mut next = Session::started(&card);
+    next.turn(true);
+    assert_eq!((next.choices(), next.hands.in_use), ((None, None), Values(0)));
+}
+
+#[test]
+fn the_values_in_use_do_not_change_away_from_c_or_while_the_camera_is_in_use() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::NotNow));
+    assert_eq!(session.ask(Request::Save(entry(2), None)), Some(Reply::NotNow));
+    session.turn(true);
+    session.hands.holds.pictures_open = true;
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::NotNow));
+    assert_eq!((session.hands.in_use, session.choices().0), (Values(1), Some(entry(1))));
+}
+
+#[test]
+fn without_a_card_that_keeps_it_nothing_is_saved() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    session.desk.card_moved();
+    assert_eq!(session.ask(Request::Save(entry(3), None)), Some(Reply::NotKept));
+    assert_eq!(session.ask(Request::Use(entry(2))), Some(Reply::Done));
+    card.borrow_mut().present = false;
+    let mut without = Session::started(&card);
+    assert_eq!(without.ask(Request::Clear(entry(1))), Some(Reply::NotKept));
+}
+
+#[test]
+fn a_request_during_a_write_is_served_after_it() {
+    let card = prepared();
+    with_bank(&card);
+    let mut session = Session::started(&card);
+    session.turn(true);
+    assert_eq!(session.ask(Request::Clear(entry(2))), Some(Reply::Done));
+    session.hands.request = Some(Request::MakeDefault(entry(1)));
+    session.step();
+    assert_eq!(session.hands.reply, None);
+    session.second(true);
+    assert_eq!(session.hands.reply, Some(Reply::Done));
 }

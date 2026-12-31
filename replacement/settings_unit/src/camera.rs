@@ -3,9 +3,10 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use xm1_settings_file::notes::Tick;
 use xm1_settings_file::record::Note;
 use xm1_settings_file::store::{Busy, NotKept};
-use xm1_settings_keeper::Body;
+use xm1_settings_keeper::{Body, Custom, Payload, Reply, Request, Shown};
 use xm1_settings_table::{PropertyId, StoredCode};
 
+use crate::bank;
 use crate::message::{tell_application_later, tell_media};
 
 /// Stock's record of the settings, its copies and its load address.
@@ -23,6 +24,7 @@ unsafe extern "C" {
     fn xm1_stock_load_record(body: u32) -> i32;
     fn xm1_stock_save_record(body: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
+    fn xm1_stock_input_event(code: u32, argument: u32) -> i32;
 }
 
 /// Why the settings are not kept, as `NotKept` numbers it, or 0.
@@ -39,13 +41,6 @@ pub unsafe fn stock<T: Copy>(address: u32) -> T {
 pub struct Camera;
 
 impl Camera {
-    /// The dial is at C, whose record most setters then change.
-    pub fn at_custom(&self) -> bool {
-        const DIAL_RECORD: u32 = 0x0095_1564;
-        const CUSTOM: u32 = 3;
-        unsafe { stock::<u32>(DIAL_RECORD) == CUSTOM }
-    }
-
     /// A session with values of its own, which end with it.
     pub fn in_temporary_session(&self) -> bool {
         unsafe { stock::<u32>(0x0095_4510) == 1 }
@@ -80,6 +75,49 @@ pub fn holds() -> Busy {
 fn copy_record(to: u32) {
     for at in 0..RECORD_BYTES {
         unsafe { write_volatile((to + at) as *mut u8, stock(RECORD + at)) };
+    }
+}
+
+/// C's values within a record, and where stock loads them from.
+const CUSTOM_IN_RECORD: u32 = 0x140;
+const CUSTOM_STORED: u32 = 0x409c_295c;
+
+impl Custom for Camera {
+    /// Most setters then change C's record.
+    fn at_custom(&self) -> bool {
+        const DIAL_RECORD: u32 = 0x0095_1564;
+        const CUSTOM: u32 = 3;
+        unsafe { stock::<u32>(DIAL_RECORD) == CUSTOM }
+    }
+
+    fn custom(&self) -> Payload {
+        unsafe { stock(RECORD + CUSTOM_IN_RECORD) }
+    }
+
+    fn put_custom(&mut self, payload: &Payload) {
+        for to in [RECORD + CUSTOM_IN_RECORD, NAMED_COPY + CUSTOM_IN_RECORD, PREVIOUS + CUSTOM_IN_RECORD, CUSTOM_STORED] {
+            for (at, &byte) in (to..).zip(payload) {
+                unsafe { write_volatile(at as *mut u8, byte) };
+            }
+        }
+    }
+
+    fn enter_custom(&mut self) {
+        const DIAL_AT_C: u32 = 0x317;
+        const PRESSED: u32 = 0x110;
+        unsafe { xm1_stock_input_event(DIAL_AT_C, PRESSED) };
+    }
+
+    fn request(&self) -> Option<Request> {
+        bank::request()
+    }
+
+    fn reply(&mut self, reply: Reply) {
+        bank::reply(reply);
+    }
+
+    fn show_bank(&mut self, shown: &Shown) {
+        bank::show(shown);
     }
 }
 

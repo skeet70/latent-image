@@ -1,6 +1,6 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{judge, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
+use crate::record::{judge, Bank, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
 use xm1_settings_table::{PropertyId, StoredCode, Table};
 
 /// Kernel time in ticks of 10 ms. It wraps.
@@ -188,6 +188,23 @@ impl<const N: usize> Notes<N> {
     /// At power-off everything noted is due.
     pub fn any(&self) -> bool {
         self.settled.is_some() || self.deferred.is_some() || self.pictures > 0
+    }
+
+    /// The entry with this session's changes over `base`.
+    pub fn entry(&self, base: &Bank, at: EntryIndex) -> Option<BankEntry> {
+        match self.entries[at.index()] {
+            EntryChange::Kept => base.entry(at),
+            EntryChange::Cleared => None,
+            EntryChange::Saved(entry) => Some(entry),
+        }
+    }
+
+    pub fn default_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.default.unwrap_or(base.default()).filter(|&at| self.entry(base, at).is_some())
+    }
+
+    pub fn current_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.current.or(base.current()).filter(|&at| self.entry(base, at).is_some())
     }
 
     pub fn stamp(&self) -> Stamp {

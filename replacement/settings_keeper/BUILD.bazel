@@ -2,6 +2,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
 
 _SOURCES = [
+    "src/bank.rs",
     "src/desk.rs",
     "src/keeper.rs",
     "src/wake.rs",
