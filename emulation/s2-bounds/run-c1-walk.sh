@@ -5,7 +5,7 @@ r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK; s=emulation/s2-bounds; a=private-data/analys
 ffboot=private-data/scratch/C1Bind/inputs/release-1e536f0a/binding/bundle/sd-c1ld/ffboot.bin
 printf '%s  %s\n' 4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b "$ffboot" | sha256sum --strict -c > "$r/expected.txt"
 sha256sum "$ffboot" "$a/loader-40000.bin" "$a/loader-d0000.bin" "$s/C1Walk.hs" "$s/c1-sites.txt" host/firmware/StockStack.hs > "$r/inputs.txt"
-ghc -XGHC2021 -Wall -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+ghc -XGHC2021 -Wall -O1 -ibazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
   -outputdir "$w/build" -o "$w/c1-walk" "$s/C1Walk.hs" > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 for list in entries chain; do
   "$w/c1-walk" "$ffboot" "$a/loader-40000.bin" "$a/loader-d0000.bin" "$s/c1-sites.txt" "$s/c1-$list.txt" > "$r/$list.txt"
