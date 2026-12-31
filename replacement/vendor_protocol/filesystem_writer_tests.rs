@@ -1,6 +1,6 @@
 use super::*;
 use crate::filesystem_card_fixture::CardKind;
-use crate::filesystem_catalog::next_cluster;
+use crate::filesystem_catalog::{next_cluster, Entry};
 use crate::filesystem_file_cpu::{FileCancellation, FileReader};
 use crate::filesystem_permit::CardStop;
 use crate::filesystem_tables::tests::{card, card_at, entry, folder_clusters, free_clusters, kept, lost, set_entry, with, Fault, Medium, KINDS};
@@ -411,5 +411,84 @@ fn a_dot_entrys_upper_half_counts_on_fat32_alone() {
         card[at + 20] = 1;
         let expected = if kind == CardKind::Fat32 { Err(SaveError::NeedsCheck) } else { Ok(()) };
         assert_eq!(save(&mut Medium::new(&mut card, None), layout, "DSCF0102.JPG", b"new", 512), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_new_folder_takes_pictures_and_costs_no_other_one_through_every_fault() {
+    for kind in KINDS {
+        let (start, layout) = card(kind);
+        let kept = kept(&start, &layout).without_data(&layout, DCIM);
+        let make = |io: &mut Medium<'_>, name: &str| PictureWriter::new().create_folder(io, CARD, layout, name, WRITTEN);
+        let mut whole = start.clone();
+        let mut io = Medium::new(&mut whole, None);
+        make(&mut io, "101_FUJI").unwrap();
+        let writes = io.writes;
+        let mut writer = PictureWriter::new();
+        writer.open(&mut io, CARD, layout, "A:/DCIM/101_FUJI", "DSCF0001.RAF", None).unwrap();
+        writer.write(&mut io, b"new").unwrap();
+        writer.close(&mut io, WRITTEN).unwrap();
+        assert_eq!(make(&mut io, "101_FUJI"), Err(SaveError::NameTaken));
+        for fault in Fault::all() {
+            for number in 0..writes {
+                let mut card = start.clone();
+                let _ = make(&mut Medium::new(&mut card, Some((number, fault))), "101_FUJI");
+                let _ = save(&mut Medium::new(&mut card, None), layout, "DSCF0102.JPG", b"next", 512);
+                assert_eq!(lost(&card, &layout, &kept), None, "{kind:?} {fault:?} {number}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_card_without_dcim_gets_one() {
+    for kind in KINDS {
+        let (mut card, layout) = card(kind);
+        let root = if kind == CardKind::Fat32 { cluster_sector(&layout, layout.root).unwrap().0 } else { layout.root.0 } as usize * SECTOR;
+        let at = root + card[root..root + 2 * SECTOR].windows(11).position(|name| name == b"DCIM       ").unwrap();
+        card[at] = 0xe5;
+        let mut io = Medium::new(&mut card, None);
+        assert_eq!(save(&mut io, layout, "DSCF0102.JPG", b"new", 512), Err(SaveError::NoFolder));
+        PictureWriter::new().create_folder(&mut io, CARD, layout, "100_FUJI", WRITTEN).unwrap();
+        save(&mut io, layout, "DSCF0102.JPG", b"new", 512).unwrap();
+        assert_eq!(content(&card, layout, &found(&card, layout, "DSCF0102.JPG").unwrap()), b"new");
+    }
+}
+
+#[test]
+fn a_cut_picture_keeps_its_first_bytes_and_no_cluster_behind_them() {
+    for kind in KINDS {
+        let (start, layout) = card(kind);
+        let cluster = usize::from(layout.cluster_sectors) * SECTOR;
+        let data = picture(4 * cluster + 9);
+        for limit in [0, 1, cluster - 1, cluster, cluster + 1, 4 * cluster + 9, 9 * cluster] {
+            let mut card = start.clone();
+            let mut io = Medium::new(&mut card, None);
+            let mut writer = PictureWriter::new();
+            writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+            writer.write(&mut io, &data).unwrap();
+            writer.cut(limit as u32).unwrap();
+            writer.close(&mut io, WRITTEN).unwrap();
+            let kept = limit.min(data.len());
+            assert_eq!(content(&card, layout, &found(&card, layout, "DSCF0102.JPG").unwrap()), data[..kept], "{kind:?} {limit}");
+            assert_eq!(free_clusters(&start, &layout).len() - free_clusters(&card, &layout).len(), kept.div_ceil(cluster));
+        }
+    }
+}
+
+#[test]
+fn a_check_says_what_a_save_would_find_and_writes_nothing() {
+    for kind in KINDS {
+        let (full, layout, _) = full_folder(kind);
+        let mut closed = full.clone();
+        let other = free_clusters(&full, &layout)[0];
+        set_entry(&mut closed, &layout, TableCopy::Second, other, end_of_chain(&layout));
+        for (start, name, expected) in [
+            (&full, "DSCF0102.JPG", Ok(())), (&full, "DSCF0200.RAF", Err(SaveError::NameTaken)), (&closed, "DSCF0102.JPG", Err(SaveError::FolderFull)),
+        ] {
+            let mut card = start.clone();
+            assert_eq!(PictureWriter::new().check(&mut Medium::new(&mut card, None), CARD, layout, FOLDER, name), expected, "{kind:?} {name}");
+            assert!(card == *start);
+        }
     }
 }

@@ -25,8 +25,12 @@ fn write_name(value: &str, units: &mut [u16]) -> Result<usize, CatalogError> {
 }
 impl EntryName {
     pub fn parse(value: &str) -> Result<Self, CatalogError> {
-        let mut name = Self { units: [0;255], length: 0 };
-        name.length = write_name(value, &mut name.units)? as u8; Ok(name)
+        let mut name = Self::EMPTY; name.set(value)?; Ok(name)
+    }
+    pub const EMPTY: Self = Self { units: [0;255], length: 0 };
+    /// An error leaves a name that is not `value`.
+    pub fn set(&mut self, value: &str) -> Result<(), CatalogError> {
+        self.units.fill(0); self.length = 0; self.length = write_name(value, &mut self.units)? as u8; Ok(())
     }
     pub fn units(&self) -> &[u16] { &self.units[..usize::from(self.length)] }
     /// The name in capitals as 8.3, padded with spaces, if it fits.
@@ -251,6 +255,10 @@ fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&m
     }
 }
 
+/// What a search for a name needs. A small task's stack cannot hold it.
+pub struct NameSearch { entry:Entry, short:EntryName }
+impl NameSearch { pub const fn new()->Self {Self {entry:Entry::EMPTY,short:EntryName::EMPTY}} pub fn entry(&mut self)->&mut Entry {&mut self.entry} }
+impl Default for NameSearch { fn default()->Self {Self::new()} }
 pub enum Folder<'a> { Path(&'a MediaPath), Entry(&'a Entry) }
 pub struct Catalog<'a,I:SectorIo> { io:&'a mut I,layout:Layout,drive:Drive }
 impl<'a,I:SectorIo> Catalog<'a,I> {
@@ -259,8 +267,11 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
     }
     pub fn current_drive(&self)->Drive {self.drive}
     fn directory(&mut self,path:&MediaPath,damaged:&mut Damaged<'_>)->Result<Cursor,CatalogError> {
+        self.directory_with(path,damaged,&mut {Entry::EMPTY})
+    }
+    fn directory_with(&mut self,path:&MediaPath,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<Cursor,CatalogError> {
         if path.drive!=self.drive {return Err(CatalogError::WrongDrive);}
-        let mut entry=Entry::EMPTY;self.descend(path.units(),damaged,&mut entry)
+        self.descend(path.units(),damaged,entry)
     }
     /// The directory `units` names. `entry` is overwritten.
     fn descend(&mut self,units:&[u16],damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<Cursor,CatalogError> {
@@ -389,30 +400,29 @@ impl<I:SectorIo> Catalog<'_,I> {
         }
     }
     /// Whether an entry holds `name` as its long name or as the 8.3 name beside it.
-    fn taken(&mut self,mut directory:Cursor,name:&EntryName)->Result<bool,CatalogError> {
-        let mut entry=Entry::EMPTY;let mut short=EntryName {units:[0;255],length:0};
-        while next_entry(self.io,&self.layout,&mut directory,&mut Damaged::Refuse,&mut entry)? {
+    fn taken(&mut self,mut directory:Cursor,name:&EntryName,NameSearch {entry,short}:&mut NameSearch)->Result<bool,CatalogError> {
+        while next_entry(self.io,&self.layout,&mut directory,&mut Damaged::Refuse,entry)? {
             if same_name(entry.name.units(),name.units()) {return Ok(true);}
             if entry.long_count!=0 {
-                let mut raw=[0;32];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut raw)?;short_name(&raw,&mut short);
+                let mut raw=[0;32];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut raw)?;short_name(&raw,short);
                 if same_name(short.units(),name.units()) {return Ok(true);}
             }
         } Ok(false)
     }
-    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName)->Result<bool,CatalogError> {
-        let directory=self.directory(folder,&mut Damaged::Refuse)?;self.taken(directory,name)
+    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName,search:&mut NameSearch)->Result<bool,CatalogError> {
+        let directory=self.directory_with(folder,&mut Damaged::Refuse,&mut search.entry)?;self.taken(directory,name,search)
     }
     /// The next free place for a plain 8.3 name in a FAT folder. `None` if the folder has to grow for it.
-    pub fn free_entry(&mut self,folder:&MediaPath)->Result<Option<EntryLocation>,CatalogError> {
+    pub fn free_entry(&mut self,folder:&MediaPath,entry:&mut Entry)->Result<Option<EntryLocation>,CatalogError> {
         if self.layout.kind==FatKind::ExFat {return Err(CatalogError::InvalidLayout);}
-        let mut position=self.directory(folder,&mut Damaged::Refuse)?;
+        let mut position=self.directory_with(folder,&mut Damaged::Refuse,entry)?;
         while let Some((raw,at))=position.raw(self.io,&self.layout)? {if matches!(raw[0],0|0xe5) {return Ok(Some(at));}}
         Ok(None)
     }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
         let directory=self.directory(parent,&mut Damaged::Refuse)?;
-        if self.taken(directory,&name)? {return Err(CatalogError::AlreadyExists);}
+        if self.taken(directory,&name,&mut NameSearch::new())? {return Err(CatalogError::AlreadyExists);}
         let exfat=self.layout.kind==FatKind::ExFat;
         let plain=name.plain_short();
         let count=if exfat {2+name.units().len().div_ceil(15)}else if plain.is_some() {1}else{1+name.units().len().div_ceil(13)};

@@ -171,6 +171,11 @@ impl Kept {
         kept.entries.retain(|(entry, _)| *entry != cluster);
         kept
     }
+    pub(crate) fn without_data(&self, layout: &Layout, cluster: u32) -> Self {
+        let mut kept = self.clone();
+        kept.data.retain(|(at, _)| *at != cluster_sector(layout, Cluster(cluster)).unwrap().0 as usize * SECTOR);
+        kept
+    }
 }
 pub(crate) fn kept(card: &[u8], layout: &Layout) -> Kept {
     let entries: Vec<_> = (2..layout.clusters + 2).map(|cluster| (cluster, entry(card, layout, TableCopy::First, cluster))).filter(|(_, value)| *value != 0).collect();

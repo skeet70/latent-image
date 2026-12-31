@@ -1,4 +1,4 @@
-//! Read-only sector access to a card, with one held sector.
+//! Sector access to a card, with one held sector.
 
 use crate::filesystem_format::{FormatError, Sector, SectorCount};
 use crate::filesystem_sector::SectorIo;
@@ -22,9 +22,12 @@ impl Default for Page {
 pub trait CardTransfer {
     /// Fills `output` from consecutive sectors.
     fn transfer(&mut self, first: Sector, output: &mut [u8]) -> Result<(), FormatError>;
+    fn store(&mut self, _first: Sector, _bytes: &[u8]) -> Result<(), FormatError> {
+        Err(FormatError::WriteProtected)
+    }
 }
 
-/// The held sector goes stale when anything writes the card, so a `CardSectors` lives no longer than one operation.
+/// The held sector goes stale when anything else writes the card, so a `CardSectors` lives no longer than one operation.
 pub struct CardSectors<'page, T> {
     card: T,
     capacity: SectorCount,
@@ -54,8 +57,10 @@ impl<T: CardTransfer> SectorIo for CardSectors<'_, T> {
     fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
         self.read_run(sector, output)
     }
-    fn write(&mut self, _: Sector, _: &[u8]) -> Result<(), FormatError> {
-        Err(FormatError::WriteProtected)
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        self.held = None;
+        self.within(sector, bytes.len())?;
+        self.card.store(sector, bytes)
     }
     fn flush(&mut self) -> Result<(), FormatError> {
         Ok(())
