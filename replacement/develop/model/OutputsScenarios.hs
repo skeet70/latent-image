@@ -4,9 +4,9 @@ import Data.Bits ((.&.), (.|.), shiftR)
 import qualified Data.ByteString as B
 import Data.List (nub)
 import qualified BuffersScenarios as Buffers
-import qualified ImagePlanesScenarios as ImagePlanes
 import DiagnosticLoggingScenarios (traceDisabledInitial, textDisabledInitial)
 import qualified DiagnosticLoggingScenarios as Diagnostics
+import EndpointLowering (lowerRtos)
 import Data.Word (Word32)
 import qualified Emulation.NativeObservation as N
 import PipelineModel
@@ -29,7 +29,7 @@ outputsScenarios image resolve = invalidCases ++ disabledCases ++ plannedCases +
   make address name args initial final result calls =
     let entry = publication address
         Address admittedEntry = resolve entry
-     in admittedEntry `seq` StageScenario (StageCaseName name) entry args (base ++ disabledDiagnostics ++ endpointInitial calls ++ initial) final result [] (concatMap externalEffects calls)
+     in admittedEntry `seq` lowerRtos $ StageScenario (StageCaseName name) entry args (base ++ disabledDiagnostics ++ endpointInitial calls ++ initial) final result [] (concatMap externalEffects calls)
   disabledDiagnostics = traceDisabledInitial ++ textDisabledInitial
   endpointInitial calls =
     Buffers.objectLookupInitial (state+0x7c) 7 0 (nub [(register N.R1 (callInputs effect),register N.R2 (callInputs effect),register N.R0 (callOutputs effect),descriptorPlane) | effect <- calls,callAddress effect == Address 0xe44dbc]) ++
@@ -39,8 +39,6 @@ outputsScenarios image resolve = invalidCases ++ disabledCases ++ plannedCases +
   externalEffects effect
     | callAddress effect `elem` map Address [0xeb0cbc,0xeb0ccc,0x726658,0x69f8fc] = []
     | callAddress effect == Address 0xe44dbc = Buffers.criticalCalls
-    | callAddress effect == Address 0x723cb8 = ImagePlanes.currentTaskCalls (register N.R0 (callOutputs effect))
-    | callAddress effect == Address 0x724638 = ImagePlanes.signalCurrentCalls 0x123 (register N.R0 (callOutputs effect))
     | otherwise = [effect]
   planFor operation = findPlan 0
    where

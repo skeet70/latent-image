@@ -13,6 +13,9 @@ extern "C" {
     fn exif_fill(destination: u32, value: u32, length: u32);
 }
 
+/// The word that holds the media context's address.
+const NUMBERING_CONTEXT: u32 = 0x910204;
+
 type RuleCallback = extern "C" fn(u32, u32, u32, u32, u32);
 
 struct Stock;
@@ -230,7 +233,19 @@ pub extern "C" fn xm1_exif_cb_image_records(source: u32, _: u32, cursor: u32, _:
     callback::image_records(&mut Stock, source, cursor, entry)
 }
 
+/// The file machine's call when a name is taken; the numbering image has no room for it.
+#[no_mangle]
+pub extern "C" fn xm1_exif_number_taken(path: u32) {
+    let context = Stock.r32(NUMBERING_CONTEXT);
+    crate::taken::number_taken(context, path, |address| Stock.r8(address), |address, value| Stock.w16(address, value))
+}
+
+unsafe extern "C" {
+    /// Defined nowhere: the link fails while any panic of this image is reachable.
+    fn xm1_no_panic_is_reachable() -> !;
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+    unsafe { xm1_no_panic_is_reachable() }
 }

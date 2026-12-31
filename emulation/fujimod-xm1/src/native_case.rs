@@ -71,6 +71,9 @@
 //! read and reloads, and the stores of another bus master are applied at declared wraps. Those stores appear in no
 //! log.
 //!
+//! A plain rw data region of any case may declare a reset: once its first word lacks a bit of the declared mask, the
+//! mask reads as set again after the declared number of further reads. That number is a case input, not a measured time.
+//!
 //! # Cache admission prerequisite
 //!
 //! A kernel case that declares cache registers is served, by conditional CP15 words
@@ -498,7 +501,26 @@ struct Region {
     /// The case's region id, carried only by an access-coverage wire.
     id: Option<Box<str>>,
     timer: Option<Timer>,
+    reset: Option<Reset>,
     initial: Box<[u8]>,
+}
+
+/// A region whose first word sets `mask` again by itself: `pending` reads find it lacking, the next finds it whole.
+#[derive(Clone, Copy, Debug)]
+struct Reset {
+    mask: u32,
+    pending: u32,
+}
+
+impl Reset {
+    /// `MASK PENDING`, in hexadecimal and decimal.
+    fn parse(tokens: &mut Tokens<'_>) -> Result<Self, WireError> {
+        let mask = tokens.word()?;
+        if mask == 0 {
+            return Err(WireError("a reset's mask must be nonzero"));
+        }
+        Ok(Self { mask, pending: tokens.count(MAX_INSTRUCTIONS)? })
+    }
 }
 
 /// A region whose first word counts up: each guest read of it returns the previous value plus `step`, less `reload` at
@@ -1386,7 +1408,18 @@ fn parse_case(
         {
             return Err(WireError("a timer is a plain, word-aligned r or rw region of a kernel case"));
         }
-        let region = Region { span, permission, views, id, timer, initial: Box::default() };
+        let reset = if tokens.peek() == Some(b"r") {
+            tokens.next()?;
+            Some(Reset::parse(&mut tokens)?)
+        } else {
+            None
+        };
+        if reset.is_some()
+            && (timer.is_some() || permission != Permission::ReadWrite || views != Views::Plain || base % 4 != 0 || bytes % 4 != 0)
+        {
+            return Err(WireError("a reset is a plain, word-aligned rw region without a timer"));
+        }
+        let region = Region { span, permission, views, id, timer, reset, initial: Box::default() };
         let executable_end = region.alias().unwrap_or(span).end();
         if permission == Permission::ReadExecute && executable_end > EXECUTABLE_END {
             return Err(WireError("executable region must end by 0x7ffffffc"));
@@ -2487,6 +2520,10 @@ impl VfpMove {
             let words = if double { 2 * registers } else { registers };
             return (registers != 0 && first + registers <= bank).then_some(Self::Memory(Transfer { words, need }));
         }
+        // VMOV Sd, Sm and Dd, Dm with D/M clear: cond 1110 1D11 0000 Vd 101x 01M0 Vm.
+        if word & 0x0fbf_0ed0 == 0x0eb0_0a40 {
+            return (!double || word & (1 << 22 | 1 << 5) == 0).then_some(Self::Core);
+        }
         // VMOV Rt <-> Sn: cond 1110 000o Vn Rt 1010 N001 0000.
         // VMOV.32 Rt <-> Dn[x] with D/N clear: cond 1110 00xo Vn Rt 1011 0001 0000.
         let core = word & 0x0fe0_0f7f == 0x0e00_0a10 || word & 0x0fc0_0fff == 0x0e00_0b10;
@@ -2648,6 +2685,8 @@ struct State {
     snapshots: Vec<StubSnapshot>,
     /// How often each region's timer has wrapped.
     timer_wraps: Vec<u32>,
+    /// How many reads have found each region's reset pending.
+    reset_reads: Vec<u32>,
 }
 
 impl State {
@@ -2691,6 +2730,7 @@ impl State {
             },
             vfp_touched: false,
             timer_wraps: vec![0; case.regions.len()],
+            reset_reads: vec![0; case.regions.len()],
         }
     }
 
@@ -3242,6 +3282,7 @@ impl State {
         }
         if need == Need::Read {
             self.advance_timer(cpu, case, address)?;
+            self.advance_reset(cpu, case, address)?;
         }
         if self.entered == 0 {
             return Ok(());
@@ -3278,6 +3319,30 @@ impl State {
             }
         }
         cpu.write_memory(address, &count.to_le_bytes())?;
+        Ok(())
+    }
+
+    /// Ends the pending reset whose word is at `address`, before the read that finds it over completes.
+    fn advance_reset(&mut self, cpu: &dyn Cpu, case: &Case, address: u64) -> Result<(), Step> {
+        let Some((index, reset)) = case
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| u64::from(region.span.base) == address)
+            .find_map(|(index, region)| Some((index, region.reset?)))
+        else {
+            return Ok(());
+        };
+        let word = read_word(cpu, address)?;
+        if word & reset.mask == reset.mask {
+            return Ok(());
+        }
+        if self.reset_reads[index] < reset.pending {
+            self.reset_reads[index] += 1;
+            return Ok(());
+        }
+        self.reset_reads[index] = 0;
+        cpu.write_memory(address, &(word | reset.mask).to_le_bytes())?;
         Ok(())
     }
 

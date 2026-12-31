@@ -16,8 +16,10 @@ extern "C" {
     fn sfm_delete(callback: u32, path: u32) -> u32;
     fn sfm_report(class: u32, code: u32);
     fn sfm_prepare_name(name: u32, flags: u32, prefix: u32) -> u32;
+    fn sfm_number_taken(name: u32);
     fn sfm_set_prefix_mode(mode: u32);
     fn sfm_property(key: u32) -> u32;
+    fn sfm_same_string(first: u32, second: u32) -> u32;
     fn sfm_copy_string(destination: u32, source: u32) -> u32;
     fn sfm_append_string(destination: u32, source: u32) -> u32;
     fn sfm_copy_memory(destination: u32, source: u32, length: u32) -> u32;
@@ -127,17 +129,26 @@ impl Guest for Stock {
     fn report(&mut self, fault: Fault) {
         unsafe { sfm_report(REPORT_CLASS, fault as u32) }
     }
-    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 5]>) {
+    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 4]>) -> u32 {
         match prefix {
-            Some(text) => unsafe { sfm_prepare_name(name, 0, text.as_ptr() as usize as u32) },
+            Some(text) => {
+                let terminated = [u32::from_le_bytes(text), 0];
+                unsafe { sfm_prepare_name(name, 0, terminated.as_ptr() as usize as u32) }
+            }
             None => unsafe { sfm_prepare_name(name, 0, 0) },
-        };
+        }
+    }
+    fn number_taken(&mut self, name: u32) {
+        unsafe { sfm_number_taken(name) }
     }
     fn set_prefix_mode(&mut self, mode: u32) {
         unsafe { sfm_set_prefix_mode(mode) }
     }
     fn property(&mut self, key: u32) -> u8 {
         unsafe { sfm_property(key) as u8 }
+    }
+    fn same_string(&self, first: u32, second: u32) -> bool {
+        unsafe { sfm_same_string(first, second) != 0 }
     }
     fn copy_string(&mut self, destination: u32, source: u32) {
         unsafe { sfm_copy_string(destination, source) };
@@ -247,7 +258,12 @@ handlers!(
     deleted_after_cancel,
 );
 
+unsafe extern "C" {
+    /// Defined nowhere: the link fails while any panic of this image is reachable.
+    fn xm1_no_panic_is_reachable() -> !;
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+    unsafe { xm1_no_panic_is_reachable() }
 }

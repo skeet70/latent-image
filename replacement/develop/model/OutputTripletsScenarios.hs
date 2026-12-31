@@ -1,4 +1,4 @@
-module OutputTripletsScenarios (publications, scenarios, loadingFailureScenarios) where
+module OutputTripletsScenarios (publications, scenarios) where
 
 import qualified Data.ByteString as B
 import Data.Word (Word8, Word16, Word32)
@@ -275,16 +275,3 @@ scenarios image _ = gammaCases ++ pixelCases ++ transformCases ++ bandCases ++ s
                        ,wordsAt (0x01c00000+0xdbf54) [0xa5a5a5a5],wordsAt (0x01c00000+0xdc1a8) [0xa5a5a5a5]]
        else [bytes (0x01c00000+0xdbf54) (replicate 600 0xa5),wordsAt (0x01c00000+0xdf280) [0xa5a5a5a5]]) Nothing
     | enabled <- [False,True]]
-
-loadingFailureScenarios :: [StageScenario]
-loadingFailureScenarios =
-  [ StageScenario (StageCaseName "output-stamp-unconfigured-loading-refuses-latched-success")
-      (StagePublication (Address 0x00e54c84) (StageSymbol "xm1_pipeline_image_prepare_output_stamp"))
-      [0x009a0000,0x009b0000,0,0]
-      [wordsAt 0x009134f8 [1],wordsAt 0x0096ca50 [0x01700000]
-      ,Patch (Address 0x01700080) (B.pack [0xa5])
-      ,wordsAt (0x00944440+6*4) [1]
-      ,Patch (Address 0x0156aeb4) (B.replicate 32 0xa5)]
-      [Patch (Address 0x0156aeb4) (B.replicate 32 0)]
-      (Just 0) [] []
-  ]

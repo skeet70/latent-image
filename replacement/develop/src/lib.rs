@@ -7,6 +7,11 @@ pub mod framework;
 pub mod permit;
 mod pipeline;
 
+use pipeline::device_reset::copies_are_complete;
+use pipeline::picture_order_stock::picture_of;
+use pipeline::picture_report_stock::{file_saved, save_failed, SavedFile};
+use pipeline::shared::Address32;
+
 #[derive(Clone, Copy)]
 struct Context(*mut u8);
 
@@ -195,7 +200,7 @@ unsafe fn save_step(context: Context, kind: SaveRequest, status_out: *mut i32) -
     if numbering & 1 != 0 || storage == 7 || unsafe { xm1_develop_loadtest_setting() } == 0xa8 {
         return unsafe { complete_save(context, plan, true, status_out) };
     }
-    let saved = if unsafe { context.frame_word(0x27c8) } == 0 {
+    let saved = if unsafe { context.frame_word(0x27c8) } == 0 || !copies_are_complete() {
         status = 2;
         0
     } else {
@@ -206,6 +211,12 @@ unsafe fn save_step(context: Context, kind: SaveRequest, status_out: *mut i32) -
         || (kind != SaveRequest::Raw && unsafe { context.frame_word(0x4a8) } != 0)
         || unsafe { context.frame_word(0x578) } != 2;
     if trace { unsafe { xm1_pipeline_image_trace_end(0x06000000); develop_trace_event(1, 0x61); } }
+    let picture = unsafe { picture_of(Address32(context.frame() as u32)) };
+    if saved == 1 && status == 0 {
+        unsafe { file_saved(picture, SavedFile::of_operation(context.kind().0)) };
+    } else {
+        unsafe { save_failed(picture, status) };
+    }
     if status != 0 {
         unsafe { framework::xm1_develop_store(context.0, read_volatile((plan as *const u32).add(4))); }
         return if status == 1 { 1 } else { 2 };

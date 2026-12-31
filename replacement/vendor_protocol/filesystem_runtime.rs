@@ -3,14 +3,8 @@
 
 use crate::filesystem_format::{Cluster, FatKind, FormatControl, FormatError, Formatter, Layout, MetadataStatus, Sector, VolumeDescriptor, WriteState};
 use crate::filesystem_exfat::ExfatTables;
+use crate::filesystem_sector::SectorIo;
 use crate::filesystem_service::{self, FilesystemService};
-
-pub trait SectorIo {
-    fn sector_bytes(&self) -> u16;
-    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError>;
-    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError>;
-    fn flush(&mut self) -> Result<(), FormatError>;
-}
 
 pub struct HostVolume<'a> { bytes: &'a mut [u8], sector_bytes: u16 }
 impl<'a> HostVolume<'a> {
@@ -63,6 +57,7 @@ pub fn format(io: &mut impl SectorIo, volume: &mut VolumeDescriptor, control: &F
     volume.write_state.0 |= 8;
     io.flush().map_err(|_| FormatError::Flush)?;
     let layout = Layout::select(volume)?;
+    let plan = layout.plan.ok_or(FormatError::Layout)?;
     if io.sector_bytes() != layout.sector_bytes || !matches!(layout.sector_bytes, 512 | 2048) {
         return Err(FormatError::InvalidGeometry);
     }
@@ -72,17 +67,17 @@ pub fn format(io: &mut impl SectorIo, volume: &mut VolumeDescriptor, control: &F
     }
     let mut buffer = [0; 2048];
     let bytes = usize::from(layout.sector_bytes);
-    let capacity = matches!(layout.formatter, Formatter::Capacity(_));
+    let capacity = matches!(plan.formatter, Formatter::Capacity(_));
     if capacity {
         let count = if layout.kind == FatKind::Fat32 {
             layout.data_start.0.wrapping_add(u32::from(layout.cluster_sectors))
         } else { layout.data_start.0 };
         zero(io, control, 0, count, &mut buffer)?;
     }
-    layout.partition_sector(volume, &mut buffer);
+    layout.partition_sector(plan, volume, &mut buffer);
     write(io, control, 0, &buffer[..bytes])?;
     if !capacity { zero(io, control, 1, layout.partition.0.wrapping_sub(1), &mut buffer)?; }
-    layout.boot_sector(volume, &mut buffer);
+    layout.boot_sector(plan.formatter, volume, &mut buffer);
     write(io, control, layout.partition.0, &buffer[..bytes])?;
     if layout.kind == FatKind::Fat32 {
         write(io, control, layout.partition.0.wrapping_add(6), &buffer[..bytes])?;
@@ -125,7 +120,7 @@ pub fn format(io: &mut impl SectorIo, volume: &mut VolumeDescriptor, control: &F
             if !capacity { zero(io, control, start.wrapping_add(1), layout.fat_sectors.0.wrapping_sub(1), &mut buffer)?; }
         }
         if !capacity {
-            let root_count = match layout.formatter {
+            let root_count = match plan.formatter {
                 Formatter::Tables(index) => u32::from(crate::filesystem_format::TABLE_ROOT_PAGES[usize::from(index)]),
                 Formatter::Small => 0x2000 / u32::from(layout.sector_bytes),
                 _ => u32::from(layout.root_entries) * 32 / u32::from(layout.sector_bytes),
