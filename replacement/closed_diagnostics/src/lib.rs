@@ -52,7 +52,6 @@ nothing! {
     xm1_closed_report_status ".entry.72835c"
     xm1_closed_initialize_trace ".entry.7284ec"
     xm1_closed_set_load_test ".entry.73ac2c"
-    xm1_closed_send_notification ".entry.ed1518"
     xm1_closed_storage_command ".entry.ed4abc"
     xm1_closed_watch_keys ".entry.ed4afc"
 }
