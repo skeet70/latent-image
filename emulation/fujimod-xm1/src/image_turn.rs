@@ -1,5 +1,5 @@
 //! A declared model of the block at `0xfff6f000`, which turns packed 4:2:2 pictures by quarter turns.
-//! The registers are those stock's driver at `0x68d86c..0x68de00` uses. The time, the completion bit and the
+//! The registers are those stock's driver at `0x68d86c..0x68de00` uses. The time and the
 //! chroma of a turned pair, which is its first pixel's, are choices.
 
 use fujimod_emulator::session::Session;
@@ -26,6 +26,8 @@ const STATUS: u64 = 0x1c;
 const ACKNOWLEDGE: u64 = 0x20;
 const ENABLE: u64 = 0x24;
 const IDLE: u32 = 0x1_0000;
+/// Stock takes bits 0, 1, 16 and 17 as errors at `0xda9a60` and enables this one.
+const DONE: u32 = 0x1000_0000;
 /// Stock's interrupt 36 in its table at `0x7c9124`.
 const LINE: u32 = 59;
 
@@ -109,7 +111,7 @@ impl ImageTurn {
         let mut picture = vec![0; 2 * request.width * request.height];
         cx.ram_read(request.source, &mut picture)?;
         cx.ram_write(request.target, &request.turn.picture(&picture, request.width, request.height))?;
-        *self.record.registers.entry(STATUS).or_default() |= 1;
+        *self.record.registers.entry(STATUS).or_default() |= DONE;
         cx.raise_irq(0, LINE)
     }
 

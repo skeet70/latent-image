@@ -4,7 +4,7 @@ use crate::application_nand::{Error as NandError, PhysicalBlock, PhysicalPage, T
 use crate::application_nand::physical::PhysicalNand;
 use crate::application_nand::memory::{HostConfiguration, ImageProvenance, MemoryNand};
 use super::filesystem_format::{FormatError, Sector};
-use super::filesystem_runtime::SectorIo;
+use super::filesystem_sector::SectorIo;
 
 const MAX_LOGICAL_BLOCKS: usize = 1000;
 const DEFAULT_SECTOR_BYTES: u16 = 512;

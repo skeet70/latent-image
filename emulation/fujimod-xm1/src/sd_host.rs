@@ -403,11 +403,11 @@ impl Registers {
     }
 }
 
-/// When a declared pull takes the card out: once this many write commands have ended, or in place of the first write command that
-/// touches a range of first sector and count.
+/// When a declared pull takes the card out: once this many write or read commands have ended, or in place of the first write or
+/// read command that touches a range of first sector and count.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum CardPull { AfterWrites(u32), AtWriteIn(u32, u32) }
+pub enum CardPull { AfterWrites(u32), AtWriteIn(u32, u32), AfterReads(u32), AtReadIn(u32, u32) }
 
 pub struct SdHost {
     options: Options,
@@ -433,6 +433,8 @@ pub struct SdHost {
     /// CMD18 commands accepted.
     reads: u64,
     pulled: bool,
+    /// Put back and not yet selected: the card leaves commands for a selected card unanswered. No checkpoint holds it.
+    returned: bool,
     failing: Option<Failing>,
     pull: Option<CardPull>,
     write_fault: Option<WriteFault>,
@@ -473,6 +475,7 @@ impl SdHost {
             faults: Vec::new(),
             reads: 0,
             pulled: false,
+            returned: false,
             failing: None,
             pull: None,
             write_fault: None,
@@ -482,8 +485,8 @@ impl SdHost {
 
     /// Takes the card out at `pull`. No checkpoint holds the declaration.
     pub fn pull(&mut self, pull: CardPull) -> Result<(), String> {
-        if self.pulled || !self.present()? || matches!(pull, CardPull::AfterWrites(0)) {
-            return Err("a card pull needs a card and a write".into());
+        if self.pulled || !self.present()? || matches!(pull, CardPull::AfterWrites(0) | CardPull::AfterReads(0)) {
+            return Err("a card pull needs a card and a command".into());
         }
         self.pull = Some(pull);
         Ok(())
@@ -497,6 +500,7 @@ impl SdHost {
             return Err("only a pulled card can be put back".into());
         }
         self.pulled = false;
+        self.returned = true;
         self.state = CardState::Idle;
         self.block_length = 512;
         self.bus_width = 1;
@@ -811,6 +815,11 @@ impl SdHost {
             return self.fail_after_latency(cx, COMMAND_TIMEOUT);
         }
         let argument = self.regs.word(8);
+        self.returned &= self.state != CardState::Transfer;
+        if self.returned && matches!(word >> 24 & 0x3f, 12 | 13 | 17 | 18 | 25) {
+            self.accept(word);
+            return self.fail_after_latency(cx, COMMAND_TIMEOUT);
+        }
         let mut request = self.plan(word, argument)?;
         let data = !matches!(request.data, Data::None);
         if data && self.regs.get(0x34) & 2 == 0
@@ -859,7 +868,8 @@ impl SdHost {
                 self.preflight_write(*first, &source)?;
             }
         }
-        if let (Some(CardPull::AtWriteIn(low, count)), Data::Sectors { first, count: sectors, write: true }) = (self.pull, &request.data)
+        if let (Some(CardPull::AtWriteIn(low, count)), Data::Sectors { first, count: sectors, write: true })
+            | (Some(CardPull::AtReadIn(low, count)), Data::Sectors { first, count: sectors, write: false }) = (self.pull, &request.data)
             && *first < low.saturating_add(count) && low < first.saturating_add(*sectors) {
             self.pull = None;
             self.pulled = true;
@@ -1031,7 +1041,8 @@ impl SdHost {
         if matches!(request.command, 18 | 25) {
             self.regs.set(6, 0);
         }
-        if let (Some(CardPull::AfterWrites(left)), Data::Sectors { write: true, .. }) = (&mut self.pull, &request.data) {
+        if let (Some(CardPull::AfterWrites(left)), Data::Sectors { write: true, .. })
+            | (Some(CardPull::AfterReads(left)), Data::Sectors { write: false, .. }) = (&mut self.pull, &request.data) {
             *left -= 1;
             if *left == 0 {
                 self.pull = None;
@@ -1819,6 +1830,22 @@ mod tests {
             assert_eq!(rig.command(word, 0), 0x8000);
         }
         assert_eq!(rig.read(0x24, 4) & 1 << 16, 0);
+    }
+
+    #[test]
+    fn a_declared_pull_loses_the_card_after_a_read_or_in_place_of_one() {
+        for (pull, first) in [(CardPull::AfterReads(1), 3), (CardPull::AtReadIn(4, 2), 0x8000)] {
+            let mut rig = Rig::selected();
+            rig.host.pull(pull).unwrap();
+            assert_eq!(rig.read_sector(), first);
+            assert!(rig.host.pulled() && !rig.host.pull_pending());
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.read_sector(), 0x8000);
+            rig.host.push_back().unwrap();
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.read_sector(), 0x8000);
+            assert_eq!(rig.read(0x32, 2), 1);
+        }
     }
 
     #[test]

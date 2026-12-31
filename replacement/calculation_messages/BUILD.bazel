@@ -1,0 +1,60 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = ["src/flicker.rs", "src/floor.rs", "src/stock.rs", "src/tests.rs"]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_calculation_messages",
+    data = _MODULES,
+    rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+    out = "arm/libxm1_calculation_messages.rlib",
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_calculation_messages",
+    data = _MODULES,
+)
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "in_place.rs",
+    crate_name = "xm1_calculation_messages_in_place",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_calculation_messages": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+[
+    xm1_rust_elf(
+        name = name + "-image",
+        rust_staticlib = ":in-place-rust",
+        entry = entry,
+        link_script = name + ".ld",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_map = True,
+    )
+    for name, entry in [
+        ("flicker", "xm1_flicker_message"),
+        ("floor", "xm1_capture_floor_message"),
+    ]
+]
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "*.ld", "*.tsv"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

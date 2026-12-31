@@ -20,7 +20,7 @@ Consequence for phase 1 (embassy executor inside a stock task, stock vectors ret
 
 **Byte-read.** Loader A `0x40020-0x40084` (B `0xd0020-0xd0084`) stores the seven handler words of a literal table into vector-base `+0x24..+0x3c`. The vector base is 0 when `0x427b8` returns 0 (CP14 identity `0x4003`) and `0xffff0000` otherwise (literal `0x400dc`). Handlers: undefined `0x40100`, SVC `0x401b4`, prefetch abort `0x40128`, data abort `0x40148`, reserved `0x40168`, IRQ `0x40204`, FIQ `0x40184` (B: the same at `0xd0xxx`). The loader writes only the literal slots; the instruction words at `+0x00..+0x1c` come from earlier boot stages and are not re-read here.
 
-The FIQ handler saves the frame and calls `0x40d70`, which calls the hook word `0x4004f110` if nonzero. No controller register is touched on the FIQ path, and the slot define path and both loader-internal registrations write 0 into the `+0x60` bit (section 4.3), so no stock source is shown to route to FIQ.
+The FIQ handler saves the frame and calls `0x40d70`, which calls the hook word `0x4004f110` if nonzero. No controller register is touched on the FIQ path, and the slot define path and both loader-internal registrations write 0 into the `+0x60` bit (section 4.3), so the loaders route no source to FIQ. Stock's suspend does set the bit for lines 122 to 124 of core 0's bank (`0xec7c60`: `0x1c000000` to `0xfffb306c`) and enables them (`0xec7c64`) before `wfi`; FIQ stays masked on that path.
 
 ## 3. IRQ entry and exit (`0x40204`, B `0xd0204`)
 

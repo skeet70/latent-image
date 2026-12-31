@@ -626,6 +626,16 @@ impl Machine {
         }
     }
 
+    /// Releases Fn and the sub-command dial, which the scenario's input levels hold from reset: the boot ROM's card
+    /// route needs both, and stock ignores every dial step while the dial is pushed.
+    pub fn release_boot_keys(&mut self) -> Result<(), String> {
+        let gpio = &self.document.gpio.0;
+        for key in [self.document.firmware.dial_push(&self.session)?, self.document.firmware.fn_key(&self.session)?] {
+            self.session.gpio(gpio, key.port, key.pin, !key.pressed_high)?;
+        }
+        Ok(())
+    }
+
     pub fn dial_push(&mut self, pulse: KeyPulse) -> Result<Latch, String> {
         self.require_running()?;
         let key = self.document.firmware.dial_push(&self.session)?;

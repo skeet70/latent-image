@@ -444,26 +444,36 @@ The task-99 control modules implement the six-state opcode dispatcher, initializ
 
 [`develop/`](develop/) holds the develop transaction framework, the image, sensor, processing, output, metadata and font pipeline stages, and the portable calibration and font cores other units mount. `//replacement/develop:develop-candidate` links the whole unit for ARM with no duplicate or undefined symbol. `//replacement/develop:portable-cores-tests` executes the calibration and font cores, including the shaping capacity and classification boundaries; `//replacement/develop:model-catalogue-test` keeps every `model/*.hs` module named by the stage catalogue.
 
-`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME LIMIT` runs one stage natively, each case first on stock's functions and then on ours from the same inputs.
+`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME SELECTION` runs one stage natively, each case first on stock's functions and then on ours from the same inputs. SELECTION is a number of cases or a list of case ids.
+
+**Two kinds of run.** First a script answers every service the case names. A case that cannot run this way runs again composed: both sides execute their own callees, and only the kernel, cache maintenance, interrupt masks and callbacks are stubs, which log their arguments. Device registers then hold what was written, and six device resets answer at the first read, in a second run at the fourth. These two numbers are inputs, not measured times.
 
 **What a case maps:** the stock functions its entry reaches by direct branch, then whatever its own run asks for: a called stock function, a page of a stock image it reads or writes, or a page of RAM. A page of RAM that the case does not declare starts as zero and is listed under `assumed_zero_pages`. Stock bytes come from the pinned loader A, image 4, image 5 and plain image, function sizes from the decomp index at x70view `55436fc85c0560dd252b0410af6f2427fe198cd3`; `develop-qualification` checks the digest of each.
 
-**What it refuses:** any access to a device register the case does not declare, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
+**What it refuses:** in the scripted run, any access to a device register the case does not declare; in both, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
 
 | Verdict | Meaning |
 | --- | --- |
 | `passed` | stock and ours leave the same memory, result and service calls, meet the expected values and write in the same order |
 | `passed-write-order-differs`, `passed-write-log-truncated` | the same, but the order of writes differs, or the log of 4,096 accesses is too short to tell |
 | `equal-against-expectation` | stock and ours agree, and the expected value in the case does not |
+| `equal-composed` | equal in the composed run: memory, result, stub calls, and the order of device writes where the log is complete |
 | `different` | stock and ours disagree |
 | `intentional-difference` | a declared difference, with its issue |
 | `not-run`, `not-generated` | one side did not return, or the case could not be built |
 
 An address of one of our functions counts as equal to the stock function it replaces, and two addresses in the private stack count as equal.
 
-**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,405 are equal to stock, 5,147 of them `passed`; 8 are declared differences, 31 are different, 612 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
+**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,736 are equal to stock, 5,281 of them `passed` and 185 `equal-composed`; 8 are declared differences, 34 are different, 278 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
 
-The 31 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs and 9 pointers to a table or function without a published pair.
+The 34 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs, 10 pointers to a table or function without a published pair, and one crop interrupt case in two stages where ours takes one more critical pair. Of the 278, 204 are font cases.
+
+| Step stage | Cases | Scripted | Composed | Different | Not run | Not built |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `outputs` | 85 | 46 | 39 | 0 | 0 | 0 |
+| `processing` | 128 | 74 | 51 | 0 | 3 | 0 |
+| `transforms` | 71 | 14 | 30 | 1 | 24 | 2 |
+| `preparation` | 86 | 59 | 16 | 0 | 11 | 0 |
 
 ```sh
 devenv shell -- host-build build //replacement/develop:develop-qualification //replacement/develop:develop-candidate //emulation:native-runner //emulation:emulator-slot
@@ -498,6 +508,8 @@ Scope: Host-only X-M1 1.50. Native Cortex-R5F runs of 0x011db098 over captures w
 ## Save file machine
 
 [`save_file_machine/`](save_file_machine/) owns the overlay-46 machine that carries a save from the facade's `0x2b01` to the closed file and the completion `0x00e4e5dc` ([contract](../reports/save-file-machine.md)): the 29 stock functions of `[0x011d5090,0x011d5df8)`, with the registry record `0x014ddbfc`, the scatter-list writes, the cancel and error paths, the naming and the output mode. It shares the overlay-46 carrier with the Exif writer: `save-file-machine.ld` links a four-byte `sfm_entry_<name>` veneer at the seven called entries and the five callbacks the machine hands to the file service, keeps the dispatcher's event table, extension strings and state table at `0x011d5d44`, and packs the Rust handlers, state lists and bodies into the rest of the extent. `//replacement/save_file_machine:host-tests` runs the crate's tests.
+
+It departs from stock in three places. An open that ends with status 10, a name that is on the card, counts that number as used (`0x011cecb4`, linked in the Exif writer's extent) and opens the next name in the same request. The saved path at `0x014ddba8` is written when a file has been created, not when it has closed, and is emptied when the next request starts, except for an append to that same file. A cancel deletes only that path, and reports event `0x172` when it is empty. A name that numbering cannot supply fails the save before an open. The suite derives the owned expectation from the stock run by these rules (`ownedExpectation`).
 
 `save-file-machine-suite RUNNER LOADER_A IMAGE4 IMAGE5 PLAIN OWNED_ELF EXIF_ELF OUTPUT CONTROL=ELF ...` maps overlay 46 as stock, or with the Exif writer ELF over its extents and the machine ELF (owned or a control) over the machine's. A driver initialises the stock registries of workers 1 and 2 (`0x6e2390`), calls the entries and the result callbacks the way the facade and the media task do, and after every call drains the queue the stock post `0x6e2b80` fills through a stub of the kernel send, dispatching each message through the stock `0x6e2aa0`. The file-service posters, event report, DCF name, prefix mode, property byte, kernel task and flag services are logging stubs; `strcpy`, `strcat`, `memcpy` and `memset` run from their stock bytes behind a recorder, and the completion is stock image-5 `0x00e4e5dc`. The stock role's final memory, ordered log and results are the expectation; the suite folds the stock reports' branch bitmaps over the 29 functions and fails on any direction neither reached nor listed in `unreachableDirections` (`Replacement/SaveFileMachine/Cases.hs`, empty).
 
@@ -879,6 +891,20 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `bazel run //emulation:startup-oracle -- PARENT_FFBOOT IMAGE4 WRAPPERS_ELF START_ELF OUTPUT_JSON` compares both links with stock, call by call, with the kernel slots stubbed. No delay may be shorter than stock's, for device reads that cost 0 to 1.5 timer counts. The report lists single-word faults the rows do not catch.
 
+`replacement/calculation_messages` owns two messages of stock's calculation task (44). `:flicker-image` is `0x3c0c`, the mains flicker detector of every live frame, with its state's start-up; `:floor-image` is `0x3c0e`, a capture's third calculation. Each is linked over the stock code it replaces, with branches at stock's entries. The detector keeps stock's state layout at `0x16d5554`. It leaves out two modes that configuration byte `0x11400` turns on, the on-screen text (bit 1) and the comparison of half-words (bit 2), whose half-words stock never fills.
+
+`stage-root-telemetry cold-flicker-detector` and `cold-capture-floor` place one link each over an image whose receipts name the given Root link. `check-shared-state --whole` runs with `flicker-shared-state.tsv` and `--retired 0xf7e624-0xf7fb04`, or with `floor-shared-state.tsv`, `--retired 0xf4977c-0xf497d0` and `--retired 0xfb1ee4-0xfb236c`.
+
+`replacement/frame_measurement` owns messages 0x3d00 (a live frame's brightness and levels), 0x3d01 (the exposure it asks for next) and 0x3d02 (its white balance), which core 1's Task 45 receives. `:measurement-image`, `:evaluation-image` and `:balance-image` each replace the message's stock body. State, planes and answers keep stock's layout for the focus code. Everything another message also calls stays stock's.
+
+`bazel run //emulation:message-replay -- 3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`. `@STOP` compares 0x3d01 only up to that address.
+
+`message-replay inputs 3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
+
+`stage-root-telemetry cold-frame-measurement`, `cold-frame-evaluation` and `cold-frame-balance` refuse a parent without KD3b, by the marks of domain B's pages. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, `evaluation-shared-state.tsv` and `--retired 0xf7aa88-0xf7e364`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
+
+`bazel run //emulation:calculation-oracle -- PARENT_FFBOOT IMAGE5 FLICKER_ELF FLOOR_ELF OUTPUT_JSON` compares both with stock, message by message: streams of frames under changing light, settings and requests, then single captures. It compares the callback's arguments, stock's state, the cache clean and the trace, refuses stores outside them, and lists single-word faults the messages do not catch.
+
 Apply `//replacement/fixed_image:check-fixed-image` to the ELF and body with `replacement/time_services/image-allowlist.json`, naming each exercised entry and its owned stack budget. This accounts for direct owned calls only; indirect callbacks and retained callees need their own headroom accounting. `//replacement/time_services:mutants ELF FUNCTION[,FUNCTION...] SEED COUNT OUTPUT_DIRECTORY` samples the shared mutation generator's eligible conditional branches and stores across the named linked functions; `mutants site ELF ADDRESS OUTPUT_DIRECTORY` emits one eligible site. Each variant emits the mutated ELF, fixed body and a seed-bound receipt. Stage its body with the unchanged symbols and publications before running its matching full-system scenario, and require a fetch at the mutated site rather than merely somewhere in the owned image.
 
 Exception analysis uses a conservative 2,048-byte budget at `0x70001800..0x70002000`, below the source-initialized IRQ top (`E-PEER-ENTRY-FRAME-HANDOFF-SOURCE-150`). This is an analysis budget, not a hardware guard or a recovered allocation boundary. Nested attach and notify demand adds their direct bounds; the run-derived record reports root margins and observed SPs. Startup hits without a current task are classified separately from TCM exception stacks. Retained callee and callback demand remains observed rather than statically bounded.
@@ -985,6 +1011,19 @@ The `handles` controls are `sequence_wrap`, `skip_allocated`, `no_free_slot_adva
 The shared divide `0x4d978` is traced only at the component's own `bl 0x4d978` sites: in stock those in the retired extents of image 4, in owned those in the `--body` bytes loaded at the origin of `OWNED_FIXED`, each with a return site 4 bytes on. `compare` pairs them by order as the retained service `divide` and drops the enclosing function's returns the bridge records at those sites. It decodes `hits.jsonl` one line at a time and keeps only the component's events; `:observe-compare-tests` runs it under a 48 MiB heap on 85 MB of hits. Run it inside a native slot, for example `XM1_NATIVE_MEMORY_MAX=1G XM1_RUN_LABEL=file-service-observe-compare emulator-slot --native env GHCRTS=-M768m file-service-observe compare ...` with absolute paths.
 
 The full-system pair's stock role is the same one-bank image with only the file service stock: `//replacement/file_service:file-service-stage stock-role ELF PUBLICATIONS OUT` drops every publication word inside the retired regions `[0x7115a4,0x712890)`, `[0x715a58,0x715f0c)`, `[0x718a8c,0x71b9e8)` and `[0x71bc2c,0x721834)` from the bank's manifest, and `stage-fixed-image` stages that manifest. Whole-stock FWUP0002 is a secondary comparison: against it the bank also differs outside the file service, in register and stack leftovers of the owned kernel family, the pre-attach task order the bank's longer boot gives, and screens the instruction-budget route reaches at earlier board ticks.
+
+## Card reader
+
+`replacement/card_reader` reads files from FAT12, FAT16, FAT32 and exFAT cards with the file code in `vendor_protocol`. It mounts the first partition with a volume, or a card without partitions, and goes to the card through stock's volume read at `0x00700cd8`. It never writes. No image links it yet.
+
+`replacement/card_create` sits at the folder search inside stock's file open, `0x00701634`. Below `DCIM`, a create over a name the folder holds, in any spelling FAT or exFAT treat as equal, returns 21 and leaves the card as it was; `file_service` hands that on as status 10. No stage places it yet.
+
+`card-reader-suite RUNNER IMAGE4 CARDS PROBE_ELF OUTPUT CONTROL=ELF ...` mounts, searches and reads the synthetic cards that `card-fixtures CARDS` wrote, once with stock's mount `0x00705734`, directory searches `0x007044f4` and `0x00707644` and file read `0x00704c14`, and once with the owned reader. It passes when both roles give their expected outcome and every control fails a check. The report `card-reader.json` names the reason where the two differ by design:
+
+- Stock ignores an exFAT file's valid length and returns the card's old bytes behind it. The owned reader returns zeros.
+- Stock follows the table for a contiguous exFAT file whose table entries are not free. The owned reader follows the entry's flag.
+- Stock lists an exFAT entry set with a wrong checksum. The owned reader passes over it and counts it.
+- Stock refuses FAT32 on a card of 2 GiB or less.
 
 ## Playback machines
 
@@ -1197,6 +1236,24 @@ E-RTOS-KERNEL-POOLED-PLACEMENT-150: The pooled staged DAT f515ab74ae42ad5e31b381
 Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fixed bank, and full-system evidence uses guarded pooled images when the owned or composed role is selected. Startup uses the declared timer-arena correspondence, omits barriers from value comparison and checks the release store, dsb sy and reset_core_sync order separately.
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
+
+## The loaders' starts
+
+`replacement/loader_start` owns both loaders from the boot record's hand-over to the first dispatch, linked over the stock extents it replaces (`:loader-a` from `0x40020`, `:loader-b` from `0xd0020`). It reuses the start-up group's and the interrupt controller's sources, and writes KD4c's vector entries into the slots. Each link keeps these stock addresses: the header, the entry, the fault dispatcher, the tick handler, the two IRQ mask services, the core identity, the empty handler, both words the witness hooks (`+0xb58`, `+0xcf4`), and in loader B the task reset `0xd3d8c`, which KD3's code calls.
+
+Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1 may be sending, and enters `record_failure` at `0x6018`: code 6 for a missing core 1, code 7 once core 1 has counted a fault. If phase 1 leaves no Task 104, it enters at `0x601c`: code 8. Core 1 waits without a limit, reports nothing, and touches no device before core 0 releases it. The start page at `0x400a0600` (`src/page.rs`) holds the step each core began last.
+
+`stage-root-telemetry cold-loader-start` places the start, `record_failure` and `rtos_exception:vectors-a-started`, KD4c's entries without core 0's switch, and updates the file service. The parent needs `cold-vectors` in its lineage. The witness's hooks at `0x40b58` and `0x40cf4` stay.
+
+`bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
+
+## The kernel log and the mailbox services
+
+`replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.
+
+No code creates a mailbox. Send, receive and poll therefore answer as stock does for a missing one, and create halts with the panic unit `LoaderServices`. The delete accepts every number and stores nothing, because `0x724f08` calls it with the number of each task queue it deletes. Stock's delete also marks the event flag of the task before as missing.
+
+`bazel run //emulation:loader-services-oracle -- a|b PARENT_FFBOOT UNIT_ELF OUTPUT_JSON` makes each call on stock and on ours, over a parent whose loader is stock in these extents. It compares the registers, the bytes each call changes, the log hook's calls and the timer reads in order, and lists single-word faults no case notices.
 
 ## Playback decode observation
 

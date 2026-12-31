@@ -84,3 +84,14 @@ fn detect_script_run_writes_only_the_outputs_it_is_given() {
     };
     assert_eq!(length, 1);
 }
+
+#[test]
+fn a_device_that_stops_answering_stays_lost() {
+    let record = super::device_reset::ResetRecord::new();
+    let mut remaining = 4;
+    let slow = record.wait(|| { remaining -= 1; remaining == 0 });
+    assert_eq!(slow, super::device_reset::Reset::Ready);
+    assert_eq!(record.highest_polls.load(core::sync::atomic::Ordering::Relaxed), 4);
+    assert_eq!(record.wait(|| false), super::device_reset::Reset::Lost);
+    assert_eq!(record.wait(|| true), super::device_reset::Reset::Lost);
+}

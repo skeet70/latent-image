@@ -1,0 +1,27 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "next-name-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_next_name",
+    data = ["src/stock.rs", "//replacement/dcf_numbering:src/taken.rs"],
+    rustc_flags = ["-C", "overflow-checks=off"],
+)
+
+xm1_rust_elf(
+    name = "next-name-image",
+    rust_staticlib = ":next-name-rust",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_next_name_settle",
+    link_script = "next-name.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_next_name",
+    data = ["src/tests.rs"],
+)

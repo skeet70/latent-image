@@ -8,7 +8,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::Form;
 use crate::page::{self, code, core0, owner};
-#[cfg(any(xm1_witness_vectors, test, xm1_witness_host))]
+#[cfg(any(test, xm1_witness_host))]
 use xm1_trace_wire::vector_progress;
 
 /// Tick-timer wraps, one per 10 ms tick, before a wait on core 0 shows its code.
@@ -60,8 +60,8 @@ fn held_by_core1(site: Site, held: u32) -> bool {
 /// Domain B's scheduler and object lock words, which core 1 waits on unbounded (`0xd39b0`).
 const B_LOCKS: [u32; 2] = [0x400e_4580, 0x400e_4584];
 
-/// `code::STAGE_SHIFT`'s bits: core 1's `vector_progress` word.
-#[cfg(any(xm1_witness_vectors, test, xm1_witness_host))]
+/// `code::STAGE_SHIFT`'s bits: core 1's `vector_progress` word. In an image KD4c's `xm1_spin_frame_stage` adds them.
+#[cfg(any(test, xm1_witness_host))]
 #[inline(always)]
 fn core1_stage<B: Bus>(bus: &mut B) -> u32 {
     let word = bus.load32(vector_progress::ALIAS | vector_progress::STAGES[1]);
@@ -83,9 +83,9 @@ pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; 
         // Core 1's undefined and svc entries fill domain B's record; its aborts leave image 4's handlers through loader
         // A's dispatcher and fill domain A's.
         let record = if bus.load32(form.record_b) != 0 { form.record_b } else { form.record_a };
-        #[cfg(any(xm1_witness_vectors, test, xm1_witness_host))]
+        #[cfg(any(test, xm1_witness_host))]
         let stage = core1_stage(bus);
-        #[cfg(not(any(xm1_witness_vectors, test, xm1_witness_host)))]
+        #[cfg(not(any(test, xm1_witness_host)))]
         let stage = 0;
         let words = [
             word | code::CORE1 | stage,

@@ -33,6 +33,7 @@ import FujiAF.KeyPressCamera (KeyEventCamera (..), newKeyEventCamera, stockKeyCa
 import FujiAF.RamPush
 import FujiAF.Read (ReadOracle (..), ReadPlan (..), ReadWindow (..))
 import FujiAF.ReadRam (mkPacing, mkRamWatch)
+import FujiAF.WatchRam (mkWordWatch)
 import FujiAF.ReadBulk (mkBulkWindow, readBulkResultLine, runReadBulk)
 import FujiAF.Rehearsal
 import FujiAF.Routes (RouteWindow (..), routeFixedWindows)
@@ -241,13 +242,14 @@ main = do
         (ReadOracle 1 0x5c) "synthetic generator" (replicate 64 '0')
       ramWindows = [RouteWindow 0 0x400a0800 64 "log store header", RouteWindow 1 0x400c0800 4 "boot tick cell"]
   watch <- either fail pure (mkRamWatch ramWindows =<< mkPacing 2 100)
+  words' <- either fail pure (mkWordWatch [RouteWindow 0 0x009500ec 4 "screen state", RouteWindow 1 0x008280b8 4 "power chip register 0x60"] 20)
   reference <- either fail pure (mkReferenceWindow (B.replicate 256 0))
   let operations =
         [ identifyScript, readConfigScript plan, endSettingScript, probeRamScript, readLogScript
         , probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript
         , probeRoutesScript "probe-routes fixed" routeFixedWindows, dumpRamScript Loaders, readMediaScript
         , armAutoActScript, commitF7Script EnableStoredGate reference, commitF7Script RestoreStoredGate reference
-        , readRamScript watch ]
+        , readRamScript watch, watchRamScript words' ]
       compareRuns name runOn = do
         native <- runOn nativeProvider
         emulator <- runOn emulatorProvider

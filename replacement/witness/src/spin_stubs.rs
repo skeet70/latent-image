@@ -6,21 +6,20 @@
 //! count, r3 the wraps in bits 0..8 and the site in bits 24..31. Bit 31 marks the vector's second back-edge, whose loop
 //! head differs. The acquire site keeps r0 and lr for its loop head.
 //!
-//! With `xm1_witness_vectors` the owned interrupt vector's lock loop calls the vector's wait, which returns once the word
-//! reads 0.
+//! `vector-wait.S` patches this code at fixed addresses.
 
 use core::arch::global_asm;
 
 use super::{Hardware, FORM};
-use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_COUNT};
+use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_COUNT, TIMER_RELOAD};
 use crate::page::{core0, core1, wait};
 use crate::spin::{self, Site, Wait, EXPIRY_WRAPS};
 use xm1_trace_wire::witness_progress;
 use xm1_witness_panic::Unit;
 
-/// Bits of r3 that number the site, from bit 24; the called wait marks itself in the seventh.
-const CALLED: u32 = cfg!(xm1_witness_vectors) as u32;
-const SITE_BITS: u32 = 7 - CALLED;
+/// Before the tick start the count runs over 32 bits, afterwards below its reload.
+const TIMER_BITS: u32 = 15;
+const _: () = assert!(TIMER_RELOAD < 1 << TIMER_BITS);
 
 const CORE1: u32 = witness_progress::ALIAS | witness_progress::CORE1;
 
@@ -41,7 +40,11 @@ extern "C" fn xm1_spin_blink(lock: u32, held: u32, caller: u32, site: u32) -> u3
 global_asm!(
     r#"
     .equ LOCK, {lock}
+    .if {started}
+    .equ TIMER_BELOW, {timer_below}
+    .else
     .equ TIMER, {timer}
+    .endif
     .equ WAITS, {waits}
     .equ EXPIRED, {expired}
     .macro site name, value, to
@@ -58,22 +61,32 @@ xm1_spin_\name:
     site vector_claim, 0x80000000, 1f
     site critical, 0x01000000, 1f
     site acquire, 0x02000000, 2f
-    .if {called}
-    site vector_wait, 0x40000000, 1f
-    .endif
 1:  movw r0, #:lower16:LOCK
     movt r0, #:upper16:LOCK
 2:  mov r1, #0
-3:  movw r2, #:lower16:TIMER
+3:
+    .if {started}
+    mvn r2, #TIMER_BELOW
+    ldr r2, [r2, #1]
+    ubfx r2, r2, #0, #{timer_bits}
+    .else
+    movw r2, #:lower16:TIMER
     movt r2, #:upper16:TIMER
     ldr r2, [r2]
+    .endif
 4:  ldr r12, [r0]
     cmp r12, #0
     beq 6f
     mov r1, r12
+    .if {started}
+    mvn r12, #TIMER_BELOW
+    ldr r12, [r12, #1]
+    ubfx r12, r12, #0, #{timer_bits}
+    .else
     movw r12, #:lower16:TIMER
     movt r12, #:upper16:TIMER
     ldr r12, [r12]
+    .endif
     cmp r12, r2
     mov r2, r12
     bhs 4b
@@ -92,13 +105,13 @@ xm1_spin_\name:
     stmdb r12!, {{r0, r3, lr}}
     mov sp, r12
     mov r2, lr
-    ubfx r3, r3, #24, #{site_bits}
+    ubfx r3, r3, #24, #7
     bl xm1_spin_blink
     mov r1, r0
     ldm sp, {{r0, r3, lr}}
     ldr sp, [sp, #12]
     orr r3, r3, #EXPIRED
-6:  ubfx r2, r3, #24, #{site_bits}
+6:  ubfx r2, r3, #24, #7
     movw r12, #:lower16:WAITS
     movt r12, #:upper16:WAITS
     add r12, r12, r2, lsl #2
@@ -113,10 +126,6 @@ xm1_spin_\name:
     beq xm1_spin_head_critical
     cmp r12, #2
     beq xm1_spin_head_acquire
-    .if {called}
-    cmp r12, #0x40
-    bxeq lr
-    .endif
     b xm1_spin_head_vector_claim
     .size xm1_spin_acquire, . - xm1_spin_acquire
     .popsection
@@ -147,13 +156,14 @@ xm1_spin_critical_gate:
     .popsection
 "#,
     lock = const GLOBAL_LOCK,
+    started = const cfg!(xm1_witness_started) as u32,
     timer = const TIMER_COUNT,
+    timer_below = const !(TIMER_COUNT - 1),
+    timer_bits = const TIMER_BITS,
     waits = const (super::super::forms::k::CORE0 + core0::LONGEST_WAITS),
     expired = const wait::EXPIRED,
     wraps_shift = const wait::WRAPS_SHIFT,
     expiry = const EXPIRY_WRAPS,
-    called = const CALLED,
-    site_bits = const SITE_BITS,
 );
 
 // Core 1's armed step. Domain B's tick callback ends in `pop {r11, pc}` at `0xd0b58`; the hook sends it to a gate in

@@ -1,3 +1,4 @@
+use super::device_reset::{Reset, ResetLine};
 use super::shared::{Address32, ByteOffset};
 
 #[derive(Clone, Copy)]
@@ -9,12 +10,12 @@ pub(super) struct WarpParameters(pub(super) Address32);
 
 unsafe fn get(a: Address32, word: u32) -> u32 { unsafe { a.offset(ByteOffset(word * 4)).word() } }
 unsafe fn put(a: Address32, word: u32, value: u32) { unsafe { a.offset(ByteOffset(word * 4)).write_word(value) } }
-fn require(condition: bool) { if !condition { loop { core::hint::spin_loop(); } } }
+fn require(condition: bool) { if !condition { ResetLine::Warp.refuse(); } }
 fn left(value: u32, shift: u32) -> u32 { value.checked_shl(shift & 255).unwrap_or(0) }
 fn right(value: u32, shift: u32) -> u32 { value.checked_shr(shift & 255).unwrap_or(0) }
 fn divide(numerator: u32, denominator: u32) -> u32 {
     require(denominator != 0);
-    numerator / denominator
+    numerator.checked_div(denominator).unwrap_or(0)
 }
 
 #[no_mangle]
@@ -32,7 +33,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_radial_select_format(configur
                 put(p, 0, mode);
                 return;
             }
-            require(mode != 2);
+            if mode == 2 { ResetLine::Warp.refuse(); return; }
             mode += 1;
         }
     }
@@ -101,8 +102,9 @@ pub(super) struct WarpSetup(pub(super) Address32);
 
 unsafe fn mmio(offset: u32, value: u32) { unsafe { Address32(0xfff65000 + offset).write_word(value) } }
 fn bounded(value: u32, maximum: u32, alignment: u32) -> u32 {
-    require(value <= maximum && value & (alignment - 1) == 0);
-    value
+    let valid = value <= maximum && value & (alignment - 1) == 0;
+    require(valid);
+    if valid { value } else { 0 }
 }
 
 #[no_mangle]
@@ -181,6 +183,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_configure(configuration:
         for index in 0..20 { put(target, index, get(configuration.0, index)); }
         let parameters = WarpParameters(RUNTIME.offset(ByteOffset(88)));
         xm1_pipeline_image_warp_build_parameters(WarpConfiguration(target), parameters);
+        if ResetLine::Warp.refused() { return 0; }
         xm1_pipeline_image_warp_program(WarpConfiguration(target), parameters)
     }
 }
@@ -207,33 +210,28 @@ extern "C" {
     fn xm1_warp_barrier(value: u32, option: u32);
 }
 
-unsafe fn reset() {
-    unsafe {
-        let control = Address32(0xfff65000);
-        control.write_word(control.word() & !0x10000);
-        while control.word() & 0x10000 == 0 { core::hint::spin_loop(); }
-    }
-}
 unsafe fn release_resource() {
     unsafe {
         if get(RUNTIME, 1) != 0 {
-            require(xm1_warp_resource_release(get(RUNTIME, 0)) == 0);
+            xm1_warp_resource_release(get(RUNTIME, 0));
             put(RUNTIME, 1, 0);
         }
     }
 }
 
 #[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_initialize() -> u32 {
+pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_initialize() -> Reset {
     unsafe {
+        ResetLine::Warp.admit();
         for index in 0..3 { put(DRIVER, index, 0); }
         put(DRIVER, 2, xm1_warp_clock_acquire(4, u32::MAX));
         xm1_warp_clock_configure(0x508, 20, 10);
         xm1_warp_clock_configure(0x609, 20, 8);
         if xm1_warp_driver_acquire(42, DRIVER) == 0 { put(DRIVER, 1, 1); }
         for index in 0..80 { put(RUNTIME, index, 0); }
-        reset(); mmio(0x144, 0x3f);
-        0
+        if ResetLine::Warp.reset() == Reset::Lost { return Reset::Lost; }
+        mmio(0x144, 0x3f);
+        Reset::Ready
     }
 }
 
@@ -252,15 +250,21 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_release() -> u32 {
 pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_cancel() -> u32 {
     unsafe {
         let context = xm1_warp_enter(); put(RUNTIME, 21, 0); xm1_warp_leave(context);
-        reset(); release_resource(); 0
+        let _ = ResetLine::Warp.reset();
+        release_resource(); 0
     }
 }
 
 #[no_mangle]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_start() {
     unsafe {
+        if ResetLine::Warp.refused() { return; }
         mmio(0x140, 0); mmio(0x148, 0x21); put(RUNTIME, 1, 1);
-        require(xm1_warp_resource_acquire(57, xm1_pipeline_image_warp_completion, RUNTIME) == 0);
+        if xm1_warp_resource_acquire(57, xm1_pipeline_image_warp_completion, RUNTIME) != 0 {
+            mmio(0x148, 0); put(RUNTIME, 1, 0);
+            ResetLine::Warp.refuse();
+            return;
+        }
         xm1_warp_barrier(0, 0);
         mmio(0, Address32(0xfff65000).word() | 1);
     }
@@ -274,8 +278,9 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_completion() {
         let status = Address32(0xfff65144).word();
         mmio(0x144, status);
         if status & 1 != 0 && get(RUNTIME, 2) == 1 { put(RUNTIME, 21, 0); }
-        if get(RUNTIME, 2) == 0 { reset(); }
+        // Nobody waits for this reset here, and the engine takes no other store until it has answered.
         mmio(0x148, 0);
+        if get(RUNTIME, 2) == 0 { ResetLine::Warp.begin(); }
         release_resource();
         let callback = get(RUNTIME, 21); put(RUNTIME, 21, 0);
         xm1_warp_leave(context);
@@ -294,10 +299,7 @@ pub(super) struct DriverSlot(pub(super) u32);
 pub(super) struct DriverCapacity(pub(super) u32);
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-pub(super) struct RouteSelector(pub(super) u32);
-#[derive(Clone, Copy)]
-#[repr(transparent)]
-pub(super) struct RouteLevel(pub(super) u32);
+pub(super) struct InterruptPriority(pub(super) u32);
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub(super) struct InterruptSource(pub(super) u32);
@@ -305,16 +307,11 @@ pub(super) struct InterruptSource(pub(super) u32);
 #[repr(transparent)]
 pub(super) struct InterruptCallback(pub(super) Address32);
 
-const ROUTES: Address32 = Address32(0x409c1e30);
-const ROUTE_CLOCKS: Address32 = Address32(0x7c86d4);
-const ROUTE_SELECTS: Address32 = Address32(0x7a20d4);
 const SERIAL: Address32 = Address32(0x409c2804);
 const INTERRUPTS: Address32 = Address32(0x940e9c);
 const INTERRUPT_SOURCES: Address32 = Address32(0x7c9124);
 
 extern "C" {
-    fn xm1_warp_save_irq() -> u32;
-    fn xm1_warp_restore_irq(saved: u32);
     #[link_name = "xm1_pipeline_image_irq_configure"]
     fn xm1_warp_configure_irq(line: u32, priority: u32, mode: u32, callback: InterruptCallback) -> i32;
     #[link_name = "xm1_pipeline_image_irq_release"]
@@ -356,107 +353,6 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_driver_clear(slot: DriverSlot
         if slot.0 >= capacity.0 { return -30; }
         put(handles, slot.0, 0);
         0
-    }
-}
-
-unsafe fn route_channel(channel: DriverSlot) -> Address32 {
-    ROUTES.offset(ByteOffset(0x54 + channel.0.wrapping_mul(0xa0)))
-}
-
-#[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_route_resolve(channel: DriverSlot) -> RouteLevel {
-    unsafe {
-        let state = route_channel(channel);
-        let mut level = get(state, 1);
-        for slot in 2..39 { level = level.max(get(state, slot)); }
-        RouteLevel(level.min(get(state, 0)))
-    }
-}
-
-#[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_route_apply(channel: DriverSlot, level: RouteLevel) -> i32 {
-    unsafe {
-        let selection = get(ROUTE_SELECTS, channel.0.wrapping_mul(12).wrapping_add(level.0));
-        if selection == u32::MAX { return -30; }
-        let state = route_channel(channel);
-        if get(state, 39) != level.0 {
-            if channel.0 > 9 { return -30; }
-            let irq = xm1_warp_save_irq();
-            let register = Address32(0xfff88000 + channel.0 * 4);
-            let previous = register.word();
-            register.write_word(if channel.0 == 9 { (previous & 0x8fffffff) | selection.wrapping_shl(28) } else { (previous & !7) | selection });
-            xm1_warp_restore_irq(irq);
-        }
-        put(state, 39, level.0);
-        0
-    }
-}
-
-#[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_route_request(selector: RouteSelector, slot: DriverSlot, level: RouteLevel) -> i32 {
-    unsafe {
-        let saved = xm1_warp_enter();
-        let status = if slot.0 > 36 || level.0 > 11 || selector.0 & 255 > 18 { -30 } else {
-            let channel = DriverSlot((selector.0 >> 8) & 255);
-            put(route_channel(channel), slot.0 + 2, level.0);
-            xm1_pipeline_image_route_apply(channel, xm1_pipeline_image_route_resolve(channel))
-        };
-        xm1_warp_leave(saved);
-        status
-    }
-}
-
-unsafe fn clock_register(index: DriverSlot) -> Address32 {
-    unsafe { Address32(if get(ROUTE_CLOCKS, index.0 * 2) == 0 { 0xfff8802c } else { 0xfff88030 }) }
-}
-
-#[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_route_acquire(index: DriverSlot, output: Address32) -> i32 {
-    unsafe {
-        let saved = xm1_warp_enter();
-        let handles = ROUTES.offset(ByteOffset(0x758));
-        let status = if index.0 > 46 { -30 } else if xm1_pipeline_image_driver_allocate(index, DriverCapacity(47), handles) != 0 { -20 } else { 0 };
-        if status == 0 {
-            output.write_word(get(handles, index.0));
-            put(ROUTES.offset(ByteOffset(0x69c)), index.0, 1);
-            let mask = get(ROUTE_CLOCKS, index.0 * 2 + 1);
-            let irq = xm1_warp_save_irq();
-            let register = clock_register(index);
-            register.write_word(register.word() | mask);
-            xm1_warp_restore_irq(irq);
-        }
-        xm1_warp_leave(saved);
-        status
-    }
-}
-
-#[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_route_release(handle: DriverHandle) -> i32 {
-    unsafe {
-        let saved = xm1_warp_enter();
-        let handles = ROUTES.offset(ByteOffset(0x758));
-        let mut index = 0;
-        let found = xm1_pipeline_image_driver_find(handle, DriverCapacity(47), handles, Address32((&mut index as *mut u32) as u32));
-        let status = if found != 0 { -20 } else {
-            let enabled = ROUTES.offset(ByteOffset(0x69c));
-            put(enabled, index, 0);
-            let bank = get(ROUTE_CLOCKS, index * 2);
-            let mut shared = 0;
-            for scan in 0..47 {
-                if get(enabled, scan) == 1 && get(ROUTE_CLOCKS, scan * 2) == bank { shared |= get(ROUTE_CLOCKS, scan * 2 + 1); }
-            }
-            let mask = get(ROUTE_CLOCKS, index * 2 + 1) & !shared;
-            if Address32(0x4089e810).word() != 0x19790515 {
-                let irq = xm1_warp_save_irq();
-                let register = clock_register(DriverSlot(index));
-                register.write_word(register.word() & !mask);
-                xm1_warp_restore_irq(irq);
-            }
-            xm1_pipeline_image_driver_clear(DriverSlot(index), DriverCapacity(47), handles);
-            0
-        };
-        xm1_warp_leave(saved);
-        status
     }
 }
 
@@ -565,7 +461,7 @@ struct IrqConfiguration {
 }
 
 #[no_mangle]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_irq_configure(line: DriverSlot, priority: RouteLevel, mode: u32, callback: InterruptCallback) -> i32 {
+pub(super) unsafe extern "C" fn xm1_pipeline_image_irq_configure(line: DriverSlot, priority: InterruptPriority, mode: u32, callback: InterruptCallback) -> i32 {
     unsafe {
         let table = super::image_planes::interface(super::image_planes::current_interface());
         let enter: unsafe extern "C" fn() -> u32 = core::mem::transmute(table.offset(ByteOffset(0x164)).word());

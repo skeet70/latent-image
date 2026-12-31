@@ -22,7 +22,7 @@ import qualified Data.ByteString as B
 import Data.Char (isDigit)
 import Data.List (isSuffixOf, stripPrefix)
 import qualified Emulation.HostAdmission as Host
-import Emulation.HostAdmission (MemoryMax (..), MemorySwapMax (..), ResourceClass (Emulator), ScopeName, claimScopeRecord, classConcurrency, configuredMemory, lockOwnerText, memoryMaxBytes, memorySwapMaxBytes, parseScopeName, reserveMemory, userScopeAvailable)
+import Emulation.HostAdmission (MemoryMax (..), MemorySwapMax (..), ResourceClass (Emulator), claimScopeRecord, classConcurrency, configuredMemory, lockOwnerText, memoryMaxBytes, memorySwapMaxBytes, parseScopeName, reserveMemory, userScopeAvailable)
 import qualified FujiAF.RunOutput as Run
 import FujiAF.StorageBudget (checkStorageBudget)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getCurrentDirectory, getHomeDirectory, listDirectory, removeFile)
@@ -36,7 +36,7 @@ import System.Posix.Files (createSymbolicLink, setFileMode)
 import System.Posix.IO (LockRequest (WriteLock), OpenFileFlags (creat), OpenMode (ReadWrite), closeFd, defaultFileFlags, getLock, openFd, setLock)
 import System.Posix.Process (executeFile, getParentProcessID, getProcessID)
 import System.Posix.Signals (nullSignal, signalProcess)
-import System.Posix.Types (ProcessID)
+import System.Posix.Types (Fd, ProcessID)
 import Text.Read (readMaybe)
 
 newtype SlotCount = SlotCount Int
@@ -105,8 +105,8 @@ slotPolicyForClass execution = do
     _ -> ioError (userError (slotsName ++ " must be an integer 1.." ++ show maximumSlots))
   pure (SlotPolicy slots memory swap execution)
 
--- | Re-execs a pinned inode into a capped scope, which reserves its memory
--- before taking its class slot, so a run waiting for memory holds no slot.
+-- | Re-execs a pinned inode into a capped scope, which takes its memory and its class slot together,
+-- so a run waiting for either holds neither.
 reexecInSlot :: SlotPolicy -> [String] -> IO ()
 reexecInSlot policy arguments = do
   let resource = resourceClass (executionClass policy)
@@ -142,8 +142,8 @@ reexecInSlot policy arguments = do
             ioError (userError "admission scope does not contain this process")
           scope <- maybe (ioError (userError "invalid admission scope")) pure (parseScopeName unit)
           (Slot slot, pinned, reservation) <- withBinaryFile (runningImage executable) ReadMode $ \running -> do
-            (_, reserved) <- reserveMemory scope
-            acquired <- acquire directory (executionClass policy) (slotCount policy) (Just scope)
+            ((acquired, _), reserved) <- reserveMemory scope (slotPlace directory (executionClass policy) (slotCount policy))
+            claimScopeRecord (directory </> (classPrefix (executionClass policy) ++ slotText acquired ++ ".scope")) scope
             pinned <- pinExecutable directory executable running
             pure (acquired, pinned, reserved)
           hPutStrLn stderr ("verification admission: class=" ++ show (executionClass policy)
@@ -186,7 +186,7 @@ reexecInSlot policy arguments = do
             else do
               when (os == "linux") (ioError (userError "verification admission requires a systemd user scope"))
               (Slot slot, pinned) <- withBinaryFile (runningImage executable) ReadMode $ \running -> do
-                acquired <- acquire directory (executionClass policy) (slotCount policy) Nothing
+                acquired <- acquire (slotPlace directory (executionClass policy) (slotCount policy))
                 pinned <- pinExecutable directory executable running
                 pure (acquired, pinned)
               checkStorageBudget storage
@@ -366,31 +366,31 @@ openSlotRun = do
               hFlush stderr
               exitWith (ExitFailure 75)
 
-acquire :: FilePath -> ExecutionClass -> SlotCount -> Maybe ScopeName -> IO Slot
-acquire directory execution (SlotCount maximumSlots) scope = do
-  let attempt = do
-        free <- firstFree [Slot slot | slot <- [1 .. maximumSlots]]
-        case free of
-          Just slot -> pure slot
-          Nothing -> do
-            hPutStrLn stderr ("host admission: waiting for " ++ show execution ++ " class slot")
-            hFlush stderr
-            threadDelay 500_000
-            attempt
-      firstFree [] = pure Nothing
-      firstFree (slot : rest) = do
-        fd <- openFd (slotLockPath directory execution slot) ReadWrite defaultFileFlags {creat = Just 0o600}
-        locked <- try (setLock fd (WriteLock, AbsoluteSeek, 0, 0)) :: IO (Either IOException ())
-        case locked of
-          Right () -> do
-            forM_ scope (claimScopeRecord (directory </> (classPrefix execution ++ slotText slot ++ ".scope")))
-            pure (Just slot)
-          Left _ -> do
-            owner <- lockOwnerText fd
-            hPutStrLn stderr ("host admission: " ++ classPrefix execution ++ slotText slot ++ " " ++ owner)
-            closeFd fd
-            firstFree rest
-  attempt
+-- | The first free slot of a class, held by its lock file's descriptor.
+slotPlace :: FilePath -> ExecutionClass -> SlotCount -> Host.Place (Slot, Fd)
+slotPlace directory execution (SlotCount maximumSlots) = Host.Place
+  { Host.placeQueue = directory </> (classPrefix execution ++ "waiting.lock")
+  , Host.placeTake = firstFree [Slot slot | slot <- [1 .. maximumSlots]]
+  , Host.placeReturn = closeFd . snd
+  }
+ where
+  firstFree [] = pure Nothing
+  firstFree (slot : rest) = do
+    fd <- openFd (slotLockPath directory execution slot) ReadWrite defaultFileFlags {creat = Just 0o600}
+    locked <- try (setLock fd (WriteLock, AbsoluteSeek, 0, 0)) :: IO (Either IOException ())
+    case locked of
+      Right () -> pure (Just (slot, fd))
+      Left _ -> do
+        owner <- lockOwnerText fd
+        hPutStrLn stderr ("host admission: " ++ classPrefix execution ++ slotText slot ++ " " ++ owner)
+        closeFd fd
+        firstFree rest
+
+-- | A slot alone, on a host without memory scopes.
+acquire :: Host.Place (Slot, Fd) -> IO Slot
+acquire place = Host.placeTake place >>= \taken -> case taken of
+  Just (slot, _) -> pure slot
+  Nothing -> threadDelay 500_000 >> acquire place
 
 -- | A private copy of the running executable beneath the slot directory, named
 -- @pin-<pid>@ for the PID execve preserves, copied from RUNNING, a handle on

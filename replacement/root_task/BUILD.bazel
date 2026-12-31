@@ -138,6 +138,8 @@ haskell_binary(
         ":in-place",
         ":domain-b",
         ":primary-interrupts",
+        ":vectors",
+        ":journal-place",
         ":helper-check",
         ":idle-park",
         ":lamp-frames",
@@ -306,6 +308,7 @@ haskell_library(
         ":nand-guards",
         ":root-image",
         ":witness-placement",
+        "//emulation:case-sha256",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
@@ -324,6 +327,7 @@ haskell_library(
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
     ],
 )
 
@@ -351,6 +355,7 @@ haskell_test(
         ":nand-guards",
         ":root-image",
         ":witness-placement",
+        "//emulation:case-sha256",
         "//host:base",
         "//host:bytestring",
     ],
@@ -538,6 +543,51 @@ haskell_library(
         "//replacement/dcf_numbering:carrier",
         "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+haskell_library(
+    name = "vectors",
+    srcs = ["Replacement/RootTask/Vectors.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "journal-place",
+    srcs = ["Replacement/RootTask/JournalPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_test(
+    name = "journal-place-tests",
+    size = "small",
+    srcs = ["JournalPlaceTests.hs"],
+    main_file = "JournalPlaceTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":journal-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
     ],
 )
 
