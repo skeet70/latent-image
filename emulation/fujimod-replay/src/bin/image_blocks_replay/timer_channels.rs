@@ -123,13 +123,46 @@ fn other_pulses(guest: &mut Guest) -> Result<()> {
     let mut steps = vec![acquire(ACQUIRE, 1)];
     steps.extend(refused.iter().map(|(entry, words)| asked(*entry, 1, words)));
     let results = vec![(REFUSED, vec![]); refused.len()];
-    expect(guest, "requests of no caller", steps, &results, [results.len() as u32, 0])
+    expect(guest, "requests of no caller", steps, &results, [results.len() as u32, 0])?;
+    let start = |number: usize| asked(INTERVAL, number, &[100, 1, 0, 0, 0, 0x6d, CALLBACKS[0]]);
+    given_away(guest, 0x95_5a00, STOP, [(5, 0), (1, 4), (39, 11)], |number| acquire(ACQUIRE, number as u32), start, |channel| vec![(0, 0x1_0000 << channel)])
+}
+/// A channel that its owner stops on one core while the other core releases it for him, and gives it to another who starts it.
+/// Stock marks the channel as at rest then, so its new owner could not stop it. Nothing else may change either.
+fn given_away(guest: &mut Guest, handles: u32, stop: u32, numbers: [(usize, usize); 3], acquired: impl Fn(usize) -> Step, started: impl Fn(usize) -> Step, halt: impl Fn(usize) -> Vec<(u32, u32)>) -> Result<()> {
+    const NEW: u32 = 0x7700;
+    const LOW: usize = 0x2000;
+    // Its last effect is the interrupt's detachment.
+    let halted = |seen: &Seen, channel: usize| seen.effects.split_last().is_some_and(|(_, before)| before == stores(&halt(channel)));
+    for (given, channel) in numbers {
+        for new in [0, NEW] {
+            let name = format!("channel {channel}, given to {new:#x} while it stops");
+            let steps = numbers.iter().flat_map(|(number, _)| [acquired(*number), started(*number)]).collect();
+            begun(guest, steps)?;
+            let low = vec![0x5a5a_5a5a; LOW / 4];
+            put(&*guest.cpu, 0, &low)?;
+            put(&*guest.cpu, OTHER_CORE, &[handles + 4 * channel as u32, new])?;
+            let seen = guest.run(&of(stop, given))?;
+            if seen.result != 0 || !halted(&seen, channel) { return Err(format!("{name}: {seen:x?}")); }
+            if words(&*guest.cpu, 0, LOW)? != low { return Err(format!("{name}: other memory changed")); }
+            let stopped = guest.run(&call(stop, &[NEW]))?;
+            let expected = if new == NEW { (0, stores(&halt(channel))) } else { (-20i32 as u32, vec![]) };
+            if (stopped.result, stopped.effects) != expected { return Err(format!("{name}: the new owner's stop, {:x}", stopped.result)); }
+            for (number, other) in numbers.iter().filter(|(number, _)| *number != given) {
+                let seen = guest.run(&of(stop, *number))?;
+                if seen.result != 0 || !halted(&seen, *other) { return Err(format!("{name}: channel {other} beside it, {seen:x?}")); }
+            }
+        }
+    }
+    Ok(())
 }
 
 const PERIODIC_ACQUIRE: u32 = 0x65_5b28;
 const PERIODIC_RELEASE: u32 = 0x65_5c24;
 const PERIODIC_START: u32 = 0x65_5ccc;
 const PERIODIC_STOP: u32 = 0x65_5fe8;
+/// In the unit's state, behind what each interrupt does.
+const PERIODIC_HANDLES: u32 = 0x94_447c;
 const INTERRUPTS: [u32; 4] = [0x65_6128, 0x65_6178, 0x65_61c8, 0x65_6218];
 pub(super) const PERIODIC: Block = Block {
     registers: TIMER,
@@ -191,4 +224,8 @@ fn periodic() -> Vec<Vec<Step>> {
     all
 }
 /// Stock jumps to address 0 there.
-fn untold(guest: &mut Guest) -> Result<()> { expect(guest, "an interrupt without an owner to tell", INTERRUPTS.map(|entry| call(entry, &[])).into(), &[0; 4].map(|result| (result, vec![])), [0, 0]) }
+fn untold(guest: &mut Guest) -> Result<()> {
+    expect(guest, "an interrupt without an owner to tell", INTERRUPTS.map(|entry| call(entry, &[])).into(), &[0; 4].map(|result| (result, vec![])), [0, 0])?;
+    let start = |number: usize| asked(PERIODIC_START, number, &[10, 0, 1, CALLBACKS[0]]);
+    given_away(guest, PERIODIC_HANDLES, PERIODIC_STOP, [(1, 1), (2, 2), (3, 3)], |number| acquire(PERIODIC_ACQUIRE, number as u32), start, |timer| vec![(0x10 * timer as u32 + 8, 0), (0x10 * timer as u32 + 4, 0)])
+}

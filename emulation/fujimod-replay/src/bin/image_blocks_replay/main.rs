@@ -56,6 +56,8 @@ const PLANES_CONFIGURED: u32 = 0x7a;
 const ENTERED: u32 = 0x7b;
 /// The next step of the timer list that a unit has started, 0 for none.
 const LIST: u32 = END + 0x3800;
+/// A word that the other core writes while an interrupt is detached, and its address, 0 for none.
+const OTHER_CORE: u32 = END + 0x3810;
 fn entered(_: &dyn Cpu, _: u32) -> Result<u32> { Ok(ENTERED) }
 
 /// A block and its unit.
@@ -220,7 +222,12 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
                 put(cpu, register(2)?, &[state.handles])?;
                 set(cpu, arm::CORE[0], 0)
             }
-            DETACH => { state.effects.push(Effect::Detach(register(0)?)); set(cpu, arm::CORE[0], if state.answers.detach { 0 } else { NO_INTERRUPT }) }
+            DETACH => {
+                state.effects.push(Effect::Detach(register(0)?));
+                let other = words(cpu, OTHER_CORE, 8)?;
+                if other[0] != 0 { put(cpu, other[0], &other[1..])?; put(cpu, OTHER_CORE, &[0])?; }
+                set(cpu, arm::CORE[0], if state.answers.detach { 0 } else { NO_INTERRUPT })
+            }
             at if at == REPORTS[1] || state.block.silent.contains(&at) => Ok(()),
             at if at == REPORTS[0] => { state.reported += u32::from(register(3)? == 1); Ok(()) }
             at if state.callbacks.contains(&at) => { state.effects.push(Effect::Called(at)); Ok(()) }
@@ -297,6 +304,7 @@ impl Guest {
         for (address, bytes) in &self.loaded { self.cpu.write_memory(u64::from(*address), bytes)?; }
         put(&*self.cpu, HANDLE_COUNT, &[0])?;
         put(&*self.cpu, LIST, &[0])?;
+        put(&*self.cpu, OTHER_CORE, &[0])?;
         put(&*self.cpu, SESSION, &[2, 0])?;
         self.handles = [0; HANDLES];
         let state = self.state.get_mut();
