@@ -8,6 +8,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| The sensor's supply is switched on without a clock | goes on: second supply on, reset let go, the readout begins | the second supply and the reset stay low, the whole off list follows, and nobody is told that the sensor is on; live view stays dark | host only, no image yet |
 | The block at `0xfff11000` does not come out of its reset after a change of the readout | Task 47 waits forever (`0xee8e88`) | the wait ends after 100 ms, is counted at `0x0169b3b4`, and the readout goes on | compared with stock's code on the host; how long a reset takes on a body is not known |
 | The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
 | Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
@@ -95,6 +96,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
+| Sensor's clocks: the AV clock is not ready | selects the divider and opens the sensor's gate all the same (`0xef3130`) | does neither; the start answers `0x86` | compared on the host |
+| Sensor's supply: a request in the middle of a switch | runs a second list beside the first, so the pins of both mix | waits until the switch has ended, then runs whole; the last request counts | host only, no image yet |
+| Sensor's supply: on or off for what is so already | decides by the read-back of pin 5.7; the cleaning's switch does not ask and drives all steps again | decides by its own state, drives nothing, and counts a pin that does not agree | host only, no image yet |
 | The panel goes to a state for which stock has no list of steps (21 of 196 pairs, from or to its alternate states 6 and 7) | copies steps past its block without an end (`0x6d3d24`) | reports an error and stays in its state (`panel_task`) | written |
 | Image format 13 while the light is set | stops for good in the task (`0x6d3c20`) | leaves the light as it is (`panel_task`) | written |
 | The three colour bytes the panel's steps copy to the stack (`0x6d0ea0`) | are read and left | are not read (`panel_task`) | written |
