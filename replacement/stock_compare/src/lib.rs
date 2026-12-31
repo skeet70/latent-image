@@ -1,11 +1,13 @@
 //! Gives stock's functions, run in Unicorn, and owned Rust the same random input.
 
 mod stock;
+pub mod task;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::process::ExitCode;
 
+use stock::{Suspended, RETURN};
 pub use stock::{DeviceWrite, Fault, Stock};
 
 pub struct Random(u64);

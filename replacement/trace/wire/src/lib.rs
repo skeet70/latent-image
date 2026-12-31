@@ -926,6 +926,9 @@ pub mod witness_progress {
     /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
     pub const LAMP_LEVEL: u32 = BASE + 0x18;
     pub const LAMP_OWNER: u32 = BASE + 0x34;
+    /// Core 0's phase, and its values while core 0's leaf sends nothing.
+    pub const LAMP_PHASE: u32 = BASE + 0x20;
+    pub const LAMP_IDLE_PHASES: [u32; 3] = [1, 3, 5];
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;

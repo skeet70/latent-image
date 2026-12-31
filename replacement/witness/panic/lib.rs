@@ -60,6 +60,8 @@ pub enum Unit {
     Adc = 0x33,
     ClockChip = 0x34,
     Lamps = 0x35,
+    Television = 0x36,
+    Calendar = 0x37,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

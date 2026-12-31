@@ -5,6 +5,8 @@ ENTRY(xm1_lamps_start)
 xm1_lamps_front = 0x89f780;
 xm1_lamps_configuration = 0x69f8fc;
 xm1_lamps_log = 0x726c74;
+xm1_lamps_mask = 0x42574;
+xm1_lamps_unmask = 0x4257c;
 xm1_lamps_current_task = 0x723cb8;
 xm1_lamps_timer_start = 0x69b328;
 xm1_lamps_timer_cancel = 0x69b7a4;

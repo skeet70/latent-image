@@ -1,0 +1,80 @@
+{
+  "unit": "calendar",
+  "summary": "The camera's clock with its task, over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "calendar-01",
+      "shim": "The entries in `image/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's start-up, switch-off, sleep, UI, capture and file code",
+      "owned": "partly",
+      "removal": "every caller uses the clock's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/calendar:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_calendar_entry_create",
+            "xm1_calendar_entry_home",
+            "xm1_calendar_entry_local",
+            "xm1_calendar_entry_pause",
+            "xm1_calendar_entry_resume",
+            "xm1_calendar_entry_set",
+            "xm1_calendar_entry_shown",
+            "xm1_calendar_entry_shown_text",
+            "xm1_calendar_entry_shut_down",
+            "xm1_calendar_entry_text"
+          ],
+          "contract": "replacement/calendar/in-place.ld",
+          "requirement": "The ten entries stock callers branch to, with stock's arguments and results."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "calendar-02",
+      "shim": "The kernel, timer, chip and settings calls in `image/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "queue 0x724cdc, 0x724f08, task 0x725dd8, 0x72612c, 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, timer 0x69b328, 0x69b7a4, chip 0x6a5ce8, 0x6a5ed0, settings 0x6a7854, 0x6a7878",
+      "owned": "partly",
+      "removal": "the clock links the kernel's, the time, the chip's and the settings' crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/calendar:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_calendar_chip_read",
+            "xm1_calendar_chip_write",
+            "xm1_calendar_current_task",
+            "xm1_calendar_difference",
+            "xm1_calendar_enter_critical",
+            "xm1_calendar_leave_critical",
+            "xm1_calendar_post",
+            "xm1_calendar_queue_create",
+            "xm1_calendar_queue_delete",
+            "xm1_calendar_receive",
+            "xm1_calendar_shows_local",
+            "xm1_calendar_task_create",
+            "xm1_calendar_task_delete",
+            "xm1_calendar_timer_cancel",
+            "xm1_calendar_timer_start"
+          ],
+          "contract": "replacement/calendar/in-place.ld",
+          "requirement": "Each entry at its stock address, whichever bodies the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -1024,18 +1024,20 @@ bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T0
 
 ## HDMI output
 
-`replacement/hdmi` (crate `xm1_hdmi`) is the hardware-free part of the owned HDMI output (#234). No image links it yet.
+`replacement/hdmi` (crate `xm1_hdmi`) is the owned HDMI output (#234). `:in-place-image` puts its driver, from the cable to the picture, over stock's bodies in `[0x6d4834, 0x6d6e70)` and the forwarders in `[0x6ce82c, 0x6ce8f0)`, with `image/stock.rs` as the binding; the stage step is `cold-television`. The sound stays muted. No image links `output.rs` and `placement.rs` yet.
 
 - `capabilities.rs` chooses the format from the television's capability blocks, stock `0x6d658c`: 1920x1080 interlaced at 60 or 50, otherwise 720x480. Unlike stock it checks checksums and lengths and finds the format list wherever it stands.
+- `channel.rs` asks the television for its blocks, and `driver.rs` has the poll of the cable and the states up to the picture, stock `0x6d5be0` and `0x6d6c9c`. A television that ends no block read within 100 polls is given up; stock waits until the cable is out.
 - `output.rs` decides which output is on. One change runs at a time. An unfinished panel list or a missing clock starts no further change.
 - `placement.rs` has the canvas of each format and the place of the interface's 720x480 plane.
 - `transmitter.rs` has the register writes for start, picture and stop, stock `0x6d6b50`, `0x6d6e2c` and `0x6d5df4`, without the sound.
 
-`hdmi-compare` runs stock's functions in Unicorn and compares the format, every register write in its order and the waits between them, from random register contents. Stock's sound writes are removed first: the sample clock at `0xfff76004` to `0xfff76050` and the audio frame. The check `clock` compares the display's clock words of `replacement/display_scanout` for the three formats. The arguments are those of `player-compare`.
+`hdmi-compare` runs stock's functions in Unicorn and compares the format, every register write in its order and the waits between them, from random register contents. Stock's sound writes are removed first: the sample clock at `0xfff76004` to `0xfff76050` and the audio frame. The check `clock` compares the display's clock words of `replacement/display_scanout` for the three formats. The arguments are those of `player-compare`. `hdmi-image-compare` runs stock's task and the image's from their creation through random cable changes, and compares every store, wait and notice to the UI.
 
 ```sh
 devenv shell -- host-build build //replacement/hdmi:all
 bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+bazel-bin/replacement/hdmi/hdmi-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/hdmi/in-place-image.elf 7
 ```
 
 `replacement/stock_compare` holds what these comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
@@ -1060,11 +1062,20 @@ bazel-bin/replacement/clock_chip/clock-chip-image-compare-bin private-data/sessi
 
 ## Lamps
 
-`replacement/lamps:in-place-image` is the status lamp's green and red, the front light and the light on pin 15.1, over stock's bodies in `[0x6a4660, 0x6a5634)` and `[0x69c77c, 0x69c9f8)`; the stage step is `cold-lamps`. `lamps-image-compare` gives stock and the image the same random requests and timer ends and compares every store and call. Its arguments are those of `clock-chip-image-compare`.
+`replacement/lamps:in-place-image` is the status lamp's green and red, the front light and the light on pin 15.1, over stock's bodies in `[0x6a4660, 0x6a5634)` and `[0x69c77c, 0x69c9f8)`; the stage step is `cold-lamps`. `lamps-image-compare` gives stock and the image the same random requests and timer ends and compares every store and call. A frame of the witness on the status lamp keeps it: the driver leaves both colours alone until the frame ends. Its arguments are those of `clock-chip-image-compare`.
 
 ```sh
 devenv shell -- host-build build //replacement/lamps:all
 bazel-bin/replacement/lamps/lamps-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/lamps/in-place-image.elf 7
+```
+
+## Calendar
+
+`replacement/calendar` (crate `xm1_calendar`) is the camera's clock with its task 8: once a second it reads the date from the companion chip through `replacement/clock_chip`'s entries, and it gives home and local time and the date as text. `:in-place-image` puts it over stock's bodies in `[0x69d2e8, 0x69da4c)` and `[0x6b0e74, 0x6b21e0)`; the stage step is `cold-calendar`. Stock sets the chip to the start of 2000 at the first reading past 2050. The owned clock does so once, after three such readings in a row, and never after a good date. `calendar-image-compare` runs stock's task and the image's through random dates, requests and settings.
+
+```sh
+devenv shell -- host-build build //replacement/calendar:all
+bazel-bin/replacement/calendar/calendar-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/calendar/in-place-image.elf 7
 ```
 
 ## DCF numbering

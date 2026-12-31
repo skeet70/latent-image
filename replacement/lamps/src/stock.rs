@@ -2,6 +2,7 @@ use crate::front::{self, Front, NoTemperatureReader, Pulse};
 use crate::lamps::{blink, start, stop, Blink, Board, Channel, Colour, Lamp, Light, Refused, Request};
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
+use xm1_trace_wire::witness_progress as witness;
 
 const FAILED: i32 = -255;
 const LATCHES: u32 = 0xfff8_9000;
@@ -12,6 +13,8 @@ const TIMER_OUTPUT: u32 = 36;
 extern "C" {
     static mut xm1_lamps_front: FrontState;
     fn xm1_lamps_configuration(item: u32) -> u32;
+    fn xm1_lamps_mask() -> u32;
+    fn xm1_lamps_unmask(saved: u32);
     fn xm1_lamps_log(level: u32, message: u32);
     /// 0 outside a task.
     fn xm1_lamps_current_task() -> u32;
@@ -38,12 +41,14 @@ struct Lamps {
     /// By `Channel`.
     timers: [u32; 3],
     requests: [Request; 3],
+    /// Changes of the status lamp left out for a frame of the witness.
+    withheld: u32,
 }
 struct Shared(UnsafeCell<Lamps>);
 // SAFETY: Tasks 1 and 3 and Task 9's timers use it, on core 0. No requester's task preempts Task 9.
 unsafe impl Sync for Shared {}
 const DARK: Request = Request { row: 0, look: 0, blink: Blink { lit: 0, dark: 0 }, phase: 0 };
-static STATE: Shared = Shared(UnsafeCell::new(Lamps { initialized: 0, timers: [0; 3], requests: [DARK; 3] }));
+static STATE: Shared = Shared(UnsafeCell::new(Lamps { initialized: 0, timers: [0; 3], requests: [DARK; 3], withheld: 0 }));
 fn state() -> *mut Lamps { STATE.0.get() }
 
 fn log(message: u32) { unsafe { xm1_lamps_log(2, message) } }
@@ -57,6 +62,21 @@ impl Camera {
     }
 }
 const PORT_15: u32 = LATCHES + 0x40 * 15;
+/// Whether the witness sends a frame on the status lamp's green pin. Core 0's tick starts one, so the caller masks interrupts;
+/// core 1 starts one only while core 0's tick stands still.
+fn frame_runs() -> bool {
+    let word = |at: u32| unsafe { read_volatile((witness::ALIAS | at) as *const u32) };
+    word(witness::MAGIC_WORD) == witness::MAGIC && (word(witness::LAMP_OWNER) != 0 || !witness::LAMP_IDLE_PHASES.contains(&word(witness::LAMP_PHASE)))
+}
+fn set_status(pin: u32, lit: bool) {
+    unsafe {
+        let saved = xm1_lamps_mask();
+        if frame_runs() { (*state()).withheld += 1; } else { write_pin(pin, lit); }
+        xm1_lamps_unmask(saved);
+    }
+}
+fn write_pin(pin: u32, lit: bool) { unsafe { write_volatile(PORT_15 as *mut u32, 0x1_0000 << pin | u32::from(!lit) << pin) } }
+
 impl Board for Camera {
     fn lit(&mut self, light: Light) -> bool {
         match Self::pin(light) {
@@ -66,7 +86,8 @@ impl Board for Camera {
     }
     fn set(&mut self, light: Light, lit: bool) {
         match (light, Self::pin(light)) {
-            (_, Some(pin)) => unsafe { write_volatile(PORT_15 as *mut u32, 0x1_0000 << pin | u32::from(!lit) << pin) },
+            (Light::Status(_), Some(pin)) => set_status(pin, lit),
+            (_, Some(pin)) => write_pin(pin, lit),
             (Light::Front(level), _) => set_front(lit.then_some(level)),
             _ => {}
         }

@@ -6,7 +6,7 @@ use stock_compare::{Fault, PlacedCheck, Random, Requests, Stock};
 
 type Case = stock_compare::Case<Fault>;
 
-const CHECKS: [PlacedCheck<Fault>; 2] = [("lamps", |random, stock, owned| lamps_check(random, stock, owned, false), 4000), ("refused", |random, stock, owned| lamps_check(random, stock, owned, true), 1000)];
+const CHECKS: [PlacedCheck<Fault>; 3] = [("frame", frame_check, 3000), ("lamps", |random, stock, owned| lamps_check(random, stock, owned, false), 4000), ("refused", |random, stock, owned| lamps_check(random, stock, owned, true), 1000)];
 
 const PINS: u32 = 0xfff8_9000;
 /// No device of the camera: calls are stored here.
@@ -36,6 +36,10 @@ fn prepare(stock: &mut Stock) {
     }
     stock.write_words(CONFIGURATION_POINTER, &[CONFIGURATION]);
     stock.answer(0x0072_3cb8, 1);
+    // The interrupt mask: take and give.
+    for call in [0x0004_2574, 0x0004_257c] {
+        stock.answer(call, 0);
+    }
     // ldr r3, [pc, #12]; str r0, [r3]; str r1, [r3, #4]
     stock.write_words(0x0072_6c74, &[0xe59f_300c, 0xe583_0000, 0xe583_1004, NO_ERROR, RETURN, LOG]);
     // The timer's start keeps the function under the handle's address, and the handle becomes 1:
@@ -139,6 +143,27 @@ fn lamps_check(random: &mut Random, stock: &Stock, owned: &Stock, refused: bool)
         machine.set_register(PINS + 0x3c0, pins);
     }
     Case { input: format!("{steps:?}"), owned: run(Machine::Owned, owned, &steps), stock: run(Machine::Stock, stock, &steps) }
+}
+
+/// Beside a frame the status lamp's pins get no store. Otherwise the lamps work as stock's.
+fn frame_check(random: &mut Random, stock: &Stock, owned: &Stock) -> Case {
+    const WITNESS: u32 = 0x40b2_0600;
+    const OWNER: u32 = WITNESS + 0x34;
+    const PHASE: u32 = WITNESS + 0x20;
+    const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
+    let (magic, owner, phase) = (if random.one_in(5) { 0 } else { MAGIC }, random.pick(&[0, 0, 1, 2]), random.below(6));
+    let frame = magic == MAGIC && (owner != 0 || [0, 2, 4].contains(&phase));
+    owned.write_words(WITNESS, &[magic]);
+    owned.write_words(OWNER, &[owner]);
+    owned.write_words(PHASE, &[phase]);
+    let mut case = lamps_check(random, stock, owned, false);
+    owned.write_words(WITNESS, &[0]);
+    if frame {
+        const STATUS_PINS: u32 = 5 << 16;
+        let stores = |side: &Requests| side.iter().filter(|seen| seen[0] == PINS + 0x3c0 && seen[1] & STATUS_PINS != 0).count() as u32;
+        case = Case { input: case.input, owned: case.owned.map(|side| vec![vec![stores(&side)]]), stock: case.stock.map(|_| vec![vec![0]]) };
+    }
+    Case { input: format!("magic {magic:#x} owner {owner} phase {phase} {}", case.input), ..case }
 }
 
 fn main() -> ExitCode {

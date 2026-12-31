@@ -27,6 +27,11 @@ module Replacement.RootTask.InPlace
   , adc
   , clockChip
   , lamps
+  , television
+  , calendar
+  , LampControl (..)
+  , lampControls
+  , lampControl
   , kernelWrappers
   , startUp
   , Stock (..)
@@ -58,7 +63,7 @@ import Replacement.FixedImage.Layout (imageBase)
 import Replacement.FixedImage.Record (Publication (..), reservationPublications)
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
-import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
+import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (censusImages, trapFill)
 
 -- | A span's stock bytes and the owned bytes that replace them.
@@ -268,6 +273,31 @@ lamps = Unit
       ++ zip [0x828538, 0x82853c ..] [0x6a4a8c, 0x6a4a70, 0x6a4a54, 0x6a4a38, 0x6a4a1c, 0x6a4a1c]
   , unitExcludes = [] }
 
+-- | The television's driver and the forwarders that alone call it (`//replacement/hdmi:in-place-image`). The pointers are
+-- stock's table of its messages and states, which only the retired task reads, four copies in Thumb code (@ldm@, @stm@), two
+-- texts and a word of a table of numbers.
+television :: Unit
+television = Unit
+  { unitCode = [(0x6ce82c, 0x6ce8f0), (0x6d4834, 0x6d6e70)]
+  , unitState = [(0x93a760, 0x93a80c)]
+  , unitEntries = [0x6ce82c, 0x6ce84c, 0x6ce860, 0x6ce870, 0x6ce8a0, 0x6ce8b0]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers =
+      [ (0xb6e354, 0x6ce890), (0xb89068, 0x6ce890), (0xbb0ef0, 0x6ce894), (0xbcb08c, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
+      , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000) ]
+      ++ [ (0x7cfb14, 0x6d6c88), (0x7cfb38, 0x6d5b6c), (0x7cfb5c, 0x6d60c8), (0x7cfb60, 0x6d60a8), (0x7cfb64, 0x6d6088), (0x7cfb68, 0x6d605c)
+        , (0x7cfb6c, 0x6d6030), (0x7cfb70, 0x6d6004), (0x7cfb74, 0x6d5ff4), (0x7cfb78, 0x6d6c10), (0x7cfb84, 0x6d5f18), (0x7cfb88, 0x6d6818)
+        , (0x7cfb8c, 0x6d4a60), (0x7cfb94, 0x6d658c), (0x7cfb98, 0x6d6b50), (0x7cfbb4, 0x6d5e44), (0x7cfbe4, 0x6d69e0) ]
+  , unitExcludes = [] }
+
+-- | The camera's clock with its task (`//replacement/calendar:in-place-image`).
+calendar :: Unit
+calendar = Unit
+  { unitCode = [(0x69d2e8, 0x69da4c), (0x6b0e74, 0x6b21e0)]
+  , unitState = [(0x409c3498, 0x409c34cc)]
+  , unitEntries = [0x69d2e8, 0x69d2f8, 0x69d308, 0x69d318, 0x69d328, 0x69d338, 0x69d348, 0x69d358, 0x69d384, 0x69d534]
+  , unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [] }
+
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
 kernelWrappers = Unit
@@ -403,6 +433,42 @@ creationControl control boot = do
   pure changes
   where
     entry = 0x725dd8; submit = 0x725ea4; entered = 0x725ed0; stub = 0x7260a4
+
+-- | A status lamp that blinks green beside a frame. `BesideStatusFrames`: from the lamps' start, and core 0's status frames go
+-- on after the start-up gate. The others: from the UI's first request for this lamp, with half-bits of one tick. `BesideFault`:
+-- Task 1 then sleeps 300 ms and meets a `udf`. `BesideCore1Fault`: core 1 gets a call that is one, and core 0's timers go on.
+data LampControl = BesideStatusFrames | BesideFault | BesideCore1Fault deriving (Eq, Show)
+
+lampControls :: [(String, LampControl)]
+lampControls = [("status-frames", BesideStatusFrames), ("fault", BesideFault), ("core1-fault", BesideCore1Fault)]
+
+-- | The control over `lamps` or over stock's lamps. Its stub and core 1's call lie in the witness's retired runs.
+lampControl :: LampControl -> B.ByteString -> Either String [Change]
+lampControl control boot = do
+  held <- call site stockCall
+  first <- call (stub + 4) stockCall
+  start <- call (stub + 24) 0x6a4d84
+  enter <- call site stub
+  after <- case control of
+    BesideStatusFrames -> Right [0xe3a00000, 0xe8bd8010] -- mov r0, #0; pop {r4, pc}
+    BesideFault -> do
+      sleep <- call (stub + 32) 0x69b9c4
+      Right [0xe3a00f4b, sleep, retiredTrap] -- mov r0, #300; bl; udf
+    BesideCore1Fault -> do
+      submit <- call (stub + 48) 0x6b0aa8
+      -- mov r0, #1; movw r1, #; movt r1, #; mov r2, sp; mov r3, #8; bl; mov r0, #0; pop {r4, pc}
+      Right [0xe3a00001, 0xe3041c48, 0xe340100d, 0xe1a0200d, 0xe3a03008, submit, 0xe3a00000, 0xe8bd8010]
+  let blink = [0xe92d4010, first, 0xe3a00001, 0xe3a01000, 0xe3a02000 .|. milliseconds, 0xe3a03000 .|. milliseconds, start] -- push {r4, lr}; bl; mov r0, #1; mov r1, #0; mov r2, #; mov r3, #; bl
+      changes = Change site held enter : others ++ [Change at retiredTrap word | (at, word) <- zip [stub, stub + 4 ..] (blink ++ after), word /= retiredTrap]
+  forM_ (Change 0xd4c48 retiredTrap retiredTrap : changes) $ \change -> unless (wordAt boot (changeAddress change) == changeOld change)
+    (Left (hex (changeAddress change) ++ " does not hold the word the control replaces"))
+  pure changes
+  where
+    stub = 0x4b484
+    retiredTrap = 0xe7f000f0
+    (site, stockCall, milliseconds, others) = case control of
+      BesideStatusFrames -> (0x73d00c, 0x6a4c20, 250, [Change 0xb2060c 0xf 0xe])
+      _ -> (0xdb50f0, 0x6a4d84, 30, [Change 0xb20608 10 1])
 
 applyChanges :: B.ByteString -> [Change] -> B.ByteString
 applyChanges boot = B.concat . go 0 . sortOn changeAddress

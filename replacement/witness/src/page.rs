@@ -5,6 +5,8 @@ use xm1_trace_wire::witness_progress;
 
 const _: () = assert!(witness_progress::LAMP_LEVEL == witness_progress::BASE + core0::LEVEL);
 const _: () = assert!(witness_progress::LAMP_OWNER == witness_progress::BASE + core0::OWNER && owner::LEAF == 0);
+const _: () = assert!(witness_progress::LAMP_PHASE == witness_progress::BASE + core0::PHASE);
+const _: () = assert!(matches!(witness_progress::LAMP_IDLE_PHASES, [phase::CALIBRATION_WAIT, phase::QUIET, phase::STEADY]));
 
 pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");
 
