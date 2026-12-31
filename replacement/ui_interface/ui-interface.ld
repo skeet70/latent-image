@@ -7,6 +7,7 @@ xm1_stock_hand_off = 0x6d76ec;
 xm1_stock_queue_presentation = 0x6cfc68;
 xm1_stock_presented = 0x6d80f0;
 xm1_stock_wait_notified = 0x7243a8;
+xm1_stock_clear_notifications = 0x724638;
 xm1_stock_switch_rectangle = 0x6d0d78;
 xm1_stock_send = 0x72503c;
 xm1_stock_receive = 0x725318;
