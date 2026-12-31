@@ -1,8 +1,8 @@
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
-use xm1_raw_conversion::{picture::{self, Unknown}, Changes, ColorSpace, Orientation, Push, Shift, Taken, Temperature, WhiteBalance};
-use xm1_raw_file::RECORD_BYTES;
+use xm1_raw_conversion::{picture::{self, Unknown}, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
+use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, RECORD_BYTES};
 
-const TAKEN: Taken = Taken { orientation: Orientation::Level, dates: [[0; 20]; 2] };
+const TAKEN: Taken = Taken { orientation: Orientation::Level, dates: [[0; 20]; 2], largest_aperture: Hundredths(430), stabilized: false, rating: 0 };
 
 fn with(white_balance: WhiteBalance) -> Changes {
     Changes {

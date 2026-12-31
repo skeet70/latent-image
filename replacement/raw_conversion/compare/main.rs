@@ -2,6 +2,7 @@
 //!
 //! Stock's page turns the menu's choices into thirteen words, `0x12546a8`, and `0xebf880` lays them over the record. Both run here.
 //! Then `0xe55918` collects from the record what selects the development's coefficients, and ours goes through `picture`.
+//! And `0xea1838` starts a whole conversion, whose record `frame` lays out.
 //! `RAW_RECORDS` names a file of restored records, `RECORD_BYTES` each; without it they are drawn.
 
 use std::{process::ExitCode, sync::LazyLock};
@@ -9,17 +10,17 @@ use std::{process::ExitCode, sync::LazyLock};
 use stock_compare::{Check, Random, Stock};
 use xm1_develop_settings::settings::{Color, DynamicRange, FilmSimulation, HighlightTone, NoiseReduction, PictureSettings, ShadowTone, Sharpness, Step};
 use xm1_develop_settings::{record::{LightRow, Record, StockData}, shot::{Pass, Reduction}};
-use xm1_raw_conversion::{picture, Changes, ColorSpace, Orientation, Push, Shift, Taken, Temperature, WhiteBalance};
-use xm1_raw_file::{COEFFICIENT_BLOCK_BYTES, RECORD_BYTES};
+use xm1_raw_conversion::{frame::{self, Places, FRAME_BYTES}, picture, Changes, ColorSpace, Push, Shift, Temperature, WhiteBalance};
+use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, Saved, COEFFICIENT_BLOCK_BYTES, RECORD_BYTES, TAG_BLOCK_BYTES};
 
 type Case = stock_compare::Case<()>;
 
-const CHECKS: [Check<()>; 2] = [("changes", changes, 3000), ("development", development, 3000)];
+const CHECKS: [Check<()>; 3] = [("changes", changes, 3000), ("development", development, 3000), ("start", start, 1000)];
 
 const RECORD: u32 = 0x7002_0000;
 const WHOLE_RECORD: usize = 0x3280;
 /// The page's words, their way into the record, and the collector.
-const REPLACED: [(u32, u32); 3] = [(0x0125_46a8, 0x0125_4f78), (0x00eb_f880, 0x00eb_fd78), (0x00e5_5918, 0x00e5_5dc8)];
+const REPLACED: [(u32, u32); 5] = [START, (0x00e4_e830, 0x00e4_eca8), (0x0125_46a8, 0x0125_4f78), (0x00eb_f880, 0x00eb_fd78), (0x00e5_5918, 0x00e5_5dc8)];
 const CHOICES: u32 = 0x7003_0000;
 const SOURCE: u32 = 0x7003_1000;
 const EXIF: u32 = 0x7003_2000;
@@ -27,14 +28,24 @@ const PAGE_CHOICES: u32 = 0x014e_a86c;
 const PAGE_WORDS: u32 = 0x0151_4218;
 /// A word of the Exif block and its address, which only stock's own Exif code reads.
 const EXIF_LINKS: [usize; 2] = [0x19a8, 0x19b0];
+const START: (u32, u32) = (0x00ea_1838, 0x00ea_1c08);
 
 fn prepare(stock: &mut Stock) {
     // The time of the conversion.
     stock.answer(0x00ea_a7b0, 0);
+    for call in KERNEL {
+        stock.answer(call, 0);
+    }
+    stock.map(FRAME & !0xfff, 0x5000);
     for (from, to) in REPLACED {
         stock.cover(from, to);
     }
 }
+
+/// The current task, critical sections, a semaphore's making, removal, wait and release, the cache's write-back, messages and
+/// diagnostic text.
+const KERNEL: [u32; 10] = [0x0072_3cb8, 0x0072_35d8, 0x0072_36b0, 0x0072_47ac, 0x0072_4974, 0x0072_4b68, 0x0072_4c00, 0x00eb_0d04, 0x0072_503c, 0x0072_6658];
+const FRAME: u32 = 0x0d95_de20;
 
 fn step(random: &mut Random) -> Step {
     random.pick(&Step::ALL)
@@ -47,6 +58,19 @@ fn choice(step: Step) -> u32 {
         Step::Zero => 2,
         Step::Plus1 => 3,
         Step::Minus1 => 4,
+    }
+}
+
+/// From the block that stock's playback parses the preview's Exif data into.
+fn taken(exif: &[u8]) -> Taken {
+    let word = |at: usize| u32::from_le_bytes(exif[at..at + 4].try_into().unwrap());
+    let half = |at: usize| u16::from_le_bytes([exif[at], exif[at + 1]]);
+    Taken {
+        orientation: Orientation::from_exif(half(0x3c)),
+        dates: [exif[0x2a8..0x2bc].try_into().unwrap(), exif[0x2bc..0x2d0].try_into().unwrap()],
+        largest_aperture: Hundredths(word(0x2e4)),
+        stabilized: half(0x542) == 1,
+        rating: word(0x5f8),
     }
 }
 
@@ -100,7 +124,7 @@ fn changes(random: &mut Random, stock: &Stock) -> Case {
         shift: shifts.map(|steps| Shift::new(steps).unwrap()),
         color_space,
     };
-    let taken = Taken { orientation: Orientation::from_exif(held), dates: [exif[0x2a8..0x2bc].try_into().unwrap(), exif[0x2bc..0x2d0].try_into().unwrap()] };
+    let taken = taken(&exif);
     let mut record: Box<[u8; RECORD_BYTES]> = before[..RECORD_BYTES].to_vec().into_boxed_slice().try_into().unwrap();
     ours.apply(&taken, &mut record);
     let words = |bytes: &[u8]| -> Vec<Vec<u32>> {
@@ -206,7 +230,7 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
             shift: [Shift::NONE; 2], color_space: ColorSpace::Srgb,
         };
         let record: &mut [u8; RECORD_BYTES] = (&mut whole[..RECORD_BYTES]).try_into().unwrap();
-        changes.apply(&Taken { orientation: Orientation::Level, dates: [[0; 20]; 2] }, record);
+        changes.apply(&Taken { orientation: Orientation::Level, dates: [[0; 20]; 2], largest_aperture: Hundredths(0), stabilized: false, rating: 0 }, record);
     } else {
         whole[0x1d3c..0x1d40].fill(0);
     }
@@ -242,6 +266,84 @@ fn development(random: &mut Random, stock: &Stock) -> Case {
         Ok(words) => Case { input: format!("{source}, dial {dial:#x}, converted {converted}, changed {changed}, filtered {filtered}"), owned: Ok(vec![words]), stock: run() },
         Err(unknown) => Case { input: format!("{source}, dial {dial:#x}: {unknown:x?}"), owned: Err(()), stock: run() },
     }
+}
+
+const TAGS: u32 = 0x7005_0000;
+const ANSWER: u32 = 0x7006_0000;
+const FINISHED: u32 = 0x7006_1000;
+/// What stock leaves in the record as it was, and its link to the parsed Exif data.
+const LEFT: [(usize, usize); 14] = [
+    (0x130, 0x184), (0x1a0, 0x1d8), (0x1f4, 0x210), (0x29c, 0x424), (0x19b0, 0x19b4), (0x27d0, 0x2fa4), (0x2fc0, 0x3094), (0x3098, 0x309c), (0x30a0, 0x30dc), (0x3150, 0x3154), (0x3214, 0x3220), (0x3240, 0x3254),
+    (0x325c, 0x3260), (0x326c, FRAME_BYTES),
+];
+
+fn start(random: &mut Random, stock: &Stock) -> Case {
+    let mut tags: Vec<u8> = (0..TAG_BLOCK_BYTES).map(|_| random.below(256) as u8).collect();
+    tags[..4].copy_from_slice(&10u32.to_be_bytes());
+    let mut at = 4;
+    for (tag, length) in [(0x100u16, 4u16), (0x110, 4), (0x111, 4), (0x112, 4), (0x113, 4), (0x130, 4), (0x131, 36), (0x141, 4), (0x9650, 4), (0xc000, 21_952)] {
+        tags[at..at + 2].copy_from_slice(&tag.to_be_bytes());
+        tags[at + 2..at + 4].copy_from_slice(&length.to_be_bytes());
+        at += 4 + usize::from(length);
+    }
+    let value = TAG_BLOCK_BYTES - 21_952;
+    tags[value + 3] = 1;
+    // By the pieces' places in the file: the length, the crop, the packing and the exposures.
+    let lines = random.below(3289);
+    let pixels = random.below(5121) & !1;
+    for (at, word) in [
+        (0x2f0 + 0x1298, 0x23a8), (4, lines), (8, pixels), (0x78, 0x11), (0x214 + 4, random.below(4)), (0x214 + 0x90, random.below(5)), (0x214 + 0x10, random.below(2)), (0x214 + 0x14, random.below(2)),
+        (0x84 + 0xc, random.pick(&[0, 0x21, 0x24])),
+    ] {
+        tags[value + 4 + at..][..4].copy_from_slice(&u32::to_le_bytes(word));
+    }
+    let mut exif: Vec<u8> = (0..0x600).map(|_| random.below(256) as u8).collect();
+    exif[0x3c..0x3e].copy_from_slice(&(random.below(10) as u16).to_le_bytes());
+    exif[0x542..0x544].copy_from_slice(&(random.below(3) as u16).to_le_bytes());
+    let mut step = || step(random);
+    let [highlight, shadow, color, sharpness, noise_reduction] = [(); 5].map(|()| step());
+    let changes = Changes {
+        push: Push::new(random.below(13) as i8 - 3).unwrap(),
+        settings: PictureSettings {
+            film: random.pick(&FilmSimulation::ALL), dynamic_range: random.pick(&DynamicRange::ALL), highlight: HighlightTone(highlight), shadow: ShadowTone(shadow), color: Color(color),
+            sharpness: Sharpness(sharpness), noise_reduction: NoiseReduction(noise_reduction),
+        },
+        white_balance: WhiteBalance::Daylight,
+        shift: [(); 2].map(|()| Shift::new(random.below(19) as i8 - 9).unwrap()),
+        color_space: random.pick(&[ColorSpace::Srgb, ColorSpace::AdobeRgb]),
+    };
+    let saved = Saved::find(tags[..].try_into().unwrap()).unwrap();
+    let mut from_file = Box::new([0; RECORD_BYTES]);
+    saved.restore(&mut from_file);
+    let converted_at = from_file[0x1684..0x1698].try_into().unwrap();
+    let places = Places { raw_frame: 0x460c_9c00, coefficient_block: TAGS + 0x546c, workspace: 0x4db4_3e20, matching: 0x5f9e_37e0, slot: 1 };
+    let before: Vec<u8> = (0..FRAME_BYTES).map(|_| random.below(256) as u8).collect();
+    let mut record: Box<[u8; FRAME_BYTES]> = before.clone().into_boxed_slice().try_into().unwrap();
+    let owned = frame::lay_out(&mut record, &saved, &changes, &taken(&exif), &converted_at, &places);
+    let mut laid_over = from_file.clone();
+    changes.apply(&taken(&exif), &mut laid_over);
+    let words: Vec<u32> = [0x1d3c, 0x520, 0x508, 0x4f4, 0x5fc, 0x4f8, 0x4fc, 0x504, 0x500, 0x524, 0x5f4, 0x5f8, 0x5f0]
+        .map(|at: usize| u32::from_le_bytes(laid_over[at..at + 4].try_into().unwrap())).to_vec();
+
+    let compared = |bytes: &[u8]| {
+        let kept = (0..FRAME_BYTES).step_by(4).filter(|&at| !LEFT.iter().any(|&(from, to)| from <= at && at < to));
+        kept.map(|at| vec![at as u32, u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())]).collect::<Vec<_>>()
+    };
+    let run = || {
+        stock.write(FRAME, &before);
+        stock.write(TAGS, &tags);
+        stock.write(EXIF, &exif);
+        stock.write_words(CHOICES, &words);
+        stock.write_words(SOURCE, &[TAGS, TAG_BLOCK_BYTES as u32, 0, 0, 0, 0, 0, 0, EXIF]);
+        stock.write_words(FINISHED, &[0xe12f_ff1e]);
+        stock.call(0x00ea_1838, &[CHOICES, SOURCE, ANSWER, FINISHED])?;
+        let after = stock.bytes(FRAME, FRAME_BYTES);
+        for &(from, to) in LEFT.iter().filter(|(from, _)| *from != 0x19b0) {
+            assert_eq!(after[from..to], before[from..to], "stock writes {from:#x} to {to:#x}");
+        }
+        Ok(compared(&after))
+    };
+    Case { input: format!("{changes:?}, {lines} lines of {pixels}"), owned: owned.map(|()| compared(&record[..])).map_err(drop), stock: run() }
 }
 
 fn main() -> ExitCode {

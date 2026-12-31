@@ -1,4 +1,4 @@
-use xm1_raw_file::{black_level, Black, Extent, Header, Refusal, Saved, DIRECTORY_BYTES, HEADER_BYTES, RECORD_BYTES, TAG_BLOCK_BYTES};
+use xm1_raw_file::{taken::{Hundredths, Orientation, Taken}, black_level, Black, Extent, Header, Refusal, Saved, DIRECTORY_BYTES, HEADER_BYTES, RECORD_BYTES, TAG_BLOCK_BYTES};
 
 const FILE: u32 = 25_892_864;
 
@@ -128,4 +128,80 @@ fn a_broken_list_of_tags_is_refused() {
         bytes[at] = value;
         assert_eq!(restored(&bytes).err(), Some(Refusal::Damaged), "{at}");
     }
+}
+
+struct Exif {
+    main: Vec<(u16, u16, u32, Vec<u8>)>,
+    detail: Vec<(u16, u16, u32, Vec<u8>)>,
+    maker: Vec<(u16, u16, u32, Vec<u8>)>,
+}
+/// Tags in ascending order: number, type, count and value.
+fn exif() -> Exif {
+    Exif {
+        main: vec![(0x0112, 3, 1, vec![6, 0])],
+        detail: vec![(0x9003, 2, 20, b"2026:10:09 11:01:47\0".to_vec()), (0x9004, 2, 20, b"2026:10:09 11:01:48\0".to_vec()), (0x9205, 5, 1, vec![43, 0, 0, 0, 10, 0, 0, 0])],
+        maker: vec![(0x1422, 3, 3, vec![1, 0, 2, 0, 0, 0]), (0x1431, 4, 1, vec![5, 0, 0, 0])],
+    }
+}
+impl Exif {
+    fn directory(entries: &[(u16, u16, u32, Vec<u8>)], start: usize) -> Vec<u8> {
+        let mut head = (entries.len() as u16).to_le_bytes().to_vec();
+        let mut data = Vec::<u8>::new();
+        for (tag, kind, count, value) in entries {
+            head.extend(tag.to_le_bytes());
+            head.extend(kind.to_le_bytes());
+            head.extend(count.to_le_bytes());
+            if value.len() <= 4 {
+                let mut field = value.clone();
+                field.resize(4, 0);
+                head.extend(field);
+            } else {
+                head.extend(((start + 2 + 12 * entries.len() + 4 + data.len()) as u32).to_le_bytes());
+                data.extend(value);
+            }
+        }
+        head.extend([0; 4]);
+        head.extend(data);
+        head
+    }
+    fn bytes(mut self) -> Vec<u8> {
+        let mut maker = b"FUJIFILM\x0c\0\0\0".to_vec();
+        maker.extend(Self::directory(&self.maker, 12));
+        self.detail.insert(self.detail.iter().take_while(|entry| entry.0 < 0x927c).count(), (0x927c, 7, maker.len() as u32, maker));
+        self.main.push((0x8769, 4, 1, vec![0; 4]));
+        let start = 8 + Self::directory(&self.main, 8).len();
+        self.main.last_mut().unwrap().3 = (start as u32).to_le_bytes().to_vec();
+        let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+        bytes.extend(Self::directory(&self.main, 8));
+        bytes.extend(Self::directory(&self.detail, start));
+        bytes
+    }
+}
+
+#[test]
+fn the_preview_tells_how_the_picture_was_taken() {
+    assert_eq!(Taken::read(&exif().bytes()), Ok(Taken {
+        orientation: Orientation::Clockwise, dates: [*b"2026:10:09 11:01:47\0", *b"2026:10:09 11:01:48\0"], largest_aperture: Hundredths(430), stabilized: true, rating: 5,
+    }));
+}
+
+#[test]
+fn missing_tags_read_as_nothing() {
+    let bytes = Exif { main: vec![], detail: vec![], maker: vec![] }.bytes();
+    assert_eq!(Taken::read(&bytes), Ok(Taken { orientation: Orientation::Level, dates: [[0; 20]; 2], largest_aperture: Hundredths(0), stabilized: false, rating: 0 }));
+}
+
+#[test]
+fn a_broken_exif_block_is_refused_and_never_read_past_its_end() {
+    let whole = exif().bytes();
+    for end in 0..whole.len() {
+        let _ = Taken::read(&whole[..end]);
+    }
+    assert_eq!(Taken::read(&whole[..whole.len() - 1]), Err(Refusal::Damaged));
+    let mut endless = whole.clone();
+    endless[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(Taken::read(&endless), Err(Refusal::Damaged));
+    let mut divided = exif();
+    divided.detail[2].3[4] = 0;
+    assert_eq!(Taken::read(&divided.bytes()), Err(Refusal::Damaged));
 }

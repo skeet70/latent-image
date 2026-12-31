@@ -112,6 +112,11 @@ impl Stock {
         stock
     }
 
+    /// Memory of zeros, for what lies outside the first 32 MB.
+    pub fn map(&self, address: u32, size: usize) {
+        sound(unsafe { uc_mem_map(self.engine, address.into(), size, 7) });
+    }
+
     /// Every device page has to be here before the first call.
     pub fn add_devices(&mut self, base: u32) {
         let page = Box::new(DevicePage { base, devices: self.devices.clone() });

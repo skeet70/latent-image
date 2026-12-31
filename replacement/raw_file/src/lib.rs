@@ -4,6 +4,8 @@
 //! [`DIRECTORY_BYTES`] from the start of [`Header::raw`]. The pixels follow and go into the raw frame as they are.
 #![no_std]
 
+pub mod taken;
+
 pub const HEADER_BYTES: usize = 0x94;
 pub const TAG_BLOCK_BYTES: usize = 22_064;
 pub const DIRECTORY_BYTES: usize = 0x800;

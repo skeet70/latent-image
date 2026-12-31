@@ -7,6 +7,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_raw_file",
+    data = ["src/taken.rs"],
     out = "arm/libxm1_raw_file.rlib",
 )
 
@@ -14,6 +15,7 @@ xm1_rust_host_rlib(
     name = "host",
     src = "src/lib.rs",
     crate_name = "xm1_raw_file",
+    data = ["src/taken.rs"],
 )
 
 xm1_rust_host_test(
@@ -27,6 +29,6 @@ stock_compare(
     name = "raw-file-compare",
     crate = "src/lib.rs",
     crate_name = "xm1_raw_file",
-    crate_sources = [],
+    crate_sources = ["src/taken.rs"],
     main = "compare/main.rs",
 )

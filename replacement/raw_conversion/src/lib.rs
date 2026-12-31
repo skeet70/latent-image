@@ -2,10 +2,11 @@
 //! takes from it.
 #![no_std]
 
+pub mod frame;
 pub mod picture;
 
 use xm1_develop_settings::settings::{DynamicRange, FilmSimulation, PictureSettings, Step};
-use xm1_raw_file::RECORD_BYTES;
+use xm1_raw_file::{taken::{Orientation, Taken}, RECORD_BYTES};
 
 /// Brighter or darker than taken, in third stops from -3 to 9.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,33 +86,6 @@ pub enum ColorSpace {
     AdobeRgb,
 }
 
-/// How the camera was held, from the preview's Exif data.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Orientation {
-    Level,
-    UpsideDown,
-    Clockwise,
-    Counterclockwise,
-}
-impl Orientation {
-    pub const fn from_exif(value: u16) -> Self {
-        match value {
-            3 => Self::UpsideDown,
-            6 => Self::Clockwise,
-            8 => Self::Counterclockwise,
-            _ => Self::Level,
-        }
-    }
-}
-
-/// What the preview's Exif data says about the picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Taken {
-    pub orientation: Orientation,
-    /// `DateTimeOriginal` and `DateTimeDigitized`.
-    pub dates: [[u8; 20]; 2],
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Changes {
     pub push: Push,
@@ -122,7 +96,6 @@ pub struct Changes {
     pub color_space: ColorSpace,
 }
 impl Changes {
-    /// The caller still sets the time of the conversion, `+0x1684`.
     pub fn apply(&self, taken: &Taken, record: &mut [u8; RECORD_BYTES]) {
         let mut record = Record(record);
         let shot_range = record.word(0x6c8);
