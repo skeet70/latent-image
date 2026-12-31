@@ -1,7 +1,7 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
-  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, Armed (..), armedFaultChanges, armedTerminalChanges
+  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, replacedChanges, Armed (..), armedFaultChanges, armedTerminalChanges
   ) where
 
 import Control.Monad (forM_, unless)
@@ -39,9 +39,9 @@ runSpace run = case run of
   Core1 -> 0x100
   Ticks -> 0x800
 
--- | `xm1_trace_wire::switch_off_progress`: its log and its words, start and bytes.
+-- | `xm1_trace_wire::switch_off_progress`: its longest gap, its log and its words, start and bytes.
 stateBlocks :: [(Word32, Word32)]
-stateBlocks = [(0xb20cc0, 0x200), (0xb20fc0, 0x40)]
+stateBlocks = [(0xb20cb4, 8), (0xb20cc0, 0x200), (0xb20fc0, 0x40)]
 
 -- | `xm1_trace_wire::switch_off_progress::IDLE_MARKER`.
 idleMarker :: Word32
@@ -133,7 +133,7 @@ overIdleParkChanges linked rows parent = do
   unless (sortOn id [at | (at, _, _) <- others] == sortOn id hooks && not (null code) && all (\(_, old, _) -> old == 0) code)
     (Left "the idle stage's report is not one for an image whose core 1 has its own witness")
   forM_ rows $ \(at, _, new) -> unless (wordAt parent at == new) (Left ("the idle stage's word at 0x" ++ showHex at " is changed"))
-  let base = restored [(at, old) | (at, old, _) <- rows]
+  let base = withWords parent [(at, old) | (at, old, _) <- rows]
   unless (all ((== 0) . wordAt base) [0xb28600, 0xb28604 .. 0xb287fc]) (Left "the idle stage's bank holds more than its report")
   (occupied, plain) <- switchOffChanges linked base
   unless (all ((== filler) . wordAt parent) (concat [[low + moved, low + moved + 4 .. high + moved - 4] | (low, high) <- idleBlocks])) (Left "the idle stage's new place is taken")
@@ -166,10 +166,26 @@ overIdleParkChanges linked rows parent = do
           to <- jump (at + moved) (snd (branch at))
           pure (at + moved, fst (branch at) .&. 0xff000000 .|. to .&. 0xffffff)
       | otherwise = pure (at + moved, wordAt parent at)
-    restored = B.concat . go 0 . sortOn fst
-      where go from [] = [B.drop from parent]
-            go from ((at, word) : rest) = B.take (fromIntegral at - from) (B.drop from parent) : bytes word : go (fromIntegral at + 4) rest
-            bytes word = B.pack [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]]
+
+-- | The path staged by `overIdleParkChanges`, whose report lists @old@ and @oldState@, replaced by @linked@. Refused: a parent
+-- that differs from that report in a word, holds anything else in the path's ranges, or keeps its state elsewhere.
+replacedChanges :: (Run -> B.ByteString) -> [(Word32, Word32, Word32)] -> [(Word32, Word32)] -> [(Word32, Word32, Word32)] -> B.ByteString
+  -> Either String ([(Word32, Word32)], [Change])
+replacedChanges linked old oldState idle parent = do
+  unless (B.length parent >= 0x1040000) (Left "the image is shorter than its witness")
+  unless (not (null old) && not (null oldState) && all (`elem` stateBlocks) oldState) (Left "the old path's report is not one of a path with this state")
+  forM_ old $ \(at, _, new) -> unless (wordAt parent at == new) (Left ("the old path's word at 0x" ++ showHex at " is changed"))
+  let before = [(at, word) | (at, word, _) <- old]
+      base = withWords parent before
+  (occupied, changes) <- overIdleParkChanges linked idle base
+  let words' = M.fromList [(changeAddress c, changeNew c) | c <- changes] `M.union` M.fromList before
+  pure (occupied, [Change at (wordAt parent at) word | (at, word) <- M.toList words', word /= wordAt parent at])
+
+withWords :: B.ByteString -> [(Word32, Word32)] -> B.ByteString
+withWords image = B.concat . go 0 . sortOn fst
+  where go from [] = [B.drop from image]
+        go from ((at, word) : rest) = B.take (fromIntegral at - from) (B.drop from image) : bytes word : go (fromIntegral at + 4) rest
+        bytes word = B.pack [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]]
 
 -- | The idle stage's bank, its distance to the place behind the fault path, and that place.
 idleBank, moved, idleMoved :: Word32

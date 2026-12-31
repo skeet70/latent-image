@@ -7,6 +7,7 @@ use crate::fault;
 use crate::form::Form;
 use crate::forms;
 use crate::page::{self, code, core0, DEFAULT_HALF_BIT};
+use crate::spin;
 use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 use xm1_witness_limits::{FILE_TICKS, HANG_TICKS, RELEASE_TICKS, UNASKED_TICKS};
 
@@ -268,8 +269,11 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         bus.store32(STATE + state::CAUSE, cause);
         bus.store32(STATE + state::DETAIL, detail);
         if core != 0 {
-            // Task 9's lamp code leaves the lamp alone while it has an owner.
-            bus.claim(forms::k::FORM.core0 + core0::OWNER, page::owner::CORE1);
+            // Task 9's lamp code and core 0's bounded wait leave the lamp alone while it has another owner.
+            let base = forms::k::FORM.core0;
+            bus.claim(base + core0::OWNER, page::owner::CORE1);
+            // A wait core 0 is stuck in writes its frame again within `RELEASE_TICKS`.
+            bus.store32(base + core0::SPIN_FRAME, 0);
         }
         step::IDLE
     } else {
@@ -313,7 +317,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
 }
 
 /// The frame once: the code word with the armed classes, the cause with the steps that faulted, the detail, and the hold as
-/// read back.
+/// read back. Core 1 sends the frame of a bounded wait core 0 is stuck in before it, and nothing while core 0 owns the lamp.
 #[inline(always)]
 pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
     let mut first = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | UNIT << code::UNIT_SHIFT | armed(bus);
@@ -324,13 +328,31 @@ pub fn blink<B: Bus>(bus: &mut B, form: &Form, core: u32) {
         0 => DEFAULT_HALF_BIT,
         value => value,
     };
+    if core != 0 {
+        if !bus.claim(form.core0 + core0::OWNER, page::owner::CORE1) {
+            pause(bus, half);
+            return;
+        }
+        let wait = form.core0 + core0::SPIN_FRAME;
+        if bus.load32(wait) != 0 {
+            send(bus, half, 0, wait, spin::FRAME_WORDS as u32);
+        }
+    }
+    let words = STATE + state::CAUSE;
+    send(bus, half, first, words, FRAME_WORDS);
+}
+
+/// Sends `count` words: those at `at`, or with `first` not 0 that word, the two at `at` and the hold.
+#[inline(never)]
+fn send<B: Bus>(bus: &mut B, half: u32, first: u32, at: u32, count: u32) {
     let mut slot = 0;
-    while slot < channel::slots(FRAME_WORDS) {
-        let word = match channel::position(slot) {
-            Some((1, _, _)) => bus.load32(STATE + state::CAUSE),
-            Some((2, _, _)) => bus.load32(STATE + state::DETAIL),
-            Some((3, _, _)) => bus.load32(STATE + state::HOLD),
-            _ => first,
+    while slot < channel::slots(count) {
+        let index = channel::position(slot).map_or(0, |(index, _, _)| index);
+        let word = match index {
+            _ if first == 0 => bus.load32(at + 4 * index),
+            0 => first,
+            3 => bus.load32(STATE + state::HOLD),
+            _ => bus.load32(at + 4 * (index - 1)),
         };
         drive_lamp(bus, channel::lit(word, slot));
         pause(bus, half);

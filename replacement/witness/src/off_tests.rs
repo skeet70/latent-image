@@ -464,6 +464,64 @@ fn the_second_core_takes_the_lamp_with_the_path() {
     }
 }
 
+/// The lamp's stores, one per half-bit, as frames of `words` words each.
+fn sent(machine: &Machine, words: &[usize]) -> Vec<Vec<u32>> {
+    let mut levels = machine.lamp.iter().map(|&(_, lit)| lit);
+    let frames = words
+        .iter()
+        .map(|&words| {
+            assert_eq!(levels.by_ref().take(6).collect::<Vec<_>>(), [true, true, true, false, false, false]);
+            (0..words)
+                .map(|_| {
+                    let halves: Vec<bool> = levels.by_ref().take(66).collect();
+                    halves.chunks(2).take(32).fold(0, |word, pair| word << 1 | pair[0] as u32)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(levels.next(), None);
+    frames
+}
+
+#[test]
+fn core_1_sends_the_frame_of_core_0s_wait_before_its_own() {
+    let form = &forms::k::FORM;
+    let spin_frame = form.core0 + page::core0::SPIN_FRAME;
+    let wait = [0x24e5_1e22, 0x22, 0x0071_15a4, 1, 2, 3];
+    for (waiting, words) in [(true, &[6, 4][..]), (false, &[4])] {
+        let mut machine = machine();
+        machine.put(spin_frame, 0xdead_beef);
+        off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0x126);
+        machine.lamp.clear();
+        if waiting {
+            for (index, word) in wait.iter().enumerate() {
+                machine.put(spin_frame + 4 * index as u32, *word);
+            }
+        }
+        off::blink(&mut machine, form, 1);
+        let frames = sent(&machine, words);
+        assert_eq!(frames.last().unwrap()[1..3], [Cause::Core0Stopped as u32, 0x126]);
+        assert_eq!(frames.last().unwrap()[3], machine.get(STATE + state::HOLD));
+        if waiting {
+            assert_eq!(frames[0], wait);
+        }
+    }
+}
+
+#[test]
+fn core_1_sends_nothing_while_core_0_owns_the_lamp() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(form.core0 + page::core0::OWNER, page::owner::CORE0);
+    off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0);
+    machine.lamp.clear();
+    off::blink(&mut machine, form, 1);
+    assert!(machine.lamp.is_empty());
+    machine.put(form.core0 + page::core0::OWNER, page::owner::LEAF);
+    off::blink(&mut machine, form, 1);
+    assert_eq!(sent(&machine, &[4]).len(), 1);
+}
+
 #[test]
 fn a_part_that_never_answers_is_reported_from_the_last_answer_on() {
     let form = &forms::k::FORM;

@@ -3377,17 +3377,42 @@ instance FromJSON IdleReport where
 -- front of that stage. Nothing arms it. The twin is the parent.
 stageColdSwitchOff :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
 stageColdSwitchOff bootPath sysPath prefix idlePath = do
-  runs <- forM [minBound .. maxBound] $ \part ->
-    (,) part <$> H.readRegular (fromIntegral (SwitchOff.runSpace part)) (prefix ++ "-" ++ SwitchOff.runName part ++ ".bin")
+  (linked, fields) <- readSwitchOffRuns prefix
   idle <- traverse B.readFile idlePath
   report <- traverse (either H.failH pure . eitherDecodeStrict') idle
-  let linked part = maybe B.empty id (lookup part runs)
-      changes = maybe (SwitchOff.switchOffChanges linked) (\(IdleReport rows) -> SwitchOff.overIdleParkChanges linked rows) report
-  stageColdChanges "cold-switch-off-sd.json" TwinKeepsParent
+  let changes = maybe (SwitchOff.switchOffChanges linked) (\(IdleReport rows) -> SwitchOff.overIdleParkChanges linked rows) report
+  stageColdChanges "cold-switch-off-sd.json" TwinKeepsParent ("idle_report_sha256" .= fmap sha idle : fields) changes bootPath sysPath bootPath
+
+readSwitchOffRuns :: FilePath -> IO (SwitchOff.Run -> B.ByteString, [Pair])
+readSwitchOffRuns prefix = do
+  runs <- forM [minBound .. maxBound] $ \part ->
+    (,) part <$> H.readRegular (fromIntegral (SwitchOff.runSpace part)) (prefix ++ "-" ++ SwitchOff.runName part ++ ".bin")
+  pure (\part -> maybe B.empty id (lookup part runs),
     [ "state" .= [object ["start" .= start, "bytes" .= bytes] | (start, bytes) <- SwitchOff.stateBlocks]
-    , "idle_report_sha256" .= fmap sha idle
-    , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ]
-    changes bootPath sysPath bootPath
+    , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ])
+
+-- | A `cold-switch-off-sd.json`: its patches, its state blocks and the digest of the idle stage's report below it.
+data SwitchOffReport = SwitchOffReport [(Word32, Word32, Word32)] [(Word32, Word32)] String
+
+instance FromJSON SwitchOffReport where
+  parseJSON value = do
+    IdleReport rows <- parseJSON value
+    withObject "switch-off report" (\o -> SwitchOffReport rows
+      <$> (o .: "state" >>= mapM (withObject "block" (\row -> (,) <$> row .: "start" <*> row .: "bytes")))
+      <*> o .: "idle_report_sha256") value
+
+-- | The fault path of a parent replaced by another link of it.
+stageColdSwitchOffUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdSwitchOffUpdate bootPath sysPath prefix idlePath oldPath = do
+  (linked, fields) <- readSwitchOffRuns prefix
+  idle <- B.readFile idlePath
+  old <- B.readFile oldPath
+  IdleReport idleRows <- either H.failH pure (eitherDecodeStrict' idle)
+  SwitchOffReport oldRows oldState below <- either H.failH pure (eitherDecodeStrict' old)
+  H.ensure (below == sha idle) "the old path was staged over another idle stage"
+  stageColdChanges "cold-switch-off-update-sd.json" TwinKeepsParent
+    (["idle_report_sha256" .= sha idle, "old_report_sha256" .= sha old] ++ fields)
+    (SwitchOff.replacedChanges linked oldRows oldState idleRows) bootPath sysPath bootPath
 
 -- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
 stageColdIdlePark :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
@@ -3778,6 +3803,7 @@ main = getArgs >>= \args -> case args of
   ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
   ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
+  ["cold-switch-off-update", parentBoot, parentSys, prefix, idle, old] -> stageColdSwitchOffUpdate parentBoot parentSys prefix idle old
   ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores Nothing
   ["cold-idle-park", parentBoot, parentSys, stores, core1] -> stageColdIdlePark parentBoot parentSys stores (Just core1)
   ["idle-park-check", stagedBoot, boot] -> checkIdlePark stagedBoot boot
@@ -3864,6 +3890,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
+      ,"       stage-root-telemetry cold-switch-off-update PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX IDLE_PARK_REPORT OLD_SWITCH_OFF_REPORT"
        ,"       stage-root-telemetry cold-switch-off-control [reset] FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
