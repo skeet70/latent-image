@@ -11,6 +11,8 @@ const LETS_GO_AFTER: u64 = 20 * TICKS_PER_MS;
 const FOCUS_LEAST: u64 = 58_800;
 /// Between the recorded starts of 3.6 and 3.9 ms.
 const START: u64 = 44_400;
+/// Declared: from the order to stop to the end of the drive, in which the lens no longer moves.
+const FOCUS_STOPS: u64 = TICKS_PER_MS;
 /// Declared.
 const APERTURE: u64 = 20 * TICKS_PER_MS;
 /// Declared: a fixed aperture reports the end of an order at which nothing moves.
@@ -227,7 +229,8 @@ impl Lens {
                 };
                 self.begin(now, Group::Aperture, self.place(now), time);
             }
-            CommandId::HOLD | CommandId::FOCUS_STOP => self.record.ignored_orders.push((now, id, value)),
+            CommandId::FOCUS_STOP => self.stop_focus(now),
+            CommandId::UNKNOWN_ORDER => self.record.ignored_orders.push((now, id, value)),
             _ => {}
         }
         let answer = self.value(now, id, model);
@@ -259,6 +262,12 @@ impl Lens {
         let Some(movement) = self.moving.iter_mut().find(|movement| movement.group == Group::Focus && movement.due.is_some()) else { return };
         let place = movement.place(now);
         *movement = Movement { from: place, begin: now, due: Some(now + 1 + model.time(place, movement.to, speed)), ..movement.clone() };
+    }
+
+    fn stop_focus(&mut self, now: u64) {
+        let Some(movement) = self.moving.iter_mut().find(|movement| movement.group == Group::Focus && movement.due.is_some()) else { return };
+        let place = movement.place(now);
+        *movement = Movement { from: place, to: place, begin: now, due: Some(now + FOCUS_STOPS), ..movement.clone() };
     }
 
     fn page(&mut self, now: u64, sent: &[u8], data: &LensData) -> Vec<u8> {

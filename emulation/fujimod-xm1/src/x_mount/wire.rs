@@ -58,13 +58,13 @@ impl CommandId {
     /// `0x7218`.
     pub(crate) const START: Self = Self(0x40);
     /// `0x721a`.
-    pub(crate) const FOCUS_STOP: Self = Self(0x50);
+    pub(crate) const UNKNOWN_ORDER: Self = Self(0x50);
     /// `0x721d` first word, `0x721e`.
     pub(crate) const SPEED: Self = Self(0x54);
     /// `0x721d` last word.
     pub(crate) const TARGET: Self = Self(0x56);
-    /// `0x721f`.
-    pub(crate) const HOLD: Self = Self(0x58);
+    /// `0x721f`. Stock sends it in a search drive once the contrast has fallen again, then waits for the drive's end.
+    pub(crate) const FOCUS_STOP: Self = Self(0x58);
     /// `0x7222` last word.
     pub(crate) const STOP: Self = Self(0x62);
     /// `0x725c`.

@@ -202,6 +202,19 @@ fn a_focus_drive_holds_the_attention_line_until_it_is_there() {
 }
 
 #[test]
+fn an_order_to_stop_ends_a_focus_drive_short_of_its_target() {
+    let mut camera = Camera::new(|_| ()).started();
+    camera.drive(400, 2000);
+    camera.wait(100 * TICKS_PER_MS);
+    camera.ask(0x58, 0);
+    camera.wait(5 * TICKS_PER_MS);
+    let stopped = camera.place();
+    assert!(camera.attention() && (100..300).contains(&stopped), "{stopped}");
+    camera.wait(200 * TICKS_PER_MS);
+    assert_eq!(camera.place(), stopped);
+}
+
+#[test]
 fn a_lens_taken_off_in_a_page_leaves_the_rest_of_it_open_and_can_come_back() {
     let mut camera = Camera::new(|_| ()).started();
     camera.ask(0x14, 0);

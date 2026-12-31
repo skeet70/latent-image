@@ -2901,11 +2901,11 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 - `travel` is the first and the last focus place, `top_speed` its fastest drive in steps per second.
 - `kind` is `fixed-aperture` or `electronic-aperture`. The second is experimental: no such lens is recorded.
 - `fault` is `never-answers`, `stays-busy` or `movement-never-ends`, from reset on.
-- `contrast` `{"peak": P, "half_at": STEPS, "height": H, "floor": F}` fills the statistics block's first output with one number that is highest while the focus stands at P. It is synthetic and does not depend on the picture.
+- `contrast` `{"peak": P, "half_at": STEPS, "height": H, "floor": F}` fills the statistics block's first output with one number that is highest while the focus stands at P. It is synthetic and does not depend on the picture. Stock reads it once per sensor frame and crosses the whole travel in about 75 ms, so a search finds the peak only with a shorter sensor period than the documents' 1,199,832 ticks; with 119,983 (10 ms, a choice) it does.
 
 The action `lens` of an `observe-native-run` plan takes `attach`, `detach`, `detach-in-page`, `detach-in-word` or `{"fault": ...}`. `x_mount_lens` in the result lists every command with its answer, the pages, the movements and the changes of supply and pin 0.7.
 
-The words, registers, pins and edges are read in stock's bytes. The description, the profile and the durations of movements were recorded with one lens. The transfer rate, the time of the attention line at the attach, the order of the pages and what a lens does with a place outside its travel are choices.
+The words, registers, pins and edges are read in stock's bytes. The description, the profile and the durations of movements were recorded with one lens. The transfer rate, the time of the attention line at the attach, the order of the pages, the end of a drive at command `0x58` and what a lens does with a place outside its travel are choices.
 
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
