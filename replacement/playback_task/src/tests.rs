@@ -52,6 +52,7 @@ struct Devices {
     changed: bool,
     insertions: u32,
     worker: bool,
+    pair: bool,
     orders: Vec<(u32, Ask)>,
     answer: Option<Answer>,
 }
@@ -192,9 +193,9 @@ impl Port for Devices {
         self.messages.push_back(Message::Ordered);
     }
 
-    fn ordered(&mut self) -> (Option<Answer>, Identity) {
+    fn ordered(&mut self) -> (Option<Answer>, Identity, bool) {
         let head = order::digest(order::NO_BYTES, &self.head) ^ u32::from(self.changed);
-        (self.answer, Identity { bytes: FILE_BYTES, head, insertions: self.insertions, ..Identity::default() })
+        (self.answer, Identity { bytes: FILE_BYTES, head, insertions: self.insertions, ..Identity::default() }, self.pair)
     }
 
     fn measure(&mut self, _: BusAddress, _: &MeasuredArea) -> u32 {
@@ -365,6 +366,7 @@ impl Camera {
             changed: false,
             insertions: 3,
             worker: true,
+            pair: false,
             orders: vec![],
             answer: None,
         };
@@ -1028,7 +1030,9 @@ fn a_list_ends_when_another_card_comes() {
 fn a_file_of_a_pair_that_stays_is_listed_anew() {
     let mut camera = Camera::entered(7);
     camera.port.trouble.push((7, Ask::Erase, Answer::HalfErased));
+    camera.port.pair = true;
     erase(&mut camera, 1, THIS);
+    assert_eq!(camera.state().erase.pair, 1);
     let decoded = camera.port.decoded.len();
     assert_eq!(stage(erase(&mut camera, 2, YES(1))), (Stage::EndedEarly, Why::CardError));
     assert!(camera.port.decoded.len() > decoded);

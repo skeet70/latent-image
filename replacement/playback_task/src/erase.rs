@@ -43,7 +43,7 @@ impl From<Answer> for Why {
             Answer::WriteProtected => Self::WriteProtected,
             Answer::SupplyLow => Self::SupplyLow,
             Answer::Changed | Answer::Pair => Self::Changed,
-            Answer::ChainDamaged | Answer::CardClosed | Answer::ErasedCardClosed | Answer::FolderDamaged | Answer::TableDamaged => Self::CardDamaged,
+            Answer::HalfErasedCardClosed | Answer::ChainDamaged | Answer::CardClosed | Answer::ErasedCardClosed | Answer::FolderDamaged | Answer::TableDamaged => Self::CardDamaged,
             Answer::CardGone => Self::CardGone,
             Answer::Unsupported => Self::NotInImage,
             Answer::FileOpen => Self::Saving,
@@ -61,9 +61,11 @@ pub struct Progress {
     pub pictures: u32,
     pub erased: u32,
     pub protected: u32,
+    /// 1: the question is about a RAW and its JPEG.
+    pub pair: u32,
 }
 impl Progress {
-    pub const NONE: Self = Self { stage: Stage::None, why: Why::None, pictures: 0, erased: 0, protected: 0 };
+    pub const NONE: Self = Self { stage: Stage::None, why: Why::None, pictures: 0, erased: 0, protected: 0, pair: 0 };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +219,7 @@ impl Erase {
     }
 
     /// `shown` is the size and the digest of the file on the display.
-    pub fn answered(&mut self, answer: Option<Answer>, identity: &Identity, shown: Option<(u32, u32)>) -> Next {
+    pub fn answered(&mut self, answer: Option<Answer>, identity: &Identity, pair: bool, shown: Option<(u32, u32)>) -> Next {
         // Stock's service gave the order back before it reached the worker.
         let answer = answer.unwrap_or(Answer::CardGone);
         match (self.step, answer) {
@@ -225,6 +227,7 @@ impl Erase {
             (Step::Checking(target), Answer::Identified | Answer::CardSound) => {
                 self.progress.stage = Stage::Ask;
                 self.insertions = identity.insertions;
+                self.progress.pair = u32::from(pair && target == Target::Shown);
                 self.step = Step::Asking { target, number: self.number, ask: Ask::Erase };
                 Next::Nothing
             }
@@ -252,7 +255,7 @@ impl Erase {
                     (_, Target::All) => self.end(Stage::EndedEarly, Why::CardError),
                 }
             }
-            (Step::Erasing { .. }, Answer::HalfErased) => self.end_anew(Stage::EndedEarly, Why::CardError),
+            (Step::Erasing { .. }, Answer::HalfErased | Answer::HalfErasedCardClosed) => self.end_anew(Stage::EndedEarly, answer.into()),
             (Step::Erasing { target: Target::Shown, .. }, answer) => self.refused(answer.into()),
             (Step::Identifying(_) | Step::Erasing { .. }, answer) => self.end(Stage::EndedEarly, answer.into()),
             _ => Next::Nothing,

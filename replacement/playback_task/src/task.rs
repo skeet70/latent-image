@@ -251,8 +251,8 @@ pub trait Port {
     fn erases(&self) -> bool;
     /// Gives an order for the picture of the path. Asks for `Ordered`.
     fn order(&mut self, ask: Ask);
-    /// The worker's answer, and the identity it found.
-    fn ordered(&mut self) -> (Option<Erased>, order::Identity);
+    /// The worker's answer, the identity it found, and whether another file goes with it.
+    fn ordered(&mut self) -> (Option<Erased>, order::Identity, bool);
     fn copy_from_head(&mut self, offset: u32, bytes: u32, target: BusAddress);
 
     fn start_decoder(&mut self, start: Start, request: &DecodeRequest);
@@ -543,8 +543,8 @@ impl Task {
             }
             (Message::Connect(..), _) if self.erase.is_working() && self.later.is_none() => self.later = Some(message),
             (Message::Ordered, _) if self.erase.is_working() => {
-                let (answer, identity) = port.ordered();
-                let next = self.erase.answered(answer, &identity, self.shown);
+                let (answer, identity, pair) = port.ordered();
+                let next = self.erase.answered(answer, &identity, pair, self.shown);
                 self.erase_next(next, port);
             }
             (Message::File(answer), _) if self.erase.is_finding() => {

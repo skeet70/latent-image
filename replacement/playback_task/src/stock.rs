@@ -767,12 +767,13 @@ impl Port for Services {
         }
     }
 
-    fn ordered(&mut self) -> (Option<Answer>, Identity) {
+    fn ordered(&mut self) -> (Option<Answer>, Identity, bool) {
         unsafe {
             let order = addr_of_mut!(player_erase_order);
             // Stock's service can answer without having reached the worker.
             write_volatile(addr_of_mut!((*order).ask), 0);
-            (Answer::from_word(read_volatile(addr_of!((*order).answer))), read_volatile(addr_of!((*order).identity)))
+            let partner = read_volatile(addr_of!((*order).partner));
+            (Answer::from_word(read_volatile(addr_of!((*order).answer))), read_volatile(addr_of!((*order).identity)), !partner.is_none())
         }
     }
 
