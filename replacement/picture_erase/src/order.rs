@@ -48,13 +48,15 @@ pub enum Answer {
     Pair = 19,
     /// One file of the pair is gone, the other stays.
     HalfErased = 20,
+    /// One file of the pair is gone, the other in doubt, and the card takes no other write until the next start.
+    HalfErasedCardClosed = 21,
 }
 impl Answer {
     pub fn from_word(word: u32) -> Option<Self> {
         use Answer::*;
         [
             Identified, Erased, ErasedSpaceKept, ErasedCardClosed, Protected, WriteProtected, SupplyLow, FileOpen, CardClosed, Changed,
-            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound, Pair, HalfErased,
+            ChainDamaged, ReadFailed, NotErased, FolderDamaged, TableDamaged, CardGone, Unsupported, CardSound, Pair, HalfErased, HalfErasedCardClosed,
         ]
         .into_iter()
         .find(|answer| *answer as u32 == word)
@@ -90,6 +92,9 @@ pub fn digest(of: u32, bytes: &[u8]) -> u32 {
 }
 
 impl Identity {
+    pub fn is_none(&self) -> bool {
+        self.file[0] == 0
+    }
     pub const NONE: Self = Self { folder: [0; 11], file: [0; 11], reserved: [0; 2], bytes: 0, first: 0, modified: 0, head: 0, insertions: 0 };
 }
 

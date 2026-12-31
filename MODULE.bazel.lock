@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "fljHA9WPUN7ygxjELs5IBTvHroBLcciETOVH5mAl8l8=",
+        "bzlTransitiveDigest": "JAFhGLbRlJwT2I05eRTlgayiIbo3hE6ys+2XA0FLiZA=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -509,7 +509,7 @@
               "nix_license_path": "",
               "repository": "@@_main~lab_dependencies~lab_nixpkgs//:lab_nixpkgs",
               "repositories": {},
-              "build_file_content": "exports_files([\"bin/mkfs.vfat\"], visibility = [\"//visibility:public\"])",
+              "build_file_content": "exports_files([\"bin/fsck.fat\", \"bin/mkfs.vfat\"], visibility = [\"//visibility:public\"])",
               "nixopts": [],
               "quiet": false,
               "fail_not_supported": true

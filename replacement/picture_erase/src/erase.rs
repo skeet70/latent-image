@@ -294,6 +294,79 @@ pub fn identify(io: &mut impl Card, volume: &Volume<'_>, name: PictureName, part
     Ok(describe(io, volume, name, &found.entry, page)?)
 }
 
+/// Whether the chain is whole, once everything allows the erase. Writes nothing.
+fn examine(
+    card: &mut impl Card,
+    volume: &Volume<'_>,
+    conditions: Conditions,
+    picture: &PictureIdentity,
+    partner: Partner,
+    damaged: DamagedChain,
+    marks: &mut [u8],
+    workspace: &mut Workspace,
+) -> Result<bool, Refusal> {
+    let layout = volume.layout;
+    admit(card, volume, conditions, picture)?;
+    let place = locate(card, layout, &picture.name, &mut workspace.found)?.ok_or(Refusal::PictureChanged)?;
+    let shown = describe(card, volume, picture.name, &workspace.found.entry, &mut workspace.page)? == *picture;
+    if !shown && !cfg!(picture_erase_control_identity_ignored) {
+        return Err(Refusal::PictureChanged);
+    }
+    may_go(card, layout, place.folder, &picture.name, partner, workspace)?;
+    let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
+    match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
+        Ok(()) => Ok(true),
+        Err(Fault::Damaged(_)) if damaged == DamagedChain::EraseNameOnly => Ok(false),
+        Err(Fault::Read) if cfg!(picture_erase_control_read_error_is_damage) => Ok(false),
+        Err(fault) => Err(fault.into()),
+    }
+}
+
+/// What became of the picture on the display.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Outcome {
+    pub answer: Answer,
+    /// Clusters given back.
+    pub returned: u32,
+}
+
+/// Erases the picture on the display with its other file. The RAW goes first: after a cut the JPEG is still there to be seen.
+pub fn erase_shown<C: Card>(
+    card: &mut C,
+    volume: &Volume<'_>,
+    conditions: Conditions,
+    shown: &PictureIdentity,
+    other: Option<&PictureIdentity>,
+    damaged: DamagedChain,
+    marks: &mut [u8],
+    workspace: &mut Workspace,
+) -> Outcome {
+    let returned = |picture: &PictureIdentity, space| if space == Space::Returned { clusters_of(volume.layout, picture.size) } else { 0 };
+    let Some(other) = other else {
+        let erased = erase_picture(card, volume, conditions, shown, Partner::Refuse, damaged, marks, workspace);
+        return Outcome { answer: erased.map_or_else(Answer::from, Answer::from), returned: erased.map_or(0, |space| returned(shown, space)) };
+    };
+    let (first, second) = if other.name.is_raw() { (other, shown) } else { (shown, other) };
+    if let Err(refusal) = examine(card, volume, conditions, second, Partner::Goes, damaged, marks, workspace) {
+        return Outcome { answer: Failure::Refused(refusal).into(), returned: 0 };
+    }
+    let gone = match erase_picture(card, volume, conditions, first, Partner::Goes, damaged, marks, workspace) {
+        Ok(space) => space,
+        Err(failure) => return Outcome { answer: failure.into(), returned: 0 },
+    };
+    let mut outcome = Outcome { answer: Answer::HalfErased, returned: returned(first, gone) };
+    if matches!(gone, Space::Returned | Space::KeptDamaged) {
+        if let Ok(space) = erase_picture(card, volume, conditions, second, Partner::Refuse, damaged, marks, workspace) {
+            outcome.returned += returned(second, space);
+            outcome.answer = if space == Space::Returned { gone } else { space }.into();
+        }
+    }
+    if outcome.answer == Answer::HalfErased && card.stop().stopped() {
+        outcome.answer = Answer::HalfErasedCardClosed;
+    }
+    outcome
+}
+
 /// `marks` holds one bit for each cluster and two more.
 pub fn erase_picture<C: Card>(
     card: &mut C,
@@ -306,20 +379,7 @@ pub fn erase_picture<C: Card>(
     workspace: &mut Workspace,
 ) -> Result<Space, Failure> {
     let layout = volume.layout;
-    admit(card, volume, conditions, picture)?;
-    let place = locate(card, layout, &picture.name, &mut workspace.found)?.ok_or(Refusal::PictureChanged)?;
-    let shown = describe(card, volume, picture.name, &workspace.found.entry, &mut workspace.page)? == *picture;
-    if !shown && !cfg!(picture_erase_control_identity_ignored) {
-        return Err(Refusal::PictureChanged.into());
-    }
-    may_go(card, layout, place.folder, &picture.name, partner, workspace)?;
-    let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
-    let whole = match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
-        Ok(()) => true,
-        Err(Fault::Damaged(_)) if damaged == DamagedChain::EraseNameOnly => false,
-        Err(Fault::Read) if cfg!(picture_erase_control_read_error_is_damage) => false,
-        Err(fault) => return Err(fault.into()),
-    };
+    let whole = examine(card, volume, conditions, picture, partner, damaged, marks, workspace)?;
     let insertions = picture.card;
     if whole {
         let Workspace { compared, page, .. } = &mut *workspace;
