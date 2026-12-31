@@ -3,7 +3,7 @@
 
 use super::discovery::{NetworkDiscoveryRuntime, NetworkPacketLease, NetworkPacketPool, PacketPoolError};
 use crate::filesystem_catalog::Catalog;
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 
 #[path = "vendor_wireless_service_task_interface_modes_catalog.rs"]
 pub mod catalog;

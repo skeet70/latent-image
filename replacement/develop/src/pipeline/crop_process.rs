@@ -1,3 +1,4 @@
+use super::device_reset::{Reset, ResetLine, SensorProgress};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -162,7 +163,11 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_scale_configuration(_stage: u
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_configuration(_stage: u32, format: *const u32, input: *const ImagePlane, output: *mut ImagePlane) -> u32 {
-    unsafe { xm1_pipeline_image_trace(Address32(0xe666e8)); xm1_pipeline_image_copy_initialize() };
+    unsafe { xm1_pipeline_image_trace(Address32(0xe666e8)) };
+    if unsafe { xm1_pipeline_image_copy_initialize() } == Reset::Lost {
+        unsafe { xm1_pipeline_image_copy_release() };
+        return 0;
+    }
     for offset in (0..24).step_by(4) { unsafe { Address32(0x01575b24 + offset).write_word(0) }; }
     if input.is_null() || output.is_null() { halt(); }
     let i = unsafe { read_volatile(input) };
@@ -254,10 +259,11 @@ impl ProcessingOperation {
     }
 }
 unsafe extern "C" {
-    fn xm1_pipeline_image_prepare_processing(stage: u32, request: *const ProcessingRequest, source: *mut ImagePlane, flags: *mut u32, operation: u32, option: u32, argument: i32, output: Address32, output_pointer: Address32, original: *const ImagePlane) -> u32;
+    fn xm1_pipeline_image_prepare_processing(stage: u32, request: *const ProcessingRequest, source: *mut ImagePlane, flags: *mut u32, operation: u32, option: u32, argument: i32, output: Address32, output_pointer: Address32, original: *const ImagePlane);
     fn xm1_pipeline_image_setup_processing(stage: u32, work_a: Address32, work_b: Address32, saved: Address32, operation: u32, scale: u32, option: u32, first_flags: u32, third_flags: u32, request_option: u32, output: Address32);
     fn xm1_pipeline_image_saved_request_submit(request: Address32);
-    fn xm1_pipeline_image_sensor_initialize(mode: u32) -> i32;
+    fn xm1_pipeline_image_sensor_initialize(mode: u32) -> Reset;
+    fn xm1_pipeline_sensor_continue(mode: u32) -> SensorProgress;
     fn xm1_pipeline_image_sensor_start(mode: u32);
     fn xm1_pipeline_image_sensor_wait(mode: u32) -> i32;
     fn xm1_pipeline_image_sensor_release(mode: u32) -> i32;
@@ -322,15 +328,16 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_planes(stage: u32, re
                 }
                 _ => 0,
             };
-            if unsafe { xm1_pipeline_image_prepare_processing(stage, request, &mut source, &mut flags, r.operation, r.option, argument, packet.offset(ByteOffset(0x90)), packet.offset(ByteOffset(0xc4)), first) } == 0 {
-                return 0;
-            }
+            unsafe { xm1_pipeline_image_prepare_processing(stage, request, &mut source, &mut flags, r.operation, r.option, argument, packet.offset(ByteOffset(0x90)), packet.offset(ByteOffset(0xc4)), first) };
         }
     }
     unsafe { packet.offset(ByteOffset(0x84)).write_half(r.selection as u16) };
     put(0x88, r.parameter.0);
     put(0xec, xm1_pipeline_image_processing_complete as usize as u32);
-    unsafe { xm1_pipeline_image_sensor_initialize(packet.word()) };
+    if unsafe { xm1_pipeline_image_sensor_initialize(packet.word()) } == Reset::Lost {
+        unsafe { xm1_pipeline_image_sensor_release(packet.word()) };
+        return 0;
+    }
     let scale = if r.operation < 2 { 0x1000 } else {
         let frame = Address32(stage);
         let profile = unsafe { frame.offset(ByteOffset(0x644)).word() };
@@ -355,8 +362,17 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_planes(stage: u32, re
         xm1_pipeline_image_sensor_start(packet.word());
     }
     let mut events = 0;
+    let completed = loop {
+        if ResetLine::StillPrimary.refused() { break false; }
+        unsafe { xm1_pipeline_image_wait_all(0x30, &mut events, -1) };
+        if events & 0x20 != 0 { break false; }
+        match unsafe { xm1_pipeline_sensor_continue(packet.word()) } {
+            SensorProgress::Finished => break true,
+            SensorProgress::Running => {}
+            SensorProgress::Lost => break false,
+        }
+    };
     unsafe {
-        xm1_pipeline_image_wait_all(0x30, &mut events, -1);
         Address32(0x0157bcf0).write_word(0);
         xm1_pipeline_image_sensor_wait(packet.word());
         xm1_pipeline_image_trace_end(0x06023320);
@@ -365,7 +381,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_planes(stage: u32, re
         xm1_pipeline_image_saved_request_submit(Address32(0x0157ba9c));
         xm1_pipeline_image_trace(Address32(0xe66664));
     }
-    u32::from(events & 0x20 == 0)
+    u32::from(completed)
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_processing_complete() { unsafe { notify(Address32(0x0157bcf0)) }; }
@@ -416,7 +432,6 @@ unsafe extern "C" {
     fn xm1_pipeline_image_copy_cache_flush(value: u32, option: u32) -> u32;
     fn xm1_develop_enter_critical() -> u32;
     fn xm1_develop_leave_critical(token: u32);
-    fn xm1_pipeline_image_copy_reset();
 }
 const COPY_RUNTIME: Address32 = Address32(0x014ce6c8);
 const COPY_RESOURCE: Address32 = Address32(0x00955964);
@@ -444,11 +459,12 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_device_release() {
     unsafe { xm1_pipeline_image_route_request(0x304, 35, 0); xm1_pipeline_image_signal_reserved(6) };
 }
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_initialize() -> i32 {
+pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_initialize() -> Reset {
     unsafe { xm1_pipeline_image_copy_acquire() };
     for offset in (0..48).step_by(4) { unsafe { copy_store(offset, 0) }; }
-    unsafe { xm1_pipeline_image_copy_reset(); Address32(0xfff6f020).write_word(0x10030003) };
-    0
+    let reset = unsafe { ResetLine::Copy.reset() };
+    if reset == Reset::Ready { unsafe { Address32(0xfff6f020).write_word(0x10030003) }; }
+    reset
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_release() -> i32 {
@@ -523,8 +539,8 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_interrupt() {
     unsafe {
         copy_store(44, status);
         Address32(0xfff6f020).write_word(status);
-        xm1_pipeline_image_copy_reset();
         Address32(0xfff6f024).write_word(0);
+        ResetLine::Copy.begin();
         copy_drop_interrupt();
     }
     let callback = unsafe { completion_at(COPY_RUNTIME.offset(ByteOffset(28))) };
@@ -536,7 +552,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_copy_cancel() {
     let callback = unsafe { completion_at(COPY_RUNTIME.offset(ByteOffset(28))) };
     unsafe { copy_store(28, 0) };
     if callback.is_some() {
-        unsafe { xm1_pipeline_image_copy_reset(); Address32(0xfff6f020).write_word(0x10030003) };
+        unsafe { Address32(0xfff6f020).write_word(0x10030003); ResetLine::Copy.begin() };
     }
     unsafe { copy_drop_interrupt(); xm1_develop_leave_critical(token); invoke_completion(callback) };
 }

@@ -3,7 +3,7 @@ use super::super::executor_objects::ObjectHandle;
 use super::super::super::interface_modes::catalog::{ObjectMetadata, ObjectFormat};
 use crate::filesystem_catalog::{Catalog, CatalogError};
 use crate::filesystem_file_cpu::FileCpu;
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -2,7 +2,7 @@
 //! Source pin and instruction extents are recorded in the adjacent evidence file.
 
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, FileSize, FatTimestamp, MediaPath, Pattern};
-use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_sector::SectorIo;
 use super::super::discovery::executor_objects::{ObjectHandle, ObjectVolume};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

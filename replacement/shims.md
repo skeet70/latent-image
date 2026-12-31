@@ -186,7 +186,6 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | develop | `xm1_property_get`/`xm1_property_set` externs | required | unestablished |
 | develop | `xm1_save_facade` extern | required | unestablished |
 | develop | `rb_capture_*` externs in `src/pipeline` and `develop/src` | required | unestablished |
-| develop | xm1_loading_deadline_after_ms and xm1_loading_request_sync | required | unestablished |
 | display_scanout | `xm1_scanout_*` and `xm1_power_lcd_operation_action` exports (31 families in `src/abi.rs`, panel and formatter modules) | required | unestablished |
 | lens_transport | `xm1_power_current_task`, `xm1_power_interrupt_lock`, `xm1_power_interrupt_unlock`, `xm1_power_service_post`, `xm1_power_set_task_flags`, `xm1_power_resource_route_request` externs | required | unestablished |
 | loader_start | Core 1's missing arrival and the first task's refusal go to the failure routine at `0x6018` and `0x601c` | required | unestablished |
