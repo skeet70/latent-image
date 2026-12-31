@@ -296,7 +296,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         Ok(())
     }
 
-    fn release_scan_if_quiet(&mut self) {
+    pub(crate) fn release_scan_if_quiet(&mut self) {
         if self.subscription_word(Subscription::ScanConfiguration) != 0
             && self.all_idle(&[Operation::First, Operation::Second, Operation::Third, Operation::Indexed])
         {

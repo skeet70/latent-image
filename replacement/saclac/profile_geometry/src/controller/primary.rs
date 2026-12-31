@@ -47,12 +47,14 @@ impl<M: Memory, P: PrimaryPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xedb630.
+    ///
+    /// Intended difference: as for `start_third`, a refused step ends the start.
     pub fn start_primary(&mut self, mode: CropMode, request: &RawRequest, completion: StockCode) -> Status {
         self.require_started()?;
         if !self.operation(Operation::Primary).idle() {
             return Err(Refusal::WrongState);
         }
-        self.subscribe_output();
+        let mut accepted = self.subscribe_output();
         self.memory.write_u32(field::PRIMARY_FLAG, 0);
         self.set_changes(0, 0x0b);
         self.clear_changes(0, 0x04);
@@ -68,13 +70,20 @@ impl<M: Memory, P: PrimaryPorts, T: Tables> ProfileGeometry<M, P, T> {
         self.prepare_profile_limits();
         self.claim(Stage::Base);
         self.finish(Stage::Base);
-        let _ = self.send_geometry();
-        let _ = self.send_apply();
-        let _ = self.send_enable();
-        let _ = self.send_disable();
+        accepted &= self.send_geometry().is_ok();
+        accepted &= self.send_apply().is_ok();
+        accepted &= self.send_enable().is_ok();
+        accepted &= self.send_disable().is_ok();
         self.memory.fill(third::changes::byte(0), 12, 0);
-        self.write_primary_record(mode, request);
-        self.ports.start_statistics(self.pipeline_channel(), PRIMARY_STAGE, primary::START_RECORD);
+        if accepted {
+            self.write_primary_record(mode, request);
+            accepted = self.ports.start_stages(self.pipeline_channel(), PRIMARY_STAGE, primary::START_RECORD);
+        }
+        if !accepted {
+            self.ports.stop(self.pipeline_channel(), PRIMARY_STAGE);
+            self.reset_primary();
+            return Err(Refusal::PipelineRefused);
+        }
         self.memory.write_u32(primary::COMPLETION, completion.0);
         self.copy_word(primary::BUFFER, primary::FILLING);
         self.copy_word(primary::NEXT_BUFFER, primary::FOLLOWING);

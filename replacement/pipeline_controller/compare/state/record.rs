@@ -1,6 +1,6 @@
 //! The hardware layer's entries, replaced by functions that record what they were given.
 
-const CALLS: usize = 48;
+const CALLS: usize = 64;
 const WORK_BLOCK: usize = 0x1699698;
 const WORK_WORDS: usize = 0x660 / 4;
 /// The bytes of the region block that stock's caller fills for the format stage, and for the alignment stage.
@@ -35,6 +35,25 @@ pub enum Entry {
     PointRaw,
     PointRawMode,
     RawDelivery,
+    Ended,
+    AttachHandler,
+    DetachHandler,
+    Forget,
+    ReleaseStages,
+    Settle,
+    ReleaseCapture,
+    ReserveRegion,
+    RegisterRegion,
+    ReleaseRegion,
+    DisplayFrame,
+    Bytes,
+    WatchDisplay,
+    ForgetDisplay,
+    SearchFaces,
+    CancelSearch,
+    QueryAreas,
+    FacesDelivered,
+    Cancelled,
 }
 
 #[repr(C)]
@@ -66,6 +85,38 @@ pub fn begin(refused: u32) {
         MADE = Calls::NONE;
         REFUSED = refused;
     }
+}
+
+/// Whether the refused call was one a start needs.
+pub fn start_refused() -> bool {
+    let calls = made();
+    let refused = unsafe { REFUSED } as usize;
+    let needed = |made: &Made| {
+        matches!(
+            made.entry,
+            Entry::Acquire | Entry::Format | Entry::Configure | Entry::Apply | Entry::Enable | Entry::Disable | Entry::Start | Entry::WriteFilter | Entry::FilterCount
+        )
+    };
+    refused != 0 && refused <= calls.count as usize && calls.made.get(refused - 1).is_some_and(needed)
+}
+
+/// The code of the last call, which `returned` noted.
+pub fn returned_code() -> u32 {
+    let calls = made();
+    calls.made.get((calls.count as usize).wrapping_sub(1)).map_or(u32::MAX, |made| made.arguments[0])
+}
+
+pub fn started() -> bool { called(&[Entry::Start]) }
+
+fn called(entries: &[Entry]) -> bool { made().made.iter().any(|made| entries.contains(&made.entry)) }
+
+/// What a call achieved, as the judge's `Effect` numbers it: success, start, stop, delivery, a filled record.
+pub fn effects() -> u32 {
+    let calls = made();
+    let succeeded = calls.made.iter().any(|made| made.entry == Entry::Returned && made.arguments[0] == 0);
+    let delivered = called(&[Entry::Delivery, Entry::RawDelivery, Entry::DisplayFrame, Entry::FacesDelivered, Entry::Cancelled]);
+    let filled = calls.made.iter().any(|made| made.entry == Entry::Bytes && made.arguments[1] != 0);
+    [succeeded, called(&[Entry::Start]), called(&[Entry::Stop]), delivered, filled].iter().enumerate().fold(0, |bits, (bit, &seen)| bits | (seen as u32) << bit)
 }
 
 pub fn made() -> &'static Calls { unsafe { &*(&raw const MADE) } }
@@ -172,10 +223,121 @@ extern "C" fn xm1_record_leave_critical(entered: u32) { note(Entry::LeaveCritica
 extern "C" fn xm1_record_delivery(status: u32, buffer: u32, results: u32, companion: u32) { note(Entry::Delivery, [buffer, results, companion], status); }
 
 #[no_mangle]
-unsafe extern "C" fn xm1_record_point(channel: u32, stages: u32, destination: *const [u32; 2], record: u32) -> u32 {
-    let [buffer, bytes] = destination.read();
-    note(Entry::PointRaw, [channel << 16 | stages, buffer, bytes], record)
+unsafe extern "C" fn xm1_record_point(channel: u32, stages: u32, destination: *const u32, record: u32) -> u32 {
+    // The words that stock's caller fills for these stages.
+    let filled = match stages {
+        0x3f => 2..11,
+        0x40 => 11..12,
+        _ => 0..2,
+    };
+    note(Entry::PointRaw, [channel, stages, record], digest(filled.map(|index| unsafe { destination.add(index).read() })))
 }
+
+/// The completion that the judge hands to the display pair; stock passes a third word with status 0 only.
+#[no_mangle]
+extern "C" fn xm1_record_display(status: u32, buffer: u32, description: u32) {
+    note(Entry::DisplayFrame, [status, buffer, if status == 0 { description } else { 0 }], 0);
+}
+
+/// What an entry left in a record of its caller that held `before`.
+pub fn bytes(left: &[u8], before: &[u8]) {
+    let filled = left.iter().zip(before).any(|(a, b)| a != b);
+    note(Entry::Bytes, [left.len() as u32, filled as u32, 0], digest(left.iter().map(|&byte| byte as u32)));
+}
+
+/// The completion of an operation that the controller ends; stock passes the second word to all but the auxiliary one.
+#[no_mangle]
+extern "C" fn xm1_record_ended(status: u32, second: u32) { note(Entry::Ended, [status, second, 0], 0); }
+
+#[no_mangle]
+extern "C" fn xm1_record_ended_plain(status: u32) { note(Entry::Ended, [status, 0, 1], 0); }
+
+const HANDLE: u32 = 0x77;
+
+#[no_mangle]
+unsafe extern "C" fn xm1_record_attach_handler(unit: u32, handler: u32, mode: u32, handle: *mut u32) -> u32 {
+    let refused = note(Entry::AttachHandler, [unit, handler, mode], 0);
+    if refused == 0 {
+        handle.write(HANDLE + unit);
+    }
+    refused
+}
+
+/// The bytes that stock's caller fills of the block and of the picture's description.
+#[no_mangle]
+unsafe extern "C" fn xm1_record_search_faces(block: *const u32, picture: *const u32, completion: u32) -> u32 {
+    let levels = picture.add(3).read() & 0x00ff_ffff | (block.add(3).cast::<u8>().read() as u32) << 24;
+    note(Entry::SearchFaces, [block.read() | block.add(1).read() << 1, picture.read(), levels], digest([picture.add(1).read(), picture.add(2).read(), completion].into_iter()))
+}
+
+#[no_mangle]
+extern "C" fn xm1_record_cancel_search(completion: u32) -> u32 { note(Entry::CancelSearch, [completion, 0, 0], 0) }
+
+const QUERY_WORDS: usize = 6;
+const ANSWER_HALVES: usize = (4 + 10 * 88) / 2;
+/// A step's number of the refused call from here on is the count of areas to answer.
+const ASKED_AREAS: u32 = 0x100;
+const NO_AREAS: u32 = 0x1ff;
+
+#[no_mangle]
+unsafe extern "C" fn xm1_record_query_areas(code: u32, query: *const u32, answer: *mut u16) -> i32 {
+    let refused = note(Entry::QueryAreas, [code, 0, 0], digest((0..QUERY_WORDS).map(|index| unsafe { query.add(index).read_volatile() })));
+    let asked = REFUSED;
+    if refused != 0 {
+        return -1;
+    }
+    if asked == NO_AREAS {
+        return -11;
+    }
+    for index in 0..ANSWER_HALVES {
+        answer.add(index).write_volatile(index as u16);
+    }
+    answer.cast::<u8>().write_volatile(asked.checked_sub(ASKED_AREAS).unwrap_or(1) as u8);
+    0
+}
+
+/// The completion that the judge hands to a face search.
+#[no_mangle]
+extern "C" fn xm1_record_faces(first: u32, status: u32) { note(Entry::FacesDelivered, [first, status, 0], 0); }
+
+/// The completion that the judge hands to a cancel.
+#[no_mangle]
+extern "C" fn xm1_record_cancelled(status: u32) { note(Entry::Cancelled, [status, 0, 0], 0); }
+
+#[no_mangle]
+unsafe extern "C" fn xm1_record_watch_display(request: *const [u32; 4], handle: *mut u32) -> u32 {
+    let request = request.read();
+    let refused = note(Entry::WatchDisplay, [request[0], request[1], request[2]], request[3]);
+    handle.write(if refused == 0 { HANDLE } else { 0 });
+    refused
+}
+
+#[no_mangle]
+extern "C" fn xm1_record_forget_display(handle: u32) -> u32 { note(Entry::ForgetDisplay, [handle, 0, 0], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_detach_handler(unit: u32, handle: u32) -> u32 { note(Entry::DetachHandler, [unit, handle, 0], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_forget() -> u32 { note(Entry::Forget, [0; 3], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_release_stages(channel: u32, stages: u32) -> u32 { note(Entry::ReleaseStages, [channel, stages, 0], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_settle() -> u32 { note(Entry::Settle, [0; 3], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_release_capture() -> u32 { note(Entry::ReleaseCapture, [0; 3], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_reserve_region(region: u32, address: u32, bytes: u32) -> u32 { note(Entry::ReserveRegion, [region, address, bytes], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_register_region(region: u32, address: u32, bytes: u32) -> u32 { note(Entry::RegisterRegion, [region, address, bytes], 0) }
+
+#[no_mangle]
+extern "C" fn xm1_record_release_region(region: u32) -> u32 { note(Entry::ReleaseRegion, [region, 0, 0], 0) }
 
 #[no_mangle]
 extern "C" fn xm1_record_point_mode(channel: u32, stages: u32, record: u32) -> u32 { note(Entry::PointRawMode, [channel, stages, record], 0) }

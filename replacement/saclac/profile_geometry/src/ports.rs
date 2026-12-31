@@ -666,19 +666,24 @@ pub struct ThirdFrame {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Critical(pub u32);
 
+pub trait SwitchPorts: Ports {
+    /// Drops the pipeline layer's record of held stages (0xd9ed60).
+    fn forget_pipeline(&mut self);
+}
+
 pub trait ChannelPorts: Ports {
     /// Takes `stages` on `channel`; false when the pipeline refuses (0xd9edac).
     fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool;
-    /// 0xda027c on channel 2, alignment stage.
-    fn set_alignment(&mut self, alignment: &SensorAlignment);
+    /// False when the pipeline refuses, as below (0xda027c on channel 2, alignment stage).
+    fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool;
     /// 0xd9fce8.
     fn read_filter(&mut self, channel: PipelineChannel, into: Location);
     /// 0xd9fbc4.
-    fn write_filter(&mut self, channel: PipelineChannel, from: Location);
+    fn write_filter(&mut self, channel: PipelineChannel, from: Location) -> bool;
     /// 0xda0320.
-    fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16);
+    fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16) -> bool;
     /// Starts `stages` with the record at `record` (0xd9f0b0 with a zero last argument).
-    fn start_statistics(&mut self, channel: PipelineChannel, stages: Stages, record: Location);
+    fn start_stages(&mut self, channel: PipelineChannel, stages: Stages, record: Location) -> bool;
     /// The entry the pipeline calls after each frame of `operation`.
     fn frame_completion(&self, operation: crate::controller::Operation) -> StockCode;
     fn deliver_third_frame(&mut self, callback: StockCode, frame: &ThirdFrame);
@@ -704,6 +709,47 @@ pub struct PrimaryFrame {
     /// The colour pattern's phase, two bytes.
     pub phase: Location,
     pub top_excess: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisplayFrame {
+    pub buffer: StockData,
+    pub description: Location,
+}
+
+pub trait FacePorts: ChannelPorts {
+    /// False when the service refuses (0x106636c, with the completion that enters
+    /// `ProfileGeometry::complete_face_search`).
+    fn search_faces(&mut self, request: &crate::face_search::SearchRequest) -> bool;
+    /// False when the service refuses (0x106639c, with the completion that enters
+    /// `ProfileGeometry::complete_cancel`).
+    fn cancel_face_search(&mut self) -> bool;
+    fn deliver_face_search(&mut self, callback: StockCode, status: u32);
+    /// 0xf5f2d8.
+    fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16;
+    fn grid_level(&mut self, grid: StockData, index: u32) -> i16;
+}
+
+/// The display owner's handle of a registered signal handler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisplayWatch(pub u32);
+
+pub trait DisplayPorts: ChannelPorts {
+    /// 0x6c7318 for the periodic signal, with priority 2.
+    fn watch_display(&mut self, handler: StockCode) -> Option<DisplayWatch>;
+    /// 0x6c75f0.
+    fn forget_display(&mut self, watch: DisplayWatch) -> bool;
+    /// 0xd77a48 with a last argument of 1.
+    fn choose_scan_stages(&mut self, scan: Location, first: u32);
+    /// 0xd5da2c.
+    fn compile_scan(&mut self, scan: Location, configuration: Location);
+    /// 0xd5e240.
+    fn set_output_kind(&mut self, configuration: Location, kind: u8);
+    /// 0xd5d244.
+    fn take_scan_hardware(&mut self, holder: ConfigurationHolder);
+    /// The entry the pipeline calls when `picture` of a frame is in memory.
+    fn picture_completion(&self, picture: crate::controller::display::Picture) -> StockCode;
+    fn deliver_display_frame(&mut self, callback: StockCode, frame: &DisplayFrame);
 }
 
 pub trait PrimaryPorts: ChannelPorts {

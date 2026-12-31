@@ -64,6 +64,27 @@ pub mod geometry {
     pub const RESET_ZERO_WORDS: [Location; 2] = [at(GeometryService, 0xcc), at(GeometryService, 0xd4)];
     pub const RESET_ZERO_HALVES: [Location; 2] = [at(GeometryService, 0xd0), at(GeometryService, 0xd2)];
     pub const LIMIT: Location = at(GeometryService, 0x8);
+    pub const LEVEL_GRID: Location = at(GeometryService, 0x4);
+    pub const SOURCE: Location = at(GeometryService, 0xc);
+    /// What the running search was asked.
+    pub const ASKED_RECORD_KIND: Location = at(GeometryService, 0x10);
+    pub const ASKED_PLAIN_STILL: Location = at(GeometryService, 0x14);
+    pub const PERCENT: Location = at(GeometryService, 0x18);
+    pub const ASKED_BUFFER: Location = at(GeometryService, 0x1c);
+    pub const ASKED_SIZE: [Location; 2] = [at(GeometryService, 0x20), at(GeometryService, 0x24)];
+    pub const SEARCHED_PROFILE: Location = at(GeometryService, 0x28);
+    pub const ASKED_PROFILE: Location = at(GeometryService, 0x34);
+    pub const COMPLETION: Location = at(GeometryService, 0x40);
+    pub const CANCELLED: Location = at(GeometryService, 0x44);
+    /// The requests to the face module, one entry for each source.
+    pub const REQUESTS: Location = ENTRIES;
+    pub const DARKNESS: Location = RESET_ZERO_WORDS[0];
+    pub const PICTURES_WITHOUT_FACE: Location = RESET_ZERO_HALVES[0];
+    pub const CONTRAST: Location = RESET_ZERO_HALVES[1];
+    pub const DARK_SUBJECT: Location = RESET_ZERO_WORDS[1];
+    /// Seven words each: both thresholds, then base gain, share, percent, adjustment and gain from +0xc.
+    pub const VIEW_REPORT: Location = at(GeometryOperation, 0x8);
+    pub const STILL_REPORT: Location = at(GeometryOperation, 0x28);
     /// Width then height in ten-thousandths; the area windows scale by it.
     pub const WINDOW_SCALE: [Location; 2] = [at(GeometryService, 0x2c), at(GeometryService, 0x30)];
     pub const UNIT_SCALE: [Location; 2] = [at(GeometryService, 0x38), at(GeometryService, 0x3c)];
@@ -465,6 +486,7 @@ pub mod status {
     /// Five bytes: a word and a halfword.
     pub const TRIPLET: Location = at(Status, 0x3c);
     pub const TRACKING_ARMED: Location = at(Status, 0x8c);
+    pub const PICTURE_FORMAT: Location = at(Status, 0x50);
     pub const TRACKED_INDEX: Location = at(Status, 0x90);
     pub const SCAN_PROFILE: Location = at(Status, 0x94);
     pub const TRACKING_HELD: Location = at(Status, 0x98);
@@ -562,6 +584,11 @@ pub mod display {
     pub const QUAD: Location = at(Display, 0x38);
     pub const SCALE_LAYOUT: Location = at(Display, 0x40);
     pub const CONFIGURATION_BITS: Location = at(Display, 0x58);
+    pub const SCALE_MODE: Location = at(Display, 0x18);
+    pub const SCALE_FORMAT: Location = at(Display, 0x50);
+    pub const OPACITY: Location = at(Display, 0x54);
+    pub const WATCH: Location = at(Display, 0x5c);
+    pub const WATCHER: Location = at(Display, 0x8c);
 }
 
 pub mod policy {
@@ -573,6 +600,8 @@ pub mod policy {
     pub const CONFIGURATION_BYTES: u16 = 0x1260;
     /// The stages the scan configuration hands back once rebuilt.
     pub const RESTORED_STAGES: Location = at(Policy, 0x160);
+    /// The hold the compilation of a scan names.
+    pub const HOLDER: Location = at(Policy, 0xec);
     /// The scan slot the last scan record was computed for.
     pub const SLOT: Location = at(Policy, 0x0);
     /// The status pair each scan record was computed from, primary then secondary.
@@ -677,6 +706,40 @@ pub mod diagnostics {
     pub const VALUE: Location = at(Diagnostics, 0x40);
     /// Non-zero shows the fixed label instead of the description.
     pub const FIXED: Location = at(Diagnostics, 0x48);
+}
+
+/// The first operation: the display pair, first picture before second.
+pub mod display_pair {
+    use super::at;
+    use crate::memory::{Block::Controller, Block::Counters, Block::Work, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x104);
+    pub const DELIVERED: Location = at(Controller, 0x108);
+    pub const DESCRIPTION: Location = at(Controller, 0x110);
+    pub const COMMON_RECORD: Location = at(Controller, 0x120);
+    pub const START_RECORDS: [Location; 2] = [at(Controller, 0x1ac), at(Controller, 0x238)];
+    pub const FIELD_COUNT: Location = at(Controller, 0x2f4);
+    /// The stages of the frame that is running which are done.
+    pub const DONE_STAGES: Location = at(Controller, 0x2f8);
+    /// The scan index of the last complete frame.
+    pub const SHOWN_INDEX: Location = at(Counters, 0xc);
+    /// Within each scan record, from its buffer fields on.
+    pub const OUTPUTS: [Location; 2] = [at(Work, 0x44), at(Work, 0x7c)];
+    pub const ENDED_CLEARED: Location = at(Work, 0x634);
+}
+
+/// The second operation: the pair taken during readout.
+pub mod readout_pair {
+    use super::at;
+    use crate::memory::{Block::Controller, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x304);
+    pub const DELIVERED: Location = at(Controller, 0x308);
+    pub const DESCRIPTION: Location = at(Controller, 0x310);
+    pub const START_RECORD: Location = at(Controller, 0x320);
+    pub const DONE_PICTURES: Location = at(Controller, 0x4f4);
+    pub const ENDED_STAGES: Location = at(Controller, 0x4f8);
+    pub const STAGES: Location = at(Controller, 0x4fc);
 }
 
 /// The primary operation: the raw frame's request, buffers and start record.

@@ -13,7 +13,7 @@ use crate::ports::{
     ThirdFrame,
 };
 use crate::profile::ProfileHandle;
-use crate::stock::layout::{changes, controller as field, parameters, requests, status, third, work, STATISTICS_BANKS};
+use crate::stock::layout::{changes, controller as field, parameters, requests, status, third, STATISTICS_BANKS};
 
 const LAST_PROFILE: u32 = 35;
 const CHANNEL_STAGES: Stages = Stages(0x3f);
@@ -121,24 +121,32 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
 
     pub(crate) fn clear_changes(&mut self, byte: u16, bits: u8) { self.memory.clear_bits_u8(third::changes::byte(byte), bits) }
 
-    fn subscribe(&mut self, subscription: Subscription, wanted: bool) {
+    pub(crate) fn subscribe(&mut self, subscription: Subscription, wanted: bool) {
         self.memory.write_u32(requests::subscription(subscription), wanted as u32);
     }
 
     /// 0xee2c0c.
-    pub(crate) fn subscribe_output(&mut self) {
-        if self.subscription_word(Subscription::Output) == 0 && self.ports.acquire(super::lifecycle::SHARED_CHANNEL, Stages(0x1)) {
-            self.subscribe(Subscription::Output, true);
-            let _ = self.send_apply();
+    pub(crate) fn subscribe_output(&mut self) -> bool {
+        if self.subscription_word(Subscription::Output) != 0 {
+            return true;
         }
+        if !self.ports.acquire(super::lifecycle::SHARED_CHANNEL, Stages(0x1)) {
+            return false;
+        }
+        self.subscribe(Subscription::Output, true);
+        self.send_apply().is_ok()
     }
 
     /// 0xee2cd8, 0xee2ecc.
-    fn subscribe_stages(&mut self, subscription: Subscription, stages: Stages) {
-        if self.subscription_word(subscription) == 0 {
-            self.ports.acquire(super::lifecycle::SHARED_CHANNEL, stages);
+    pub(crate) fn subscribe_stages(&mut self, subscription: Subscription, stages: Stages) -> bool {
+        if self.subscription_word(subscription) != 0 {
+            return true;
+        }
+        let acquired = self.ports.acquire(super::lifecycle::SHARED_CHANNEL, stages);
+        if acquired {
             self.subscribe(subscription, true);
         }
+        acquired
     }
 
     pub(crate) fn claim(&mut self, stage: Stage) {
@@ -162,6 +170,9 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xed9f54. `payloads` also claims the primary and secondary payload.
+    ///
+    /// Intended difference: after a refused step stock starts the channel and reports success;
+    /// here nothing is left running.
     pub fn start_third(&mut self, parts: Parts, payloads: bool, records: &ThirdRecords, completion: StockCode) -> Status {
         self.require_started()?;
         if !self.operation(Operation::Third).idle() {
@@ -172,11 +183,11 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         }
         self.enter_change()?;
         let formatted = parts.any(!Parts::RECTANGLE_SET);
-        self.subscribe_output();
+        let mut accepted = self.subscribe_output();
         if formatted {
-            self.subscribe_stages(Subscription::Format, Stages(0x4));
+            accepted &= self.subscribe_stages(Subscription::Format, Stages(0x4));
         }
-        self.subscribe_stages(Subscription::Fourth, Stages(0x2));
+        accepted &= self.subscribe_stages(Subscription::Fourth, Stages(0x2));
         self.set_changes(8, 0xde);
         if self.all_idle(&[Operation::First, Operation::Second]) {
             self.set_changes(0, 0xc);
@@ -207,8 +218,13 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         self.prepare_record_rectangles();
         self.prepare_fixed_windows();
         self.prepare_tracked_windows();
-        self.start_channel(payloads, formatted);
+        let started = self.start_channel(payloads, formatted, accepted);
         self.memory.fill(third::changes::byte(0), 12, 0);
+        if !started {
+            let _ = self.finish_channel();
+            self.leave_change();
+            return Err(Refusal::PipelineRefused);
+        }
         self.leave_change();
         self.memory.write_u32(third::COMPLETION, completion.0);
         self.set_operation(Operation::Third, OperationState::RUNNING);
@@ -411,10 +427,10 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         })
     }
 
-    /// 0xee39c4.
-    fn start_channel(&mut self, payloads: bool, formatted: bool) {
+    /// 0xee39c4. False leaves the channel marked as running for `finish_channel` to end.
+    fn start_channel(&mut self, payloads: bool, formatted: bool, mut accepted: bool) -> bool {
         if !self.operation(Operation::Channel).idle() {
-            return;
+            return true;
         }
         self.request(Work::Output);
         self.request(Work::FourthCompanion);
@@ -426,18 +442,18 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         }
         self.clear_request(Work::Output);
         if formatted {
-            let _ = self.send_format();
+            accepted &= self.send_format().is_ok();
         }
-        self.send_alignment();
-        self.update_filter();
-        self.update_filter_count();
+        accepted &= self.send_alignment();
+        accepted &= self.update_filter();
+        accepted &= self.update_filter_count();
         self.claim(Stage::Format);
         self.claim(Stage::Base);
         self.finish(Stage::Base);
         if formatted {
             self.finish(Stage::Format);
         }
-        let _ = self.send_geometry();
+        accepted &= self.send_geometry().is_ok();
         if !self.scan_claimed() {
             let (at, bit) = changes::SCAN_CLAIM;
             self.memory.set_bits_u8(at, bit);
@@ -464,11 +480,17 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
                 self.update_tertiary();
             }
         }
-        let _ = self.send_apply();
-        let _ = self.send_enable();
-        let _ = self.send_disable();
+        accepted &= self.send_apply().is_ok();
+        accepted &= self.send_enable().is_ok();
+        accepted &= self.send_disable().is_ok();
+        self.set_operation(Operation::Channel, OperationState::RUNNING);
+        if !accepted {
+            return false;
+        }
         self.write_start_record();
-        self.ports.start_statistics(self.pipeline_channel(), CHANNEL_STAGES, third::START_RECORD);
+        if !self.ports.start_stages(self.pipeline_channel(), CHANNEL_STAGES, third::START_RECORD) {
+            return false;
+        }
         for at in [third::TARGET_BANK, field::CHANNEL_KEPT, field::CHANNEL_TARGET] {
             self.memory.write_u32(at, Bank::First.word());
         }
@@ -478,7 +500,7 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
         self.memory.write_u32(third::DELIVERED, 0);
         self.keep_channel_results(Some(Bank::First));
         self.keep_channel_results(Some(Bank::Second));
-        self.set_operation(Operation::Channel, OperationState::RUNNING);
+        true
     }
 
     /// 0xee0804, 0xee074c.
@@ -500,10 +522,11 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The colour pattern's phase and the scales the channel reads the sensor with (0xee2f1c).
-    fn send_alignment(&mut self) {
+    fn send_alignment(&mut self) -> bool {
         if !self.requested(Work::FourthCompanion) {
-            return;
+            return true;
         }
+        let mut accepted = true;
         if self.subscribed(Subscription::Fourth) {
             let profile = self.current_profile();
             let phase = self.advanced_alignment(profile);
@@ -521,9 +544,10 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
                 _ => self.matching_ratio(profile, phase[1]),
             };
             self.memory.write_u32(third::ALIGNMENT_LEVEL, 0x80);
-            self.ports.set_alignment(&SensorAlignment { phase, rows, columns });
+            accepted = self.ports.set_alignment(&SensorAlignment { phase, rows, columns });
         }
         self.clear_request(Work::FourthCompanion);
+        accepted
     }
 
     /// The largest ratio that reads the columns in the phase `wanted`.
@@ -543,19 +567,18 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xee3258.
-    fn update_filter(&mut self) {
+    fn update_filter(&mut self) -> bool {
         let (at, bit) = third::changes::FILTER;
         if self.memory.read_u8(at) & bit == 0 {
-            return;
+            return true;
         }
-        if self.subscribed(Subscription::Fourth) {
-            self.send_filter();
-        }
+        let accepted = !self.subscribed(Subscription::Fourth) || self.send_filter();
         self.memory.clear_bits_u8(at, bit);
+        accepted
     }
 
-    /// 0xedf658.
-    fn send_filter(&mut self) {
+    /// 0xedf658. An unknown filter leaves the pipeline's as it is.
+    fn send_filter(&mut self) -> bool {
         let channel = self.pipeline_channel();
         let filter = third::FILTER;
         self.ports.read_filter(channel, filter);
@@ -583,7 +606,7 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
             3 => (Some(34716), self.filter_set(37635), 34721),
             4 => (None, self.filter_set(37634), 35718),
             5 => (None, self.filter_set(37634), 34943),
-            _ => return,
+            _ => return true,
         };
         if let Some(offset) = first_byte {
             let value = self.ports.byte(ConfigOffset(offset));
@@ -594,7 +617,7 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
             let value = self.ports.byte(ConfigOffset(tail + index));
             self.memory.write_u8(filter.plus(0x44 + index as u16), value);
         }
-        self.ports.write_filter(channel, filter);
+        self.ports.write_filter(channel, filter)
     }
 
     fn filter_set(&mut self, offset: u32) -> u8 { self.ports.byte(ConfigOffset(offset)) & 0xf }
@@ -620,17 +643,19 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xee32d0, 0xedf984.
-    fn update_filter_count(&mut self) {
+    fn update_filter_count(&mut self) -> bool {
         let (at, bit) = third::changes::FILTER_COUNT;
         if self.memory.read_u8(at) & bit == 0 {
-            return;
+            return true;
         }
+        let mut accepted = true;
         if self.subscribed(Subscription::Fourth) {
             let kind = self.memory.read_u32(field::grids::RECORD).min(5);
             let limit = self.ports.halfword(FILTER_COUNT_LIMIT);
-            self.ports.set_filter_count(self.pipeline_channel(), kind, limit);
+            accepted = self.ports.set_filter_count(self.pipeline_channel(), kind, limit);
         }
         self.memory.clear_bits_u8(at, bit);
+        accepted
     }
 
     /// 0xee561c.

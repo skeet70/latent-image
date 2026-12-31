@@ -23,6 +23,7 @@ enum Function {
     Log2Difference = 0xee99f0,
     Log2Offset = 0xee9a78,
     DivideAwayFromZero = 0xee9ce8,
+    SquareRoot = 0xee9c60,
     Selector = 0xef4fd8,
     FullRectangle = 0xef5138,
     ClassLimit = 0xef5240,
@@ -69,12 +70,13 @@ enum Inputs {
     /// 0 to 600, then words.
     Small,
     Words,
+    FewWords,
     WordPairs,
     /// Low and high word of a number whose hundredfold fits 64 bits; past that stock reads behind its table.
     LongNumbers,
 }
 
-const COHORT: [(Function, Inputs); 43] = [
+const COHORT: [(Function, Inputs); 44] = [
     (Function::PipelineGroup, Inputs::AnyMode),
     (Function::QuadGroup, Inputs::AnyMode),
     (Function::Policy, Inputs::AnyMode),
@@ -118,11 +120,13 @@ const COHORT: [(Function, Inputs); 43] = [
     (Function::Flag14, Inputs::Modes),
     (Function::ExtendedClass, Inputs::Modes),
     (Function::PairedMode, Inputs::Small),
+    (Function::SquareRoot, Inputs::FewWords),
 ];
 
 const MODES: u32 = 36;
 const EDGES: u32 = 32 * 3;
 const DRAWN: u32 = 2000;
+const FEW_DRAWN: u32 = 600;
 
 fn draw(index: u32) -> u32 {
     let mut word = index.wrapping_mul(0x9e37_79b9) ^ 0x2545_f491;
@@ -148,6 +152,7 @@ fn input(inputs: Inputs, index: u32) -> Option<[u32; 2]> {
         Inputs::ModesWithSwitch => (MODES * 3, [index / 3, index % 3]),
         Inputs::Small => (601 + EDGES, [if index <= 600 { index } else { word(index - 601) }, 0]),
         Inputs::Words => (EDGES + DRAWN, [word(index), 0]),
+        Inputs::FewWords => (EDGES + FEW_DRAWN, [word(index), 0]),
         Inputs::LongNumbers => (EDGES + DRAWN, [word(index), if index % 4 == 0 { 0 } else { draw(!index) >> (7 + index / 32 % 25) }]),
         Inputs::WordPairs if index == EDGES => (EDGES + 1, [i32::MIN as u32, -1i32 as u32]),
         Inputs::WordPairs => (EDGES + DRAWN, [word(index), if index % 16 == 0 { 0 } else { draw(!index) >> (index / 32 % 32) }]),
@@ -235,6 +240,7 @@ extern "C" fn xm1_owned(function: Function, a: u32, b: u32, out: &mut Results) {
         Function::Log2Difference => numeric::log2_difference(&tables, a, b) as u32,
         Function::Log2Offset => numeric::log2_offset(&tables, a, b as i16) as u32,
         Function::DivideAwayFromZero => numeric::divide_away_from_zero(a as i32, b as i32) as u32,
+        Function::SquareRoot => numeric::whole_square_root(a as i32) as u32,
         Function::Selector => profile::normalize_selector(a),
         Function::ClassLimit => profiles.class_limit(mode) as u32,
         Function::SelectionMultiplier => profiles.selection_multiplier(mode),

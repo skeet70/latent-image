@@ -1,16 +1,19 @@
-//! The third and the primary operation's entries, called on stock and on the port.
+//! The entries of the operations, the frame handler and the controller's own states, called on stock and on the port.
 
 use core::mem::transmute;
 
 use xm1_saclac_profile_geometry::{
     controller::{
         channel::{Parts, ThirdRecords},
+        display::{Picture, PictureBuffers},
+        live_picture::LivePicture,
         primary::{CropMode, RawRequest},
         status_code, ProfileGeometry,
     },
-    ports::StockCode,
-    profile::Profiles,
-    stock::StockTables,
+    face_search::{FaceExposure, FacePicture},
+    ports::{StockCode, StockData},
+    profile::{ProfileHandle, Profiles},
+    stock::{StatusSnapshot, StockTables},
 };
 
 use crate::{
@@ -19,8 +22,13 @@ use crate::{
 };
 
 const RAW_BYTES: usize = 56;
+const SELECTION_BYTES: usize = 126;
 
-/// For the primary operation `parts` is the crop mode and `extended` starts with the raw frame's request.
+#[repr(C, align(4))]
+struct Aligned<T>(T);
+
+/// For the primary operation `parts` is the crop mode and `extended` starts with the raw frame's request. For the display
+/// `buffers` holds the addresses of the two pictures and `extended` starts with the live picture's place.
 #[repr(C)]
 pub struct Request {
     parts: u32,
@@ -29,7 +37,8 @@ pub struct Request {
     present: u32,
     tracked: u32,
     completion: u32,
-    unused: [u32; 3],
+    buffers: [u32; 2],
+    unused: u32,
     compact: [u8; 10],
     padding: [u8; 2],
     extended: [u8; 68],
@@ -39,6 +48,51 @@ pub struct Request {
 
 impl Request {
     fn has(&self, index: u32) -> bool { self.present >> index & 1 != 0 }
+
+    fn pictures(&self) -> PictureBuffers { self.buffers.map(|address| (address != 0).then_some(StockData(address))) }
+
+    fn place(&self) -> LivePicture {
+        let half = |at: usize| u16::from_le_bytes([self.extended[at], self.extended[at + 1]]);
+        let word = |at: usize| half(at) as u32 | (half(at + 2) as u32) << 16;
+        LivePicture {
+            buffer: StockData(word(0)),
+            lines: word(4),
+            samples: word(8),
+            hidden_lines: [half(12), half(14)],
+            hidden_samples: [half(16), half(18)],
+            shown_lines: word(20),
+            shown_samples: word(24),
+            origin: [word(28), word(32)],
+            mirrored: [word(36) != 0, word(40) != 0],
+            graphic: word(44) != 0,
+            first_line: half(52),
+        }
+    }
+
+    fn snapshot(&self) -> [u8; StatusSnapshot::BYTES] {
+        let mut bytes = [0; StatusSnapshot::BYTES];
+        bytes.copy_from_slice(unsafe { core::slice::from_raw_parts((self as *const Self).cast(), StatusSnapshot::BYTES) });
+        bytes
+    }
+
+    fn selection(&self) -> [u8; SELECTION_BYTES] {
+        let mut bytes = [0; SELECTION_BYTES];
+        bytes.copy_from_slice(&self.fixed[..SELECTION_BYTES]);
+        bytes
+    }
+
+    fn extended_words<const N: usize>(&self) -> [u32; N] {
+        core::array::from_fn(|index| u32::from_le_bytes(core::array::from_fn(|byte| self.extended[4 * index + byte])))
+    }
+
+    fn face_exposure(&self) -> FaceExposure {
+        FaceExposure { record_kind: self.parts, plain_still: self.payloads != 0, profile: ProfileHandle(self.present), adjustment: self.tracked }
+    }
+
+    fn face_picture(&self) -> FacePicture {
+        let [width, height, scale_across, scale_down] = self.extended_words();
+        FacePicture { buffer: StockData(self.buffers[0]), size: [width, height], window_scale: [scale_across, scale_down] }
+    }
 
     fn raw(&self) -> RawRequest {
         let mut bytes = [0; RAW_BYTES];
@@ -77,6 +131,86 @@ pub enum Action {
     StartPrimary,
     StopPrimary,
     CompletePrimary,
+    BeginFrame,
+    Initialize,
+    Open,
+    Close,
+    StartController,
+    StopController,
+    Terminate,
+    StartDisplay,
+    ChangeDisplay,
+    StopDisplayAfterFrame,
+    StopDisplay,
+    CompletePicture(Picture),
+    PlacePicture,
+    ShowPicture,
+    ArmTracking,
+    SecondScanSize,
+    SetSelection,
+    StartReadoutPair,
+    StopReadoutPair,
+    CompleteReadoutPicture,
+    WatchDisplay,
+    ForgetDisplay,
+    PrepareDisplay,
+    StartPreparedDisplay,
+    SetLevelGrid,
+    SetLightLevel,
+    ArmFaceSearch,
+    SearchFaces,
+    StillSearchLevels,
+    CompleteFaceSearch,
+    CancelFaceSearch,
+    CompleteCancel,
+}
+
+/// The parts of stock's 24-byte record that 0xeed6f0 writes.
+const STILL_RECORD_BYTES: usize = 24;
+
+const REFUSED: u32 = 0x86;
+
+/// The states of the operation and of the channel or stages it runs, and the mark of a change that is under way.
+fn standing(action: Action) -> [u32; 3] {
+    let places: [usize; 3] = match action {
+        Action::StartPrimary => [0x4, 0x4, 0xac4],
+        Action::StartDisplay | Action::PrepareDisplay | Action::StartPreparedDisplay => [0x100, 0x2fc, 0xabc],
+        Action::StartReadoutPair => [0x300, 0x4fc, 0xabc],
+        _ => [0x500, 0x84c, 0xac4],
+    };
+    places.map(|offset| unsafe { ((0x1698a50 + offset) as *const u32).read_volatile() })
+}
+
+fn running(action: Action, request: &Request) -> [u32; 3] {
+    let stages = |lowest: u32| (request.buffers[0] != 0) as u32 * lowest | (request.buffers[1] != 0) as u32 * lowest * 2;
+    let second = match action {
+        Action::StartDisplay => stages(0x100),
+        Action::StartReadoutPair => stages(0x400),
+        Action::PrepareDisplay => 0,
+        _ => 1,
+    };
+    [1, second, 0]
+}
+
+/// The intended difference: a refused start reports it, leaves nothing running and lets the next start succeed. `None`
+/// when the refused call was none that a start needs. For a prepared pair the next start is not tried.
+pub fn refusal_holds(action: Action, request: &Request, refused: u32) -> Option<bool> {
+    if refused == 0 || !matches!(action, Action::Start | Action::StartPrimary | Action::StartDisplay | Action::StartReadoutPair | Action::PrepareDisplay | Action::StartPreparedDisplay) {
+        return None;
+    }
+    record::begin(refused);
+    on_port(action, request);
+    if !record::start_refused() {
+        return None;
+    }
+    let start_was_the_refused = record::made().made[refused as usize - 1].entry == record::Entry::Start;
+    let reported = record::returned_code() == REFUSED && standing(action) == [0; 3] && record::started() == start_was_the_refused;
+    if action == Action::StartPreparedDisplay {
+        return Some(reported);
+    }
+    record::begin(0);
+    on_port(action, request);
+    Some(reported && record::returned_code() == 0 && standing(action) == running(action, request))
 }
 
 type Entry = extern "C" fn(u32, u32, u32, u32, u32, u32, u32, u32) -> u32;
@@ -102,6 +236,82 @@ pub fn on_stock(action: Action, request: &Request) {
             enter(0xed84cc)(0, 0, 0, 0, 0, 0, 0, 0);
             0
         }
+        Action::BeginFrame => {
+            enter(0xed8634)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::Initialize => {
+            enter(0xed87b0)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::Open => enter(0xed8a38)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::Close => enter(0xed8a98)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::StartController => enter(0xedbcf0)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::StopController => enter(0xedbaf4)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::Terminate => enter(0xed89b0)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::StartDisplay => enter(0xed9040)(request.buffers[0], request.buffers[1], request.completion, 0, 0, 0, 0, 0),
+        Action::ChangeDisplay => enter(0xed9378)(request.buffers[0], request.buffers[1], 0, 0, 0, 0, 0, 0),
+        Action::StopDisplayAfterFrame => enter(0xed9474)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::StopDisplay => enter(0xed9514)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::CompletePicture(picture) => {
+            enter(match picture {
+                Picture::First => 0xed848c,
+                Picture::Second => 0xed844c,
+            })(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::PlacePicture => enter(0xeeb888)(request.extended.as_ptr() as u32, &mut 0u32 as *mut u32 as u32, 0, 0, 0, 0, 0, 0),
+        Action::ShowPicture => enter(0xeeb75c)(request.parts & 1, 0, 0, 0, 0, 0, 0, 0),
+        Action::ArmTracking => {
+            let mut snapshot = Aligned(request.snapshot());
+            enter(0xedb51c)(&mut snapshot as *mut _ as u32, request.parts & 1, 0, 0, 0, 0, 0, 0);
+            record::bytes(&snapshot.0, &request.snapshot());
+            0
+        }
+        Action::SecondScanSize => {
+            let mut size = Aligned([0u8; 8]);
+            enter(0xed95b4)(&mut size as *mut _ as u32, 0, 0, 0, 0, 0, 0, 0);
+            record::bytes(&size.0, &[0; 8]);
+            0
+        }
+        Action::SetSelection => enter(0xed8bac)(request.fixed.as_ptr() as u32, 0, 0, 0, 0, 0, 0, 0),
+        Action::StartReadoutPair => {
+            let mut asked = [0u32; 14];
+            asked[..3].copy_from_slice(&[request.buffers[0], request.buffers[1], request.parts & 0xff]);
+            enter(0xed9af0)(asked.as_ptr() as u32, request.completion, 0, 0, 0, 0, 0, 0)
+        }
+        Action::StopReadoutPair => enter(0xed9edc)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::CompleteReadoutPicture => {
+            enter(0xed826c)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::WatchDisplay => enter(0xeeb7c0)(request.parts, 0, 0, 0, 0, 0, 0, 0),
+        Action::ForgetDisplay => enter(0xeeb83c)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::PrepareDisplay => enter(0xed95cc)(request.buffers[0], request.buffers[1], request.completion, 0, 0, 0, 0, 0),
+        Action::StartPreparedDisplay => enter(0xed98d4)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::SetLevelGrid => enter(0xeece1c)(request.buffers[0], 0, 0, 0, 0, 0, 0, 0),
+        Action::SetLightLevel => enter(0xeece40)(request.parts, 0, 0, 0, 0, 0, 0, 0),
+        Action::ArmFaceSearch => enter(0xeece64)(request.parts, request.payloads, request.completion, 0, 0, 0, 0, 0),
+        Action::SearchFaces => {
+            let words = request.extended_words::<4>();
+            let [size, scale] = [&words[..2], &words[2..]].map(|pair| pair.as_ptr() as u32);
+            enter(0xeed7e4)(request.parts, request.payloads, request.buffers[0], size, request.present, request.tracked, scale, 0)
+        }
+        Action::StillSearchLevels => {
+            let mut left = Aligned([0u8; STILL_RECORD_BYTES]);
+            let code = enter(0xeed6f0)(&mut left as *mut _ as u32, request.parts, request.payloads, request.present, request.tracked, 0, 0, 0);
+            record::bytes(&left.0, &[0; STILL_RECORD_BYTES]);
+            code
+        }
+        Action::CompleteFaceSearch => {
+            enter(0xeede5c)(request.parts, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
+        Action::CancelFaceSearch => enter(0xeececc)(request.completion, 0, 0, 0, 0, 0, 0, 0),
+        Action::CompleteCancel => {
+            enter(0xeebb28)(0, 0, 0, 0, 0, 0, 0, 0);
+            0
+        }
     };
     record::returned(code);
 }
@@ -121,6 +331,90 @@ pub fn on_port(action: Action, request: &Request) {
         Action::StopPrimary => controller.stop_primary_after_frame(),
         Action::CompletePrimary => {
             controller.complete_primary_frame();
+            Ok(())
+        }
+        Action::BeginFrame => {
+            controller.handle_frame();
+            Ok(())
+        }
+        Action::Initialize => {
+            controller.initialize();
+            Ok(())
+        }
+        Action::Open => controller.open(),
+        Action::Close => controller.close(),
+        Action::StartController => return record::returned(controller.start().map_or_else(|refusal| refusal.code(), |()| 0)),
+        Action::StopController => return record::returned(controller.stop().map_or_else(|refusal| refusal.code(), |()| 0)),
+        Action::Terminate => controller.terminate(),
+        Action::StartDisplay => controller.start_display(&request.pictures(), StockCode(request.completion)),
+        Action::ChangeDisplay => controller.change_display(&request.pictures()),
+        Action::StopDisplayAfterFrame => controller.stop_display_after_frame(),
+        Action::StopDisplay => controller.stop_display(),
+        Action::CompletePicture(picture) => {
+            controller.complete_picture(picture);
+            Ok(())
+        }
+        Action::PlacePicture => controller.place_live_picture(&request.place()),
+        Action::ShowPicture => {
+            controller.show_live_picture(request.parts & 1 == 0);
+            Ok(())
+        }
+        Action::ArmTracking => {
+            let mut snapshot = StatusSnapshot::from_bytes(request.snapshot());
+            controller.arm_tracking(&mut snapshot, request.parts & 1 != 0);
+            record::bytes(snapshot.bytes(), &request.snapshot());
+            Ok(())
+        }
+        Action::SecondScanSize => {
+            let [lines, samples] = controller.second_scan_size().map(u32::to_le_bytes);
+            let mut bytes = [0; 8];
+            bytes[..4].copy_from_slice(&lines);
+            bytes[4..].copy_from_slice(&samples);
+            record::bytes(&bytes, &[0; 8]);
+            Ok(())
+        }
+        Action::SetSelection => {
+            controller.set_selection(&request.selection());
+            Ok(())
+        }
+        Action::StartReadoutPair => controller.start_readout_pair(&request.pictures(), request.parts as u8, StockCode(request.completion)),
+        Action::StopReadoutPair => controller.stop_readout_pair_after_frame(),
+        Action::CompleteReadoutPicture => {
+            controller.complete_readout_picture();
+            Ok(())
+        }
+        Action::WatchDisplay => controller.watch_display(StockCode(request.parts)),
+        Action::ForgetDisplay => controller.forget_display(),
+        Action::PrepareDisplay => controller.prepare_display(&request.pictures(), StockCode(request.completion)),
+        Action::StartPreparedDisplay => controller.start_prepared_display(),
+        Action::SetLevelGrid => {
+            controller.set_level_grid(StockData(request.buffers[0]));
+            Ok(())
+        }
+        Action::SetLightLevel => {
+            controller.set_light_level(request.parts as i16);
+            Ok(())
+        }
+        Action::ArmFaceSearch => controller.arm_face_search(request.parts, request.payloads, StockCode(request.completion)),
+        Action::SearchFaces => controller.search_faces(&request.face_exposure(), &request.face_picture()),
+        Action::StillSearchLevels => {
+            let (levels, faces_known) = controller.still_search_levels(&request.face_exposure());
+            let mut left = [0; STILL_RECORD_BYTES];
+            left[0] = 1;
+            left[4] = faces_known as u8;
+            left[8] = levels.second_threshold;
+            left[18..20].copy_from_slice(&levels.gain.to_le_bytes());
+            left[20] = levels.first_threshold;
+            record::bytes(&left, &[0; STILL_RECORD_BYTES]);
+            Ok(())
+        }
+        Action::CompleteFaceSearch => {
+            controller.complete_face_search(request.parts);
+            Ok(())
+        }
+        Action::CancelFaceSearch => controller.cancel_face_search(StockCode(request.completion)),
+        Action::CompleteCancel => {
+            controller.complete_cancel();
             Ok(())
         }
     };

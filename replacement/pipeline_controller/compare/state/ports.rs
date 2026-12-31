@@ -4,12 +4,16 @@ use core::mem::transmute;
 
 use xm1_saclac_interface::{pipeline::FormatPayload, stock::pipeline::format_block};
 use xm1_saclac_profile_geometry::{
-    controller::Operation,
+    controller::{display::Picture, Operation},
+    face_search::{SearchLevels, SearchRequest},
     geometry::{AreaQuery, GeometryStart},
     memory::{Location, Memory},
     ports::*,
     profile::{PipelineGroup, ProfileHandle, QuadGroup, Rectangle},
-    stock::{layout, statistics},
+    stock::{
+        areas::{query_bytes, TransitionAreas, AREAS, TRANSITION_AREA_BYTES},
+        layout, statistics,
+    },
 };
 
 use crate::record::unexpected;
@@ -235,6 +239,40 @@ impl ScanConfiguration for StockPorts {
     fn channel_count(&mut self) -> u8 { call(0x747b50, []) as u8 }
 }
 
+const fn unit_number(unit: HandlerUnit) -> u32 {
+    match unit {
+        HandlerUnit::First => 0,
+        HandlerUnit::Second => 1,
+    }
+}
+
+impl DisplayPorts for StockPorts {
+    fn choose_scan_stages(&mut self, scan: Location, first: u32) { call(0xd77a48, [at(scan), first, 1]); }
+    fn compile_scan(&mut self, scan: Location, configuration: Location) { call(0xd5da2c, [at(configuration), at(scan)]); }
+    fn set_output_kind(&mut self, configuration: Location, kind: u8) { call(0xd5e240, [kind as u32, at(configuration) + 0x101c]); }
+    fn take_scan_hardware(&mut self, holder: ConfigurationHolder) { call(0xd5d244, [holder.0]); }
+    fn watch_display(&mut self, handler: StockCode) -> Option<DisplayWatch> {
+        let mut handle = 0;
+        let taken = call(0x6c7318, [to(&mut [handler.0, 1, 2, 0]), to(&mut handle)]) == 0;
+        let handle = unsafe { (&raw const handle).read_volatile() };
+        taken.then_some(DisplayWatch(handle))
+    }
+    fn forget_display(&mut self, watch: DisplayWatch) -> bool { call(0x6c75f0, [watch.0]) == 0 }
+    fn picture_completion(&self, picture: Picture) -> StockCode {
+        match picture {
+            Picture::First => StockCode(0xed848c),
+            Picture::Second => StockCode(0xed844c),
+        }
+    }
+    fn deliver_display_frame(&mut self, callback: StockCode, frame: &DisplayFrame) {
+        call(callback.0 as usize, [0, frame.buffer.0, at(frame.description)]);
+    }
+}
+
+impl SwitchPorts for StockPorts {
+    fn forget_pipeline(&mut self) { call(0xd9ed60, []); }
+}
+
 impl PrimaryPorts for StockPorts {
     fn point_raw_frame(&mut self, channel: PipelineChannel, buffer: StockData, bytes: u32, record: Location) {
         call(0xda035c, [channel.0, 0x80, to(&mut [buffer.0, bytes]), at(record)]);
@@ -258,20 +296,21 @@ const fn ratio_code(ratio: PairRatio) -> u32 {
 
 impl ChannelPorts for StockPorts {
     fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool { call(0xd9edac, [channel.0, stages.0]) == 0 }
-    fn set_alignment(&mut self, alignment: &SensorAlignment) {
+    fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool {
         let mut block = [0u32; ALIGNMENT_BLOCK_WORDS];
         block[3] = alignment.phase[0] as u32 | (alignment.phase[1] as u32) << 8;
         block[4..8].copy_from_slice(&[ratio_code(alignment.rows), ratio_code(alignment.columns), 1, 0]);
-        call(0xda027c, [2, 2, to(&mut block)]);
+        call(0xda027c, [2, 2, to(&mut block)]) == 0
     }
     fn read_filter(&mut self, channel: PipelineChannel, into: Location) { call(0xd9fce8, [channel.0, at(into)]); }
-    fn write_filter(&mut self, channel: PipelineChannel, from: Location) { call(0xd9fbc4, [channel.0, at(from)]); }
-    fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16) { call(0xda0320, [channel.0, to(&mut [kind, limit as u32])]); }
-    fn start_statistics(&mut self, channel: PipelineChannel, stages: Stages, record: Location) { call(0xd9f0b0, [channel.0, stages.0, at(record), 0]); }
+    fn write_filter(&mut self, channel: PipelineChannel, from: Location) -> bool { call(0xd9fbc4, [channel.0, at(from)]) == 0 }
+    fn set_filter_count(&mut self, channel: PipelineChannel, kind: u32, limit: u16) -> bool { call(0xda0320, [channel.0, to(&mut [kind, limit as u32])]) == 0 }
+    fn start_stages(&mut self, channel: PipelineChannel, stages: Stages, record: Location) -> bool { call(0xd9f0b0, [channel.0, stages.0, at(record), 0]) == 0 }
     fn frame_completion(&self, operation: Operation) -> StockCode {
         match operation {
             Operation::Primary => StockCode(0xed84cc),
             Operation::Third => StockCode(0xedb25c),
+            Operation::Second => StockCode(0xed826c),
             _ => unexpected(),
         }
     }
@@ -417,20 +456,21 @@ impl LensValues for StockPorts {
 }
 
 impl Handlers for StockPorts {
-    fn attach(&mut self, _: HandlerUnit) -> Result<u32, u32> { unexpected() }
-    fn detach(&mut self, _: HandlerUnit, _: u32) -> u32 { unexpected() }
-    fn notify_stopped(&mut self, operation: Operation, callback: StockCode) {
-        if operation != Operation::Third {
-            unexpected()
+    fn attach(&mut self, unit: HandlerUnit) -> Result<u32, u32> {
+        let mut handle = 0u32;
+        match call(0x7411c4, [unit_number(unit), 0xed8634, 2, to(&mut handle)]) {
+            0 => Ok(unsafe { (&raw const handle).read_volatile() }),
+            code => Err(code),
         }
-        call(callback.0 as usize, [1, 0, 0, 0]);
     }
+    fn detach(&mut self, unit: HandlerUnit, handle: u32) -> u32 { call(0x74140c, [unit_number(unit), handle]) }
+    fn notify_stopped(&mut self, _: Operation, callback: StockCode) { call(callback.0 as usize, [1, 0, 0, 0, 0]); }
 }
 
 impl DumpRegions for StockPorts {
-    fn reserve_region(&mut self, _: u32, _: u32, _: u32) { unexpected() }
-    fn register_region(&mut self, _: u32, _: u32, _: u32) { unexpected() }
-    fn release_region(&mut self, _: u32) { unexpected() }
+    fn reserve_region(&mut self, region: u32, address: u32, bytes: u32) { call(0x75e6d8, [region, address, bytes]); }
+    fn register_region(&mut self, region: u32, address: u32, bytes: u32) { call(0x75e704, [region, address, bytes]); }
+    fn release_region(&mut self, region: u32) { call(0x75e6f0, [region]); }
 }
 
 impl StatisticsMemory for StockPorts {
@@ -450,8 +490,39 @@ impl FrameDumps for StockPorts {
 impl GeometryService for StockPorts {
     fn start_geometry(&mut self, _: &GeometryStart, _: StockCode) -> bool { unexpected() }
     fn stop_geometry(&mut self) -> bool { unexpected() }
-    fn query_areas(&mut self, _: u32, _: &AreaQuery) -> AreaAnswer { unexpected() }
-    fn notify_geometry(&mut self, _: StockCode, _: i32) { unexpected() }
+    fn query_areas(&mut self, code: u32, query: &AreaQuery) -> AreaAnswer {
+        let mut answer = Aligned([0u8; ANSWER_BYTES]);
+        let mut asked = Aligned(query_bytes(query));
+        match call(0x106638c, [code, to(&mut asked), to(&mut answer)]) as i32 {
+            0 => {
+                let bytes = &answer.0;
+                let areas = core::array::from_fn(|area| core::array::from_fn(|at| bytes[4 + area * TRANSITION_AREA_BYTES + at]));
+                AreaAnswer::Areas(TransitionAreas { count: bytes[0], areas })
+            }
+            NO_AREAS => AreaAnswer::Empty,
+            _ => AreaAnswer::Refused,
+        }
+    }
+    fn notify_geometry(&mut self, callback: StockCode, status: i32) { call(callback.0 as usize, [status as u32]); }
+}
+
+const NO_AREAS: i32 = -11;
+const ANSWER_BYTES: usize = 4 + AREAS * TRANSITION_AREA_BYTES;
+
+impl FacePorts for StockPorts {
+    fn search_faces(&mut self, request: &SearchRequest) -> bool {
+        let SearchLevels { gain, first_threshold, second_threshold } = request.levels;
+        let mut block = [request.still as u32, request.faces_known as u32, 0, second_threshold as u32, 0];
+        let size = request.size[0] as u32 | (request.size[1] as u32) << 16;
+        let mut picture = [request.buffer.0, 0, size, gain as u32 | (first_threshold as u32) << 16];
+        call(0x106636c, [to(&mut block), to(&mut picture), 0xeede5c]) == 0
+    }
+    fn cancel_face_search(&mut self) -> bool { call(0x106639c, [0xeebb28]) == 0 }
+    fn deliver_face_search(&mut self, callback: StockCode, status: u32) { call(callback.0 as usize, [0, status]); }
+    fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16 {
+        call(0xf5f2d8, [paired as u32, record_kind, row, adjustment]) as i16
+    }
+    fn grid_level(&mut self, grid: StockData, index: u32) -> i16 { unsafe { ((grid.0 + 2 * index) as *const i16).read_volatile() } }
 }
 
 impl OutputRoutes for StockPorts {

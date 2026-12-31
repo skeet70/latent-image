@@ -13,10 +13,10 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless)
 import Data.Aeson (Value, eitherDecodeFileStrict, encode, object, withArray, withObject, (.:), (.=))
 import Data.Aeson.Types (Parser, parseEither, parseJSON)
-import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
+import Data.Bits (shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isPrefixOf, nubBy, transpose)
+import Data.List (isInfixOf, isPrefixOf, nub, nubBy, transpose)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -33,7 +33,90 @@ import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
 data Action = Start | Update | StopAfterFrame | StopNow | CompleteFrame deriving (Eq, Show)
 
-data Settings = Parameters | Status | Third !Action | Primary !Action deriving (Eq, Show)
+data Switch = BeginFrame | Initialize | Open | Close | StartController | StopController | Terminate deriving (Eq, Show)
+
+data Live = StartDisplay | ChangeDisplay | StopDisplayAfterFrame | StopDisplay | FirstPicture | SecondPicture | PlacePicture | ShowPicture | ArmTracking | SecondScanSize | SetSelection
+  | StartReadoutPair | StopReadoutPair | ReadoutPicture | WatchDisplay | ForgetDisplay | PrepareDisplay | StartPrepared
+  | SetLevelGrid | SetLightLevel | ArmFaceSearch | SearchFaces | StillSearchLevels | CompleteFaceSearch | CancelFaceSearch | CompleteCancel
+  deriving (Eq, Show)
+
+liveEntry :: Live -> Word32
+liveEntry entry = case entry of
+  StartDisplay -> 0xed9040
+  ChangeDisplay -> 0xed9378
+  StopDisplayAfterFrame -> 0xed9474
+  StopDisplay -> 0xed9514
+  FirstPicture -> 0xed848c
+  SecondPicture -> 0xed844c
+  PlacePicture -> 0xeeb888
+  ShowPicture -> 0xeeb75c
+  ArmTracking -> 0xedb51c
+  SecondScanSize -> 0xed95b4
+  SetSelection -> 0xed8bac
+  StartReadoutPair -> 0xed9af0
+  StopReadoutPair -> 0xed9edc
+  ReadoutPicture -> 0xed826c
+  WatchDisplay -> 0xeeb7c0
+  ForgetDisplay -> 0xeeb83c
+  PrepareDisplay -> 0xed95cc
+  StartPrepared -> 0xed98d4
+  SetLevelGrid -> 0xeece1c
+  SetLightLevel -> 0xeece40
+  ArmFaceSearch -> 0xeece64
+  SearchFaces -> 0xeed7e4
+  StillSearchLevels -> 0xeed6f0
+  CompleteFaceSearch -> 0xeede5c
+  CancelFaceSearch -> 0xeececc
+  CompleteCancel -> 0xeebb28
+
+-- | `SetService` is the probe's own step: it writes the geometry service's state.
+data Settings = SetService | Parameters | Status | Third !Action | Primary !Action | Controller !Switch | Live !Live deriving (Eq, Show)
+
+-- | What stock achieved in a step, in the order of the probe's bits.
+data Effect = Succeeds | Starts | Stops | Delivers | Fills | Changes deriving (Bounded, Enum, Eq, Show)
+
+effectsOf :: Word32 -> [Effect]
+effectsOf bits = [effect | effect <- [minBound .. maxBound], testBit bits (fromEnum effect)]
+
+-- | What stock has to achieve in at least one step without a refusal, for the comparison of an entry to count.
+required :: Settings -> [Effect]
+required entry = case entry of
+  SetService -> []
+  Parameters -> [Changes]
+  Status -> [Changes]
+  Third Update -> [Succeeds, Changes]
+  Third action -> operation action
+  Primary action -> operation action
+  Controller BeginFrame -> [Changes]
+  Controller Initialize -> [Changes]
+  Controller StopController -> [Succeeds, Stops, Changes]
+  Controller _ -> [Succeeds, Changes]
+  Live StartDisplay -> operation Start
+  Live StartPrepared -> operation Start
+  Live StartReadoutPair -> operation Start
+  Live StopDisplay -> operation StopNow
+  Live FirstPicture -> operation CompleteFrame
+  Live SecondPicture -> operation CompleteFrame
+  Live ReadoutPicture -> operation CompleteFrame
+  Live ShowPicture -> [Changes]
+  Live ArmTracking -> [Fills]
+  Live SecondScanSize -> [Fills]
+  Live StillSearchLevels -> [Succeeds, Fills, Changes]
+  Live SetSelection -> [Changes]
+  Live CompleteFaceSearch -> [Delivers, Changes]
+  Live CompleteCancel -> [Delivers, Changes]
+  Live _ -> [Succeeds, Changes]
+  where
+    operation action = case action of
+      Start -> [Succeeds, Starts, Changes]
+      StopNow -> [Succeeds, Stops, Changes]
+      CompleteFrame -> [Delivers]
+      _ -> [Succeeds, Changes]
+
+-- | Trials in which stock has to start an output.
+startsOutput :: Trial -> Bool
+startsOutput trial = any (`isPrefixOf` name) ["channel-", "raw-", "display-", "readout-"] && not (any (`isInfixOf` name) ["-refused-", "-closed-"])
+  where name = trialName trial
 
 data Recorded = Recorded {recordedSettings :: !Settings, recordedBefore, recordedAfter :: !B.ByteString}
 
@@ -41,13 +124,13 @@ data Step = Step {stepSettings :: Settings, stepRefused :: Word32, stepRecord ::
 
 data Trial = Trial {trialName :: String, trialState :: B.ByteString, trialSteps :: [Step]}
 
-data Finding = Stopped !String | Found {foundSteps, foundDifferent, foundOutgoing :: !Word32, foundFirst :: ![Word32], foundState :: !B.ByteString}
+data Finding = Stopped !String | Found {foundSteps, foundDifferent, foundOutgoing, foundRefusals :: !Word32, foundFirst :: ![Word32], foundState :: !B.ByteString, foundEffects :: ![Word32]}
 
 stateAt, stateEnd, stepsAt, probeState, configuration, recordBytes, statusBytes, parameterBytes, parametersOffset, statusOffset :: Word32
 stateAt = 0x1698a34
 stateEnd = 0x169cefc
 stepsAt = 0xd00000
-probeState = 0xc10000
+probeState = 0xc40000
 configuration = 0x1acd800
 recordBytes = 0x12c
 statusBytes = 200
@@ -60,10 +143,10 @@ stockCode :: [(String, Extent)]
 stockCode =
   [ ("copy", Extent 0x4357c 0x43620), ("word-divide", Extent 0x4d978 0x4db54), ("scan-limits", Extent 0x690924 0x690ce4)
   , ("configuration", Extent 0x69f8fc 0x6a0028), ("radial", Extent 0x6e30c4 0x6e3b38), ("text", Extent 0x721b04 0x72232c)
-  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
+  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
   , ("scan-limit-tables", Extent 0x824bc4 0x828094), ("logarithm", Extent 0x894778 0x8948dc), ("divide", Extent 0x897aec 0x89cb00), ("light-sources", Extent 0x940b00 0x940d00)
   , ("scan-take", Extent 0xd5d25c 0xd5d268), ("scan", Extent 0xd5d294 0xd5e1d4), ("scan-parts", Extent 0xd5e208 0xd6c000), ("scan-settings", Extent 0xd77590 0xd7a000), ("payloads", Extent 0xda0758 0xda2600)
-  , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900)
+  , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900), ("face-adjustments", Extent 0xf5ee68 0xf5f324)
   , ("levels", Extent 0x10033fc 0x1023000) ]
   -- For a mode without gains stock reads the byte before the configuration; it is 0 here.
   ++ [("before-configuration", Extent (configuration - 16) configuration)]
@@ -80,12 +163,36 @@ outgoing =
   , (0xda027c, "xm1_record_format"), (0xd5e1d4, "xm1_record_attach"), (0xd5e1f4, "xm1_record_restore"), (0xd5d268, "xm1_record_release")
   , (0xd9edac, "xm1_record_acquire"), (0xd9f0b0, "xm1_record_start"), (0xd9f504, "xm1_record_stop"), (0xda0320, "xm1_record_filter_count")
   , (0xd9fce8, "xm1_record_read_filter"), (0xd9fbc4, "xm1_record_write_filter"), (0xd9ffe8, "xm1_record_collect"), (0xd5d244, "xm1_record_take_hardware")
-  , (0xda035c, "xm1_record_point"), (0xda03fc, "xm1_record_point_mode")
+  , (0xda035c, "xm1_record_point"), (0xda03fc, "xm1_record_point_mode"), (0x7411c4, "xm1_record_attach_handler"), (0x74140c, "xm1_record_detach_handler")
+  , (0xd9ed60, "xm1_record_forget"), (0xd9ef3c, "xm1_record_release_stages"), (0xd9f0a0, "xm1_record_settle"), (0xd5d27c, "xm1_record_release_capture")
+  , (0x75e6d8, "xm1_record_reserve_region"), (0x75e704, "xm1_record_register_region"), (0x75e6f0, "xm1_record_release_region")
+  , (0x6c7318, "xm1_record_watch_display"), (0x6c75f0, "xm1_record_forget_display")
+  , (0x106636c, "xm1_record_search_faces"), (0x106638c, "xm1_record_query_areas"), (0x106639c, "xm1_record_cancel_search")
   , (0x7235d8, "xm1_record_enter_critical"), (0x7236b0, "xm1_record_leave_critical") ]
 
 ramRegions :: [(String, Word32, Word32)]
 ramRegions =
   [ ("grants", 0x14c0500, 0x40), ("payload-buffers", 0x14c5900, 0x13700), ("quad-hold", 0x1690400, 0x40), ("levels-state", 0x16f8500, 0x200) ]
+
+-- | From here on a step's number of the refused call is the count of faces the service answers, 0xff for "none".
+answeredAreas :: Word32
+answeredAreas = 0x100
+
+gridsAt :: Word32
+gridsAt = 0xd20000
+
+-- | 16 by 16 levels each: flat, below the limit of contrast, then edges in each direction, single cells and any levels.
+levelGrids :: [B.ByteString]
+levelGrids =
+  [ grid (\_ _ -> 7), grid (\row column -> noise row column `mod` 340), grid (\_ column -> if column < 8 then 0 else 400), grid (\row _ -> if row < 9 then 500 else 100)
+  , grid (cell 7 7 600), grid (cell 2 13 380), grid (cell 13 13 0xfc7c), grid (cell 1 5 3000), grid (cell 13 14 2000), grid (\row column -> if row + column > 15 then 700 else 0)
+  , grid (\row column -> noise row column), grid (\row column -> if even (row + column) then 0x7000 else 0x9000) ]
+  where
+    grid :: (Word32 -> Word32 -> Word32) -> B.ByteString
+    grid level = B.concat [half (level row column) | row <- [0 .. 15], column <- [0 .. 15 :: Word32]]
+    cell :: Word32 -> Word32 -> Word32 -> Word32 -> Word32 -> Word32
+    cell atRow atColumn value row column = if row == atRow && column == atColumn then value else 0
+    noise row column = draws (row * 16 + column + 1) !! 3
 
 slice :: Word32 -> Word32 -> B.ByteString -> B.ByteString
 slice from size = B.take (fromIntegral size) . B.drop (fromIntegral from)
@@ -254,6 +361,7 @@ encodeStep :: Step -> B.ByteString
 encodeStep step = words32le [entryOf (stepSettings step), stepRefused step] <> B.take (fromIntegral recordBytes) (stepRecord step <> B.replicate (fromIntegral recordBytes) 0)
   where
     entryOf settings = case settings of
+      SetService -> 1
       Parameters -> 0xed8b2c
       Status -> 0xed8b6c
       Third Start -> 0xed9f54
@@ -264,6 +372,14 @@ encodeStep step = words32le [entryOf (stepSettings step), stepRefused step] <> B
       Primary Start -> 0xedb630
       Primary CompleteFrame -> 0xed84cc
       Primary _ -> 0xed8d20
+      Live entry -> liveEntry entry
+      Controller BeginFrame -> 0xed8634
+      Controller Initialize -> 0xed87b0
+      Controller Open -> 0xed8a38
+      Controller Close -> 0xed8a98
+      Controller StartController -> 0xedbcf0
+      Controller StopController -> 0xedbaf4
+      Controller Terminate -> 0xed89b0
 
 main :: IO ()
 main = getArgs >>= \arguments -> case arguments of
@@ -276,7 +392,7 @@ main = getArgs >>= \arguments -> case arguments of
     probeBytes <- B.readFile probePath
     probe <- either fail pure (E.parseElf probeBytes)
     (samples, calls) <- eitherDecodeFileStrict recordingPath >>= either fail pure >>= either fail pure . recording
-    [entry, reportAt, stateTop, delivery, rawDelivery] <- mapM (symbol probe) ["xm1_compare", "XM1_REPORT", "probe_state_end", "xm1_record_delivery", "xm1_record_raw_delivery"]
+    [entry, reportAt, stateTop, delivery, rawDelivery, ended, endedPlain, displayed, facesFound, cancelled] <- mapM (symbol probe) ["xm1_compare", "XM1_REPORT", "probe_state_end", "xm1_record_delivery", "xm1_record_raw_delivery", "xm1_record_ended", "xm1_record_ended_plain", "xm1_record_display", "xm1_record_faces", "xm1_record_cancelled"]
     recorders <- forM (bytewise : outgoing) $ \(at, name) -> (,) at <$> symbol probe name
     (ramAt, ram) <- maybe (fail "no RAM in the sample full") pure (M.lookup ("full", 0) samples)
     (configurationAt, configured) <- maybe (fail "no configuration in the sample live") pure (M.lookup ("live", 0) samples)
@@ -293,7 +409,7 @@ main = getArgs >>= \arguments -> case arguments of
           , codeRetainedFunctions = [(low, high - low) | (_, Extent low high) <- stockCode ++ small] }
         same name at bytes = DataRegion name at bytes bytes
         fixed = [same name at (slice (at - ramAt) size ram) | (name, at, size) <- ramRegions]
-          ++ [same "scan-table" 0x1467a80 (slice (0x1467a80 - base) 0x80 boot), same "configuration-pointer" 0x96ca50 (word configuration), same "load-test-state" 0x9134f8 (word 0), same "report" probeState (B.replicate (fromIntegral (stateTop - probeState)) 0)]
+          ++ [same "scan-table" 0x1467a80 (slice (0x1467a80 - base) 0x80 boot), same "configuration-pointer" 0x96ca50 (word configuration), same "load-test-state" 0x9134f8 (word 0), same "level-grids" gridsAt (B.concat levelGrids), same "geometry-service" 0x41717764 (B.replicate 0xd8 0), same "report" probeState (B.replicate (fromIntegral (stateTop - probeState)) 0)]
         -- Stock's 0x1006360 reads the mode from the exposure task's state.
         moded trial region
           | dataName region == "levels-state", mode : _ <- [B.take 4 (stepRecord step) | step <- trialSteps trial, stepSettings step == Parameters] ++ [slice parametersOffset 4 (trialState trial)] =
@@ -305,7 +421,7 @@ main = getArgs >>= \arguments -> case arguments of
         finding observed
           | observationRunnerStatus observed /= "returned" = Stopped (observationRunnerStatus observed ++ " " ++ show (observationRegisters observed))
           | otherwise = case wordsOf (B.drop (fromIntegral (reportAt - probeState)) (memory probeState observed)) of
-              steps : different : out : first -> Found steps different out (take 4 first) (memory stateAt observed)
+              steps : different : out : step : place : stock' : owned' : refused : effects -> Found steps different out refused [step, place, stock', owned'] (memory stateAt observed) (take (min 64 (fromIntegral steps)) effects)
               _ -> Stopped "short report"
         run label elf some = concat <$> mapM (batch label elf) (chunks 10 some)
         batch label elf some = do
@@ -313,13 +429,13 @@ main = getArgs >>= \arguments -> case arguments of
           observed <- runRoleWithin (Limits 4000000 10000) runner (output </> label) (code elf) image (Owned "owned" elf) (map scenario some)
           unless (all (not . null . observationRunnerStatus) observed) (fail (label ++ ": the runner refused a case, see its report"))
           found <- mapM (evaluate . settled . finding) observed
-          took <- forM some $ \trial -> do
+          took <- forM some $ \trial -> if label == "fault" then pure S.empty else do
             passed <- eitherDecodeFileStrict (output </> label </> "owned" </> (trialName trial ++ "-owned.report.json")) >>= either fail pure >>= either fail pure . effective
             evaluate (S.fromDistinctAscList (S.toAscList (S.intersection owned (S.fromList passed))))
           removeDirectoryRecursive (output </> label)
           pure (zip found took)
         settled found = case found of
-          Found {foundFirst = first} -> sum first `seq` found
+          Found {foundFirst = first, foundEffects = effects} -> sum first `seq` sum effects `seq` found
           Stopped status -> length status `seq` found
         owned = S.fromList (map fst (ownedWords probe))
         distinct = nubBy (\a b -> recordedSettings a == recordedSettings b && recordedBefore a == recordedBefore b && recordedAfter a == recordedAfter b) calls
@@ -345,7 +461,7 @@ main = getArgs >>= \arguments -> case arguments of
         channel =
           [ Trial ("channel-" ++ show (start :: Int) ++ "-" ++ show (beside :: Int) ++ "-" ++ show mode) state
               ([Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), asked Start 0 parts (mode `mod` 2) 15 0 numbers] ++ frames 6
-                ++ [asked Update 0 0 0 (1 + mode `mod` 15) (mode `div` 2 `mod` 2) (drop 80 numbers), third CompleteFrame] ++ closing)
+                ++ [asked Update 0 0 0 (mode `mod` 16) (mode `div` 2 `mod` 2) (drop 80 numbers), third CompleteFrame] ++ closing)
           | (start, recorded) <- zip [0 ..] (take 3 starts), (beside, state) <- zip [0 ..] (unstarted recorded), mode <- [0 .. 35]
           , let numbers = draws (fromIntegral start * 6007 + mode * 97 + 11)
                 parts = oneOf [0xff, 0x02, 0x01, 0x03, 0x1c, 0x23, 0x7f, 0x81, 0x40, 0x1e, 0x80] (mode + fromIntegral start * 5 + fromIntegral beside * 3)
@@ -371,9 +487,115 @@ main = getArgs >>= \arguments -> case arguments of
           | state <- take 1 (concatMap unstarted (take 1 starts)), refused <- [1 .. 8], let numbers = draws (refused + 601) ]
         rawClosed = [Trial ("raw-closed-" ++ show at ++ "-" ++ show value) (putAt (at - stateAt) (word value) state) [shot CompleteFrame, started 0 1 (draws 71), shot StopAfterFrame, shot CompleteFrame]
           | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x1698a50, 2), (0x169953c, 36), (0x1698a54, 2), (0x1698a54, 3), (0x1698a54, 4), (0x1698a54, 5), (0x1698a50 + 0xfc, 0)]]
-        -- FAULTS may name a prefix after a colon; then only the trials of that name run.
+        switched action = Step (Controller action) 0 B.empty
+        patched = foldl' (\bytes (at, new) -> putAt (at - stateAt) new bytes)
+        operationsAt = [(0x4, 0x8, rawDelivery), (0x100, 0x104, ended), (0x300, 0x304, ended), (0x500, 0x504, delivery), (0x6b8, 0x6bc, ended), (0x7a4, 0x7a8, endedPlain)]
+        -- Each bit of the number lets one operation run. The statistics channel runs with the third and the fifth.
+        running number state = patched state (concat
+          [ [(0x1698a50 + at, word 1), (0x1698a50 + completed, word completion)] | (bit, (at, completed, completion)) <- zip [0 :: Int ..] operationsAt, number `shiftR` bit .&. 1 == (1 :: Word32)]
+          ++ [(0x1698a50 + 0x84c, word 1) | number .&. 0x18 /= 0] ++ [(0x1698a50 + 0x2fc, word 0x300) | number .&. 2 /= 0]
+          ++ [(stateAt + 0xc, B.pack [0xff, 0x07]), (stateAt + 0x10, B.pack [0xdf, 0x07]), (0x169964c, words32le (replicate 15 1)), (0x1698a50 + 0xab4, words32le [0x31, if odd number then 0x32 else 0])])
+        frame =
+          [ Trial ("frame-" ++ show number ++ "-" ++ show target ++ "-" ++ show kept) (patched (running number state) [(0x1698a50 + 0xa98, words32le [kept, target]), (0x1698a50 + 0x774, words32le [kept, target])]) (replicate 5 (switched BeginFrame))
+          | state <- take 1 (concatMap unstarted (take 1 starts)), number <- [0, 8, 16, 24, 63], target <- [0, 1, 2], kept <- [0, 1, 2] ]
+        switches =
+          [ Trial ("switch-stop-" ++ show (start :: Int) ++ "-" ++ show number ++ "-" ++ show refused) (running number state)
+              ([Step (Controller StopController) refused B.empty] ++ map switched [StopController, Close, Close, Terminate, Terminate, Initialize, StartController, Open, Open, StartController, BeginFrame, StartController, Close, StopController])
+          | (start, state) <- zip [0 ..] (concatMap (take 1 . unstarted) (take 2 starts)), (number, refused) <- [(number, 0) | number <- [0 .. 63]] ++ [(number, refused) | number <- [63, 56, 7], refused <- [1 .. 14]] ]
+        switchRefusals = [Trial ("switch-start-" ++ show lifecycle ++ "-" ++ show refused) (patched state [(0x1698a50, word lifecycle)]) (Step (Controller StartController) refused B.empty : map switched [StartController, Open, Close, StopController, Terminate])
+          | state <- take 1 (concatMap unstarted (take 1 starts)), lifecycle <- [0 .. 4], refused <- [0, 1]]
+        live which refused parts pictures = Step (Live which) refused (words32le ([parts, 0, 0, 0, displayed] ++ pictures ++ [0]))
+        pictureBuffers :: Word32 -> Word32 -> [Word32]
+        pictureBuffers which seed = [if which .&. 1 /= 0 then 0x48000005 + seed * 0x2010 else 0, if which .&. 2 /= 0 then 0xc9000000 + seed * 0x1000 else 0]
+        picturesDone which = [live FirstPicture 0 0 [0, 0] | which .&. 1 /= 0] ++ [live SecondPicture 0 0 [0, 0] | which .&. 2 /= 0]
+        -- The record of the live picture lies where the third operation's extended record does.
+        placed numbers = Step (Live PlacePicture) 0 (B.replicate 0x2c 0 <> case numbers of
+          buffer : lines' : samples' : hidden : shown : place : mirrored : first : _ ->
+            words32le [0x5f000000 + buffer `mod` 0x2000000, 1 + lines' `mod` 1100, 2 + samples' `mod` 2000] <> B.concat (map half [hidden `mod` 200, hidden `shiftR` 8 `mod` 200, hidden `shiftR` 4 `mod` 200, hidden `shiftR` 12 `mod` 200])
+              <> words32le [300 + shown `mod` 1700, 300 + shown `shiftR` 9 `mod` 1700, place `mod` 300, place `shiftR` 9 `mod` 300, mirrored .&. 1, mirrored `shiftR` 1 .&. 1, mirrored `shiftR` 2 .&. 1, 0] <> half (first `mod` 1200) <> half 0
+          _ -> B.empty)
+        display =
+          [ Trial ("display-" ++ show (start :: Int) ++ "-" ++ show (beside :: Int) ++ "-" ++ show mode) state
+              ([Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), live StartDisplay 0 0 (pictureBuffers which mode)] ++ picturesDone which
+                ++ [live ArmTracking 0 (mode `mod` 2) [0, 0], switched BeginFrame, live ChangeDisplay 0 0 (pictureBuffers which (mode + 40))] ++ picturesDone which ++ [live SecondScanSize 0 0 [0, 0]] ++ closing)
+          | (start, recorded) <- zip [0 ..] (take 3 starts), (beside, state) <- zip [0 ..] (concatMap (\each -> [each, patched each [(0x1698a50 + 0x300, word 1), (0x169964c, words32le [1, 1, 1, 1, 0, 1]), (stateAt + 0xc, B.pack [0xff, 0x03])]]) (take 1 (unstarted recorded))), mode <- [0 .. 35]
+          , let which = 1 + (mode + fromIntegral start) `mod` 3
+                closing = case mode `mod` 3 of
+                  0 -> [live StopDisplay 0 0 [0, 0], live StopDisplay 0 0 [0, 0]] ++ picturesDone which
+                  1 -> [live StopDisplayAfterFrame 0 0 [0, 0], live StopDisplayAfterFrame 0 0 [0, 0], live ChangeDisplay 0 0 (pictureBuffers which 7)] ++ picturesDone which ++ picturesDone which
+                  _ -> [switched StopController, live StartDisplay 0 0 (pictureBuffers 3 1)] ]
+        displayRefusals =
+          [ Trial ("display-refused-" ++ show which ++ "-" ++ show refused) state ([live StartDisplay refused 0 (pictureBuffers which refused), live StartDisplay 0 0 (pictureBuffers which 9), live ChangeDisplay 1 0 (pictureBuffers which 3), live StopDisplay (refused `mod` 5) 0 [0, 0]])
+          | state <- take 1 (concatMap unstarted (take 1 starts)), which <- [1, 2, 3 :: Word32], refused <- [1 .. 18] ]
+        displayClosed = [Trial ("display-closed-" ++ show at ++ "-" ++ show value) (putAt (at - stateAt) (word value) state) [live ChangeDisplay 0 0 (pictureBuffers 3 2), live StartDisplay 0 0 (pictureBuffers 3 1), live StopDisplayAfterFrame 0 0 [0, 0], live FirstPicture 0 0 [0, 0], live StopDisplay 0 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x1698a50, 2), (0x169953c, 36), (0x1698a50 + 0xabc, 1), (0x1698a50 + 0x100, 1), (0x1698a50 + 0x100, 3), (0x1698a50 + 0x100, 4)]]
+        picturePlaces = [Trial ("picture-" ++ show index) (patched state [(0x1699584 + 0x50, word (index `mod` 5))]) (map (placed . (`drop` draws (index * 31 + 5))) [0, 8 .. 48] ++ [live ShowPicture 0 0 [0, 0], live ShowPicture 0 1 [0, 0], Step (Live SetSelection) 0 (B.pack (map fromIntegral (take 300 (draws (index + 9)))))])
+          | state <- take 1 (concatMap unstarted (take 1 starts)), index <- [0 .. 39]]
+        watches = [Trial ("picture-watch-" ++ show first ++ "-" ++ show second) state [live ForgetDisplay 0 0 [0, 0], live WatchDisplay 0 0 [0, 0], live WatchDisplay first 0x102f000 [0, 0], live WatchDisplay 0 0x1031000 [0, 0], live ForgetDisplay second 0 [0, 0], live WatchDisplay 0 0x1033000 [0, 0], live ForgetDisplay 0 0 [0, 0], live ForgetDisplay 0 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), first <- [0, 1], second <- [0, 1]]
+        faceStep which refused parts payloads mode adjustment completion buffer = Step (Live which) refused
+          (words32le [parts, payloads, mode, adjustment, completion, buffer, 0, 0] <> B.replicate 12 0 <> words32le [640, 480, oneOf [10000, 8000, 5000] parts, oneOf [10000, 7500] mode])
+        service phase counter dark found scaled contrast darkness = Step SetService 0
+          (foldl' (\bytes (at, new) -> putAt at new bytes) (B.replicate (fromIntegral recordBytes) 0)
+            [ (0, word phase), (0x2c, words32le [10000, 10000]), (0x38, words32le [10000, 10000]), (0xc0, B.concat (map half [found, 0xffff, 0xffff, scaled, 0xffff]))
+            , (0xcc, word darkness), (0xd0, half counter <> half contrast), (0xd4, word dark) ])
+        faces =
+          [ Trial ("faces-" ++ show index) (patched state [(0x169b938, word (index `mod` 2))])
+              [ service (if index `mod` 16 == 15 then index `div` 16 `mod` 5 else 1) (pick 1 [0, 4, 5, 6]) (pick 2 [0, 1]) (pick 3 [0, 0, 1, 0xffff]) (pick 4 [0, 2, 0xffff]) (pick 5 [0, 350, 900, 2500, 0x8000]) (pick 6 [0, 1, 2, 3])
+              , faceStep SetLevelGrid 0 0 0 0 0 0 (if index `mod` 13 == 12 then 0 else gridsAt + 512 * (index `mod` 12))
+              , faceStep SetLightLevel 0 (pick 7 [0xffce, 0, 149, 150, 151, 299, 300, 400]) 0 0 0 0 0
+              , faceStep ArmFaceSearch 0 source (pick 8 [100, 50, 220, 0]) 0 0 (if index `mod` 11 == 10 then 0 else facesFound) 0
+              , asking 0 kind, faceStep CompleteFaceSearch (answeredAreas + pick 9 [0, 0, 1, 3, 10, 11]) (pick 10 [0, 1, 2]) 0 0 0 0 0
+              , asking 0 kind, faceStep CompleteFaceSearch (answeredAreas + pick 11 [0, 1, 0xff]) 0 0 0 0 0 0
+              , asking 0 (kind + 1), faceStep StillSearchLevels 0 (kinds kind) (pick 12 [0, 0, 1]) mode adjustment 0 0
+              , faceStep CancelFaceSearch 0 0 0 0 0 cancelled 0, faceStep CompleteCancel 0 0 0 0 0 0 0, faceStep CompleteCancel 0 0 0 0 0 0 0
+              , faceStep ArmFaceSearch 0 4 100 0 0 facesFound 0, faceStep CancelFaceSearch 0 0 0 0 0 (pick 13 [cancelled, 0]) 0
+              , faceStep ArmFaceSearch 0 4 100 0 0 facesFound 0, asking 0 kind, faceStep CompleteFaceSearch (answeredAreas + 1) 0 0 0 0 0 0, faceStep CancelFaceSearch 0 0 0 0 0 cancelled 0, faceStep CancelFaceSearch 0 0 0 0 0 cancelled 0 ]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), index <- [0 .. 287 :: Word32]
+          , let numbers = draws (index * 211 + 17)
+                pick at values = oneOf values (numbers !! at)
+                source = pick 14 [0, 0, 0, 3, 4, 3, 1, 5]
+                kind = index `div` 2
+                kinds at = oneOf [0, 47, 51, 52, 1, 3] at
+                mode = index `mod` 36
+                adjustment = index `div` 3 `mod` 16
+                asking refused which = faceStep SearchFaces refused (kinds which) (pick 15 [0, 0, 1]) mode adjustment 0 (0x50000000 + index * 0x1000) ]
+        faceRefusals =
+          [ Trial ("faces-refused-" ++ show source ++ "-" ++ show refused) state
+              [ service 1 0 0 0 0 0 0, faceStep ArmFaceSearch 0 source 100 0 0 facesFound 0, faceStep SearchFaces refused 0 0 1 0 0 0x50000000, faceStep SearchFaces 0 0 0 1 0 0 0x50000000
+              , faceStep CompleteFaceSearch refused 0 0 0 0 0 0, faceStep CancelFaceSearch refused 0 0 0 0 cancelled 0, faceStep CancelFaceSearch 0 0 0 0 0 cancelled 0, faceStep CompleteCancel 0 0 0 0 0 0 0 ]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), source <- [0, 3, 4], refused <- [1, 2] ]
+        prepared =
+          [ Trial ("display-prepared-" ++ show (start :: Int) ++ "-" ++ show mode) state
+              ([Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state)), live PrepareDisplay 0 0 (pictureBuffers which mode), live PrepareDisplay 0 0 (pictureBuffers which mode)]
+                ++ [switched BeginFrame | even mode] ++ [live StopDisplayAfterFrame 0 0 [0, 0] | mode `mod` 6 == 5] ++ [live StartPrepared 0 0 [0, 0]] ++ picturesDone which ++ [live ChangeDisplay 0 0 (pictureBuffers which (mode + 1))] ++ picturesDone which
+                ++ (if odd mode then [live StopDisplay 0 0 [0, 0]] else [live StopDisplayAfterFrame 0 0 [0, 0]] ++ picturesDone which))
+          | (start, recorded) <- zip [0 ..] (take 3 starts), state <- take 1 (unstarted recorded), mode <- [0 .. 35], let which = 1 + (mode + fromIntegral start) `mod` 3 ]
+        preparedRefusals =
+          [ Trial ("display-prepared-refused-" ++ show which ++ "-" ++ show refused) state
+              [live PrepareDisplay refused 0 (pictureBuffers which refused), live PrepareDisplay 0 0 (pictureBuffers which 9), live StartPrepared 0 0 [0, 0], live StopDisplay 0 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), which <- [1, 2, 3 :: Word32], refused <- [1 .. 16] ]
+        preparedStartRefusals =
+          [ Trial ("display-prepared-refused-start-" ++ show which ++ "-" ++ show refused) state
+              [live PrepareDisplay 0 0 (pictureBuffers which refused), live StartPrepared refused 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), which <- [1, 2, 3 :: Word32], refused <- [1, 2], refused == 1 || which == 3 ]
+        readoutPictures which = replicate (if which == 3 then 2 else 1) (live ReadoutPicture 0 0 [0, 0])
+        readout =
+          [ Trial ("readout-" ++ show (start :: Int) ++ "-" ++ show (beside :: Int) ++ "-" ++ show mode) state
+              ([Step Parameters 0 (putAt 0 (word mode) (recordOf Parameters state))] ++ [live StartDisplay 0 0 (pictureBuffers 3 5) | odd beside]
+                ++ [live StartReadoutPair 0 (mode `mod` 4) (pictureBuffers which mode)] ++ readoutPictures which ++ [switched BeginFrame]
+                ++ (if mode `mod` 4 == 3 then [switched StopController] else [live StopReadoutPair 0 0 [0, 0], live StopReadoutPair 0 0 [0, 0]] ++ readoutPictures which ++ readoutPictures which)
+                ++ [live StopDisplay 0 0 [0, 0] | odd beside])
+          | (start, recorded) <- zip [0 ..] (take 3 starts), (beside, state) <- zip [0 ..] (concatMap (replicate 2) (take 1 (unstarted recorded))), mode <- [0 .. 35], let which = 1 + (mode + fromIntegral start) `mod` 3 ]
+        readoutRefusals =
+          [ Trial ("readout-refused-" ++ show which ++ "-" ++ show refused) state [live StartReadoutPair refused 1 (pictureBuffers which refused), live StartReadoutPair 0 1 (pictureBuffers which 9), live StopReadoutPair 0 0 [0, 0], live ReadoutPicture (refused `mod` 4) 0 [0, 0], live ReadoutPicture 0 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), which <- [1, 2, 3 :: Word32], refused <- [1 .. 16] ]
+        readoutClosed = [Trial ("readout-closed-" ++ show at ++ "-" ++ show value) (putAt (at - stateAt) (word value) state) [live ReadoutPicture 0 0 [0, 0], live StopReadoutPair 0 0 [0, 0], live StartReadoutPair 0 1 (pictureBuffers 3 1), live ReadoutPicture 0 0 [0, 0]]
+          | state <- take 1 (concatMap unstarted (take 1 starts)), (at, value) <- [(0x1698a50, 2), (0x169953c, 36), (0x1698a50 + 0xabc, 1), (0x1698a50 + 0x300, 1), (0x1698a50 + 0x300, 3), (0x1698a50 + 0x300, 4)]]
+        -- FAULTS may name prefixes after a colon, with commas between them; then only the trials of those names run.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
-        trials = filter ((chosenPrefix `isPrefixOf`) . trialName) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed)
+        prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
+        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ readout ++ readoutRefusals ++ readoutClosed)
         differing a b = [at | (at, x, y) <- zip3 [stateAt, stateAt + 4 ..] (wordsOf a) (wordsOf b), x /= y]
     putStrLn (show (length calls) ++ " recorded calls with state, " ++ show (length distinct) ++ " distinct, " ++ show (length changing) ++ " change the state; " ++ show (length starts) ++ " starting states")
     results <- run "compare" probe trials
@@ -386,6 +608,17 @@ main = getArgs >>= \arguments -> case arguments of
       Stopped at -> False <$ putStrLn ("STOPPED " ++ trialName trial ++ " " ++ at)
       Found {foundDifferent = 0, foundSteps = steps} -> pure (fromIntegral steps == length (trialSteps trial))
       Found {foundDifferent = different, foundFirst = first} -> False <$ putStrLn ("DIFFERENT " ++ trialName trial ++ ": " ++ show different ++ " steps, first " ++ describe trial first)
+    let achieved = [(trial, [(stepSettings step, effectsOf bits) | (step, bits) <- zip (trialSteps trial) effects, stepRefused step == 0 || stepRefused step >= answeredAreas]) | (trial, Found {foundEffects = effects}) <- zip trials findings]
+        does settings' effects = all (`elem` effects) (required settings')
+        entriesRun = nub (concatMap (map stepSettings . trialSteps) trials)
+        idleEntries = [settings' | settings' <- entriesRun, not (or [does settings' effects | (_, steps) <- achieved, (one, effects) <- steps, one == settings'])]
+        idleTrials = [trialName trial | (trial, steps) <- achieved, startsOutput trial, not (or [Succeeds `elem` effects && Starts `elem` effects | (_, effects) <- steps])]
+        counted = null idleEntries && null idleTrials
+    forM_ entriesRun $ \settings' -> do
+      let made = [effects | (_, steps) <- achieved, (one, effects) <- steps, one == settings']
+      putStrLn ("STOCK " ++ show settings' ++ " " ++ show (required settings') ++ ": " ++ show (length (filter (does settings') made)) ++ " of " ++ show (length made))
+    forM_ idleEntries $ \settings' -> putStrLn ("STOCK NEVER DID " ++ show settings')
+    forM_ idleTrials $ \name -> putStrLn ("STOCK STARTED NOTHING " ++ name)
     let numbered = V.fromList trials
         -- Trials from different states follow each other, so that the 120 of a fault differ.
         spread = concat (transpose (chunks 23 (reverse (zip [0 :: Int ..] (map snd results)))))
@@ -403,15 +636,16 @@ main = getArgs >>= \arguments -> case arguments of
       unless noticed (putStrLn ("UNNOTICED fault at " ++ hex at))
       pure (at, noticed)
     writeFile (output </> "idle.txt") (unlines [hex at | at <- S.toAscList owned, at `M.notMember` reaching])
-    let passed = and good && and natural && length faults == wanted
+    let passed = counted && and good && and natural && length faults == wanted
         steps = sum [toInteger (foundSteps found) | found@Found {} <- findings]
         calledOut = sum [toInteger (foundOutgoing found) | found@Found {} <- findings]
+        refusedStarts = sum [toInteger (foundRefusals found) | found@Found {} <- findings]
         count = length . filter id
         document = object
           [ "suite" .= ("pipeline-controller-state" :: String), "owned_words" .= S.size owned, "only" .= chosenPrefix, "passed" .= passed, "ffboot_sha256" .= sha256Hex (sha256 boot), "probe_sha256" .= sha256Hex (sha256 probeBytes)
-          , "recorded" .= length distinct, "recorded_as_in_the_run" .= count natural, "trials" .= length trials, "equal" .= count good, "steps" .= steps, "calls_out" .= calledOut
+          , "recorded" .= length distinct, "recorded_as_in_the_run" .= count natural, "trials" .= length trials, "equal" .= count good, "steps" .= steps, "calls_out" .= calledOut, "refused_starts" .= refusedStarts, "idle_entries" .= map show idleEntries, "idle_trials" .= idleTrials
           , "effective_words" .= length places, "faults" .= length faults, "unnoticed" .= [hex at | (at, False) <- faults] ]
-    putStrLn (show (count natural) ++ " of " ++ show (length natural) ++ " recorded calls leave the recorded RAM; " ++ show (count good) ++ " of " ++ show (length good) ++ " trials equal, " ++ show steps ++ " calls, " ++ show calledOut ++ " calls out; "
+    putStrLn (show (count natural) ++ " of " ++ show (length natural) ++ " recorded calls leave the recorded RAM; " ++ show (count good) ++ " of " ++ show (length good) ++ " trials equal, " ++ show steps ++ " calls, " ++ show calledOut ++ " calls out, " ++ show refusedStarts ++ " refused starts as intended or listed above; "
       ++ show (count (map snd faults)) ++ " of " ++ show (length faults) ++ " faults noticed, " ++ show (length places) ++ " of " ++ show (S.size owned) ++ " words took effect")
     BL.writeFile (output </> "report.json") (encode document)
     lookupEnv "XM1_RUN_RESULT" >>= mapM_ (\directory -> BL.writeFile (directory </> "state.json") (encode document))
@@ -420,5 +654,5 @@ main = getArgs >>= \arguments -> case arguments of
   where
     describe trial first = case first of
       [step, place, stock, owned] -> "step " ++ show step ++ " " ++ show (map stepSettings (take 1 (drop (fromIntegral step) (trialSteps trial))))
-        ++ (if place >= 0x100000 then " call word " ++ show (place - 0x100000) else " at " ++ hex (stateAt + place)) ++ " stock " ++ hex stock ++ " owned " ++ hex owned
+        ++ (if place >= 0x300000 then " service " ++ hex (place - 0x300000) else if place == 0x200000 then " refusal, code" else if place >= 0x100000 then " call word " ++ show (place - 0x100000) else " at " ++ hex (stateAt + place)) ++ " stock " ++ hex stock ++ " owned " ++ hex owned
       _ -> "unknown"
