@@ -30,7 +30,7 @@ module Emulation.HostAdmission
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (IOException, bracket, catch, evaluate, onException, try)
+import Control.Exception (bracket, catch, evaluate, onException, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteString8
@@ -42,6 +42,8 @@ import Data.List (dropWhileEnd, isPrefixOf, isSuffixOf, nub, nubBy, sort, sortOn
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import GHC.Clock (getMonotonicTime)
+import Foreign.C.Error (Errno (..), eNODEV)
+import GHC.IO.Exception (IOException (ioe_errno))
 import FujiAF.StorageBudget (StorageFailure, checkStorageBudget)
 import System.Info (os)
 import Numeric (showFFloat)
@@ -550,7 +552,11 @@ outstandingBytes directory holders = do
         pure (max 0 (reserved - used - swapped))
   where
     counter path = (readMaybe . trim <$> readStrict path)
-      `catchIOError` \problem -> if isDoesNotExistError problem then pure Nothing else ioError problem
+      `catchIOError` \problem -> if cgroupGone problem then pure Nothing else ioError problem
+
+-- | A cgroup's file is missing, or its cgroup was removed between the open and the read, which then ends with @ENODEV@.
+cgroupGone :: IOException -> Bool
+cgroupGone problem = isDoesNotExistError problem || (Errno <$> ioe_errno problem) == Just eNODEV
 
 claimScopeRecord :: FilePath -> ScopeName -> IO ()
 claimScopeRecord record = claimScopeRecords [record]
@@ -640,7 +646,7 @@ emptyCgroup fd = (do
     ["0"] -> pure True
     ["1"] -> pure False
     _ -> ioError (userError "cannot establish original scope cgroup population"))
-  `catchIOError` \problem -> if isDoesNotExistError problem then pure True else ioError problem
+  `catchIOError` \problem -> if cgroupGone problem then pure True else ioError problem
 
 sameInvocationActive :: ScopeIdentity -> IO Bool
 sameInvocationActive (ScopeIdentity scope expected cgroup) = do
