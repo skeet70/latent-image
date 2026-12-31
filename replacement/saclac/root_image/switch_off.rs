@@ -1,8 +1,8 @@
 //! Root's side of the path that switches outputs off (`xm1_trace_wire::switch_off_progress`,
 //! `replacement/witness/src/off.rs`). An image with this Root needs that path staged over it.
 
-use xm1_saclac_root::measured_shot::{allows_drive_limit, ShotSource, SOURCE};
-use xm1_trace_wire::switch_off_progress as state;
+use xm1_saclac_root::measured_shot::{allows_drive_limit, NextShot, ShotSource, SOURCE};
+use xm1_trace_wire::{next_shot::{self, Answer}, switch_off_progress as state};
 
 /// The stage tool and the card tool refuse an image that holds this without the path (`recovery/SdBootCard.hs`).
 #[used]
@@ -78,6 +78,19 @@ extern "C" fn xm1_root_count_hold() {
 
 #[no_mangle]
 extern "C" fn xm1_root_keep_shot_refusal(word: u32) { unsafe { (&raw mut XM1_ROOT_SHOT_REFUSAL).write_volatile(word); } }
+
+#[no_mangle]
+extern "C" fn xm1_root_publish_next_shot(next: NextShot, flash_mode: u8, level: i16) {
+    let answer = match next {
+        NextShot::NotMeasured => Answer::NotMeasured,
+        NextShot::Takes => Answer::Takes,
+        NextShot::LongerThanFrame => Answer::LongerThanFrame,
+        NextShot::FlashMayFire => Answer::FlashMayFire,
+        NextShot::OutsideTable => Answer::OutsideTable,
+        NextShot::NoTable => Answer::NoTable,
+    };
+    unsafe { (next_shot::ADDRESS as *mut u32).write_volatile(answer.word(flash_mode, level)); }
+}
 
 /// Does not return while an output is armed, except for a task other than the image task.
 pub(crate) fn on_panic(address: usize, line: u32, parks: bool) {

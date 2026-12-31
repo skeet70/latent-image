@@ -5,7 +5,7 @@ use core::cell::{Cell, RefCell};
 use xm1_kernel::PostError;
 use xm1_saclac_interface::ImgDcOperation::{self, *};
 
-use super::{send, DriveCommands, MeasuredShot, ShotLimits, ShotRefusal, ShotSource, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
+use super::{next_shot, send, DriveCommands, ExposureLevel, FlashMode, Measured, MeasuredShot, NextShot, ShotLimits, ShotRefusal, ShotSource, ShotState, TableError, CALLBACKS, FLASH_BYTE, REQUEST_BYTES};
 use crate::PeerError;
 
 const SHOT: MeasuredShot = MeasuredShot {
@@ -295,4 +295,35 @@ fn a_refused_request_leaves_its_first_wrong_byte() {
     assert_eq!(camera.send_with(Request49, &other, Ok(())), Err(PeerError::Shot(ShotRefusal::Request(0x40))));
     assert_eq!(camera.state.refusal.get(), 0x5_0040);
     assert_eq!(camera.received(), []);
+}
+
+fn after(level: i16) -> Measured { Measured { level: ExposureLevel(level), flash: FlashMode::OFF, flash_blocked: false } }
+
+/// 1/40 s is level 532.19, so 533 is the longest exposure within a frame of 25 ms.
+#[test]
+fn the_answer_after_a_half_press_is_what_the_send_would_find() {
+    const FREE: MeasuredShot = MeasuredShot { varies: &[(0, FLASH_BYTE)], frame_us: 25_000, ..SHOT };
+    let limits = ShotLimits::new(FREE).unwrap();
+    for (level, answer, sent) in [(533, NextShot::Takes, Ok(())), (532, NextShot::LongerThanFrame, refused(ShotRefusal::LongerThanFrame)), (-500, NextShot::LongerThanFrame, refused(ShotRefusal::LongerThanFrame))] {
+        assert_eq!(next_shot(Some(&limits), after(level)), answer, "{level}");
+        let mut request = payload();
+        request[24 + 0x24..24 + 0x26].copy_from_slice(&level.to_le_bytes());
+        assert_eq!(Camera::new(Some(limits)).send_with(Request49, &request, Ok(())), sent, "{level}");
+    }
+}
+
+#[test]
+fn a_flash_that_may_fire_is_refused_unless_the_record_blocks_it() {
+    let limits = ShotLimits::new(MeasuredShot { varies: &[(0, FLASH_BYTE)], ..SHOT }).unwrap();
+    let raised = Measured { flash: FlashMode(1), ..after(1000) };
+    assert_eq!(next_shot(Some(&limits), raised), NextShot::FlashMayFire);
+    assert_eq!(next_shot(Some(&limits), Measured { flash_blocked: true, ..raised }), NextShot::Takes);
+}
+
+#[test]
+fn a_table_with_one_exposure_answers_for_that_one_only() {
+    let limits = ShotLimits::new(MeasuredShot { varies: &[], ..SHOT }).unwrap();
+    assert_eq!(next_shot(Some(&limits), after(0x0707)), NextShot::Takes);
+    assert_eq!(next_shot(Some(&limits), after(0x0708)), NextShot::OutsideTable);
+    assert_eq!(next_shot(None, after(0x0707)), NextShot::NoTable);
 }

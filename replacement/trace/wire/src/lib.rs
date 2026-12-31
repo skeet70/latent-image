@@ -861,6 +861,43 @@ pub mod witness_progress {
     const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
 }
 
+/// Root's answer to the last half press, for the task that takes the picture. Root writes it before it replies to the half
+/// press. Core 0 alone uses the word, through the cache.
+pub mod next_shot {
+    /// The answer in the low byte. Above it the record's flash mode, and from bit 16 the exposure level it was given for.
+    pub const ADDRESS: u32 = 0xbf_19a8;
+
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Answer {
+        NotMeasured = 0,
+        Takes = 1,
+        LongerThanFrame = 2,
+        FlashMayFire = 3,
+        /// The shot table admits other exposures only.
+        OutsideTable = 4,
+        /// This image takes no picture.
+        NoTable = 5,
+    }
+
+    impl Answer {
+        /// `None` for a word Root does not write.
+        pub const fn read(word: u32) -> Option<Self> {
+            Some(match word as u8 {
+                0 => Self::NotMeasured,
+                1 => Self::Takes,
+                2 => Self::LongerThanFrame,
+                3 => Self::FlashMayFire,
+                4 => Self::OutsideTable,
+                5 => Self::NoTable,
+                _ => return None,
+            })
+        }
+
+        pub const fn word(self, flash_mode: u8, level: i16) -> u32 { self as u32 | (flash_mode as u32) << 8 | (level as u16 as u32) << 16 }
+    }
+}
+
 /// The armed outputs and the path that switches them off (`replacement/witness/src/off.rs`). Every access goes through the
 /// uncached alias.
 pub mod switch_off_progress {

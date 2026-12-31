@@ -9,6 +9,8 @@ pub const CALLBACKS: usize = 6;
 pub const REQUEST_BYTES: usize = 152;
 /// 0xfffca0 fires no flash while the request's byte here is 0 (0x016f82fc + 0xab after 0x1000860's copy).
 pub const FLASH_BYTE: usize = 0x93;
+/// Where the request holds its exposure level, 100 times the binary logarithm of one over the seconds.
+const LEVEL_BYTES: [usize; 2] = [0x24, 0x25];
 pub const TICK_US: u64 = 10_000;
 /// A limit is at least this much of the longest time stock was measured to take.
 pub const RESERVE_PERCENT: u32 = 150;
@@ -72,13 +74,15 @@ pub struct ShotLimits {
     drive_us: u32,
     exposure_us: u32,
     frame_us: u32,
+    /// The longest exposure that is no longer than a frame.
+    least_level: i32,
 }
 
 impl ShotLimits {
     /// The block of an image that takes no shot.
     pub const NONE: Self = Self {
         request: [0; REQUEST_BYTES], varies: [0; REQUEST_BYTES], callbacks: [0; 8], following: [0; FOLLOWING],
-        ticks: 0, movement_us: 0, drive_us: 0, exposure_us: 0, frame_us: 0,
+        ticks: 0, movement_us: 0, drive_us: 0, exposure_us: 0, frame_us: 0, least_level: 0,
     };
 
     pub const fn new(shot: MeasuredShot) -> Result<Self, TableError> {
@@ -105,6 +109,8 @@ impl ShotLimits {
         if shot.exposure_us == 0 || shot.movement_us <= shot.exposure_us || shot.reserve_percent < RESERVE_PERCENT { return Err(TableError::Time); }
         if shot.drive_us == 0 || shot.drive_us > shot.movement_us { return Err(TableError::Time); }
         if shot.exposure_us > shot.frame_us { return Err(TableError::LongerThanFrame); }
+        limits.least_level = least_level(shot.frame_us);
+        if !limits.varies_in_level() && limits.least_level > limits.measured_level().0 as i32 { return Err(TableError::LongerThanFrame); }
         // The tick that is running when the word is armed is a partial one.
         let ticks = (shot.movement_us as u64 * shot.reserve_percent as u64).div_ceil(100 * TICK_US) + 1;
         if ticks >= TICK_LIMIT { return Err(TableError::Time); }
@@ -118,6 +124,17 @@ impl ShotLimits {
             at += 1;
         }
         Ok(limits)
+    }
+
+    const fn varies_in_level(&self) -> bool { self.varies[LEVEL_BYTES[0]] != 0 && self.varies[LEVEL_BYTES[1]] != 0 }
+
+    const fn measured_level(&self) -> ExposureLevel { ExposureLevel::of(&self.request) }
+
+    /// What the send of a still with this measurement will find, as far as the measurement decides it.
+    pub fn next(&self, measured: Measured) -> NextShot {
+        if !measured.flash_blocked && measured.flash != FlashMode::OFF { return NextShot::FlashMayFire; }
+        if i32::from(measured.level.0) < self.least_level { return NextShot::LongerThanFrame; }
+        if self.varies_in_level() || measured.level == self.measured_level() { NextShot::Takes } else { NextShot::OutsideTable }
     }
 
     /// Ticks of 10 ms from the send to the time by which every output must be off.
@@ -146,9 +163,55 @@ impl ShotLimits {
         }
         match request.iter().zip(&self.request).enumerate().position(|(at, (byte, measured))| byte != measured && !self.varies(at)) {
             Some(at) => Err(ShotRefusal::Request(at)),
+            None if i32::from(ExposureLevel::of(request).0) < self.least_level => Err(ShotRefusal::LongerThanFrame),
             None => Ok(()),
         }
     }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExposureLevel(pub i16);
+impl ExposureLevel {
+    const fn of(request: &[u8]) -> Self { Self(i16::from_le_bytes([request[LEVEL_BYTES[0]], request[LEVEL_BYTES[1]]])) }
+}
+
+/// The smallest level whose time is at most `frame_us`.
+const fn least_level(frame_us: u32) -> i32 {
+    /// 2 to the power of 1/100, with 30 bits after the point.
+    const STEP: u64 = 1_081_210_289;
+    let (mut level, mut time) = (0, frame_us as u64);
+    while time * 2 <= 1_000_000 {
+        time *= 2;
+        level += 100;
+    }
+    let mut factor = 1 << 30;
+    while time * factor < 1_000_000 << 30 {
+        factor = factor * STEP >> 30;
+        level += 1;
+    }
+    level
+}
+
+/// Record byte `0x3f`.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FlashMode(pub u8);
+impl FlashMode {
+    /// The mode of every recorded shot without a flash.
+    pub const OFF: Self = Self(6);
+}
+
+/// What a half press leaves in its record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Measured { pub level: ExposureLevel, pub flash: FlashMode, pub flash_blocked: bool }
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NextShot { NotMeasured, Takes, LongerThanFrame, FlashMayFire, OutsideTable, NoTable }
+
+pub fn next_shot(limits: Option<&ShotLimits>, measured: Measured) -> NextShot {
+    limits.map_or(NextShot::NoTable, |limits| limits.next(measured))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,6 +227,7 @@ pub enum ShotRefusal {
     Order,
     /// A shutter drive was still commanded to run at the end of its limit.
     DriveRuns,
+    LongerThanFrame,
 }
 
 impl ShotRefusal {
@@ -177,6 +241,7 @@ impl ShotRefusal {
             Self::Request(at) => 5 << 16 | at as u32,
             Self::Order => 6 << 16,
             Self::DriveRuns => 7 << 16,
+            Self::LongerThanFrame => 8 << 16,
         }
     }
 }

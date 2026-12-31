@@ -1,5 +1,5 @@
 /* Root alone at the top of its range `[0xb36000, 0xbf1a00)` (issue #186). Task 43's 32 KiB stack takes the range's start,
-   so an overflow runs down into the filler below 0xb36000. The last 92 bytes hold a refused shot's word, the hold's
+   so an overflow runs down into the filler below 0xb36000. The last 88 bytes hold the answer about the next shot, a refused shot's word, the hold's
    count, the position inputs, the image's CRC
    and the USB record. `__root_enforce`
    nonzero refuses an image past the limit; zero links it for measurement. */
@@ -12,6 +12,7 @@ XM1_ROOT_IMAGE_CRC = XM1_ROOT_RECORD - 4;
 XM1_ROOT_POSITION_INPUTS = XM1_ROOT_IMAGE_CRC - 8;
 XM1_ROOT_LIVE_VIEW_HOLDS = XM1_ROOT_POSITION_INPUTS - 4;
 XM1_ROOT_SHOT_REFUSAL = XM1_ROOT_LIVE_VIEW_HOLDS - 4;
+XM1_ROOT_NEXT_SHOT = XM1_ROOT_SHOT_REFUSAL - 4;
 /* Words 11 to 13, then 14 and 15. */
 XM1_ROOT_PANIC = XM1_ROOT_RECORD + 0x2c;
 XM1_ROOT_DROPS = XM1_ROOT_RECORD + 0x38;
@@ -55,4 +56,5 @@ SECTIONS {
 __power_cpu_start = __root_start;
 __power_cpu_end = __root_end;
 ASSERT(__root_start == 0x00b36000 + 0x8000, "Task 43's stack does not end at the image")
-ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_SHOT_REFUSAL, "Root exceeds its range")
+ASSERT(XM1_ROOT_NEXT_SHOT == 0x00bf19a8, "`xm1_trace_wire::next_shot` has another address")
+ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_NEXT_SHOT, "Root exceeds its range")

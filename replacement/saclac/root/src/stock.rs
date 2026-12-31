@@ -17,6 +17,19 @@ pub(crate) fn before_post(operation: u16) {
 #[cfg(not(all(target_arch = "arm", xm1_root_placed)))]
 pub(crate) fn before_post(_: u16) {}
 
+/// Tells the task that takes the picture what a full press would find; without a measurement that there is none.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+pub(crate) fn publish_next_shot(measured: Option<xm1_saclac_peers::shot::Measured>) {
+    use xm1_saclac_peers::shot::{next_shot, NextShot};
+    unsafe extern "C" { safe fn xm1_root_publish_next_shot(next: NextShot, flash_mode: u8, level: i16); }
+    match measured {
+        Some(measured) => xm1_root_publish_next_shot(next_shot(crate::measured_shot::limits(), measured), measured.flash.0, measured.level.0),
+        None => xm1_root_publish_next_shot(NextShot::NotMeasured, 0, 0),
+    }
+}
+#[cfg(not(all(target_arch = "arm", xm1_root_placed)))]
+pub(crate) fn publish_next_shot(_: Option<xm1_saclac_peers::shot::Measured>) {}
+
 #[cfg(all(target_arch = "arm", xm1_root_placed))]
 pub(crate) struct Shutter;
 #[cfg(all(target_arch = "arm", xm1_root_placed))]

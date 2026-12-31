@@ -1,4 +1,4 @@
-pub use xm1_saclac_peers::shot::ShotSource;
+pub use xm1_saclac_peers::shot::{Measured, NextShot, ShotSource};
 use xm1_saclac_peers::shot::ShotLimits;
 
 /// Filled from the body session that measures stock's shot (issue #186, ST1): `Some(MeasuredShot { .. })`.

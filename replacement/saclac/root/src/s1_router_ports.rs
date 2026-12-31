@@ -64,7 +64,10 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
     Port for S1Ports<'_, '_, M, R, E, P, I, T, S, X, A, C, D> {
     fn shot(&mut self, event: ShotEvent<'_>, record: RecordHandle) -> Outcome {
         let control = match event {
-            ShotEvent::Begin => ShotControl::StartS1,
+            ShotEvent::Begin => {
+                crate::stock::publish_next_shot(None);
+                ShotControl::StartS1
+            }
             ShotEvent::Release => ShotControl::AdvanceS1,
             ShotEvent::Forward(input) => return self.shot_input(ShotTarget::HalfPress, input, record),
         };
