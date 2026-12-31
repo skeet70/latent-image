@@ -1,0 +1,31 @@
+Adds the latched-line registers 0x40 to 0x4c. X-M1 1.50 boot record 2 clears line 15 through 0x120 without enabling it
+(0x11e18..0x11e68), and stock then takes bit 15 of 0x40 as the edge that came meanwhile.
+
+--- a/crates/emulator-devices/src/exr2/irq.rs
++++ b/crates/emulator-devices/src/exr2/irq.rs
+@@ -457,6 +457,8 @@
+     }
+     fn read_register(&mut self, offset: u32) -> Result<u32, RegisterError> {
+         Ok(match offset {
++            // Every latched line, also a disabled one.
++            0x40..=0x4c => self.state.pending[((offset - 0x40) / 4) as usize],
+             0x60..=0x6c => self.state.configuration60[((offset - 0x60) / 4) as usize],
+             0x80..=0x8c => self.state.enabled[((offset - 0x80) / 4) as usize],
+             0x100..=0x10c => self.state.source_config[((offset - 0x100) / 4) as usize],
+@@ -931,6 +933,16 @@
+         assert_eq!(declared.arbitration, Arbitration::ActiveBitmapFirst(10));
+     }
+     #[test]
++    fn a_disabled_line_reads_as_latched_until_the_guest_clears_it() {
++        let (mut d, pins) = model(Arbitration::ActiveBitmap);
++        pins.pulse(47).unwrap();
++        assert_eq!(access(&mut d, 0x40, None).unwrap(), 0);
++        assert_eq!(access(&mut d, 0x44, None).unwrap(), 1 << 15);
++        assert!(!pins.irq());
++        access(&mut d, 0x124, Some(1 << 15)).unwrap();
++        assert_eq!(access(&mut d, 0x44, None).unwrap(), 0);
++    }
++    #[test]
+     fn held_level_retriggers_after_guest_clear_and_end_of_interrupt() {
+         let (mut d, pins) = model(Arbitration::ActiveBitmap);
+         source(&mut d, 1, 3);

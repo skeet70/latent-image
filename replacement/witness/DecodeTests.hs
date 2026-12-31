@@ -69,6 +69,9 @@ otherReadings =
   ["sector reads " ++ show word ++ " read " ++ show got | (word, want) <- reads', let got = lookup "sector_reads" (statusFields (replicate 13 0 ++ [word])), got /= Just want]
     ++ ["a wait's tag reads " ++ show got | let got = lookup "tag" (waitFields [0x0004ce92]), got /= Just "0x92"]
     ++ ["panic " ++ show word ++ " reads " ++ show got | (word, want) <- panics, let got = faultCode word, got /= want]
+    ++ ["a switch-off frame reads " ++ show got
+       | let got = waitFields [0x00074e09, 0x00000802, 0x00001234, 0x12340000]
+       , got /= [("site", "switch-off"), ("by", "core 0"), ("armed", "shutter, cleaning"), ("cause", "deadline"), ("faulted_steps", "hold"), ("detail", "0x1234"), ("power_hold", "released")]]
   where
     -- Units 0x3e, 0x41 and 0x5f, and a fault whose bits look like the second page's.
     panics =

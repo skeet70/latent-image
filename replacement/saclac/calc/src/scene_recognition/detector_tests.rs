@@ -209,7 +209,7 @@ fn position_detectors_measure_the_reported_position() {
 fn the_subject_detector_keeps_the_last_count_when_the_query_refuses() {
     let mut scenery = Scenery::default();
     let mut state = SceneRecognition::new();
-    scenery.world.set(&group_00::AT_005D, 1);
+    scenery.world.set(&group_00::FACE_DETECTION, 1);
     scenery.subjects = Some(2);
     assert!(state.changed_from_reference(&mut scenery, handle(), ChangeDetector::Subject));
     scenery.subjects = None;

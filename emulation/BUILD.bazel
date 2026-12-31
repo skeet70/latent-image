@@ -2063,6 +2063,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "panel-replay",
+    srcs = ["@lab_fujimod_replay//:bin/panel-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "message-replay",
     srcs = ["@lab_fujimod_replay//:bin/message-replay"],
     visibility = ["//visibility:public"],

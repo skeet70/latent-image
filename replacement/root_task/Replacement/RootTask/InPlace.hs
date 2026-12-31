@@ -6,13 +6,14 @@ module Replacement.RootTask.InPlace
   , linkedInto
   , trapRuns
   , bothTrap
-  , branchTarget
-  , addressPairs
   , closedStart
   , numberingPlaced
   , playbackPlaced
   , cardReadExtents
   , cardReadPlaced
+  , cardWriteExtent
+  , cardHostPlaced
+  , cardWithWritePlaced
   , applyChanges
   , spins
   , serviceStops
@@ -52,6 +53,7 @@ module Replacement.RootTask.InPlace
   , kernelWrappers
   , startUp
   , flickerDetector
+  , panelTask
   , captureFloor
   , frameMeasurement
   , frameEvaluation
@@ -94,8 +96,9 @@ import Replacement.FixedImage.Layout (imageBase)
 import Replacement.FixedImage.Record (Publication (..), reservationPublications)
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
+import Replacement.RootTask.AddressNames (How (..), Link, Name (..), addressNames, branchTarget)
 import Replacement.RootTask.NandGuards (Change (..), call, jump, wordAt)
-import Replacement.RootTask.WitnessPlacement (censusImages, trapFill)
+import Replacement.RootTask.WitnessPlacement (trapFill)
 
 -- | A span's stock bytes and the owned bytes that replace them.
 data Placed = Placed {placedStart :: Word32, placedStock :: B.ByteString, placedOwned :: B.ByteString}
@@ -201,13 +204,32 @@ cardReadExtents = [(0x6f4910, 0x6f4b2c), (0x718de8, 0x719098), (0x71909c, 0x7196
 -- | The sector read (`//replacement/card_host`) over image 4, with `udf #0xde0` in every extent word its ELF leaves
 -- undefined, and the spans its sections occupy.
 cardReadPlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
-cardReadPlaced image4 elf = do
+cardReadPlaced = placedIn cardReadExtents
+
+-- | Stock's sector write.
+cardWriteExtent :: (Word32, Word32)
+cardWriteExtent = (0x6f45d4, 0x6f4910)
+
+-- | The link of the sector read and write over the link of the read alone, which the parent holds, and over stock's write.
+cardHostPlaced :: B.ByteString -> E.Elf -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardHostPlaced image4 readElf elf = do
+  (held, _) <- cardReadPlaced image4 readElf
+  (placed, sections) <- cardWithWritePlaced image4 elf
+  let before p = fromMaybe (placedStock p) (lookup (placedStart p) [(placedStart h, placedOwned h) | h <- held])
+  pure ([p {placedStock = before p} | p <- placed], sections)
+
+-- | The same link over stock alone.
+cardWithWritePlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardWithWritePlaced = placedIn (cardWriteExtent : cardReadExtents)
+
+placedIn :: [(Word32, Word32)] -> B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+placedIn extents image4 elf = do
   let sections = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
-  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) cardReadExtents)
+  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) extents)
     (Left ("the section at " ++ hex low ++ " leaves the sector read's extents"))
   pure ( [ Placed start (B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - image4Base)) image4))
              (B.pack [fromMaybe (unusedByte at) (E.byteAt elf at) | at <- [start .. end - 1]])
-         | (start, end) <- cardReadExtents ]
+         | (start, end) <- extents ]
        , sections )
   where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 
@@ -224,13 +246,13 @@ stockBase Image5 = 0xbf1a00
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
 -- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
 -- hold none of @unitExcludes@. No entry goes deeper than @unitStack@ allows.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitExcludes :: [Branch], unitStack :: [StackLimit]}
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch], unitStack :: [StackLimit]}
 
 -- | The bytes that the unit's own frames may take below each of the entries, retained callees not counted.
 data StackLimit = StackLimit {limitEntries :: [Word32], limitBytes :: Word32}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [], unitStack = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [], unitStack = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -266,7 +288,7 @@ input = bare
   , unitEntries = [ 0x6a0bb0, 0x6a0cc4, 0x6a0d00, 0x6a0d40, 0x6a1ad0, 0x6a1c50, 0x6a1e5c, 0x6a27a8, 0x6a282c, 0x6a2d00, 0x6a2f44, 0x6a2f58, 0x6a2f6c, 0x6a2f80
                   , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
-  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c), (0x7dd6c8, 0x6a2e54), (0xb50bf4, 0x6a24d0)] }
+  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c), (0x7dd6c8, 0x6a2e54)] }
 
 -- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise. The wait
 -- for the AV clock masks core 0 and holds the cross-core lock for up to 100 ms, which core 1's fault path does not allow.
@@ -313,15 +335,15 @@ lamps = bare
       ++ [(0x10a0740, 0x6a4c90), (0x10a2c9c, 0x6a55c4)] }
 
 -- | The television's driver and the forwarders that alone call it (`//replacement/hdmi:in-place-image`). The pointers are
--- stock's table of its messages and states, which only the retired task reads, four copies in Thumb code (@ldm@, @stm@), two
--- texts and a word of a table of numbers.
+-- stock's table of its messages and states, which only the retired task reads, two texts and
+-- a word of a table of numbers.
 television :: Unit
 television = bare
   { unitCode = [(0x6ce82c, 0x6ce8f0), (0x6d4834, 0x6d6e70)]
   , unitState = [(0x93a760, 0x93a80c)]
   , unitEntries = [0x6ce82c, 0x6ce84c, 0x6ce860, 0x6ce870, 0x6ce8a0, 0x6ce8b0]
   , unitPointers =
-      [ (0xb6e354, 0x6ce890), (0xb89068, 0x6ce890), (0xbb0ef0, 0x6ce894), (0xbcb08c, 0x6ce890), (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
+      [ (0xe540b4, 0x6d6300), (0xe540cc, 0x6d6200)
       , (0x1385588, 0x6d6574), (0x7aa008, 0x6d6000), (0x1097330, 0x6d6bb0), (0x109a6a8, 0x6d6a4c) ]
       ++ [ (0x7cfb14, 0x6d6c88), (0x7cfb38, 0x6d5b6c), (0x7cfb5c, 0x6d60c8), (0x7cfb60, 0x6d60a8), (0x7cfb64, 0x6d6088), (0x7cfb68, 0x6d605c)
         , (0x7cfb6c, 0x6d6030), (0x7cfb70, 0x6d6004), (0x7cfb74, 0x6d5ff4), (0x7cfb78, 0x6d6c10), (0x7cfb84, 0x6d5f18), (0x7cfb88, 0x6d6818)
@@ -339,6 +361,23 @@ calendar = bare
 keySounds :: Unit
 keySounds = bare {unitCode = [(0x6e62a0, 0x6e62dc), (0x6eaf90, 0x6eaff0)], unitEntries = [0x6e62a0]}
 
+-- | Task 34, the panel (`//replacement/panel_task:in-place-image`), around the register write at `0x6d3e64`. Stock's step
+-- tables stay and nothing reads them any more.
+panelTask :: Unit
+panelTask = bare
+  { unitCode = [(0x6d28a8, 0x6d3e64), (0x6d3f38, 0x6d4834)]
+  , unitEntries = [0x6d28a8, 0x6d293c, 0x6d29bc, 0x6d29ec, 0x6d2a1c, 0x6d2abc, 0x6d2ae8, 0x6d2b18, 0x6d2b90, 0x6d2bbc, 0x6d2bec, 0x6d2d80
+                  , 0x6d2de0, 0x6d2df0, 0x6d2e00, 0x6d2e10, 0x6d2e24, 0x6d2ee0, 0x6d2f04, 0x6d2f28, 0x6d2fc0, 0x6d2fd0]
+  , unitPointers =
+      [ (0x7cf25c, 0x6d3790), (0x7cf268, 0x6d377c), (0x7cf274, 0x6d3768), (0x7cf280, 0x6d3754), (0x7cf28c, 0x6d3740)
+      , (0x7cf298, 0x6d372c), (0x7cf2a4, 0x6d3718), (0x7cf2b0, 0x6d3704), (0x7cf2bc, 0x6d36f0), (0x7cf2c8, 0x6d36dc)
+      , (0x7cf2d4, 0x6d36c8), (0x7cf2e0, 0x6d36b4), (0x7cf2ec, 0x6d36a0), (0x7cf2f8, 0x6d368c), (0x7cf304, 0x6d38e8)
+      , (0x7cf310, 0x6d3954), (0x7cf31c, 0x6d38e8), (0x7cf328, 0x6d4700), (0x7cf33c, 0x6d3940), (0x7cf348, 0x6d3a2c)
+      , (0x7cf360, 0x6d3a84), (0x7cf36c, 0x6d3a40), (0x7cf378, 0x6d3a18), (0x7cf384, 0x6d392c), (0x7cf390, 0x6d38e8)
+      , (0x7cf39c, 0x6d3954), (0x7cf3a8, 0x6d38e8), (0x7cf3b4, 0x6d4700), (0x7cf3c0, 0x6d38e8), (0x7cf3cc, 0x6d467c)
+      , (0x7cf3d8, 0x6d38e8), (0x7cf3e4, 0x6d3c50), (0x7cf438, 0x6d399c), (0x7cf444, 0x6d3904), (0x7cf450, 0x6d37a4)
+      , (0x7cf45c, 0x6d37b8), (0x7cf468, 0x6d3918), (0x7cf480, 0x6d39dc) ] }
+
 -- | The image input block and Task 47's routes over it (`//replacement/image_input:in-place-image`). The pointers are pairs of 16-bit numbers, three-byte
 -- numbers at 0xbda7c0 and Thumb code at 0xba0348. The last ones here and in the next five units are data and Thumb code that read as
 -- branches.
@@ -351,10 +390,11 @@ imageInput = bare
                   , 0x663cdc, 0x663d38, 0x6644c8, 0x664c28, 0x664c80, 0x664cd8, 0x664e14, 0x664ea8, 0x665088, 0x6651a4, 0x6651c8, 0xef0874, 0xef0890, 0xef08f0
                   , 0xef0910, 0xef0930, 0xef09dc, 0xef0a44, 0xef0aac, 0xef0ba0, 0xef0cbc, 0xef0e20, 0xef0f8c, 0xef1014, 0xef10c0, 0xef10f0, 0xef116c, 0xef12ac
                   , 0xef1b3c, 0xef1c44, 0xef1cd8, 0xef1e68, 0xef1f94, 0xef20b4, 0xef2114 ]
+  , unitNumbers = [0x663b00]
   , unitPointers =
-      [ (0x7d6a60, 0x660044), (0x7df3fc, 0x660074), (0x7e5120, 0x660068), (0x7e9e18, 0x660074), (0x812a94, 0x660034), (0xba0348, 0x65f648), (0xbda7c0, 0x663b00)
+      [ (0x7d6a60, 0x660044), (0x7df3fc, 0x660074), (0x7e5120, 0x660068), (0x7e9e18, 0x660074), (0x812a94, 0x660034)
                    , (0xef6c3c, 0x661320), (0xf56514, 0x660064), (0x1009d78, 0x660064), (0x1183870, 0x66005c), (0x12c6d34, 0x6643d4)
-      , (0xb50bc4, 0xef0bfc), (0xbb62c4, 0xef0a40), (0x101f1c8, 0x661d30), (0x10954e8, 0x65fd88), (0x1096698, 0x65fb4c), (0x1097054, 0x66291c), (0x10ba434, 0x66266c), (0x10d09ec, 0x662bc4), (0x12bf1e8, 0x662c18), (0x12cb3a8, 0x65ebc0), (0x12cfaec, 0x65ee34) ]
+      , (0x101f1c8, 0x661d30), (0x10954e8, 0x65fd88), (0x1096698, 0x65fb4c), (0x1097054, 0x66291c), (0x10ba434, 0x66266c), (0x10d09ec, 0x662bc4), (0x12bf1e8, 0x662c18), (0x12cb3a8, 0x65ebc0), (0x12cfaec, 0x65ee34) ]
   -- Half of what the emulator's stock left unused in a RAW shot: 492 bytes of the first task's stack, which runs the start-up,
   -- and 1,276 of Task 47's. Task 48 left 2,092, and the interrupt stack ends 3,444 below the deepest call of the unit.
   , unitStack = [StackLimit [0x662e48] 246, StackLimit [at | at <- unitEntries imageInput, at /= 0x662e48] 638] }
@@ -384,7 +424,7 @@ imageLevels = bare
                   , 0x688098, 0x6882f4, 0x688730, 0x6889f0, 0x688c44 ]
   , unitPointers =
       [ (0x781e14, 0x686374), (0x13cdf68, 0x686374), (0x13ce05c, 0x686374), (0x13ce24c, 0x686374)
-      , (0xb49a34, 0x685c58), (0x108e530, 0x6868a8) ]
+      , (0x108e530, 0x6868a8) ]
   , unitStack = [StackLimit (unitEntries imageLevels) 638] }
 
 -- | The output channels' block (`//replacement/image_outputs:in-place-image`). The pointer is one of the three-byte numbers
@@ -396,9 +436,9 @@ imageOutputs = bare
   , unitEntries = [ 0x671aa8, 0x671bf8, 0x671cc0, 0x671e50, 0x671eec, 0x672044, 0x6720d8, 0x6721e8, 0x6722ec, 0x6724a8, 0x6725e0, 0x67266c, 0x672830, 0x672a50
                   , 0x672b2c, 0x672c84, 0x672fcc, 0x6730b4, 0x6732f0, 0x6734d4, 0x6736b4, 0x67395c, 0x673a6c, 0x673af8, 0x673b90, 0x673c28, 0x673db8, 0x673f1c
                   , 0x674254, 0x674290 ]
+  , unitNumbers = [0x673c00]
   , unitPointers =
-      [ (0xbda810, 0x673c00)
-      , (0x7aa9f8, 0x6742ac), (0x7e2338, 0x673a08), (0x12c6e80, 0x673778) ]
+      [ (0x7aa9f8, 0x6742ac), (0x7e2338, 0x673a08), (0x12c6e80, 0x673778) ]
   , unitStack = [StackLimit (unitEntries imageOutputs) 638] }
 
 -- | The parameter registers (`//replacement/image_parameters:in-place-image`), with the bodies of stock's that only its own ones
@@ -412,7 +452,7 @@ imageParameters = bare
                   , 0xd5e368, 0xd5e394, 0xd5e3c0, 0xd5e3ec, 0xd5e418, 0xd5e444, 0xd5e474, 0xd5e4a0, 0xd5e50c, 0xd5e538 ]
   , unitPointers =
       [ (0x10896d4, 0x692f14), (0x13ffad0, 0x694004)
-      , (0xb5d730, 0xd5e338), (0x108f25c, 0x691d48), (0x10a6368, 0xd5e36c), (0x12c4084, 0x691eec), (0x12d309c, 0x691970) ]
+      , (0x108f25c, 0x691d48), (0x10a6368, 0xd5e36c), (0x12c4084, 0x691eec), (0x12d309c, 0x691970) ]
   , unitStack = [StackLimit (unitEntries imageParameters) 638] }
 
 -- | The block at @0xfff11000@ (`//replacement/image_page_11:in-place-image`), with stock's setters that only its bodies call.
@@ -437,7 +477,8 @@ imageSensorSupply :: Unit
 imageSensorSupply = bare
   { unitCode = [(0x67c648, 0x67cd7c), (0x1002dbc, 0x10032cc)]
   , unitEntries = [0x1003020, 0x1003040, 0x100312c]
-  , unitPointers = [(0xbdb108, 0x1002e00), (0xbdb128, 0x1002f00), (0xbdb148, 0x1003000), (0xbdb168, 0x1003100), (0xbdb188, 0x1003200), (0xbdba68, 0x1002e00), (0xbdba88, 0x1002f00), (0xbdbaa8, 0x1003000), (0xbdbac8, 0x1003100), (0xbdbae8, 0x1003200), (0xe40e14, 0x1003054), (0xe40e34, 0x1003014)] }
+  , unitNumbers = [0x1002e00, 0x1002f00, 0x1003000, 0x1003100, 0x1003200]
+  , unitPointers = [(0xe40e14, 0x1003054), (0xe40e34, 0x1003014)] }
 
 -- | The converter that live view's scene recognition and the development share (`//replacement/window_converter:in-place-image`).
 -- The pointers are a word of packed data, a number in a table, and a word of the Root image's Thumb code.
@@ -445,7 +486,7 @@ windowConverter :: Unit
 windowConverter = bare
   { unitCode = [(0x681478, 0x683824), (0xda5edc, 0xda61d8)]
   , unitEntries = [0xda5edc, 0xda5f14, 0xda5f24, 0xda5f34, 0xda5f4c, 0xda5f5c, 0xda5f88, 0xda608c, 0xda6158, 0xda6184]
-  , unitPointers = [(0x12bde80, 0x68160c), (0x12d4e80, 0x681590), (0xba5f84, 0xda6084)] }
+  , unitPointers = [(0x12bde80, 0x68160c), (0x12d4e80, 0x681590)] }
 
 -- | Development's register drivers (`//replacement/development_drivers:in-place-image`). The pointers are words of the Root image's
 -- Thumb code that read as branches, and words of stock's and of owned data.
@@ -456,11 +497,11 @@ developmentDrivers = bare
       [ 0x6748a8, 0x674978, 0x674a4c, 0x674d8c, 0x6750c4, 0x6757c8, 0x675cbc, 0x675cf0, 0x688f58, 0x688ff0, 0x689048, 0x6890a0
       , 0x6890f8, 0x689150, 0x6891c8, 0x689240, 0x689298, 0x6893f4, 0x68949c, 0x689604, 0x6899fc, 0x689fe8, 0x68ae24, 0x68b750
       , 0x68b7a8, 0x68b800, 0x68b858, 0x68bab0, 0x68bd4c, 0x68be84, 0x68ecf8, 0x68f5b0 ]
-  , unitPointers = [(0xb8d254, 0x689060), (0xb8d574, 0x689060), (0xba04e8, 0x68f648), (0xba0808, 0x68f648), (0x1092f28, 0x689688), (0x12b68d4, 0x68a738)
-      , (0xb8d9a4, 0x689060), (0xba0c38, 0x68f648), (0xf36430, 0x675890), (0x1388e44, 0x68a258)] }
+  , unitPointers = [ (0x1092f28, 0x689688), (0x12b68d4, 0x68a738)
+      ] }
 
 -- | The pulse unit's and the periodic timers' drivers (`//replacement/timer_channels:in-place-image`). The pointers are pairs of
--- numbers and texts in stock's tables, and words of the Root image's Thumb code.
+-- numbers, ramps and texts in stock's tables, and instructions of stock's.
 timerChannels :: Unit
 timerChannels = bare
   { unitCode = [(0x64fbc4, 0x651400), (0x652b90, 0x652ce0), (0x654cc4, 0x655084), (0x655b28, 0x656788)]
@@ -470,7 +511,7 @@ timerChannels = bare
       , 0x6561c8, 0x656218 ]
   , unitPointers =
       [ (0x7b5e98, 0x650000), (0x7d5d84, 0x64ff88), (0x7dd718, 0x64ffa8), (0x7e014c, 0x64ff38), (0x7e2c64, 0x64ffe8), (0x7e8134, 0x64ffa8)
-      , (0x7eab68, 0x64ff38), (0x812a50, 0x64ff60), (0xb7fbe4, 0x650c30), (0xb801a8, 0x6511f4), (0xd69170, 0x650064), (0xf595d0, 0x650540)
+      , (0x7eab68, 0x64ff38), (0x812a50, 0x64ff60), (0xd69170, 0x650064), (0xf595d0, 0x650540)
       , (0xf595d4, 0x650548), (0xf595d8, 0x65054c), (0xf595dc, 0x650550), (0xf595e0, 0x650554), (0xf5a43c, 0x650fac), (0xf5a440, 0x6513b4)
       , (0xf5a444, 0x6513b8), (0xf5a448, 0x6513bc), (0xfe6970, 0x650064), (0x12c5efc, 0x650418), (0x14285d0, 0x650004) ] }
 
@@ -493,12 +534,12 @@ flickerDetector = bare {unitImage = Image5, unitCode = [(0xf7e624, 0xf7fb04)], u
 
 -- | Message 0x3d00 (`//replacement/frame_measurement:measurement-image`).
 frameMeasurement :: Unit
-frameMeasurement = bare {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitEntries = [0xf7448c], unitPointers = [(0xb521cc, 0xf761e4), (0xb63b6c, 0xf75a34)]}
+frameMeasurement = bare {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitEntries = [0xf7448c]}
 
 -- | Message 0x3d01 (`//replacement/frame_measurement:evaluation-image`).
 frameEvaluation :: Unit
 frameEvaluation = bare {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], unitEntries = [0xf7aa88]
-  , unitPointers = [(0xb722f4, 0xf7aafc), (0xb80e48, 0xf7b144), (0xb815f4, 0xf7d738), (0xbc9e3c, 0xf7deec), (0x109b13c, 0xf7cb38)] }
+  , unitPointers = [(0x109b13c, 0xf7cb38)] }
 
 -- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
 frameBalance :: Unit
@@ -546,7 +587,7 @@ peerStart = bare
 
 -- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
 loaderHooks :: [(Word32, Word32)]
-loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
+loaderHooks = [(0x40b58, 0xea2bd328), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
@@ -616,53 +657,34 @@ unitHeldStock unit stockImage boot = do
   code <- unitStock unit stockImage
   keepsStock (code ++ [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - stockBase (unitImage unit))) stockImage)) | (from, to) <- unitReliesOn unit]) boot
 
--- | The A32 branches in `censusImages`, outside the unit and its @unitPointers@, to a word of its code that is not an entry: site and target.
-strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
-strayBranches unit boot =
-  [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
-  , Just target <- [branchTarget at (wordAt boot at)]
-  , inUnit target, target `notElem` unitEntries unit, (at, target) `notElem` unitPointers unit ]
-  where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+-- | The branches outside the unit and its @unitPointers@ to a word of its code that is not an entry: site and target.
+strayBranches :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+strayBranches unit links boot = [(at, target) | Name at target Jump _ <- addressNames links boot, pastEntries unit at target]
 
 -- | What the image does at a branch of @unitExcludes@: site and effect.
 excluded :: Unit -> B.ByteString -> [(Word32, String)]
 excluded unit boot = [(at, does) | Branch at (from, to) does <- unitExcludes unit, Just target <- [branchTarget at (wordAt boot at)], target >= from, target < to]
 
--- | An A32 branch's target. `Nothing` for another word.
-branchTarget :: Word32 -> Word32 -> Maybe Word32
-branchTarget at word
-  | word .&. 0x0e000000 /= 0x0a000000 || word >= 0xf0000000 = Nothing
-  | otherwise = Just (at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0))
-  where field = word .&. 0xffffff
-
--- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
--- state by its cached or uncached address: site and address.
-stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
-stateNames unit boot =
-  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
-  , let word = wordAt boot at, Just named <- [if inState word then Just word else find inState (addressPairs boot base at word)] ]
+-- | The constants and register pairs outside the unit that name its state by the cached or uncached address: site and
+-- address.
+stateNames :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+stateNames unit links boot = [(at, named) | Name at named how _ <- addressNames links boot, how /= Jump, inState named, not (inCode unit at)]
   where
-    inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
     uncached a = a .|. 0x40000000
     inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
 
--- | The addresses an A32 @movt@ in the image at @base@ makes with each @movw@ to its register in the 16 words before it, the
--- nearest first. None for another word.
-addressPairs :: B.ByteString -> Word32 -> Word32 -> Word32 -> [Word32]
-addressPairs boot base at word
-  | word .&. 0x0ff00000 /= 0x03400000 = []
-  | otherwise = [ immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
-                , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000 ]
-  where immediate half = (half `shiftR` 4 .&. 0xf000) .|. (half .&. 0xfff)
+-- | The constants and register pairs outside the unit, its @unitPointers@ and its @unitNumbers@ that hold the address of an instruction in its
+-- code past its entries: site and value.
+strayPointers :: Unit -> [Link] -> B.ByteString -> [(Word32, Word32)]
+strayPointers unit links boot =
+  [ (at, named) | Name at named how linked <- addressNames links boot, how `elem` [Constant, Pair], named .&. 3 == 0, pastEntries unit at named
+  , not (linked && named `elem` unitNumbers unit) ]
 
--- | The words and the @movw@ and @movt@ pairs in `censusImages`, outside the unit and its @unitPointers@, that hold the
--- address of an instruction in its code past its entries: site and value.
-strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
-strayPointers unit boot =
-  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , named <- word : take 1 (addressPairs boot base at word)
-  , named .&. 3 == 0, inCode named, named `notElem` unitEntries unit, not (inCode at), (at, named) `notElem` unitPointers unit ]
-  where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+inCode :: Unit -> Word32 -> Bool
+inCode unit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+pastEntries :: Unit -> Word32 -> Word32 -> Bool
+pastEntries unit at named = inCode unit named && named `notElem` unitEntries unit && not (inCode unit at) && (at, named) `notElem` unitPointers unit
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
 -- parent's and its mark.

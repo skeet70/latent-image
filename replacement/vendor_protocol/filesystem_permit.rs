@@ -1,0 +1,232 @@
+//! The camera's card for the parts that write FAT volumes. Each write goes through a [`Permit`], which names the only bytes
+//! it may change.
+
+use crate::filesystem_catalog::{cluster_sector, EntryLocation};
+use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
+use crate::filesystem_sector::SectorIo;
+use crate::filesystem_tables::TableEdit;
+
+pub(crate) const SECTOR: usize = 512;
+pub type Page = [u8; SECTOR];
+pub(crate) const ENTRY: usize = 32;
+pub(crate) const ERASED: u8 = 0xe5;
+/// The free count and the next free cluster in FAT32's information sector.
+pub(crate) const HINT: core::ops::Range<usize> = 488..496;
+/// The camera's settings and journal lie below. A volume can start there on a small card.
+pub(crate) const FIRST_FILE_SECTOR: Sector = Sector(128);
+
+/// How many cards the camera has seen since its start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Insertions(pub u32);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum Cause {
+    Folder = 1,
+    /// A table or the free count.
+    Table = 2,
+}
+
+/// Set once a write leaves a sector in an unknown state, and cleared by the next start alone. The screen reads the word.
+#[derive(Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct CardStop(u32);
+impl CardStop {
+    pub const fn new() -> Self {
+        Self(0)
+    }
+    pub fn stopped(&self) -> bool {
+        self.0 != 0
+    }
+    /// The first cause stays.
+    pub fn set(&mut self, cause: Cause) {
+        if self.0 == 0 {
+            self.0 = cause as u32;
+        }
+    }
+}
+impl Default for CardStop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub trait Card: SectorIo {
+    fn insertions(&self) -> Insertions;
+    fn stop(&mut self) -> &mut CardStop;
+}
+
+#[derive(Clone, Copy)]
+pub enum Permit<'a> {
+    /// The first byte of these entries of the sector, bit 0 for the first entry, to [`ERASED`].
+    Names { sector: Sector, entries: u16 },
+    /// This entry, in a place that is free.
+    Entry { at: EntryLocation, record: &'a [u8; ENTRY] },
+    Hint { sector: Sector },
+    /// These entries in both tables, from their old values.
+    Table(&'a [TableEdit]),
+    /// Anything in the sectors of a cluster that no file owns.
+    Cluster(Cluster),
+}
+
+impl Permit<'_> {
+    /// Turns the sector's content into the only one that may be written.
+    fn apply(&self, layout: &Layout, sector: Sector, page: &mut Page) -> bool {
+        match *self {
+            Self::Names { sector: named, entries } if named == sector => {
+                for entry in (0..SECTOR / ENTRY).filter(|entry| entries >> entry & 1 != 0) {
+                    page[entry * ENTRY] = ERASED;
+                }
+                true
+            }
+            Self::Entry { at, record } if at.sector == sector => {
+                let place = &mut page[usize::from(at.offset)..][..ENTRY];
+                let free = matches!(place[0], 0 | ERASED);
+                place.copy_from_slice(record);
+                free
+            }
+            Self::Hint { sector: named } if named == sector => {
+                page[HINT].fill(0xff);
+                true
+            }
+            Self::Table(edits) => {
+                let Some(within) = sector.0.checked_sub(layout.fat_start.0).filter(|within| *within < 2 * layout.fat_sectors.0) else { return false };
+                edits.iter().all(|edit| edit.apply(layout, within % layout.fat_sectors.0, page))
+            }
+            _ => false,
+        }
+    }
+
+    fn holds_whole(&self, layout: &Layout, first: Sector, bytes: usize) -> bool {
+        let Self::Cluster(cluster) = *self else { return false };
+        let sectors = (bytes / SECTOR) as u32;
+        cluster_sector(layout, cluster).is_ok_and(|start| start <= first && first.0 - start.0 + sectors <= u32::from(layout.cluster_sectors))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+    New,
+    /// As intended, but the card reported an error and may not keep it.
+    NewUnconfirmed,
+    Old,
+    Other,
+    /// The card was taken out.
+    Gone,
+}
+
+/// The card under a permit. Each write is flushed. After one the card reported as failed it writes no more.
+pub struct Permitted<'a, C> {
+    card: &'a mut C,
+    layout: &'a Layout,
+    permit: Permit<'a>,
+    insertions: Insertions,
+    old: &'a mut Page,
+    written: Option<Sector>,
+    failed: bool,
+}
+
+impl<'a, C: Card> Permitted<'a, C> {
+    pub fn new(card: &'a mut C, layout: &'a Layout, permit: Permit<'a>, insertions: Insertions, old: &'a mut Page) -> Self {
+        Self { card, layout, permit, insertions, old, written: None, failed: false }
+    }
+
+    /// The last sector written, read from the card again. Not for [`Permit::Cluster`].
+    pub fn holds(&mut self, page: &mut Page) -> Holds {
+        let Some(sector) = self.written else { return if self.card.insertions() == self.insertions { Holds::Old } else { Holds::Gone } };
+        let read = self.card.read(sector, page);
+        if self.card.insertions() != self.insertions {
+            return Holds::Gone;
+        }
+        if read.is_err() {
+            return Holds::Other;
+        }
+        if page == self.old {
+            return Holds::Old;
+        }
+        self.permit.apply(self.layout, sector, self.old);
+        match (page == self.old, self.failed) {
+            (true, false) => Holds::New,
+            (true, true) => Holds::NewUnconfirmed,
+            (false, _) => Holds::Other,
+        }
+    }
+}
+
+impl<C: Card> SectorIo for Permitted<'_, C> {
+    fn sector_bytes(&self) -> u16 {
+        self.card.sector_bytes()
+    }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.card.read(sector, output)
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.failed || sector < FIRST_FILE_SECTOR || self.card.stop().stopped() || self.card.insertions() != self.insertions {
+            return Err(FormatError::WriteProtected);
+        }
+        if !self.permit.holds_whole(self.layout, sector, bytes.len()) {
+            self.card.read(sector, self.old)?;
+            let mut allowed = *self.old;
+            let permitted = self.permit.apply(self.layout, sector, &mut allowed) && bytes == allowed;
+            if !permitted && !cfg!(picture_erase_control_permit_open) {
+                return Err(FormatError::WriteProtected);
+            }
+            self.written = Some(sector);
+        }
+        let result = self.card.write(sector, bytes).and_then(|()| self.card.flush());
+        self.failed = result.is_err();
+        result
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        self.card.flush()
+    }
+}
+
+/// Why FAT32's free count still stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CountFault {
+    Read,
+    /// The sector is as before, or the card may not keep the change.
+    NotWritten,
+    CardGone,
+    /// The card is stopped.
+    Damaged,
+}
+
+/// Sets FAT32's free count and next free cluster to "unknown" in both information sectors. A place that does not carry the
+/// marks of such a sector is left alone.
+pub fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Insertions, old: &mut Page, page: &mut Page) -> Result<(), CountFault> {
+    if layout.kind != FatKind::Fat32 {
+        return Ok(());
+    }
+    card.read(layout.partition, page).map_err(|_| CountFault::Read)?;
+    let (information, copy) = (u16::from_le_bytes([page[48], page[49]]), u16::from_le_bytes([page[50], page[51]]));
+    let reserved = |sector: u16| (sector != 0 && sector != copy && sector < layout.reserved_sectors).then_some(sector);
+    let second = information.checked_add(copy).filter(|_| copy != 0);
+    for sector in [Some(information), second].into_iter().flatten().filter_map(reserved) {
+        let sector = Sector(layout.partition.0 + u32::from(sector));
+        card.read(sector, page).map_err(|_| CountFault::Read)?;
+        let marked = page[..4] == *b"RRaA" && page[484..488] == *b"rrAa" && page[508..] == [0, 0, 0x55, 0xaa];
+        if !marked || page[HINT] == [0xff; 8] {
+            continue;
+        }
+        page[HINT].fill(0xff);
+        let mut permitted = Permitted::new(card, layout, Permit::Hint { sector }, insertions, old);
+        // What the sector holds afterwards decides.
+        let _ = permitted.write(sector, page);
+        match permitted.holds(page) {
+            Holds::New => {}
+            Holds::Gone => return Err(CountFault::CardGone),
+            Holds::NewUnconfirmed | Holds::Old => return Err(CountFault::NotWritten),
+            Holds::Other => {
+                card.stop().set(Cause::Table);
+                return Err(CountFault::Damaged);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "filesystem_permit_tests.rs"]
+mod tests;

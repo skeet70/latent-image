@@ -181,9 +181,13 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
-        /// From KD5a on the interrupt stack takes in the FIQ and SYS stacks, and the loader paints it before the first
-        /// interrupt. The third word is then `PAINTED_AT_START`, the fourth 0.
-        pub const STARTED_IRQ_PAINTED: (u32, u32) = (0x7000_0c00, 0x7000_1ffc);
+        /// From KD5a on the interrupt stack takes in the FIQ, SYS, abort and undefined stacks. The loader paints it before
+        /// the first interrupt. The third word is then `PAINTED_AT_START`, the fourth the lowest word of
+        /// `STARTED_FAULT_PAINTED` not holding `PAINT` (`STARTED_FAULT_PAINTED.1` when none).
+        pub const STARTED_IRQ_PAINTED: (u32, u32) = (STARTED_FAULT_PAINTED.1, 0x7000_1ffc);
+        /// The boot record's stack until the loader's entry leaves it. Abort mode's stack then ends at its end,
+        /// undefined mode's at its middle.
+        pub const STARTED_FAULT_PAINTED: (u32, u32) = (0x7000_0000, 0x7000_0800);
         pub const PAINTED_AT_START: u32 = u32::MAX;
         /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
         /// and acknowledged sequences, owned frames, wait failures, drain.
@@ -348,7 +352,7 @@ pub mod journal_rows {
     const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
-/// The owned SD sector read's failures, in `display_progress::CARD_READS`, which every journal generation copies.
+/// The owned SD sector read's failures in `display_progress::CARD_READS` and the write's in `CARD_WRITES`, which every journal generation copies.
 pub mod card_reads {
     /// The read has been entered.
     const ENTERED: u32 = 1 << 31;
@@ -360,8 +364,10 @@ pub mod card_reads {
     const REPORTED: Count = Count { shift: 18, limit: 63 };
     /// Transfers without an interrupt before the timeout, saturating.
     const SILENT: Count = Count { shift: 12, limit: 63 };
-    /// The union of the controller's error status bits 0..12 over the reported failures.
-    const ERRORS: u32 = 0xfff;
+    /// The union of the controller's error status bits 0..11 over the reported failures.
+    const ERRORS: u32 = 0x7ff;
+    /// A write that would have damaged the root folder was refused.
+    const ROOT_ENDANGERED: u32 = 1 << 11;
 
     struct Count {
         shift: u32,
@@ -398,6 +404,11 @@ pub mod card_reads {
     #[inline(always)]
     pub const fn silent(before: u32) -> u32 {
         SILENT.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn root_endangered(before: u32) -> u32 {
+        before | ROOT_ENDANGERED
     }
 
     #[cfg(test)]
@@ -542,6 +553,8 @@ pub mod display_progress {
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
     /// `card_reads`' word, the last of A's row.
     pub const CARD_READS: u32 = TIMER + 0x0c;
+    /// The sector write's word in the same form, the last of B's row.
+    pub const CARD_WRITES: u32 = CARD_READS + TIMER_ROW_BYTES;
     const _: () = assert!(CARD_READS == TIMER + TIMER_LAST_ENTRY + 4 && CARD_READS + 4 == TIMER + TIMER_ROW_BYTES);
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
@@ -1003,6 +1016,108 @@ pub mod witness_progress {
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
     const _: () = assert!(CORE1 >= BASE + BYTES && BANK >= CORE1 + CORE1_BYTES);
     const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
+}
+
+/// The armed outputs and the path that switches them off (`replacement/witness/src/off.rs`). Every access goes through the
+/// uncached alias.
+pub mod switch_off_progress {
+    pub const BASE: u32 = 0xb2_0fc0;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// A word per class of output, 0 while nothing of it is on: `ARMED_BIT` with the tick by which it must be off again in
+    /// the low 30 bits. Core 0 sets a word that is 0, before it switches the output on.
+    pub const ARMED: u32 = 0x00;
+    pub const SHUTTER: u32 = 0;
+    pub const LENS: u32 = 1;
+    pub const CHARGER: u32 = 2;
+    pub const CLEANING: u32 = 3;
+    /// The shutter motors' reset at the start of live view. From its tick on, core 0's tick clears the word once both motors
+    /// stand, and `RESET_GRACE_TICKS` later in any case. A later attempt stores a new tick over it.
+    pub const MOTOR_RESET: u32 = 4;
+    pub const CLASSES: u32 = 5;
+    pub const ARMED_BIT: u32 = 1 << 31;
+    /// In the shutter's word, set by core 0's tick once it has seen the shot running.
+    pub const SEEN_BIT: u32 = 1 << 30;
+    /// In the lens's word, set by core 0's tick with the lens's supply off. The owner then closes the link; the word stays set.
+    pub const EXPIRED_BIT: u32 = 1 << 30;
+    pub const FLAG_BITS: u32 = 2;
+    /// From a lens drive's command to its completion: 3 s, or twice the longest drive ST2 times if that is more.
+    pub const LENS_DRIVE_TICKS: u32 = 300;
+    /// From each `0x3f26` and `0x3f27`.
+    pub const RESET_WATCH_TICKS: u32 = 300;
+    /// Stock's three attempts take 2.3 s in the emulator.
+    pub const RESET_GRACE_TICKS: u32 = 300;
+    /// One motor's run in a shot. A placeholder for the emulator until ST1 has measured it. A run in a reset has no limit.
+    pub const SHOT_DRIVE_TICKS: u32 = 45;
+    /// The core that switches off, plus one, from `OWNER_SHIFT`, and its step below; 0 before.
+    pub const CLAIM: u32 = 0x14;
+    pub const OWNER_SHIFT: u32 = 8;
+    pub const STEP_MASK: u32 = 0xff;
+    /// The power hold's register as read back after its release.
+    pub const HOLD: u32 = 0x18;
+    /// The same word before a claim, kept by core 0's tick: `HELD_BIT` once the hold has read 1, `BEGUN_BIT` once stock's
+    /// switch-off has begun, with `guard_progress::BACKUP_REQUESTS` of that moment in the low half, and `RELEASED_BIT` once it
+    /// has released the hold.
+    pub const SWITCH_OFF: u32 = HOLD;
+    pub const BEGUN_BIT: u32 = 1 << 31;
+    pub const RELEASED_BIT: u32 = 1 << 30;
+    /// The known outputs have been driven low after that release.
+    pub const LOW_BIT: u32 = 1 << 29;
+    pub const HELD_BIT: u32 = 1 << 28;
+    /// A reset's word was cleared by time, with a motor still commanded to run.
+    pub const RESET_LATE_BIT: u32 = 1 << 27;
+    /// `off::PARTS_DONE` has changed since the switch-off began, so stock has asked its parts to stop.
+    pub const ASKED_BIT: u32 = 1 << 26;
+    /// `off::PARTS_DONE` at the last tick of the switch-off, from this bit.
+    pub const PARTS_SHIFT: u32 = 16;
+    /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
+    pub const CAUSE: u32 = 0x1c;
+    pub const FAULTED_SHIFT: u32 = 8;
+    /// With `off::Cause::StillPowered`, which has no steps: the backup guard refused a call in this boot, and the
+    /// switch-off was seen to begin, with the guard's calls since then in bits 8 to 15.
+    pub const CAUSE_REFUSED: u32 = 1 << 16;
+    pub const CAUSE_BEGUN: u32 = 1 << 17;
+    /// Also with it: the hold read 1 in this boot. Without this bit the frame's hold word says nothing about a release.
+    pub const CAUSE_HELD: u32 = 1 << 18;
+    /// Also with it: `RESET_LATE_BIT`.
+    pub const CAUSE_RESET_LATE: u32 = 1 << 19;
+    /// Also with it: the parts that had answered, from this bit.
+    pub const CAUSE_PARTS_SHIFT: u32 = 20;
+    /// The frame's third word. Before a claim, the tick at which `off::still_powered` began to count, else 0.
+    pub const DETAIL: u32 = 0x20;
+    /// Ticks in a row stock's last command let each motor run, motor A in the low half. Bit 31 says that they count with the
+    /// shutter armed; both start at 0 when that changes.
+    pub const RUNS: u32 = 0x24;
+    /// In the same word once the path is claimed: the core that found the other's claim has set the outputs idle.
+    pub const PARKED_BIT: u32 = 1 << 15;
+    /// All ticks since the boot at which a motor's pins differed in the low half, and above them the longest run with the
+    /// shutter not armed.
+    pub const UNEQUAL_TICKS: u32 = 0x28;
+    /// Five words of pad levels (`off::read_back`).
+    pub const READBACK: u32 = 0x2c;
+    pub const BYTES: u32 = 0x40;
+    const _: () = assert!(BASE + BYTES <= 0xb2_1000);
+
+    /// The level registers of the shutter's motors and stock's last commands to them, as core 0's tick read them: the changes
+    /// seen in the low half, the last levels, then the first `LOG_ENTRIES` changes, a tick and the levels each. Levels are
+    /// port 3's low half above port 1's. A tick or count carries motor A's command (1 runs, 2 both pins high, 0 both low) from
+    /// bit 28 and drive B's (1 and 2 its directions, 0 both high) from bit 30.
+    pub const LOG: u32 = 0xb2_0cc0;
+    pub const LOG_COUNT: u32 = 0x00;
+    pub const LOG_LAST: u32 = 0x04;
+    pub const LOG_FIRST: u32 = 0x08;
+    pub const LOG_ENTRY_BYTES: u32 = 8;
+    pub const LOG_COMMAND_A_SHIFT: u32 = 28;
+    pub const LOG_COMMAND_B_SHIFT: u32 = 30;
+    pub const LOG_TICK_MASK: u32 = (1 << LOG_COMMAND_A_SHIFT) - 1;
+    pub const LOG_ENTRIES: u32 = 63;
+    pub const LOG_BYTES: u32 = LOG_FIRST + LOG_ENTRY_BYTES * LOG_ENTRIES;
+    const _: () = assert!(LOG + LOG_BYTES <= BASE);
+
+    /// Set by core 0 before the first of its idle stores (`replacement/witness/idle-park.S`), so that a fault in one does not
+    /// repeat them.
+    pub const IDLE_MARKER: u32 = 0xb2_0cbc;
+    /// The flash charger's words end at 0xb20c40.
+    const _: () = assert!(IDLE_MARKER + 4 <= LOG && IDLE_MARKER >= 0xb2_0c40);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d

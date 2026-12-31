@@ -58,7 +58,8 @@ fi
 # The runfiles ledger links back to the checkout.
 fuji_af_ledger="$(readlink -f docs/evidence.jsonl)"
 "$fuji_af_evidence_record" check-available "${fuji_af_ledger%/docs/evidence.jsonl}" docs/evidence-recipes.json docs/evidence.jsonl replacement/README.md +RTS -M1G -RTS
-"$fuji_af_git" -C "${fuji_af_ledger%/docs/evidence.jsonl}" grep -I -n -o -P \
+# The C locale spares the search the UTF-8 checks; the pattern is ASCII.
+LC_ALL=C "$fuji_af_git" -C "${fuji_af_ledger%/docs/evidence.jsonl}" grep -I -n -o -P \
   '(?<![A-Za-z0-9_-])E-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?![A-Za-z0-9_]|[-+=.][0-9])' \
   > "$TEST_TMPDIR/citations" || [[ $? -eq 1 ]]
 fuji_af_dangling_citations() {

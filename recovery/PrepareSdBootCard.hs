@@ -89,7 +89,9 @@ readInputs boot system dcim = do
   dcimFolders <- mapM (\(folder, files) -> do
       contents <- mapM (\(name, path) -> (,) name <$> H.readRegular (32 * 1024 * 1024) path) files
       either H.failH pure (dcimFolder folder contents)) folders
-  Inputs <$> H.readRegular (32 * 1024 * 1024) boot <*> H.readRegular 4096 system <*> pure dcimFolders
+  ffboot <- H.readRegular (32 * 1024 * 1024) boot
+  either H.failH pure (admitSwitchOff ffboot)
+  Inputs ffboot <$> H.readRegular 4096 system <*> pure dcimFolders
 
 sectorsArgument :: String -> IO Word64
 sectorsArgument text = case reads text of
@@ -429,6 +431,7 @@ write :: Options -> Maybe JournalInput -> [String] -> IO ()
 write options journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
   sectors <- sectorsArgument sectorsText
   inputs <- readInputs boot system dcim
+  either H.failH pure (admitForCamera (inputBoot inputs))
   bootActual <- H.sha256 (inputBoot inputs)
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")

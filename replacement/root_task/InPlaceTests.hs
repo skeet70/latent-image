@@ -7,6 +7,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
+import Replacement.RootTask.AddressNames (readLink)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
 import System.Environment (getArgs)
@@ -89,7 +90,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"], unitStack = []}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"], unitStack = []}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -118,19 +119,22 @@ main = do
   let wide = base <> B.replicate (0x1500000 - B.length base) 0
       naming at word = applyChanges wide [Change at 0 word]
   check "a pointer past the entries is found and a declared one passes"
-    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
-      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+    ( map (strayPointers unit []) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
+      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0x61c40c)) )
+  let table = readLink (E.Elf 0 [E.Section "s" 1 2 0xaf0000 0 4] [] [] (code [0x61c40c]))
+      numbered links = strayPointers unit {unitNumbers = [0x61c40c]} links (naming 0xaf0000 0x61c40c)
+  check "a number passes in the data of an owned link alone" (null (numbered [table]) && numbered [] == [(0xaf0000, 0x61c40c)])
   check "a branch past the entries is found and a declared one passes"
-    ( map (strayBranches unit) [naming 0xaf0000 0xeaecb101, naming 0xaf0000 0xeaecb100] == [[(0xaf0000, 0x61c40c)], []]
-      && null (strayBranches unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0xeaecb101)) )
+    ( map (strayBranches unit []) [naming 0xaf0000 0xeaecb101, naming 0xaf0000 0xeaecb100] == [[(0xaf0000, 0x61c40c)], []]
+      && null (strayBranches unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0xeaecb101)) )
   check "a branch into an excluded range is found"
     (map (excluded unit . naming 0xaf0000) [0xea00003e, 0xea00007e, 0xea00003d, 0xe35200c8] == [[(0xaf0000, "stops")], [], [], []])
   let pair at low high = applyChanges wide [Change at 0 low, Change (at + 4) 0 0xe1a00000, Change (at + 8) 0 high]
   check "another unit's name for the state is found by both addresses, in a word and in a pair"
-    ( map (stateNames unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
+    ( map (stateNames unit []) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
       == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []] )
   check "another unit's pair that names code past the entries is found"
-    ( map (strayPointers unit) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
+    ( map (strayPointers unit []) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
       == [[(0xaf0008, 0x61c40c)], [], []] )
   check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
@@ -150,7 +154,7 @@ main = do
       placed <- concat <$> mapM linkSpins [numbering, playback, card]
       check ("numbering, playback or the sector read spins: " ++ show placed) (null placed)
       read' <- B.readFile card >>= either fail pure . E.parseElf
-      (spans, occupied) <- either fail pure (cardReadPlaced (B.replicate 0x100000 0) read')
+      (spans, occupied) <- either fail pure (cardWithWritePlaced (B.replicate 0x100000 0) read')
       check "the sector read's code lies in its extents and traps fill the rest" (and
         [ B.take 4 (B.drop (fromIntegral (at - placedStart s)) (placedOwned s)) == code [0xe7f0def0]
         | s <- spans, at <- [placedStart s, placedStart s + 4 .. placedStart s + fromIntegral (B.length (placedOwned s)) - 4]

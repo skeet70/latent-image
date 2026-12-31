@@ -60,6 +60,8 @@ pub enum Unit {
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
+    /// Task 34, the panel.
+    PanelTask = 0x2a,
     WindowConverter = 0x2d,
     DevelopmentDrivers = 0x2e,
     SerialPort = 0x30,

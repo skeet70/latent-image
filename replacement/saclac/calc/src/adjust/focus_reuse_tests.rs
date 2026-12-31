@@ -14,8 +14,8 @@ fn current() -> World {
     world.header(SharedHeaderByte::At63, 1);
     world.header(SharedHeaderByte::At31, 12);
     world.set(&group_00::AT_002E, 0x30);
-    world.set(&group_00::AT_003F, 3);
-    world.set(&group_00::AT_005D, 1);
+    world.set(&group_00::FLASH_MODE, 3);
+    world.set(&group_00::FACE_DETECTION, 1);
     world.property(property::REUSE_TOLERANCE, 3);
     world
 }
@@ -78,11 +78,11 @@ fn each_compared_value_must_match() {
 #[test]
 fn style_six_ignores_the_option_and_unchecked_subjects_are_ignored() {
     let mut world = current();
-    world.set(&group_00::AT_003F, 6);
+    world.set(&group_00::FLASH_MODE, 6);
     let mut context = matching();
     context.snapshot.focus.adjustment[1] = 6;
     assert!(reuse(&mut world, &context));
-    world.set(&group_00::AT_005D, 0);
+    world.set(&group_00::FACE_DETECTION, 0);
     context.binding.subjects.count = 9;
     assert!(reuse(&mut world, &context));
 }
@@ -92,7 +92,7 @@ fn a_style_that_qualifies_for_a_fresh_evaluation_is_not_reused() {
     let mut context = matching();
     context.levels.unmeasured = true;
     let mut world = current();
-    world.set(&group_00::AT_003F, 7);
+    world.set(&group_00::FLASH_MODE, 7);
     assert!(!reuse(&mut world, &context));
     world.select(MeasurementSelection::Record);
     assert!(reuse(&mut world, &context));
