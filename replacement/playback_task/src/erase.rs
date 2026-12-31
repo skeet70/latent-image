@@ -1,6 +1,6 @@
 //! Erasing: which order goes to the card's worker, and what the owned interface learns. The player shows nothing new meanwhile.
 
-use crate::order::{Answer, Ask};
+use crate::order::{Answer, Ask, Identity};
 use crate::Tag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub enum Why {
     CardError = 6,
     CardGone = 7,
     Stopped = 8,
-    /// The image has no worker, or the picture is a pair of RAW and JPEG.
+    /// The image has no worker, or the card is one it does not write.
     NotInImage = 9,
     /// A file is open on the card, a picture that is being saved.
     Saving = 10,
@@ -42,12 +42,12 @@ impl From<Answer> for Why {
             Answer::Protected => Self::Protected,
             Answer::WriteProtected => Self::WriteProtected,
             Answer::SupplyLow => Self::SupplyLow,
-            Answer::Changed => Self::Changed,
+            Answer::Changed | Answer::Pair => Self::Changed,
             Answer::ChainDamaged | Answer::CardClosed | Answer::ErasedCardClosed | Answer::FolderDamaged | Answer::TableDamaged => Self::CardDamaged,
             Answer::CardGone => Self::CardGone,
-            Answer::Unsupported | Answer::Pair => Self::NotInImage,
+            Answer::Unsupported => Self::NotInImage,
             Answer::FileOpen => Self::Saving,
-            Answer::ReadFailed | Answer::NotErased | Answer::Identified | Answer::CardSound | Answer::Erased | Answer::ErasedSpaceKept => Self::CardError,
+            Answer::HalfErased | Answer::ReadFailed | Answer::NotErased | Answer::Identified | Answer::CardSound | Answer::Erased | Answer::ErasedSpaceKept => Self::CardError,
         }
     }
 }
@@ -101,13 +101,15 @@ pub struct Erase {
     step: Step,
     /// The command whose question is open.
     number: Tag,
+    /// The card a list was asked about.
+    insertions: u32,
     stopped: bool,
     pub progress: Progress,
 }
 
 impl Erase {
     pub const fn new() -> Self {
-        Self { step: Step::Idle, number: Tag(0), stopped: false, progress: Progress::NONE }
+        Self { step: Step::Idle, number: Tag(0), insertions: 0, stopped: false, progress: Progress::NONE }
     }
 
     /// The card's worker has an order, or gets the next one.
@@ -137,6 +139,18 @@ impl Erase {
     pub fn cancel(&mut self) {
         self.step = Step::Idle;
         self.progress = Progress::NONE;
+    }
+
+    /// Something else gets the display. A result stays.
+    pub fn cancel_question(&mut self) {
+        if let Step::Asking { .. } = self.step {
+            self.cancel();
+        }
+    }
+
+    /// No order can be given now.
+    pub fn give_up(&mut self) -> Next {
+        self.end(if self.progress.erased > 0 { Stage::EndedEarly } else { Stage::Refused }, Why::NotNow)
     }
 
     pub fn confirm(&mut self, number: Tag) -> Next {
@@ -173,12 +187,17 @@ impl Erase {
 
     fn end(&mut self, stage: Stage, why: Why) -> Next {
         if self.progress.erased > 0 {
-            self.step = Step::Listing(stage, why);
-            return Next::ListAnew;
+            return self.end_anew(stage, why);
         }
         self.step = Step::Idle;
         (self.progress.stage, self.progress.why) = (stage, why);
         Next::Nothing
+    }
+
+    /// The card has changed.
+    fn end_anew(&mut self, stage: Stage, why: Why) -> Next {
+        self.step = Step::Listing(stage, why);
+        Next::ListAnew
     }
 
     pub fn listed(&mut self) {
@@ -197,18 +216,20 @@ impl Erase {
         Next::Order(Ask::Identify)
     }
 
-    /// `is_shown`: the identity the worker found is that of the file on the display.
-    pub fn answered(&mut self, answer: Option<Answer>, is_shown: bool) -> Next {
+    /// `shown` is the size and the digest of the file on the display.
+    pub fn answered(&mut self, answer: Option<Answer>, identity: &Identity, shown: Option<(u32, u32)>) -> Next {
         // Stock's service gave the order back before it reached the worker.
         let answer = answer.unwrap_or(Answer::CardGone);
         match (self.step, answer) {
-            (Step::Checking(Target::Shown), Answer::Identified) if !is_shown => self.refused(Why::Changed),
+            (Step::Checking(Target::Shown), Answer::Identified) if shown != Some((identity.bytes, identity.head)) => self.refused(Why::Changed),
             (Step::Checking(target), Answer::Identified | Answer::CardSound) => {
                 self.progress.stage = Stage::Ask;
+                self.insertions = identity.insertions;
                 self.step = Step::Asking { target, number: self.number, ask: Ask::Erase };
                 Next::Nothing
             }
             (Step::Checking(_), answer) => self.refused(answer.into()),
+            (Step::Identifying(_), Answer::Identified) if identity.insertions != self.insertions => self.end(Stage::EndedEarly, Why::Changed),
             (Step::Identifying(place), Answer::Identified) => {
                 self.step = Step::Erasing { target: Target::All, ask: Ask::Erase, place };
                 Next::Order(Ask::Erase)
@@ -231,6 +252,7 @@ impl Erase {
                     (_, Target::All) => self.end(Stage::EndedEarly, Why::CardError),
                 }
             }
+            (Step::Erasing { .. }, Answer::HalfErased) => self.end_anew(Stage::EndedEarly, Why::CardError),
             (Step::Erasing { target: Target::Shown, .. }, answer) => self.refused(answer.into()),
             (Step::Identifying(_) | Step::Erasing { .. }, answer) => self.end(Stage::EndedEarly, answer.into()),
             _ => Next::Nothing,

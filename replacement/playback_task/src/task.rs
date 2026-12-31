@@ -252,7 +252,7 @@ pub trait Port {
     /// Gives an order for the picture of the path. Asks for `Ordered`.
     fn order(&mut self, ask: Ask);
     /// The worker's answer, and the identity it found.
-    fn ordered(&self) -> (Option<Erased>, order::Identity);
+    fn ordered(&mut self) -> (Option<Erased>, order::Identity);
     fn copy_from_head(&mut self, offset: u32, bytes: u32, target: BusAddress);
 
     fn start_decoder(&mut self, start: Start, request: &DecodeRequest);
@@ -458,6 +458,9 @@ impl Task {
     }
 
     fn take(&mut self, message: Message, port: &mut impl Port) {
+        if let Message::Choose(..) | Message::Show(..) | Message::Connect(..) | Message::Leave(_) = message {
+            self.erase.cancel_question();
+        }
         match (message, self.visit) {
             (Message::Enter(entry), Visit::Outside) => {
                 if let Some(display) = self.connect(entry.output, port) {
@@ -520,7 +523,7 @@ impl Task {
             (Message::Connect(..), _) if self.erase.is_working() && self.later.is_none() => self.later = Some(message),
             (Message::Ordered, _) if self.erase.is_working() => {
                 let (answer, identity) = port.ordered();
-                let next = self.erase.answered(answer, self.shown == Some((identity.bytes, identity.head)));
+                let next = self.erase.answered(answer, &identity, self.shown);
                 self.erase_next(next, port);
             }
             (Message::File(answer), _) if self.erase.is_finding() => {
@@ -612,7 +615,13 @@ impl Task {
     }
 
     fn erase_next(&mut self, next: Next, port: &mut impl Port) {
+        // A device that did not come out of its reset may still write into the memory an order lends.
+        let lost = [Device::Decoder, Device::Scaler, Device::CopyEngine].into_iter().any(|device| port.lost(device));
         match next {
+            Next::Order(_) if lost => {
+                let next = self.erase.give_up();
+                self.erase_next(next, port);
+            }
             Next::Order(ask) => port.order(ask),
             Next::Find(place) => port.find(place, false),
             Next::ListAnew => {
@@ -683,6 +692,7 @@ impl Task {
         }
         match (command, self.grid) {
             (OwnCommand::Erase(target), _) => self.ask_to_erase(number, target, port),
+            (OwnCommand::EraseConfirmed(_), _) if !self.player.is_idle() => self.erase.cancel_question(),
             (OwnCommand::EraseConfirmed(asked), _) => {
                 let next = self.erase.confirm(asked);
                 self.erase_next(next, port);

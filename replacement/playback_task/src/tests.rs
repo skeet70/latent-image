@@ -50,6 +50,7 @@ struct Devices {
     trouble: Vec<(u32, Ask, Answer)>,
     /// The digest the worker finds is not that of the shown file.
     changed: bool,
+    insertions: u32,
     worker: bool,
     orders: Vec<(u32, Ask)>,
     answer: Option<Answer>,
@@ -191,9 +192,9 @@ impl Port for Devices {
         self.messages.push_back(Message::Ordered);
     }
 
-    fn ordered(&self) -> (Option<Answer>, Identity) {
+    fn ordered(&mut self) -> (Option<Answer>, Identity) {
         let head = order::digest(order::NO_BYTES, &self.head) ^ u32::from(self.changed);
-        (self.answer, Identity { bytes: FILE_BYTES, head, ..Identity::default() })
+        (self.answer, Identity { bytes: FILE_BYTES, head, insertions: self.insertions, ..Identity::default() })
     }
 
     fn measure(&mut self, _: BusAddress, _: &MeasuredArea) -> u32 {
@@ -362,6 +363,7 @@ impl Camera {
             files: (0..25).collect(),
             trouble: vec![],
             changed: false,
+            insertions: 3,
             worker: true,
             orders: vec![],
             answer: None,
@@ -906,7 +908,7 @@ fn a_picture_that_may_not_go_stays() {
     assert_eq!(refusal(|camera| camera.port.changed = true), Why::Changed);
     assert_eq!(refusal(|camera| camera.port.worker = false), Why::NotInImage);
     assert_eq!(refusal(|camera| camera.own(1, Command::Page(Grid::Nine, 0))), Why::NotNow);
-    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::Pair))), Why::NotInImage);
+    assert_eq!(refusal(|camera| camera.port.trouble.push((7, Ask::Identify, Answer::Pair))), Why::Changed);
     assert_eq!(refusal(|camera| camera.own(1, Command::Step(1))), Why::NotNow);
 }
 
@@ -952,7 +954,8 @@ fn erasing_all_ends_at_the_first_trouble() {
         (Ask::Erase, Answer::ErasedSpaceKept, Why::CardError, 20),
         (Ask::Erase, Answer::ErasedCardClosed, Why::CardDamaged, 20),
         (Ask::Identify, Answer::ReadFailed, Why::CardError, 21),
-        (Ask::Identify, Answer::Pair, Why::NotInImage, 21),
+        (Ask::Identify, Answer::Pair, Why::Changed, 21),
+        (Ask::Erase, Answer::HalfErased, Why::CardError, 21),
     ] {
         let mut camera = Camera::entered(7);
         camera.port.trouble.push((20, ask, answer));
@@ -993,5 +996,70 @@ fn stopping_and_leaving_wait_for_the_picture_in_work() {
         camera.settle();
         assert!(camera.done(9), "{steps}: {:?}", camera.port.notices);
         assert!(camera.port.orders.len() <= ordered + 2, "{steps}");
+    }
+}
+
+#[test]
+fn a_list_ends_when_another_card_comes() {
+    for steps in 0..12 {
+        let mut camera = Camera::entered(7);
+        erase(&mut camera, 1, ALL);
+        camera.own(2, YES(1));
+        for _ in 0..steps {
+            camera.step();
+        }
+        camera.port.insertions += 1;
+        let left = camera.port.files.len();
+        camera.settle();
+        assert_eq!(stage(camera.state().erase), (Stage::EndedEarly, Why::Changed), "{steps}");
+        // An order that was given already names the first card, and the worker refuses it by itself.
+        assert!(camera.port.files.len() + 1 >= left, "{steps}");
+    }
+    let mut camera = Camera::entered(7);
+    erase(&mut camera, 1, ALL);
+    camera.port.insertions += 1;
+    erase(&mut camera, 2, YES(1));
+    assert_eq!(camera.port.files.len(), 25);
+}
+
+#[test]
+fn a_file_of_a_pair_that_stays_is_listed_anew() {
+    let mut camera = Camera::entered(7);
+    camera.port.trouble.push((7, Ask::Erase, Answer::HalfErased));
+    erase(&mut camera, 1, THIS);
+    let decoded = camera.port.decoded.len();
+    assert_eq!(stage(erase(&mut camera, 2, YES(1))), (Stage::EndedEarly, Why::CardError));
+    assert!(camera.port.decoded.len() > decoded);
+}
+
+#[test]
+fn an_order_is_given_only_while_every_device_is_at_rest() {
+    let mut camera = Camera::entered(7);
+    camera.port.lost = Some(Device::Scaler);
+    assert_eq!(stage(erase(&mut camera, 1, THIS)), (Stage::Refused, Why::NotNow));
+    assert!(camera.port.orders.is_empty());
+
+    let mut camera = Camera::entered(7);
+    erase(&mut camera, 1, THIS);
+    camera.port.lost = Some(Device::CopyEngine);
+    assert_eq!(stage(erase(&mut camera, 2, YES(1))), (Stage::Refused, Why::NotNow));
+    assert_eq!(camera.port.orders.len(), 1);
+}
+
+#[test]
+fn stock_s_interface_takes_the_question_away() {
+    let television = Output { row: 6, ..PANEL };
+    for message in [SHOW(8), Message::Choose(Tag(8), Choice::Step(1)), Message::Connect(Tag(8), television)] {
+        for settled in [false, true] {
+            let mut camera = Camera::entered(7);
+            erase(&mut camera, 1, THIS);
+            camera.message(message);
+            if settled {
+                camera.settle();
+            }
+            camera.message(Message::Chosen(Ok(())));
+            erase(&mut camera, 2, YES(1));
+            assert_eq!(camera.port.files.len(), 25, "{message:?}");
+        }
     }
 }
