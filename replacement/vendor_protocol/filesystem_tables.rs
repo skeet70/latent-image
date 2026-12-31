@@ -199,6 +199,7 @@ impl TableEdit {
 }
 
 /// Goes once over the volume's clusters, and never hands one out twice.
+#[derive(Clone, Copy)]
 pub(crate) struct FreeClusters {
     next: u32,
     /// The table sector compared last, and whether it may be written.

@@ -130,6 +130,7 @@ enum Place {
 }
 
 /// What the volume has left, by both tables or by the bitmap.
+#[derive(Clone, Copy)]
 enum Free { Tables(FreeClusters), Bits(FreeBits) }
 
 /// Too large for a task's stack.
@@ -161,6 +162,9 @@ impl PictureWriter {
     }
 
     pub fn is_open(&self) -> bool { self.open.is_some() }
+
+    /// Every call but a close or a release now ends with the same error.
+    pub fn has_failed(&self) -> bool { self.open.as_ref().is_some_and(|file| file.failed.is_some()) }
 
     /// Of the open picture.
     pub fn size(&self) -> Option<u32> { self.open.as_ref().map(|file| file.size as u32) }
@@ -328,8 +332,10 @@ impl PictureWriter {
     /// Appends. After an error the picture can only be given up.
     pub fn write(&mut self, card: &mut impl Card, input: &[u8]) -> Result<(), SaveError> {
         if let Some(error) = self.open.as_ref().ok_or(SaveError::NotOpen)?.failed { return Err(error); }
+        let before = if CLIPS { self.before_append() } else { None };
         let result = self.append(card, input);
         if let Some(file) = &mut self.open { file.failed = result.err(); }
+        if let (Err(SaveError::Full), Some(before)) = (result, before) { self.go_back(before); }
         result
     }
 
