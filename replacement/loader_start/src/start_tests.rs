@@ -1,4 +1,4 @@
-use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing};
+use crate::meeting::{meet, open, take_lamp, take_lamp_after_tick, Lamp, PeerMissing};
 use crate::page::WAIT_BEGAN;
 use crate::startup::layout::GuestAddress;
 use crate::startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine};
@@ -7,6 +7,22 @@ use std::collections::BTreeMap;
 
 const START: u32 = 0xffff_ff00;
 const SECOND: u32 = 187_500;
+const KERNEL_SECOND: u32 = 3_000_000;
+
+#[derive(Clone, Copy)]
+enum SimTimer {
+    BootFreeRunning,
+    KernelPeriodic,
+}
+
+impl SimTimer {
+    const fn counts_per_tick(self) -> u32 {
+        match self {
+            Self::BootFreeRunning => 1875,
+            Self::KernelPeriodic => 30_000,
+        }
+    }
+}
 /// What stock writes at `0x43898` and `0x439c0` and waits for at `0xd38a8` and `0xd3974`.
 const KEY: u32 = 0x8765_4321;
 /// Stock's meeting words: `0x439c0`, `0x438b8` and, by core 1, `0xd3948`.
@@ -17,6 +33,8 @@ const PEER_HERE: GuestAddress = GuestAddress(0x400c_0814);
 /// Timer 0 moves by `pace` counts with each read.
 struct Board {
     clock: Cell<u32>,
+    origin: u32,
+    mode: SimTimer,
     pace: u32,
     words: RefCell<BTreeMap<u32, u32>>,
     arrives: Option<u32>,
@@ -28,11 +46,19 @@ struct Board {
 
 impl Board {
     fn new(arrives: Option<u32>) -> Self {
-        Board { clock: Cell::new(START), pace: 1_000, words: RefCell::new(BTreeMap::new()), arrives, held_until: Some(0), frame_ends: 0, half_bit: 10 }
+        Board { clock: Cell::new(START), origin: START, mode: SimTimer::BootFreeRunning, pace: 1_000, words: RefCell::new(BTreeMap::new()), arrives, held_until: Some(0), frame_ends: 0, half_bit: 10 }
+    }
+
+    fn periodic() -> Self {
+        let mut board = Self::new(None);
+        board.clock.set(0);
+        board.origin = 0;
+        board.mode = SimTimer::KernelPeriodic;
+        board
     }
 
     fn passed(&self) -> u32 {
-        self.clock.get().wrapping_sub(START)
+        self.clock.get().wrapping_sub(self.origin)
     }
 
     fn word(&self, at: GuestAddress) -> u32 {
@@ -44,7 +70,10 @@ impl Machine for Board {
     fn load(&self, at: GuestAddress) -> u32 {
         if at == shared::TIMER_COUNT {
             self.clock.set(self.clock.get().wrapping_add(self.pace));
-            return self.clock.get();
+            return match self.mode {
+                SimTimer::BootFreeRunning => self.clock.get(),
+                SimTimer::KernelPeriodic => self.clock.get() % 30_000,
+            };
         }
         if at == PEER_HERE && self.arrives.is_some_and(|arrival| self.passed() >= arrival) {
             return 1;
@@ -79,7 +108,7 @@ impl Lamp for Board {
         self.held_until.is_some_and(|end| self.passed() >= end)
     }
     fn peer_frame_step(&self) -> u32 {
-        self.passed().min(self.frame_ends) / (self.half_bit * 1875)
+        self.passed().min(self.frame_ends) / (self.half_bit * self.mode.counts_per_tick())
     }
     fn half_bit(&self) -> u32 {
         self.half_bit
@@ -138,4 +167,17 @@ fn a_moving_fault_frame_keeps_the_lamp_and_a_still_one_does_not() {
         take_lamp(&board);
         assert!(board.passed() < 20 * SECOND, "half-bit {half_bit}");
     }
+}
+
+#[test]
+fn a_periodic_kernel_timer_preserves_the_lamp_wait_across_wraps() {
+    let mut board = Board::periodic();
+    (board.held_until, board.frame_ends) = (Some(10 * 30_000), u32::MAX);
+    take_lamp_after_tick(&board);
+    assert!((10 * 30_000..11 * 30_000).contains(&board.passed()));
+
+    let mut board = Board::periodic();
+    (board.held_until, board.frame_ends) = (None, 0);
+    take_lamp_after_tick(&board);
+    assert!((2 * KERNEL_SECOND..2 * KERNEL_SECOND + 2 * 30_000).contains(&board.passed()));
 }

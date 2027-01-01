@@ -138,7 +138,7 @@ pub fn start_primary<B: PrimaryBoard>(board: &B, loader: &Loader, phase: PhaseRo
     board.phase(phase, Phase::Root);
     if board.load(startup.words.task_definition(FIRST_TASK).exists()) != 1 {
         begin(board, loader, Step::FirstTaskMissing);
-        meeting::take_lamp(board);
+        meeting::take_lamp_after_tick(board);
         board.report_missing_first_task();
     }
     board.phase(phase, Phase::Idle);

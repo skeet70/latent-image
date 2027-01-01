@@ -2,7 +2,7 @@
 
 use crate::page::{PEER_ARRIVED, WAIT_BEGAN};
 use crate::startup::layout::GuestAddress;
-use crate::startup::{shared, Machine, RELEASE_POLL_PAUSES, TIMER_COUNTS_PER_TICK};
+use crate::startup::{shared, Machine, RELEASE_POLL_PAUSES, TICK_RELOAD, TIMER_COUNTS_PER_TICK};
 
 pub const RELEASED: GuestAddress = GuestAddress(0x400c_0808);
 pub const OPEN: GuestAddress = GuestAddress(0x400c_080c);
@@ -21,10 +21,27 @@ const LONGEST_STALL: u32 = seconds(40);
 /// Polls that read an unchanged count before a tick is taken to have passed. A poll takes about 0.3 us.
 const STILL_POLLS: u32 = 1 << 15;
 
+#[derive(Clone, Copy)]
+enum CounterMode {
+    BootFreeRunning,
+    KernelPeriodic,
+}
+
+impl CounterMode {
+    const fn counts_per_tick(self) -> u32 {
+        match self {
+            Self::BootFreeRunning => TIMER_COUNTS_PER_TICK,
+            Self::KernelPeriodic => TICK_RELOAD,
+        }
+    }
+}
+
 /// How long core 1's fault frame may stand still, for half-bits of `ticks` ticks.
 #[inline(always)]
-pub fn stalled_frame(ticks: u32) -> u32 {
-    ticks.saturating_mul(STALLED_HALF_BITS * TIMER_COUNTS_PER_TICK).clamp(SHORTEST_STALL, LONGEST_STALL)
+fn stalled_frame(ticks: u32, mode: CounterMode) -> u32 {
+    let scale = mode.counts_per_tick() / TIMER_COUNTS_PER_TICK;
+    ticks.saturating_mul(STALLED_HALF_BITS * mode.counts_per_tick())
+        .clamp(SHORTEST_STALL * scale, LONGEST_STALL * scale)
 }
 
 pub trait Lamp {
@@ -55,25 +72,30 @@ struct Elapsed {
     last: u32,
     counts: u32,
     still: u32,
+    mode: CounterMode,
 }
 
 impl Elapsed {
     #[inline(always)]
-    fn start<M: Machine>(machine: &M) -> Self {
-        Elapsed { last: machine.load(shared::TIMER_COUNT), counts: 0, still: 0 }
+    fn start<M: Machine>(machine: &M, mode: CounterMode) -> Self {
+        Elapsed { last: machine.load(shared::TIMER_COUNT), counts: 0, still: 0, mode }
     }
 
     #[inline(always)]
     fn now<M: Machine>(&mut self, machine: &M) -> u32 {
         let count = machine.load(shared::TIMER_COUNT);
-        let mut passed = count.wrapping_sub(self.last);
+        let mut passed = match self.mode {
+            CounterMode::BootFreeRunning => count.wrapping_sub(self.last),
+            CounterMode::KernelPeriodic if count < self.last => TICK_RELOAD - self.last + count,
+            CounterMode::KernelPeriodic => count - self.last,
+        };
         self.last = count;
         self.still += 1;
         if passed != 0 {
             self.still = 0;
         } else if self.still == STILL_POLLS {
             self.still = 0;
-            passed = TIMER_COUNTS_PER_TICK;
+            passed = self.mode.counts_per_tick();
         }
         self.counts = self.counts.saturating_add(passed);
         self.counts
@@ -84,7 +106,7 @@ impl Elapsed {
 #[inline(always)]
 pub fn meet<M: Machine>(machine: &M) -> Result<(), PeerMissing> {
     machine.store(PRIMARY_HERE, 1);
-    let mut elapsed = Elapsed::start(machine);
+    let mut elapsed = Elapsed::start(machine, CounterMode::BootFreeRunning);
     machine.store(WAIT_BEGAN, elapsed.last);
     loop {
         // An arrival at the limit still counts.
@@ -123,17 +145,27 @@ pub fn arrive<M: Machine>(machine: &M) {
     await_word(machine, RELEASED, KEY);
 }
 
-/// Waits until core 1's fault frame has left the lamp or stands still.
+/// Waits until core 1's fault frame has left the lamp or stands still before the tick timer starts.
 #[inline(never)]
 pub fn take_lamp<M: Machine + Lamp>(machine: &M) {
+    take_lamp_with_mode(machine, CounterMode::BootFreeRunning);
+}
+
+/// Waits after timer 0 begins wrapping at the kernel tick reload.
+#[inline(never)]
+pub fn take_lamp_after_tick<M: Machine + Lamp>(machine: &M) {
+    take_lamp_with_mode(machine, CounterMode::KernelPeriodic);
+}
+
+fn take_lamp_with_mode<M: Machine + Lamp>(machine: &M, mode: CounterMode) {
     let mut step = machine.peer_frame_step();
-    let mut still = Elapsed::start(machine);
-    let limit = stalled_frame(machine.half_bit());
+    let mut still = Elapsed::start(machine, mode);
+    let limit = stalled_frame(machine.half_bit(), mode);
     while !machine.claim() && still.now(machine) < limit {
         let now = machine.peer_frame_step();
         if now != step {
             step = now;
-            still = Elapsed::start(machine);
+            still = Elapsed::start(machine, mode);
         }
     }
 }
