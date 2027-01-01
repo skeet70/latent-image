@@ -140,10 +140,10 @@ extern "C" fn closed(status: i32, _: u32) {
     post(Code::Closed, [status as u32, 0]);
 }
 
-/// `A:\DCIM\`, then the parts one after the other.
+/// `C:\DCIM\`, then the parts one after the other.
 fn path(parts: [&[u8]; 2]) -> Path {
     let mut path = [0; PATH_BYTES];
-    for (to, &byte) in path.iter_mut().zip(br"A:\DCIM\".iter().chain(parts[0]).chain(br"\").chain(parts[1])) {
+    for (to, &byte) in path.iter_mut().zip(br"C:\DCIM\".iter().chain(parts[0]).chain(br"\").chain(parts[1])) {
         *to = byte;
     }
     path

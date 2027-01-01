@@ -159,14 +159,14 @@ fn list(volume: Volume, order: &mut EraseOrder) -> Answer {
         Err(raw) => return refused(raw),
     }
     // SAFETY: Task 28.
-    let (_, mut card) = unsafe { parts(volume) };
-    let layout = match mounted(&mut card) {
+    let (_, card) = unsafe { parts(volume) };
+    let layout = match mounted(card) {
         Ok((_, layout)) => layout,
         Err(raw) => return refused(raw),
     };
     let Some((workspace, memory)) = split(order.memory, order.memory_bytes) else { return Answer::Unsupported };
     let within = Some(order.identity.folder).filter(|name| name[0] != 0).map(crate::identity::ShortName);
-    let listed = crate::listing::list(&mut card, &layout, within, load(volume.record() + FREE_CLUSTERS), memory, workspace);
+    let listed = crate::listing::list(card, layout, within, load(volume.record() + FREE_CLUSTERS), memory, workspace);
     order.identity.first = memory.as_ptr() as u32;
     listed.map_or_else(|refusal| Failure::Refused(refusal).into(), |()| Answer::Identified)
 }
