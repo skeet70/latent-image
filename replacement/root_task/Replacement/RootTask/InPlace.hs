@@ -59,6 +59,12 @@ module Replacement.RootTask.InPlace
   , outputTask, panelTask
   , loadedAreas
   , captureFloor
+  , exposureEvaluation
+  , exposureLight
+  , whiteBalance
+  , exposureCorrection
+  , shotBalance
+  , shotTargets
   , frameMeasurement
   , frameEvaluation
   , frameBalance
@@ -633,6 +639,45 @@ frameEvaluation = bare {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], u
 -- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
 frameBalance :: Unit
 frameBalance = bare {unitImage = Image5, unitCode = [(0xfe6cdc, 0xfe7300)], unitEntries = [0xfe6cdc]}
+
+-- | Message 0x3c00 (`//replacement/exposure_messages:evaluation-image`).
+exposureEvaluation :: Unit
+exposureEvaluation = bare {unitImage = Image5, unitCode = [(0xf496b0, 0xf496d4), (0xf627d0, 0xf635dc)], unitEntries = [0xf496b0]}
+
+-- | Message 0x3c11 (`//replacement/exposure_messages:light-image`).
+exposureLight :: Unit
+exposureLight = bare {unitImage = Image5, unitCode = [(0xf49614, 0xf49668), (0xfe765c, 0xfe7f3c)], unitEntries = [0xf49614]}
+
+-- | Message 0x3c0f (`//replacement/exposure_messages:white-balance-image`).
+whiteBalance :: Unit
+whiteBalance = bare {unitImage = Image5, unitCode = [(0xf49728, 0xf4977c), (0xfe7300, 0xfe765c)], unitEntries = [0xf49728]}
+
+-- | Message 0x3c01 (`//replacement/exposure_messages:correction-image`). Message 0x3d01 calls its other entries.
+exposureCorrection :: Unit
+exposureCorrection = bare
+  { unitImage = Image5
+  , unitCode = [(0xf4968c, 0xf496b0), (0xf53424, 0xf5387c), (0xf538d4, 0xf53c60), (0xf53d90, 0xf54570), (0xf54910, 0xf56280), (0xf5ed38, 0xf5f2d8), (0xf61e00, 0xf624a8), (0xf635dc, 0xf643a4)]
+  , unitEntries = [0xf4968c, 0xf53850, 0xf539ac, 0xf53a50, 0xf53d90, 0xf54910, 0xf549d8, 0xf54c2c, 0xf54f0c, 0xf5553c, 0xf557f0, 0xf55aec, 0xf55e98, 0xf560a0, 0xf561e0, 0xf5ed38, 0xf5ee68, 0xf61e00, 0xf61fa0, 0xf620a8]
+  }
+
+-- | Message 0x3c10 (`//replacement/exposure_messages:shot-balance-image`). Message 0x3d02 and `0xfe170c` call its other entries.
+shotBalance :: Unit
+shotBalance = bare
+  { unitImage = Image5
+  , unitCode = [(0xf496d4, 0xf49728), (0xfde2dc, 0xfde63c), (0xfde670, 0xfe044c), (0xfe04c4, 0xfe0694), (0xfe07ec, 0xfe170c), (0xfe1a1c, 0xfe3cbc), (0xfe3d70, 0xfe68dc), (0xfe6b3c, 0xfe6cdc)]
+  , unitEntries = [0xf496d4, 0xfe0020, 0xfe07ec, 0xfe085c, 0xfe0ccc, 0xfe4304, 0xfe4340, 0xfe4988, 0xfe4bd4, 0xfe4ea4, 0xfe52c0, 0xfe53d0, 0xfe54cc, 0xfe5648, 0xfe5c20, 0xfe65b0]
+  -- values of two registers, and noise tables
+  , unitPointers = [(0x7aee58, 0xfe0000), (0x7afe48, 0xfe0000), (0x7dd69c, 0xfdfc08), (0x7e80b8, 0xfdfc08), (0x109edf8, 0xfe07fc), (0x10a53d0, 0xfdf804), (0x10a54b8, 0xfe0404)]
+  }
+
+-- | Message 0x3c02 (`//replacement/exposure_messages:targets-image`). Message 0x3d01, `0xf73fc0` and `0xf7a4c8` call its other
+-- entries.
+shotTargets :: Unit
+shotTargets = bare
+  { unitImage = Image5
+  , unitCode = [(0xf49668, 0xf4968c), (0xf5f5bc, 0xf5f5d4), (0xf5f734, 0xf5f9fc), (0xf60198, 0xf601fc), (0xf66080, 0xf68b14), (0xf788dc, 0xf78980), (0xf79178, 0xf792e4), (0xf7948c, 0xf797f0), (0xf79a6c, 0xf79b94), (0xf79e48, 0xf7a0cc)]
+  , unitEntries = [0xf49668, 0xf5f734, 0xf5f86c, 0xf66e3c, 0xf788dc, 0xf79178, 0xf79a6c, 0xf79e48]
+  }
 
 -- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
 captureFloor :: Unit

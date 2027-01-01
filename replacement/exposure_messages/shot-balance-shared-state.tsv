@@ -1,0 +1,6 @@
+from	to	kind	ruling	reason
+0x16c2380	0x16c246f	C	read in place	the payload the calculation task received
+0x16ef6c0	0x16ef6cf	A	maintained	the four values 0xfe3cbc hands on
+0x16ef6d0	0x16ef6d3	A+B	maintained	whether the marks are there, which 0xfe3d08 sets
+0x16ef6d4	0x16ef6d7	B	not needed	the marks 0xfe3d08 copies: ours reads them, but adds up their address where the check cannot follow it
+0x16ef800	0x16ef803	B	read in place	the tick 0xfe3d08 stamps the marks with
