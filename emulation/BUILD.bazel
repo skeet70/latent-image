@@ -2051,8 +2051,46 @@ sh_binary(
 )
 
 sh_binary(
+    name = "lens-control-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-control-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "picture-watch-replay",
     srcs = ["@lab_fujimod_replay//:bin/picture-watch-replay"],
+    name = "lens-data-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-data-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-link-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-link-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-pair-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-pair-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-power-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-power-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-requests-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-requests-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-watch-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-watch-replay"],
     visibility = ["//visibility:public"],
 )
 

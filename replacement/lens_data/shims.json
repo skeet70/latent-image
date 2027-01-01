@@ -1,0 +1,162 @@
+{
+  "unit": "lens_data",
+  "summary": "The task that brings a lens's correction profile into the settings bank, over stock's bodies and in stock's memory.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lens_data-01",
+      "shim": "The entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's task start, the start of the camera, the lens watch and the readers of a lens's name",
+      "owned": "no",
+      "removal": "the callers use the unit's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_data:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_lens_data_create",
+            "xm1_lens_data_known",
+            "xm1_lens_data_load",
+            "xm1_lens_data_task",
+            "xm1_lens_profile_number",
+            "xm1_lens_profile_title"
+          ],
+          "contract": "replacement/lens_data/in-place.ld",
+          "requirement": "The entries stock callers branch to, with stock's arguments."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_data-02",
+      "shim": "Kernel, copy and settings services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "copy 0x4357c, enter_critical 0x7235d8, leave_critical 0x7236b0, current_task 0x723cb8, delay 0x723ce8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, open_queue 0x724cdc, send 0x72503c, receive 0x725318, start_task 0x725dd8, setting 0x69f8fc, settings_address 0x6a0010",
+      "owned": "partly",
+      "removal": "the unit links the kernel and settings crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_data:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_copy",
+            "xm1_lens_current_task",
+            "xm1_lens_delay",
+            "xm1_lens_enter_critical",
+            "xm1_lens_forget_events",
+            "xm1_lens_leave_critical",
+            "xm1_lens_notify",
+            "xm1_lens_open_queue",
+            "xm1_lens_receive",
+            "xm1_lens_send",
+            "xm1_lens_setting",
+            "xm1_lens_settings_address",
+            "xm1_lens_start_task",
+            "xm1_lens_wait_events"
+          ],
+          "contract": "replacement/lens_data/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_data-03",
+      "shim": "The questions to the link and the watch in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "ask_page 0x6ba3d8, ask_page_count 0x6bbdc0, pause_polling 0x6c5a7c, resume_polling 0x6c5aa4, use_new_tables 0x6c5b20",
+      "owned": "partly",
+      "removal": "the link and the watch take typed requests from the load",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_data:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_ask_page",
+            "xm1_lens_ask_page_count",
+            "xm1_lens_pause_polling",
+            "xm1_lens_resume_polling",
+            "xm1_lens_use_new_tables"
+          ],
+          "contract": "replacement/lens_data/in-place.ld",
+          "requirement": "Requests whose answers come back by function."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_data-04",
+      "shim": "The flash memory and the calibration in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "read_default_profile 0x6aa1fc, read_stored_profile 0x6ac16c, read_directory 0x6ac1c4, refresh_calibration 0x72c844, prepare_calibration 0x772e70",
+      "owned": "partly",
+      "removal": "the unit links the storage and calibration crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_data:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_prepare_calibration",
+            "xm1_lens_read_default_profile",
+            "xm1_lens_read_directory",
+            "xm1_lens_read_stored_profile",
+            "xm1_lens_refresh_calibration"
+          ],
+          "contract": "replacement/lens_data/in-place.ld",
+          "requirement": "Reads of the flash memory, never a write, and the two steps that take a new profile over."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "lens_data-05",
+      "shim": "`Loading`, `Directory` and `Public` over stock's memory",
+      "kind": "guest-memory layout view",
+      "other_side": "the lens watch, and stock's lens service",
+      "owned": "partly",
+      "removal": "the unit has storage of its own and reads the watch by its interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_data:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_data_directory",
+            "xm1_lens_data_loading",
+            "xm1_lens_description",
+            "xm1_lens_profile_unreadable",
+            "xm1_lens_public"
+          ],
+          "contract": "replacement/lens_data/in-place.ld",
+          "requirement": "The load's state where stock reads it, and the watch's where the watch keeps it."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

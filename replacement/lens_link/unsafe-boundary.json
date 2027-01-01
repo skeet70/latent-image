@@ -1,0 +1,9 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "Device registers, the transfer buffers, retained kernel, port and timer services, and the entries stock callers use."},
+    {"path": "src/shared.rs", "reason": "Volatile access to the words the task shares with its interrupts and with stock's readers."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

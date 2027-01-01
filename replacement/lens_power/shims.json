@@ -1,0 +1,34 @@
+{
+  "unit": "lens_power",
+  "summary": "The lens's supply and contacts. The lens watch links the source; the image is for the comparison with stock.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "lens_power-01",
+      "shim": "Interrupt mask and delay in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "mask 0x42574 and 0x4257c, delay 0x723ce8",
+      "owned": "partly",
+      "removal": "the comparison image goes when stock no longer switches the supply",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/lens_power:compare-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_lens_power_delay",
+            "xm1_lens_power_mask",
+            "xm1_lens_power_unmask"
+          ],
+          "contract": "replacement/lens_power/compare.ld",
+          "requirement": "The services at their stock entries."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/stock.rs",
+      "reason": "The entries stock calls with its argument records, the kernel's queue and task services, and the counters in the watch's memory."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

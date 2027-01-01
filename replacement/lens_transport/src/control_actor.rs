@@ -241,7 +241,7 @@ pub fn set_detection_hook(enabled:bool,io:&mut impl ControlIo) { io.set_detectio
 fn reset_pins(io:&mut impl ControlIo) {
     for (address,value) in [(0xfff8900c,0xc0000000),(0xfff89084,0x10000000),(0xfff89090,0x03000000),(0xfff89080,0x10001000),(0xfff89344,0x01000000),(0xfff89350,0x00030000)] { io.write_mmio(MmioAddress(address),value); }
     io.update_mmio(MmioAddress(0xfff89358),0x30000,0);
-    for (address,value) in [(0xfff89340,0x00010001),(0xfff89344,0x00040000),(0xfff8934c,0x00300000),(0xfff89340,0x00040004),(0xfff89344,0x00200000),(0xfff8934c,0x0c000000)] { io.write_mmio(MmioAddress(address),value); }
+    for (address,value) in [(0xfff89340,0x01000100),(0xfff89344,0x00040000),(0xfff8934c,0x00300000),(0xfff89340,0x00040004),(0xfff89344,0x00200000),(0xfff8934c,0x0c000000)] { io.write_mmio(MmioAddress(address),value); }
     io.update_mmio(MmioAddress(0xfff89358),0xc00,0);
     io.write_mmio(MmioAddress(0xfff89340),0x00200020);
 }
