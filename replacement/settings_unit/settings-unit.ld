@@ -25,8 +25,8 @@ xm1_stock_commit = 0xd4fc74;
 xm1_stock_reset = 0xd4e4d4;
 /* The owned file service's, which the stage compares. */
 xm1_stock_idle = 0xae0258;
-/* Set once the last extent, `[0x11e0000, 0x144a5e0)`, is loaded and open. */
-xm1_stock_extent_done = 0x61c1f0;
+/* Waits for an extent by its number. 3 is the last, `[0x11e0000, 0x144a5e0)`. */
+xm1_stock_await_extent = 0x73b7a0;
 
 MEMORY {
   /* Below the range that the start closes while it loads the extents (`0x73badc`). */

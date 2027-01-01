@@ -44,7 +44,8 @@ applicationReceive :: Word32
 applicationReceive = 0xc23214
 
 -- | The settings unit over stock's Wi-Fi code, its receive in front of the parent's, and its calls in place of stock's in
--- the setter, the commits, the reset, the restores and the media task's loop.
+-- the setter, the commits, the reset, the restores and the media task's loop. Stock's settings in the camera's own memory
+-- stay as they are: the only function that writes its records (`0x6ac7d4`) answers 0 and does nothing.
 settingsChanges :: E.Elf -> B.ByteString -> Either String [Change]
 settingsChanges elf parent = do
   receiveWord <- symbolAddress elf "xm1_settings_parent_receive"
@@ -59,8 +60,12 @@ settingsChanges elf parent = do
     unless (wordAt parent site == expected) (Left ("the parent does not make stock's call at " ++ hex site))
   calls <- mapM (\(site, name) -> (,) site <$> (symbolAddress elf name >>= call site))
     ([(applicationReceive, "xm1_settings_gate"), (idle, "xm1_settings_switch_idle")] ++ [(site, name) | (site, _, name) <- stockCalls])
-  pure (placed ++ [Change site (wordAt parent site) word | (site, word) <- calls])
+  unless (wordAt parent recordWrite == stockPush) (Left ("the parent's record write starts with " ++ hex (wordAt parent recordWrite)))
+  pure (placed ++ [Change site (wordAt parent site) word | (site, word) <- calls ++ zip [recordWrite, recordWrite + 4] answerZero])
   where
+    recordWrite = 0x6ac7d4
+    stockPush = 0xe92d48f0
+    answerZero = [0xe3a00000, 0xe12fff1e] -- mov r0, #0; bx lr
     stockCalls =
       [ (0x61c924, 0x6309c4, "xm1_settings_switch_set_outer"), (0xc2d920, 0xd4fc74, "xm1_settings_commit"), (0xc321dc, 0xd4fc74, "xm1_settings_commit")
       , (0xc32340, 0xd4e4d4, "xm1_settings_reset"), (0x61c914, 0x61daa8, "xm1_settings_switch_restore_named"), (0x61c904, 0x61db18, "xm1_settings_switch_restore_previous") ]

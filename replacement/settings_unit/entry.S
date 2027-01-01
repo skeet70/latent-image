@@ -18,17 +18,17 @@ xm1_settings_to_\name:
     switch restore_previous
     switch idle
 
-@ In place of the application loop's receive.
+@ In place of the application loop's receive. Waits as stock does until the unit's place is loaded and open, so the card's
+@ settings are in use before the first message.
 .global xm1_settings_gate
 .type xm1_settings_gate,%function
 xm1_settings_gate:
-    ldr r12, xm1_settings_extent_done
-    ldr r12, [r12]
-    cmp r12, #0
-    ldrne pc, xm1_settings_open
-    ldr pc, xm1_settings_parent_receive
-xm1_settings_extent_done:
-    .word xm1_stock_extent_done
+    push {r0, lr}
+    mov r0, #3
+    mvn r1, #0
+    bl xm1_stock_await_extent
+    pop {r0, lr}
+    ldr pc, xm1_settings_open
 xm1_settings_open:
     .word xm1_settings_receive
 @ The stage writes the target of the call it replaces.

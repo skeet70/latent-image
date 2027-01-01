@@ -3,7 +3,7 @@
 use crate::area::{decode, encode_marker, is_erased, leaves_the_area_free, read_marker, read_unfinished, Place, Sector, SectorPage, SlotPage, Unit};
 use crate::area::{AREA, SECTOR_BYTES, SLOT_SECTORS};
 use crate::record::{crc32, empty_record, journal_seed, may_follow, BodyIdentity, CardNumber, Record, RecordCrc, Side};
-use crate::store::{Held, MediumError, Reading, Replace};
+use crate::store::{Held, Layout, MediumError, Reading, Replace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {
@@ -176,8 +176,8 @@ impl<C: Card> Session<'_, C> {
         self.write_page(Unit::Marker.first())
     }
 
-    /// Fills the units that are not `whole` with empty slots, then ends the marker's "unfinished".
-    fn fill(&mut self, card: CardNumber, whole: [bool; 4]) -> Result<(), MediumError> {
+    /// Fills the units that are not `whole`, the settings' with `settings` or empty, then ends the marker's "unfinished".
+    fn fill(&mut self, card: CardNumber, whole: [bool; 4], settings: Option<&Record>) -> Result<(), MediumError> {
         for (unit, _) in FILLED.into_iter().zip(whole).filter(|&(_, whole)| !whole) {
             let page = self.card.page();
             page.fill(0);
@@ -185,7 +185,10 @@ impl<C: Card> Session<'_, C> {
             match unit {
                 Unit::JournalA => journal_seed(Side::A, record),
                 Unit::JournalB => journal_seed(Side::B, record),
-                _ => empty_record(card, record),
+                _ => match settings {
+                    Some(settings) => record.copy_from_slice(settings),
+                    None => empty_record(card, record),
+                },
             }
             Place { card, unit }.encode_in_place(page);
             self.write_page(unit.first())?;
@@ -216,7 +219,7 @@ impl<C: Card> Session<'_, C> {
         if !free() {
             return Err(MediumError::Busy);
         }
-        self.fill(card, whole)?;
+        self.fill(card, whole, None)?;
         Ok(card)
     }
 }
@@ -245,7 +248,7 @@ impl<C: Card> Raw<C> {
     }
 
     /// Lays out the area on a card that has none, where nothing else lies. `free` is asked before the first write.
-    pub fn lay_out(&mut self, card: CardNumber, body: &BodyIdentity, free: impl Fn() -> bool) -> Result<(), MediumError> {
+    pub fn lay_out(&mut self, layout: &Layout, free: impl Fn() -> bool) -> Result<(), MediumError> {
         if self.0.locked() {
             return Err(MediumError::Locked);
         }
@@ -255,8 +258,8 @@ impl<C: Card> Raw<C> {
             if !free() {
                 return Err(MediumError::Busy);
             }
-            session.mark(card, Some(body))?;
-            session.fill(card, [false; 4])
+            session.mark(layout.card, Some(layout.body))?;
+            session.fill(layout.card, [false; 4], layout.record)
         })
     }
 

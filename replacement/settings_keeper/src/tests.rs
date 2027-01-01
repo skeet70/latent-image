@@ -909,3 +909,17 @@ fn the_choice_of_a_measured_white_balance_without_a_measurement_is_not_applied()
     (0..4).for_each(|_| session.second(true));
     assert_eq!(Session::started(&card).hands.applied, [Note { id: FILM, code: VELVIA }]);
 }
+
+#[test]
+fn a_formatted_card_has_the_settings_before_the_next_picture() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    (0..4).for_each(|_| session.second(true));
+    card.borrow_mut().sectors.retain(|&at, _| at == 0);
+    session.hands.holds.pictures_open = true;
+    assert_eq!(session.ask(Request::Formatted), Some(Reply::NotNow));
+    session.hands.holds.pictures_open = false;
+    assert_eq!((session.ask(Request::Formatted), session.hands.sign), (Some(Reply::Done), None));
+    assert_eq!(Session::started(&card).hands.applied, [Note { id: FILM, code: VELVIA }]);
+}

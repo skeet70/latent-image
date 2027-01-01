@@ -140,11 +140,13 @@ impl<const N: usize> Keeper<N> {
             match core::mem::replace(&mut shared.answer, Answer::None) {
                 Answer::None => {}
                 Answer::Written(answer) => store.finished(&mut self.notes, answer, now),
-                Answer::Claimed(answer) => {
-                    store.claimed(answer);
+                Answer::LaidOut(answer) => {
+                    store.laid_out(&mut self.notes, answer);
                     body.reply(match answer {
                         Ok(()) => {
-                            self.notes.pictures_taken(body.counter(), 1, now);
+                            if store.slot().is_none_or(|slot| slot.counter().is_none()) {
+                                self.notes.pictures_taken(body.counter(), 1, now);
+                            }
                             Reply::Done
                         }
                         Err(MediumError::Busy) => Reply::NotNow,
@@ -179,18 +181,20 @@ impl<const N: usize> Keeper<N> {
             if self.gains.replace(gains).is_some_and(|last| last != gains) && gains.are_measured() {
                 self.notes.measured(gains, now);
             }
-            let claims = body.request() == Some(Request::KeepOnCard) && {
-                let claims = !busy.any() && store.claim(body.new_card_number());
-                if !claims {
-                    body.reply(Reply::NotNow);
-                }
-                claims
+            let lays_out = match body.request() {
+                Some(Request::KeepOnCard) => Some(!busy.any() && store.claim(body.new_card_number())),
+                Some(Request::Formatted) => Some(store.formatted(body.new_card_number(), &self.notes, !busy.any())),
+                _ => None,
             };
-            // A claim is answered when the area is there.
-            if !claims {
+            if lays_out == Some(false) {
+                body.reply(Reply::NotNow);
+            }
+            let lays_out = lays_out == Some(true);
+            // It is answered when the area is there.
+            if !lays_out {
                 self.dial.follow(&mut self.notes, store, body, busy.any(), now);
             }
-            let asks = claims || store.begin(&mut self.notes, busy, now, at_once).is_some();
+            let asks = lays_out || store.begin(&mut self.notes, busy, now, at_once).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
             if asks {
@@ -198,8 +202,8 @@ impl<const N: usize> Keeper<N> {
                 if !body.tell_media() {
                     // The media task has not run since.
                     if let Some(shared) = unsafe { desk.withdraw() } {
-                        if claims {
-                            shared.store.claimed(Err(MediumError::Busy));
+                        if lays_out {
+                            shared.store.laid_out(&mut self.notes, Err(MediumError::Busy));
                             body.reply(Reply::NotNow);
                         }
                         shared.store.finished(&mut self.notes, Err(MediumError::Busy), now);
