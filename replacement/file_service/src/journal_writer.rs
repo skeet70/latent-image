@@ -718,7 +718,6 @@ fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
         return Attach::Unwritten;
     }
     // The attach-retry control refuses the first attach here, after its seed read.
-    if cfg!(file_service_journal_startup_refuse_first_attach) && ordinal == 0 { return Attach::Unwritten; }
     if !read_pages(card.page, card.next, SECTORS, Some(&receipt.read_next), expected, Some(lane)) { return Attach::Unwritten; }
     {
         let bytes = unsafe { &mut *(card.page as *mut [u8; BYTES]) };

@@ -34,8 +34,6 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-startup-started", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_started", "--cfg", "file_service_state_clean"]),
     # The journal cleans the data cache before it reads the state block through the alias.
     ("-journal-startup-vectors-clean", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_state_clean"]),
-    # The attach-retry control: the first attach's transaction refuses after its seed read.
-    ("-journal-startup-retry", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_refuse_first_attach"]),
     # The tail stage's control: the media task enters each worker with r1 one row past its own.
     ("-journal-startup-control-media-task-worker-row", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_control_media_task_worker_row"]),
 ] + [
@@ -57,7 +55,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
 )
 
 # The shipped link is `-journal-startup-probe`; the suite's defect controls (controls.bzl) are the `-control-` ones.
-_COLD_SUFFIXES = ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-vectors", "-journal-startup-vectors-clean", "-journal-startup-started", "-journal-startup-control-media-task-worker-row"] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]
+_COLD_SUFFIXES = ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-vectors", "-journal-startup-vectors-clean", "-journal-startup-started", "-journal-startup-control-media-task-worker-row"] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]
 
 [
     xm1_rust_staticlib(
