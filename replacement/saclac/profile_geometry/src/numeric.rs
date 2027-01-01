@@ -3,6 +3,8 @@
 //! Base-2 logarithms in hundredths from the image's fraction tables, and integer division
 //! helpers.
 
+use core::num::NonZeroU64;
+
 /// The fractional hundredths of log2 the image tabulates.
 pub trait FractionTables {
     /// Hundredths of log2(1 + index / 256) for `index` in 0..256.
@@ -60,12 +62,26 @@ pub fn log2_difference(tables: &impl FractionTables, first: u32, second: u32) ->
     }
 }
 
+/// As `log2_difference` for 64-bit numbers (0xee9998).
+pub fn log2_difference_wide(tables: &impl FractionTables, first: u64, second: u64) -> i32 {
+    match (centi_log2_wide(tables, first), centi_log2_wide(tables, second)) {
+        (None, _) => -1000,
+        (Some(first), Some(second)) => first.wrapping_sub(second) as i32,
+        (Some(_), None) => 1000,
+    }
+}
+
 /// log2(value) - offset in hundredths (0xee9a78).
 pub fn log2_offset(tables: &impl FractionTables, value: u32, offset: i16) -> i16 {
     match centi_log2(tables, value) {
         Some(log) => log.wrapping_sub(offset as u16) as i16,
         None => -1000,
     }
+}
+
+/// log2(value) - offset in hundredths, -1000 for zero (0xee9a44).
+pub fn log2_offset_wide(tables: &impl FractionTables, value: u64, offset: i32) -> i32 {
+    centi_log2_wide(tables, value).map_or(-1000, |log| (log as i32).wrapping_sub(offset))
 }
 
 /// log10 of `value` (0xee996c).
@@ -89,12 +105,71 @@ pub fn divide_away_from_zero(numerator: i32, denominator: i32) -> i32 {
     }
 }
 
+/// The powers of two in hundredths of an octave, times 100.
+pub trait LinearTable {
+    /// `index` is 1 to 199 and stands for the hundredths -99 to 99.
+    fn hundredfold(&self, index: u8) -> u8;
+}
+
+/// 0xef7314.
+pub fn sort_ascending(mut values: &mut [i16]) {
+    while let Some((first, rest)) = values.split_first_mut() {
+        for other in rest.iter_mut() {
+            if *first > *other {
+                core::mem::swap(first, other);
+            }
+        }
+        values = rest;
+    }
+}
+
+/// 100 times two to the power of `level` hundredths (0xee9ab0).
+pub fn linear(tables: &impl LinearTable, level: i32) -> u32 {
+    let octaves = (level / 100) as i16;
+    let part = tables.hundredfold((level % 100 + 100) as u8) as u32;
+    let shift = octaves.unsigned_abs() as u8 as u32;
+    if octaves < 0 {
+        0x1_0000u32.checked_shr(shift).unwrap_or(0).wrapping_mul(part) >> 16
+    } else {
+        1u32.checked_shl(shift).unwrap_or(0).wrapping_mul(part)
+    }
+}
+
+const MOST_ROOT_ROUNDS: u32 = 51;
+
+/// The square root of `value`, rounded down (0xee9c60). A negative `value` gives stock's -1 or the last estimate.
+pub fn whole_square_root(value: i32) -> i32 {
+    if value == 0 {
+        return 0;
+    }
+    let mut root = 1i32;
+    for _ in 0..MOST_ROOT_ROUNDS {
+        if root == 0 {
+            return -1;
+        }
+        root = value.wrapping_div(root).wrapping_add(root) / 2;
+        let next = root.wrapping_add(1);
+        if value >= root.wrapping_mul(root) && value < next.wrapping_mul(next) {
+            break;
+        }
+    }
+    root
+}
+
 /// The runtime's unsigned 64-bit quotient (0x89bed0).
 pub const fn runtime_quotient(numerator: u64, divisor: u64) -> u64 {
     match numerator.checked_div(divisor) {
         Some(quotient) => quotient,
         None if numerator == 0 => 0,
         None => u64::MAX,
+    }
+}
+
+/// `numerator / divisor`, by 1 for a divisor of 0 (0xee9bc8).
+pub const fn guarded_quotient(numerator: u64, divisor: u64) -> u64 {
+    match NonZeroU64::new(divisor) {
+        Some(divisor) => numerator / divisor.get(),
+        None => numerator,
     }
 }
 

@@ -15,7 +15,7 @@ const INDEXED_STAGES: Stages = Stages(0x40);
 
 /// The buffer regions each statistics stage writes, by the stage's bit, in the order the stage
 /// takes them.
-const STAGE_REGIONS: [&[StatisticsRegion]; 7] = {
+pub(crate) const STAGE_REGIONS: [&[StatisticsRegion]; 7] = {
     const fn r(region: u32) -> StatisticsRegion { StatisticsRegion(region) }
     [&[r(3)], &[r(7)], &[r(0)], &[r(2)], &[r(11), r(12)], &[r(13), r(21), r(29)], &[r(37)]]
 };
@@ -108,7 +108,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.ports.point_statistics(self.pipeline_channel(), stages, &destinations);
     }
 
-    fn keep_channel_results(&mut self, bank: Option<Bank>) {
+    pub(crate) fn keep_channel_results(&mut self, bank: Option<Bank>) {
         self.ports.collect_statistics(self.pipeline_channel(), CHANNEL_STAGES, work::results::RECORD);
         let Some(bank) = bank else {
             return;

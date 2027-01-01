@@ -2,9 +2,14 @@
 #![no_std]
 
 use xm1_saclac_profile_geometry::{
+    controller::queries::centred_rectangle,
     numeric,
     profile::{self, ProfileHandle, Profiles, Rectangle, ScalePair},
-    stock::StockTables,
+    services::LevelPair,
+    stock::{
+        areas::{convert_into, TransitionAreas, AREAS, AREA_LIST_BYTES, TRANSITION_AREA_BYTES},
+        StockTables,
+    },
 };
 
 /// Up to four result words; a function that fills fewer leaves the rest 0.
@@ -23,6 +28,10 @@ enum Function {
     Log2Difference = 0xee99f0,
     Log2Offset = 0xee9a78,
     DivideAwayFromZero = 0xee9ce8,
+    SquareRoot = 0xee9c60,
+    Log2OffsetWide = 0xee9a44,
+    AspectLimits = 0xef64f4,
+    SortAscending = 0xef7314,
     Selector = 0xef4fd8,
     FullRectangle = 0xef5138,
     ClassLimit = 0xef5240,
@@ -57,6 +66,14 @@ enum Function {
     Flag14 = 0xef663c,
     ExtendedClass = 0xef6884,
     PairedMode = 0xef7820,
+    RectangleRow = 0xed7d64,
+    CentredRectangle = 0xedb0dc,
+    FirstComplement = 0xef75d4,
+    RealSquareRoot = 0xee9c50,
+    ConvertAreas = 0xeec1a0,
+    GuardedQuotient = 0xee9bc8,
+    FirstAlone = 0xef75f4,
+    WideLog2Difference = 0xee9998,
 }
 
 #[derive(Clone, Copy)]
@@ -69,12 +86,22 @@ enum Inputs {
     /// 0 to 600, then words.
     Small,
     Words,
+    FewWords,
+    PositiveReals,
     WordPairs,
     /// Low and high word of a number whose hundredfold fits 64 bits; past that stock reads behind its table.
     LongNumbers,
 }
 
-const COHORT: [(Function, Inputs); 43] = [
+const COHORT: [(Function, Inputs); 55] = [
+    (Function::WideLog2Difference, Inputs::LongNumbers),
+    (Function::GuardedQuotient, Inputs::WordPairs),
+    (Function::FirstAlone, Inputs::Small),
+    (Function::RealSquareRoot, Inputs::PositiveReals),
+    (Function::ConvertAreas, Inputs::Modes),
+    (Function::RectangleRow, Inputs::Modes),
+    (Function::CentredRectangle, Inputs::WordPairs),
+    (Function::FirstComplement, Inputs::Small),
     (Function::PipelineGroup, Inputs::AnyMode),
     (Function::QuadGroup, Inputs::AnyMode),
     (Function::Policy, Inputs::AnyMode),
@@ -118,11 +145,16 @@ const COHORT: [(Function, Inputs); 43] = [
     (Function::Flag14, Inputs::Modes),
     (Function::ExtendedClass, Inputs::Modes),
     (Function::PairedMode, Inputs::Small),
+    (Function::SquareRoot, Inputs::FewWords),
+    (Function::Log2OffsetWide, Inputs::LongNumbers),
+    (Function::AspectLimits, Inputs::Modes),
+    (Function::SortAscending, Inputs::WordPairs),
 ];
 
 const MODES: u32 = 36;
 const EDGES: u32 = 32 * 3;
 const DRAWN: u32 = 2000;
+const FEW_DRAWN: u32 = 600;
 
 fn draw(index: u32) -> u32 {
     let mut word = index.wrapping_mul(0x9e37_79b9) ^ 0x2545_f491;
@@ -148,6 +180,8 @@ fn input(inputs: Inputs, index: u32) -> Option<[u32; 2]> {
         Inputs::ModesWithSwitch => (MODES * 3, [index / 3, index % 3]),
         Inputs::Small => (601 + EDGES, [if index <= 600 { index } else { word(index - 601) }, 0]),
         Inputs::Words => (EDGES + DRAWN, [word(index), 0]),
+        Inputs::FewWords => (EDGES + FEW_DRAWN, [word(index), 0]),
+        Inputs::PositiveReals => (FEW_DRAWN, [0x0080_0000 + draw(index) % 0x7f00_0000, 0]),
         Inputs::LongNumbers => (EDGES + DRAWN, [word(index), if index % 4 == 0 { 0 } else { draw(!index) >> (7 + index / 32 % 25) }]),
         Inputs::WordPairs if index == EDGES => (EDGES + 1, [i32::MIN as u32, -1i32 as u32]),
         Inputs::WordPairs => (EDGES + DRAWN, [word(index), if index % 16 == 0 { 0 } else { draw(!index) >> (index / 32 % 32) }]),
@@ -191,6 +225,42 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
             let status = into(function, a, &mut out);
             [status, out[0], 0, 0]
         }
+        Function::Log2OffsetWide => {
+            let entry: unsafe extern "C" fn(u32, u32, i32) -> u32 = core::mem::transmute(function as usize);
+            [entry(a, b, offset_of(a)), 0, 0, 0]
+        }
+        Function::AspectLimits => {
+            into(function, a, &mut out);
+            out
+        }
+        Function::CentredRectangle => {
+            let ([top, left, width, height], scale) = centring_of(a, b);
+            let entry: unsafe extern "C" fn(*const u32, *const u32, *mut u32) = core::mem::transmute(function as usize);
+            entry([top, left, width, height].as_ptr(), scale.as_ptr(), out.as_mut_ptr());
+            out
+        }
+        Function::FirstComplement => [one(function, [a as u8, 0].as_ptr() as u32), 0, 0, 0],
+        Function::FirstAlone => [one(function, [a as u8, (a >> 8) as u8].as_ptr() as u32), 0, 0, 0],
+        Function::WideLog2Difference => {
+            let (first, second) = differing_of(a, b);
+            let entry: unsafe extern "C" fn(u64, u64) -> u32 = core::mem::transmute(function as usize);
+            [entry(first, second), 0, 0, 0]
+        }
+        Function::GuardedQuotient => {
+            let (numerator, divisor) = quotient_of(a, b);
+            let entry: unsafe extern "C" fn(u64, u64) -> u64 = core::mem::transmute(function as usize);
+            words_of(entry(numerator, divisor))
+        }
+        Function::ConvertAreas => {
+            let (answer, mut list) = (Answer::of(a), AreaBytes([UNWRITTEN; AREA_LIST_BYTES]));
+            two(function, &mut list as *mut _ as u32, &answer as *const _ as u32);
+            digests(&list)
+        }
+        Function::SortAscending => {
+            let mut values = values_of(a, b);
+            two(function, values.as_mut_ptr() as u32, count_of(a));
+            halves(&values)
+        }
         Function::WideLog2 => {
             let entry: unsafe extern "C" fn(u32, u32, *mut u32) -> u32 = core::mem::transmute(function as usize);
             let status = entry(a, b, out.as_mut_ptr());
@@ -206,6 +276,79 @@ unsafe fn stock(function: Function, [a, b]: [u32; 2]) -> Results {
         _ => [one(function, a), 0, 0, 0],
     }
 }
+
+/// A rectangle and its scale in ten-thousandths.
+const fn centring_of(a: u32, b: u32) -> ([u32; 4], [u32; 2]) { ([a >> 20, b >> 20, a & 0x3fff, b & 0x3fff], [(a >> 7) % 10001, (b >> 7) % 10001]) }
+
+const fn quotient_of(a: u32, b: u32) -> (u64, u64) { ((a as u64) << (b & 31) | b as u64, (b as u64) << (a & 15)) }
+
+const fn differing_of(a: u32, b: u32) -> (u64, u64) {
+    let number = a as u64 | (b as u64) << 32;
+    match a % 4 {
+        0 => (number, a as u64 >> 9),
+        1 => (a as u64 >> 9, number),
+        _ => (number, number >> (a % 23)),
+    }
+}
+
+const fn words_of(value: u64) -> Results { [value as u32, (value >> 32) as u32, 0, 0] }
+
+const UNWRITTEN: u8 = 0x5a;
+const ANSWER_BYTES: usize = 4 + AREAS * TRANSITION_AREA_BYTES;
+
+/// An area answer whose first byte, the count, is that of its number and whose other bytes are drawn.
+#[repr(C, align(4))]
+struct Answer([u8; ANSWER_BYTES]);
+
+impl Answer {
+    fn of(number: u32) -> Self {
+        let mut bytes = [0; ANSWER_BYTES];
+        for (index, word) in bytes.chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(&draw(number * 977 + index as u32).to_le_bytes());
+        }
+        bytes[0] = number as u8;
+        Self(bytes)
+    }
+
+    fn areas(&self) -> TransitionAreas {
+        TransitionAreas { count: self.0[0], areas: core::array::from_fn(|area| core::array::from_fn(|at| self.0[4 + area * TRANSITION_AREA_BYTES + at])) }
+    }
+}
+
+#[repr(C, align(4))]
+struct AreaBytes([u8; AREA_LIST_BYTES]);
+
+/// The list in four parts of every fourth word.
+fn digests(list: &AreaBytes) -> Results {
+    let mut sums = [0x811c_9dc5u32; 4];
+    for (index, word) in list.0.chunks_exact(4).enumerate() {
+        let sum = &mut sums[index % 4];
+        *sum = (*sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])).wrapping_mul(0x0100_0193).rotate_left(7);
+    }
+    sums
+}
+
+struct Runtime;
+
+impl numeric::FloatRoot for Runtime {
+    fn sqrt(&mut self, value: f32) -> f32 { runtime(0x89_4df0, value) }
+}
+
+fn runtime(entry: usize, value: f32) -> f32 {
+    let entry: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(entry) };
+    f32::from_bits(entry(value.to_bits()))
+}
+
+const fn offset_of(word: u32) -> i32 { (word % 4001) as i32 - 2000 }
+
+const fn count_of(word: u32) -> u32 { word % 8 + 1 }
+
+fn values_of(a: u32, b: u32) -> [i16; 8] {
+    let mixed = [a, b, a ^ b.rotate_left(9), b.wrapping_add(a.rotate_left(17))];
+    core::array::from_fn(|index| (mixed[index / 2] >> (16 * (index % 2))) as i16)
+}
+
+fn halves(values: &[i16; 8]) -> Results { core::array::from_fn(|index| values[2 * index] as u16 as u32 | (values[2 * index + 1] as u16 as u32) << 16) }
 
 const NO_LOGARITHM: Results = [0x84, 0, 0, 0];
 
@@ -235,6 +378,40 @@ extern "C" fn xm1_owned(function: Function, a: u32, b: u32, out: &mut Results) {
         Function::Log2Difference => numeric::log2_difference(&tables, a, b) as u32,
         Function::Log2Offset => numeric::log2_offset(&tables, a, b as i16) as u32,
         Function::DivideAwayFromZero => numeric::divide_away_from_zero(a as i32, b as i32) as u32,
+        Function::SquareRoot => numeric::whole_square_root(a as i32) as u32,
+        Function::Log2OffsetWide => numeric::log2_offset_wide(&tables, a as u64 | (b as u64) << 32, offset_of(a)) as u32,
+        Function::AspectLimits => {
+            let [across, down] = profiles.aspect_limits(mode);
+            across as u32 | (down as u32) << 16
+        }
+        Function::SortAscending => {
+            let mut values = values_of(a, b);
+            if let Some(chosen) = values.get_mut(..count_of(a) as usize) {
+                numeric::sort_ascending(chosen);
+            }
+            return *out = halves(&values);
+        }
+        Function::RectangleRow => profiles.row(mode).map_or(u32::MAX, |row| row.rectangle_row),
+        Function::CentredRectangle => {
+            let ([top, left, width, height], scale) = centring_of(a, b);
+            return *out = rectangle(centred_rectangle(Rectangle { top, left, width, height }, scale));
+        }
+        Function::FirstComplement => LevelPair([a as u8, 0]).first_complement() as u32,
+        Function::FirstAlone => LevelPair([a as u8, (a >> 8) as u8]).first_alone() as u32,
+        Function::WideLog2Difference => {
+            let (first, second) = differing_of(a, b);
+            numeric::log2_difference_wide(&tables, first, second) as u32
+        }
+        Function::GuardedQuotient => {
+            let (numerator, divisor) = quotient_of(a, b);
+            return *out = words_of(numeric::guarded_quotient(numerator, divisor));
+        }
+        Function::RealSquareRoot => numeric::square_root(&mut Runtime, f32::from_bits(a)).to_bits(),
+        Function::ConvertAreas => {
+            let mut list = AreaBytes([UNWRITTEN; AREA_LIST_BYTES]);
+            convert_into(&Answer::of(a).areas(), &mut list.0);
+            return *out = digests(&list);
+        }
         Function::Selector => profile::normalize_selector(a),
         Function::ClassLimit => profiles.class_limit(mode) as u32,
         Function::SelectionMultiplier => profiles.selection_multiplier(mode),

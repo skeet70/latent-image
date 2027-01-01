@@ -75,7 +75,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xee7528.
-    fn reset_pending_pair(&mut self) {
+    pub(crate) fn reset_pending_pair(&mut self) {
         if self.requested(Work::PendingPair) {
             for at in work::PENDING_PAIR {
                 self.memory.write_u16(at, 0);
@@ -164,7 +164,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// Sends the geometry records the mask names (0xee71a0).
-    fn send_geometry(&mut self) -> Status {
+    pub(crate) fn send_geometry(&mut self) -> Status {
         let stages = self.mask(Mask::Geometry);
         if stages == 0 {
             return Ok(());
@@ -177,7 +177,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
 
     /// Applies the payloads the mask names and marks the ones the next frame completes
     /// (0xee458c).
-    fn send_apply(&mut self) -> Status {
+    pub(crate) fn send_apply(&mut self) -> Status {
         let stages = self.mask(Mask::Apply);
         if stages == 0 {
             return Ok(());
