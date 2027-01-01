@@ -8,7 +8,7 @@
 module Main (main) where
 
 import Control.Exception (SomeException, bracket, displayException, try)
-import Control.Monad (forM)
+import Control.Monad (forM, replicateM, when)
 import Data.Bits ((.&.))
 import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
 import qualified Data.Aeson.Key as K
@@ -70,6 +70,7 @@ data Options = Options
   , optReads :: [(Word32, Int, String)]
   , optTraceReads :: [(Word32, Int)]
   , optSdk :: Maybe FilePath
+  , optRtb4PostReadIdle :: Bool
   }
 
 usage :: String
@@ -79,6 +80,7 @@ usage = unlines
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. Installer comparison accepts 11 or the pinned 18-window plan."
   , "Root boundary, RTB3/RTB4, application startup, Task60 and C1 require their exact 11-, 61-, five-, 13- and 22-window plans."
+  , "--rtb4-post-read-idle runs one emulated second after a successful RTB4 USB read and before Finish, recording idle replies in post-read-idle.json."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -91,8 +93,11 @@ usage = unlines
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing)
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing False)
   where
+    go o@Options { optRtb4PostReadIdle = True } [] = case optSdBoot o of
+      Just (NativeGate Rtb4Diagnostic _) -> Right o
+      _ -> Left "--rtb4-post-read-idle requires --native-root-rtb4-gate"
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
     go o ("--receipt-output" : v : rest) = go o { optReceipt = Just v } rest
@@ -109,6 +114,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
     go o ("--fujimod-sdk" : v : rest) = go o { optSdk = Just v } rest
+    go o ("--rtb4-post-read-idle" : rest) = go o { optRtb4PostReadIdle = True } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
     go o ("--trace" : v : rest)
       | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
@@ -136,8 +142,11 @@ privateInput root label supplied = do
 ticksPerMillisecond :: Word64
 ticksPerMillisecond = 12000
 
+idleQuantum :: Emulator -> IO Value
+idleQuantum emulator = emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
+
 settle :: Emulator -> Int -> IO ()
-settle emulator ms = mapM_ (\_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))) [1 .. ms `div` 10]
+settle emulator ms = mapM_ (\_ -> idleQuantum emulator) [1 .. ms `div` 10]
 
 hex :: Word32 -> String
 hex value = "0x" ++ replicate (8 - length digits) '0' ++ digits
@@ -284,11 +293,11 @@ run options = do
         -- The plan read with read-ram over the endpoint transport into DIRECTORY.
         readPlan directory = case watch of
           Nothing -> pure Null
-          Just ramWatch -> attempt (do
+          Just ramWatch -> do
             ensurePrivateDirectory directory
             clock <- emulatedClock
             requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) directory
-            pure (object ["requests" .= requests, "windows" .= length windows]))
+            pure (object ["requests" .= requests, "windows" .= length windows])
     -- Every step records its failure, so a bridge that exits (it does after a failed control transfer) still leaves
     -- each later step's error and the result document.
     let step index action = do
@@ -314,7 +323,7 @@ run options = do
               pure (object ["capture" .= capture, "traced_since_previous_stop" .= traced, "reads" .= memory])
             PowerOff budget -> emulatorPowerOff emulator budget
             ReadRam label -> do
-              result <- readPlan (receipt </> ("read-ram-" ++ label))
+              result <- attempt (readPlan (receipt </> ("read-ram-" ++ label)))
               putStrLn ("read-ram " ++ label ++ ": " ++ show (encode result))
               pure result
           heap <- either (\e -> "error: " ++ displayException (e :: SomeException)) id <$> try heapBreak
@@ -331,7 +340,7 @@ run options = do
                               , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
                      | hit <- hits, traceSite hit == "heap-extend" ]
         readDirectory = receipt </> "read-ram"
-    readResult <- readPlan readDirectory
+    readResult <- if optRtb4PostReadIdle options then readPlan readDirectory else attempt (readPlan readDirectory)
     putStrLn ("read-ram: " ++ show (encode readResult))
     duringRead <- if null (optTraces options) || null windows then pure Null else attempt sitesSince
     let record = object
@@ -342,6 +351,9 @@ run options = do
           , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult
           , "traced_during_read" .= duringRead ]
     BL.writeFile (receipt </> "result.json") (encode record)
+    when (optRtb4PostReadIdle options) $ do
+      idle <- replicateM 100 (idleQuantum emulator)
+      BL.writeFile (receipt </> "post-read-idle.json") (encode idle)
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
 
 main :: IO ()
