@@ -395,7 +395,7 @@ enum Source { CpuWrite, CpuRead, CpuFetch, HostRead, HostWrite, ModelBusRead, Mo
 #[derive(Deserialize)]
 struct Row {
     source: Source, core: Option<usize>, pc: Option<u64>, instructions: Option<u64>,
-    physical: u64, value: Option<u64>, before: Option<Vec<u8>>,
+    address: Option<u64>, physical: u64, value: Option<u64>, before: Option<Vec<u8>>,
 }
 #[derive(Deserialize)]
 struct Watch { records: Vec<Row>, violation: Option<String> }
@@ -455,6 +455,39 @@ fn classified_watch_records_only_the_kinds_each_range_lists() {
     assert!(!fetches.is_empty() && fetches.iter().all(|row| row.core == Some(0) && (0x1000..0x100c).contains(&row.physical)));
     assert_eq!(observed.records.iter().filter(|row| row.source == Source::HostWrite && row.physical == 0x3004).count(), 1);
     assert!(machine.failure.is_none());
+}
+
+#[test]
+fn classified_physical_watch_records_low_and_high_aliases_on_both_cores() {
+    use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
+
+    let mut machine = machine_with_ram(&[0xe5810000, 0xe5820000, 0xeafffffe], 0x8000, RamViews::AliasedWithDecoder);
+    for core in 0..2 {
+        machine.session.board.write_register(core, arm::CORE[0], 0x1122_3344 + core as u64).unwrap();
+        machine.session.board.write_register(core, arm::CORE[1], 0x3000).unwrap();
+        machine.session.board.write_register(core, arm::CORE[2], 0x4000_3000).unwrap();
+    }
+    let mut watch = machine.session.board.memory_watch_begin_classified(
+        vec![WatchRange { start: 0x3000, end: 0x3004, kinds: WatchKinds::WRITES }],
+        8, machine.session.board.mappings().to_vec(), ViewPolicy::Observe,
+    ).unwrap();
+
+    assert_eq!(machine.run(1002), RunOutcome::Completed);
+    machine.session.board.write_physical(0x3000, &[0xa5, 0x5a, 0, 0]).unwrap();
+    let observed: Watch = serde_json::from_value(watch.records.borrow().state()).unwrap();
+    machine.session.board.memory_watch_end(&mut watch).unwrap();
+    let writes: Vec<_> = observed.records.iter().filter(|row| row.source == Source::CpuWrite).collect();
+    assert_eq!(writes.iter().map(|row| (row.core, row.pc, row.address, row.physical)).collect::<Vec<_>>(), [
+        (Some(0), Some(0x1000), Some(0x3000), 0x3000),
+        (Some(0), Some(0x1004), Some(0x4000_3000), 0x3000),
+        (Some(1), Some(0x2000), Some(0x3000), 0x3000),
+        (Some(1), Some(0x2004), Some(0x4000_3000), 0x3000),
+    ]);
+    assert_eq!(observed.records.iter().filter(|row| row.source == Source::HostWrite && row.physical == 0x3000).count(), 1);
+    assert!(observed.violation.is_none());
+    let mut readback = [0; 4];
+    machine.session.board.read_physical(0x3000, &mut readback).unwrap();
+    assert_eq!(readback, [0xa5, 0x5a, 0, 0]);
 }
 
 #[test]
