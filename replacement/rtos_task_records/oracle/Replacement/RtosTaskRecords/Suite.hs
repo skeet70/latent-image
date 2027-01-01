@@ -19,7 +19,7 @@ import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, isJust, maybeToList)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
@@ -39,16 +39,20 @@ data Policy = RefusePolicy | StockPolicy deriving (Eq, Show)
 -- | Where the owned entries write `C+0x24`: after every C/T write behind a DMB, or where stock does.
 data PublicationOrder = PublishLast | PublishStock deriving (Eq, Show)
 
--- | A staged FFBOOT's whole loader A as the owned role: the entries branch into `stagedBank`, whose bodies count into
+-- | A staged FFBOOT's whole loader as the owned role: the entries branch into `stagedBank`, whose bodies count into
 -- the progress pages.
 data Staged = Staged
   { stagedLoader :: B.ByteString
   , stagedBank :: (Word32, B.ByteString)
   , -- | `+0xc` and its count routines in the staged loader (K7a's link symbols).
     stagedActivate :: [(Word32, Word32)]
+  , -- | Domain B's K7a count routines.
+    stagedTaskBank :: Maybe (Word32, B.ByteString)
   , -- | The scheduler's and dispatcher's bank bodies the staged loader branches into (K9, K10).
     stagedSchedulerBank :: Maybe (Word32, B.ByteString)
   , stagedDispatcherBank :: Maybe (Word32, B.ByteString)
+  , -- | KD4's bodies outside the loader: the entries' mask calls branch into them.
+    stagedInterruptBank :: Maybe (Word32, B.ByteString)
   }
 
 data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, modeStaged :: Maybe Staged }
@@ -451,10 +455,10 @@ check facts domain one observation check' = case check' of
             ([], _) -> Left ("no write to " ++ showHexWord address)
             (first : _, tasks) -> unless (all (> first) tasks) (Left ("a task-table write precedes " ++ showHexWord address))
     Nothing -> Left "no ordered log"
-  PageWordIs offset value -> expectWord pageRegionName (pageBase + recordPageOffset + offset) value
+  PageWordIs offset value -> expectWord pageRegionName (fst (progressPages domain) + recordPageOffset domain + offset) value
   PageBytesAre offset values -> do
     bytes <- readRegion pageRegionName
-    let at = fromIntegral (recordPageOffset + offset)
+    let at = fromIntegral (recordPageOffset domain + offset)
         actual = B.unpack (B.take (length values) (B.drop at bytes))
     unless (actual == values) (Left ("page bytes at " ++ showHexWord offset ++ " are " ++ show actual ++ ", expected " ++ show values))
   TpidrurwIs value -> kernelWord "TPIDRURW" observedTpidrurw value
@@ -486,8 +490,8 @@ check facts domain one observation check' = case check' of
     regionBase "definitions" = definitionBase facts domain
     regionBase "tasks" = taskBase facts domain
     regionBase "map" = creationIdBase facts domain
-    regionBase "progress-pages" = pageBase
-    regionBase "kernel" = kernelBase
+    regionBase "progress-pages" = fst (progressPages domain)
+    regionBase "kernel" = dataAddress domain kernelBase
     regionBase _ = 0
     _unused = (d, t)
 
@@ -759,11 +763,37 @@ cases facts domain =
     exists slot = existsField facts domain slot
     dmb slot = DmbBeforeWrite (exists slot)
 
--- | `helper_progress` through `scheduler_progress`, through the uncached alias; staged bodies write into it.
-pageBase, pageBytes, recordPageOffset :: Word32
-pageBase = 0x40b2_0000
-pageBytes = 0xc00
-recordPageOffset = 0x400
+-- | The domain's counter pages, through the uncached alias; staged bodies write into them.
+progressPages :: Domain -> (Word32, Word32)
+progressPages DomainA = (0x40b2_0000, 0x1000)
+progressPages DomainB = Agg.domainBPages
+
+-- | The record counters' page. Domain B's is per core, and its cases run as core 1.
+recordPageOffset :: Domain -> Word32
+recordPageOffset DomainA = 0x400
+recordPageOffset DomainB = 0x440
+
+-- | Domain B's CP14 identity is core 1's.
+cp14Identity :: Domain -> Maybe Word32
+cp14Identity DomainA = Nothing
+cp14Identity DomainB = Just 0x8003
+
+-- | A domain-A scheduler word's address in `domain`.
+dataAddress :: Domain -> Word32 -> Word32
+dataAddress DomainA address = address
+dataAddress DomainB address = address + 0x8_ffc0
+
+-- | The stock scheduler code a sequence runs.
+data SchedulerCode = SchedulerCode
+  { prepare, insert, trampoline, notify, noSaveEntry, fpexcClear, activation :: (Word32, Word32) }
+
+schedulerCode :: Domain -> SchedulerCode
+schedulerCode DomainA = SchedulerCode
+  { prepare = (0x43f70, 0x2c), insert = (0x43ca4, 0x7c), trampoline = (0x43728, 0x34), notify = (0x44018, 0x2c)
+  , noSaveEntry = (0x43688, 0xa0), fpexcClear = (0x4252c, 0x28), activation = (0x44f2c, 0x1c4) }
+schedulerCode DomainB = SchedulerCode
+  { prepare = (0xd3f2c, 0x2c), insert = (0xd3c60, 0x7c), trampoline = (0xd3728, 0x34), notify = (0xd3fd4, 0x30)
+  , noSaveEntry = (0xd3688, 0xa0), fpexcClear = (0xd252c, 0x28), activation = (0xd4eec, 0x1c4) }
 
 pageRegionName :: String
 pageRegionName = "progress-pages"
@@ -832,11 +862,11 @@ sequences :: Staged -> Facts -> Domain -> [Case]
 sequences staged facts domain =
   [ Case "create-prepare-entry" CreatePrepareEntry (baseRow 30 Create) {rowEntry = taskEntry} Equal
       [ RegisterIs R0 0x2222_2222, ByteIs "tasks" (tfield 30 (taskState t)) 1
-      , WordIs "tasks" (tfield 30 (taskSavedSp t)) (0x0080_0000 + 0x104), WordIs "tasks" (tfield 30 (taskResumePc t)) 0x0004_3728 ]
+      , WordIs "tasks" (tfield 30 (taskSavedSp t)) (0x0080_0000 + 0x104), WordIs "tasks" (tfield 30 (taskResumePc t)) (fst (trampoline (schedulerCode domain))) ]
       [] [] (created 30 ++ schedulerCalls prepareKept 30 ++ dispatcherCalls)
   , Case "create-prepare-select" CreatePrepareSelect (baseRow 33 Create) {rowEntry = taskEntry} Equal
       [ RegisterIs R0 0x2222_2222, ByteIs "tasks" (tfield 33 (taskState t)) 1
-      , WordIs "kernel" selectedTask (taskAddress facts domain 33), WordIs "kernel" runningTask (taskAddress facts domain 33)
+      , WordIs "kernel" (dataAddress domain selectedTask) (taskAddress facts domain 33), WordIs "kernel" (dataAddress domain runningTask) (taskAddress facts domain 33)
       , TpidrurwIs 33, FpexcIs 0 ]
       [] [] (created 33 ++ schedulerCalls prepareSelected 33 ++ dispatcherCalls)
   , Case "reset-activate" ResetActivate (baseRow 31 DeleteReset) Equal [RegisterIs R0 statusNotCreated, ByteIs "tasks" (tfield 31 (taskState t)) 0] [] [] []
@@ -849,11 +879,15 @@ sequences staged facts domain =
     -- One call of `index`'s outcome, and `LAST` naming it, the slot and the row's 0-based priority.
     schedulerCalls index slot = concat
       [ [ PageWordIs (schedulerPage + 0x10 + 4 * index) 1
-        , PageWordIs (schedulerPage + 0x08) (index .|. ((slot - 1) * taskSize t) `shiftL` 5 .|. 4 `shiftL` 18) ]
+        , PageWordIs (schedulerPage + 0x08) (index .|. lastTask slot `shiftL` 5) ]
       | isJust (stagedSchedulerBank staged) ]
+    -- `scheduler_progress::LAST`, and `domain_b_progress::last_task` with its `LAST_VALUE_SHIFT`.
+    lastTask slot
+      | domain == DomainA = ((slot - 1) * taskSize t) .|. 4 `shiftL` 13
+      | otherwise = ((taskAddress facts domain slot .&. 0xf_ffff) `shiftR` 2) .|. 4 `shiftL` 18
     dispatcherCalls = [PageWordIs (dispatcherPage + 0x10 + 4 * firstEntries) 1 | isJust (stagedDispatcherBank staged)]
-    schedulerPage = 0xb00 - recordPageOffset
-    dispatcherPage = 0xa00 - recordPageOffset
+    schedulerPage = (if domain == DomainA then 0xb00 else 0x700) - recordPageOffset domain
+    dispatcherPage = (if domain == DomainA then 0xa00 else 0x800) - recordPageOffset domain
     -- `scheduler_progress` and `dispatch_progress` counter indices.
     (prepareKept, prepareSelected, firstEntries) = (9, 10, 7)
 
@@ -866,7 +900,7 @@ releaseStub = driverBase + 0x08
 taskEntry = driverBase + 0x0c
 driverEntry = driverBase + 0x20
 
--- | Domain A's scheduler words the sequences read: the handler-context word `0x400545a4`, the running domain's
+-- | The scheduler words the sequences read, at domain A's addresses: the handler-context word `0x400545a4`, the running domain's
 -- configuration pointer `0x400545c8` and that configuration, the running task `0x40054760` and the tick at
 -- `0x40054770`. The configuration's queue words point into `queuesBase`.
 kernelBase, kernelBytes, configuration, runningTask, selectedTask, queuesBase, queuesBytes :: Word32
@@ -883,12 +917,16 @@ queuesBytes = 0x100
 -- reads it, with nothing selected.
 kernelWords :: Facts -> Domain -> Op -> [(Word32, Word32)]
 kernelWords facts domain op =
-  [ (0x4005_45a4, 0), (0x4005_45c8, configuration)
-  , (configuration, 1), (configuration + 0x0c, acquireStub), (configuration + 0x10, releaseStub)
-  , (configuration + 0x20, queuesBase), (configuration + 0x24, queuesBase + 0x80), (configuration + 0x2c, if op == CreatePrepareSelect then selectedTask else queuesBase + 0x84)
-  , (configuration + 0x30, queuesBase + 0x88), (configuration + 0x44, taskAddress facts domain 1)
-  , (configuration + 0x48, factsTaskSlots facts), (configuration + 0x7c, 0x0004_3728)
-  , (runningTask + 0x10, 0x1234) ]
+  [ (at 0x4005_45a4, 0), (at 0x4005_45c8, record)
+  , (record, domainClass), (record + 0x0c, acquireStub), (record + 0x10, releaseStub)
+  , (record + 0x20, queuesBase), (record + 0x24, queuesBase + 0x80), (record + 0x2c, if op == CreatePrepareSelect then at selectedTask else queuesBase + 0x84)
+  , (record + 0x30, queuesBase + 0x88), (record + 0x44, taskAddress facts domain 1)
+  , (record + 0x48, factsTaskSlots facts), (record + 0x7c, fst (trampoline (schedulerCode domain)))
+  , (at runningTask + 0x10, 0x1234) ]
+  where
+    at = dataAddress domain
+    record = at configuration
+    domainClass = if domain == DomainA then 1 else 2
 
 queueWords :: [(Word32, Word32)]
 queueWords =
@@ -898,23 +936,20 @@ queueWords =
 -- | The driver for `op` on `row`'s slot, at `driverEntry`.
 driverWords :: Facts -> Domain -> Op -> Row -> [Word32]
 driverWords facts domain op row = encodeDriver driverEntry $ case op of
-  CreatePrepareSelect -> createAndPrepare ++ [Jump noSaveEntry]
+  CreatePrepareSelect -> createAndPrepare ++ [Jump (fst (noSaveEntry code))]
   CreatePrepareEntry ->
-    createAndPrepare ++ load 3 runningTask ++ load 1 task ++ [Word 0xe5831000, Jump 0x0004_3728]
+    createAndPrepare ++ load 3 (dataAddress domain runningTask) ++ load 1 task ++ [Word 0xe5831000, Jump (fst (trampoline code))]
   ResetActivate -> [Word 0xe92d4010] ++ reset ++ activate ++ [Word 0xe8bd8010]
   ResetCreateActivate -> [Word 0xe92d4010] ++ reset ++ load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ activate ++ [Word 0xe8bd8010]
   _ -> []
   where
+    code = schedulerCode domain
     slot = rowSlot row
     task = taskAddress facts domain slot
-    createAndPrepare = load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ load 0 configuration ++ load 1 task ++ [Call 0x0004_3f70]
+    createAndPrepare = load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ load 0 (dataAddress domain configuration) ++ load 1 task ++ [Call (fst (prepare code))]
     reset = load 0 slot ++ [Word 0xe3a01001, Call (deleteAddress domain)]
-    activate = load 0 slot ++ [Call 0x0004_4f2c]
+    activate = load 0 slot ++ [Call (fst (activation code))]
     load register value = [Word (movw register (value .&. 0xffff)), Word (movt register (value `shiftR` 16))]
-
--- | The dispatcher's no-save entry, which runs on through select.
-noSaveEntry :: Word32
-noSaveEntry = 0x0004_3688
 
 data Instruction = Word Word32 | Call Word32 | Jump Word32
 
@@ -939,19 +974,19 @@ comparedRegions one = dataRegions ++ concat [["kernel", "queues"] | sequenceOp (
 -- | The extents a sequence executes beyond the entries: S1 prepare and insert, the trampoline, notify, the dispatcher
 -- from its no-save entry with stock's FPEXC clear, `+0xc` (K7a's in the owned role, with its count routines), the staged
 -- scheduler and dispatcher banks and the driver's functions.
-sequenceFunctions :: Role -> Staged -> Int -> [(Word32, Word32)]
-sequenceFunctions role staged driverBytes =
-  [(0x0004_3f70, 0x2c), (0x0004_3ca4, 0x7c), (0x0004_3728, 0x34), (0x0004_4018, 0x2c), (noSaveEntry, 0xa0), (0x0004_252c, 0x28)]
+sequenceFunctions :: Domain -> Role -> Staged -> Int -> [(Word32, Word32)]
+sequenceFunctions domain role staged driverBytes =
+  map ($ schedulerCode domain) [prepare, insert, trampoline, notify, noSaveEntry, fpexcClear]
     ++ (case role of
-          Stock -> [(0x0004_4f2c, 0x1c4)]
+          Stock -> [activation (schedulerCode domain)]
           Owned -> stagedActivate staged ++ [(address, fromIntegral (B.length bytes)) | (address, bytes) <- sequenceBanks staged])
     ++ [(acquireStub, 8), (releaseStub, 4), (taskEntry, 4), (driverEntry, fromIntegral driverBytes)]
 
 sequenceBanks :: Staged -> [(Word32, B.ByteString)]
-sequenceBanks staged = catMaybes [stagedSchedulerBank staged, stagedDispatcherBank staged]
+sequenceBanks staged = catMaybes [stagedTaskBank staged, stagedSchedulerBank staged, stagedDispatcherBank staged]
 
--- | A case on a staged FFBOOT's loader A. The stock role runs the pinned loader A whole; the owned role runs the
--- staged loader A, its bank body and the progress pages. `symbols` are the K7c link's.
+-- | A case on a staged FFBOOT's loader. The stock role runs the pinned loader whole; the owned role runs the staged
+-- loader, its bank body and the progress pages. `symbols` are the K7c link's.
 stagedCaseFor :: Facts -> Mode -> Domain -> Role -> Image -> Staged -> [(String, Word32, Word32)] -> Case -> CaseSpec
 stagedCaseFor facts mode domain role stockImage staged symbols one =
   CaseSpec
@@ -975,7 +1010,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
           ++ [(Sp, finalSp (caseOp one) row)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
-    , caseCp14Identity = Nothing
+    , caseCp14Identity = cp14Identity domain
     , caseKernel = Just (KernelCase plainLimit stop (Just 0x8000_1234) (Just cpacr) (Just fpexc) [R1, R2, R3, R12, Lr, Cpsr] stacks Nothing Nothing)
     }
   where
@@ -991,6 +1026,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       | sequence' = driverEntry
       | caseOp one == Create = createAddress domain
       | otherwise = deleteAddress domain
+    pages = progressPages domain
     (bankBase, bankBytes) = stagedBank staged
     loader = case role of
       Stock -> imageBytes stockImage
@@ -1001,8 +1037,8 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
           Stock -> []
           Owned ->
             [ mkRegion (RegionId "bank") (GuestAddress (fromIntegral bankBase)) (B.length bankBytes) ReadExecute bankBytes
-            , mkRegion (RegionId pageRegionName) (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite (B.replicate (fromIntegral pageBytes) 0)
-            ] ++ [mkRegion (RegionId ("bank-" ++ show address)) (GuestAddress (fromIntegral address)) (B.length bytes) ReadExecute bytes | (address, bytes) <- sequenceBanks staged]
+            , mkRegion (RegionId pageRegionName) (GuestAddress (fromIntegral (fst pages))) (fromIntegral (snd pages)) ReadWrite (B.replicate (fromIntegral (snd pages)) 0)
+            ] ++ [mkRegion (RegionId ("bank-" ++ show address)) (GuestAddress (fromIntegral address)) (B.length bytes) ReadExecute bytes | (address, bytes) <- maybeToList (stagedInterruptBank staged) ++ sequenceBanks staged]
     initial = initialWords facts domain row
     region name base size = mkRegion (RegionId name) (GuestAddress (fromIntegral base)) (fromIntegral size) ReadWrite (overlay base size initial)
     dataRegions' =
@@ -1021,7 +1057,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       [ region' | sequence'
       , region' <-
           [ mkRegion (RegionId "driver") (GuestAddress (fromIntegral driverBase)) 0x100 ReadExecute driverRegion
-          , mkRegion (RegionId "kernel") (GuestAddress (fromIntegral kernelBase)) (fromIntegral kernelBytes) ReadWrite (overlay kernelBase kernelBytes (kernelWords facts domain (caseOp one)))
+          , mkRegion (RegionId "kernel") (GuestAddress (fromIntegral (dataAddress domain kernelBase))) (fromIntegral kernelBytes) ReadWrite (overlay (dataAddress domain kernelBase) kernelBytes (kernelWords facts domain (caseOp one)))
           , mkRegion (RegionId "queues") (GuestAddress (fromIntegral queuesBase)) (fromIntegral queuesBytes) ReadWrite (overlay queuesBase queuesBytes queueWords)
           ] ++ [mkRegion (RegionId "task-stack") (GuestAddress (fromIntegral (rowStackBase row))) (fromIntegral taskStackBytes) ReadWrite (B.replicate (fromIntegral taskStackBytes) 0) | not (null stacks)]
       ]
@@ -1030,7 +1066,8 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       Stock -> [(createAddress domain, createExtent domain), (deleteAddress domain, deleteExtent domain)]
       Owned -> [(createAddress domain, 4), (deleteAddress domain, 4)]
           ++ [(address, size) | (_, address, size) <- symbols, address >= bankBase, address < bankBase + fromIntegral (B.length bankBytes)]
-    functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions role staged (4 * length driver) | sequence'])
+          ++ [(address, fromIntegral (B.length bytes)) | (address, bytes) <- maybeToList (stagedInterruptBank staged)]
+    functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions domain role staged (4 * length driver) | sequence'])
 
 caseFor :: Facts -> Mode -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec
 caseFor facts mode domain role stockImage ownedImage symbols one = case modeStaged mode of

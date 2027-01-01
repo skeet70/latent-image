@@ -122,15 +122,23 @@ bulkInCeilingBytes = 0x100000
 
 transferLength :: P.Transfer -> Int
 transferLength (P.ControlWrite _ _ _ _ bytes) = length bytes
+transferLength (P.ControlRead _ _ _ count) = count
 transferLength (P.BulkOut _ bytes) = length bytes
 transferLength (P.BulkIn _ count) = count
 
+-- The native provider refuses a larger control read, and Linux does too.
+ownedReadCeilingBytes :: Int
+ownedReadCeilingBytes = 4096
+
 -- The shapes the native provider sends: the twelve-byte vendor control write, bulk
--- OUT of 1..transferCeilingBytes and bulk IN of 1..bulkInCeilingBytes.
+-- OUT of 1..transferCeilingBytes, bulk IN of 1..bulkInCeilingBytes and the owned
+-- firmware's memory, identity and area reads.
 supportedTransfer :: P.Transfer -> Bool
 supportedTransfer packet = case packet of
   P.ControlWrite 0x43 0 0 0 bytes -> length bytes == 12
   P.ControlWrite {} -> False
+  P.ControlRead request value index count ->
+    request `elem` [0x49,0x4d,0x54] && all (\n -> n >= 0 && n <= 0xffff) [value,index] && count >= 1 && count <= ownedReadCeilingBytes
   P.BulkOut _ bytes -> length bytes >= 1 && length bytes <= transferCeilingBytes
   P.BulkIn _ count -> count >= 1 && count <= bulkInCeilingBytes
 
@@ -173,12 +181,13 @@ nativeOutcomeBody :: Int -> Int -> [Word8] -> String
 nativeOutcomeBody result count bytes = show (result,count,P.hexBytes bytes)
 
 -- The native-outcome body of one transfer: status, count and the reply bytes
--- as hex, or their SHA-256 for a bulk IN above transferCeilingBytes.
+-- as hex, or their SHA-256 for a read above transferCeilingBytes.
 nativeOutcomeFor :: P.Transfer -> Int -> Int -> [Word8] -> String
 nativeOutcomeFor packet result count bytes = case packet of
-  P.BulkIn _ n | n > transferCeilingBytes ->
-    show (result,count,"sha256="++P.hexBytes (B.unpack (H.hash (B.pack bytes))))
+  P.BulkIn _ n | n > transferCeilingBytes -> digest
+  P.ControlRead _ _ _ n | n > transferCeilingBytes -> digest
   _ -> nativeOutcomeBody result count bytes
+  where digest = show (result,count,"sha256="++P.hexBytes (B.unpack (H.hash (B.pack bytes))))
 
 -- The tick of a journal line at its widest.
 widestJournalTick :: String
@@ -200,6 +209,7 @@ txJournalBytes packet =
   where
     (count,reply) = case packet of
       P.BulkIn _ n -> (n,replicate n 0)
+      P.ControlRead _ _ _ n -> (n,replicate n 0)
       P.BulkOut _ bytes -> (length bytes,[])
       P.ControlWrite _ _ _ _ bytes -> (length bytes,[])
 
@@ -306,9 +316,14 @@ bounded :: Session -> String -> (Int -> IO a) -> IO a
 bounded = boundedWithin transferTimeoutMs
 
 boundedWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
-boundedWithin budget s label action = stageWithin budget s label (\ms -> providerCall s label ms (action ms))
+boundedWithin budget s label action = stageWithin budget s label $ \ms -> do
+  value <- providerCall s label ms (action ms)
+  returned <- nowNS (sessionClock s)
+  pure (returned,value)
 
-stageWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
+-- The action gives the tick at which its provider call returned. The budget
+-- ends there; journal writes after it count towards the session's deadline.
+stageWithin :: Int -> Session -> String -> (Int -> IO (Word64,a)) -> IO a
 stageWithin budget s label action = do
   unless (budget >= 1 && budget <= transferCeilingMs) (P.reject (label++" budget outside the transfer ceiling"))
   providerAvailable s
@@ -316,9 +331,8 @@ stageWithin budget s label action = do
   note s "stage-intent" label
   before <- nowNS (sessionClock s)
   ms <- remaining (sessionClock s) (sessionDeadline s)
-  value <- action (min ms budget)
-  after <- nowNS (sessionClock s)
-  when (after >= sessionDeadline s || after >= before + fromIntegral budget*1000000) (P.reject (label++" deadline exceeded"))
+  (returned,value) <- action (min ms budget)
+  when (returned >= sessionDeadline s || returned >= before + fromIntegral budget*1000000) (P.reject (label++" deadline exceeded"))
   note s "stage-complete" label
   pure value
 
@@ -329,10 +343,15 @@ tx = txWithin transferTimeoutMs
 -- the bound on the provider call and the native-outcome and provider-trace
 -- lines live here, not in a provider.
 dispatchTransfer :: Session -> P.Transfer -> Int -> IO (Int,[Word8])
-dispatchTransfer s packet ms = do
+dispatchTransfer s packet ms = snd <$> dispatchTimed s packet ms
+
+-- dispatchTransfer with the tick at which the provider returned.
+dispatchTimed :: Session -> P.Transfer -> Int -> IO (Word64,(Int,[Word8]))
+dispatchTimed s packet ms = do
   unless (supportedTransfer packet) (P.reject "unsupported native transfer")
   let label = "dispatch "++show packet
   outcome <- try (providerCall s label ms (usbTransfer (sessionApi s) packet ms))
+  returned <- nowNS (sessionClock s)
   case outcome of
     Left (ProviderFailure result count bytes trace) -> do
       -- Before any journal write, which can fail at the cap: the request may
@@ -349,24 +368,26 @@ dispatchTransfer s packet ms = do
         else P.reject ("native transfer status "++show result++"; partial count="++show count++"; no retry")
     Right (count,bytes) -> do
       when (sessionOutcomes s == EveryOutcome || count /= transferLength packet) (record 0 count bytes)
-      pure (count,bytes)
+      pure (returned,(count,bytes))
   where record result count bytes = note s "native-outcome" (nativeOutcomeFor packet result count bytes)
 
 -- A bulk IN above transferCeilingBytes is a read-bulk chunk, which calls
--- dispatchTransfer directly; through here it is refused before the provider.
+-- dispatchTransfer directly, as an owned-firmware read is; through here both are
+-- refused before the provider.
 txWithin :: Int -> Session -> P.Transfer -> Int -> IO [Word8]
 txWithin budget s packet count = do
   providerAvailable s
   case packet of
     P.ControlWrite _ _ _ _ bytes -> note s "outgoing-before-dispatch" (show packet++";bytes="++P.hexBytes bytes)
     P.BulkOut _ bytes -> note s "outgoing-before-dispatch" (show packet++";bytes="++P.hexBytes bytes)
+    P.ControlRead {} -> P.reject "control read outside the owned-firmware read path"
     P.BulkIn _ n | n > transferCeilingBytes ->
       P.reject ("bulk IN of "++show n++" bytes above "++show transferCeilingBytes++" outside the read-bulk chunk path")
     _ -> pure ()
   (n,bytes) <- stageWithin budget s ("dispatch "++show packet) $ \ms -> do
-    outcome <- dispatchTransfer s packet ms
-    note s "reply-before-deadline-check" (show (fst outcome,P.hexBytes (snd outcome)))
-    pure outcome
+    timed@(_,(received,reply)) <- dispatchTimed s packet ms
+    note s "reply-before-deadline-check" (show (received,P.hexBytes reply))
+    pure timed
   unless (n == count) (P.reject "short/partial/oversized transfer; no retry")
   case packet of
     P.BulkIn _ _ -> unless (length bytes == count) (P.reject "read count/bytes mismatch")

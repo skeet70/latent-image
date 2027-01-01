@@ -1,0 +1,272 @@
+# What may name a place where an image puts code over traps. A stage refuses everything else.
+# Sites from start to end, exclusive; what they name: an address or any; the reason. A pointer that nothing uses any more is
+# listed for itself. A row for `linked` is for a value anywhere in our own links, whose code moves with every build.
+# start	end	names	reason
+linked	linked	0x456a0	an offset in the recording state
+linked	linked	0x45694	an offset in the recording state
+linked	linked	0x45688	an offset in the recording state
+linked	linked	0x48cc8	an offset in the recording state
+linked	linked	0x459e4	an offset in the recording state
+linked	linked	0x48d3c	an offset in the recording state
+linked	linked	0x12e13d0	a table in the data of the owned Root
+linked	linked	0xf40154	a table of 16-bit numbers
+0x78211c	0x782120	0xfa0254	text
+0x7a6908	0x7a690c	0xf40000	a value for the register named before it
+0x7a6920	0x7a6924	0xf40000	a value for the register named before it
+0x7a7940	0x7a7944	0xf35000	a value for the register named before it
+0x7a80b8	0x7a80bc	0xf080f0	a value for the register named before it
+0x7aaab8	0x7aaabc	0xfa0000	a value for the register named before it
+0x7ba0b8	0x7ba0bc	0xf400f0	a value for the register named before it
+0x7c8e70	0x7c8e74	0x12a0000	an offset in the list of the internal memory's blocks
+0x7c8e7c	0x7c8e80	0x12c0000	an offset in the list of the internal memory's blocks
+0x7c8e88	0x7c8e8c	0x12e0000	an offset in the list of the internal memory's blocks
+0x7cf25c	0x7cf260	0x6d3790	stock's step table of task 34, which nothing reads any more
+0x7cf268	0x7cf26c	0x6d377c	stock's step table of task 34, which nothing reads any more
+0x7cf274	0x7cf278	0x6d3768	stock's step table of task 34, which nothing reads any more
+0x7cf280	0x7cf284	0x6d3754	stock's step table of task 34, which nothing reads any more
+0x7cf28c	0x7cf290	0x6d3740	stock's step table of task 34, which nothing reads any more
+0x7cf298	0x7cf29c	0x6d372c	stock's step table of task 34, which nothing reads any more
+0x7cf2a4	0x7cf2a8	0x6d3718	stock's step table of task 34, which nothing reads any more
+0x7cf2b0	0x7cf2b4	0x6d3704	stock's step table of task 34, which nothing reads any more
+0x7cf2bc	0x7cf2c0	0x6d36f0	stock's step table of task 34, which nothing reads any more
+0x7cf2c8	0x7cf2cc	0x6d36dc	stock's step table of task 34, which nothing reads any more
+0x7cf2d4	0x7cf2d8	0x6d36c8	stock's step table of task 34, which nothing reads any more
+0x7cf2e0	0x7cf2e4	0x6d36b4	stock's step table of task 34, which nothing reads any more
+0x7cf2ec	0x7cf2f0	0x6d36a0	stock's step table of task 34, which nothing reads any more
+0x7cf2f8	0x7cf2fc	0x6d368c	stock's step table of task 34, which nothing reads any more
+0x7cf304	0x7cf308	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf310	0x7cf314	0x6d3954	stock's step table of task 34, which nothing reads any more
+0x7cf31c	0x7cf320	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf328	0x7cf32c	0x6d4700	stock's step table of task 34, which nothing reads any more
+0x7cf33c	0x7cf340	0x6d3940	stock's step table of task 34, which nothing reads any more
+0x7cf348	0x7cf34c	0x6d3a2c	stock's step table of task 34, which nothing reads any more
+0x7cf360	0x7cf364	0x6d3a84	stock's step table of task 34, which nothing reads any more
+0x7cf36c	0x7cf370	0x6d3a40	stock's step table of task 34, which nothing reads any more
+0x7cf378	0x7cf37c	0x6d3a18	stock's step table of task 34, which nothing reads any more
+0x7cf384	0x7cf388	0x6d392c	stock's step table of task 34, which nothing reads any more
+0x7cf390	0x7cf394	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf39c	0x7cf3a0	0x6d3954	stock's step table of task 34, which nothing reads any more
+0x7cf3a8	0x7cf3ac	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3b4	0x7cf3b8	0x6d4700	stock's step table of task 34, which nothing reads any more
+0x7cf3c0	0x7cf3c4	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3cc	0x7cf3d0	0x6d467c	stock's step table of task 34, which nothing reads any more
+0x7cf3d8	0x7cf3dc	0x6d38e8	stock's step table of task 34, which nothing reads any more
+0x7cf3e4	0x7cf3e8	0x6d3c50	stock's step table of task 34, which nothing reads any more
+0x7cf438	0x7cf43c	0x6d399c	stock's step table of task 34, which nothing reads any more
+0x7cf444	0x7cf448	0x6d3904	stock's step table of task 34, which nothing reads any more
+0x7cf450	0x7cf454	0x6d37a4	stock's step table of task 34, which nothing reads any more
+0x7cf45c	0x7cf460	0x6d37b8	stock's step table of task 34, which nothing reads any more
+0x7cf468	0x7cf46c	0x6d3918	stock's step table of task 34, which nothing reads any more
+0x7cf480	0x7cf484	0x6d39dc	stock's step table of task 34, which nothing reads any more
+0x7cf8e8	0x7cf8ec	0x12e0010	a table of 16-bit numbers
+0x7cf904	0x7cf908	0xfa0010	a table of 16-bit numbers
+0x7d4aa8	0x7d4aac	0xf3f6f0	packed data
+0x7d54b4	0x7d54b8	0xf9ff74	a table of signed 16-bit numbers
+0x7d5cd4	0x7d5cd8	0x12d0098	a table of signed 16-bit numbers
+0x7d9d4c	0x7d9d50	0xfa0044	a table of signed 16-bit numbers
+0x7db1f8	0x7db1fc	0x12c10b8	a table of signed 16-bit numbers
+0x7dd31c	0x7dd320	0xf3ecf4	packed data
+0x7dd77c	0x7dd780	0x12a0e5c	a table of signed 16-bit numbers
+0x7ddcac	0x7ddcb0	0x12a0234	a table of signed 16-bit numbers
+0x7df418	0x7df41c	0xd58b0	a table of signed 16-bit numbers
+0x7e7d38	0x7e7d3c	0xf3ecf4	packed data
+0x7e8198	0x7e819c	0x12ab878	a table of signed 16-bit numbers
+0x7e86c8	0x7e86cc	0x12aac50	a table of signed 16-bit numbers
+0x7ea308	0x7ea30c	0xf6bd48	a table of signed 16-bit numbers
+0x803068	0x80306c	0x12b003c	a table of signed 16-bit numbers
+0x80ddf4	0x80ddf8	0xf40e54	packed data
+0x80fad4	0x80fad8	0x12d0638	a table of signed 16-bit numbers
+0x810c3c	0x810c40	0x12b00ac	a table of 16-bit numbers
+0x811f7c	0x811f80	0x12b0010	a table of signed 16-bit numbers
+0x8125ec	0x8125f0	0x12d00ac	a table of signed 16-bit numbers
+0x812758	0x81275c	0x12b0024	a table of signed 16-bit numbers
+0x812a1c	0x812a20	0x12d0028	a table of signed 16-bit numbers
+0x813084	0x813088	0x12c012c	a table of 16-bit numbers
+0x8167c0	0x8167c4	0xfa00f0	a table of 16-bit numbers
+0x816a88	0x816a8c	0x12c012c	a table of 16-bit numbers
+0x816b0c	0x816b10	0x12c012c	a table of 16-bit numbers
+0x816b9c	0x816ba0	0x12c0054	a table of signed 16-bit numbers
+0x819c18	0x819c1c	0x12a0100	a table of 16-bit numbers
+0x819c20	0x819c24	0x12d010c	a table of 16-bit numbers
+0x821c28	0x821c2c	0x12ac0d4	a table of bytes
+0x825210	0x825214	0x12a72a4	a table of bytes
+0x825878	0x82587c	0x12c010c	a table of 16-bit numbers
+0x825c38	0x825c3c	0x12c010c	a table of 16-bit numbers
+0x825ff8	0x825ffc	0x12c010c	a table of 16-bit numbers
+0x8263b8	0x8263bc	0x12c010c	a table of 16-bit numbers
+0x826778	0x82677c	0x12c010c	a table of 16-bit numbers
+0x83202c	0x832030	0x12bc8d8	a table of bytes
+0x85840c	0x858410	0x12e109c	a table of bytes
+0xaec9e8	0xaec9ec	0xf40114	a table of 16-bit numbers
+0xaeca24	0xaeca28	0x12c014c	a table of 16-bit numbers
+0xaef5dc	0xaef5e0	0x64c5e4	the way back of the kernel's branch at 0x64c5e0
+0xaf047c	0xaf0480	0x64c5e0	the kernel's row for its branch at 0x64c5e0
+0xaf09c4	0xaf09c8	0x64c5e0	the kernel's row for its branch at 0x64c5e0
+0xbf4684	0xbf4688	0x12e8480	upper half of the double 1000000.0
+0xd5f3a8	0xd5f3ac	0x12cdffc	a table of 16-bit numbers
+0xd63ea4	0xd63ea8	0x12d26fc	a table of 16-bit numbers
+0xd69358	0xd6935c	0xfa00f8	a table of 16-bit numbers
+0xd695ac	0xd695b0	0x12d4200	a table of 16-bit numbers
+0xdad714	0xdad718	0x657270	the text "pre"
+0xe3a344	0xe3a348	0x12c012c	a table of 16-bit numbers
+0xe3aa54	0xe3aa58	0x12d012c	a table of 16-bit numbers
+0xe3af14	0xe3af18	0x12d012c	a table of 16-bit numbers
+0xe3c7a8	0xe3c7ac	0x12d012c	a table of 16-bit numbers
+0xe3d058	0xe3d05c	0x12c012c	a table of 16-bit numbers
+0xe3dd74	0xe3dd78	0x12c0104	a table of 16-bit numbers
+0xe3dd80	0xe3dd84	0x12e0104	a table of 16-bit numbers
+0xe3e148	0xe3e14c	0x12d012c	a table of 16-bit numbers
+0xe3f978	0xe3f97c	0x12a0108	a table of 16-bit numbers
+0xe3f980	0xe3f984	0x12d012c	a table of 16-bit numbers
+0xe3fe24	0xe3fe28	0x12b012c	a table of 16-bit numbers
+0xe5cc8c	0xe5cc90	0xd8b70	an offset from the record that the code reads through its base register
+0xe5da34	0xe5da38	0xd8b70	an offset from the record that the code reads through its base register
+0xe5e464	0xe5e468	0xd8b70	an offset from the record that the code reads through its base register
+0xe5eb5c	0xe5eb60	0xd8b70	an offset from the record that the code reads through its base register
+0xe5ebe8	0xe5ebec	0xd8b74	an offset from the record that the code reads through its base register
+0xe5ec04	0xe5ec08	0xd8b78	an offset from the record that the code reads through its base register
+0xe5ec1c	0xe5ec20	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec3c	0xe5ec40	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec68	0xe5ec6c	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec90	0xe5ec94	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ecbc	0xe5ecc0	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ece0	0xe5ece4	0xd8ba4	an offset from the record that the code reads through its base register
+0xe5ecf8	0xe5ecfc	0xd8ba0	an offset from the record that the code reads through its base register
+0xe5ed10	0xe5ed14	0xd8bac	an offset from the record that the code reads through its base register
+0xe5ed24	0xe5ed28	0xd8bb0	an offset from the record that the code reads through its base register
+0xe5ed38	0xe5ed3c	0xd8bb4	an offset from the record that the code reads through its base register
+0xe5ed4c	0xe5ed50	0xd8ba8	an offset from the record that the code reads through its base register
+0xe5ed74	0xe5ed78	0xd8b80	an offset from the record that the code reads through its base register
+0xe5ed8c	0xe5ed90	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5eda8	0xe5edac	0xd8b88	an offset from the record that the code reads through its base register
+0xe5edc0	0xe5edc4	0xd8b84	an offset from the record that the code reads through its base register
+0xe5edd8	0xe5eddc	0xd8b90	an offset from the record that the code reads through its base register
+0xe5edf0	0xe5edf4	0xd8b8c	an offset from the record that the code reads through its base register
+0xe5ee0c	0xe5ee10	0xd8b98	an offset from the record that the code reads through its base register
+0xe5ee28	0xe5ee2c	0xd8b94	an offset from the record that the code reads through its base register
+0xe5ee44	0xe5ee48	0xd8bbc	an offset from the record that the code reads through its base register
+0xe5ee58	0xe5ee5c	0xd8bb8	an offset from the record that the code reads through its base register
+0xe5ee84	0xe5ee88	0xd8bdc	an offset from the record that the code reads through its base register
+0xe5ee98	0xe5ee9c	0xd8bd8	an offset from the record that the code reads through its base register
+0xe5eeac	0xe5eeb0	0xd8bd4	an offset from the record that the code reads through its base register
+0xe5eec0	0xe5eec4	0xd8bd0	an offset from the record that the code reads through its base register
+0xe5eed4	0xe5eed8	0xd8bcc	an offset from the record that the code reads through its base register
+0xe5eee8	0xe5eeec	0xd8bc8	an offset from the record that the code reads through its base register
+0xe5eefc	0xe5ef00	0xd8bc4	an offset from the record that the code reads through its base register
+0xe5ef10	0xe5ef14	0xd8bc0	an offset from the record that the code reads through its base register
+0xe5ef28	0xe5ef2c	0xd8be0	an offset from the record that the code reads through its base register
+0xe5ef40	0xe5ef44	0xd8be8	an offset from the record that the code reads through its base register
+0xe5ef58	0xe5ef5c	0xd8be4	an offset from the record that the code reads through its base register
+0xe5ef70	0xe5ef74	0xd8bf4	an offset from the record that the code reads through its base register
+0xe5ef84	0xe5ef88	0xd8bf0	an offset from the record that the code reads through its base register
+0xe5ef98	0xe5ef9c	0xd8bec	an offset from the record that the code reads through its base register
+0xe5efb0	0xe5efb4	0xd8bfc	an offset from the record that the code reads through its base register
+0xe5efc8	0xe5efcc	0xd8bf8	an offset from the record that the code reads through its base register
+0xe5f00c	0xe5f010	0xd8b70	an offset from the record that the code reads through its base register
+0xe5f058	0xe5f05c	0xd8b80	an offset from the record that the code reads through its base register
+0xe5f060	0xe5f064	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5f0d8	0xe5f0dc	0xd8b80	an offset from the record that the code reads through its base register
+0xe5f0e0	0xe5f0e4	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5f69c	0xe5f6a0	0xd8b70	an offset from the record that the code reads through its base register
+0xece4f8	0xece4fc	0x12c012c	a table of 16-bit numbers
+0xece500	0xece504	0x12c012c	a table of 16-bit numbers
+0xf10f88	0xf10f8c	0x12e0100	a table of 16-bit numbers
+0xf12018	0xf1201c	0x12d012c	a table of 16-bit numbers
+0xf126a0	0xf126a4	0x12d0100	a table of 16-bit numbers
+0xf1277c	0xf128f8	any	action table of state machine 12: only the dispatcher at 0xefca6c reads it, and nothing enters that
+0xf130a8	0xf130ac	0x12c012c	a table of 16-bit numbers
+0xf13c14	0xf13c18	0x12d012c	a table of 16-bit numbers
+0xf14180	0xf14184	0x12c0100	a table of 16-bit numbers
+0xf14194	0xf14198	0x12c0100	a table of 16-bit numbers
+0xf141a4	0xf141a8	0x12c0100	a table of 16-bit numbers
+0xf141b8	0xf141bc	0x12c0100	a table of 16-bit numbers
+0xf56340	0xf56344	0x12c0128	a table of 16-bit numbers
+0xf57ec8	0xf57ecc	0xf400f0	a table of 16-bit numbers
+0xf7e4d4	0xf7e4d8	0x12d7570	text
+0xf7e574	0xf7e578	0x12d7610	text
+0xf7e5c4	0xf7e5c8	0x12d7660	text
+0xf7e5ec	0xf7e5f0	0x12d7688	text
+0xf89618	0xf8961c	0x456a8	an offset in the recording state
+0xf92ad0	0xf92ad4	0x459e4	an offset in the recording state
+0xf9513c	0xf95140	0x48d3c	an offset in the recording state
+0xf951b8	0xf951bc	0x48d3c	an offset in the recording state
+0xf9578c	0xf95790	0x45978	an offset in the recording state
+0xf95794	0xf95798	0x4597c	an offset in the recording state
+0xf957c4	0xf957c8	0x45980	an offset in the recording state
+0xfa4a84	0xfa4a88	0x456a0	an offset in the recording state
+0xfa4a90	0xfa4a94	0x456a4	an offset in the recording state
+0xfa4a9c	0xfa4aa0	0x456a8	an offset in the recording state
+0xfa4ab4	0xfa4ab8	0x459e4	an offset in the recording state
+0xfa4acc	0xfa4ad0	0x45694	an offset in the recording state
+0xfa4ad8	0xfa4adc	0x45698	an offset in the recording state
+0xfa544c	0xfa5450	0x45688	an offset in the recording state
+0xfa545c	0xfa5460	0x4568c	an offset in the recording state
+0xfa546c	0xfa5470	0x45690	an offset in the recording state
+0xfa5714	0xfa5718	0x456a4	an offset in the recording state
+0xfb60d4	0xfb60d8	0xd5580	a table of bytes
+0x101e2d8	0x101e2dc	0x12d012c	a table of 16-bit numbers
+0x101f070	0x101f074	0x12e18a0	a table of 16-bit numbers
+0x101f21c	0x101f220	0x12e1e4c	a table of 16-bit numbers
+0x101f3b8	0x101f3bc	0xfa23b0	a table of 16-bit numbers
+0x1020f14	0x1020f18	0x12a7740	a table of 16-bit numbers
+0x102114c	0x1021150	0x12a7d78	a table of 16-bit numbers
+0x1021150	0x1021154	0x12e7d80	a table of 16-bit numbers
+0x1021370	0x1021374	0xf28364	a table of 16-bit numbers
+0x1061f78	0x1061f7c	0x12a7c28	a table of bytes
+0x1065b70	0x1065b74	0xf40154	a table of 16-bit numbers
+0x106fb30	0x106fb34	0x12b012c	a table of 16-bit numbers
+0x106fd24	0x106fd28	0xf400f4	a table of 16-bit numbers
+0x1087360	0x1087364	0x12c9b64	a table of 16-bit numbers
+0x1091134	0x1091138	0xf9eff4	a table of bytes
+0x1091c58	0x1091c5c	0x12d7cb0	a table of bytes
+0x1092148	0x109214c	0x12d6988	a table of bytes
+0x1093530	0x1093534	0x12a05f8	a table of bytes
+0x1093a04	0x1093a08	0x12d7dc0	a table of bytes
+0x10998ec	0x10998f0	0x12d252c	a table of bytes
+0x1099f10	0x1099f14	0x12ea128	a table of bytes
+0x109b440	0x109b444	0x12d78d8	a table of bytes
+0x109cecc	0x109ced0	0x12d1e34	a table of bytes
+0x109db34	0x109db38	0x12e5b30	a table of bytes
+0x109e758	0x109e75c	0xf9eefc	a table of bytes
+0x109f07c	0x109f080	0x12b0490	a table of bytes
+0x109fe14	0x109fe18	0xfa0da8	a table of bytes
+0x10a0404	0x10a0408	0x12e9fec	a table of bytes
+0x10a0794	0x10a0798	0x12e3bd8	a table of bytes
+0x10a0b78	0x10a0b7c	0xfa0f74	a table of bytes
+0x10a0f30	0x10a0f34	0x12a1348	a table of bytes
+0x10a12c8	0x10a12cc	0xf2a250	a table of bytes
+0x10a162c	0x10a1630	0xf30b00	a table of bytes
+0x10a1bd8	0x10a1bdc	0x12a0010	a table of bytes
+0x10a284c	0x10a2850	0x12a1008	a table of bytes
+0x10a2e14	0x10a2e18	0xf9fa34	a table of bytes
+0x10a3034	0x10a3038	0x12a14b0	a table of bytes
+0x10a3058	0x10a305c	0xf64440	a table of bytes
+0x10a3154	0x10a3158	0xf3eaec	a table of bytes
+0x10a5390	0x10a5394	0x12a677c	a table of bytes
+0x10a5708	0x10a570c	0x12a4354	a table of bytes
+0x10a5bc4	0x10a5bc8	0x12a68a0	a table of bytes
+0x10a5d88	0x10a5d8c	0xf2a128	a table of bytes
+0x10a5e58	0x10a5e5c	0x12ea230	a table of bytes
+0x10a62f8	0x10a62fc	0x12a6bf0	a table of bytes
+0x10a63a4	0x10a63a8	0x12d5c98	a table of bytes
+0x10a66f4	0x10a66f8	0x12e6eb0	a table of bytes
+0x10b2b40	0x10b2b44	0x49944	a table of bytes
+0x110e774	0x110e778	0xf40200	a table of 16-bit numbers
+0x1160578	0x116057c	0x12e2998	a table of bytes
+0x1183c48	0x1183c4c	0xfa00f0	a table of 16-bit numbers
+0x11843a0	0x11843a4	0xf400ec	a table of 16-bit numbers
+0x1184c74	0x1184c78	0xf400ec	a table of 16-bit numbers
+0x1184dac	0x1184db0	0x12c0124	a table of 16-bit numbers
+0x121975c	0x1219760	0x12a010c	a table of 16-bit numbers
+0x1219768	0x121976c	0x12a010c	a table of 16-bit numbers
+0x12197a0	0x12197a4	0x12b012c	a table of 16-bit numbers
+0x12197c4	0x12197c8	0x12e0100	a table of 16-bit numbers
+0x1245a98	0x1245a9c	0x12e03d0	a table of 16-bit numbers
+0x125eb68	0x125eb6c	0x12e2fa0	a table of bytes
+0x125eca8	0x125ecac	0x12e28e0	a table of bytes
+0x1265bb8	0x1265bbc	0x12a5fc4	a table of bytes
+0x1266208	0x126620c	0x12e6a1c	a table of bytes
+0x126c0b8	0x126c0bc	0x12ac4c4	a table of bytes
+0x1444c74	0x1444c78	0x12c026c	a table of 16-bit numbers
+0x144552c	0x1445530	0xfa0100	a table of 16-bit numbers
+0x1445e1c	0x1445e20	0x12d0128	a table of 16-bit numbers

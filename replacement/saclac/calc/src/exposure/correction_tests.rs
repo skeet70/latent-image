@@ -177,7 +177,7 @@ fn the_next_exposure_raises_the_carried_tables_by_its_start_above_the_saved_star
 #[test]
 fn carrying_records_rebuild_treatments_and_name_the_snapshot_subjects_when_adjusting() {
     let mut world = carrying_world();
-    world.set(&group_00::AT_005D, 1);
+    world.set(&group_00::FACE_DETECTION, 1);
     world.header(SharedHeaderByte::At31, 1);
     world.header(SharedHeaderByte::At47, 1);
     let mut context = context();

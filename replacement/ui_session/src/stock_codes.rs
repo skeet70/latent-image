@@ -11,7 +11,9 @@ pub struct StockCode(pub u32);
 const REPEATED: u32 = 0x40;
 const RELEASED: u32 = 0x80;
 const MENU_OK: u32 = 0x01;
+const RIGHT: u32 = 0x05;
 const PLAY: u32 = 0x0b;
+const SUB_DIAL: u32 = 0x2b;
 
 fn key(code: u32) -> Option<Key> {
     Some(match code {
@@ -19,11 +21,11 @@ fn key(code: u32) -> Option<Key> {
         0x02 => Key::Up,
         0x03 => Key::Down,
         0x04 => Key::Left,
-        0x05 => Key::Right,
+        RIGHT => Key::Right,
         0x09 => Key::DispBack,
         PLAY => Key::Play,
         0x28 => Key::Fn,
-        0x2b => Key::SubDial,
+        SUB_DIAL => Key::SubDial,
         0x32 => Key::Q,
         0x34 => Key::Movie,
         _ => return None,
@@ -33,11 +35,15 @@ fn key(code: u32) -> Option<Key> {
 impl StockCode {
     pub const PLAY_PRESSED: Self = Self(PLAY);
     pub const PLAY_RELEASED: Self = Self(PLAY | RELEASED);
+    pub const RIGHT_PRESSED: Self = Self(RIGHT);
+    pub const RIGHT_RELEASED: Self = Self(RIGHT | RELEASED);
+    pub const SUB_DIAL_PUSHED: Self = Self(SUB_DIAL);
+    pub const SUB_DIAL_RELEASED: Self = Self(SUB_DIAL | RELEASED);
     pub const MENU_PRESSED: Self = Self(MENU_OK);
     pub const MENU_RELEASED: Self = Self(MENU_OK | RELEASED);
 
     /// One step of a dial.
-    pub const fn step(dial: Dial, direction: Direction) -> Self {
+    const fn step(dial: Dial, direction: Direction) -> Self {
         Self(match (dial, direction) {
             (Dial::Main, Direction::Right) => 0x1d,
             (Dial::Main, Direction::Left) => 0x1e,

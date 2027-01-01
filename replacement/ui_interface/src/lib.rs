@@ -3,22 +3,29 @@
 #![no_std]
 
 mod application;
+mod bank;
 mod body;
 mod message;
+mod player;
+mod shared;
 
 use core::ptr::read_volatile;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use body::Xm1;
 use input::InputEvent;
 use message::{Message, CHANGED, INTERFACE_TASK};
 use ui_session::{Session, StockCode};
 
-const FOREVER: u32 = u32::MAX;
 const TICK_MS: u32 = 10;
 const TIMED_OUT: i32 = -50;
 
 unsafe extern "C" {
     fn xm1_stock_receive(queue: u32, message: *mut Message, milliseconds: u32) -> i32;
     fn xm1_stock_sleep(milliseconds: u32);
+    /// Where the display's task goes for a frame, and the application task for its next message.
+    static xm1_ui_frame_step: AtomicPtr<()>;
+    static xm1_ui_application_step: AtomicPtr<()>;
+    fn xm1_ui_frame_entry();
 }
 
 struct Interface {
@@ -48,7 +55,7 @@ impl Interface {
         if self.session.holds_display(now) {
             TICK_MS
         } else {
-            self.session.next_refresh(&self.body, now).map_or(FOREVER, |ticks| ticks.max(1) * TICK_MS)
+            self.session.next_refresh(now).max(1) * TICK_MS
         }
     }
 }
@@ -60,6 +67,11 @@ extern "C" fn xm1_ui_receive(queue: u32, message: *mut Message, _forever: u32) -
     debug_assert!(queue == u32::from(INTERFACE_TASK));
     // SAFETY: the interface task alone calls this.
     let interface = unsafe { &mut *(&raw mut INTERFACE) };
+    // SAFETY: this task's own code lies in the place that is closed at the start, so the place is open.
+    unsafe {
+        xm1_ui_frame_step.store(xm1_ui_frame_entry as *mut (), Ordering::Release);
+        xm1_ui_application_step.store(application::xm1_ui_application_receive as *mut (), Ordering::Release);
+    }
     loop {
         interface.step();
         let result = unsafe { xm1_stock_receive(queue, message, interface.wait_ms()) };

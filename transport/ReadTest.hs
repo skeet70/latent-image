@@ -230,7 +230,7 @@ main = do
   let outgoing = concatMap (\p -> case p of
         P.ControlWrite _ _ _ _ bytes -> [(12::Int,bytes)]
         P.BulkOut _ bytes -> [(readRequestBytes,bytes)]
-        P.BulkIn _ _ -> []) packets
+        _ -> []) packets
       requests = [bytes | P.BulkOut _ bytes <- packets]
   check "every emitted frame has its declared length" (all (\(n,bytes) -> length bytes == n) outgoing)
   check "one request frame per window" (length requests == length syntheticWindows)

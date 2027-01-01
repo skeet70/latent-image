@@ -14,9 +14,10 @@ use fujimod_emulator::{
     session::{Session, preparation},
 };
 use fujimod_emulator_cpu::arm::Coprocessor;
+use fujimod_emulator_devices::parts::pins::Pin;
 use crate::adapters::Xm1Adapters;
 use crate::sd_host;
-use crate::second_filter::{self, Scenario};
+use crate::second_filter::{self, OwnedSites, Scenario};
 use fujimod_emulator_exr2_plan::{Adapter, MemoryChoices, Model, Plan, Resources};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -95,6 +96,25 @@ pub struct RunDocument {
     pub provenance: Provenance,
     #[serde(default)]
     second_filter_scenario: Option<Scenario>,
+    /// Where owned code makes the scenario's filter store and START, beside stock's addresses.
+    #[serde(default)]
+    second_filter_stores: Vec<Address>,
+    #[serde(default)]
+    second_filter_starts: Vec<Address>,
+    /// Ticks from the face search's START to its completion without a face. Without it a search never ends.
+    #[serde(default)]
+    face_search_ticks: Option<u64>,
+    /// Ticks one turn of a picture takes in the block at `0xfff6f000`. Without it the block is absent.
+    #[serde(default)]
+    image_turn_ticks: Option<u64>,
+    /// The input of the sensor's supply pin, which stock reads at `0x1003020`, follows the driven level: an assumption from this
+    /// use, which no camera has shown. With it stock switches the sensor off for playback, and a half press in SR+ hangs
+    /// in the emulator. Without it the input reads 0, and stock switches the sensor on again at each start.
+    #[serde(default)]
+    sensor_supply_reads_back: bool,
+    /// A lens that answers on the lens port. Without it the port has the plan's own model.
+    #[serde(default)]
+    x_mount_lens: Option<crate::x_mount::Options>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -153,6 +173,10 @@ pub fn nand_base(document:&RunDocument,update:&ValidatedUpdate)->Result<NandBase
 /// (E-BOOTROM-DISCRIMINATOR-150, E-STRAP-READ-150). The end is the last observed read rounded up
 /// to the period; beyond it is unmeasured.
 pub const BOOT_ROM_DECODE_BYTES: u64 = 0x10_4000;
+
+const SENSOR_SUPPLY: Pin = Pin { port: 5, pin: 7 };
+/// Page of the H.264 engine's registers.
+const VIDEO_ENGINE: u64 = 0xfff6_0000;
 
 /// CP14 identities of cores 0 and 1 in each model a receipt can come from: the catalog's, and the
 /// camera's (`E-RAM-PUSH-INSTALL-150`), which `open` configures.
@@ -268,7 +292,8 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     }
     let RunExecution { mode: RunExecutionMode::Strict, engine, .. } = document.execution;
     let (resolved, graph) = graph(document)?;
-    let plan = Plan::parse(document.devices.get().as_bytes())?;
+    let mut plan = Plan::parse(document.devices.get().as_bytes())?;
+    let source = document.x_mount_lens.as_ref().map(|lens| lens.connect(&mut plan)).transpose()?.flatten();
     plan.validate_reset_outputs(&graph.processors.iter().map(|p| p.released).collect::<Vec<_>>())?;
     plan.validate_memory_outputs(
         &graph
@@ -296,13 +321,27 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         RunEngine::Hypervisor => factory::Engine::Hypervisor,
     };
     let mut nodes = built.node_ids;
-    let mut bus = Bus::from_graph(Mode::Strict, built.graph)?;
-    if let Some((name, id)) = second_filter::register(&mut bus, document.second_filter_scenario)? {
+    let mut devices = built.graph;
+    let addresses = |list: &[Address]| list.iter().map(|address| address.0).collect();
+    let owned = OwnedSites { stores: addresses(&document.second_filter_stores), starts: addresses(&document.second_filter_starts) };
+    let seen = document.x_mount_lens.as_ref().map(|lens| lens.seen(&built.resources)).transpose()?.flatten();
+    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario, owned, seen)? {
         if nodes.insert(name.into(), id).is_some() {
             return Err(format!("run document uses reserved node name {name}"));
         }
     }
+    crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
+    crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
+    crate::x_mount::install(&mut devices, &mut nodes, document.x_mount_lens.as_ref(), source.as_ref(), &document.gpio.0, &built.resources, &built.core_interrupts)?;
+    let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
+    // The catalog's peripheral list for this chip lacks the page.
+    if nodes.contains_key("video_encoder") {
+        for core in 0..2 { board.map_mmio(core, VIDEO_ENGINE, 0x1000, VIDEO_ENGINE)?; }
+    }
+    if document.image_turn_ticks.is_some() {
+        for core in 0..2 { board.map_mmio(core, crate::image_turn::BASE, crate::image_turn::PAGE, crate::image_turn::BASE)?; }
+    }
     for controller in built.core_interrupts {
         board.configure_core_interrupts(controller.core, controller.device, Box::new(controller.inputs))?;
     }
@@ -331,6 +370,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         let old = cpu.coprocessor(register, None)?;
         cpu.coprocessor(register, Some(old | write.set_bits))?;
     }
+    if document.sensor_supply_reads_back { built.resources.pads(&document.gpio.0)?.feed_back(SENSOR_SUPPLY)?; }
     Ok(Session {
         definition: serde_json::Value::Null,
         board,
@@ -346,11 +386,14 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fujimod_emulator_devices::{Device, exr2::gpio::Gpio};
 
-    fn session(rom: &[u8]) -> Session {
+    fn session(rom: &[u8]) -> Session { session_of(include_bytes!("../data/xm1-150.json"), rom) }
+
+    fn session_of(document: &[u8], rom: &[u8]) -> Session {
         fujimod_emulator_exr2_board::register_board_builder();
         fujimod_emulator_models::register();
-        let document = RunDocument::parse(include_bytes!("../data/xm1-150.json")).unwrap();
+        let document = RunDocument::parse(document).unwrap();
         let update = ValidatedUpdate(vec![0xff; document.update_flash_offset + 2048]);
         open(&document, &update, rom).unwrap()
     }
@@ -380,6 +423,25 @@ mod tests {
             assert!(session.board.read_memory(core, end, &mut [0; 4]).is_err(), "core {core}");
         }
         assert!(session.board.read_physical(end, &mut [0; 4]).is_err());
+    }
+
+    #[test]
+    fn the_sensor_supply_reads_back_as_it_is_driven() {
+        const PORT: u64 = 0xfff8_9140;
+        let mut plain: serde_json::Value = serde_json::from_slice(include_bytes!("../data/xm1-150.json")).unwrap();
+        let mut reads = |follows: bool| {
+            plain["sensor_supply_reads_back"] = follows.into();
+            let mut session = session_of(&serde_json::to_vec(&plain).unwrap(), &[0; 0x4000]);
+            let node = session.node("serial_gpio").unwrap();
+            [0x0080_0080, 0x0080_0000].map(|written| {
+                let input = session.board.device_input::<Gpio, _>(node, |gpio, cx| {
+                    gpio.write(cx, PORT, 4, written);
+                    Ok(gpio.read(cx, PORT + 0x14, 4))
+                });
+                input.unwrap() & 0x80
+            })
+        };
+        assert_eq!([reads(true), reads(false)], [[0x80, 0], [0, 0]]);
     }
 
     #[test]

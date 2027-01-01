@@ -10,6 +10,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (parseEither)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub, sort)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -121,8 +122,9 @@ select (key:rest) (Array a) = case readMaybe (T.unpack key) of
   _ -> Left "invalid array index"
 select _ _ = Left "pointer enters a scalar"
 
-factValue :: FilePath -> Fact -> IO (K.Key, Value)
-factValue root (Fact name (ArtifactPath p) pointer op expected) = do
+-- | @lastInput@ holds the file the fact before this one read, parsed; facts of one file follow each other.
+factValue :: IORef (Maybe (FilePath, Value)) -> FilePath -> Fact -> IO (K.Key, Value)
+factValue lastInput root (Fact name (ArtifactPath p) pointer op expected) = do
   result <- case op of
     DecimalBetween prefix suffix -> do
       unless (null pointer && not (T.null prefix) && not (T.null suffix)) $ failure "decimal-between requires nonempty delimiters and no pointer"
@@ -134,7 +136,13 @@ factValue root (Fact name (ArtifactPath p) pointer op expected) = do
         Just n | n >= 0 && not (T.null end) -> pure (toJSON n)
         _ -> failure (p <> ": invalid numeric summary")
     _ -> do
-      input <- jsonFile (root </> p)
+      held <- readIORef lastInput
+      input <- case held of
+        Just (path, parsed) | path == p -> pure parsed
+        _ -> do
+          parsed <- jsonFile (root </> p)
+          writeIORef lastInput (Just (p, parsed))
+          pure parsed
       value <- either (failure . ((p <> ": ") <>)) pure (select pointer input)
       case (op, value) of
         (Identity, _) -> pure value
@@ -192,7 +200,8 @@ regenerate root (Recipe _ claim scope notes artifacts facts cameraStateChange) o
   hashes <- forM allPaths $ \(ArtifactPath p) -> do
     digest <- hashFile (root </> p)
     pure (object ["path" .= p, "sha256" .= digest])
-  values <- KM.fromList <$> mapM (factValue root) facts
+  lastInput <- newIORef Nothing
+  values <- KM.fromList <$> mapM (factValue lastInput root) facts
   claimText <- render values claim
   scopeText <- render values scope
   closedTimes <- mapM (field "closed_at" . fst) runFacts :: IO [UTCTime]

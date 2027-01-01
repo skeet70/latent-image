@@ -8,6 +8,7 @@ import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import Replacement.RootTask.LampFrames
+import Replacement.RootTask.NandGuards (Change (..))
 import qualified Replacement.Witness.HeldLoops as Table
 import System.Exit (exitFailure)
 
@@ -26,9 +27,13 @@ main = do
       firstWord = either (const "") (hex8 . terminalCode)
       kd1 = lampFrames (image (block 7 ++ plain))
       rt1 = lampFrames (image (block 15 ++ armed ++ [(0x71fe7c, 0xea10225f)]))
+      image4 = image (block 15 ++ [(0xb257c4, 0xe3a0000f), (0xb257c8, svc), (0xb257cc, 0xeafffffe)])
+      guard = lampFrames (image (block 15 ++ [(0xb257c4, 0xf102001f), (0xb257c8, 0xe92d0003), (0xb257cc, svc)]))
       checks =
-        [ ("KD1's terminal", kd1 == Right (LampFrames 0xb256c4 1 False Nothing) && firstWord kd1 == "000bca00")
-        , ("RT1's terminal and check", rt1 == Right (LampFrames 0xb257c4 2 True Nothing) && firstWord rt1 == "0013ca00")
+        [ ("KD1's terminal", kd1 == Right (LampFrames 0xb256c4 1 False False Nothing) && firstWord kd1 == "000bca00")
+        , ("RT1's terminal and check", rt1 == Right (LampFrames 0xb257c4 2 False True Nothing) && firstWord rt1 == "0013ca00")
+        , ("KD5a's terminal is the push's abort", guard == Right (LampFrames 0xb257c8 2 True False Nothing) && firstWord guard == "00000c00" && fmap terminalWords guard == Right 3)
+        , ("the terminal goes to the push and back", (guardTerminal image4 >>= Right . map changeNew) == Right [0xf102001f, 0xe92d0003, svc] && isLeft (plainTerminal image4))
         , ("another unit's panic is no terminal", isLeft (lampFrames (image (block 7 ++ [(0xb256bc, 0xe3a00010), (0xb256c0, svc)]))))
         , ("two terminals are refused", isLeft (lampFrames (image (block 7 ++ plain ++ armed))))
         , ("an image without the witness is refused", isLeft (lampFrames (image plain))) ]

@@ -330,7 +330,7 @@ runDumpRamCore segment clock api dir = do
           body packet = case packet of
             P.ControlWrite _ _ _ _ frame -> show packet++";bytes="++P.hexBytes frame
             P.BulkOut _ frame -> show packet++";bytes="++P.hexBytes frame
-            P.BulkIn _ _ -> show packet
+            _ -> show packet
       recordBatchWithin cap dir "outgoing-before-dispatch"
         [(show planTick, body packet) | (address,size) <- chunks, packet <- packets address size]
       bracket (openCapture capturePath) closeFd $ \fd -> do

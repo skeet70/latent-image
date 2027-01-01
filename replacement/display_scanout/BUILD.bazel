@@ -21,6 +21,16 @@ xm1_rust_rlib(
     rustc_flags = ["--cfg", "'feature=\"library\"'", "--cfg", "'feature=\"panel\"'", "--extern", "calibration_liveview=$(location //replacement/calibration_liveview:libcalibration_liveview)"],
 )
 
+# The panel's rules without any stock binding, for `//replacement/panel_task`.
+xm1_rust_rlib(
+    name = "rules",
+    src = "src/lib.rs",
+    crate_name = "display_scanout",
+    data = core_sources + ["//replacement/calibration_liveview:libcalibration_liveview"],
+    rustc_flags = ["--cfg", "'feature=\"library\"'", "--extern", "calibration_liveview=$(location //replacement/calibration_liveview:libcalibration_liveview)"],
+    out = "rules/libdisplay_scanout.rlib",
+)
+
 xm1_rust_staticlib(
     name = "display-scanout-rust",
     src = "src/lib.rs",
@@ -53,20 +63,16 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
 )
 
-# The scanout ARM ABI for the one fixed bank (//replacement/saclac:saclac-image), and its two
-# executed defect controls.
-[
-    xm1_rust_rlib(
-        name = "fixed-bank-" + variant,
-        src = "src/lib.rs",
-        crate_name = "xm1_display_scanout",
-        data = core_sources,
-        rustc_flags = ["--cfg", "'feature=\"fixed_bank\"'"] + (["--cfg", "'feature=\"%s\"'" % feature] if feature else []),
-        rlib_deps = {"calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview"},
-        out = variant + "/libxm1_display_scanout.rlib",
-    )
-    for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain")]
-]
+# The scanout ARM ABI linked beside Root.
+xm1_rust_rlib(
+    name = "fixed-bank-owned",
+    src = "src/lib.rs",
+    crate_name = "xm1_display_scanout",
+    data = core_sources,
+    rustc_flags = ["--cfg", "'feature=\"fixed_bank\"'"],
+    rlib_deps = {"calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview"},
+    out = "owned/libxm1_display_scanout.rlib",
+)
 
 # The S2 fixed-address link at 0xae8960 on the cold SD lineage: the base fixed-bank build with the
 # progress words, and its two defect controls.

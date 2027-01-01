@@ -214,18 +214,22 @@ frameAt litRun dark rest = do
 
 -- | A fault frame's code word (`page::code`): task id (0 for none), exception type, core, nested, and for an owned
 -- panic its unit and line (0 and 0 otherwise). A task id is at most 120, so bit 7 is the unit's sixth bit, except in a
--- bounded wait, whose tag takes the whole byte.
+-- bounded wait, whose tag takes the whole byte. A unit on the second page (`xm1_witness_panic::SECOND_PAGE`) reads with its
+-- line rounded down to a multiple of four, at most 1,020.
 data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore :: !Word32, codeNested :: !Bool, codeUnit :: !Word32, codeLine :: !Word32}
   deriving (Eq, Show)
 
 faultCode :: Word32 -> FaultCode
 faultCode w
   | class' == boundedWait = code (w .&. 0xff) low
-  | otherwise = code (w .&. 0x7f) (low .|. (w .&. 0x80) `shiftR` 2)
+  | class' == 2 && unit == 0x3f = (code (w .&. 0x7f) (0x40 + line `shiftR` 8)) {codeLine = 4 * (line .&. 0xff)}
+  | otherwise = code (w .&. 0x7f) unit
   where
     class' = w `shiftR` 8 .&. 7
     low = w `shiftR` 14 .&. 0x1f
-    code task unit = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit (w `shiftR` 19)
+    unit = low .|. (w .&. 0x80) `shiftR` 2
+    line = w `shiftR` 19
+    code task unit' = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit' line
 
 -- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
 -- saves the address after itself; the undefined entry takes 4 from the link register in either state.
@@ -268,21 +272,69 @@ boundedWait = 6
 statePc :: Word32 -> String
 statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
 
+-- | `core1::Site`: the waits core 1 reports, as units of a bounded wait's frame.
+core1Sites :: [(Word32, String)]
+core1Sites = [(core1Vector, "core 1's IRQ vector"), (0x17, "core 1's lock acquire"), (core0InB, "core 0 in domain B's lock acquire"), (core0Fault, "core 0 stopped after its fault")]
+
+core1Vector, core0InB, core0Fault :: Word32
+core1Vector = 0x16
+core0InB = 0x19
+core0Fault = 0x1a
+
+-- | The words of a frame a bounded wait in loader B sends (`core1::frame`). Core 0's tick stood still for the whole wait.
+core1WaitFields :: [Word32] -> [(String, String)]
+core1WaitFields [] = []
+core1WaitFields (first : rest) =
+  [("site", fromMaybe "" (lookup (codeUnit code) core1Sites)), (if onCore0 then "running" else "running_b", show (codeLine code))]
+    ++ [("tag", hex (codeTask code)) | codeUnit code `elem` [core1Vector, core0Fault]]
+    ++ take 1 [("status", hex word) | word <- rest]
+    ++ [("core_1_regions", "changed") | word <- take 1 rest, not onCore0, testBit word 7]
+    ++ zip (map (other ++) ["_exception", "_pc"] ++ ["lock_word", "waiter"]) (zipWith ($) [show, trappedText (fromMaybe 0 (listToMaybe (drop 1 rest))), hex, hex] (drop 1 rest))
+  where
+    code = faultCode first
+    onCore0 = codeUnit code == core0InB
+    other = if onCore0 then "core_1" else "core_0"
+
+-- | `watch::UNIT`.
+core1Stopped :: Word32
+core1Stopped = 0x18
+
+-- | The words of the frame core 0 sends while core 1's ticks have stopped (`watch::snapshot`).
+stoppedFields :: [Word32] -> [(String, String)]
+stoppedFields [] = []
+stoppedFields (first : rest) =
+  [("site", "core 1 stopped"), ("running_b", show (codeLine code)), ("global_lock", hex (codeTask code))]
+    ++ zip ["core_1_last_pc", "core_1_waits_for", "core_1_waiter", "core_1_last_tick"] (zipWith ($) [statePc, waits, hex, show] rest)
+  where
+    code = faultCode first
+    waits word = if word == 0 then "nothing recorded" else hex word
+
+-- | The trapped instruction (`trappedAt`) of a record's class and saved pc.
+trappedText :: Word32 -> Word32 -> String
+trappedText exception word = case trappedAt exception word of
+  (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
+
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
 waitFields [] = []
 waitFields (first : rest)
+  | codeUnit (faultCode first) `elem` map fst core1Sites = core1WaitFields (first : rest)
   | codeUnit (faultCode first) == switchOff = switchOffFields (faultCode first) rest
-waitFields (first : rest) =
-  [ ("site", site)
-  , ("running", show (codeLine code))
-  , ("holder", if codeCore code == 1 then "core 1" else "core 0")
-  ]
-    ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
-    ++ zip names (zipWith ($) shows' rest)
+  | codeUnit (faultCode first) == core1Stopped = stoppedFields (first : rest)
+  | otherwise =
+      [ ("site", site)
+      , ("running", show (codeLine code .&. 0x7f))
+      , ("holder", if codeCore code == 1 then "core 1" else "core 0")
+      ]
+        ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
+        ++ [("core_1_interrupt", reached ++ ", depth " ++ show depth) | codeCore code == 1, Just reached <- [lookup (stage .&. 7) stages], let depth = stage `shiftR` 3]
+        ++ zip names (zipWith ($) shows' rest)
   where
     code = faultCode first
     schedulerAcquire = 0x15
+    -- `page::code::STAGE_SHIFT`: the last `vector_progress::Stage` core 1's owned vector reached.
+    stage = codeLine code `shiftR` 7
+    stages = [(1, "entered"), (2, "lock claimed"), (3, "handler returned"), (4, "exit reached")]
     site = case codeUnit code of
       0x13 -> "IRQ vector"
       0x14 -> "critical pair"
@@ -292,8 +344,7 @@ waitFields (first : rest) =
     (names, shows')
       | codeCore code == 1 = (["core_1_w2", "record_class", "record_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, recordPc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
-    recordPc word = case trappedAt (fromMaybe 0 (listToMaybe (drop 1 rest))) word of
-      (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
+    recordPc = trappedText (fromMaybe 0 (listToMaybe (drop 1 rest)))
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
 -- | `off::UNIT`.
@@ -325,7 +376,7 @@ statusFields :: [Word32] -> [(String, String)]
 statusFields words' = concat (zipWith ($) readers words')
   where
     readers =
-      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
+      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")] ++ [("core_1_regions", "changed") | testBit w 27, testBit w 7]
       , one "gate_states" hex
       , one "progress" hex
       , one "interrupted_pc" statePc

@@ -129,7 +129,7 @@ imagePixelsScenarios image resolve = blendCases ++ blendPriorityErrors ++ affine
     [StageScenario (StageCaseName ("image-copy-plane-geometry-event-"++show events)) (publication 0xe5bdcc "copy_plane")
       [state,params,params+0x40]
       (configuration ++ traceDisabledInitial ++ Warp.routeInitial ++ Warp.interruptInitial ++ reservedInitial 44 ++ priorityInitial 0x45 ++
-       [configByte 0xa8 0,wordsAt params source,wordsAt (params+0x40) destination,
+       [Strip.resetEnded,configByte 0xa8 0,wordsAt params source,wordsAt (params+0x40) destination,
         Patch (Address scaleSource) (B.pack [fromIntegral (n*23+5) | n <- [0..5119 :: Int]]),
         Patch (Address scaleDestination) (B.replicate 6400 0xa5)])
       (requestEffects ++ [wordsAt 0x14ce600 (replicate 6 0),wordsAt 0x14ce680 dimensions,wordsAt 0x14ce618 plan,
@@ -139,9 +139,9 @@ imagePixelsScenarios image resolve = blendCases ++ blendPriorityErrors ++ affine
       (Just 1)
       [(Address (0x1575844+27*4),operationComplete),(Address (0x14ce578+27*4),operationComplete)]
       ([call 0x42188 [0xe66708] 0] ++ reservedWaitCalls 44 0xffffffff 0 ++ Warp.routeRequestCalls True ++ Warp.routeAcquireCalls ++
-       [Strip.resetCall] ++ Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
+       Strip.geometryCopyDeviceCalls law ++ Warp.interruptAcquireCalls 68 13 1 (addressWord (resolve geometryInterrupt)) ++
        [call 0x42188 [0xe66710] 0] ++ currentTaskCalls 0x45 ++ [call 0x42634 [0,0] 0] ++ waitCalls 0x45 0x10 events 0 ++
-       [Strip.resetCall] ++ Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0,Strip.resetCall] ++
+       Warp.interruptReleaseCalls 68 ++ [call 0x42188 [0xe66718] 0] ++
        Warp.routeReleaseCalls False ++ Warp.routeRequestCalls True ++ reservedSignalCalls 44 0 0 ++ [call 0x42188 [0xe66720] 0])
     | events <- [0x10,0x20],
       let source = [0,scaleSource,5120,80,64,64,0x1234],

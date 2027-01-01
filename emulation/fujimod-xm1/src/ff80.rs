@@ -36,9 +36,37 @@ const CONFIGURED_SETTLE_TICKS: u64 = 50 * TICKS_PER_MS;
 /// Harness tolerance for a guest that loses a control stage during enumeration.
 const ENUMERATION_ATTEMPTS: u8 = 3;
 const PACKET_BYTES: usize = 64;
-const BULK_OUT: u8 = 2;
-const BULK_IN: u8 = 0x81;
 const BULK_IN_PORT: usize = 1;
+
+/// The two bulk endpoints of the guest's first interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulkPipes { out: u8, input: u8, packet_bytes: usize }
+impl BulkPipes {
+    const FF80: Self = Self { out: 2, input: 0x81, packet_bytes: PACKET_BYTES };
+    fn of(configuration: &[u8]) -> Result<Self, String> {
+        const INTERFACE: u8 = 4;
+        const ENDPOINT: u8 = 5;
+        let (mut rest, mut interfaces, mut ends) = (configuration, 0, [None; 2]);
+        while let Some(&length) = rest.first() {
+            let (descriptor, next) = rest.split_at_checked(usize::from(length)).filter(|_| length >= 2).ok_or("a descriptor leaves the configuration")?;
+            rest = next;
+            match descriptor[1] {
+                INTERFACE => interfaces += 1,
+                ENDPOINT if interfaces == 1 => {
+                    let &[_, _, address, attributes, low, high, ..] = descriptor else { return Err("an endpoint descriptor is too short".into()) };
+                    if attributes & 3 == 2 && ends[usize::from(address >> 7)].replace((address, usize::from(u16::from_le_bytes([low, high])))).is_some() {
+                        return Err("the interface has two bulk endpoints in one direction".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        match ends {
+            [Some((out, packet_bytes)), Some((input, same))] if packet_bytes == same && matches!(same, 64 | 512) => Ok(Self { out, input, packet_bytes }),
+            _ => Err(format!("no pair of bulk endpoints of one size in {ends:x?}")),
+        }
+    }
+}
 /// The rendezvous hold, from the locked entry's board tick: 180 ms, the board time of the retained bridge's
 /// 4M-instruction floor at the 22,040 instructions per millisecond above, to 10 ms. Its UP hold did not enter stock
 /// focus-area selection at 455,645 instructions and did at 1,778,831 (emulated). The card stays write-protected as long.
@@ -130,7 +158,11 @@ struct BusStatus {
     setup_position: usize,
     tx_packets: Vec<usize>,
     active_dma: bool,
+    options: LinkOptions,
 }
+
+#[derive(Deserialize)]
+struct LinkOptions { packet_bytes: usize }
 
 impl BusStatus {
     fn register(&self, offset: usize) -> u32 {
@@ -236,6 +268,8 @@ pub struct Ff80 {
     hits_seen: usize,
     pub transfer_log: Vec<Value>,
     pub profile: TransferProfile,
+    /// As the guest sent it at the last enumeration.
+    configuration: Option<Vec<u8>>,
 }
 
 pub fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
@@ -251,6 +285,10 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+impl AsMut<Machine> for Ff80 {
+    fn as_mut(&mut self) -> &mut Machine { &mut self.machine }
+}
+
 impl Ff80 {
     pub fn new(machine: Machine, rendezvous_inputs: RendezvousInputs) -> Self {
         let hits_seen = machine.traces.hit_count();
@@ -262,6 +300,7 @@ impl Ff80 {
             hits_seen,
             transfer_log: Vec::new(),
             profile: TransferProfile::default(),
+            configuration: None,
         }
     }
 
@@ -306,6 +345,9 @@ impl Ff80 {
         self.hits_seen = 0;
         Ok(())
     }
+
+    /// Starts the rendezvous protocol after the hits recorded so far.
+    pub fn skip_trace_hits(&mut self) { self.hits_seen = self.machine.traces.hit_count(); }
 
     /// Removes the trace hits below `below` that the rendezvous protocol has read.
     pub fn release_trace_hits(&mut self, below: usize) -> Result<std::vec::Drain<'_, crate::trace::Hit>, String> {
@@ -582,6 +624,50 @@ impl Ff80 {
         Ok(payload)
     }
 
+    /// A control request with a data stage to the host. `None`: the firmware took the setup and refused it, bit 4 of `0xfff54008`.
+    pub fn control_read(&mut self, setup: [u8; 8]) -> Result<Option<Vec<u8>>, String> {
+        /// A refusal must stand this long, for the register keeps an earlier one.
+        const REFUSED_FOR: u64 = 5 * TICKS_PER_MS;
+        if setup[0] & 0x80 == 0 {
+            return Err("a control read has bit 7 of its first setup byte set".into());
+        }
+        self.control_setup(setup)?;
+        let mut refused_since = None;
+        self.wait(&format!("answer to setup {}", encode_hex(&setup)), WAIT_BUDGET, |host| {
+            let status = host.status()?;
+            if status.tx_packets[0] > 0 {
+                refused_since = None;
+                return Ok(true);
+            }
+            let refused = status.setup_position == status.setup_length && status.register(8) & 0x10 != 0;
+            let now = host.machine.session.board.now();
+            refused_since = refused.then(|| refused_since.unwrap_or(now));
+            Ok(refused_since.is_some_and(|since| now - since >= REFUSED_FOR))
+        })?;
+        if refused_since.is_some() {
+            return Ok(None);
+        }
+        let count = usize::from(u16::from_le_bytes([setup[6], setup[7]]));
+        let mut payload = Vec::new();
+        while payload.len() < count {
+            self.wait("control read data", WAIT_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
+            let packet = self.machine.session.usb_in(&self.usb(), 0x80, count - payload.len())?;
+            let short = packet.len() < PACKET_BYTES;
+            payload.extend(packet);
+            if short { break; }
+        }
+        self.machine.session.usb_out(&self.usb(), 0, &[])?;
+        Ok(Some(payload))
+    }
+
+    /// Takes the cable out. With `cause` the controller reports it first, as stock's end of a session needs.
+    pub fn take_cable_out(&mut self, cause: bool) -> Result<(), String> {
+        self.configuration = None;
+        if cause { self.machine.session.usb_detach(&self.usb())?; }
+        let cable = self.machine.document.usb_cable.0.clone();
+        self.machine.session.logic_input(&cable, false)
+    }
+
     fn control_status(&mut self, setup: [u8; 8]) -> Result<(), WaitError> {
         self.control_setup(setup)?;
         self.wait(&format!("control status IN for setup {}", encode_hex(&setup)), WAIT_BUDGET,
@@ -607,10 +693,7 @@ impl Ff80 {
         Ok(())
     }
 
-    fn bulk_out(&mut self, endpoint: u8, payload: &[u8]) -> Result<(), String> {
-        if endpoint != BULK_OUT {
-            return Err("RAM-push bridge admits only bulk OUT endpoint 2".into());
-        }
+    fn bulk_out(&mut self, pipes: BulkPipes, payload: &[u8]) -> Result<(), String> {
         if self.status()?.active_dma {
             self.wait("bulk OUT DMA readiness", WAIT_BUDGET, |host| {
                 Ok(match host.dma()?.active {
@@ -619,8 +702,8 @@ impl Ff80 {
                 })
             })?;
         }
-        for chunk in payload.chunks(PACKET_BYTES) {
-            self.machine.session.usb_out(&self.usb(), BULK_OUT, chunk)?;
+        for chunk in payload.chunks(pipes.packet_bytes) {
+            self.machine.session.usb_out(&self.usb(), pipes.out, chunk)?;
             self.wait("bulk OUT packet consumption", WAIT_BUDGET, |host| {
                 let status = host.status()?;
                 Ok(status.rx_position[1] == status.rx_length[1])
@@ -629,10 +712,8 @@ impl Ff80 {
         Ok(self.wait("bulk OUT DMA completion", WAIT_BUDGET, |host| Ok(!host.status()?.active_dma))?)
     }
 
-    fn bulk_in(&mut self, endpoint: u8, count: usize) -> Result<Vec<u8>, String> {
-        if endpoint != BULK_IN {
-            return Err("RAM-push bridge admits only bulk IN endpoint 0x81".into());
-        }
+    /// Ends with `count` bytes or with a packet that is not full.
+    fn bulk_in(&mut self, pipes: BulkPipes, count: usize) -> Result<Vec<u8>, String> {
         let mut payload = Vec::new();
         while payload.len() < count {
             let usb = self.usb();
@@ -642,18 +723,46 @@ impl Ff80 {
                     return Ok(true);
                 }
                 if status.register(0x030) & 4 == 0 {
-                    host.machine.session.usb_in_token(&usb, BULK_IN)?;
+                    host.machine.session.usb_in_token(&usb, pipes.input)?;
                 }
                 Ok(false)
             })?;
-            let packet = self.machine.session.usb_in(&self.usb(), BULK_IN, count - payload.len())?;
-            let short = packet.len() < PACKET_BYTES;
+            let packet = self.machine.session.usb_in(&self.usb(), pipes.input, count - payload.len())?;
+            let short = packet.len() < pipes.packet_bytes;
             payload.extend(packet);
             if short {
                 break;
             }
         }
         Ok(payload)
+    }
+
+    /// Takes the addresses from the configuration the guest sent, and refuses packets that the link's speed does not have.
+    fn pipes(&mut self) -> Result<BulkPipes, String> {
+        let pipes = BulkPipes::of(self.configuration.as_deref().ok_or("the device is not enumerated")?)?;
+        let link = self.status()?.options.packet_bytes;
+        if pipes.packet_bytes != link {
+            return Err(format!("bulk packets of {} bytes on a link for {link}", pipes.packet_bytes));
+        }
+        self.machine.session.usb_bulk_endpoints(&self.usb(), pipes.out, pipes.input)?;
+        Ok(pipes)
+    }
+
+    pub fn host_bulk_out(&mut self, payload: &[u8]) -> Result<(), String> {
+        let pipes = self.pipes()?;
+        self.bulk_out(pipes, payload)
+    }
+
+    pub fn host_bulk_in(&mut self, most: usize) -> Result<Vec<u8>, String> {
+        let pipes = self.pipes()?;
+        self.bulk_in(pipes, most)
+    }
+
+    /// The device is not enumerated afterwards.
+    pub fn bus_reset(&mut self) -> Result<(), String> {
+        self.configuration = None;
+        EnumerationPort::reset(self)?;
+        wait_board_ticks(self, RESET_RECOVERY_TICKS, "bus reset recovery")
     }
 
     /// Raises the cable level first; enumerates the ff80 device.
@@ -678,12 +787,26 @@ impl Ff80 {
         Ok(enumeration)
     }
 
+    /// Puts the cable in on a link of this speed, and enumerates whatever device the guest presents.
+    pub fn plug(&mut self, speed: LinkSpeed) -> Result<Enumeration, EnumerationError> {
+        self.machine.session.usb_speed(&self.usb(), speed == LinkSpeed::High)?;
+        let cable = self.machine.document.usb_cable.0.clone();
+        self.machine.session.logic_input(&cable, true)?;
+        let enumeration = self.enumerate_attached()?;
+        self.configuration = Some(enumeration.configuration.clone());
+        Ok(enumeration)
+    }
+
     /// Standard enumeration of whatever device the guest presents, once the
     /// controller activates within `ACTIVATION_TICKS`.
     pub fn enumerate_attached(&mut self) -> Result<Enumeration, EnumerationError> {
         enumerate_port(self, ACTIVATION_TICKS, EnumerationAttempts::Recovery)
     }
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkSpeed { Full, High }
 
 pub struct Enumeration {
     pub device: Vec<u8>,
@@ -862,16 +985,16 @@ impl Ff80 {
     pub fn service_read(&mut self, address: u32, count: u32) -> Result<Vec<u8>, String> {
         self.release_rendezvous()?;
         self.control_out(&service::control(service::OPEN, 8, [0; 2]))?;
-        let opened = self.bulk_in(BULK_IN, 8)?;
+        let opened = self.bulk_in(BulkPipes::FF80, 8)?;
         let session = [opened[0], opened[1]];
         let request = service::memory_read(address, count);
         self.control_out(&service::control(service::REQUEST, request.len(), session))?;
-        self.bulk_out(BULK_OUT, &request)?;
+        self.bulk_out(BulkPipes::FF80, &request)?;
         let length = service::REPLY_HEAD + count as usize;
         self.control_out(&service::control(service::REPLY, length, session))?;
-        let reply = self.bulk_in(BULK_IN, length)?;
+        let reply = self.bulk_in(BulkPipes::FF80, length)?;
         self.control_out(&service::control(service::CLOSE, 2, session))?;
-        self.bulk_in(BULK_IN, 2)?;
+        self.bulk_in(BulkPipes::FF80, 2)?;
         if reply.len() != length { return Err(format!("the memory read returned {} of {length} bytes", reply.len())); }
         Ok(reply[service::REPLY_HEAD..].to_vec())
     }
@@ -891,11 +1014,17 @@ impl Ff80 {
             }
             Transfer::BulkOut { endpoint, bytes } => {
                 let payload = decode_hex(bytes)?;
-                self.bulk_out(*endpoint, &payload)?;
+                if *endpoint != BulkPipes::FF80.out {
+                    return Err("RAM-push bridge admits only bulk OUT endpoint 2".into());
+                }
+                self.bulk_out(BulkPipes::FF80, &payload)?;
                 ("bulk-out", payload.clone(), (payload.len(), Vec::new()))
             }
             Transfer::BulkIn { endpoint, count } => {
-                let payload = self.bulk_in(*endpoint, *count)?;
+                if *endpoint != BulkPipes::FF80.input {
+                    return Err("RAM-push bridge admits only bulk IN endpoint 0x81".into());
+                }
+                let payload = self.bulk_in(BulkPipes::FF80, *count)?;
                 ("bulk-in", Vec::new(), (payload.len(), payload))
             }
         };
@@ -1003,6 +1132,23 @@ mod tests {
         assert_eq!(bench.resets.len(), 2);
         assert_eq!(bench.sent(SET_ADDRESS), 2);
         assert!(bench.tick_of([0x80, 6, 0, 2, 0, 0, 0, 0]) > bench.resets[1]);
+    }
+
+    #[test]
+    fn the_bulk_endpoints_come_from_the_first_interface() {
+        let interface = [9, 4, 0, 0, 3, 6, 1, 1, 0];
+        let end = |address: u8, attributes: u8, bytes: u16| [7, 5, address, attributes, bytes.to_le_bytes()[0], bytes.to_le_bytes()[1], 0];
+        let of = |ends: &[[u8; 7]]| BulkPipes::of(&[&[9, 2, 0, 0, 1, 1, 0, 0xc0, 25][..], &interface, &ends.concat()].concat());
+        let wanted = BulkPipes { out: 1, input: 0x82, packet_bytes: 512 };
+        assert_eq!(of(&[end(0x83, 3, 8), end(0x82, 2, 512), end(1, 2, 512)]), Ok(wanted));
+        assert!(of(&[end(0x82, 2, 512), end(1, 2, 64)]).is_err());
+        assert!(of(&[end(0x82, 2, 512), end(0x83, 2, 512), end(1, 2, 512)]).is_err());
+        assert!(of(&[end(0x82, 2, 512)]).is_err());
+        assert!(of(&[]).is_err());
+        let second = [&[9, 2, 0, 0, 2, 1, 0, 0xc0, 25][..], &end(0x82, 2, 64), &interface, &end(1, 2, 64), &end(0x81, 2, 64), &interface, &end(3, 2, 64)].concat();
+        assert_eq!(BulkPipes::of(&second), Ok(BulkPipes { out: 1, input: 0x81, packet_bytes: 64 }));
+        assert!(BulkPipes::of(&[9, 2, 0, 0, 1, 1, 0, 0xc0, 25, 7, 5, 1]).is_err());
+        assert!(BulkPipes::of(&[0, 5]).is_err());
     }
 
     #[test]

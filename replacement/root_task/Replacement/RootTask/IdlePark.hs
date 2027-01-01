@@ -119,6 +119,8 @@ data Control
     MotorHeldLock
   | -- | The same with the fault path's shutter word armed when the lock is taken. Only behind the fault path.
     MotorHeldLockArmed
+  | -- | The same with the word of the motors' reset.
+    MotorHeldLockReset
   | -- | The same for a lock of domain B, a word of the control's own that core 0 acquires through domain B's `0xd398c` in that
     -- interrupt. Only in an image whose core 1 has its own witness.
     MotorHeldDomainB
@@ -175,17 +177,8 @@ controlChanges control boot = do
       unless (all (clear . fst) words') (Left "the control's code is not in clear space")
       unless (wordAt boot motorStarted == 0xe3a00001 && wordAt boot vectorLock == 0xe59f01bc) (Left "the motor's start or core 0's vector is elsewhere")
       pure (Change motorStarted 0xe3a00001 toArm : Change vectorLock 0xe59f01bc toHold : Change waitCount 0xe35c00c7 toFree : [Change at (wordAt boot at) word | (at, word) <- words'])
-    MotorHeldLockArmed -> do
-      unless (shift /= 0) (Left "the image lacks the fault path")
-      held <- controlChanges MotorHeldLock boot
-      fromHold <- jump (hold + 4 * 17) (vectorLock + 4)
-      let armed =
-            [ (hold + 24, 0x1a000009), (hold + 36, 0x1a000006) -- both bne to the branch back
-            , (hold + 56, 0xe3a0220a) -- mov r2, #0xa0000000: armed, due far ahead
-            , (hold + 60, 0xe58120e0) -- str r2, [r1, #0xe0], the shutter's word
-            , (hold + 64, 0xf57ff04f) -- dsb
-            , (hold + 68, fromHold) ]
-      pure ([c | c <- held, changeAddress c `notElem` map fst armed] ++ [Change at (wordAt boot at) word | (at, word) <- armed])
+    MotorHeldLockArmed -> heldArmed 0xe58120e0 -- str r2, [r1, #0xe0], the shutter's word
+    MotorHeldLockReset -> heldArmed 0xe58120f0 -- str r2, [r1, #0xf0], the motors' reset's
     MotorHeldDomainB -> do
       toArm <- jump motorStarted arm
       fromArm <- jump (arm + 4 * 7) (motorStarted + 4)
@@ -227,6 +220,17 @@ controlChanges control boot = do
   where
     shift = bankShift boot
     clear at = wordAt boot at == (if shift == 0 then 0 else 0xe7f0def0)
+    heldArmed arming = do
+      unless (shift /= 0) (Left "the image lacks the fault path")
+      held <- controlChanges MotorHeldLock boot
+      fromHold <- jump (hold + 4 * 17) (vectorLock + 4)
+      let armed =
+            [ (hold + 24, 0x1a000009), (hold + 36, 0x1a000006) -- both bne to the branch back
+            , (hold + 56, 0xe3a0220a) -- mov r2, #0xa0000000: armed, due far ahead
+            , (hold + 60, arming)
+            , (hold + 64, 0xf57ff04f) -- dsb
+            , (hold + 68, fromHold) ]
+      pure ([c | c <- held, changeAddress c `notElem` map fst armed] ++ [Change at (wordAt boot at) word | (at, word) <- armed])
     storeFault at pad = do
       unless (wordAt boot at == pad) (Left "the idle stores' table is elsewhere")
       toDeny <- jump motorTimeout arm

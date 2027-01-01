@@ -115,6 +115,7 @@ runCaseWithClock makeClock base testCase = do
           P.ControlWrite _ _ _ _ bytes -> assertOutgoing packet bytes
           P.BulkOut _ bytes -> assertOutgoing packet bytes
           P.BulkIn _ _ -> pure ()
+          P.ControlRead {} -> P.reject "control read in a stock session"
         remainingSteps <- readIORef script
         case remainingSteps of
           [] -> P.reject "unexpected extra camera transfer"

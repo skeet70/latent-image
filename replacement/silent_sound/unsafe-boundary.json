@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The C entries stock callers use, the stream request they fill, and the word that holds its user."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

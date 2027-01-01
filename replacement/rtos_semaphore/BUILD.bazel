@@ -56,27 +56,37 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
-# K3: loader A's semaphore entries as veneers over the retired stock runs, the bodies in the bank above K2's
-# queue page, over the stock scheduler, helpers and K1's timer. Loader B stays stock. The C1 delete control
+# K3: each loader's semaphore entries as veneers over the retired stock runs, the bodies in the bank above K2's
+# queue page, over the stock scheduler, helpers and K1's timer. The C1 delete control
 # builds without `stock-parity`.
 _K3_BUILDS = [
-    ("", ["stock-parity"]),
-    ("-signal-loss-control", ["stock-parity", "signal-loss-control"]),
-    ("-bus-lock-timeout-control", ["stock-parity", "bus-lock-timeout-control"]),
-    ("-handler-signal-control", ["stock-parity", "handler-signal-control"]),
-    ("-c1-delete-control", []),
+    ("", "a", ["stock-parity"]),
+    ("-signal-loss-control", "a", ["stock-parity", "signal-loss-control"]),
+    ("-bus-lock-timeout-control", "a", ["stock-parity", "bus-lock-timeout-control"]),
+    ("-handler-signal-control", "a", ["stock-parity", "handler-signal-control"]),
+    ("-c1-delete-control", "a", []),
+    # Domain B, over stock loader B, for the native oracles: the build, and mutants they must refuse.
+    ("", "b", ["stock-parity"]),
+    ("-c1-delete-control", "b", []),
 ]
 
 # The stock runs a K3 link replaces, as the output section that tiles each.
 _K3_RUNS = {
-    "service": ".sem_service",
-    "config": ".sem_config",
-    "bank": ".bank",
+    "a": {
+        "service": ".sem_service",
+        "config": ".sem_config",
+        "bank": ".bank",
+    },
+    "b": {
+        "service": ".sem_service",
+        "config": ".sem_config",
+        "bank": ".bank",
+    },
 }
 
 [
     xm1_rust_staticlib(
-        name = "k3%s-a-rust" % variant,
+        name = "k3%s-%s-rust" % (variant, domain),
         src = "stage/adapter.rs",
         crate_name = "xm1_rtos_k3_semaphore",
         data = _MODULES + [
@@ -90,42 +100,45 @@ _K3_RUNS = {
         # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
         rustc_flags = [
             flag
-            for feature in ["domain-a", "stage", "k3"] + features
+            for feature in ["domain-" + domain, "stage", "k3"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
     )
-    for variant, features in _K3_BUILDS
+    for variant, domain, features in _K3_BUILDS
 ]
 
 [
     xm1_rust_elf(
-        name = "k3%s-a" % variant,
-        rust_staticlib = ":k3%s-a-rust" % variant,
-        link_script = "k3-a.ld",
-        link_includes = ["k3-a-seams.ld"],
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        name = "k3%s-%s" % (variant, domain),
+        rust_staticlib = ":k3%s-%s-rust" % (variant, domain),
+        link_script = "k3-%s.ld" % domain,
+        link_includes = ["k3-%s-seams.ld" % domain],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbc8000"] if (variant, domain) == ("-c1-delete-control", "b") else []),
         entry = "xm1_rtos_semaphore_signal",
     )
-    for variant, _ in _K3_BUILDS
+    for variant, domain, _ in _K3_BUILDS
 ]
 
 [
     genrule(
-        name = "k3%s-a-runs" % variant,
-        srcs = [":k3%s-a.elf" % variant],
-        outs = ["k3%s-a-%s.bin" % (variant, run) for run in _K3_RUNS],
+        name = "k3%s-%s-runs" % (variant, domain),
+        srcs = [":k3%s-%s.elf" % (variant, domain)],
+        outs = ["k3%s-%s-%s.bin" % (variant, domain, run) for run in _K3_RUNS[domain]],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k3%s-a.elf) $(location k3%s-a-%s.bin)" % (
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k3%s-%s.elf) $(location k3%s-%s-%s.bin)" % (
                 section,
                 variant,
+                domain,
                 variant,
+                domain,
                 run,
             )
-            for run, section in _K3_RUNS.items()
+            for run, section in _K3_RUNS[domain].items()
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for variant, _ in _K3_BUILDS
+    for variant, domain, _ in _K3_BUILDS
 ]
 
 genrule(

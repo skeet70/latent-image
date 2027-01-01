@@ -110,7 +110,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xeec89c.
-    fn clear_geometry_state(&mut self) {
+    pub(crate) fn clear_geometry_state(&mut self) {
         let (at, bytes) = state::RESET;
         self.memory.fill(at, bytes, 0);
         for entry in 0..5 {
@@ -142,7 +142,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     pub fn set_operation_callbacks(&mut self, enabled: u32) { self.memory.write_u32(callbacks::ENABLED, enabled) }
 
     /// Whether the profile's class is other than 4:3 (0xeec168).
-    fn off_ratio(&self, profile: ProfileHandle) -> bool { self.profiles.class_of(profile).limits != FOUR_THREE }
+    pub fn off_ratio(&self, profile: ProfileHandle) -> bool { self.profiles.class_of(profile).limits != FOUR_THREE }
 
     /// The profile's 3:4 crop window, with inner and outer rectangles scaled by the service's
     /// window scale, the inner one fitted to `source`'s ratio, both relative to the window

@@ -1,7 +1,7 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
-load(":controls.bzl", "FILE_SERVICE_CONTROLS", "file_service_suffixes")
+load(":controls.bzl", "FILE_SERVICE_CONTROLS")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -14,7 +14,8 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     src = "src/lib.rs",
     crate_name = "xm1_file_service",
     data = _SOURCES,
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rlib_deps = {"xm1_settings_file": "//replacement/settings_file:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rlib_search_deps = ["//replacement/settings_table:arm"],
     out = "arm%s/libxm1_file_service.rlib" % suffix,
     rustc_flags = flags,
 ) for suffix, flags in [
@@ -27,8 +28,12 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-startup-verify-refusal", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_verify_refusal"]),
     # Generation 2 only: the S2 stall controls leave the attach-1 sample on the card.
     ("-journal-startup-first-only", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_first_only"]),
-    # The attach-retry control: the first attach's transaction refuses after its seed read.
-    ("-journal-startup-retry", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_refuse_first_attach"]),
+    # KD4c: each written generation takes the vector switch's next step.
+    ("-journal-startup-vectors", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch"]),
+    # KD5a: the interrupt stack reaches down over the FIQ stack.
+    ("-journal-startup-started", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_started", "--cfg", "file_service_state_clean"]),
+    # The journal cleans the data cache before it reads the state block through the alias.
+    ("-journal-startup-vectors-clean", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_vector_switch", "--cfg", "file_service_state_clean"]),
     # The tail stage's control: the media task enters each worker with r1 one row past its own.
     ("-journal-startup-control-media-task-worker-row", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_control_media_task_worker_row"]),
 ] + [
@@ -38,27 +43,31 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
 
 genrule(
     name = "cold-file-service-symbols",
-    srcs = ["//replacement/saclac:saclac.ld", "retired.ld"],
+    srcs = ["stock-services.ld", "retired.ld"],
     outs = ["cold-file-service-symbols.ld"],
     cmd = """
 set -eu
-awk '/^file_service_[a-z0-9_]+ = 0x[0-9a-f]+;$$/' $(location //replacement/saclac:saclac.ld) > $@
-printf '%s\\n' 'file_service_submit_read_pages = 0x0071b9e8;' >> $@
+awk '/^file_service_[a-z0-9_]+ = 0x[0-9a-f]+;$$/' $(location stock-services.ld) > $@
 grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
     awk '{ print "EXTERN(" $$0 ")" }' >> $@
 """,
     testonly = True,
 )
 
+# The shipped link is `-journal-startup-probe`; the suite's defect controls (controls.bzl) are the `-control-` ones.
+_COLD_SUFFIXES = ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-vectors", "-journal-startup-vectors-clean", "-journal-startup-started", "-journal-startup-control-media-task-worker-row"] + ["-control-" + control.replace("_", "-") for control in FILE_SERVICE_CONTROLS]
+
 [
     xm1_rust_staticlib(
         name = "cold-file-service-rust" + suffix,
         src = "src/cold.rs",
         rlib_deps = {"xm1_file_service": ":arm" + suffix, "xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rlib_search_deps = ["//replacement/settings_file:arm", "//replacement/settings_table:arm"],
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
+        tags = ["manual"] if suffix.startswith("-control-") else [],
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-control-media-task-worker-row"]
+    for suffix in _COLD_SUFFIXES
 ]
 
 [
@@ -74,15 +83,16 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         ],
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
+        tags = ["manual"] if suffix.startswith("-control-") else [],
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry", "-journal-startup-control-media-task-worker-row"]
+    for suffix in _COLD_SUFFIXES
 ]
 
 genrule(
     name = "host-tests",
-    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES + ["//replacement/trace/wire:host"],
+    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES + ["//replacement/settings_file:host", "//replacement/settings_table:host", "//replacement/trace/wire:host"],
     outs = ["host-tests.passed"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) --extern=xm1_settings_file=$(location //replacement/settings_file:host) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 
@@ -270,7 +280,7 @@ filegroup(
         ":file-service-stage",
         ":file-service-suite",
         ":host-tests",
-    ] + ["//replacement/saclac:saclac-image" + suffix for suffix in file_service_suffixes()],
+    ],
 )
 
 filegroup(

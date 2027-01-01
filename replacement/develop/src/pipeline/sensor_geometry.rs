@@ -1,17 +1,17 @@
 use super::shared::{Address32, ByteOffset};
-use super::sensor_backend::{mode_record, runtime, xm1_pipeline_sensor_fault, SensorConfiguration, SensorFeatures, SensorMode, SensorRequest};
+use super::sensor_backend::{mode_record, runtime, Programmed, STILL, SensorConfiguration, SensorFeatures, SensorMode, SensorRequest};
 use super::sensor_requests::{byte, clear, copy, store, word};
 
 unsafe extern "C" {
     fn image_operation_divide_fault(value: u32) -> !;
     fn xm1_pipeline_sensor_program_mode(features: SensorFeatures, fields: *const OrientationParameters);
     fn xm1_pipeline_sensor_program_offsets(fields: *const OffsetParameters);
-    fn xm1_pipeline_sensor_program_bounds(features: SensorFeatures, fields: *const BoundsParameters);
-    fn xm1_pipeline_sensor_program_addresses(fields: Address32);
-    fn xm1_pipeline_sensor_program_color(first: Address32, second: Address32, third: Address32);
+    fn xm1_pipeline_sensor_program_bounds(features: SensorFeatures, fields: *const BoundsParameters) -> Programmed;
+    fn xm1_pipeline_sensor_program_addresses(fields: Address32) -> Programmed;
+    fn xm1_pipeline_sensor_program_color(first: Address32, second: Address32, third: Address32) -> Programmed;
     fn xm1_pipeline_sensor_program_extra(value: u32);
-    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32);
-    fn xm1_pipeline_sensor_program_padding(first: Address32, second: Address32, third: Address32);
+    fn xm1_pipeline_sensor_program_filters(first: Address32, second: Address32, third: Address32, fourth: Address32, fifth: Address32, option: u32) -> Programmed;
+    fn xm1_pipeline_sensor_program_padding(first: Address32, second: Address32, third: Address32) -> Programmed;
 }
 
 pub(super) fn divide(numerator: u32, denominator: u32) -> u32 {
@@ -55,7 +55,7 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_program_configuration(request: Sens
         first: unsafe { word(configuration.0, 0x54) }, second: unsafe { word(configuration.0, 0x50) },
         pattern: unsafe { byte(request.0, 0x84) as u32 | ((byte(request.0, 0x85) as u32) << 3) },
     };
-    if features.0 == 0x80 { orientation.pattern = match orientation.pattern { 0 => 2, 1 => 3, 8 => 1, 9 => 0, _ => xm1_pipeline_sensor_fault() }; }
+    if features.0 == 0x80 { orientation.pattern = match orientation.pattern { 0 => 2, 1 => 3, 8 => 1, 9 => 0, _ => { STILL.refuse(); 0 } }; }
     unsafe { xm1_pipeline_sensor_program_mode(features, &orientation) };
     let profile = Address32(0xda4d14).offset(ByteOffset(unsafe { word(request.0, 0x80) }.wrapping_mul(12)));
     let offsets = OffsetParameters { reduced: u32::from(mode.0 == 26), horizontal: unsafe { word(request.0, 0x88) }, vertical: unsafe { word(request.0, 0x8c) }, profile_second: unsafe { word(profile, 8) }, profile_first: unsafe { word(profile, 4) } };
@@ -66,12 +66,12 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_program_configuration(request: Sens
         width: divide(unsafe { word(request.0, 12) }.wrapping_mul(10), unsafe { word(configuration.0, 0) }), height: unsafe { word(request.0, 16) },
     };
     if unsafe { word(Address32(0x14cdd64), 0x18) } != 1 { bounds.width = bounds.width.wrapping_sub(1); bounds.height = bounds.height.wrapping_sub(1); }
-    unsafe { xm1_pipeline_sensor_program_bounds(features, &bounds); xm1_pipeline_sensor_program_addresses(configuration.0.offset(ByteOffset(0x88))); }
+    unsafe { xm1_pipeline_sensor_program_bounds(features, &bounds).or_refuse(); xm1_pipeline_sensor_program_addresses(configuration.0.offset(ByteOffset(0x88))).or_refuse(); }
     let mut windows = [Address32(0); 3];
     for (index, (channel, parameters)) in [(0x94,0xb8),(0x98,0xdc),(0x9c,0x100)].into_iter().enumerate() {
         if unsafe { word(configuration.0, channel) } != 0 { windows[index] = configuration.0.offset(ByteOffset(parameters)); }
     }
-    unsafe { xm1_pipeline_sensor_program_color(windows[0], windows[1], windows[2]) };
+    unsafe { xm1_pipeline_sensor_program_color(windows[0], windows[1], windows[2]).or_refuse() };
     if extra.0 != 0 { unsafe { xm1_pipeline_sensor_program_extra(word(extra, 4)) }; }
     let mut first = core::mem::MaybeUninit::uninit();
     let mut second = core::mem::MaybeUninit::uninit();
@@ -84,8 +84,8 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_program_configuration(request: Sens
     let fourth = unsafe { color_filter(configuration, record, 0xd4, 0x98, 0x40, &mut fourth) };
     let fifth = unsafe { color_filter(configuration, record, 0xf8, 0x9c, 0x4c, &mut fifth) };
     unsafe {
-        xm1_pipeline_sensor_program_filters(first, second, third, fourth, fifth, word(record, 0x54));
-        xm1_pipeline_sensor_program_padding(configuration.0.offset(ByteOffset(0x150)), configuration.0.offset(ByteOffset(0x15c)), configuration.0.offset(ByteOffset(0x168)));
+        xm1_pipeline_sensor_program_filters(first, second, third, fourth, fifth, word(record, 0x54)).or_refuse();
+        xm1_pipeline_sensor_program_padding(configuration.0.offset(ByteOffset(0x150)), configuration.0.offset(ByteOffset(0x15c)), configuration.0.offset(ByteOffset(0x168))).or_refuse();
     }
     0
 }
@@ -155,12 +155,12 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_prepare_dimensions(request: SensorR
     let divisor = unsafe { word(record, 8) };
     width = divide(width, divisor);
     let available_width = divide(unsafe { word(request.0, 12) }.wrapping_mul(10), unsafe { word(configuration.0, 0) });
-    if width > available_width { xm1_pipeline_sensor_fault(); }
+    if width > available_width { STILL.refuse(); }
     height = divide(height, divisor);
     let available_height = unsafe { word(request.0, 16) };
-    if height > available_height { xm1_pipeline_sensor_fault(); }
+    if height > available_height { STILL.refuse(); }
     alternate_height = divide(alternate_height, divisor);
-    if alternate_height > available_height { xm1_pipeline_sensor_fault(); }
+    if alternate_height > available_height { STILL.refuse(); }
     unsafe {
         store(configuration.0, 0x124, available_width.wrapping_sub(width) >> 1);
         store(configuration.0, 0x128, if height == 0 { 0 } else { word(request.0, 16).wrapping_sub(height) >> 1 });
@@ -222,7 +222,7 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_align_color(request: SensorRequest,
         unsafe { store(configuration.0, 0x24, (shift as i32).unsigned_abs()) };
     } else {
         unsafe { store(configuration.0, 0x24, alternate_y.wrapping_sub(word(configuration.0, 0x4c))) };
-        if unsafe { word(configuration.0, 0x128) } == 0 { xm1_pipeline_sensor_fault(); }
+        if unsafe { word(configuration.0, 0x128) } == 0 { STILL.refuse(); }
     }
     unsafe {
         store(configuration.0, 0x1c, word(configuration.0, 0x1c).wrapping_mul(word(record, 8)));
@@ -243,7 +243,7 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_find_alignment(value: u32, output: 
             alignment >>= 1;
         }
     }
-    if unsafe { word(output, 0) } == 0 { xm1_pipeline_sensor_fault(); }
+    if unsafe { word(output, 0) } == 0 { STILL.refuse(); }
 }
 
 #[unsafe(no_mangle)]
@@ -254,8 +254,8 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_build_rows(request: SensorRequest, 
     let base = match unsafe { word(configuration.0, 0) } { 15 => 64u32, 10 => 96u32, _ => 32u32 };
     let profile = unsafe { word(request.0, 0x80) };
     let alignment = if matches!(profile, 1..=4) { base << profile } else { base };
-    let available = 512u32.wrapping_sub(unsafe { word(configuration.0, 0x1c).wrapping_add(word(configuration.0, 0x11c)) });
-    if available < alignment { xm1_pipeline_sensor_fault(); }
+    let mut available = 512u32.wrapping_sub(unsafe { word(configuration.0, 0x1c).wrapping_add(word(configuration.0, 0x11c)) });
+    if available < alignment { STILL.refuse(); available = alignment; }
     let extent = if unsafe { word(record, 4) } & 6 != 0 { divide(unsafe { word(request.0, 0x50) }.wrapping_mul(10), unsafe { word(configuration.0, 8) }) } else { divide(unsafe { word(request.0, 0x34) }.wrapping_mul(10), unsafe { word(configuration.0, 4) }) };
     let bounded = extent.min(available);
     let width = if mode.0 == 26 { divide(bounded.wrapping_mul(3) >> 2, base).wrapping_mul(base) } else { divide(bounded, alignment).wrapping_mul(alignment) };
@@ -316,7 +316,7 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_prepare_color(request: SensorReques
     unsafe { store(configuration.0, 0xd4, word(record, 0x3c)) };
     if unsafe { word(record, 0x3c) } == 1 {
         let profile = unsafe { word(request.0, 0x80) };
-        if unsafe { word(record, 0x50) } == 0 && profile != 0 { xm1_pipeline_sensor_fault(); }
+        if unsafe { word(record, 0x50) } == 0 && profile != 0 { STILL.refuse(); }
         let channel = if profile != 0 { Some(request.0.offset(ByteOffset(0x64))) }
             else if unsafe { word(record, 0x30) } == 0 { Some(request.0.offset(ByteOffset(0x2c))) } else { None };
         if let Some(channel) = channel {
@@ -335,7 +335,7 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_prepare_color(request: SensorReques
     }
     unsafe { store(configuration.0, 0xf8, word(record, 0x48)) };
     if unsafe { word(record, 0x48) } == 1 {
-        if unsafe { word(request.0, 0x48) } == 0 { xm1_pipeline_sensor_fault(); }
+        if unsafe { word(request.0, 0x48) } == 0 { STILL.refuse(); }
         unsafe { store(configuration.0, 0x108, word(configuration.0, 0x10)) };
         let value = unsafe { word(configuration.0, 8).wrapping_mul(word(configuration.0, 0x10)) } / 10;
         unsafe {

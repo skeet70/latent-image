@@ -15,8 +15,18 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_check/control-imports.ld",
-          "symbols": ["xm1_backup_diagnostic726c74", "xm1_backup_write6a59b8", "xm1_backup_report633594", "file_service_after_written_close"],
-          "addresses": [7498868, 6969784, 6501780, 7410716],
+          "symbols": [
+            "xm1_backup_diagnostic726c74",
+            "xm1_backup_write6a59b8",
+            "xm1_backup_report633594",
+            "file_service_after_written_close"
+          ],
+          "addresses": [
+            7498868,
+            6969784,
+            6501780,
+            7410716
+          ],
           "requirement": "The controls link with `testonly`; `persistence-check-controls` requires the check to refuse every control but `refused`."
         }
       ],

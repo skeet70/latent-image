@@ -1,0 +1,11 @@
+from	to	kind	ruling	reason
+0x96ca50	0x96ca53	C	read in place	the address of the configuration bytes
+0x16d4280	0x16d4283	B	read in place	whether the owner selected areas, which core 0 writes
+0x16d4760	0x16d4763	B	read in place	whether the bounds moved, which a start clears at 0xf743dc
+0x16d4764	0x16d476b	B	read in place	the bounds of the frame before, which a start clears at 0xf743dc
+0x16d47a0	0x16d47a3	A+B	maintained	the number of the current record, which a start clears and 0x3d00 reads
+0x16d4e0c	0x16d4e0f	C	maintained	a record that 0x3d00 also writes
+0x16d54bc	0x16d54bf	B	read in place	the compensation in the answer, whose other half 0xf740e8 writes
+0x16d54c8	0x16d54cb	A	maintained	whether the level is above the target, for 0xf7a3ec
+0x16d550c	0x16d550f	C	not needed	0xf738b8 writes it for this message only
+0x16da1d8	0x16da1db	B	not needed	behind the records: the check does not bound their index

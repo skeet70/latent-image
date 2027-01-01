@@ -1,0 +1,1 @@
+{"source_roots":["src"],"boundary_files":[{"path":"src/stock.rs","reason":"Stock's table of the areas, the word that says an area is open, and the lists of starts."}],"boundary_items":[],"known_exceptions":[]}

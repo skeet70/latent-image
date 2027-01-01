@@ -1,4 +1,4 @@
-//! K5: loader A's five wait helpers, each a body over the stock S1 primitives and K1's timer entries, with the K5
+//! K5: the entry domain's five wait helpers, each a body over the stock S1 primitives and K1's timer entries, with the K5
 //! counters. The release and forced release are `rtos_wait`'s. No body reads or writes CPSR.
 #![no_std]
 
@@ -23,7 +23,12 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
 
-// Loader A's stock bodies, bound in `k5-a-seams.ld`.
+#[cfg(feature = "domain-a")]
+const ENTRY: Domain = Domain::A;
+#[cfg(feature = "domain-b")]
+const ENTRY: Domain = Domain::B;
+
+// The entry domain's stock bodies, bound in `k5-a-seams.ld` and `k5-b-seams.ld`.
 extern "C" {
     fn xm1_helper_stock_ready_remove(context: KernelContext, task: Task) -> u32;
     fn xm1_helper_stock_insert(owner: KernelContext, task: Task) -> u32;
@@ -33,14 +38,15 @@ extern "C" {
     fn xm1_helper_stock_timer_remove(owner: KernelContext, entry: GuestAddress) -> u32;
 }
 
-/// The stock timeout callback `0x44318` an armed entry carries.
-const TIMEOUT_CALLBACK: u32 = 0x44318;
+/// The entry domain's timeout callback, which an armed entry carries.
+const TIMEOUT_CALLBACK: u32 = match ENTRY {
+    Domain::A => 0x44318,
+    Domain::B => 0xd42d8,
+};
 
 /// T+0x0c while a task waits on an object queue: WAIT | OBJECT_QUEUED | OWNER_LOCK_QUEUED (stock's 0x32).
 const OBJECT_WAIT: u8 = TaskState::WAIT.bits() | TaskState::OBJECT_QUEUED.bits() | TaskState::OWNER_LOCK_QUEUED.bits();
 const _: () = assert!(OBJECT_WAIT == 0x32);
-
-const _: () = assert!(page::ALIAS | (page::BASE + page::CALLER) == 0x40b2_0008);
 
 #[inline(always)]
 fn load(address: GuestAddress) -> u32 {
@@ -64,17 +70,25 @@ fn store_byte(address: GuestAddress, value: u8) {
 
 #[inline(always)]
 fn current_context() -> KernelContext {
-    KernelContext(GuestAddress(load(Domain::A.words().current_context)))
+    KernelContext(GuestAddress(load(ENTRY.words().current_context)))
 }
 
 #[inline(always)]
 fn running() -> Task {
-    Task(GuestAddress(load(Domain::A.words().running)))
+    Task(GuestAddress(load(ENTRY.words().running)))
 }
 
 #[inline(always)]
 fn tick() -> u32 {
-    load(Domain::A.words().tick_now)
+    load(ENTRY.words().tick_now)
+}
+
+/// Records `task`'s helper operation in its gate-task row.
+#[inline(always)]
+fn note_gate(task: Task, helper: u32, site: u32) {
+    if progress::ROWS {
+        progress::gate(a_slot(task), helper, site, tick());
+    }
 }
 
 /// `task`'s slot when it is a domain A task, else 0.
@@ -127,10 +141,10 @@ fn note_release(task: Task, helper: u32, site: u32) {
     if load_byte(task.state()) & TaskState::WAIT.bits() == 0 {
         progress::half(page::ANOMALIES, true);
     }
-    progress::gate(a_slot(task), helper, site, tick());
+    note_gate(task, helper, site);
 }
 
-/// The release seams over loader A's stock S1 and K1's timer remove, counting into the helper page. `forced` is the
+/// The release seams over the entry domain's S1 and timer remove, counting into the helper page. `forced` is the
 /// `0x44744` body, whose timer removals `RELEASE_TIMERS` does not count.
 struct Helpers {
     forced: bool,
@@ -284,8 +298,10 @@ fn enqueue(owner: u32, queue: WaitQueue, wait: WaitBlock, timed: Option<(GuestAd
     link(queue);
     store(wait.owner(), owner);
     store(wait.queue(), queue.0 .0);
-    progress::gate(a_slot(running()), helper, site, tick());
+    note_gate(running(), helper, site);
 }
+
+const CALLER: u32 = progress::PAGE + page::CALLER;
 
 macro_rules! entry {
     ($section:literal, $name:literal) => {
@@ -295,13 +311,13 @@ macro_rules! entry {
             ".global xm1_helper_", $name, "\n",
             ".type xm1_helper_", $name, ", %function\n",
             "xm1_helper_", $name, ":\n",
-            "movw r12, #0x0008\n",
-            "movt r12, #0x40b2\n",
+            "movw r12, #{low}\n",
+            "movt r12, #{high}\n",
             "str lr, [r12]\n",
             "b xm1_helper_", $name, "_body\n",
             ".size xm1_helper_", $name, ", . - xm1_helper_", $name, "\n",
             ".popsection\n",
-        ));
+        ), low = const CALLER & 0xffff, high = const CALLER >> 16);
     };
 }
 
@@ -318,7 +334,7 @@ pub extern "C" fn xm1_helper_arm_body(wait: WaitBlock, timer: GuestAddress, time
     let site = progress::caller();
     progress::site(site);
     arm(wait, timer, timeout, false);
-    progress::gate(a_slot(running()), page::HELPER_ARM, site, tick());
+    note_gate(running(), page::HELPER_ARM, site);
 }
 
 /// `0x44568`: the satisfied release of `task`, whose wait block names any armed timer.

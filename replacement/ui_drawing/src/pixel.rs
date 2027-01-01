@@ -37,9 +37,12 @@ impl Pixel {
     }
     /// `colour` at `coverage` of `Ramp::FULL` over this pixel.
     fn under(self, colour: Colour, coverage: u32) -> Self {
-        const FULL: u32 = 255 * Ramp::FULL;
         let below = self.colour();
         let source = u32::from(colour.alpha) * coverage;
+        if below.alpha == 255 {
+            let mix = |a: u8, b: u8| rounded_part(u32::from(a) * source + u32::from(b) * (FULL - source));
+            return Self::new(Colour { red: mix(colour.red, below.red), green: mix(colour.green, below.green), blue: mix(colour.blue, below.blue), alpha: 255 });
+        }
         // Both weights and their sum are in units of 1 / (255 * FULL).
         let over = source * 255;
         let under = u32::from(below.alpha) * (FULL - source);
@@ -55,6 +58,15 @@ impl Pixel {
             alpha: ((total + FULL / 2) / FULL) as u8,
         })
     }
+}
+
+/// An opaque colour's weight at full coverage.
+const FULL: u32 = 255 * Ramp::FULL;
+
+/// `sum / FULL`, rounded half up, for a sum of at most `255 * FULL`. The CPU has no division.
+const fn rounded_part(sum: u32) -> u8 {
+    const RECIPROCAL: u64 = (1 << 32) / FULL as u64 + 1;
+    (((sum + FULL / 2) as u64 * RECIPROCAL) >> 32) as u8
 }
 
 /// A colour over one flat backdrop at each coverage a shape edge or glyph can have.

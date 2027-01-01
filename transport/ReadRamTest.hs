@@ -8,6 +8,7 @@ import Data.List (isInfixOf)
 import Data.Word (Word8, Word64)
 import System.Directory
 import System.FilePath
+import System.IO (readFile')
 import System.Posix.Files (setFileMode)
 import System.Posix.Process (getProcessID)
 import FujiAF.Transport
@@ -112,7 +113,18 @@ type Ledger = IORef [P.Transfer]
 -- The fake answers by request content. The clock steps 1 ms per transfer and
 -- pauses advance it by their own length.
 runCase :: Ledger -> Fake -> RamWatch -> FilePath -> IO Run
-runCase ledger body watch dir = do
+runCase = runCaseDelayed NoDelay
+
+-- | What takes 6 s, once, at the first RAM reply. SlowJournal lets the clock
+-- pass while that reply's journal line is the last one.
+data Delay = NoDelay | SlowTransfer | SlowJournal
+  deriving (Eq, Show)
+
+delayNs :: Word64
+delayNs = 6000000000
+
+runCaseDelayed :: Delay -> Ledger -> Fake -> RamWatch -> FilePath -> IO Run
+runCaseDelayed delay ledger body watch dir = do
   createDirectoryIfMissing True dir
   pending <- newIORef ReqOpen
   seen <- newIORef ([] :: [Req])
@@ -120,7 +132,17 @@ runCase ledger body watch dir = do
   cleanup <- newIORef []
   durable <- newIORef True
   clockRef <- newIORef (0 :: Word64)
-  let device = Candidate "001:2.3" 0x04cb 0xff80 syntheticDescriptors
+  delayed <- newIORef False
+  let journalLines = lines <$> readFile' (dir </> "journal.v1")
+      pass = writeIORef delayed True >> modifyIORef' clockRef (+ delayNs)
+      ramSeen = any (\request -> case request of ReqRam _ _ -> True; _ -> False) <$> readIORef seen
+      -- Every earlier transfer is complete on disk, and this one is announced.
+      journalComplete = do
+        sent <- length . filter (\event -> case event of Sent _ _ -> True; _ -> False) <$> readIORef events
+        entries <- journalLines
+        let of' kind = length [() | entry <- entries, ("\""++kind++"\",\"dispatch ") `isInfixOf` entry]
+        unless (of' "stage-complete" == sent && of' "stage-intent" == sent+1) (writeIORef durable False)
+      device = Candidate "001:2.3" 0x04cb 0xff80 syntheticDescriptors
       recordDurable bytes = do
         outgoing <- readFile (dir </> "outgoing.v1")
         unless (P.hexBytes bytes `isInfixOf` outgoing) (writeIORef durable False)
@@ -139,6 +161,7 @@ runCase ledger body watch dir = do
           in concatMap le32 [0x200001,first,second,0,2,0,0,address,size] ++ ramBytes address size ordinal
       api = UsbApi (\_ -> pure ()) (\_ -> pure [device]) (\_ _ -> pure ()) (\_ _ -> pure ())
         (\packet _ -> do
+          when (delay == SlowJournal) journalComplete
           modifyIORef' ledger (++[packet])
           now <- readIORef clockRef
           modifyIORef' events (++[Sent packet now])
@@ -159,6 +182,9 @@ runCase ledger body watch dir = do
               request <- readIORef pending
               ordinal <- length . filter (== request) <$> readIORef seen
               modifyIORef' seen (++[request])
+              already <- readIORef delayed
+              isRam <- ramSeen
+              when (delay == SlowTransfer && isRam && not already) pass
               when (fakeLost body request ordinal) (P.reject "injected transport failure")
               let bytes = reply request ordinal
               check ("reply size for "++show request) (length bytes == count)
@@ -167,7 +193,13 @@ runCase ledger body watch dir = do
         (\_ _ -> modifyIORef' cleanup (++[Released]))
         (\_ -> modifyIORef' cleanup (++[Closed]))
         (\_ -> modifyIORef' cleanup (++[Exited]))
-      clock = TimedClock (readIORef clockRef) (\ms -> do
+      readClock = do
+        due <- (&&) <$> ((delay == SlowJournal &&) . not <$> readIORef delayed) <*> ramSeen
+        when due $ do
+          entries <- journalLines
+          when (any (`isInfixOf` last entries) ["\"native-outcome\"","\"reply-before-deadline-check\"","\"stage-complete\""]) pass
+        readIORef clockRef
+      clock = TimedClock readClock (\ms -> do
         modifyIORef' events (++[Paused ms])
         modifyIORef' clockRef (+ fromIntegral ms * 1000000))
   outcome <- try (runReadRam watch clock api dir)
@@ -251,6 +283,16 @@ main = do
   happy <- runCase ledger fake happyWatch happyDir
   check ("happy session completes three requests: "++either displayException show (runOutcome happy))
     (either (const False) (== 3) (runOutcome happy))
+  slowJournal <- runCaseDelayed SlowJournal ledger fake happyWatch (root </> "slow-journal")
+  check ("a 6 s journal write does not end the session: "++either displayException show (runOutcome slowJournal))
+    (either (const False) (== 3) (runOutcome slowJournal))
+  check "the slow journal case sends the happy session's transfers" (packets slowJournal == packets happy)
+  check "every transfer waits for the journal of the one before" (runDurable slowJournal)
+  slowTransfer <- runCaseDelayed SlowTransfer ledger fake happyWatch (root </> "slow-transfer")
+  expectStop "a 6 s transfer" slowTransfer "deadline exceeded" 1
+  slowEntries <- lines <$> readFile' (root </> "slow-transfer" </> "journal.v1")
+  check "a 6 s transfer: its reply is in the journal"
+    (length (filter ("\"reply-before-deadline-check\"" `isInfixOf`) slowEntries) == length (packets slowTransfer))
   let ramExchange address size =
         [ control 0xd0 0x24 sid, P.BulkOut 2 (ramFrame address size), control 0xd1 (0x24+size) sid, P.BulkIn 0x81 (0x24+size) ]
   check "the happy session's transfers are exactly C0, identity, window 0, three reads, C4"

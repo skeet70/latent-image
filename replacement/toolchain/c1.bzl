@@ -5,15 +5,6 @@ crate as `xm1_trace`, and every dependency in this list replaced by its twin. Th
 crates whose source changes under the cfg plus every bank crate that depends on one, so no twin
 links against a base rlib of a changed crate. `xm1_rust_rlib` makes the twin of a listed target
 itself; the hand-written rlib genrules in the list declare theirs through `xm1_rust_rlib_genrule`.
-
-A flavour adds cfgs to the twins of the crates it lists and of nothing else; every other crate
-keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens source
-(`C1LensSource`), so peers and Root, its one dependent among the twins, carry the cfg.
-`-c1-control` removes Root acquisition's retained-entry hook (site 0x0103); only the bank root
-depends on Root. `-c1-panic-handler` (a terminal-event control, never shipped) panics in the
-scanout commit interrupt at a set kernel tick; only the bank root depends on the scanout rlib.
-`-c1-panic-core1-task` (likewise) panics in a core-1 task's `Kernel::context`; every twin
-depends on the kernel, so the flavour covers them all.
 """
 
 C1_CFG = "xm1_c1"
@@ -71,31 +62,14 @@ def _absolute(label, package):
         return "%s:%s" % (label, label.split("/")[-1])
     return label
 
-_LENS_DETECT_RLIBS = [
-    "//replacement/saclac/peers:peers",
-    "//replacement/saclac/root:root",
-]
+def is_c1_rlib(name, package):
+    return "//%s:%s" % (package, name) in C1_RLIBS
 
-C1_FLAVOURS = {
-    "-c1": struct(cfgs = [], rlibs = C1_RLIBS),
-    "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
-    "-c1-control": struct(cfgs = ["xm1_c1_control_no_acquisition_enter"], rlibs = ["//replacement/saclac/root:root"]),
-    "-c1-panic-handler": struct(cfgs = ["xm1_c1_panic_handler"], rlibs = ["//replacement/display_scanout:fixed-bank-owned"]),
-    "-c1-panic-core1-task": struct(cfgs = ["xm1_c1_panic_core1_task"], rlibs = C1_RLIBS),
-}
-
-def c1_flavours(label):
-    """The flavour suffixes whose twin `label` has."""
-    return [suffix for suffix, flavour in C1_FLAVOURS.items() if label in flavour.rlibs]
-
-def c1_label(label, package = None, flavour = "-c1"):
-    """The `flavour` twin of `label` when it has one, else its `-c1` twin when it is a C1 rlib, else
-    `label`. `package` resolves `:name` labels."""
-    absolute = _absolute(label, package)
-    for suffix in [flavour, "-c1"]:
-        if absolute in C1_FLAVOURS[suffix].rlibs:
-            return (_absolute(label, None) if label.startswith("//") else label) + suffix
+def c1_label(label, package = None):
+    """The `-c1` twin of `label` when it is a C1 rlib, else `label`. `package` resolves `:name` labels."""
+    if _absolute(label, package) in C1_RLIBS:
+        return (_absolute(label, None) if label.startswith("//") else label) + "-c1"
     return label
 
-def c1_out(out, flavour = "-c1"):
-    return flavour[1:] + "/" + out
+def c1_out(out):
+    return "c1/" + out

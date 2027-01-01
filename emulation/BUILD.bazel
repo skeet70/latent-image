@@ -1056,6 +1056,18 @@ sh_binary(
 )
 
 sh_binary(
+    name = "loader-services-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-services-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "loader-start-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/loader-start-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "fujimod-xm1-record-medium",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-record-medium"],
     visibility = ["//visibility:public"],
@@ -2009,14 +2021,134 @@ sh_binary(
 )
 
 sh_binary(
+    name = "adc-replay",
+    srcs = ["@lab_fujimod_replay//:bin/adc-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "image-blocks-replay",
+    srcs = ["@lab_fujimod_replay//:bin/image-blocks-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "clock-replay",
+    srcs = ["@lab_fujimod_replay//:bin/clock-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "input-replay",
+    srcs = ["@lab_fujimod_replay//:bin/input-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "picture-machine-replay",
+    srcs = ["@lab_fujimod_replay//:bin/picture-machine-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-control-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-control-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "picture-watch-replay",
+    srcs = ["@lab_fujimod_replay//:bin/picture-watch-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-data-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-data-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-link-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-link-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-pair-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-pair-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-power-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-power-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-requests-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-requests-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lens-watch-replay",
+    srcs = ["@lab_fujimod_replay//:bin/lens-watch-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "serial-replay",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-serial-replay"],
+    srcs = ["@lab_fujimod_replay//:bin/serial-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "startup-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/startup-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "live-view-replay",
+    srcs = ["@lab_fujimod_replay//:bin/live-view-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "calculation-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/calculation-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "output-replay",
+    srcs = ["@lab_fujimod_replay//:bin/output-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "panel-replay",
+    srcs = ["@lab_fujimod_replay//:bin/panel-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "develop-settings-oracle",
+    srcs = ["@lab_fujimod_replay//:bin/develop-settings-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "message-replay",
+    srcs = ["@lab_fujimod_replay//:bin/message-replay"],
     visibility = ["//visibility:public"],
 )
 
 sh_binary(
     name = "time-oracle",
-    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-time-oracle"],
+    srcs = ["@lab_fujimod_replay//:bin/time-oracle"],
     visibility = ["//visibility:public"],
 )
 
@@ -2286,6 +2418,7 @@ cc_binary(
 haskell_test(
     name = "recovery-bootstrap-audit-tests",
     size = "small",
+    timeout = "eternal",  # waits for a slot of the host
     srcs = ["RecoveryBootstrapAuditTests.hs"],
     args = ["$(rootpath :recovery-bootstrap-engine)"],
     data = [":recovery-bootstrap-engine"],
@@ -4170,6 +4303,20 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "switch-watch-lib",
+    srcs = ["Emulation/SwitchWatch.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4187,10 +4334,12 @@ haskell_binary(
         ":playback-owned-lib",
         ":presentation-sites",
         ":service-command-lib",
+        ":switch-watch-lib",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
         "//replacement/modal_runtime:task-records-lib",
+        "//replacement/root_task:read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

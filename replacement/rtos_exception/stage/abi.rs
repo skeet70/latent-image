@@ -21,6 +21,9 @@ const DOMAIN_DATA: ExceptionDomain = ExceptionDomain::of(DOMAIN);
 
 struct Cpu;
 
+#[cfg(feature = "vectors")]
+mod vectors;
+
 impl Machine for Cpu {
     #[inline(always)]
     fn load_word(&self, at: GuestAddress) -> u32 {
@@ -40,6 +43,12 @@ impl Machine for Cpu {
     #[inline(always)]
     fn release(&self, word: GuestAddress) {
         unsafe { xm1_exception_stock_release(word.0) };
+    }
+
+    #[inline(always)]
+    #[cfg(feature = "vectors")]
+    fn contended(&self, _word: GuestAddress) {
+        unsafe { vectors::xm1_spin_vector_wait() };
     }
 
     #[inline(always)]
@@ -88,39 +97,44 @@ extern "C" {
     fn xm1_exception_stock_log(code: u32, value: u32);
 }
 
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.exception_ack"]
-pub extern "C" fn xm1_exception_ack() -> u32 {
-    acknowledge(&Cpu, &DOMAIN_DATA).0
-}
+#[cfg(not(feature = "vectors"))]
+mod entries {
+    use super::*;
 
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.exception_lock_acquire"]
-pub extern "C" fn xm1_exception_lock_acquire() {
-    lock_acquire(&Cpu, &DOMAIN_DATA)
-}
+    #[no_mangle]
+    #[inline(never)]
+    #[link_section = ".text.exception_ack"]
+    pub extern "C" fn xm1_exception_ack() -> u32 {
+        acknowledge(&Cpu, &DOMAIN_DATA).0
+    }
 
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.exception_eoi"]
-pub extern "C" fn xm1_exception_eoi() {
-    end_of_interrupt(&Cpu, &DOMAIN_DATA)
-}
+    #[no_mangle]
+    #[inline(never)]
+    #[link_section = ".text.exception_lock_acquire"]
+    pub extern "C" fn xm1_exception_lock_acquire() {
+        lock_acquire(&Cpu, &DOMAIN_DATA)
+    }
 
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.exception_exit_tail"]
-pub extern "C" fn xm1_exception_exit_tail() -> u32 {
-    exit(&Cpu, &DOMAIN_DATA) as u32
-}
+    #[no_mangle]
+    #[inline(never)]
+    #[link_section = ".text.exception_eoi"]
+    pub extern "C" fn xm1_exception_eoi() {
+        end_of_interrupt(&Cpu, &DOMAIN_DATA)
+    }
 
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.exception_fault_record"]
-pub extern "C" fn xm1_exception_fault_record(kind: u32, frame: u32) -> u32 {
-    record_fault_raw(&Cpu, &DOMAIN_DATA, kind, FaultFrame(GuestAddress(frame)))
+    #[no_mangle]
+    #[inline(never)]
+    #[link_section = ".text.exception_exit_tail"]
+    pub extern "C" fn xm1_exception_exit_tail() -> u32 {
+        exit(&Cpu, &DOMAIN_DATA) as u32
+    }
+
+    #[no_mangle]
+    #[inline(never)]
+    #[link_section = ".text.exception_fault_record"]
+    pub extern "C" fn xm1_exception_fault_record(kind: u32, frame: u32) -> u32 {
+        record_fault_raw(&Cpu, &DOMAIN_DATA, kind, FaultFrame(GuestAddress(frame)))
+    }
 }
 
 #[cfg(not(test))]

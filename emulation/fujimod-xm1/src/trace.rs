@@ -66,6 +66,20 @@ pub enum SiteRead {
     Stack { sp: i32, bytes: usize },
     /// `bytes` at `register + offset` (r0-r12, 13 for sp), or with `indirect` at the word stored there.
     Register { register: u8, offset: i32, bytes: usize, #[serde(default)] indirect: bool },
+    /// A kernel message at `message + offset`, `message` a register as above: its 8-byte header and the payload whose size
+    /// is the header's second word, together at most `most` bytes.
+    Message { message: u8, offset: i32, most: usize },
+    /// `bytes` at the word stored at `pointer`.
+    Pointer { pointer: u32, bytes: usize },
+}
+
+/// Which hits of a site carry its reads: the first `first`, then every `every`th.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thinning { pub first: u64, pub every: std::num::NonZeroU64 }
+
+impl Thinning {
+    fn keeps(self, hit: u64) -> bool { hit < self.first || (hit - self.first) % self.every == 0 }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -128,6 +142,18 @@ pub fn parse_site_reads(
                     return Err("a register-relative trace read requires r0-r12 or sp and 1..4096 bytes".to_owned());
                 }
                 Ok(SiteRead::Register { register, offset, bytes, indirect })
+            }
+            SiteRead::Message { message, offset, most } => {
+                if message > 13 || !(8..=4096).contains(&most) {
+                    return Err("a message trace read requires r0-r12 or sp and 8..4096 bytes".to_owned());
+                }
+                Ok(SiteRead::Message { message, offset, most })
+            }
+            SiteRead::Pointer { pointer, bytes } => {
+                if pointer % 4 != 0 || !(1..=4096).contains(&bytes) {
+                    return Err("a trace read through a pointer requires a word address and 1..4096 bytes".to_owned());
+                }
+                Ok(SiteRead::Pointer { pointer, bytes })
             }
         }).collect::<Result<Vec<_>, String>>()?;
         Ok((address, ranges))
@@ -1062,6 +1088,8 @@ pub struct TraceSites {
     released: usize,
     /// Physical ranges each site's hits read at entry, by site address.
     pub site_reads: BTreeMap<u32, Vec<SiteRead>>,
+    /// By label, with the hits seen so far.
+    pub thinned: BTreeMap<String, (Thinning, u64)>,
     pub calls: calls::Calls,
     hit_limit: Option<std::num::NonZeroUsize>,
     /// Hits record r0-r12 rather than r0-r3.
@@ -1991,7 +2019,8 @@ impl TraceSites {
                 let sp = register(session, *core, arm::Register::R(13))?;
                 let mut memory = Vec::new();
                 let mut stack_memory = Vec::new();
-                for read in self.site_reads.get(&address).into_iter().flatten() {
+                let kept = self.thinned.get_mut(&site).is_none_or(|(thinning, seen)| { *seen += 1; thinning.keeps(*seen - 1) });
+                for read in self.site_reads.get(&address).filter(|_| kept).into_iter().flatten() {
                     let (resolved, count) = match *read {
                         SiteRead::Absolute([address, count]) => (address, count as usize),
                         SiteRead::Stack { sp: offset, bytes } => {
@@ -2017,17 +2046,31 @@ impl TraceSites {
                             }
                             (address as u64, bytes)
                         }
+                        SiteRead::Message { message, offset, most } => {
+                            let address = i64::from(register(session, *core, arm::Register::R(message))?) + i64::from(offset);
+                            if address < 0 || address + most as i64 > 1i64 << 32 {
+                                return Err("message trace read exceeds the guest address space".into());
+                            }
+                            let mut size = [0; 4];
+                            session.board.read_physical(address as u64 + 4, &mut size)?;
+                            (address as u64, most.min((u32::from_le_bytes(size) as usize).saturating_add(8)))
+                        }
+                        SiteRead::Pointer { pointer, bytes } => {
+                            let mut word = [0; 4];
+                            session.board.read_physical(u64::from(pointer), &mut word)?;
+                            (u64::from(u32::from_le_bytes(word)), bytes)
+                        }
                     };
                     let mut bytes = vec![0; count];
                     session.board.read_physical(resolved, &mut bytes)?;
                     let bytes = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
                     match *read {
-                        SiteRead::Absolute(_) => memory.push(bytes),
+                        SiteRead::Absolute(_) | SiteRead::Pointer { .. } => memory.push(bytes),
                         SiteRead::Stack { sp, .. } => stack_memory.push(StackRead {
                             kind: StackReadKind::Sp, sp: Some(sp), register: None, offset: None,
                             address: format!("{resolved:#x}"), bytes,
                         }),
-                        SiteRead::Register { register, offset, .. } => stack_memory.push(StackRead {
+                        SiteRead::Register { register, offset, .. } | SiteRead::Message { message: register, offset, .. } => stack_memory.push(StackRead {
                             kind: StackReadKind::Register, sp: None, register: Some(register), offset: Some(offset),
                             address: format!("{resolved:#x}"), bytes,
                         }),

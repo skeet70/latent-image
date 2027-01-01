@@ -2,13 +2,16 @@ module Main (main) where
 
 import qualified ArmElf as E
 import Control.Monad (unless)
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
+import Replacement.RootTask.AddressNames (readLink)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
+import qualified Replacement.RootTask.CardWriterStack as CardWriter
+import Replacement.RootTask.TaskStack
 import System.Environment (getArgs)
 
 check :: String -> Bool -> IO ()
@@ -89,7 +92,7 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
-  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitGuarded = [], unitReliesOn = [], unitPointers = []}
+  let unit = Unit {unitImage = Image4, unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408], unitShares = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitTables = [], unitNumbers = [], unitExcludes = [Branch 0xaf0000 (0xaf0100, 0xaf0200) "stops"], unitStack = []}
       image4 = code [9, 9, 1, 2, 3, 4, 9]
       section kind flags at offset size = E.Section "s" kind flags at offset size
       linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
@@ -100,21 +103,90 @@ main = do
   check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
   check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
   check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  let image5 = code [9, 9, 1, 2, 3, 4, 9]
+      placed5 = unitPlaced unit {unitImage = Image5, unitCode = [(0xbf1a08, 0xbf1a18)], unitEntries = [0xbf1a08]} image5 (linked [text 0xbf1a08 8])
+  check "a unit of image 5 takes that image's stock" ([(at, held) | Placed at held _ <- either (const []) id placed5] == [(0xbf1a08, code [1, 2, 3, 4])])
   let guarded = unit {unitGuarded = [Change 0x61c40c 2 7]}
       bootWith word = B.replicate 0x61c400 0 <> code [9, 9, 1, word, 3, 4, 9]
       publish word = unitPlaced guarded image4 (linked [text 0x61c408 8]) >>= (`placeOver` bootWith word)
   check "a guard's word is replaced with the unit's code" (publish 7 == Right [Change 0x61c408 1 ret, Change 0x61c40c 7 load, Change 0x61c410 3 0xe7f0def0, Change 0x61c414 4 0xe7f0def0])
   check "a parent without the guard is refused" (isLeft (publish 2) && isLeft (unitHeldStock guarded image4 (bootWith 2)))
+  let framed = (linked [text 0x61c408 8]) {E.elfBytes = code [0xe92d4010, 0xe8bd8010], E.elfSymbols = [E.Symbol "entry" 0x61c408 8 E.FunctionSymbol (E.InSection 0)]}
+      limitedTo most = unit {unitStack = [StackLimit [0x61c408] most]}
+  check "an entry that takes more stack than its limit is found" ([overLimit (limitedTo most) framed | most <- [8, 7]] == [Right [], Right [(0x61c408, 8)]])
+  check "a limit on an entry the link does not name is refused" (isLeft (overLimit (limitedTo 8) framed {E.elfSymbols = []}))
   let relying = unit {unitReliesOn = [(0x61c418, 0x61c41c)]}
       base = B.replicate 0x61c400 0 <> code [9, 9, 1, 2, 3, 4]
   check "a unit's stock surroundings are held" (unitHeldStock relying image4 (base <> code [9]) == Right () && isLeft (unitHeldStock relying image4 (base <> code [8])))
   let wide = base <> B.replicate (0x1500000 - B.length base) 0
       naming at word = applyChanges wide [Change at 0 word]
   check "a pointer past the entries is found and a declared one passes"
-    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
-      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
+    ( map (strayPointers unit []) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
+      && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0x61c40c))
+      && map (\extent -> length (strayPointers unit {unitTables = [extent]} [] (naming 0xaf0000 0x61c40c))) [(0xaf0000, 0xaf0004), (0xaf0004, 0xaf0010)] == [0, 1] )
+  let table = readLink (E.Elf 0 [E.Section "s" 1 2 0xaf0000 0 4] [] [] (code [0x61c40c]))
+      numbered links = strayPointers unit {unitNumbers = [0x61c40c]} links (naming 0xaf0000 0x61c40c)
+  check "a number passes in the data of an owned link alone" (null (numbered [table]) && numbered [] == [(0xaf0000, 0x61c40c)])
+  check "a branch past the entries is found and a declared one passes"
+    ( map (strayBranches unit []) [naming 0xaf0000 0xeaecb101, naming 0xaf0000 0xeaecb100] == [[(0xaf0000, 0x61c40c)], []]
+      && null (strayBranches unit {unitPointers = [(0xaf0000, 0x61c40c)]} [] (naming 0xaf0000 0xeaecb101)) )
+  check "a branch into an excluded range is found"
+    (map (excluded unit . naming 0xaf0000) [0xea00003e, 0xea00007e, 0xea00003d, 0xe35200c8] == [[(0xaf0000, "stops")], [], [], []])
+  let namesOf aUnit = map snd . stateNames [((), aUnit)] []
+      pair at low high = applyChanges wide [Change at 0 low, Change (at + 4) 0 0xe1a00000, Change (at + 8) 0 high]
+  check "another unit's name for the state is found by both addresses, in a word and in a pair"
+    ( map (namesOf unit) [naming 0xaf0000 0x90000c, naming 0xaf0000 0x40900000, naming 0xaf0000 0x900010, pair 0xaf0000 0xe3003004 0xe3443090, pair 0xaf0000 0xe3002004 0xe3443090]
+      == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []]
+      && null (namesOf unit {unitShares = [0x90000c]} (naming 0xaf0000 0x4090000c))
+      && null (namesOf unit {unitPointers = [(0xaf0000, 0x4090000c)]} (naming 0xaf0000 0x4090000c)) )
+  check "another unit's pair that names code past the entries is found"
+    ( map (strayPointers unit []) [pair 0xaf0000 0xe30c240c 0xe3402061, pair 0xaf0000 0xe30c2408 0xe3402061, pair 0xaf0000 0xe30c340c 0xe3402061]
+      == [[(0xaf0008, 0x61c40c)], [], []] )
   check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let over starts words' = E.Elf 0 [section 1 2 at offset size | (at, offset, size) <- starts] [] [] (code words')
+      first = over [(0x100, 0, 4), (0x200, 4, 8)] [1, 2, 3]
+      second = over [(0x100, 0, 4), (0x204, 4, 8)] [4, 5, 6]
+      traps = applyChanges (B.replicate 0x300 0) [Change at 0 (if at == 0x100 then 9 else 0xe7f0def0) | at <- [0, 4 .. 0x2fc]]
+      changed image before link = do
+        (_, changesFrom) <- linkOverEntries [(0x100, 9)] before link
+        applyChanges image <$> changesFrom image
+      holdsFirst = changed traps Nothing first
+  check "an exchanged link leaves the image as if it had been the first" ((holdsFirst >>= \image -> changed image (Just first) second) == changed traps Nothing second)
+  check "an exchange refuses a parent that holds another link" (isLeft (holdsFirst >>= \image -> changed image (Just second) first))
+  check "a link without the given entry is refused" (isLeft (linkOverEntries [(0x104, 9)] Nothing first))
+  let startImage4 = B.replicate 0x109800 0
+      clearEnd end = E.Elf 0 [section 1 2 0x69cf80 0 4] [] [] (code [end])
+      held = startStock (clearEnd 0xaca400) startImage4
+      wordOf at bytes = B.take 4 (B.drop (fromIntegral (at - 0x61c400 :: Word32)) bytes)
+  check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
+  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentStock, twinStock]] == replicate 2 (Right (code [0xe30b2800])))
+  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentStock, twinStock]] == [Right (code [0xe7f0def0]), Right (code [0])])
+  let task deepest = TaskStack
+        { stackEntry = 0x100, stackCode = (0x100, 0x120), stackBytes = 0x400, stackServices = [(0x180, 40)], stackCompletions = [(0x1c0, deepest)], stackLimits = [(0x118, 8)]
+        , stackHeld = [Held 0x120 7 "the priority is not 7"] }
+      taskImage = applyChanges (B.replicate 0x200 0) (zipWith (`Change` 0) [0x100, 0x108 ..] [0xea000000] <> zipWith (`Change` 0) [0x108, 0x10c ..] [0xe92d4010, 0xeb00001b, 0xe12fff32, 0xeafffffc, 0xe92d4010, 0xe8bd8010, 7])
+  check "a completion lies on the task's frame" (depth (task 672) taskImage == Right 680)
+  check "the task keeps its room" (map (length . (`refusals` taskImage) . task) [672, 676] == [0, 1])
+  check "a changed priority is refused" (refusals (task 672) (applyChanges taskImage [Change 0x120 7 5]) == ["the priority is not 7: 0x120 holds 0x5"])
+  check "an entry that outgrows its completion's figure is refused" (isLeft (depth (task 672) {stackLimits = [(0x118, 4)]} taskImage))
+  let holding at words' = applyChanges (B.replicate 0x701f00 0) (zipWith (`Change` 0) [at, at + 4 ..] words')
+      -- Eight bytes and a conditional branch over a call of a function with 16, which calls the first again. Behind it a jump to a function with 40.
+      paths = holding 0x40000 [0xe92d4010, 0x0a000000, 0xeb000002, 0xe8bd4010, 0xea000003, 0, 0xe24dd010, 0xebfffff7, 0xe12fff1e, 0xe92d4010, 0xe24dd020, 0xe8bd8010]
+  check "the deepest path goes through the calls, and a jump gives the frame back" (CardWriter.deepest paths [0x40000, 0x40018, 0x40024] == [40, 16, 40])
+  let erasing = CardWriter.refusals . holding 0x6ff84c
+  check "an erase keeps its room" (map (length . erasing) [[0xe24dde8e, 0xe12fff1e], [0xe24dde8e, 0xe24dd004, 0xe12fff1e]] == [0, 1])
+  let entered = [0x10289ec, 0x1028a80, 0x1028c4c, 0x1029584, 0x1029d00, 0x102a058, 0x102d1d8, 0x102d4e8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c, 0x10324e8, 0x1033344, 0x103357c, 0x1033844, 0x1033b90, 0x1033e00, 0x1033e40, 0x1033ee8]
+      gates = [0x1032a98]
+      reach kind to at = kind .|. (((to - at - 8) `shiftR` 2) .&. 0xffffff)
+      viewed words' = E.Elf 0 (section 1 6 0x13c2000 0 4 : [section 1 2 at offset 4 | ((at, _), offset) <- zip words' [4, 8 ..]]) [] [] (code (ret : map snd words'))
+      inside' = [(at, reach 0xea000000 0x13c2000 at) | at <- entered] ++ [(at, reach 0xeb000000 0x13c2000 at) | at <- gates]
+      views = liveViewPlaced (B.replicate 0x500000 0) . viewed
+      without at = [word | word@(at', _) <- inside', at' /= at]
+  check "the live view takes its range, its entries and its call" (fmap (map placedStart) (views inside') == Right (0x13c2000 : entered ++ gates))
+  check "a live view without one of its entries or calls is refused" (all (isLeft . views . without) (entered ++ gates))
+  check "a live view whose readout starts outside its range is refused"
+    (all (\at -> isLeft (views ((at, reach 0xeb000000 0x102e2a4 at) : without at)) && isLeft (views ((at, reach 0xeb000000 0x13c8000 at) : without at))) gates)
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))

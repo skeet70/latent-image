@@ -1,7 +1,7 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
 module Replacement.RootTask.SwitchOff
-  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, armedFaultChanges, armedTerminalChanges
+  ( Run (..), runName, runStart, runSpace, stateBlocks, switchOffChanges, overIdleParkChanges, Armed (..), armedFaultChanges, armedTerminalChanges
   , FullStack (..), fullStackFaultChanges
   , hasSwitchOff
   ) where
@@ -191,13 +191,16 @@ idleMoved = idleBank + moved
 idleBlocks :: [(Word32, Word32)]
 idleBlocks = [(0xb28600, 0xb286d0), (0xb28780, 0xb287c0)]
 
--- | A control over an image with the path: the shutter's word is armed and an undefined instruction runs in place of the
--- timeout handler of the shutter's motor A at the start of live view, with the motor still driven.
-armedFaultChanges :: B.ByteString -> Either String [Change]
-armedFaultChanges boot = do
+-- | What a control arms.
+data Armed = Shutter | MotorReset deriving (Eq, Show)
+
+-- | A control over an image with the path: the word is armed and an undefined instruction runs in place of the timeout handler of
+-- the shutter's motor A at the start of live view, with the motor still driven.
+armedFaultChanges :: Armed -> B.ByteString -> Either String [Change]
+armedFaultChanges armed boot = do
   toFault <- jump motorTimeout code
   let words' =
-        [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
+        [ if armed == Shutter then 0xe3001fc0 else 0xe3001fd0, 0xe34410b2 -- r1 = 0x40b20fc0 or 0x40b20fd0, the word
         , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
         , 0xe5810000 -- str r0, [r1]
         , 0xf57ff04f -- dsb
@@ -214,15 +217,23 @@ armedFaultChanges boot = do
 data FullStack = Armed | Unarmed deriving (Eq, Show)
 
 -- | A control over an image of `RootImage.shotChanges`: in place of the timeout handler of motor A, the interrupt stack is
--- filled down to `0x70000b00`, `sp` stands there, and a load from stock's no-access window aborts.
+-- filled down to `0x70000b00`, `sp` stands there, and a load from a no-access region aborts. Region 7 is off once the plain
+-- image is loaded, so stock's setter `0x61c700` puts 4 KiB of it at `0x01450000`.
 fullStackFaultChanges :: FullStack -> B.ByteString -> Either String [Change]
 fullStackFaultChanges armed boot = do
   toFault <- jump motorTimeout code
+  setRegion <- jump (code + 4 * 5) 0x61c700
   let arming =
         [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0, the shutter's word
         , 0xe3a0020a -- mov r0, #0xa0000000: armed, due far ahead
         , 0xe5810000, 0xf57ff04f ] -- str r0, [r1]; dsb
-      placed = zip [code, code + 4 ..] (0xf10c0080 -- cpsid i
+      region =
+        [ 0xe3a00007, 0xe3a02000 .|. 11 -- region 7, 4 KiB
+        , 0xe3001000, 0xe3401145 -- r1 = 0x01450000
+        , 0xe3a03000 -- r3 = 0: no access
+        , setRegion .&. 0xffffff .|. 0xeb000000 -- bl
+        , 0xf57ff04f, 0xf57ff06f ] -- dsb; isb
+      placed = zip [code, code + 4 ..] (region ++ 0xf10c0080 -- cpsid i
         : [word | armed == Armed, word <- arming] ++
         [ 0xe1a0000d -- mov r0, sp
         , 0xe3001b00, 0xe3471000 -- r1 = 0x70000b00
@@ -243,7 +254,7 @@ armedTerminalChanges :: B.ByteString -> Either String [Change]
 armedTerminalChanges boot = do
   toIdle <- jump faultTail idleMoved
   unless (wordAt boot faultTail == toIdle && wordAt boot terminal == 0xef57544e && wordAt boot (terminal + 4) == 0xeafffffe) (Left "the image lacks the path behind the idle stage or the test terminal")
-  unless (all ((== 0) . wordAt boot) [0xb27200, 0xb27204 .. 0xb277fc]) (Left "the image holds charger code")
+  unless (all ((== 0) . wordAt boot) [0xb27180, 0xb27184 .. 0xb277fc]) (Left "the image holds charger code")
   unless (all ((== filler) . wordAt boot . fst) placed) (Left "the control's code is not in clear space")
   toCode <- jump terminal code
   pure (Change terminal 0xef57544e toCode : [Change at filler word | (at, word) <- placed])

@@ -50,3 +50,9 @@ haskell_binary(
         "//replacement/file_service:native-lib",
     ],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

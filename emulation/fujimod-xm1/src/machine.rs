@@ -6,9 +6,10 @@ use crate::guest::{HDMI_CONNECTOR, DialTurn, GpioKey, MenuState, ModeDialPositio
 use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
-use crate::sd_host::{Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
+use crate::sd_host::{CardPull, Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
+use fujimod_emulator_devices::exr2::irq::InterruptController;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
 use fujimod_emulator_devices::parts::hdmi_sink::Television;
 use serde::{Deserialize, Serialize};
@@ -251,6 +252,25 @@ pub struct Machine {
 
 pub fn instructions(session: &Session) -> u64 {
     session.board.instruction_counts().iter().sum()
+}
+
+impl AsMut<Machine> for Machine {
+    fn as_mut(&mut self) -> &mut Machine { self }
+}
+
+/// What the interrupts of each core did to each other since the reset or the restored checkpoint: the most lines in service at
+/// once, `[interrupted, taken, count]` and, for each line, `[line, ticks, since, behind]` of its longest wait while enabled.
+pub fn interrupt_nesting(machine: &Machine) -> Result<serde_json::Value, String> {
+    ["irq0", "irq1"].into_iter().map(|name| {
+        machine.session.board.inspect_device::<InterruptController, _>(machine.session.node(name)?, |controller| {
+            let nesting = controller.nesting();
+            Ok(serde_json::json!({
+                "deepest": nesting.deepest,
+                "interrupted": nesting.pairs.iter().map(|((outer, taken), count)| (outer, taken, count)).collect::<Vec<_>>(),
+                "longest_waits": nesting.longest_waits.iter().map(|(line, wait)| (line, wait.ticks, wait.since, wait.behind)).collect::<Vec<_>>(),
+            }))
+        })
+    }).collect()
 }
 
 impl Machine {
@@ -620,6 +640,15 @@ impl Machine {
         self.require_running()?;
         let key = self.document.firmware.dial_push(&self.session)?;
         self.gpio_press(key, GpioReleaseKey::DialPush, pulse)
+    }
+
+    /// Lets go of the sub-command dial's push, which the boot gesture holds from the reset on. The scanner takes no turn while it is held.
+    pub fn release_dial_push(&mut self, settle: Hold) -> Result<(), String> {
+        self.require_running()?;
+        let key = self.document.firmware.dial_push(&self.session)?;
+        self.session.gpio(&self.document.gpio.0, key.port, key.pin, !key.pressed_high)?;
+        self.hold(settle);
+        self.require_running()
     }
 
     pub fn play(&mut self, pulse: KeyPulse) -> Result<Latch, String> {
@@ -1078,6 +1107,25 @@ impl Machine {
             self.session.gpio(&gpio.0, detect.port, detect.pin, true)?;
         }
         Ok(())
+    }
+
+    pub fn pull_card(&mut self, pull: CardPull) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.pull(pull))
+    }
+
+    /// Whether a declared pull has not happened yet.
+    pub fn card_pull_pending(&self) -> Result<bool, String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.inspect_device::<SdHost, _>(node, |host| Ok(host.pull_pending()))
+    }
+
+    /// Puts a pulled card back and lowers card detect.
+    pub fn return_card(&mut self) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.push_back())?;
+        let Contacts { gpio, detect, .. } = self.card_contacts()?;
+        self.session.gpio(&gpio.0, detect.port, detect.pin, false)
     }
 
     /// Drives the SD host's write-protect pad.

@@ -8,6 +8,8 @@
 use core::panic::PanicInfo;
 
 #[macro_use]
+mod reciprocal;
+#[macro_use]
 mod seeded;
 
 mod decimal;

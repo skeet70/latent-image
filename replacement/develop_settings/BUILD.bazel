@@ -1,0 +1,111 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_develop_settings",
+    data = _MODULES,
+    out = "arm/libxm1_develop_settings.rlib",
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_develop_settings",
+    data = _MODULES,
+)
+
+xm1_rust_rlib(
+    name = "stock-arm",
+    src = "stock/conditions.rs",
+    crate_name = "xm1_develop_settings_stock",
+    out = "arm/libxm1_develop_settings_stock.rlib",
+    rlib_deps = {"xm1_develop_settings": ":arm"},
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_develop_settings",
+    data = _MODULES,
+)
+
+xm1_rust_staticlib(
+    name = "compare-rust",
+    src = "compare.rs",
+    crate_name = "xm1_develop_settings_compare",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {"xm1_develop_settings": ":arm", "xm1_develop_settings_stock": ":stock-arm"},
+)
+
+xm1_rust_elf(
+    name = "compare",
+    rust_staticlib = ":compare-rust",
+    entry = "xm1_compare_develop_record",
+    link_script = "compare.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--undefined=xm1_compare_faces_measured", "-Wl,--undefined=xm1_compare_conditions", "-Wl,--undefined=xm1_compare_readout", "-Wl,--undefined=xm1_compare_read_picture"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+exports_files(["stock-tables.tsv"])
+
+haskell_library(
+    name = "stock-tables",
+    srcs = ["tables/Replacement/DevelopSettings/StockTables.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = "tables",
+    deps = [
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_binary(
+    name = "stage-develop-tables",
+    srcs = ["tables/StageMain.hs"],
+    args = ["$(rootpath stock-tables.tsv)"],
+    data = ["stock-tables.tsv"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "tables/StageMain.hs",
+    deps = [
+        ":stock-tables",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:host-support",
+    ],
+)
+
+haskell_test(
+    name = "stock-tables-tests",
+    size = "small",
+    srcs = ["tables/StockTablesTests.hs"],
+    args = ["$(rootpath stock-tables.tsv)"],
+    data = ["stock-tables.tsv"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "tables/StockTablesTests.hs",
+    deps = [
+        ":stock-tables",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

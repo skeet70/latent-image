@@ -3,7 +3,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "
 
 package(default_visibility = ["//visibility:public"])
 
-_MODULES = ["src/descriptor.rs", "src/port.rs", "src/stock.rs", "src/tests.rs"]
+_MODULES = ["src/descriptor.rs", "src/exchange.rs", "src/port.rs", "src/stock.rs", "src/tests.rs"]
 
 # `-without-pauses` is the control the replay must refuse for its spacing.
 [(
@@ -28,6 +28,25 @@ _MODULES = ["src/descriptor.rs", "src/port.rs", "src/stock.rs", "src/tests.rs"]
     ("", []),
     ("-without-pauses", ["--cfg", "'feature=\"without_pauses\"'"]),
 ]]
+
+xm1_rust_staticlib(
+    name = "exchange-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_serial_exchange",
+    data = _MODULES,
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "--cfg", "'feature=\"exchange\"'"],
+    rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+)
+
+xm1_rust_elf(
+    name = "exchange-image",
+    rust_staticlib = ":exchange-rust",
+    entry = "xm1_serial_exchange",
+    link_script = "exchange.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
 
 xm1_rust_host_test(
     name = "host-tests",

@@ -1,5 +1,6 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 load("//replacement/stock_compare:compare.bzl", "stock_compare")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -43,7 +44,7 @@ stock_compare(
     name = "hdmi-compare",
     crate = "src/lib.rs",
     crate_name = "xm1_hdmi",
-    crate_sources = _SOURCES,
+    crate_sources = _SOURCES + ["compare/shared.rs"],
     extern_crates = {
         "calibration_liveview": ":host-calibration",
         "display_scanout": ":host-scanout",
@@ -51,8 +52,44 @@ stock_compare(
     main = "compare/main.rs",
 )
 
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_hdmi_image",
+    data = ["image/stock.rs"],
+    opt_level = "s",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    rlib_deps = {
+        "xm1_hdmi": ":arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_television_task",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+stock_compare(
+    name = "hdmi-image-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    crate_sources = _SOURCES + ["compare/shared.rs"],
+    main = "compare/image.rs",
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["image/*.rs"]),
+)
+
 filegroup(
     name = "shim-catalog-data",
-    srcs = ["BUILD.bazel", "shims.json"],
+    srcs = ["BUILD.bazel", "in-place.ld", "shims.json", "unsafe-boundary.json"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

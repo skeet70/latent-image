@@ -213,6 +213,12 @@ impl<T: ProfileTables> Profiles<T> {
         runtime_quotient(value as u64 * (ratio.numerator as u64 * 4), ratio.divisor as u64)
     }
 
+    /// Across, then down (0xef64f4).
+    pub fn aspect_limits(&self, profile: ProfileHandle) -> [u16; 2] {
+        let [down, across] = self.class_of(profile).limits;
+        [across, down]
+    }
+
     /// 0xef6884.
     pub fn is_extended_class(&self, profile: ProfileHandle) -> bool { (9..=15).contains(&self.entry(profile).class.0) }
 
@@ -256,6 +262,20 @@ impl<T: ProfileTables> Profiles<T> {
             2 => 4,
             _ => 1,
         }
+    }
+
+    /// `selection_multiplier` as a power of two.
+    pub fn selection_shift(&self, profile: ProfileHandle) -> u32 {
+        match self.class_of(profile).scale_selection {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        }
+    }
+
+    /// `first_multiplier` as a power of two.
+    pub fn first_shift(&self, profile: ProfileHandle) -> u32 {
+        if self.class_of(profile).first_flag != 0 { 1 } else { self.selection_shift(profile) }
     }
 
     /// 0xef5a8c.

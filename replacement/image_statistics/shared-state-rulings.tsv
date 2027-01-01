@@ -1,0 +1,2 @@
+from	to	kind	ruling	reason
+0x16c0160	0x16c0163	C	not needed	two register offsets of the link, 0x160 and 0x16c, in one word

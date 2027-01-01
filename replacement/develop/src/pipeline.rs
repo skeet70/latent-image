@@ -33,6 +33,19 @@ mod output_metadata;
 mod output_triplets;
 mod outputs;
 mod packed_software;
+mod picture_failures;
+mod picture_order;
+mod picture_report;
+pub(super) mod picture_report_stock;
+pub(super) mod picture_order_stock;
+mod pictures;
+mod exposure_request;
+mod frame_arrival;
+mod frame_buffers;
+mod messages;
+mod new_picture;
+mod notices;
+mod steps;
 mod preparation;
 mod processing;
 mod profile_calibration;
@@ -62,15 +75,19 @@ mod stage;
 mod strip_planner;
 mod transforms;
 mod warp_engine;
+pub(super) mod device_reset;
 
 use shared::{OperationCode, StageContext};
 
-/// Develop's own timeout for its Initialize (`0x4c06`) loads. No Develop
-/// user-visible or lifecycle requirement is recoverable: the stock callers used
-/// `flashloader_cancel`, which waits on the channel semaphore without bound.
-/// This is therefore the startup-class hang bound, chosen explicitly here.
-const LOADING_INITIALIZE_TIMEOUT: xm1_executable_loading::timeout::Milliseconds =
-    xm1_executable_loading::timeout::STARTUP_CLASS_HANG_BOUND;
+unsafe extern "C" {
+    fn xm1_pipeline_image_wait_for_load(part: u32);
+}
+
+/// The calibration data come from the internal memory, after the rest of the start.
+fn wait_for_calibration() {
+    const CALIBRATION: u32 = 6;
+    unsafe { xm1_pipeline_image_wait_for_load(CALIBRATION) };
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum PipelineStep {
@@ -97,8 +114,8 @@ impl PipelineStep {
             return Some(Self::Output(stage));
         }
         match command {
-            0x13 => Some(Self::Stamp(selection::Stage::First)),
-            0x14 => Some(Self::Stamp(selection::Stage::Second)),
+            0x13 => Some(Self::Stamp(selection::Stage::Second)),
+            0x14 => Some(Self::Stamp(selection::Stage::First)),
             0x15 => Some(Self::Stamp(selection::Stage::Auxiliary)),
             _ => None,
         }

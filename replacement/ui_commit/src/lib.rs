@@ -33,6 +33,8 @@ pub trait Display {
     fn frames(&self) -> FrameCount;
     /// The buffer that the display's register names.
     fn scanned(&self) -> Option<BufferIndex>;
+    /// Stock has drawn since the last call although the display is taken, as for a change of its mode.
+    fn take_drawn_over(&mut self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,8 +66,6 @@ struct Watch {
 enum State {
     /// Stock draws.
     Stock,
-    /// The output is being changed.
-    Suspended,
     Rest,
     Switching { from: BufferIndex, to: BufferIndex, watch: Watch, repeated: bool },
     /// The panel may still read the buffer that was on show.
@@ -103,37 +103,14 @@ impl Committer {
                 true
             }
             State::Stock => true,
-            State::Suspended | State::Switching { .. } | State::Clearing { .. } => false,
-        }
-    }
-
-    /// Leaves the buffers alone until `resume`.
-    pub fn suspend(&mut self, display: &mut impl Display) {
-        match self.state {
-            State::Rest => self.state = State::Suspended,
-            State::Switching { .. } | State::Clearing { .. } => {
-                display.unlock();
-                self.state = State::Suspended;
-            }
-            State::Stock | State::Suspended => {}
-        }
-    }
-
-    /// The output is ready; both buffers will be painted whole.
-    pub fn resume(&mut self, display: &mut impl Display) {
-        if matches!(self.state, State::Suspended) {
-            // The suspended frame may never have reached the display.
-            if let Some(shown) = display.scanned() {
-                display.lock();
-                display.set_front(shown);
-                display.unlock();
-            }
-            self.renderer.forget();
-            self.state = State::Rest;
+            State::Switching { .. } | State::Clearing { .. } => false,
         }
     }
 
     pub fn show(&mut self, display: &mut impl Display, now: Tick, list: &DisplayList) -> Shown {
+        if display.take_drawn_over() {
+            self.renderer.forget();
+        }
         match self.state {
             State::Rest => {
                 if self.renderer.damage(display.front(), list).is_empty() {
@@ -149,7 +126,7 @@ impl Committer {
                     return Shown::Busy;
                 }
             }
-            State::Stock | State::Suspended | State::Switching { .. } => return Shown::Busy,
+            State::Stock | State::Switching { .. } => return Shown::Busy,
         }
         self.draw(display, now, list);
         Shown::Accepted
@@ -177,7 +154,7 @@ impl Committer {
                 self.rest(display);
                 Progress::Free
             }
-            State::Clearing { .. } | State::Stock | State::Suspended | State::Rest => Progress::Nothing,
+            State::Clearing { .. } | State::Stock | State::Rest => Progress::Nothing,
         }
     }
 
@@ -185,7 +162,7 @@ impl Committer {
     pub fn next_poll(&self, now: Tick) -> Option<u32> {
         match self.state {
             State::Switching { watch, .. } | State::Clearing { watch } => Some(FRAME_TICKS.saturating_sub(now.since(watch.armed))),
-            State::Stock | State::Suspended | State::Rest => None,
+            State::Stock | State::Rest => None,
         }
     }
 

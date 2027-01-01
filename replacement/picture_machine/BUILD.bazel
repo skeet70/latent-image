@@ -1,0 +1,26 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+# Its comparison with stock is //emulation:picture-machine-replay, over the link of //replacement/picture_watch.
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_picture_machine",
+    data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
+    out = "arm/libxm1_picture_machine.rlib",
+    rlib_deps = {"xm1_picture_sequence": "//replacement/picture_sequence:arm"},
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

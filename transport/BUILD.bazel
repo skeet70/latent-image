@@ -47,6 +47,7 @@ haskell_library(
         "FujiAF/Read.hs",
         "FujiAF/ReadBulk.hs",
         "FujiAF/ReadMedia.hs",
+        "FujiAF/ReadOwned.hs",
         "FujiAF/ReadRam.hs",
         "FujiAF/RamPush.hs",
         "FujiAF/Rehearsal.hs",
@@ -54,6 +55,7 @@ haskell_library(
         "FujiAF/Straps.hs",
         "FujiAF/StoredGate.hs",
         "FujiAF/Transport.hs",
+        "FujiAF/WatchRam.hs",
     ],
     # FujiAF.RamPush runs each payload's relinker from the linking binary's runfiles.
     data = [
@@ -417,6 +419,36 @@ haskell_test(
         "//host:directory",
         "//host:filepath",
         "//host:unix",
+    ],
+)
+
+haskell_test(
+    name = "read-owned-tests",
+    srcs = ["ReadOwnedTest.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":camera-core",
+        ":native-provider",
+        ":test-scratch",
+        "//host:base",
+        "//host:bytestring",
+        "//broker:core",
+        "//host:directory",
+        "//host:filepath",
+    ],
+)
+
+haskell_test(
+    name = "watch-ram-tests",
+    srcs = ["WatchRamTest.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":camera-core",
+        ":test-scratch",
+        "//broker:core",
+        "//host:base",
+        "//host:directory",
+        "//host:filepath",
     ],
 )
 

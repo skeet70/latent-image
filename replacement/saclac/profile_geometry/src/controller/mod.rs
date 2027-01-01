@@ -3,20 +3,28 @@
 //! The DCF controller: its lifecycle, the operations stock starters run on the image pipeline,
 //! and the parameter refresh that keeps their pipeline configuration current.
 
+pub mod capture_queries;
 pub mod changes;
+pub mod channel;
 pub mod crop;
+pub mod display;
 pub mod dumps;
 pub mod frame;
 pub mod lifecycle;
+pub mod live_picture;
 pub mod operations;
 pub mod payloads;
+pub mod primary;
 pub mod queries;
+pub mod readout_pair;
 pub mod rectangles;
 pub mod refresh;
 pub mod scan;
 pub mod statistics;
+pub mod switch;
 pub mod scan_geometry;
 pub mod stages;
+pub mod given_windows;
 pub mod windows;
 
 use crate::memory::Memory;

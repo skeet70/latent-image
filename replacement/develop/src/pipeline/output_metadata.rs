@@ -874,7 +874,8 @@ pub unsafe extern "C" fn xm1_pipeline_image_populate_special_metadata(job: Captu
     unsafe {
         let saved = word(job.0, 0x19b0);
         let mut found = FoundTag { count: 0, data: Address32(0), kind: 0 };
-        if word(saved, 0x680) == 0 { store(metadata.0, 0x1d38, 0); }
+        // Our conversion parses no Exif block; stock always has one.
+        if saved == 0 || word(saved, 0x680) == 0 { store(metadata.0, 0x1d38, 0); }
         else {
             store(metadata.0, 0x1d38, 1);
             let mut records = FoundTag { count: 0, data: Address32(0), kind: 0 };

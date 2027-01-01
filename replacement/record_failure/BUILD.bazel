@@ -2,30 +2,48 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "
 
 package(default_visibility = ["//visibility:public"])
 
-xm1_rust_staticlib(
-    name = "record-failure-rust",
-    src = "lib.rs",
-    crate_name = "xm1_record_failure",
-)
+# The second link adds the codes of loader A's start (KD5a).
+_IMAGES = [
+    ("record-failure", ["entry.S"], []),
+    ("record-failure-started", ["entry.S", "entry-started.S"], ["--cfg", "xm1_started"]),
+]
 
-xm1_rust_elf(
-    name = "record-failure",
-    asm_srcs = ["entry.S"],
-    entry = "xm1_record_failure_entry",
-    extra_ldflags = ["-Wl,--gc-sections"],
-    link_script = "record-failure.ld",
-    rust_staticlib = ":record-failure-rust",
-)
+[
+    xm1_rust_staticlib(
+        name = name + "-rust",
+        src = "lib.rs",
+        crate_name = "xm1_record_failure",
+        data = ["//replacement/trace/wire:src/lib.rs"],
+        rustc_flags = flags,
+    )
+    for name, _, flags in _IMAGES
+]
+
+[
+    xm1_rust_elf(
+        name = name,
+        asm_srcs = asm,
+        entry = "xm1_record_failure_entry",
+        extra_ldflags = ["-Wl,--gc-sections"],
+        link_script = "record-failure.ld",
+        rust_staticlib = ":%s-rust" % name,
+    )
+    for name, asm, _ in _IMAGES
+]
 
 xm1_rust_host_test(
     name = "record-failure-tests",
     src = "lib.rs",
     crate_name = "xm1_record_failure",
-    data = ["tests.rs"],
+    rustc_flags = ["--cfg", "xm1_started"],
+    data = [
+        "tests.rs",
+        "//replacement/trace/wire:src/lib.rs",
+    ],
 )
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = ["BUILD.bazel", "record-failure.ld", "shims.json"],
+    srcs = ["BUILD.bazel", "entry-started.S", "record-failure.ld", "shims.json"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

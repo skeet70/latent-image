@@ -1,0 +1,31 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_MODULES = [
+    "src/completion.rs",
+    "src/operation.rs",
+    "src/payload.rs",
+    "src/tests.rs",
+]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_image_messages",
+    data = _MODULES,
+    out = "arm/libxm1_image_messages.rlib",
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_image_messages",
+    data = _MODULES + glob(["recordings/*.tsv"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

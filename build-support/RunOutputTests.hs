@@ -111,6 +111,17 @@ runTests input = do
       secondStill <- doesPathExist (secondRun </> "work" </> "out.bin")
       check secondStill "a different label removed the previous label's work"
 
+    fixture parent "clear" $ \workspace -> do
+      let failing = shell "printf 'work\\n' > \"$XM1_RUN_WORK/out.bin\"; printf 'kept\\n' > \"$XM1_RUN_RESULT/fact\"; exit 1"
+      _ <- execTool executable workspace [] "mine-a" failing
+      _ <- execTool executable workspace [] "mine-b" failing
+      _ <- execTool executable workspace [] "other" failing
+      (status, _, errors) <- execTool executable workspace [("TEST_RUN_OUTPUT", executable)] "mine-open"
+        (shell "printf 'open\\n' > \"$XM1_RUN_WORK/out.bin\"; \"$TEST_RUN_OUTPUT\" clear --label mine && test -e \"$XM1_RUN_WORK/out.bin\"")
+      check (status == ExitSuccess) ("clearing removed an open run's work: " ++ errors)
+      left <- mapM (\label -> findRun workspace label >>= \directory -> (,) <$> doesPathExist (directory </> "work") <*> doesPathExist (directory </> "result" </> "fact")) ["mine-a", "mine-b", "other"]
+      check (left == [(False, True), (False, True), (True, True)]) ("clearing left (work, result) " ++ show left)
+
     fixture parent "environment" $ \workspace -> do
       (status, _, errors) <- execTool executable workspace [("TEST_RUN_OUTPUT", executable)] "environment"
         (shell

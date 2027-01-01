@@ -179,3 +179,9 @@ xm1_rust_host_test(
         "src/tests.rs",
     ],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"] + glob(["*.ld"]),
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

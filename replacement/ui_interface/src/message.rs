@@ -10,6 +10,7 @@ pub struct Message {
 
 pub const APPLICATION_TASK: u8 = 1;
 pub const INTERFACE_TASK: u8 = 33;
+const PLAYBACK_TASK: u8 = 4;
 /// Our own message to either task: something waits in its ring. No stock message has the number.
 pub const CHANGED: u16 = 0x5549;
 
@@ -32,7 +33,11 @@ pub fn wake_interface() {
 }
 
 pub fn wake_application() {
-    let mut posted = Posted { code: CHANGED.into(), argument: 0, more: [0; 17] };
+    post_to_application(CHANGED.into());
+}
+
+pub fn post_to_application(code: u32) {
+    let mut posted = Posted { code, argument: 0, more: [0; 17] };
     let message = Message {
         code: 0,
         sender: INTERFACE_TASK,
@@ -42,4 +47,18 @@ pub fn wake_application() {
     };
     // The kernel copies the payload.
     unsafe { xm1_stock_send(APPLICATION_TASK.into(), &message) };
+}
+
+/// A command of the player: its number, what to do and the argument.
+pub fn post_to_player(words: &mut [u32; 3]) {
+    const COMMAND: u16 = 0x14e0;
+    let message = Message {
+        code: COMMAND,
+        sender: APPLICATION_TASK,
+        receiver: PLAYBACK_TASK,
+        bytes: size_of_val(words) as u32,
+        payload: words.as_mut_ptr().cast(),
+    };
+    // SAFETY: the kernel copies the payload.
+    unsafe { xm1_stock_send(PLAYBACK_TASK.into(), &message) };
 }

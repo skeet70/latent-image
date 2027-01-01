@@ -1,12 +1,15 @@
 //! Gives stock's functions, run in Unicorn, and owned Rust the same random input.
 
 mod stock;
+pub mod task;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::process::ExitCode;
+use std::rc::Rc;
 
-pub use stock::{DeviceWrite, Fault, Stock};
+use stock::{Suspended, RETURN};
+pub use stock::{DeviceWrite, Fault, Reached, Stock};
 
 pub struct Random(u64);
 
@@ -41,21 +44,110 @@ pub struct Case<Refusal> {
 
 /// Name, comparison and its usual number of cases.
 pub type Check<Refusal> = (&'static str, fn(&mut Random, &Stock) -> Case<Refusal>, u32);
+/// The same with the machine that has the owned link over stock's code as the last argument.
+pub type PlacedCheck<Refusal> = (&'static str, fn(&mut Random, &Stock, &Stock) -> Case<Refusal>, u32);
 
-/// Runs `COMMAND MEMORY SEED [CHECK=COUNT ...]`. MEMORY is a copy of the camera's memory from address 0.
+/// Runs `COMMAND MEMORY SEED [CHECK=COUNT ...] [--unreached=FROM-TO,...]`. MEMORY is a copy of the camera's memory from address 0.
 ///
-/// `prepare` sees each check's machine before its first case.
+/// `prepare` sees each check's machine before its first case. `--unreached` lists the runs of stock's code in these ranges that
+/// no case of any check entered. An instruction whose condition was false counts as entered.
 pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -> ExitCode {
     let arguments: Vec<String> = std::env::args().collect();
-    let [command, memory, seed, wanted @ ..] = &arguments[..] else {
+    let [_, memory, seed, wanted @ ..] = &arguments[..] else {
         eprintln!("{} MEMORY SEED [CHECK=COUNT ...]", arguments[0]);
         return ExitCode::from(2);
     };
     let memory = std::fs::read(memory).expect("MEMORY is readable");
+    let (wanted, unreached) = Unreached::asked(wanted);
+    let outcome = run_checks(checks, seed, &wanted, |check| {
+        let mut stock = Stock::new(&memory);
+        prepare(&mut stock);
+        unreached.watch(&mut stock);
+        move |random| check(random, &stock)
+    });
+    unreached.print();
+    outcome
+}
+
+/// Runs `COMMAND MEMORY ELF SEED [CHECK=COUNT ...] [--unreached=FROM-TO,...]`: stock's functions and those of the ELF's image, both in Unicorn.
+pub fn run_placed<Refusal: Debug>(checks: &[PlacedCheck<Refusal>], prepare: fn(&mut Stock)) -> ExitCode {
+    let arguments: Vec<String> = std::env::args().collect();
+    let [_, memory, elf, seed, wanted @ ..] = &arguments[..] else {
+        eprintln!("{} MEMORY ELF SEED [CHECK=COUNT ...]", arguments[0]);
+        return ExitCode::from(2);
+    };
+    let memory = std::fs::read(memory).expect("MEMORY is readable");
+    let elf = std::fs::read(elf).expect("ELF is readable");
+    let (wanted, unreached) = Unreached::asked(wanted);
+    let outcome = run_checks(checks, seed, &wanted, |check| {
+        let [mut stock, mut owned] = [(); 2].map(|()| Stock::new(&memory));
+        owned.place(&elf);
+        prepare(&mut stock);
+        prepare(&mut owned);
+        unreached.watch(&mut stock);
+        move |random| check(random, &stock, &owned)
+    });
+    unreached.print();
+    outcome
+}
+
+#[derive(Default)]
+struct Unreached {
+    ranges: Vec<(u32, u32)>,
+    reached: Rc<Reached>,
+}
+
+impl Unreached {
+    fn asked(arguments: &[String]) -> (Vec<String>, Self) {
+        let mut unreached = Self::default();
+        let mut others = arguments.to_vec();
+        others.retain(|argument| {
+            let Some(ranges) = argument.strip_prefix("--unreached=") else { return true };
+            let address = |text: &str| u32::from_str_radix(text.trim_start_matches("0x"), 16).expect("an address in hexadecimal");
+            unreached.ranges.extend(ranges.split(',').map(|range| range.split_once('-').expect("FROM-TO")).map(|(from, to)| (address(from), address(to))));
+            false
+        });
+        (others, unreached)
+    }
+
+    fn watch(&self, stock: &mut Stock) {
+        if !self.ranges.is_empty() {
+            stock.watch(self.reached.clone());
+        }
+    }
+
+    fn print(&self) {
+        let mut missed = 0;
+        for &(from, to) in &self.ranges {
+            let mut at = from;
+            for (&start, &bytes) in self.reached.borrow().range(..to).filter(|&(&start, &bytes)| start + bytes > from) {
+                if start > at {
+                    println!("unreached {at:#010x} to {start:#010x}");
+                    missed += start - at;
+                }
+                at = at.max(start + bytes);
+            }
+            if at < to {
+                println!("unreached {at:#010x} to {to:#010x}");
+                missed += to - at;
+            }
+        }
+        if !self.ranges.is_empty() {
+            println!("unreached: {missed} bytes, constants between functions included");
+        }
+    }
+}
+
+fn run_checks<Compare: Copy, Refusal: Debug, Run: FnMut(&mut Random) -> Case<Refusal>>(
+    checks: &[(&'static str, Compare, u32)],
+    seed: &str,
+    wanted: &[String],
+    mut machine: impl FnMut(Compare) -> Run,
+) -> ExitCode {
     let seed: u64 = seed.parse().expect("SEED is a number");
     let wanted: BTreeMap<&str, u32> =
         wanted.iter().map(|check| check.split_once('=').expect("CHECK=COUNT")).map(|(name, count)| (name, count.parse().expect("COUNT is a number"))).collect();
-    assert!(wanted.keys().all(|name| checks.iter().any(|(check, ..)| check == name)), "{command}: unknown check");
+    assert!(wanted.keys().all(|name| checks.iter().any(|(check, ..)| check == name)), "unknown check");
 
     let mut different = 0;
     for &(name, check, usual) in checks {
@@ -64,11 +156,10 @@ pub fn run<Refusal: Debug>(checks: &[Check<Refusal>], prepare: fn(&mut Stock)) -
             continue;
         }
         let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let mut stock = Stock::new(&memory);
-        prepare(&mut stock);
+        let mut run = machine(check);
         let (mut equal, mut refused, mut both, mut wrong) = (0, 0, 0, 0);
         for _ in 0..count {
-            let case = check(&mut random, &stock);
+            let case = run(&mut random);
             match (&case.owned, &case.stock) {
                 (Ok(owned), Ok(stock)) if owned == stock => equal += 1,
                 (Err(_), Ok(_)) => refused += 1,

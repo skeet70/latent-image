@@ -81,7 +81,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Calculations
     fn configuration(&mut self) -> u32 { u32::from(self.services.borrow().stock.byte(AdjustmentKey(layout::DETAIL_CONFIGURATION))) }
     fn offset_unit(&mut self) -> u16 { i16::from(signed_byte(&self.services.borrow().stock, AdjustmentKey(layout::OFFSET_UNIT))) as u16 }
     fn paired_mode(&mut self, record: RecordHandle) -> u32 { self.services.borrow().records.read_element(record, &r::group_07::AT_01C0, Index::new(0).expect("first calculation slot")).expect("calculation paired mode source") }
-    fn profile_kind(&mut self, record: RecordHandle) -> u32 { u32::from(self.services.borrow().records.read(record, &r::group_00::AT_0043).expect("calculation profile kind source")) }
+    fn profile_kind(&mut self, record: RecordHandle) -> u32 { u32::from(self.services.borrow().records.read(record, &r::group_00::METERING).expect("calculation profile kind source")) }
     fn slot(&mut self, record: RecordHandle) -> [u8; 12] { block(&self.services.borrow().records.read_shared(record, &s::group_22::AT_0180).expect("calculation slot source"), 0) }
     fn store_first(&mut self, record: RecordHandle, result: &FirstResult) {
         let mut services = self.services.borrow_mut();

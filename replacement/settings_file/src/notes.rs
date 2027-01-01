@@ -1,6 +1,6 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{judge, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
+use crate::record::{judge, Bank, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Gains, Note, Verdict, BANK_ENTRIES};
 use xm1_settings_table::{PropertyId, StoredCode, Table};
 
 /// Kernel time in ticks of 10 ms. It wraps.
@@ -20,6 +20,7 @@ impl Tick {
 const SETTLED: u32 = 200;
 const DEFERRED: u32 = 1000;
 const OVERDUE: u32 = 6000;
+const LONGEST_CAPTURE: u32 = 360_000;
 const PICTURES: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,12 +51,15 @@ pub struct Notes<const N: usize> {
     default: Option<Option<EntryIndex>>,
     current: Option<EntryIndex>,
     counter: Option<Counter>,
+    gains: Option<Gains>,
     pictures: u8,
     changes: u32,
     settled: Option<Tick>,
     deferred: Option<Tick>,
-    /// When the oldest change that is not stored was due first.
+    /// From when a change that is not stored counts as late.
     owed: Option<Tick>,
+    /// The start of what is being taken.
+    capture: Option<Tick>,
 }
 
 impl<const N: usize> Default for Notes<N> {
@@ -74,11 +78,13 @@ impl<const N: usize> Notes<N> {
             default: None,
             current: None,
             counter: None,
+            gains: None,
             pictures: 0,
             changes: 0,
             settled: None,
             deferred: None,
             owed: None,
+            capture: None,
         }
     }
 
@@ -129,12 +135,21 @@ impl<const N: usize> Notes<N> {
         self.changed(Urgency::Deferred, now);
     }
 
-    pub fn picture_taken(&mut self, counter: Counter, now: Tick) {
+    /// The gains in use with custom white balance.
+    pub fn measured(&mut self, gains: Gains, now: Tick) {
+        self.gains = Some(gains);
+        self.changed(Urgency::Settled, now);
+    }
+
+    /// The last picture's number, after `count` new ones.
+    pub fn pictures_taken(&mut self, counter: Counter, count: u8, now: Tick) {
         self.counter = Some(counter);
-        self.pictures = self.pictures.saturating_add(1);
-        self.changes = self.changes.wrapping_add(1);
-        if self.pictures >= PICTURES {
-            self.changed(Urgency::Deferred, now);
+        self.pictures = self.pictures.saturating_add(count);
+        // Each picture of a series puts the write off, up to a number of them.
+        if self.pictures < PICTURES || self.settled.is_none() {
+            self.changed(Urgency::Settled, now);
+        } else {
+            self.changes = self.changes.wrapping_add(1);
         }
     }
 
@@ -161,21 +176,46 @@ impl<const N: usize> Notes<N> {
             Urgency::Deferred => (&mut self.deferred, now.after(DEFERRED)),
         };
         *deadline = Some(due);
-        self.owed.get_or_insert(due);
+        self.owed = Some(due);
     }
 
     pub fn due(&self, now: Tick) -> bool {
         [self.settled, self.deferred].into_iter().flatten().any(|deadline| now.reached(deadline))
     }
 
-    /// A change has been due for a minute, whatever holds its write.
+    /// Whether something is being taken, which holds the write. A hold of more than an hour counts as one never lifted.
+    pub fn capturing(&mut self, running: bool, now: Tick) {
+        self.capture = running.then(|| self.capture.unwrap_or(now));
+        if self.capture.is_some_and(|since| !now.reached(since.after(LONGEST_CAPTURE))) {
+            self.owed = self.owed.map(|_| now);
+        }
+    }
+
+    /// A change has been due for a minute since the last change and the last picture or clip.
     pub fn overdue(&self, now: Tick) -> bool {
         self.owed.is_some_and(|due| now.reached(due.after(OVERDUE)))
     }
 
     /// At power-off everything noted is due.
     pub fn any(&self) -> bool {
-        self.settled.is_some() || self.deferred.is_some() || self.pictures > 0
+        self.settled.is_some() || self.deferred.is_some()
+    }
+
+    /// The entry with this session's changes over `base`.
+    pub fn entry(&self, base: &Bank, at: EntryIndex) -> Option<BankEntry> {
+        match self.entries[at.index()] {
+            EntryChange::Kept => base.entry(at),
+            EntryChange::Cleared => None,
+            EntryChange::Saved(entry) => Some(entry),
+        }
+    }
+
+    pub fn default_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.default.unwrap_or(base.default()).filter(|&at| self.entry(base, at).is_some())
+    }
+
+    pub fn current_entry(&self, base: &Bank) -> Option<EntryIndex> {
+        self.current.or(base.current()).filter(|&at| self.entry(base, at).is_some())
     }
 
     pub fn stamp(&self) -> Stamp {
@@ -190,6 +230,7 @@ impl<const N: usize> Notes<N> {
             default: self.default,
             current: self.current,
             counter: self.counter,
+            gains: self.gains,
         }
     }
 
@@ -204,6 +245,7 @@ impl<const N: usize> Notes<N> {
         self.default = None;
         self.current = None;
         self.counter = None;
+        self.gains = None;
         self.pictures = 0;
         self.settled = None;
         self.deferred = None;

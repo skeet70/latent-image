@@ -21,6 +21,14 @@ xm1_rust_rlib(
     rlib_deps = {"xm1_settings_table": "//replacement/settings_table:arm"},
 )
 
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs", "//replacement/settings_table:host"] + _SOURCES,
+    outs = ["host/libxm1_settings_file.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name xm1_settings_file --extern xm1_settings_table=$(location //replacement/settings_table:host) $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
 # The card tool runs the firmware's own check of a card's first sector.
 genrule(
     name = "area-check-archive",

@@ -20,6 +20,7 @@ struct Panel {
     frames: u32,
     locked: bool,
     owned: bool,
+    drawn_over: bool,
 }
 
 impl Panel {
@@ -35,6 +36,7 @@ impl Panel {
             frames: 0,
             locked: false,
             owned: false,
+            drawn_over: false,
         }
     }
     fn frame_interrupt(&mut self) {
@@ -84,6 +86,9 @@ impl Display for Panel {
     }
     fn frames(&self) -> FrameCount {
         FrameCount(self.frames)
+    }
+    fn take_drawn_over(&mut self) -> bool {
+        std::mem::take(&mut self.drawn_over)
     }
     fn scanned(&self) -> Option<BufferIndex> {
         Some(self.register)
@@ -229,37 +234,20 @@ fn stock_gets_the_display_back_when_the_buffers_are_free() {
 }
 
 #[test]
-fn a_frame_lost_in_a_change_of_output_does_not_turn_the_buffers_round() {
+fn a_frame_of_stock_s_in_between_gets_whole_screens_afterwards() {
     let (mut panel, mut committer) = taken();
-    panel.takes_hand_offs = false;
-    committer.show(&mut panel, START, &screen(BLUE, GREEN));
-    committer.suspend(&mut panel);
-    panel.takes_hand_offs = true;
-    committer.resume(&mut panel);
-    let on_show = panel.on_show().clone();
-    assert_eq!(committer.show(&mut panel, START, &screen(BLUE, GREEN)), Shown::Accepted);
-    assert!(panel.on_show() == &on_show);
-    panel.frame_interrupt();
-    assert!(panel.on_show() == &picture(BLUE, GREEN));
-}
-
-#[test]
-fn a_change_of_output_finds_the_lock_free_and_gets_whole_screens_afterwards() {
-    for polls in 0..3 {
-        let (mut panel, mut committer) = taken();
-        committer.show(&mut panel, START, &screen(BLUE, GREEN));
-        for _ in 0..polls {
-            panel.frame_interrupt();
+    panel.buffers = [blank(), blank()];
+    panel.drawn_over = true;
+    for _ in 0..2 {
+        assert_eq!(committer.show(&mut panel, START, &screen(RED, GREEN)), Shown::Accepted);
+        panel.frame_interrupt();
+        assert!(panel.on_show() == &picture(RED, GREEN));
+        for _ in 0..2 {
             committer.poll(&mut panel, START);
+            panel.frame_interrupt();
         }
-        committer.suspend(&mut panel);
-        assert!(!panel.locked);
-        assert_eq!(committer.show(&mut panel, START, &screen(RED, GREEN)), Shown::Busy);
-        panel.frame_interrupt();
+        committer.poll(&mut panel, START);
         panel.buffers = [blank(), blank()];
-        committer.resume(&mut panel);
-        assert_eq!(committer.show(&mut panel, START, &screen(BLUE, GREEN)), Shown::Accepted);
-        panel.frame_interrupt();
-        assert!(panel.on_show() == &picture(BLUE, GREEN));
+        panel.drawn_over = true;
     }
 }

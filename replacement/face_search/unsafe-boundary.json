@@ -1,0 +1,8 @@
+{
+  "source_roots": ["image"],
+  "boundary_files": [
+    {"path": "image/stock.rs", "reason": "The block's registers, the retained kernel, timer, interrupt, clock and asset entries, the search's shared state, and the entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

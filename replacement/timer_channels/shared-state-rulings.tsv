@@ -1,0 +1,4 @@
+from	to	kind	ruling	reason
+0x955a00	0x955a2f	A+B	not needed	states, read by stock's other pulse functions between the unit's, which only a lens control task uses that nothing creates
+0x955a60	0x955a8f	A	not needed	handles, read by stock's other pulse functions between the unit's, which only a lens control task uses that nothing creates
+0x955ac0	0x955ac3	A+B	not needed	the group of channels, read by stock's other pulse functions between the unit's, which only a lens control task uses that nothing creates

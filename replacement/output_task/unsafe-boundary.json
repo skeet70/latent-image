@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/stock.rs",
+      "reason": "Task 40's memory at stock's address, the display's clock register, and the kernel's and the drivers' entries."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

@@ -109,6 +109,8 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":root-task-artifact",
+        ":card-writer-stack",
+        ":task-stack",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//emulation:playback-owned-lib",
@@ -136,16 +138,25 @@ haskell_binary(
         ":app1-controls",
         ":held-loops",
         ":in-place",
+        ":domain-b",
+        ":primary-interrupts",
+        ":vectors",
+        ":journal-place",
         ":helper-check",
         ":idle-park",
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
+        ":power-off-delay",
         ":root-image",
         ":render-update",
         ":settings",
-        ":switch-off",
+        ":kernel-numbers",
+        ":picture-units",
+        ":address-names",
+        ":place-words",
         ":ui-units",
+        ":switch-off",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -296,6 +307,68 @@ haskell_library(
 )
 
 haskell_library(
+    name = "domain-b",
+    srcs = ["Replacement/RootTask/DomainB.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_library(
+    name = "primary-interrupts",
+    srcs = ["Replacement/RootTask/PrimaryInterrupts.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "primary-interrupts-tests",
+    srcs = ["PrimaryInterruptsTests.hs"],
+    main_file = "PrimaryInterruptsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":primary-interrupts",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "domain-b-tests",
+    srcs = ["DomainBTests.hs"],
+    main_file = "DomainBTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
     name = "shared-state",
     srcs = ["Replacement/RootTask/SharedState.hs"],
     src_strip_prefix = ".",
@@ -355,6 +428,82 @@ haskell_library(
         "//replacement/media_permit:service-inventory",
         "//replacement/property_service:property-service-artifact",
         "//replacement/record_store_carrier:record-store-artifact",
+    ],
+)
+
+haskell_library(
+    name = "kernel-numbers",
+    srcs = ["Replacement/RootTask/KernelNumbers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_binary(
+    name = "check-kernel-numbers",
+    srcs = ["KernelNumbersMain.hs"],
+    main_file = "KernelNumbersMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "address-names",
+    srcs = ["Replacement/RootTask/AddressNames.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_test(
+    name = "address-names-tests",
+    srcs = ["AddressNamesTests.hs"],
+    main_file = "AddressNamesTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":address-names", "//host:base", "//host:bytestring", "//host/firmware:bank-allowlist"],
+)
+
+haskell_library(
+    name = "place-words",
+    srcs = ["Replacement/RootTask/PlaceWords.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":address-names", ":in-place", ":nand-guards", ":witness-placement", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_test(
+    name = "place-words-tests",
+    srcs = ["PlaceWordsTests.hs"],
+    args = ["$(location place-words.tsv)"],
+    data = ["place-words.tsv"],
+    main_file = "PlaceWordsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":address-names", ":place-words", "//host:base", "//host:bytestring", "//host/firmware:bank-allowlist"],
+)
+
+haskell_test(
+    name = "kernel-numbers-tests",
+    srcs = ["KernelNumbersTests.hs"],
+    args = ["$(location //replacement:kernel-numbers.tsv)"],
+    data = ["//replacement:kernel-numbers.tsv"],
+    main_file = "KernelNumbersTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", ":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "picture-units",
+    srcs = ["Replacement/RootTask/PictureUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
     ],
 )
 
@@ -442,14 +591,91 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":address-names",
         ":nand-guards",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:update-container",
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
+        "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+haskell_library(
+    name = "card-writer-stack",
+    srcs = ["Replacement/RootTask/CardWriterStack.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_library(
+    name = "task-stack",
+    srcs = ["Replacement/RootTask/TaskStack.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":address-names",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+        "//host/firmware:stock-stack",
+    ],
+)
+
+haskell_library(
+    name = "vectors",
+    srcs = ["Replacement/RootTask/Vectors.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "journal-place",
+    srcs = ["Replacement/RootTask/JournalPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_test(
+    name = "journal-place-tests",
+    size = "small",
+    srcs = ["JournalPlaceTests.hs"],
+    main_file = "JournalPlaceTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":journal-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
     ],
 )
 
@@ -470,8 +696,11 @@ haskell_test(
     data = _IN_PLACE_UNITS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":address-names",
         ":in-place",
         ":nand-guards",
+        ":card-writer-stack",
+        ":task-stack",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
@@ -499,6 +728,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":lamp-frames",
+        ":nand-guards",
         "//host:base",
         "//host:bytestring",
         "//replacement/witness:held-loops",
@@ -526,6 +756,14 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_library(
+    name = "power-off-delay",
+    srcs = ["Replacement/RootTask/PowerOffDelay.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(

@@ -226,160 +226,6 @@
       "expected_sha256": "ee78d6a345e58b301fb56a3476aa5e1e6b6ed1c843a8dd21410f4500090b6041"
     },
     {
-      "id": "//host/firmware:engine-elf-modal75-menu-engine",
-      "elf": "host/firmware/engine-modal75-menu-engine/kernel.elf",
-      "units": [
-        "bank",
-        "capture",
-        "kernel",
-        "menu_engine",
-        "modal_runtime",
-        "owned_menu",
-        "property_service",
-        "recipe_ui",
-        "record_store",
-        "service",
-        "settings_storage"
-      ],
-      "classification": "production",
-      "contracts": [
-        "menu/recipe_bank_allowlist.json",
-        "menu/recipe_bank_ram.ld",
-        "menu/recipe_bank_ram_engine.ld",
-        "menu/recipe_bank_menu_engine_allowlist_fragment.json"
-      ],
-      "required_exports": [],
-      "allowed_imports": [
-        "RAM_PUSH_BANK_END",
-        "RAM_PUSH_BASE",
-        "RAM_PUSH_INSTALLER_START",
-        "RAM_PUSH_LINK_PUBLICATION_CAPACITY",
-        "RAM_PUSH_LINK_PUBLICATION_COUNT",
-        "RAM_PUSH_MENU_ENGINE_END",
-        "RAM_PUSH_MENU_ENGINE_START",
-        "RAM_PUSH_PUBLICATION_COUNT",
-        "__ram_push_start",
-        "__rb_menu_engine_stack_band",
-        "__rb_menu_engine_stack_size",
-        "__rb_menu_value_shared_tail",
-        "__rb_menu_value_stock_arm",
-        "__rb_modal_stock_resume",
-        "__rb_name_records",
-        "cc_stock_chroma_read",
-        "cc_stock_colour_read",
-        "cc_stock_filmmode_return",
-        "cc_stock_filmmode_zero",
-        "cc_stock_raw_commit_resume",
-        "cc_stock_raw_highlight_done",
-        "cc_stock_raw_highlight_resume",
-        "cc_stock_raw_request_done",
-        "cc_stock_raw_request_resume",
-        "cc_stock_saturation_mode_arm",
-        "cc_stock_saturation_zero",
-        "cc_stock_tone_read",
-        "rb_stock_attach_continue",
-        "rb_stock_detach_continue",
-        "rb_stock_draw_root_continue",
-        "rb_stock_page_entry",
-        "rb_stock_present_continue",
-        "rb_stock_probe_epilogue",
-        "xm1_backup_diagnostic726c74",
-        "xm1_backup_report633594",
-        "xm1_backup_write6a59b8",
-        "xm1_bank_current_selection",
-        "xm1_bank_custom_refresh",
-        "xm1_kernel_console9",
-        "xm1_kernel_critical_enter",
-        "xm1_kernel_critical_exit",
-        "xm1_stock_61d59c",
-        "xm1_stock_61d5f0",
-        "xm1_stock_61d618",
-        "xm1_stock_61d65c",
-        "xm1_stock_61d8a4",
-        "xm1_stock_61df44"
-      ],
-      "expected_sha256": "f1677f39c20a3b5d4081800675298bbd28a9f62f96ac7033fd0b1ff60e365c21"
-    },
-    {
-      "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
-      "elf": "host/firmware/engine-modal75-menu-engine-render/kernel.elf",
-      "units": [
-        "bank",
-        "capture",
-        "kernel",
-        "menu_engine",
-        "menu_widgets",
-        "modal_runtime",
-        "owned_menu",
-        "property_service",
-        "recipe_ui",
-        "record_store",
-        "render_adapter",
-        "render_commands",
-        "service",
-        "settings_storage"
-      ],
-      "classification": "production",
-      "contracts": [
-        "menu/recipe_bank_allowlist.json",
-        "menu/recipe_bank_ram.ld",
-        "menu/recipe_bank_ram_engine.ld",
-        "menu/recipe_bank_render_allowlist_fragment.json"
-      ],
-      "required_exports": [],
-      "allowed_imports": [
-        "RAM_PUSH_BANK_END",
-        "RAM_PUSH_BANK_VARIANT",
-        "RAM_PUSH_BASE",
-        "RAM_PUSH_INSTALLER_START",
-        "RAM_PUSH_LINK_PUBLICATION_CAPACITY",
-        "RAM_PUSH_LINK_PUBLICATION_COUNT",
-        "RAM_PUSH_MENU_ENGINE_END",
-        "RAM_PUSH_MENU_ENGINE_START",
-        "RAM_PUSH_PUBLICATION_COUNT",
-        "__ram_push_start",
-        "__rb_menu_engine_stack_band",
-        "__rb_menu_engine_stack_size",
-        "__rb_menu_value_shared_tail",
-        "__rb_menu_value_stock_arm",
-        "__rb_modal_stock_resume",
-        "__rb_name_records",
-        "cc_stock_chroma_read",
-        "cc_stock_colour_read",
-        "cc_stock_filmmode_return",
-        "cc_stock_filmmode_zero",
-        "cc_stock_raw_commit_resume",
-        "cc_stock_raw_highlight_done",
-        "cc_stock_raw_highlight_resume",
-        "cc_stock_raw_request_done",
-        "cc_stock_raw_request_resume",
-        "cc_stock_saturation_mode_arm",
-        "cc_stock_saturation_zero",
-        "cc_stock_tone_read",
-        "rb_stock_attach_continue",
-        "rb_stock_detach_continue",
-        "rb_stock_draw_root_continue",
-        "rb_stock_page_entry",
-        "rb_stock_present_continue",
-        "rb_stock_probe_epilogue",
-        "xm1_backup_diagnostic726c74",
-        "xm1_backup_report633594",
-        "xm1_backup_write6a59b8",
-        "xm1_bank_current_selection",
-        "xm1_bank_custom_refresh",
-        "xm1_kernel_console9",
-        "xm1_kernel_critical_enter",
-        "xm1_kernel_critical_exit",
-        "xm1_stock_61d59c",
-        "xm1_stock_61d5f0",
-        "xm1_stock_61d618",
-        "xm1_stock_61d65c",
-        "xm1_stock_61d8a4",
-        "xm1_stock_61df44"
-      ],
-      "expected_sha256": "7c5f0e15007aa952a21bc377f20f97a7f6b3141fe48a04347ed001ecbee593dd"
-    },
-    {
       "id": "//replacement/abi:pilot-image",
       "elf": "replacement/abi/pilot-image.elf",
       "units": [
@@ -392,6 +238,22 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "f4c071e4ccae5bc2d046500b5f46b1bf136ad51d2ad783be4b506613e24fc8d8"
+    },
+    {
+      "id": "//replacement/adc:in-place-image",
+      "elf": "replacement/adc/in-place-image.elf",
+      "units": [
+        "adc"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/adc/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_adc_delay"
+      ],
+      "expected_sha256": "fc8dc635f12b8db5e8b276a2fb78314ee83d0cb03634120227478c3000e5b060"
     },
     {
       "id": "//replacement/af_result:af-result",
@@ -430,6 +292,36 @@
       "expected_sha256": "58ef9a6c7102739b80d494ce97322e51c5ca12f318d841f08d7198b9b35d031a"
     },
     {
+      "id": "//replacement/calendar:in-place-image",
+      "elf": "replacement/calendar/in-place-image.elf",
+      "units": [
+        "calendar"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/calendar/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_calendar_chip_read",
+        "xm1_calendar_chip_write",
+        "xm1_calendar_current_task",
+        "xm1_calendar_difference",
+        "xm1_calendar_enter_critical",
+        "xm1_calendar_leave_critical",
+        "xm1_calendar_post",
+        "xm1_calendar_queue_create",
+        "xm1_calendar_queue_delete",
+        "xm1_calendar_receive",
+        "xm1_calendar_shows_local",
+        "xm1_calendar_task_create",
+        "xm1_calendar_task_delete",
+        "xm1_calendar_timer_cancel",
+        "xm1_calendar_timer_start"
+      ],
+      "expected_sha256": "d942f2efccfb4e4b28675f359bf2f689bf8b6006688427dc24028dc54041945a"
+    },
+    {
       "id": "//replacement/calibration_liveview:calibration-liveview",
       "elf": "replacement/calibration_liveview/calibration-liveview.elf",
       "units": [
@@ -456,6 +348,108 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "c06e506aae164257692e98e4687177eb976ce6711714c28162b475d97bcdafc4"
+    },
+    {
+      "id": "//replacement/clock_chip:in-place-image",
+      "elf": "replacement/clock_chip/in-place-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_state",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "0f801ccb66de8c382c1e06efef1b40e779f795d17ba5dd09f21df90dccf59dff"
+    },
+    {
+      "id": "//replacement/clock_chip:in-place-sets-clock-image",
+      "elf": "replacement/clock_chip/in-place-sets-clock-image.elf",
+      "units": [
+        "clock_chip"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clock_chip/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clock_chip_configuration",
+        "xm1_clock_chip_guarded_write",
+        "xm1_clock_chip_mask",
+        "xm1_clock_chip_serial_close",
+        "xm1_clock_chip_serial_open",
+        "xm1_clock_chip_serial_receive",
+        "xm1_clock_chip_serial_send",
+        "xm1_clock_chip_serial_start",
+        "xm1_clock_chip_serial_status",
+        "xm1_clock_chip_serial_stop",
+        "xm1_clock_chip_state",
+        "xm1_clock_chip_unmask",
+        "xm1_clock_chip_yield"
+      ],
+      "expected_sha256": "3e32b2a8c7e7b508f35c33aefc3f31d0ac7ed78525d65e06efa435c4530cc8cb"
+    },
+    {
+      "id": "//replacement/clocks:in-place-image",
+      "elf": "replacement/clocks/in-place-image.elf",
+      "units": [
+        "clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clocks_allocate_handle",
+        "xm1_clocks_enter_critical",
+        "xm1_clocks_keep_gates_open",
+        "xm1_clocks_leave_critical"
+      ],
+      "expected_sha256": "f0c516cd17fdfc21f30e43e7cdb1b611d1171071cfefc30acbfe6d73ca4467d9"
+    },
+    {
+      "id": "//replacement/card_host:card-host-image",
+      "elf": "replacement/card_host/card-host-image.elf",
+      "units": [
+        "card_host"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/card_host/card-host.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "card_attach_interrupt",
+        "card_clean_invalidate_cache",
+        "card_clear_events",
+        "card_clock",
+        "card_copy",
+        "card_current_task",
+        "card_delay",
+        "card_detach_interrupt",
+        "card_set_events",
+        "card_sleep",
+        "card_task_priority",
+        "card_wait_events"
+      ],
+      "expected_sha256": "bc7f52f91455106d518239eb1f24e82cb371c2ff7bb0fbd92b37c3e76eb52153"
     },
     {
       "id": "//replacement/completion_delay:completion-delay-image",
@@ -613,15 +607,6 @@
         "xm1_kernel_console9",
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit",
-        "xm1_loading_create_channel",
-        "xm1_loading_create_task",
-        "xm1_loading_current_task",
-        "xm1_loading_receive_message",
-        "xm1_loading_send_message",
-        "xm1_loading_signal_reserved",
-        "xm1_loading_wait_reserved",
-        "xm1_lower_read_clock_mask",
-        "xm1_lower_read_clock_restore",
         "xm1_original_font_builtin_decode_bitmap",
         "xm1_original_font_builtin_destroy",
         "xm1_original_font_builtin_dimensions",
@@ -657,6 +642,95 @@
         "xm1_original_font_icon_weights",
         "xm1_original_font_icon_width",
         "xm1_pipeline_debug_kernel_error",
+        "xm1_pictures_default_rectangle",
+        "xm1_pictures_exposure_block_a",
+        "xm1_pictures_exposure_block_b",
+        "xm1_pictures_exposure_block_c",
+        "xm1_pictures_exposure_block_d",
+        "xm1_pictures_exposure_block_e",
+        "xm1_pictures_exposure_levels",
+        "xm1_pictures_exposure_record",
+        "xm1_pictures_exposure_sensitivity",
+        "xm1_pictures_exposure_settings",
+        "xm1_pictures_exposure_time_block",
+        "xm1_pictures_pool_at",
+        "xm1_pictures_pool_give_back",
+        "xm1_pictures_pool_keep",
+        "xm1_pictures_pool_next",
+        "xm1_pictures_pool_owned",
+        "xm1_pictures_pool_size",
+        "xm1_pictures_pool_take",
+        "xm1_pictures_record_closes",
+        "xm1_pictures_record_levels",
+        "xm1_pictures_record_number",
+        "xm1_pictures_small_image_at",
+        "xm1_pictures_small_image_take",
+        "xm1_pictures_start_exposure",
+        "xm1_pictures_settings_to_state",
+        "xm1_pictures_state_defaults",
+        "xm1_pictures_setting_3258",
+        "xm1_pictures_setting_3240",
+        "xm1_pictures_setting_3244",
+        "xm1_pictures_setting_3248",
+        "xm1_pictures_setting_3250",
+        "xm1_pictures_setting_690",
+        "xm1_pictures_oldest_multiple",
+        "xm1_pictures_exposure_head",
+        "xm1_pictures_expand_origin",
+        "xm1_pictures_recognised_scene",
+        "xm1_pictures_new_exposure",
+        "xm1_pictures_exposure_from_first",
+        "xm1_pictures_take_exposure_head",
+        "xm1_pictures_take_exposure_tail",
+        "xm1_pictures_new_block_a",
+        "xm1_pictures_new_block_b",
+        "xm1_pictures_new_block_c",
+        "xm1_pictures_new_block_d",
+        "xm1_pictures_new_block_e",
+        "xm1_pictures_new_block_f",
+        "xm1_pictures_new_block_g",
+        "xm1_pictures_new_block_h",
+        "xm1_pictures_new_block_i",
+        "xm1_pictures_take_background",
+        "xm1_pictures_background_of",
+        "xm1_pictures_clear_background",
+        "xm1_pictures_take_group",
+        "xm1_pictures_move_on",
+        "xm1_pictures_pool_unused",
+        "xm1_pictures_pool_free",
+        "xm1_pictures_stop_faces",
+        "xm1_pictures_exposure_goes_on",
+        "xm1_pictures_run_operation",
+        "xm1_pictures_end_wait",
+        "xm1_pictures_capture_messages",
+        "xm1_pictures_event_4",
+        "xm1_pictures_event_157",
+        "xm1_pictures_event_158",
+        "xm1_pictures_event_159",
+        "xm1_pictures_event_161",
+        "xm1_pictures_event_162",
+        "xm1_pictures_event_168",
+        "xm1_pictures_event_175",
+        "xm1_pictures_event_196_may",
+        "xm1_pictures_event_196",
+        "xm1_pictures_event_198",
+        "xm1_pictures_event_200",
+        "xm1_pictures_event_202",
+        "xm1_pictures_event_208",
+        "xm1_pictures_event_209",
+        "xm1_pictures_wait_in_background",
+        "xm1_pictures_take_exposure_data",
+        "xm1_pictures_share_exposure_data",
+        "xm1_pictures_free_request_block",
+        "xm1_pictures_detector_reset",
+        "xm1_pictures_detector_run",
+        "xm1_pictures_detector_wanted",
+        "xm1_pictures_live_detector_stop",
+        "xm1_pictures_profile_in_use",
+        "xm1_pictures_small_image_give_back",
+        "xm1_pictures_review_decide",
+        "xm1_pictures_sensor_faces",
+        "xm1_pipeline_objects_free",
         "xm1_stock_61d59c",
         "xm1_stock_61d5f0",
         "xm1_stock_61d618",
@@ -664,7 +738,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "c0d75debb1fb4dd99a02a937093f95573aea7c15fb0974e0df7ce615f67b36a3"
+      "expected_sha256": "86ea99e6c5f74bd8388016ec4ec57e1a2fc1963c38e6df0b031fa2003e159ad4"
     },
     {
       "id": "//replacement/display_scanout:display-scanout",
@@ -708,7 +782,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
+      "expected_sha256": "94fe023767d935368c2f54bf727cff1959285979978a0dedc84f68ffa71faa2b"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
@@ -730,7 +804,42 @@
         "exif_fill",
         "exif_string_length"
       ],
-      "expected_sha256": "c6188a28a895b11f9387fa8d7f0c8044d116beb1abdb915549ba08269d1ca0d5"
+      "expected_sha256": "e847933b23d063c31372f9f460fc8db232b04378315525ed3a4eb62492b18107"
+    },
+    {
+      "id": "//replacement/face_search:in-place-image",
+      "elf": "replacement/face_search/in-place-image.elf",
+      "units": [
+        "face_search"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/face_search/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_faces_attach",
+        "xm1_faces_await_assets",
+        "xm1_faces_close_gate",
+        "xm1_faces_configuration",
+        "xm1_faces_current_task",
+        "xm1_faces_detach",
+        "xm1_faces_enter_critical",
+        "xm1_faces_held",
+        "xm1_faces_hold",
+        "xm1_faces_leave_critical",
+        "xm1_faces_load_classifiers",
+        "xm1_faces_open_gate",
+        "xm1_faces_post",
+        "xm1_faces_receive",
+        "xm1_faces_set_clock",
+        "xm1_faces_settle_memory",
+        "xm1_faces_sleep_ticks",
+        "xm1_faces_ticks",
+        "xm1_faces_timer_cancel",
+        "xm1_faces_timer_start"
+      ],
+      "expected_sha256": "fc391ce9926efaa014155d5e2dbb2b6ad8ad29155260fb8687a1d8b3d8c8e073"
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
@@ -851,6 +960,35 @@
       "expected_sha256": "0609b36f164aa9bca9d585cb6d4f6c220d17aee6542d8daa7275feee89655ef1"
     },
     {
+      "id": "//replacement/hdmi:in-place-image",
+      "elf": "replacement/hdmi/in-place-image.elf",
+      "units": [
+        "hdmi"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/hdmi/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_television_attach",
+        "xm1_television_configuration",
+        "xm1_television_detach",
+        "xm1_television_hold",
+        "xm1_television_notify",
+        "xm1_television_open_gate",
+        "xm1_television_post",
+        "xm1_television_queue_create",
+        "xm1_television_receive",
+        "xm1_television_sleep",
+        "xm1_television_sleep_ticks",
+        "xm1_television_task_create",
+        "xm1_television_timer_cancel",
+        "xm1_television_timer_start"
+      ],
+      "expected_sha256": "7f90931bde85c9b33d380f154d2b4f0ae15d71e5f8af1bb667434a36a29c1dbf"
+    },
+    {
       "id": "//replacement/idle_task:idle-task-image",
       "elf": "replacement/idle_task/idle-task-image.elf",
       "units": [
@@ -929,7 +1067,7 @@
         "xm1_decoder_route",
         "xm1_decoder_take"
       ],
-      "expected_sha256": "d18dcfd3c9d1e5c1adc3367faca364b411bd9f96ef77b729f31b21bf52dbd35e"
+      "expected_sha256": "786ff7636566aea0bc3127a696ca03d785025dcfd81828e198df0642d4f89a5f"
     },
     {
       "id": "//replacement/image5_load:image5-load-image",
@@ -957,6 +1095,229 @@
         "xm1_image5_segment"
       ],
       "expected_sha256": "c6d69197bdc28e89c8e448b88c75e7d1693e33282d33048e8667cfee078c410e"
+    },
+    {
+      "id": "//replacement/image_input:in-place-image",
+      "elf": "replacement/image_input/in-place-image.elf",
+      "units": [
+        "image_input"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_input/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_input_allocate_handle",
+        "xm1_image_input_attach_interrupt",
+        "xm1_image_input_clean_cache",
+        "xm1_image_input_configure_planes",
+        "xm1_image_input_detach_interrupt",
+        "xm1_image_input_enter_critical",
+        "xm1_image_input_leave_critical"
+      ],
+      "expected_sha256": "4cf1539cf23d99c8ccdf1c969297ab3d0374cffb6d83b1d6855c1005a99f1e88"
+    },
+    {
+      "id": "//replacement/image_levels:in-place-image",
+      "elf": "replacement/image_levels/in-place-image.elf",
+      "units": [
+        "image_levels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_levels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_levels_enter_critical",
+        "xm1_image_levels_leave_critical"
+      ],
+      "expected_sha256": "c3303359a25847925695edaaca264411654ec1227dc8d7326347efc9a2a5cbf6"
+    },
+    {
+      "id": "//replacement/image_outputs:in-place-image",
+      "elf": "replacement/image_outputs/in-place-image.elf",
+      "units": [
+        "image_outputs"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_outputs/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_outputs_allocate_handle",
+        "xm1_image_outputs_attach_interrupt",
+        "xm1_image_outputs_detach_interrupt",
+        "xm1_image_outputs_enter_critical",
+        "xm1_image_outputs_leave_critical"
+      ],
+      "expected_sha256": "101b84c0abaa5f54df88d4948163e11cb31b35b992e6d83fd1491071a3a65ded"
+    },
+    {
+      "id": "//replacement/image_page_11:in-place-image",
+      "elf": "replacement/image_page_11/in-place-image.elf",
+      "units": [
+        "image_page_11"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_page_11/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "7ee5f1da08058ef2544dd8522cba315a285f8d525d455e57b0d00a59150a2c3a"
+    },
+    {
+      "id": "//replacement/image_parameters:in-place-image",
+      "elf": "replacement/image_parameters/in-place-image.elf",
+      "units": [
+        "image_parameters"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_parameters/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_parameters_acquire",
+        "xm1_image_parameters_choose",
+        "xm1_image_parameters_compute_16",
+        "xm1_image_parameters_compute_17",
+        "xm1_image_parameters_compute_19a",
+        "xm1_image_parameters_compute_19b",
+        "xm1_image_parameters_compute_20a",
+        "xm1_image_parameters_compute_20b",
+        "xm1_image_parameters_compute_21",
+        "xm1_image_parameters_compute_22",
+        "xm1_image_parameters_compute_23",
+        "xm1_image_parameters_compute_24",
+        "xm1_image_parameters_compute_25",
+        "xm1_image_parameters_compute_26",
+        "xm1_image_parameters_compute_27",
+        "xm1_image_parameters_compute_28",
+        "xm1_image_parameters_compute_29a",
+        "xm1_image_parameters_compute_29b",
+        "xm1_image_parameters_compute_29c",
+        "xm1_image_parameters_compute_29d",
+        "xm1_image_parameters_compute_29e",
+        "xm1_image_parameters_compute_29f",
+        "xm1_image_parameters_compute_30",
+        "xm1_image_parameters_compute_last_30",
+        "xm1_image_parameters_release",
+        "xm1_image_parameters_snapshot"
+      ],
+      "expected_sha256": "4249cb84488481f6788d1a292ec013788ea3678d8712b85eb24896e673691913"
+    },
+    {
+      "id": "//replacement/image_sensor_clocks:in-place-image",
+      "elf": "replacement/image_sensor_clocks/in-place-image.elf",
+      "units": [
+        "image_sensor_clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_clocks_close_gate",
+        "xm1_image_sensor_clocks_configuration",
+        "xm1_image_sensor_clocks_enter_critical",
+        "xm1_image_sensor_clocks_leave_critical",
+        "xm1_image_sensor_clocks_open_gate",
+        "xm1_image_sensor_clocks_request_level",
+        "xm1_image_sensor_clocks_set_av_clock"
+      ],
+      "expected_sha256": "e6e445aa6c414e55667d3ac576633849b57dd55ae9a7b03218af5e1514bcbe12"
+    },
+    {
+      "id": "//replacement/image_sensor_supply:in-place-image",
+      "elf": "replacement/image_sensor_supply/in-place-image.elf",
+      "units": [
+        "image_sensor_supply"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_supply/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_supply_enter_critical",
+        "xm1_image_sensor_supply_leave_critical",
+        "xm1_image_sensor_supply_run_list",
+        "xm1_image_sensor_supply_start_clock",
+        "xm1_image_sensor_supply_stop_clock"
+      ],
+      "expected_sha256": "dd0a120b0252f0e3125dcb8da8e5af40850c3d9bc4518eb78e4210c79ee2f5ef"
+    },
+    {
+      "id": "//replacement/image_statistics:in-place-image",
+      "elf": "replacement/image_statistics/in-place-image.elf",
+      "units": [
+        "image_statistics"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_statistics/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_statistics_allocate_handle",
+        "xm1_image_statistics_attach_interrupt",
+        "xm1_image_statistics_detach_interrupt",
+        "xm1_image_statistics_enter_critical",
+        "xm1_image_statistics_leave_critical"
+      ],
+      "expected_sha256": "862eaf60c71cea7c5e96c264f5e90fe0e18ecd92a15a8eecea55474c098e92b8"
+    },
+    {
+      "id": "//replacement/input_driver:in-place-image",
+      "elf": "replacement/input_driver/in-place-image.elf",
+      "units": [
+        "input_driver"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/input_driver/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_input_attach",
+        "xm1_input_card_abort",
+        "xm1_input_card_clear",
+        "xm1_input_configuration",
+        "xm1_input_detach",
+        "xm1_input_dispatch_off",
+        "xm1_input_dispatch_on",
+        "xm1_input_early_posts",
+        "xm1_input_handlers",
+        "xm1_input_lens_callback",
+        "xm1_input_lens_position_moved",
+        "xm1_input_lens_ring_moved",
+        "xm1_input_pads",
+        "xm1_input_post",
+        "xm1_input_power_countdown",
+        "xm1_input_power_word",
+        "xm1_input_read_power",
+        "xm1_input_read_voltage",
+        "xm1_input_refresh_voltages",
+        "xm1_input_remote",
+        "xm1_input_request_level",
+        "xm1_input_rows",
+        "xm1_input_scan_timer",
+        "xm1_input_slots",
+        "xm1_input_start_callback",
+        "xm1_input_start_devices",
+        "xm1_input_start_power",
+        "xm1_input_start_scan_timer",
+        "xm1_input_start_timer",
+        "xm1_input_supply_sample",
+        "xm1_input_ticks",
+        "xm1_input_voltages"
+      ],
+      "expected_sha256": "522498509e9d7b0d44a464c4bde0695e84961e9434410bcb313b6fb37e279a22"
     },
     {
       "id": "//replacement/interface_initializer:interface-initializer-image",
@@ -1045,6 +1406,47 @@
       "expected_sha256": "de6da2ed2024f77acbe97221d9bb47a0625f16fa901e2b093325b47853317dfb"
     },
     {
+      "id": "//replacement/key_sounds:in-place-image",
+      "elf": "replacement/key_sounds/in-place-image.elf",
+      "units": [
+        "key_sounds"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/key_sounds/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "999e0128a3183d95e8996ff456622c87d6bff28a85af25b5a0899bbe4786ca5a"
+    },
+    {
+      "id": "//replacement/lamps:in-place-image",
+      "elf": "replacement/lamps/in-place-image.elf",
+      "units": [
+        "lamps"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lamps/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lamps_configuration",
+        "xm1_lamps_current_task",
+        "xm1_lamps_front",
+        "xm1_lamps_log",
+        "xm1_lamps_mask",
+        "xm1_lamps_output_allocate",
+        "xm1_lamps_output_release",
+        "xm1_lamps_output_start",
+        "xm1_lamps_output_stop",
+        "xm1_lamps_timer_cancel",
+        "xm1_lamps_timer_start",
+        "xm1_lamps_unmask"
+      ],
+      "expected_sha256": "1968d59a6a90ed4121cf73602955fa4bd28c3073d2f4c11cc9eaa7fb6b0e47a7"
+    },
+    {
       "id": "//replacement/lens_transport:actor",
       "elf": "replacement/lens_transport/actor.elf",
       "units": [
@@ -1056,7 +1458,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "4cb968084afba99a03784c8d0c1983ab528cad51784bab56417ab86b333f361d"
+      "expected_sha256": "2b68e74466c7f398eefc262076274fcb3f6fdd06e393a4cb69b3a3a29bac5f2f"
     },
     {
       "id": "//replacement/loader_orchestration:loader-a-orchestration-image",
@@ -1652,7 +2054,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "fe245ec2d32c484a9c13a2f28656beb8258db64e8094d569298e38529ec663de"
+      "expected_sha256": "b74e1ba02480a781df6ea8584c2d214c644262b0b830231bfc9f655ac3fbefd5"
     },
     {
       "id": "//replacement/property_service:property-service-linked-image",
@@ -1682,7 +2084,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "e3b9b795d71f5d3853cae4c38ae73f3f06109b3c6e41b3a6fbcbaba1461f634c"
+      "expected_sha256": "7dc8837386d935a489db51d435cdd2da1d60610c871ef9b369b99adfe2e5e87a"
     },
     {
       "id": "//replacement/property_service:property-service-public-image",
@@ -1913,349 +2315,6 @@
       "expected_sha256": "ed1d34e92c1314c64c7a70130c6b50e93934e220c4a8e6a3ab4f49cf7edde192"
     },
     {
-      "id": "//replacement/rtos_platform:platform-a",
-      "range_rule": "enforced",
-      "elf": "replacement/rtos_platform/platform-a.elf",
-      "units": [
-        "rtos_cyclic",
-        "rtos_data_queue",
-        "rtos_fixed_pool",
-        "rtos_global_lock",
-        "rtos_irq_control",
-        "rtos_kernel_init",
-        "rtos_objects",
-        "rtos_own_first",
-        "rtos_platform",
-        "rtos_scheduler",
-        "rtos_semaphore",
-        "rtos_task_records",
-        "rtos_timer"
-      ],
-      "classification": "production",
-      "contracts": [
-        "replacement/rtos_platform/carriers.json"
-      ],
-      "required_exports": [],
-      "allowed_imports": [
-        "s3b_release_wait",
-        "xm1_fixed_pool_stock_uidivmod",
-        "xm1_fixed_pool_stock_wait_cancel",
-        "xm1_fixed_pool_stock_wait_enqueue",
-        "xm1_fixed_pool_stock_wait_enqueue_timed",
-        "xm1_fixed_pool_stock_wait_release",
-        "xm1_rtos_objects_check_a",
-        "xm1_rtos_objects_family_flag_clear_a",
-        "xm1_rtos_objects_family_flag_create_a",
-        "xm1_rtos_objects_family_flag_delete_a",
-        "xm1_rtos_objects_family_flag_poll_a",
-        "xm1_rtos_objects_family_flag_set_a",
-        "xm1_rtos_objects_family_flag_set_handler_a",
-        "xm1_rtos_objects_family_flag_timed_wait_a",
-        "xm1_rtos_objects_family_flag_wait_a",
-        "xm1_rtos_objects_family_mailbox_create_a",
-        "xm1_rtos_objects_family_mailbox_delete_a",
-        "xm1_rtos_objects_family_mailbox_poll_a",
-        "xm1_rtos_objects_family_mailbox_receive_a",
-        "xm1_rtos_objects_family_mailbox_send_a",
-        "xm1_rtos_objects_family_mailbox_timed_receive_a",
-        "xm1_rtos_objects_release_a",
-        "xm1_rtos_objects_wait_block_a",
-        "xm1_rtos_objects_wait_block_timed_a",
-        "xm1_rtos_objects_wait_release_a",
-        "xm1_semaphore_stock_wait_cancel",
-        "xm1_semaphore_stock_wait_enqueue",
-        "xm1_semaphore_stock_wait_enqueue_timed",
-        "xm1_semaphore_stock_wait_release"
-      ],
-      "expected_sha256": "6eecb80571f6d124076b36507e07ac4a01c52a6a3e206aaf4310f1ce959418b4",
-      "qualified_artifacts": [
-        {
-          "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "8bbf40dce7500ba52c9378d439ba497d395516aeb7a964cfdaa6d553a1c70a23"
-        }
-      ]
-    },
-    {
-      "id": "//replacement/rtos_platform:platform-b",
-      "range_rule": "enforced",
-      "elf": "replacement/rtos_platform/platform-b.elf",
-      "units": [
-        "rtos_cyclic",
-        "rtos_data_queue",
-        "rtos_fixed_pool",
-        "rtos_global_lock",
-        "rtos_irq_control",
-        "rtos_kernel_init",
-        "rtos_objects",
-        "rtos_own_first",
-        "rtos_platform",
-        "rtos_scheduler",
-        "rtos_semaphore",
-        "rtos_task_records",
-        "rtos_timer"
-      ],
-      "classification": "production",
-      "contracts": [
-        "replacement/rtos_platform/carriers.json"
-      ],
-      "required_exports": [],
-      "allowed_imports": [
-        "s3b_release_wait",
-        "xm1_fixed_pool_stock_uidivmod",
-        "xm1_fixed_pool_stock_wait_cancel",
-        "xm1_fixed_pool_stock_wait_enqueue",
-        "xm1_fixed_pool_stock_wait_enqueue_timed",
-        "xm1_fixed_pool_stock_wait_release",
-        "xm1_rtos_objects_check_b",
-        "xm1_rtos_objects_family_flag_clear_b",
-        "xm1_rtos_objects_family_flag_create_b",
-        "xm1_rtos_objects_family_flag_delete_b",
-        "xm1_rtos_objects_family_flag_poll_b",
-        "xm1_rtos_objects_family_flag_set_b",
-        "xm1_rtos_objects_family_flag_set_handler_b",
-        "xm1_rtos_objects_family_flag_timed_wait_b",
-        "xm1_rtos_objects_family_flag_wait_b",
-        "xm1_rtos_objects_family_mailbox_create_b",
-        "xm1_rtos_objects_family_mailbox_delete_b",
-        "xm1_rtos_objects_family_mailbox_poll_b",
-        "xm1_rtos_objects_family_mailbox_receive_b",
-        "xm1_rtos_objects_family_mailbox_send_b",
-        "xm1_rtos_objects_family_mailbox_timed_receive_b",
-        "xm1_rtos_objects_release_b",
-        "xm1_rtos_objects_wait_block_b",
-        "xm1_rtos_objects_wait_block_timed_b",
-        "xm1_rtos_objects_wait_release_b",
-        "xm1_semaphore_stock_wait_cancel",
-        "xm1_semaphore_stock_wait_enqueue",
-        "xm1_semaphore_stock_wait_enqueue_timed",
-        "xm1_semaphore_stock_wait_release"
-      ],
-      "expected_sha256": "c29e8f3557178c4ce32ccb15c160004773a5bb6e17fa8997257a402a0e8e8394",
-      "qualified_artifacts": [
-        {
-          "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "92024812196f4e057be5f3e88c1815fba9fe1a49ec24ebee7489bd785a64901e"
-        }
-      ]
-    },
-    {
-      "id": "//replacement/saclac:saclac-image",
-      "elf": "replacement/saclac/saclac-image.elf",
-      "range_rule": "enforced",
-      "units": [
-        "display_scanout",
-        "executable_loading",
-        "file_service",
-        "menu_engine",
-        "modal_runtime",
-        "owned_menu",
-        "record_store",
-        "render_adapter",
-        "rtos_objects",
-        "saclac",
-        "saclac_interface",
-        "settings_storage"
-      ],
-      "classification": "production",
-      "contracts": [
-        "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
-        "replacement/file_service/retired.ld",
-        "replacement/saclac/Replacement/Saclac/Artifact.hs",
-        "replacement/saclac/saclac.ld"
-      ],
-      "required_exports": [],
-      "allowed_imports": [
-        "__saclac_runtime_create_task",
-        "__saclac_runtime_malloc",
-        "__saclac_runtime_stack_words",
-        "file_service_after_written_close",
-        "file_service_cache_claim",
-        "file_service_cache_release",
-        "file_service_catalog_find",
-        "file_service_catalog_locate",
-        "file_service_catalog_rebuild",
-        "file_service_catalog_window",
-        "file_service_catalog_window_visit",
-        "file_service_cluster_path",
-        "file_service_copy_bytes",
-        "file_service_copy_memory",
-        "file_service_copy_string",
-        "file_service_current_task",
-        "file_service_delete_directory_request",
-        "file_service_delete_file_request",
-        "file_service_device_for_letter",
-        "file_service_device_state",
-        "file_service_directory_number",
-        "file_service_directory_reserved",
-        "file_service_directory_slot",
-        "file_service_divide",
-        "file_service_entry_update",
-        "file_service_entry_update_one",
-        "file_service_extension_byte4",
-        "file_service_extension_byte5",
-        "file_service_extension_key",
-        "file_service_file_number",
-        "file_service_fill_memory",
-        "file_service_find_first",
-        "file_service_find_first_entry",
-        "file_service_find_next",
-        "file_service_find_next_entry",
-        "file_service_flagged_prepare",
-        "file_service_flagged_select",
-        "file_service_format_timestamp",
-        "file_service_fs_close",
-        "file_service_fs_close_entry",
-        "file_service_fs_close_named",
-        "file_service_fs_delete",
-        "file_service_fs_open",
-        "file_service_fs_read",
-        "file_service_fs_release",
-        "file_service_fs_seek",
-        "file_service_fs_write",
-        "file_service_little_endian",
-        "file_service_local_open",
-        "file_service_local_position",
-        "file_service_local_read",
-        "file_service_local_record",
-        "file_service_local_size",
-        "file_service_make_directory",
-        "file_service_marked_before",
-        "file_service_media_refresh",
-        "file_service_media_report",
-        "file_service_media_snapshot",
-        "file_service_name_rejected",
-        "file_service_no_volume_status",
-        "file_service_page_cluster",
-        "file_service_page_counted",
-        "file_service_page_selected",
-        "file_service_parse_path",
-        "file_service_path_wildcard",
-        "file_service_pattern_pass",
-        "file_service_query_path",
-        "file_service_read_pages",
-        "file_service_readonly_request",
-        "file_service_receive_request",
-        "file_service_register_written",
-        "file_service_rescan",
-        "file_service_semaphore_signal",
-        "file_service_semaphore_wait",
-        "file_service_send",
-        "file_service_set_level",
-        "file_service_sleep",
-        "file_service_split_path",
-        "file_service_text_difference",
-        "file_service_ticks",
-        "file_service_volume_attach",
-        "file_service_volume_detach",
-        "file_service_volume_flag",
-        "file_service_volume_format",
-        "file_service_volume_geometry",
-        "file_service_volume_other",
-        "file_service_volume_reattach",
-        "file_service_volume_record",
-        "file_service_volume_reformat",
-        "file_service_volume_release",
-        "file_service_volume_switch",
-        "file_service_volume_units",
-        "file_service_wake",
-        "file_service_write_pages",
-        "rb_call_draw_root_prepare",
-        "rb_call_loader_uidiv",
-        "rb_call_modal_query",
-        "rb_call_redraw",
-        "rb_call_stage_open",
-        "rb_call_transition",
-        "rb_lifecycle_class",
-        "rb_lifecycle_current",
-        "rb_lifecycle_mode_d0",
-        "rb_lifecycle_node",
-        "rb_lifecycle_token",
-        "rb_render_stock_6c7318",
-        "rb_render_stock_6d7f30",
-        "scanout_enter_critical",
-        "scanout_irq_configure",
-        "scanout_irq_release",
-        "scanout_leave_critical",
-        "scanout_yield",
-        "xm1_backup_diagnostic726c74",
-        "xm1_backup_report633594",
-        "xm1_backup_write6a59b8",
-        "xm1_bank_current_selection",
-        "xm1_decoder_clock_give",
-        "xm1_decoder_clock_take",
-        "xm1_decoder_complete_entry",
-        "xm1_decoder_current_task",
-        "xm1_decoder_give",
-        "xm1_decoder_irq_attach",
-        "xm1_decoder_irq_detach",
-        "xm1_decoder_marker",
-        "xm1_decoder_progress_entry",
-        "xm1_decoder_route",
-        "xm1_decoder_take",
-        "xm1_kernel_console9",
-        "xm1_kernel_critical_enter",
-        "xm1_kernel_critical_exit",
-        "xm1_loading_action1",
-        "xm1_loading_action2",
-        "xm1_loading_auxiliary",
-        "xm1_loading_cache",
-        "xm1_loading_create_channel",
-        "xm1_loading_create_task",
-        "xm1_loading_current_task",
-        "xm1_loading_delay",
-        "xm1_loading_extents",
-        "xm1_loading_give",
-        "xm1_loading_initialize_storage",
-        "xm1_loading_mode",
-        "xm1_loading_plain_progress",
-        "xm1_loading_receive_message",
-        "xm1_loading_region",
-        "xm1_loading_register_completion",
-        "xm1_loading_release_task",
-        "xm1_loading_section3",
-        "xm1_loading_segment",
-        "xm1_loading_selected",
-        "xm1_loading_send_message",
-        "xm1_loading_signal_reserved",
-        "xm1_loading_sleep",
-        "xm1_loading_take",
-        "xm1_loading_wait_reserved",
-        "xm1_lower_read_clean_invalidate",
-        "xm1_lower_read_clock_mask",
-        "xm1_lower_read_clock_restore",
-        "xm1_rtos_scheduler_acquire_a",
-        "xm1_rtos_scheduler_acquire_b",
-        "xm1_rtos_scheduler_insert_a",
-        "xm1_rtos_scheduler_insert_b",
-        "xm1_rtos_scheduler_notify_a",
-        "xm1_rtos_scheduler_notify_b",
-        "xm1_rtos_scheduler_prepare_a",
-        "xm1_rtos_scheduler_prepare_b",
-        "xm1_rtos_scheduler_release_a",
-        "xm1_rtos_scheduler_release_b",
-        "xm1_rtos_scheduler_remove_a",
-        "xm1_rtos_scheduler_remove_b",
-        "xm1_rtos_scheduler_reset_a",
-        "xm1_rtos_scheduler_reset_b",
-        "xm1_rtos_scheduler_save_a",
-        "xm1_rtos_scheduler_save_b",
-        "xm1_rtos_scheduler_timeout_a",
-        "xm1_rtos_scheduler_timeout_b",
-        "xm1_rtos_timer_insert_a",
-        "xm1_rtos_timer_insert_b",
-        "xm1_rtos_timer_remove_a",
-        "xm1_rtos_timer_remove_b",
-        "xm1_stock_61d59c",
-        "xm1_stock_61d5f0",
-        "xm1_stock_61d618",
-        "xm1_stock_61d65c",
-        "xm1_stock_61d8a4",
-        "xm1_stock_61df44",
-        "xm1_stock_635944"
-      ],
-      "expected_sha256": "66c7c561cd3ee9de7ebbc40f9452dc2b4c404927656ee6b0d42397c1329ff0c7"
-    },
-    {
       "id": "//replacement/save:save-owned",
       "elf": "replacement/save/save-owned.elf",
       "units": [
@@ -2267,7 +2326,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "d77874c0529d1558f6a18d0d80dd69a792a6fc243c00093fb449031b2ca92a4d"
+      "expected_sha256": "5cd38a669427e0bb70e9eb57b8cbaae212e773aab672aaa38838f654a7cf0927"
     },
     {
       "id": "//replacement/save_file_machine:save-file-machine-image",
@@ -2282,6 +2341,8 @@
       ],
       "required_exports": [],
       "allowed_imports": [
+        "sfm_number_taken",
+        "sfm_same_string",
         "sfm_append_string",
         "sfm_close",
         "sfm_copy_memory",
@@ -2299,7 +2360,7 @@
         "sfm_unregister",
         "sfm_write"
       ],
-      "expected_sha256": "3ff9eaa714608d9a76c15a8d0c59a5548fcc680a52be76d94910798395ba5a1b"
+      "expected_sha256": "a97b3b8af36cb170c02cef929a89114e2e002cd477ad50752f55ec64457d40ba"
     },
     {
       "id": "//replacement/secondary_stage:secondary-stage-image",
@@ -2384,6 +2445,29 @@
         "xm1_serial_wait"
       ],
       "expected_sha256": "90572b0c4ab080e960beb9b438b423849637bee978d049a8556f9a305486fbfb"
+    },
+    {
+      "id": "//replacement/serial_port:exchange-image",
+      "elf": "replacement/serial_port/exchange-image.elf",
+      "units": [
+        "serial_port"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/serial_port/exchange.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_serial_dma_close",
+        "xm1_serial_dma_finish",
+        "xm1_serial_dma_program",
+        "xm1_serial_dma_start",
+        "xm1_serial_dma_stop",
+        "xm1_serial_mask",
+        "xm1_serial_table",
+        "xm1_serial_unmask"
+      ],
+      "expected_sha256": "dc2dfb94762a1c4a5d29bb0cace138c7e9f56299fd06873c666827e7f6bd289b"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-image",
@@ -2509,38 +2593,18 @@
       "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
     },
     {
-      "id": "//replacement/settings_storage:settings-storage-image",
-      "elf": "replacement/settings_storage/settings-storage-image.elf",
+      "id": "//replacement/silent_sound:in-place-image",
+      "elf": "replacement/silent_sound/in-place-image.elf",
       "units": [
-        "kernel",
-        "property_service",
-        "record_store",
-        "settings_storage"
+        "silent_sound"
       ],
       "classification": "production",
       "contracts": [
-        "replacement/settings_storage/settings-storage.ld"
+        "replacement/silent_sound/in-place.ld"
       ],
       "required_exports": [],
-      "allowed_imports": [
-        "xm1_backup_diagnostic726c74",
-        "xm1_backup_report633594",
-        "xm1_backup_write6a59b8",
-        "xm1_bank_current_selection",
-        "xm1_bank_custom_refresh",
-        "xm1_bank_property_set",
-        "xm1_bank_short_read",
-        "xm1_kernel_console9",
-        "xm1_kernel_critical_enter",
-        "xm1_kernel_critical_exit",
-        "xm1_stock_61d59c",
-        "xm1_stock_61d5f0",
-        "xm1_stock_61d618",
-        "xm1_stock_61d65c",
-        "xm1_stock_61d8a4",
-        "xm1_stock_61df44"
-      ],
-      "expected_sha256": "ba0665e6c9842ff9070e02d68e3c5248bc8e817fe12fbf23adb587308285cc45"
+      "allowed_imports": [],
+      "expected_sha256": "6f3e9e5b4a82995ceadb56117e81dad95f61a1a29513f29dc765c15e61286498"
     },
     {
       "id": "//replacement/startup_dispatch:startup-dispatch-image",
@@ -2560,6 +2624,63 @@
         "xm1_startup_submit"
       ],
       "expected_sha256": "f783ed3e430dfe48fcfb5ac4f28421a8e63cf3065f5ae0a5a113ae59ac13b1ac"
+    },
+    {
+      "id": "//replacement/closed_requests:closed-requests-image",
+      "elf": "replacement/closed_requests/closed-requests-image.elf",
+      "units": [
+        "closed_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/closed_requests/closed-requests.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "closed_service_result"
+      ],
+      "expected_sha256": "fe806a90265ec63de3e9b470eda8c9e8f585af21c388c50024526991d77e6f11"
+    },
+    {
+      "id": "//replacement/startup_services:start-image",
+      "elf": "replacement/startup_services/start-image.elf",
+      "units": [
+        "startup_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/startup_services/start.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_clean",
+        "xm1_stock_create",
+        "xm1_stock_exception_report",
+        "xm1_stock_fill",
+        "xm1_stock_idle",
+        "xm1_stock_preloaded",
+        "xm1_stock_root",
+        "xm1_stock_standby"
+      ],
+      "expected_sha256": "4a90c59358699b424d0fa46d3fce983af457cb1960f5075371efc0c680a70468"
+    },
+    {
+      "id": "//replacement/startup_services:wrappers-image",
+      "elf": "replacement/startup_services/wrappers-image.elf",
+      "units": [
+        "startup_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/startup_services/wrappers.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_copy",
+        "xm1_stock_error",
+        "xm1_stock_log"
+      ],
+      "expected_sha256": "38526ad75bc4ac57cc95875c087507e667429de7241cb24f636da18dac4d05e4"
     },
     {
       "id": "//replacement/task1_actor:task1-actor-image",
@@ -2669,7 +2790,7 @@
       "allowed_imports": [
         "xm1_stock_idiv0"
       ],
-      "expected_sha256": "08cb8de1e05a4813803a53a8e059d60a15750f441b8104ce666c6fb2cc854327"
+      "expected_sha256": "a72a0f070d82f77f8137f5cae6dc18df4f8125c8deccef200e980185a18da5cc"
     },
     {
       "id": "//replacement/runtime_helpers:loader-a",
@@ -2686,7 +2807,7 @@
       "allowed_imports": [
         "xm1_stock_div0"
       ],
-      "expected_sha256": "218665c31a64aafcb56d43ad30b10fe68c6e87133d4505eb809be3c8e6cb4c03"
+      "expected_sha256": "7b07f095e0b6a4e60cc24b391bc187d7b9ff759df2f524dc09944fe46116042d"
     },
     {
       "id": "//replacement/runtime_helpers:loader-b",
@@ -2703,7 +2824,7 @@
       "allowed_imports": [
         "xm1_stock_div0"
       ],
-      "expected_sha256": "546255c4c6996a7ba53b5ae27e2cdc74f2a5420d3a519132ce0351f3c410c383"
+      "expected_sha256": "28558dca664e7bed858acd90f686583da7e347c8df808a239f7a94cd0a6f03c9"
     },
     {
       "id": "//replacement/task_storage:task-storage-image",
@@ -2770,7 +2891,7 @@
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit"
       ],
-      "expected_sha256": "7ca8aabced7fd563ecb6a893fe30844d1257e1129fe7d0bcb77646fd3f8ddec7"
+      "expected_sha256": "b6fd18ed188ce1ea0ec74c89357c40d3e9388b69d949e068a102e6cf5f318882"
     },
     {
       "id": "//replacement/validator:area3-arm",
@@ -2799,6 +2920,67 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
+    },
+    {
+      "id": "//replacement/development_drivers:in-place-image",
+      "elf": "replacement/development_drivers/in-place-image.elf",
+      "units": [
+        "development_drivers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/development_drivers/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "a0d281e179d9096d275cdff939e0da173e922745b86916e053b179500ea6d64a"
+    },
+    {
+      "id": "//replacement/timer_channels:in-place-image",
+      "elf": "replacement/timer_channels/in-place-image.elf",
+      "units": [
+        "timer_channels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/timer_channels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_timer_channels_allocate_handle",
+        "xm1_timer_channels_attach_interrupt",
+        "xm1_timer_channels_detach_interrupt",
+        "xm1_timer_channels_enter_critical",
+        "xm1_timer_channels_leave_critical"
+      ],
+      "expected_sha256": "a569a7346de6edc36c3ccb9e3c8d9a44283a824e43dcfa5ac866049272634462"
+    },
+    {
+      "id": "//replacement/window_converter:in-place-image",
+      "elf": "replacement/window_converter/in-place-image.elf",
+      "units": [
+        "window_converter"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/window_converter/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_window_converter_attach",
+        "xm1_window_converter_close_gate",
+        "xm1_window_converter_detach",
+        "xm1_window_converter_enter_critical",
+        "xm1_window_converter_gate",
+        "xm1_window_converter_give_back",
+        "xm1_window_converter_leave_critical",
+        "xm1_window_converter_open_gate",
+        "xm1_window_converter_request_level",
+        "xm1_window_converter_state",
+        "xm1_window_converter_take",
+        "xm1_window_converter_write_back_cache"
+      ],
+      "expected_sha256": "7d13cf27355820ca7e0245c90ee94fee43dffb1c228ad42fa549348858201a51"
     },
     {
       "id": "//replacement/witness:idle-park",
@@ -2834,6 +3016,888 @@
         "xm1_thumb_probe"
       ],
       "expected_sha256": "5be3626448452e1db239e2b394fbe5c048368194458737bfa61de70b66ed33f1"
+    },
+    {
+      "id": "//replacement/executable_loading:resident-task60",
+      "elf": "replacement/executable_loading/resident-task60.elf",
+      "units": [
+        "executable_loading"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/executable_loading/resident.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_loading_create_channel",
+        "xm1_loading_create_task",
+        "xm1_loading_current_task",
+        "xm1_loading_delay",
+        "xm1_loading_lookup_resource",
+        "xm1_loading_mode",
+        "xm1_loading_read_adjustment",
+        "xm1_loading_read_indexed",
+        "xm1_loading_read_resource",
+        "xm1_loading_read_template",
+        "xm1_loading_receive_message",
+        "xm1_loading_release_task",
+        "xm1_loading_resident_image5",
+        "xm1_loading_resident_plain",
+        "xm1_loading_send_message",
+        "xm1_loading_signal_reserved",
+        "xm1_loading_sleep",
+        "xm1_loading_wait_reserved",
+        "xm1_lower_read_clean_invalidate",
+        "xm1_lower_read_clock_mask",
+        "xm1_lower_read_clock_restore",
+        "xm1_power_resource_route_request",
+        "xm1_power_semaphore_signal",
+        "xm1_power_semaphore_wait",
+        "xm1_resident_boundary_receipt_uncached"
+      ],
+      "expected_sha256": "89b542512660352c2ddf558805a9aeb95bd53c343c902ea6dbbccde5b82f2b89"
+    },
+    {
+      "id": "//replacement/file_service:cold-file-service-journal-startup-probe",
+      "elf": "replacement/file_service/cold-file-service-journal-startup-probe.elf",
+      "units": [
+        "file_service"
+      ],
+      "classification": "qualification",
+      "contracts": [
+        "replacement/file_service/cold-file-service.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "XM1_JOURNAL_FIRST_ROW",
+        "XM1_JOURNAL_ROWS",
+        "XM1_JOURNAL_ROWS_END",
+        "XM1_JOURNAL_TABLE",
+        "XM1_JOURNAL_TABLE_END",
+        "file_service_after_written_close",
+        "file_service_cache_claim",
+        "file_service_cache_release",
+        "file_service_catalog_find",
+        "file_service_catalog_locate",
+        "file_service_catalog_rebuild",
+        "file_service_catalog_window",
+        "file_service_catalog_window_visit",
+        "file_service_cluster_path",
+        "file_service_copy_bytes",
+        "file_service_copy_memory",
+        "file_service_copy_string",
+        "file_service_current_task",
+        "file_service_delete_directory_request",
+        "file_service_delete_file_request",
+        "file_service_device_for_letter",
+        "file_service_device_state",
+        "file_service_directory_number",
+        "file_service_directory_reserved",
+        "file_service_directory_slot",
+        "file_service_divide",
+        "file_service_entry_update",
+        "file_service_entry_update_one",
+        "file_service_extension_byte4",
+        "file_service_extension_byte5",
+        "file_service_extension_key",
+        "file_service_file_number",
+        "file_service_fill_memory",
+        "file_service_find_first",
+        "file_service_find_first_entry",
+        "file_service_find_next",
+        "file_service_find_next_entry",
+        "file_service_flagged_prepare",
+        "file_service_flagged_select",
+        "file_service_format_timestamp",
+        "file_service_fs_close",
+        "file_service_fs_close_entry",
+        "file_service_fs_close_named",
+        "file_service_fs_delete",
+        "file_service_fs_open",
+        "file_service_fs_read",
+        "file_service_fs_release",
+        "file_service_fs_seek",
+        "file_service_fs_write",
+        "file_service_little_endian",
+        "file_service_local_open",
+        "file_service_local_position",
+        "file_service_local_read",
+        "file_service_local_record",
+        "file_service_local_size",
+        "file_service_make_directory",
+        "file_service_marked_before",
+        "file_service_media_refresh",
+        "file_service_media_report",
+        "file_service_media_snapshot",
+        "file_service_name_rejected",
+        "file_service_no_volume_status",
+        "file_service_page_cluster",
+        "file_service_page_counted",
+        "file_service_page_selected",
+        "file_service_parse_path",
+        "file_service_path_wildcard",
+        "file_service_pattern_pass",
+        "file_service_query_path",
+        "file_service_read_pages",
+        "file_service_readonly_request",
+        "file_service_receive_request",
+        "file_service_register_written",
+        "file_service_rescan",
+        "file_service_semaphore_signal",
+        "file_service_semaphore_wait",
+        "file_service_send",
+        "file_service_set_level",
+        "file_service_sleep",
+        "file_service_split_path",
+        "file_service_submit_read_pages",
+        "file_service_text_difference",
+        "file_service_ticks",
+        "file_service_volume_attach",
+        "file_service_volume_detach",
+        "file_service_volume_flag",
+        "file_service_volume_format",
+        "file_service_volume_geometry",
+        "file_service_volume_other",
+        "file_service_volume_reattach",
+        "file_service_volume_record",
+        "file_service_volume_reformat",
+        "file_service_volume_release",
+        "file_service_volume_switch",
+        "file_service_volume_units",
+        "file_service_wake",
+        "file_service_write_pages"
+      ],
+      "expected_sha256": "f081d5e6c30a72aa5d6a6a6f88fb638d2e0361ac7cfe8918b5173e28ac5cf2fa",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_cyclic:k8-a",
+      "elf": "replacement/rtos_cyclic/k8-a.elf",
+      "units": [
+        "rtos_cyclic"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_cyclic/k8-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "k8_timer_insert",
+        "k8_timer_remove"
+      ],
+      "expected_sha256": "72df312ef558de26ab78eaf0add2fb76697718b89caaf4cc8a01b8bb44aae514",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_data_queue:k2-a",
+      "elf": "replacement/rtos_data_queue/k2-a.elf",
+      "units": [
+        "rtos_data_queue",
+        "rtos_fixed_pool"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_data_queue/k2-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_fixed_pool_stock_acquire",
+        "xm1_fixed_pool_stock_dispatch",
+        "xm1_fixed_pool_stock_mask",
+        "xm1_fixed_pool_stock_notify",
+        "xm1_fixed_pool_stock_release",
+        "xm1_fixed_pool_stock_restore",
+        "xm1_fixed_pool_stock_restore_irq",
+        "xm1_fixed_pool_stock_save_irq",
+        "xm1_fixed_pool_stock_uidivmod",
+        "xm1_fixed_pool_stock_wait_cancel",
+        "xm1_fixed_pool_stock_wait_enqueue",
+        "xm1_fixed_pool_stock_wait_enqueue_timed",
+        "xm1_fixed_pool_stock_wait_release",
+        "xm1_rtos_data_queue_stock_insert_timer",
+        "xm1_rtos_data_queue_stock_mask_i",
+        "xm1_rtos_data_queue_stock_mask_if",
+        "xm1_rtos_data_queue_stock_remove_timer",
+        "xm1_rtos_data_queue_stock_restore_i",
+        "xm1_rtos_data_queue_stock_restore_if",
+        "xm1_rtos_data_queue_stock_wait_release",
+        "xm1_rtos_scheduler_acquire",
+        "xm1_rtos_scheduler_insert",
+        "xm1_rtos_scheduler_notify",
+        "xm1_rtos_scheduler_prepare",
+        "xm1_rtos_scheduler_release",
+        "xm1_rtos_scheduler_remove",
+        "xm1_rtos_scheduler_reset",
+        "xm1_rtos_scheduler_save"
+      ],
+      "expected_sha256": "8a0073c8a4511d29d74322de0687bc32a5ec994e13d87ad53b6a96c444b12a60",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_objects:k4-a",
+      "elf": "replacement/rtos_objects/k4-a.elf",
+      "units": [
+        "rtos_objects"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_objects/k4-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_flag_stock_acquire",
+        "xm1_flag_stock_dispatch",
+        "xm1_flag_stock_insert",
+        "xm1_flag_stock_mask",
+        "xm1_flag_stock_notify",
+        "xm1_flag_stock_prepare",
+        "xm1_flag_stock_release",
+        "xm1_flag_stock_remove_timer",
+        "xm1_flag_stock_reset",
+        "xm1_flag_stock_restore",
+        "xm1_flag_stock_wait_enqueue",
+        "xm1_flag_stock_wait_enqueue_timed",
+        "xm1_flag_stock_wait_release"
+      ],
+      "expected_sha256": "8c638ab23f55d62cb5f365d9c729896f51c1278a12c0b951c2a45a5711ec6d99",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_objects:k5-a",
+      "elf": "replacement/rtos_objects/k5-a.elf",
+      "units": [
+        "rtos_objects"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_objects/k5-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_helper_stock_insert",
+        "xm1_helper_stock_prepare",
+        "xm1_helper_stock_ready_remove",
+        "xm1_helper_stock_reset",
+        "xm1_helper_stock_timer_insert",
+        "xm1_helper_stock_timer_remove"
+      ],
+      "expected_sha256": "420502850723b8632e4006592fad0df3ed66eb026fe0a71f4afb4b9e6688e2b2",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_objects:k5-usb-rows-a",
+      "elf": "replacement/rtos_objects/k5-usb-rows-a.elf",
+      "units": [
+        "rtos_objects"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_objects/k5-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_helper_stock_insert",
+        "xm1_helper_stock_prepare",
+        "xm1_helper_stock_ready_remove",
+        "xm1_helper_stock_reset",
+        "xm1_helper_stock_timer_insert",
+        "xm1_helper_stock_timer_remove"
+      ],
+      "expected_sha256": "2ddd9c13bd35e96d206466e15ea9d1b4dc19de4db1e5c8ebb9a736f6a6181f72",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_own_first:core1-regions-a",
+      "elf": "replacement/rtos_own_first/core1-regions-a.elf",
+      "units": [
+        "rtos_own_first"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_own_first/core1-regions-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "8d0907816b982e42d58c2ac3a4e214b653ea07d2a715dac1af7a18cd47c85166",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_own_first:k6-a",
+      "elf": "replacement/rtos_own_first/k6-a.elf",
+      "units": [
+        "rtos_own_first",
+        "rtos_global_lock"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_own_first/k6-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "9f0327ab2c454e60783c5ff22969aa7361243ee13c36b41220c3f4702cd46ecf",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_scheduler:k10-a",
+      "elf": "replacement/rtos_scheduler/k10-a.elf",
+      "units": [
+        "rtos_scheduler"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_scheduler/k10-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_rtos_scheduler_s2_clear_irq",
+        "xm1_rtos_scheduler_s2_deliver_exception",
+        "xm1_rtos_scheduler_s2_exit_task",
+        "xm1_rtos_scheduler_s2_global_unlock"
+      ],
+      "expected_sha256": "37f2fa183c8ff07f6b22edd5d66957c8172c4e7e26debc523e15cada1cfb35f4",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_scheduler:k7a-a",
+      "elf": "replacement/rtos_scheduler/k7a-a.elf",
+      "units": [
+        "rtos_scheduler"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_scheduler/k7a-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "s3a_stock_discard",
+        "s3a_stock_discard_returning",
+        "s3a_stock_notify",
+        "s3a_stock_prepare",
+        "s3a_stock_remove",
+        "s3a_stock_reset",
+        "s3a_stock_rotate",
+        "s3a_stock_save",
+        "s3b_notify",
+        "s3b_prepare",
+        "s3b_release_wait",
+        "s3b_switch",
+        "s3c_insert",
+        "s3c_notify",
+        "s3c_remove",
+        "s3c_switch"
+      ],
+      "expected_sha256": "ae9fc8729e81b160f0ba599b8d8148680c185c68e6c5ea3c33b85b3a8d820a64",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_scheduler:k7b-a",
+      "elf": "replacement/rtos_scheduler/k7b-a.elf",
+      "units": [
+        "rtos_scheduler"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_scheduler/k7b-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "s3d_insert_ready",
+        "s3d_notify_dispatch",
+        "s3d_remove_ready",
+        "s3d_reset_task",
+        "s3d_restart_task",
+        "s3d_switch",
+        "s3d_timer_insert",
+        "s3d_timer_remove"
+      ],
+      "expected_sha256": "6bed39714361d89b5422583714b6477abd781931836d85e2b83608121cf872c3",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_scheduler:k9-a",
+      "elf": "replacement/rtos_scheduler/k9-a.elf",
+      "units": [
+        "rtos_scheduler"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_scheduler/k9-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_rtos_scheduler_stock_raise_irq",
+        "xm1_spin_acquire"
+      ],
+      "expected_sha256": "69c986991a24277bbf05a076d3d2b2f27af85acaaae7a3d8bbfa883c65fb8041",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_semaphore:k3-a",
+      "elf": "replacement/rtos_semaphore/k3-a.elf",
+      "units": [
+        "rtos_semaphore"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_semaphore/k3-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_semaphore_stock_acquire",
+        "xm1_semaphore_stock_dispatch",
+        "xm1_semaphore_stock_mask",
+        "xm1_semaphore_stock_mask_i",
+        "xm1_semaphore_stock_notify",
+        "xm1_semaphore_stock_release",
+        "xm1_semaphore_stock_restore",
+        "xm1_semaphore_stock_restore_i",
+        "xm1_semaphore_stock_wait_cancel",
+        "xm1_semaphore_stock_wait_enqueue",
+        "xm1_semaphore_stock_wait_enqueue_timed",
+        "xm1_semaphore_stock_wait_release"
+      ],
+      "expected_sha256": "7037b199b1ed3eda3b11bbd44b3486534e16705279b23b6bb74b269043e12617",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_task_records:k7c-a",
+      "elf": "replacement/rtos_task_records/k7c-a.elf",
+      "units": [
+        "rtos_task_records"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_task_records/k7c-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_task_mask_restore",
+        "xm1_task_mask_save"
+      ],
+      "expected_sha256": "63ba707f4f150f7b9cb51c545ba2734c71ae6756ad8e437ec84362cc854b6bcd",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_timer:timer-k1-a",
+      "elf": "replacement/rtos_timer/timer-k1-a.elf",
+      "units": [
+        "rtos_timer"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_timer/timer-k1-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "596dd186224a36324116daf1ed196853e52ab0b1fd76c83190df009172a50a68",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/rtos_timer:timer-k1-b",
+      "elf": "replacement/rtos_timer/timer-k1-b.elf",
+      "units": [
+        "rtos_timer"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/rtos_timer/timer-k1-b.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "c627f64d591395dde2cf56dfdfdaf294f358dacebe1ac1b297d67148a8ccc935",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/saclac:render-s2",
+      "elf": "replacement/saclac/render-s2.elf",
+      "units": [
+        "menu_engine",
+        "modal_runtime",
+        "owned_menu",
+        "render_adapter",
+        "settings_storage",
+        "record_store",
+        "render_commands"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/saclac/render_s2/render-s2.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "__render_link_base",
+        "rb_call_draw_root_prepare",
+        "rb_call_loader_uidiv",
+        "rb_call_modal_query",
+        "rb_call_redraw",
+        "rb_call_stage_open",
+        "rb_call_transition",
+        "rb_lifecycle_class",
+        "rb_lifecycle_current",
+        "rb_lifecycle_mode_d0",
+        "rb_lifecycle_node",
+        "rb_lifecycle_token",
+        "rb_render_stock_6c7318",
+        "rb_render_stock_6d7f30",
+        "xm1_backup_diagnostic726c74",
+        "xm1_backup_report633594",
+        "xm1_backup_write6a59b8",
+        "xm1_bank_current_selection",
+        "xm1_kernel_console9",
+        "xm1_kernel_critical_enter",
+        "xm1_kernel_critical_exit",
+        "xm1_stock_61d59c",
+        "xm1_stock_61d5f0",
+        "xm1_stock_61d618",
+        "xm1_stock_61d65c",
+        "xm1_stock_61d8a4",
+        "xm1_stock_61df44",
+        "xm1_stock_635944"
+      ],
+      "expected_sha256": "fa118c04cd15d54532cc9178faeec50782a9cf9ccb48c26487274e766372e496",
+      "range_rule": "enforced"
+    },
+    {
+      "id": "//replacement/witness:witness-spin",
+      "elf": "replacement/witness/witness-spin.elf",
+      "units": [
+        "witness"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/witness/witness-spin.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "__spin_core0_stack_top",
+        "xm1_spin_head_vector",
+        "xm1_spin_head_critical",
+        "xm1_spin_head_acquire",
+        "xm1_spin_head_vector_claim"
+      ],
+      "expected_sha256": "80bdca00bed1ad140174966611413182baf6a0d1fb871c0a2d3a095824d8e544"
+    },
+    {
+      "id": "//replacement/loader_services:loader-a",
+      "elf": "replacement/loader_services/loader-a.elf",
+      "units": [
+        "loader_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/loader_services/loader-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_current_task"
+      ],
+      "expected_sha256": "03eff8891690a557e1d7a54ad0e4cb669f6e533d5686244b490d053dbb7b0c31"
+    },
+    {
+      "id": "//replacement/loader_services:loader-b",
+      "elf": "replacement/loader_services/loader-b.elf",
+      "units": [
+        "loader_services"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/loader_services/loader-b.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_current_task"
+      ],
+      "expected_sha256": "c23dd81653aeeb09d2a5cea404adf1e02e13195f69d70c5cb3c2119189a97f2a"
+    },
+    {
+      "id": "//replacement/lens_link:in-place-image",
+      "elf": "replacement/lens_link/in-place-image.elf",
+      "units": [
+        "lens_link"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_link/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_commands",
+        "xm1_lens_current_task",
+        "xm1_lens_driver_states",
+        "xm1_lens_driver_steps",
+        "xm1_lens_enter_critical",
+        "xm1_lens_leave_critical",
+        "xm1_lens_link_states",
+        "xm1_lens_link_steps",
+        "xm1_lens_port_close",
+        "xm1_lens_port_exchange",
+        "xm1_lens_port_open",
+        "xm1_lens_port_start",
+        "xm1_lens_port_stop",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_registers",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_request_level",
+        "xm1_lens_ring",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_task_memory",
+        "xm1_lens_timer_close",
+        "xm1_lens_timer_open",
+        "xm1_lens_timer_start",
+        "xm1_lens_timer_stop",
+        "xm1_lens_version",
+        "xm1_lens_words"
+      ],
+      "expected_sha256": "0c2cbac63da71fe6a61e4516c9d585beb02328a89f5603f16089950995dc185e"
+    },
+    {
+      "id": "//replacement/lens_power:compare-image",
+      "elf": "replacement/lens_power/compare-image.elf",
+      "units": [
+        "lens_power"
+      ],
+      "classification": "qualification",
+      "contracts": [
+        "replacement/lens_power/compare.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_power_delay",
+        "xm1_lens_power_mask",
+        "xm1_lens_power_unmask"
+      ],
+      "expected_sha256": "23b535aea7ca3ea57ad5304b7f6dee34c1cb0c2c823ecf18bdcfaad1bc98b0cf"
+    },
+    {
+      "id": "//replacement/lens_control:in-place-image",
+      "elf": "replacement/lens_control/in-place-image.elf",
+      "units": [
+        "lens_control"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_control/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_along",
+        "xm1_lens_answers",
+        "xm1_lens_aperture_kind",
+        "xm1_lens_ask_aperture",
+        "xm1_lens_ask_iris",
+        "xm1_lens_ask_place",
+        "xm1_lens_ask_switches",
+        "xm1_lens_ask_unknown",
+        "xm1_lens_ask_zoom",
+        "xm1_lens_busy",
+        "xm1_lens_current_task",
+        "xm1_lens_distance",
+        "xm1_lens_distance_kind",
+        "xm1_lens_distance_width",
+        "xm1_lens_far_place",
+        "xm1_lens_focus_context",
+        "xm1_lens_forget_events",
+        "xm1_lens_forget_iris",
+        "xm1_lens_forget_value",
+        "xm1_lens_forget_zoom",
+        "xm1_lens_free",
+        "xm1_lens_goes_alone",
+        "xm1_lens_good_places",
+        "xm1_lens_has_distance",
+        "xm1_lens_hold_pin",
+        "xm1_lens_idle",
+        "xm1_lens_inbox",
+        "xm1_lens_iris",
+        "xm1_lens_iris_ready",
+        "xm1_lens_jobs",
+        "xm1_lens_keep_lens",
+        "xm1_lens_kept_lens",
+        "xm1_lens_last_drive",
+        "xm1_lens_machines",
+        "xm1_lens_mask",
+        "xm1_lens_movements",
+        "xm1_lens_no_distance",
+        "xm1_lens_notify",
+        "xm1_lens_order_class",
+        "xm1_lens_phase",
+        "xm1_lens_place_at_zoom",
+        "xm1_lens_place_for_scale",
+        "xm1_lens_program_version",
+        "xm1_lens_range",
+        "xm1_lens_rate_for",
+        "xm1_lens_read_zoom",
+        "xm1_lens_receive",
+        "xm1_lens_rooms",
+        "xm1_lens_runtime",
+        "xm1_lens_same_lens",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_show_place",
+        "xm1_lens_slept",
+        "xm1_lens_stop_group",
+        "xm1_lens_stop_index",
+        "xm1_lens_stop_number",
+        "xm1_lens_taken",
+        "xm1_lens_tell_zoom",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_told",
+        "xm1_lens_travel",
+        "xm1_lens_unmask",
+        "xm1_lens_wait_at_rest",
+        "xm1_lens_wait_events",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_wanted_place",
+        "xm1_lens_watch_iris",
+        "xm1_lens_watch_value",
+        "xm1_lens_watch_zoom",
+        "xm1_lens_way_in_limits",
+        "xm1_lens_with_play",
+        "xm1_lens_zoom_first",
+        "xm1_lens_zoom_has_parts",
+        "xm1_lens_zoom_index",
+        "xm1_lens_zoom_known",
+        "xm1_lens_zoom_places"
+      ],
+      "expected_sha256": "faf4524c034ad6c810b8813110fe97eb6eab3a452065811500c72182183113f9"
+    },
+    {
+      "id": "//replacement/lens_data:in-place-image",
+      "elf": "replacement/lens_data/in-place-image.elf",
+      "units": [
+        "lens_data"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_data/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_page_count",
+        "xm1_lens_copy",
+        "xm1_lens_current_task",
+        "xm1_lens_data_directory",
+        "xm1_lens_data_loading",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_forget_events",
+        "xm1_lens_leave_critical",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_pause_polling",
+        "xm1_lens_prepare_calibration",
+        "xm1_lens_profile_unreadable",
+        "xm1_lens_public",
+        "xm1_lens_read_default_profile",
+        "xm1_lens_read_directory",
+        "xm1_lens_read_stored_profile",
+        "xm1_lens_receive",
+        "xm1_lens_refresh_calibration",
+        "xm1_lens_resume_polling",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_settings_address",
+        "xm1_lens_start_task",
+        "xm1_lens_use_new_tables",
+        "xm1_lens_wait_events"
+      ],
+      "expected_sha256": "4ae22b10cecb6aa3b0cd73a598613a185bf6baf26095877070ae3e8cdb40be37"
+    },
+    {
+      "id": "//replacement/lens_requests:in-place-image",
+      "elf": "replacement/lens_requests/in-place-image.elf",
+      "units": [
+        "lens_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_requests/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_current_task",
+        "xm1_lens_moves",
+        "xm1_lens_program_version",
+        "xm1_lens_send"
+      ],
+      "expected_sha256": "eee6ab8bff7252d21da177f5f17125e13fbb75acc79ca13b333cd92636cccbfe"
+    },
+    {
+      "id": "//replacement/lens_watch:in-place-image",
+      "elf": "replacement/lens_watch/in-place-image.elf",
+      "units": [
+        "lens_watch"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_watch/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_accepted",
+        "xm1_lens_ask_7202",
+        "xm1_lens_ask_7207",
+        "xm1_lens_ask_7208",
+        "xm1_lens_ask_7209",
+        "xm1_lens_ask_720c",
+        "xm1_lens_ask_720d",
+        "xm1_lens_ask_720e",
+        "xm1_lens_ask_720f",
+        "xm1_lens_ask_7210",
+        "xm1_lens_ask_7211",
+        "xm1_lens_ask_7214",
+        "xm1_lens_ask_7215",
+        "xm1_lens_ask_7216",
+        "xm1_lens_ask_7217",
+        "xm1_lens_ask_725c",
+        "xm1_lens_ask_close",
+        "xm1_lens_ask_open",
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_resume",
+        "xm1_lens_ask_suspend",
+        "xm1_lens_boot_power",
+        "xm1_lens_camera_page",
+        "xm1_lens_class",
+        "xm1_lens_current_task",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_error_event",
+        "xm1_lens_forget_class",
+        "xm1_lens_forget_value",
+        "xm1_lens_give_page",
+        "xm1_lens_hold_pin",
+        "xm1_lens_key",
+        "xm1_lens_last",
+        "xm1_lens_leave_critical",
+        "xm1_lens_mask",
+        "xm1_lens_named",
+        "xm1_lens_note_error",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_public",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_second_page",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_start_task",
+        "xm1_lens_stop_stabilizer",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_unmask",
+        "xm1_lens_use_tables",
+        "xm1_lens_version",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_watch_memory",
+        "xm1_lens_watch_value"
+      ],
+      "expected_sha256": "66e7058cd56695cc9e6adf57047392d4a2a6a3d8ad015e207d3e01cd5bbe522c"
     }
   ],
   "references": [
@@ -2886,12 +3950,20 @@
       "reason": "The owned interface, staged for the emulator only. Its image is refused as a parent."
     },
     {
+      "id": "//replacement/settings_unit:settings-unit",
+      "units": [
+        "settings_unit"
+      ],
+      "contract": "replacement/settings_unit/BUILD.bazel",
+      "reason": "The settings on the card, staged for the emulator only. Its image is refused as a parent."
+    },
+    {
       "id": "//replacement/rtos_own_first:own-first-a",
       "units": [
         "rtos_own_first"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_own_first:own-first-b",
@@ -2899,7 +3971,7 @@
         "rtos_own_first"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_data_queue:data-queue-a",
@@ -2907,7 +3979,7 @@
         "rtos_data_queue"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_data_queue:data-queue-b",
@@ -2915,7 +3987,7 @@
         "rtos_data_queue"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_cyclic:cyclic-a",
@@ -2923,7 +3995,7 @@
         "rtos_cyclic"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_cyclic:cyclic-b",
@@ -2931,7 +4003,7 @@
         "rtos_cyclic"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_fixed_pool:fixed-pool-a",
@@ -2939,7 +4011,7 @@
         "rtos_fixed_pool"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_fixed_pool:fixed-pool-b",
@@ -2947,23 +4019,7 @@
         "rtos_fixed_pool"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
-    },
-    {
-      "id": "//replacement/rtos_objects:objects-family-stage-a",
-      "units": [
-        "rtos_objects"
-      ],
-      "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
-    },
-    {
-      "id": "//replacement/rtos_objects:objects-family-stage-b",
-      "units": [
-        "rtos_objects"
-      ],
-      "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_global_lock:global-lock-a",
@@ -2971,7 +4027,7 @@
         "rtos_global_lock"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_global_lock:global-lock-b",
@@ -2979,7 +4035,7 @@
         "rtos_global_lock"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_semaphore:semaphore-a",
@@ -2987,7 +4043,7 @@
         "rtos_semaphore"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_semaphore:semaphore-b",
@@ -2995,7 +4051,7 @@
         "rtos_semaphore"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_timer:timer-a",
@@ -3003,7 +4059,7 @@
         "rtos_timer"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_timer:timer-b",
@@ -3011,7 +4067,7 @@
         "rtos_timer"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:scheduler-a",
@@ -3019,7 +4075,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:scheduler-b",
@@ -3027,7 +4083,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:scheduler-s2-a",
@@ -3035,7 +4091,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:scheduler-s2-b",
@@ -3043,7 +4099,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3a-a",
@@ -3051,7 +4107,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3a-b",
@@ -3059,7 +4115,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3b-a",
@@ -3067,7 +4123,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3b-b",
@@ -3075,7 +4131,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3c-a",
@@ -3083,7 +4139,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3c-b",
@@ -3091,7 +4147,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3d-a",
@@ -3099,7 +4155,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_scheduler:s3d-b",
@@ -3107,7 +4163,7 @@
         "rtos_scheduler"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_task_records:task-records-a-native",
@@ -3115,7 +4171,7 @@
         "rtos_task_records"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/rtos_task_records:task-records-b-native",
@@ -3123,7 +4179,7 @@
         "rtos_task_records"
       ],
       "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b."
+      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
       "id": "//replacement/bank:bank-modal75-engine-render-value",
@@ -3239,20 +4295,263 @@
       "reason": "The same sources without the runtime-helper check; witness-check is the declared composition."
     },
     {
-      "id": "//replacement/witness:witness-spin",
-      "units": [
-        "witness"
-      ],
-      "contract": "replacement/witness/BUILD.bazel",
-      "reason": "The bounded waits that the lock sites' stock words branch to; witness-check is the declared composition."
-    },
-    {
       "id": "//replacement/witness:thumb-probe",
       "units": [
         "witness"
       ],
       "contract": "replacement/witness/BUILD.bazel",
       "reason": "The runtime-helper check's Thumb probe, installed with witness-check."
+    },
+    {
+      "id": "//replacement/saclac/root_image:root-image-fits-link",
+      "units": [
+        "saclac",
+        "saclac_interface"
+      ],
+      "contract": "replacement/saclac/root_image/BUILD.bazel",
+      "reason": "Root's shipped link, Thumb-2; `root-image-fits` checks its stock seams."
+    },
+    {
+      "id": "//host/firmware:engine-elf-modal75-menu-engine",
+      "units": [
+        "bank",
+        "capture",
+        "kernel",
+        "menu_engine",
+        "modal_runtime",
+        "owned_menu",
+        "property_service",
+        "recipe_ui",
+        "record_store",
+        "service",
+        "settings_storage"
+      ],
+      "contract": "menu/recipe_bank_ram_engine.ld",
+      "reason": "Not in a camera image. Today's bytes not qualified by a run. Last qualified commit: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150). An image that takes this link qualifies it."
+    },
+    {
+      "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
+      "units": [
+        "bank",
+        "capture",
+        "kernel",
+        "menu_engine",
+        "menu_widgets",
+        "modal_runtime",
+        "owned_menu",
+        "property_service",
+        "recipe_ui",
+        "record_store",
+        "render_adapter",
+        "render_commands",
+        "service",
+        "settings_storage"
+      ],
+      "contract": "menu/recipe_bank_ram_engine.ld",
+      "reason": "Not in a camera image. Today's bytes not qualified by a run. Last qualified commit of its engine: b858dc621, the 69-pair matrix (E-MENU-VALUE-CUTOVER-150); that matrix does not compare the render part. An image that takes this link qualifies it."
+    },
+    {
+      "id": "//replacement/settings_storage:settings-storage-image",
+      "units": [
+        "kernel",
+        "property_service",
+        "record_store",
+        "settings_storage"
+      ],
+      "contract": "replacement/settings_storage/settings-storage.ld",
+      "reason": "Not in a camera image. Today's bytes not qualified by a run, and no run of this link is recorded; its last pin is from ee6647ce4, ELF ba0665e6c984. custom-settings-image has the same core and its own runs (E-SETTINGS-STORAGE-COMPOSED-NATIVE-150). An image that takes this link qualifies it."
+    },
+    {
+      "id": "//replacement/loader_start:loader-a",
+      "units": [
+        "loader_start"
+      ],
+      "contract": "replacement/loader_start/loader-a.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/loader_start:loader-b",
+      "units": [
+        "loader_start"
+      ],
+      "contract": "replacement/loader_start/loader-b.ld",
+      "reason": "Not in a frozen image. KD5b, in trial."
+    },
+    {
+      "id": "//replacement/record_failure:record-failure-started",
+      "units": [
+        "record_failure"
+      ],
+      "contract": "replacement/record_failure/record-failure.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/witness:witness-spin-started",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/witness-spin.ld",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/file_service:cold-file-service-journal-startup-started",
+      "units": [
+        "file_service"
+      ],
+      "contract": "replacement/file_service/BUILD.bazel",
+      "reason": "Not in a frozen image. KD5a, in trial."
+    },
+    {
+      "id": "//replacement/loaded_areas:in-place-image",
+      "units": [
+        "loaded_areas"
+      ],
+      "contract": "replacement/loaded_areas/areas.ld",
+      "reason": "Not in a frozen image. A trial over KD5b."
+    },
+    {
+      "id": "//replacement/output_task:in-place-image",
+      "units": [
+        "output_task"
+      ],
+      "contract": "replacement/output_task/output.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
+      "id": "//replacement/panel_task:in-place-image",
+      "units": [
+        "panel_task"
+      ],
+      "contract": "replacement/panel_task/panel.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
+      "id": "//replacement/usb_readback:usb-readback-image",
+      "units": [
+        "usb_readback"
+      ],
+      "contract": "replacement/usb_readback/usb-readback.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
+      "id": "//replacement/calculation_messages:flicker-image",
+      "units": [
+        "calculation_messages"
+      ],
+      "contract": "replacement/calculation_messages/flicker.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/calculation_messages:floor-image",
+      "units": [
+        "calculation_messages"
+      ],
+      "contract": "replacement/calculation_messages/floor.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/live_view:image",
+      "units": [
+        "live_view"
+      ],
+      "contract": "replacement/live_view/image.ld",
+      "reason": "Not in a frozen image. A trial of block C."
+    },
+    {
+      "id": "//replacement/frame_measurement:measurement-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/measurement.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/frame_measurement:balance-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/balance.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/frame_measurement:evaluation-image",
+      "units": [
+        "frame_measurement"
+      ],
+      "contract": "replacement/frame_measurement/evaluation.ld",
+      "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/card_create:card-create-image",
+      "units": [
+        "card_create"
+      ],
+      "contract": "replacement/card_create/card-create.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/card_create:card-create-image-control-stock-search-only",
+      "units": [
+        "card_create"
+      ],
+      "contract": "replacement/card_create/card-create.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/next_name:next-name-image",
+      "units": [
+        "next_name"
+      ],
+      "contract": "replacement/next_name/next-name.ld",
+      "reason": "Not in a frozen image. SAVE1, in trial."
+    },
+    {
+      "id": "//replacement/card_reader:trial",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/trial.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-partition-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-valid-length-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-contiguous-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
+    },
+    {
+      "id": "//replacement/card_reader:probe-control-chain-ignored",
+      "units": [
+        "card_reader"
+      ],
+      "contract": "replacement/card_reader/probe.ld",
+      "reason": "Native and emulator trials only, not in a camera image."
     }
   ]
 }

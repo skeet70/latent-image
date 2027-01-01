@@ -106,7 +106,7 @@ impl SceneRecognition {
             self.evaluation.features.stationary = stationary;
         }
         let subjects = self.query_subjects(ports, handle);
-        let at_005d = ports.profile().read(handle, &group_00::AT_005D);
+        let at_005d = ports.profile().read(handle, &group_00::FACE_DETECTION);
         let frame = frame_record(ports, handle);
         let mut features = Features { at_005d: u32::from(at_005d), subjects, ..self.evaluation.features };
         match mode {

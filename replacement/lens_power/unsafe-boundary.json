@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The pin controller's registers, stock's interrupt mask and delay, and the entries the comparison calls."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

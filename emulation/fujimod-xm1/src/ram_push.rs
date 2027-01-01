@@ -625,6 +625,10 @@ enum Request {
     /// Switches POWER OFF and runs to the stock terminal; afterwards only reads, `watch-end`,
     /// `nand-export` and `finish` are admitted.
     PowerOff { budget_instructions: u64 },
+    /// Switches POWER OFF before the guest's next instruction. From then on a transfer that fails answers `failed`.
+    SwitchOff,
+    /// The board tick and what stopped the machine, also after its supply ended.
+    BoardClock,
     Finish,
 }
 
@@ -691,6 +695,8 @@ enum RequestKind {
     UiState,
     SnapshotDrop,
     PowerOff,
+    SwitchOff,
+    BoardClock,
     Finish,
 }
 
@@ -757,6 +763,8 @@ impl Request {
             Request::UiState => RequestKind::UiState,
             Request::SnapshotDrop { .. } => RequestKind::SnapshotDrop,
             Request::PowerOff { .. } => RequestKind::PowerOff,
+            Request::SwitchOff => RequestKind::SwitchOff,
+            Request::BoardClock => RequestKind::BoardClock,
             Request::Finish => RequestKind::Finish,
         }
     }
@@ -821,6 +829,8 @@ struct Server {
     presentation_sites: Option<OwnedSites>,
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
+    /// The board tick of `switch-off`.
+    switched_off: Option<u64>,
     released_hits: Option<ReleasedHits>,
     /// The NAND command watch of an SD RAM image boot, drained after every request; its receipt is
     /// `sd-ram-image.json` beside the session receipt.
@@ -1656,10 +1666,12 @@ impl Server {
         let tail_request = matches!(&request, Request::CaptureObservationHits { .. } | Request::CaptureObservationAck { .. }
             | Request::CaptureObservationState | Request::WatchState | Request::Finish
             | Request::ModalObservationReport | Request::ModalObservationEnd | Request::AfOwnershipEnd | Request::MachineFingerprint
-            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. });
+            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. }
+            | Request::BoardClock);
         let tail_request = tail_request || matches!(request, Request::JpegObservationEnd(_));
         let recovers = matches!(&request, Request::TraceHits { .. } | Request::SnapshotRestore { .. }
-            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. });
+            | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. })
+            || matches!(&request, Request::Transfer(_)) && self.supply_ended()?;
         if self.bridge.machine.failure.is_some() && !tail_request && !recovers {
             return Err(self.bridge.machine.failure.as_ref().ok_or("terminal failure disappeared")?.clone());
         }
@@ -1721,6 +1733,13 @@ impl Server {
         Ok(())
     }
 
+    /// Whether the machine stopped because the guest let go of the power hold after `switch-off`.
+    fn supply_ended(&self) -> Result<bool, String> {
+        if self.switched_off.is_none() || self.bridge.machine.failure.is_none() { return Ok(false); }
+        let due = fujimod_xm1::power_hold::HoldState::read(&self.bridge.machine)?.power_off_due;
+        Ok(due.is_some_and(|due| due.0 <= self.bridge.machine.session.board.now()))
+    }
+
     fn handle(&mut self, request: Request) -> Result<Option<Value>, String> {
         self.admit_request(&request)?;
         Ok(Some(match request {
@@ -1757,10 +1776,20 @@ impl Server {
                     "subclass": byte(15)?, "protocol": byte(16)?, "input": 0x81, "output": 2,
                     "input_packet": 64, "output_packet": 64}})
             }
-            Request::Transfer(transfer) => {
-                let (count, payload) = self.bridge.transfer(&transfer)?;
-                json!({"count": count, "bytes": encode_hex(&payload)})
+            Request::SwitchOff => {
+                self.bridge.machine.switch_power_off()?;
+                let tick = self.bridge.machine.session.board.now();
+                self.switched_off = Some(tick);
+                json!({"tick": tick})
             }
+            Request::BoardClock => json!({"tick": self.bridge.machine.session.board.now(), "stopped": self.bridge.machine.failure,
+                "supply_ended": self.supply_ended()?}),
+            Request::Transfer(transfer) => match self.bridge.transfer(&transfer) {
+                Ok((count, payload)) => json!({"count": count, "bytes": encode_hex(&payload)}),
+                Err(error) if self.switched_off.is_some() && (self.bridge.machine.failure.is_none() || self.supply_ended()?) =>
+                    json!({"failed": error}),
+                Err(error) => return Err(error),
+            },
             Request::Cable { connected } => {
                 let cable = self.bridge.machine.document.usb_cable.0.clone();
                 self.bridge.machine.session.logic_input(&cable, connected)?;
@@ -2535,6 +2564,10 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-native-run") {
         return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "apply-card-changes") {
+        let [image, directory] = &command_args[1..] else { return Err(fujimod_xm1::card_changes::APPLY_USAGE.into()); };
+        return fujimod_xm1::card_changes::apply(Path::new(image), Path::new(directory));
+    }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
     }
@@ -2800,6 +2833,7 @@ fn drive() -> Result<(), String> {
         ram_capture: arguments.ram_capture,
         presentation_sites: arguments.presentation_sites,
         powered_off: false,
+        switched_off: None,
         released_hits: None,
         sd_boot: substitution,
     };
@@ -3292,6 +3326,7 @@ mod tests {
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
             powered_off: false,
+            switched_off: None,
             released_hits: None,
             sd_boot: None,
         }
@@ -3438,6 +3473,29 @@ mod tests {
         let mut server = server(&[0xeaff_fffe]);
         assert!(server.handle(request(json!({"command":"power-off","budget_instructions":2_000_000}))).is_err());
         assert!(server.handle(request(json!({"command":"idle","instructions":10}))).unwrap().is_some());
+    }
+
+    #[test]
+    fn after_the_switch_the_end_of_the_supply_is_a_failed_transfer() {
+        // Sets the power hold, releases it and waits.
+        let mut server = server(&[
+            0xe59f_0010, 0xe3a0_1001, 0xe580_1000, 0xe3a0_1000, 0xe580_1000, 0xeaff_fffe, 0xfff8_8084,
+        ]);
+        let switched = server.handle(request(json!({"command":"switch-off"}))).unwrap().unwrap();
+        assert!(server.handle(request(json!({"command":"idle-ticks","ticks":200_000}))).is_err());
+        let read = request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}));
+        assert!(server.handle(read).unwrap().unwrap()["failed"].is_string());
+        let clock = server.handle(request(json!({"command":"board-clock"}))).unwrap().unwrap();
+        assert_eq!(clock["supply_ended"], true);
+        assert!(clock["tick"].as_u64().unwrap() > switched["tick"].as_u64().unwrap());
+        assert!(server.handle(request(json!({"command":"finish"}))).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_supply_that_ends_without_the_switch_stays_an_error() {
+        let mut server = server(&[0xeaff_fffe]);
+        server.bridge.machine.failure = Some("supply off".into());
+        assert!(server.handle(request(json!({"command":"transfer","transfer":"bulk-in","endpoint":0x81,"count":8}))).is_err());
     }
 
     #[test]
@@ -4589,6 +4647,40 @@ mod tests {
             {"kind": "register", "register": 1, "offset": 0, "address": "0x0", "bytes": "0810a0e3"}])));
         assert!(server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
             "reads": {"0x00000004": [{"register": 14, "offset": 0, "bytes": 4}]}}))).is_err());
+    }
+
+    #[test]
+    fn a_thinned_site_reads_its_first_hits_and_then_every_nth() {
+        let mut server = server(&[0xe2800001, 0xeafffffd, 0x0000000c, 0x55aa55aa]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"pointer": 8, "bytes": 4}]}}))).unwrap();
+        server.bridge.machine.traces.thinned = [("loop".to_owned(),
+            (serde_json::from_value(json!({"first": 2, "every": 3})).unwrap(), 0))].into();
+        assert_eq!(server.bridge.machine.run(100), RunOutcome::Completed);
+        let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+        let hits = hits["hits"].as_array().unwrap();
+        assert!(hits.len() > 8);
+        for (index, hit) in hits.iter().enumerate() {
+            let read = index < 2 || (index - 2) % 3 == 0;
+            assert_eq!(hit.get("memory").is_some(), read, "hit {index}");
+            if read { assert_eq!(hit["memory"], json!(["aa55aa55"])); }
+        }
+    }
+
+    #[test]
+    fn a_traced_message_is_as_long_as_its_header_says() {
+        let read = |size: u32, most: u32| {
+            let mut server = server(&[0xe3a0100c, 0xeafffffe, 0, 0, 0x2c2b3c0c, size, 0x11111111, 0x22222222]);
+            server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+                "reads": {"0x00000004": [{"message": 1, "offset": 4, "most": most}]}}))).unwrap();
+            assert_eq!(server.bridge.machine.run(20), RunOutcome::Completed);
+            let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+            hits["hits"][0]["stack_memory"][0]["bytes"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(read(4, 248), "0c3c2b2c0400000011111111");
+        assert_eq!(read(8, 248), "0c3c2b2c080000001111111122222222");
+        assert_eq!(read(0, 248), "0c3c2b2c00000000");
+        assert_eq!(read(u32::MAX, 12), "0c3c2b2cffffffff11111111");
     }
 
     #[test]

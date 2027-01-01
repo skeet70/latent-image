@@ -8,11 +8,14 @@ module Replacement.RootTask.RootImage
   , imageStart
   , parentDigest
   , linkDigest
+  , rootOneLinkDigest
   , exitStub
   , core1Stub
   , core1Leaving
   , usbWindows
   , rootChanges
+  , SoakPace (..)
+  , soakStart
   , rootUpdate
   , shotChanges
   , Shot (..)
@@ -107,10 +110,11 @@ testStart (link, symbol) boot = do
 imageStart :: Word32
 imageStart = 0xb3e000
 
--- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
-parentDigest, linkDigest :: String
+-- | The admitted parent FFBOOT, `root-image-fits-link.bin`, and that file in ROOT1.
+parentDigest, linkDigest, rootOneLinkDigest :: String
 parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
 linkDigest = "68573e0fa26659a36ed04dfe2fe164ba1bb34df2da165f34d3ecd9324fb8a138"
+rootOneLinkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -156,6 +160,38 @@ core1Leaving passed = (\leave' -> init core1Words ++ [leave']) <$> jump (exitStu
 -- | The class of the vector at 0x14, which ARMv7-R does not take.
 thumbOnCore1 :: Word32
 thumbOnCore1 = 5
+
+-- | `AsLinked` bursts take 2.9 ms from a tick on, so few interrupts return straight into one. `PastATick` bursts take 11.7
+-- ms and are ten times as far apart.
+data SoakPace = AsLinked | PastATick deriving (Eq, Show)
+
+-- | Starts Task 42 in an image that `OwnedAlone` staged. @flat@ is the link's image; its soak must be in @boot@.
+soakStart :: SoakPace -> (String -> Either String (Word32, Word32)) -> B.ByteString -> B.ByteString -> Either String [Change]
+soakStart pace symbol flat boot = do
+  _ <- forM ["xm1_root_start_soak", "xm1_root_soak", "xm1_root_soak_burst", "xm1_root_soak_descriptor"] $ \name -> do
+    (at, bytes) <- symbol name
+    let from = at .&. complement 1
+        run base = B.take (fromIntegral bytes) . B.drop (fromIntegral (from - base))
+    unless (bytes /= 0 && run imageStart flat == run 0 boot) (Left (name ++ " is not in the image as linked"))
+  (start, _) <- symbol "xm1_root_start_soak"
+  word <- (.|. 0x01000000) <$> jump soakCall start
+  unless (wordAt boot soakCall == soakCallBefore) (Left "the constructor's call after Task 43's creation is not the parent's")
+  (task, length') <- symbol "xm1_root_soak"
+  paced <- case pace of
+    AsLinked -> Right []
+    PastATick -> forM soakPaces $ \(before, after) -> case [at | at <- [task, task + 4 .. task + length' - 4], wordAt boot at == before] of
+      [at] -> Right (Change at before after)
+      _ -> Left ("the soak does not hold 0x" ++ showHex before " once")
+  pure (Change soakCall soakCallBefore word : paced)
+
+-- | mov r0, #21504 (the pairs of a burst) and movne r0, #10, moveq r0, #20 (its sleeps in ms), and their longer forms.
+soakPaces :: [(Word32, Word32)]
+soakPaces = [(0xe3a00b15, 0xe3a00a15), (0x13a0000a, 0x13a00064), (0x03a00014, 0x03a000c8)]
+
+-- | The owned constructor's call after Task 43's creation, and its word without the soak.
+soakCall, soakCallBefore :: Word32
+soakCall = 0xef8d48
+soakCallBefore = 0xeb03c5ae
 
 -- | Tasks 42 and 43 and each task a callback of Root runs on (`root1-callbacks.tsv`). Task 45, on core 1, keeps its stock
 -- callback.
@@ -246,7 +282,7 @@ rootChanges step form symbol boot = do
   createTask <- call 0xef8d1c "xm1_root_create_task_bridge"
   soak <- case step of
     OwnedAlone -> pure []
-    _ -> (\word -> [Change 0xef8d48 0xeb03c5ae word]) <$> call 0xef8d48 "xm1_root_start_soak"
+    _ -> (\word -> [Change soakCall soakCallBefore word]) <$> call soakCall "xm1_root_start_soak"
   resume <- to 0x437a4 "xm1_root_count_resume"
   entries <- case step of
     Soak -> pure []

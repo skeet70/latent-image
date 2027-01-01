@@ -430,3 +430,24 @@ fn names_accept_only_letters_digits_and_underscore() {
     assert_eq!(check_name(&card, TEXT, 5), Status::Refused);
     assert_eq!(check_name(&card, TEXT, 0), Status::Done);
 }
+
+#[test]
+fn a_taken_number_or_folder_is_passed_over() {
+    use crate::taken::Taken::{Folder, Number};
+    for (what, last, taken, next) in [
+        (Number, (103, 3095), "103_FUJI\\DSCF3096", "103_FUJI\\DSCF3097"),
+        (Number, (103, 3998), "103_FUJI\\DSCF3999", "104_FUJI\\DSCF4001"),
+        (Folder, (103, 3095), "103_FUJI\\DSCF3096", "104_FUJI\\DSCF4001"),
+        // The first name of a folder: nothing is passed over.
+        (Folder, (103, 3999), "104_FUJI\\DSCF4001", "104_FUJI\\DSCF4001"),
+    ] {
+        let mut card = Card::new();
+        card.last_used(0, last.0, last.1);
+        card.card_maximum(103, u32::from(last.1));
+        assert_eq!(card.name().1, format!("C:\\DCIM\\{taken}"));
+        let before = Card { memory: card.memory.clone(), calls: Vec::new(), profile: BTreeMap::new(), configuration: BTreeMap::new(), ..card };
+        let passed = crate::taken::number_taken(CONTEXT, PATH, what, |address| before.read_u8(address), |address, value| card.write_u16(address, value));
+        assert_eq!(passed, taken != next);
+        assert_eq!(card.name(), (Status::Done, format!("C:\\DCIM\\{next}")));
+    }
+}

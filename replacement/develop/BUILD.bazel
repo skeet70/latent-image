@@ -60,7 +60,7 @@ sh_binary(
 
 filegroup(
     name = "relink-sources",
-    srcs = ["standalone.rs", "develop.ld", ":module"] + glob(["*_stock.S"]),
+    srcs = ["standalone.rs", "picture_conditions.rs", "develop.ld", ":module"] + glob(["*_stock.S"]),
 )
 
 # The native stage qualification runs on the bytes of develop-candidate.elf.
@@ -70,12 +70,14 @@ xm1_rust_staticlib(
     crate_name = "xm1_develop",
     rlib_deps = {
         "xm1_callback_core": "//replacement/callback_core:arm",
+        "xm1_develop_settings": "//replacement/develop_settings:arm",
+        "xm1_develop_settings_stock": "//replacement/develop_settings:stock-arm",
         "xm1_kernel": "//replacement/kernel:arm",
-        "xm1_executable_loading": "//replacement/executable_loading:arm",
         "xm1_application_nand": "//replacement/application_nand:arm",
         "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
     },
     data = [
+        "picture_conditions.rs",
         ":module",
         "//replacement/capture:module",
         "//replacement/save:module",
@@ -109,11 +111,25 @@ xm1_rust_elf(
     name = "develop-candidate",
     rust_staticlib = ":develop-rust",
     rust_components = [":property-service-component", _PROPERTY_CORE, "//replacement/kernel:arm"],
-    asm_srcs = glob(["*_stock.S", "src/**/*_stock.S"], exclude = ["RedEyeBackend_stock.S", "src/pipeline/DebugStorage_stock.S"]) + [
+    asm_srcs = glob(["*_stock.S", "src/**/*_stock.S"]) + [
         "//replacement/save:save_stock.S",
         "//replacement/media_permit:rb_media_permit_stock.S",
     ],
     link_script = "develop.ld",
+    entry = "xm1_develop_dispatch",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+# The same code at DEV1's place.
+xm1_rust_elf(
+    name = "develop-image",
+    rust_staticlib = ":develop-rust",
+    rust_components = [":property-service-component", _PROPERTY_CORE, "//replacement/kernel:arm"],
+    asm_srcs = glob(["*_stock.S", "src/**/*_stock.S"]) + [
+        "//replacement/save:save_stock.S",
+        "//replacement/media_permit:rb_media_permit_stock.S",
+    ],
+    link_script = "develop-image.ld",
     entry = "xm1_develop_dispatch",
     extra_ldflags = ["-Wl,--gc-sections"],
 )
@@ -216,4 +232,57 @@ filegroup(
     name = "shim-catalog-data",
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
     visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+# The control lets a rule by feature start an event that the picture's kind decides.
+[xm1_rust_staticlib(
+    name = "picture-order-rust" + suffix,
+    src = "picture_order_image.rs",
+    crate_name = "xm1_picture_order",
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/shared.rs"],
+    rustc_flags = flags,
+) for suffix, flags in [("", []), ("-control", ["--cfg", "order_control_kind_ignored"])]]
+
+[xm1_rust_elf(
+    name = "picture-order-image" + suffix,
+    rust_staticlib = ":picture-order-rust" + suffix,
+    asm_srcs = ["order/entry.S"],
+    entry = "xm1_pipeline_image_order_picture",
+    link_script = "picture-order.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+) for suffix in ["", "-control"]]
+
+# For `pictures-replay`.
+xm1_rust_staticlib(
+    name = "pictures-rust",
+    src = "pictures/image.rs",
+    crate_name = "xm1_pictures",
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/exposure_request.rs", "src/pipeline/frame_arrival.rs", "src/pipeline/frame_buffers.rs", "src/pipeline/messages.rs", "src/pipeline/new_picture.rs", "src/pipeline/notices.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/pictures.rs", "src/pipeline/shared.rs", "src/pipeline/steps.rs"],
+)
+
+xm1_rust_elf(
+    name = "pictures-image",
+    rust_staticlib = ":pictures-rust",
+    asm_srcs = ["pictures/entry.S"],
+    entry = "xm1_pictures_class",
+    link_script = "pictures/pictures.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+haskell_binary(
+    name = "picture-order-suite",
+    main_file = "order/PictureOrderSuite.hs",
+    srcs = ["order/PictureOrderCases.hs", "order/PictureOrderSuite.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = "order",
+    deps = [
+        "//emulation:case-sha256",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//replacement/file_service:native-lib",
+    ],
 )

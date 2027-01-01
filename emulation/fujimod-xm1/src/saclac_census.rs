@@ -2340,7 +2340,7 @@ fn drive() -> Result<(), String> {
     };
     let setup = if start == ObservationStart::PostBoot && !observed_preparation {
         let root = paths.get("--checkpoints").map(PathBuf::as_path).unwrap_or_else(|| Path::new(SHARED_STORE));
-        post_boot(&mut machine, &boot_identity, root, |machine| census.prepare_boot(machine)).map(|receipt| {
+        post_boot(&mut machine, &boot_identity, root, |machine| census.prepare_boot(machine).map(|()| serde_json::Value::Null)).map(|receipt| {
             checkpoint = Some(receipt);
             census.prepared = true;
             census.milestones.clear();

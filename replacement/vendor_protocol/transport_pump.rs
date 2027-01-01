@@ -36,7 +36,7 @@ pub enum UsbEvent {
     /// Bit 33, 0x00d7d5a0: clears bits 33 and 1; a device-to-host direction sets
     /// 0xfff54004 bit 2; a status phase calls 0x00d7e970(0) or callback slot +8.
     ControlComplete = 33,
-    /// Bit 13, 0x00d7d674: reads the eight-byte setup packet at 0xfff55188, writes the
+    /// Bit 13, 0x00d7d674: reads the eight-byte setup packet at 0xfff54188, writes the
     /// control block at 0x014697b0, dispatches callback slot +0 or 0x00d7e910, applies
     /// completion 0 and starts the data stage through 0x00d7c92c/0x00d7bd10.
     ControlPacket = 13,
@@ -131,7 +131,7 @@ pub fn pump(status: UsbStatus, state: PumpState) -> Pumped {
     Pumped { events, len, acknowledge: Some(acknowledge) }
 }
 
-/// The eight bytes the controller delivers at 0xfff55188.
+/// The eight bytes the controller delivers at 0xfff54188.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupPacket {
     pub request_type: u8,

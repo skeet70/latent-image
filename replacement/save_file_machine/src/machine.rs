@@ -3,6 +3,7 @@
 //! calls the save completion, with the cancel and error paths of the stock state table.
 
 pub const RECORD: u32 = 0x014d_dbfc;
+/// The file this request created, empty while there is none; the only path a cancel deletes.
 pub const SAVED_PATH: u32 = 0x014d_dba8;
 pub const PENDING: u32 = 0x014d_dbd8;
 pub const OUTPUT_MODE: u32 = 0x014d_dbe4;
@@ -25,6 +26,8 @@ const PREFIX_SOURCE: u32 = 0x148;
 const APPEND: u32 = 0x14c;
 
 const NAME_BYTES: u32 = 48;
+/// Offset of the dot in `L:\DCIM\NNN_SSSSS\PPPPFFFF.EXT`.
+const NAME_DOT: u32 = 25;
 const ENTRY_COUNT: u32 = 16;
 const LAST_CUT: u32 = if cfg!(sfm_control_name_cut_44) { 44 } else { 43 };
 const LAST_APPEND_SLOT: u32 = if cfg!(sfm_control_append_full_at_14) { 13 } else { 14 };
@@ -163,6 +166,10 @@ pub enum Fault {
     Open = 0x70,
     Transfer = 0x71,
     Close = 0x72,
+    /// A cancel found no file of its own request; stock has no such report.
+    CancelWithoutFile = 0x172,
+    /// The file service refused a card whose file system needs a check; stock has no such status.
+    CardNeedsCheck = 0x173,
 }
 
 /// A file-service completion status.
@@ -171,19 +178,39 @@ struct Status(u32);
 
 impl Status {
     const PREPARE: u32 = 3;
+    const CARD_NEEDS_CHECK: u32 = 15;
 
     fn failed(self) -> bool {
         self.0 != 0
     }
 
     /// The completion result of a failed open, seek or write; `other` is the result of any status
-    /// but 3.
+    /// without its own.
     fn result(self, other: i32) -> i32 {
-        if self.0 == Status::PREPARE && !cfg!(sfm_control_status3_unmapped) {
-            -4
-        } else {
-            other
+        match self.0 {
+            Status::PREPARE if !cfg!(sfm_control_status3_unmapped) => -4,
+            Status::CARD_NEEDS_CHECK => -5,
+            _ => other,
         }
+    }
+
+    fn fault(self, other: Fault) -> Fault {
+        if self.0 == Status::CARD_NEEDS_CHECK { Fault::CardNeedsCheck } else { other }
+    }
+}
+
+/// An open that another name may still pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Refusal {
+    NameTaken = 10,
+    /// The folder takes no file, but another one may.
+    Folder = 16,
+}
+
+impl Refusal {
+    fn of(status: Status) -> Option<Refusal> {
+        [Refusal::NameTaken, Refusal::Folder].into_iter().find(|&refusal| refusal as u32 == status.0)
     }
 }
 
@@ -205,12 +232,17 @@ pub trait Guest {
     /// The file-service call for `request`; an open returns the handle.
     fn request(&mut self, request: Request) -> u32;
     fn report(&mut self, fault: Fault);
-    /// `0x70fbfc(name, 0, prefix)`.
-    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 5]>);
+    /// `0x70fbfc(name, 0, prefix)`; nonzero when no name was written.
+    fn prepare_name(&mut self, name: u32, prefix: Option<[u8; 4]>) -> u32;
+    /// Makes the number after `name`'s the next one.
+    /// For a refused folder all its numbers count as used; `false` when `name` is its first.
+    fn number_taken(&mut self, name: u32, refusal: Refusal) -> bool;
     /// `0x70f790`.
     fn set_prefix_mode(&mut self, mode: u32);
     /// `0x69f8fc`.
     fn property(&mut self, key: u32) -> u8;
+    /// `0x721cb8`.
+    fn same_string(&self, first: u32, second: u32) -> bool;
     /// `strcpy`.
     fn copy_string(&mut self, destination: u32, source: u32);
     /// `strcat` of an extension string.
@@ -272,6 +304,9 @@ fn fail(g: &mut impl Guest, task: Task, result: i32, fault: Fault) {
 /// `0x011d5600` (append 0) and `0x011d5688` (append 1).
 pub fn begin(g: &mut impl Guest, worker: Worker, descriptor: u32, completion: u32, append: bool) {
     g.register(RECORD, worker);
+    if !append || !g.same_string(SAVED_PATH, descriptor + NAME) {
+        g.w8(SAVED_PATH, 0);
+    }
     g.w32(descriptor + APPEND, append as u32);
     g.w32(RECORD + RESULT, 0);
     g.w32(RECORD + COMPLETION, completion);
@@ -329,9 +364,9 @@ pub fn set_output_mode(g: &mut impl Guest, mode: u32) -> u32 {
 }
 
 /// `0x011d58ac` (code) and `0x011d58e4` (version).
-fn prefix(g: &mut impl Guest, first: u32) -> [u8; 5] {
-    let mut text = [0; 5];
-    for (index, byte) in text.iter_mut().take(4).enumerate() {
+fn prefix(g: &mut impl Guest, first: u32) -> [u8; 4] {
+    let mut text = [0; 4];
+    for (index, byte) in text.iter_mut().enumerate() {
         *byte = g.property(first + index as u32);
     }
     text
@@ -362,7 +397,7 @@ pub fn set_name(g: &mut impl Guest, text: u32, descriptor: u32) {
 }
 
 /// `0x011d59f4`.
-fn build_name(g: &mut impl Guest, task: Task) {
+fn build_name(g: &mut impl Guest, task: Task) -> u32 {
     let file = descriptor(g, task);
     let source = if cfg!(sfm_control_prefix_version_for_source) { VERSION_PREFIX_PROPERTY } else { CODE_PREFIX_PROPERTY };
     let prefix = if g.r32(file + PREFIX_SOURCE) == 1 {
@@ -372,7 +407,20 @@ fn build_name(g: &mut impl Guest, task: Task) {
     } else {
         None
     };
-    g.prepare_name(file + NAME, prefix);
+    g.prepare_name(file + NAME, prefix)
+}
+
+fn open_next_number(g: &mut impl Guest, task: Task, refusal: Refusal) {
+    let file = descriptor(g, task);
+    let name = file + NAME;
+    if !g.number_taken(name, refusal) || build_name(g, task) != 0 {
+        fail(g, task, -1, Fault::Open);
+        return;
+    }
+    // `prepare_name` ends the text on the dot and leaves the extension behind it.
+    g.w8(name + NAME_DOT, b'.');
+    let handle = g.request(Request::Open { name, mode: OpenMode::Create });
+    g.w32(file + HANDLE, handle);
 }
 
 // Callbacks handed to the file service ------------------------------------------------------
@@ -415,7 +463,10 @@ pub fn open(g: &mut impl Guest, task: Task) {
     } else if g.r32(file + APPEND) == 1 {
         if cfg!(sfm_control_append_mode_create) { OpenMode::Create } else { OpenMode::Append }
     } else {
-        build_name(g, task);
+        if build_name(g, task) != 0 {
+            fail(g, task, -1, Fault::Open);
+            return;
+        }
         g.append_extension(name, kind.extension());
         OpenMode::Create
     };
@@ -429,6 +480,7 @@ pub fn cancel_idle(g: &mut impl Guest, _: Task) {
     if g.r8(SAVED_PATH) != 0 {
         g.request(Request::Delete { path: SAVED_PATH });
     } else {
+        g.report(Fault::CancelWithoutFile);
         run_pending(g);
     }
 }
@@ -444,11 +496,17 @@ pub fn deleted_idle(g: &mut impl Guest, task: Task) {
 pub fn opened(g: &mut impl Guest, task: Task) {
     let file = descriptor(g, task);
     let status = status(g, task);
-    if status.failed() {
-        fail(g, task, status.result(-1), Fault::Open);
-    } else if g.r32(file + APPEND) == 1 {
+    let append = g.r32(file + APPEND) == 1;
+    if let (Some(refusal), false) = (Refusal::of(status), append) {
+        open_next_number(g, task, refusal);
+    } else if status.failed() {
+        fail(g, task, status.result(-1), status.fault(Fault::Open));
+    } else if append {
         g.request(Request::Seek { handle: g.r32(file + HANDLE) });
     } else {
+        if !cfg!(sfm_control_path_unsaved) {
+            g.copy_string(SAVED_PATH, file + NAME);
+        }
         write_entry(g, file, g.r32(file + WRITE_INDEX));
     }
 }
@@ -458,7 +516,7 @@ pub fn positioned(g: &mut impl Guest, task: Task) {
     let file = descriptor(g, task);
     let status = status(g, task);
     if status.failed() {
-        fail(g, task, status.result(-2), Fault::Transfer);
+        fail(g, task, status.result(-2), status.fault(Fault::Transfer));
     } else {
         write_entry(g, file, g.r32(file + WRITE_INDEX));
     }
@@ -472,11 +530,11 @@ pub fn written(g: &mut impl Guest, task: Task) {
     let handle = g.r32(file + HANDLE);
     if status.failed() {
         if cfg!(sfm_control_write_error_completes) {
-            fail(g, task, status.result(-2), Fault::Transfer);
+            fail(g, task, status.result(-2), status.fault(Fault::Transfer));
             return;
         }
         g.w32(owner + RESULT, status.result(-2) as u32);
-        g.report(Fault::Transfer);
+        g.report(status.fault(Fault::Transfer));
         g.request(Request::Release { handle });
         set_state(g, task, State::Closing);
         return;
@@ -506,19 +564,11 @@ pub fn cancel_open(g: &mut impl Guest, task: Task) {
 pub fn closed(g: &mut impl Guest, task: Task) {
     let owner = owner(g, task);
     let file = g.r32(owner + DESCRIPTOR);
-    if status(g, task).failed() {
-        let completion = g.r32(owner + COMPLETION);
-        set_state(g, task, State::Idle);
-        g.unregister(task.0);
-        g.w32(owner + RESULT, -3i32 as u32);
-        g.report(Fault::Close);
-        if completion != 0 {
-            g.complete(completion, g.r32(owner + RESULT) as i32);
-        }
+    let status = status(g, task);
+    if status.failed() {
+        let result = if status.0 == Status::PREPARE { -3 } else { status.result(-3) };
+        fail(g, task, result, status.fault(Fault::Close));
         return;
-    }
-    if !cfg!(sfm_control_path_unsaved) {
-        g.copy_string(SAVED_PATH, file + NAME);
     }
     set_state(g, task, State::Idle);
     let completion = g.r32(owner + COMPLETION);
@@ -550,8 +600,12 @@ pub fn closed_after_cancel(g: &mut impl Guest, task: Task) {
 
 /// Cancelled close, closed (`0x011d51cc`).
 pub fn delete_written(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    g.request(Request::Delete { path: file + NAME });
+    if g.r8(SAVED_PATH) != 0 {
+        g.request(Request::Delete { path: SAVED_PATH });
+    } else {
+        g.report(Fault::CancelWithoutFile);
+        deleted_after_cancel(g, task);
+    }
 }
 
 /// Cancelled close, deleted (`0x011d5290`).

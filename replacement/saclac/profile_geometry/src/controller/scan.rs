@@ -33,8 +33,8 @@ const NO_CHANNEL: u8 = 0x80;
 
 /// The record processing kind and its companions (0xeeee20).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RecordProcessing {
-    kind: u32,
+pub(crate) struct RecordProcessing {
+    pub(crate) kind: u32,
     second: u32,
     third: u32,
 }
@@ -134,6 +134,69 @@ const fn dimensions(output_mode: u32, [height, width]: [u32; 2]) -> u32 {
 /// 0xeef07c.
 fn processing_level(level: u32) -> u32 { PROCESSING_LEVELS.get(level as usize).map_or(0, |&code| code as u32) }
 
+/// The settings 0xedccd8 and 0xedd120 both send; binds the `RecordProcessing` it sent.
+macro_rules! fill_scan {
+    ($controller:ident, $scan:ident, $processing:ident) => {
+        let profile = $controller.current_profile();
+        let output_mode = $controller.status_word(0xc);
+        let option = processing_option($controller.status_word(0x10), output_mode, $controller.memory.read_u16(status::SCAN_LIMIT));
+        $controller.ports.set($scan, ScanSetting::ProcessingOption(option));
+        $controller.ports.set($scan, ScanSetting::OutputMode(output_mode));
+        $controller.ports.set($scan, ScanSetting::ScanOption($controller.memory.read_u32(field::SCAN_OPTION) != 0));
+        $controller.ports.set($scan, ScanSetting::GeometryKind(geometry_kind($controller.status_word(0x18))));
+        let $processing = $controller.record_processing(profile, $controller.memory.read_u8(field::RECORD_KIND));
+        $controller.ports.set($scan, ScanSetting::RecordProcessing($processing.kind));
+        $controller.ports.set($scan, ScanSetting::RecordProcessingThird($processing.third));
+        $controller.ports.set($scan, ScanSetting::RecordProcessingSecond($processing.second));
+        $controller.ports.set($scan, ScanSetting::Toggle(toggle($controller.status_word(0x54))));
+        let selection = $controller.scan_selection(profile);
+        $controller.ports.set($scan, ScanSetting::QueryKind(query_kind(selection)));
+        let format = format($controller.status_word(0x5c));
+        $controller.ports.set($scan, ScanSetting::Format(format));
+        let code = $controller.record_code($controller.status_word(0x48));
+        $controller.ports.set($scan, ScanSetting::Code(code));
+        $controller.ports.set($scan, ScanSetting::QueryMode(query_mode($controller.status_word(0x64))));
+        $controller.ports.set($scan, ScanSetting::PrimaryRecordKind(record_kind($controller.status_word(0x68))));
+        $controller.ports.set($scan, ScanSetting::SecondaryRecordKind(record_kind($controller.status_word(0x6c))));
+        let channel = $controller.channel_index($controller.memory.read_u32(parameters::INDEX_SCALE));
+        $controller.ports.set($scan, ScanSetting::Channel(channel));
+        $controller.ports.set($scan, ScanSetting::GeometryEnabled(geometry_enabled($controller.status_word(0x14))));
+        $controller.ports.set($scan, ScanSetting::FormatCompanion(format));
+        let sum = $controller.geometry_offset_sum(profile, selection);
+        $controller.ports.set($scan, ScanSetting::OffsetSum(sum));
+        $controller.ports.set($scan, ScanSetting::OffsetSumLow(sum as u16));
+        let rate_code = $controller.ports.rate_code(sum);
+        let rate = rate_code.wrapping_sub(3).try_into().ok().and_then(|index: usize| SCAN_RATES.get(index)).map_or(DEFAULT_SCAN_RATE, |&rate| rate as u32);
+        $controller.ports.set($scan, ScanSetting::ScanRate(rate));
+        let limit = $controller.memory.read_i16(parameters::SECONDARY_LIMIT);
+        $controller.ports.set($scan, ScanSetting::Limit(limit as u16));
+        let dimensions = dimensions(output_mode, [$controller.status_word(0x1c), $controller.status_word(0x20)]);
+        $controller.ports.set($scan, ScanSetting::Dimensions(dimensions));
+        $controller.ports.set($scan, ScanSetting::Fixed(2));
+        let tenths = $controller.ports.limit_tenths(limit);
+        $controller.ports.set($scan, ScanSetting::LimitTenths(tenths));
+        $controller.ports.set($scan, ScanSetting::Rate($controller.memory.read_u16(status::RATE)));
+        $controller.ports.set($scan, ScanSetting::RateCompanion($controller.status_word(0xa4)));
+        $controller.ports.set($scan, ScanSetting::Byte70($controller.memory.read_u8(status::AREA.plus(0x70))));
+        $controller.ports.set($scan, ScanSetting::ProcessingLevel(processing_level($controller.status_word(0xa8))));
+        $controller.ports.set($scan, ScanSetting::AreaPresent($controller.status_word(0x0) != 0));
+        $controller.ports.set($scan, ScanSetting::FirstOf(u32::from($controller.status_word(0xb0) == 0)));
+        let split = if UNSPLIT_KINDS.contains(&$processing.kind) || $controller.status_word(0xb4) != 1 {
+            0
+        } else if $controller.status_word(0xb8) == 0 {
+            1
+        } else {
+            2
+        };
+        $controller.ports.set($scan, ScanSetting::Split(split));
+        $controller.ports.set($scan, ScanSetting::Multiple($controller.memory.read_u8(status::AREA.plus(0xbc)) > 1));
+        let [first, second, third] = $controller.white_balance();
+        $controller.ports.set($scan, ScanSetting::WhiteBalance([second, first, third]));
+        let output = $controller.ports.output_level();
+        $controller.ports.set($scan, ScanSetting::OutputLevel(output));
+    };
+}
+
 impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     /// 0xee5684.
     pub(crate) fn rebuild_scan_configuration(&mut self) -> Status {
@@ -151,7 +214,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     fn status_word(&self, offset: u16) -> u32 { self.memory.read_u32(status::AREA.plus(offset)) }
 
     /// 0xeeee20.
-    fn record_processing(&self, profile: ProfileHandle, record_kind: u8) -> RecordProcessing {
+    pub(crate) fn record_processing(&self, profile: ProfileHandle, record_kind: u8) -> RecordProcessing {
         let entry = self.profiles.entry(profile);
         let plain = RecordProcessing { kind: 1, second: 0, third: 0 };
         match entry.kind.0 {
@@ -211,66 +274,16 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         (1..62).find(|&index| tables.record_code(index)[0] as u32 == code).map_or(0, |index| tables.record_code(index)[1] as u32)
     }
 
+    /// The list for a `scan` of the caller's.
+    pub(crate) fn fill_scan(&mut self, scan: Location) -> RecordProcessing {
+        fill_scan!(self, scan, processing);
+        processing
+    }
+
     /// 0xedccd8.
     fn configure_scan(&mut self) {
         let scan = policy::SCAN;
-        let profile = self.current_profile();
-        let output_mode = self.status_word(0xc);
-        let option = processing_option(self.status_word(0x10), output_mode, self.memory.read_u16(status::SCAN_LIMIT));
-        self.ports.set(scan, ScanSetting::ProcessingOption(option));
-        self.ports.set(scan, ScanSetting::OutputMode(output_mode));
-        self.ports.set(scan, ScanSetting::ScanOption(self.memory.read_u32(field::SCAN_OPTION) != 0));
-        self.ports.set(scan, ScanSetting::GeometryKind(geometry_kind(self.status_word(0x18))));
-        let processing = self.record_processing(profile, self.memory.read_u8(field::RECORD_KIND));
-        self.ports.set(scan, ScanSetting::RecordProcessing(processing.kind));
-        self.ports.set(scan, ScanSetting::RecordProcessingThird(processing.third));
-        self.ports.set(scan, ScanSetting::RecordProcessingSecond(processing.second));
-        self.ports.set(scan, ScanSetting::Toggle(toggle(self.status_word(0x54))));
-        let selection = self.scan_selection(profile);
-        self.ports.set(scan, ScanSetting::QueryKind(query_kind(selection)));
-        let format = format(self.status_word(0x5c));
-        self.ports.set(scan, ScanSetting::Format(format));
-        let code = self.record_code(self.status_word(0x48));
-        self.ports.set(scan, ScanSetting::Code(code));
-        self.ports.set(scan, ScanSetting::QueryMode(query_mode(self.status_word(0x64))));
-        self.ports.set(scan, ScanSetting::PrimaryRecordKind(record_kind(self.status_word(0x68))));
-        self.ports.set(scan, ScanSetting::SecondaryRecordKind(record_kind(self.status_word(0x6c))));
-        let channel = self.channel_index(self.memory.read_u32(parameters::INDEX_SCALE));
-        self.ports.set(scan, ScanSetting::Channel(channel));
-        self.ports.set(scan, ScanSetting::GeometryEnabled(geometry_enabled(self.status_word(0x14))));
-        self.ports.set(scan, ScanSetting::FormatCompanion(format));
-        let sum = self.geometry_offset_sum(profile, selection);
-        self.ports.set(scan, ScanSetting::OffsetSum(sum));
-        self.ports.set(scan, ScanSetting::OffsetSumLow(sum as u16));
-        let rate_code = self.ports.rate_code(sum);
-        let rate = rate_code.wrapping_sub(3).try_into().ok().and_then(|index: usize| SCAN_RATES.get(index)).map_or(DEFAULT_SCAN_RATE, |&rate| rate as u32);
-        self.ports.set(scan, ScanSetting::ScanRate(rate));
-        let limit = self.memory.read_i16(parameters::SECONDARY_LIMIT);
-        self.ports.set(scan, ScanSetting::Limit(limit as u16));
-        let dimensions = dimensions(output_mode, [self.status_word(0x1c), self.status_word(0x20)]);
-        self.ports.set(scan, ScanSetting::Dimensions(dimensions));
-        self.ports.set(scan, ScanSetting::Fixed(2));
-        let tenths = self.ports.limit_tenths(limit);
-        self.ports.set(scan, ScanSetting::LimitTenths(tenths));
-        self.ports.set(scan, ScanSetting::Rate(self.memory.read_u16(status::RATE)));
-        self.ports.set(scan, ScanSetting::RateCompanion(self.status_word(0xa4)));
-        self.ports.set(scan, ScanSetting::Byte70(self.memory.read_u8(status::AREA.plus(0x70))));
-        self.ports.set(scan, ScanSetting::ProcessingLevel(processing_level(self.status_word(0xa8))));
-        self.ports.set(scan, ScanSetting::AreaPresent(self.status_word(0x0) != 0));
-        self.ports.set(scan, ScanSetting::FirstOf(u32::from(self.status_word(0xb0) == 0)));
-        let split = if UNSPLIT_KINDS.contains(&processing.kind) || self.status_word(0xb4) != 1 {
-            0
-        } else if self.status_word(0xb8) == 0 {
-            1
-        } else {
-            2
-        };
-        self.ports.set(scan, ScanSetting::Split(split));
-        self.ports.set(scan, ScanSetting::Multiple(self.memory.read_u8(status::AREA.plus(0xbc)) > 1));
-        let [first, second, third] = self.white_balance();
-        self.ports.set(scan, ScanSetting::WhiteBalance([second, first, third]));
-        let output = self.ports.output_level();
-        self.ports.set(scan, ScanSetting::OutputLevel(output));
+        fill_scan!(self, scan, processing);
         let output_kind = self.output_kind();
         self.ports.compile_scan_configuration(output_kind);
         self.apply_operation_callbacks();
@@ -279,7 +292,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The output kind the compiled configuration takes (0xedcc60).
-    fn output_kind(&mut self) -> u8 {
+    pub(crate) fn output_kind(&mut self) -> u8 {
         let profile = self.current_profile();
         if self.remainder_geometry() {
             let [first, second] = self.class_remainders(profile);
@@ -289,7 +302,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xeef444.
-    fn apply_operation_callbacks(&mut self) {
+    pub(crate) fn apply_operation_callbacks(&mut self) {
         if self.memory.read_u32(callbacks::ENABLED) != 1 {
             return;
         }

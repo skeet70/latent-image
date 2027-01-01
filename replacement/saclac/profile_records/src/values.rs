@@ -124,3 +124,25 @@ stored_as! {
     WindowPosition: u32, WindowPosition::from_word, WindowPosition::word;
     StockCallbackWord: u32, StockCallbackWord, callback_word;
 }
+
+/// A setting's byte in the record. The fields stay plain bytes, so that all of them share one read function.
+macro_rules! settings {
+    ($($(#[$doc:meta])* $name:ident { $($value:ident = $byte:literal),* })*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub struct $name(pub u8);
+
+        impl $name { $(pub const $value: Self = Self($byte);)* }
+    )*};
+}
+
+settings! {
+    /// The drive mode.
+    DriveMode { SINGLE = 0, CONTINUOUS = 1, EXPOSURE_BRACKETING = 2, FILM_SIMULATION_BRACKETING = 12, DYNAMIC_RANGE_BRACKETING = 13, ISO_BRACKETING = 14 }
+    /// The film simulation.
+    FilmSimulation { PROVIA = 0, ASTIA = 1, VELVIA = 3, MONOCHROME = 4, SEPIA = 5 }
+    /// The metering.
+    Metering { MULTI = 0, SPOT = 1, AVERAGE = 2 }
+    /// The flash mode.
+    FlashMode { AUTO = 0, FORCED = 1, SUPPRESSED = 2, SLOW = 3, REAR = 5 }
+}

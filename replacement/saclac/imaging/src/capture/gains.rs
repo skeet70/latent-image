@@ -292,7 +292,7 @@ const BLEND_OUTPUTS: u32 = 0x8265;
 const NO_BLEND: u8 = 10;
 
 /// The blend class of a request's mode and variant (0xfe0020).
-fn blend_class(mode: u32, variant: u32, sensitivity: u32, preset: u32) -> u32 {
+pub fn blend_class(mode: u32, variant: u32, sensitivity: u32, preset: u32) -> u32 {
     let banded = |bands: [u32; 5]| match sensitivity {
         0 => bands[0],
         1 => bands[1],
@@ -329,14 +329,27 @@ fn blend_class(mode: u32, variant: u32, sensitivity: u32, preset: u32) -> u32 {
     }
 }
 
+/// The first of the three entries of the output that a request's class names in `column`.
+fn blend_output(adjustments: &impl Adjustments, mode: u32, variant: u32, column: u32, sensitivity: u32, preset: u32) -> Option<AdjustmentKey> {
+    let first = BLEND_KEYS.get(blend_class(mode, variant, sensitivity, preset) as usize)?;
+    match adjustments.byte(AdjustmentKey(u32::from(*first) + column)) {
+        output @ 1..=15 => Some(AdjustmentKey(BLEND_OUTPUTS + 3 * u32::from(output - 1))),
+        _ => None,
+    }
+}
+
 /// The blend weight a request's class gives in `column` 0..=2 (0xfe044c).
 pub fn blend_weight(adjustments: &impl Adjustments, mode: u32, variant: u32, column: u32, sensitivity: u32, preset: u32) -> u8 {
-    let Some(&first) = BLEND_KEYS.get(blend_class(mode, variant, sensitivity, preset) as usize) else {
-        return NO_BLEND;
-    };
-    let output = adjustments.byte(AdjustmentKey(u32::from(first) + column));
-    match output {
-        1..=15 => adjustments.byte(AdjustmentKey(BLEND_OUTPUTS + 3 * u32::from(output - 1))),
-        _ => NO_BLEND,
-    }
+    blend_output(adjustments, mode, variant, column, sensitivity, preset).map_or(NO_BLEND, |output| adjustments.byte(output))
+}
+
+/// That weight up to a level of the output's second entry, `NO_BLEND` from its third on, and a line between (0xfe034c).
+pub fn blend_ramp(adjustments: &impl Adjustments, mode: u32, variant: u32, column: u32, sensitivity: u32, preset: u32, level: i16) -> u8 {
+    let Some(output) = blend_output(adjustments, mode, variant, column, sensitivity, preset) else { return NO_BLEND };
+    let [weight, from, to] = [0, 1, 2].map(|at| i32::from(adjustments.byte(AdjustmentKey(output.0 + at))));
+    let (from, to, level) = (from * 10, to * 10, i32::from(level));
+    if from == to { return NO_BLEND; }
+    if level <= from { return weight as u8; }
+    if level >= to { return NO_BLEND; }
+    (weight + (i32::from(NO_BLEND) - weight) * (level - from) / (to - from)) as u8
 }

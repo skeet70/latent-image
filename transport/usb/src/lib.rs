@@ -1,8 +1,11 @@
 //! The camera transport's USB provider: the `fuji_usb_*` C ABI that
-//! `FujiAF.Native` imports, over nusb. Only 04cb:ff80 devices are described or
-//! opened. On Linux their listing descriptors come from sysfs, so listing opens
+//! `FujiAF.Native` imports, over nusb. `fuji_usb_list` makes only stock's
+//! 04cb:ff80 devices eligible. On Linux their listing descriptors come from sysfs, so listing opens
 //! nothing; on macOS listing opens each one to read its active configuration.
 //! A process holds at most one listing, one open device and one claim.
+//!
+//! `fuji_usb_list_owned` lists the owned firmware's devices in their place. Such
+//! a device is never claimed, and `fuji_usb_read` is its only transfer.
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("fuji-usb supports Linux and macOS hosts");
@@ -16,7 +19,7 @@ use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, TransferType};
-use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, EndpointDirection, In, Out, Recipient, TransferError};
+use nusb::transfer::{Buffer, Bulk, Completion, ControlIn, ControlOut, ControlType, EndpointDirection, In, Out, Recipient, TransferError};
 use nusb::{Device, DeviceInfo, Endpoint, ErrorKind, Interface, MaybeFuture};
 
 mod trace;
@@ -24,6 +27,12 @@ use trace::{Trace, TRACE};
 
 const VENDOR: u16 = 0x04cb;
 const PRODUCT: u16 = 0xff80;
+/// Product id and release number, from `replacement/usb/src/descriptors.rs`.
+const OWNED: [(u16, u16); 2] = [(0xff80, 0x5a01), (0x02b6, 0x5a02)];
+fn is_owned(product: u16, release: u16) -> bool {
+    OWNED.contains(&(product, release))
+}
+
 const MAX_DEVICES: usize = 64;
 const MAX_PORTS: usize = 8;
 const PATH_BYTES: usize = 80;
@@ -35,6 +44,10 @@ const TIMEOUT_CEILING_MS: c_uint = 33_000;
 const BULK_IN_CEILING: c_int = 0x10_0000;
 const TRANSFER_CEILING: c_int = 292;
 const CONTROL_BYTES: c_int = 12;
+/// `LONGEST_READ` in `replacement/usb/src/readback.rs`.
+const OWNED_READ_CEILING: c_int = 4096;
+/// Memory, identity and areas, from `replacement/usb/src/control.rs`.
+const OWNED_READS: [u8; 3] = *b"MIT";
 /// How long past its timeout a transfer may take to be given back before the
 /// provider stops waiting for it; below the session's own 1000 ms grace.
 const UNREAPED_GRACE: Duration = Duration::from_millis(500);
@@ -85,12 +98,21 @@ mod refusal {
     pub const UNREAPED: c_int = -118;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Firmware {
+    Stock,
+    Owned { release: u16 },
+}
+
 /// One listed device. Fields 0 and 1 are the vendor and product ids; the rest
-/// and the path are set for eligible devices only.
+/// and the path are set for eligible devices only. An owned device has its
+/// release number in field 2 and no more.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     path: String,
     fields: [c_int; FIELDS],
+    /// None for an ineligible device.
+    firmware: Option<Firmware>,
 }
 
 impl Entry {
@@ -98,11 +120,22 @@ impl Entry {
         let mut fields = [0; FIELDS];
         fields[0] = c_int::from(vendor);
         fields[1] = c_int::from(product);
-        Entry { path: String::new(), fields }
+        Entry { path: String::new(), fields, firmware: None }
+    }
+}
+
+struct Opened<D> {
+    device: D,
+    firmware: Firmware,
+}
+
+impl<D> Opened<D> {
+    fn stock(&self) -> Option<&D> {
+        (self.firmware == Firmware::Stock).then_some(&self.device)
     }
 
-    fn eligible(&self) -> bool {
-        self.fields[0] == c_int::from(VENDOR) && self.fields[1] == c_int::from(PRODUCT)
+    fn owned(&self) -> Option<&D> {
+        (self.firmware != Firmware::Stock).then_some(&self.device)
     }
 }
 
@@ -112,7 +145,7 @@ struct Session {
     listing: Option<Vec<(DeviceInfo, Entry)>>,
     /// NUL-terminated listing paths; `fuji_usb_path` hands out pointers into them.
     paths: [[u8; PATH_BYTES]; MAX_DEVICES],
-    opened: Option<(DeviceInfo, Device)>,
+    opened: Option<Opened<(DeviceInfo, Device)>>,
     claimed: Option<Interface>,
     unreaped: bool,
 }
@@ -162,6 +195,22 @@ pub extern "C" fn fuji_usb_init() -> c_int {
 /// while a device is open.
 #[no_mangle]
 pub extern "C" fn fuji_usb_list() -> c_int {
+    list(|devices| inventory(devices, |device| (device.vendor_id(), device.product_id(), device.device_version()), describe))
+}
+
+/// As `fuji_usb_list`, with only the owned firmware's devices eligible.
+#[no_mangle]
+pub extern "C" fn fuji_usb_list_owned() -> c_int {
+    list(|devices| {
+        owned_inventory(
+            devices,
+            |device| (device.vendor_id(), device.product_id(), device.device_version()),
+            |device| device_path(bus_number(device), device.port_chain()),
+        )
+    })
+}
+
+fn list(entries: impl FnOnce(&[DeviceInfo]) -> Result<Vec<Entry>, c_int>) -> c_int {
     let mut session = session();
     if !session.initialized || session.opened.is_some() {
         return refusal::LIST;
@@ -171,7 +220,7 @@ pub extern "C" fn fuji_usb_list() -> c_int {
         Ok(devices) => devices.collect(),
         Err(error) => return error_status(&error),
     };
-    match inventory(&devices, |device| (device.vendor_id(), device.product_id()), describe) {
+    match entries(&devices) {
         Ok(entries) => {
             for (slot, entry) in session.paths.iter_mut().zip(&entries) {
                 *slot = [0; PATH_BYTES];
@@ -226,8 +275,8 @@ pub unsafe extern "C" fn fuji_usb_open(path: *const c_char) -> c_int {
         |info| info.open().wait().map_err(|error| error_status(&error)),
         Device::device_descriptor,
     ) {
-        Ok((info, device)) => {
-            session.opened = Some((info.clone(), device));
+        Ok((info, device, firmware)) => {
+            session.opened = Some(Opened { device: (info.clone(), device), firmware });
             0
         }
         Err(status) => status,
@@ -239,30 +288,35 @@ fn open_listed<'a, T, D>(
     path: &[u8],
     open: impl FnOnce(&T) -> Result<D, c_int>,
     descriptor: impl FnOnce(&D) -> DeviceDescriptor,
-) -> Result<(&'a T, D), c_int> {
+) -> Result<(&'a T, D, Firmware), c_int> {
     let mut matches = listing.iter().filter(|(_, entry)| entry.path.as_bytes() == path);
     let (info, entry) = match (matches.next(), matches.next()) {
         (Some(_), Some(_)) => return Err(refusal::AMBIGUOUS),
-        (Some(listed), None) if listed.1.eligible() => listed,
+        (Some((info, entry)), None) => (info, entry),
         _ => return Err(refusal::NOT_ELIGIBLE),
     };
+    let firmware = entry.firmware.ok_or(refusal::NOT_ELIGIBLE)?;
     let device = open(info)?;
     let descriptor = descriptor(&device);
-    if [c_int::from(descriptor.vendor_id()), c_int::from(descriptor.product_id())] != entry.fields[..2] {
+    let same_firmware = match firmware {
+        Firmware::Stock => !is_owned(descriptor.product_id(), descriptor.device_version()),
+        Firmware::Owned { release } => descriptor.device_version() == release,
+    };
+    if !same_firmware || [c_int::from(descriptor.vendor_id()), c_int::from(descriptor.product_id())] != entry.fields[..2] {
         return Err(refusal::DEVICE_CHANGED);
     }
-    Ok((info, device))
+    Ok((info, device, firmware))
 }
 
 /// Claims interface 0 of the open device, refusing while a kernel driver holds
-/// it rather than detaching the driver.
+/// it rather than detaching the driver. Refused for an owned device.
 #[no_mangle]
 pub extern "C" fn fuji_usb_claim() -> c_int {
     let mut session = session();
-    let Some((info, device)) = session.opened.clone().filter(|_| session.claimed.is_none()) else {
+    let Some((info, device)) = session.opened.as_ref().filter(|_| session.claimed.is_none()).and_then(Opened::stock) else {
         return refusal::CLAIM;
     };
-    match claim(kernel_driver_bound(&info), || device.claim_interface(0).wait().map_err(|error| error_status(&error))) {
+    match claim(kernel_driver_bound(info), || device.claim_interface(0).wait().map_err(|error| error_status(&error))) {
         Ok(interface) => {
             session.claimed = Some(interface);
             0
@@ -333,6 +387,68 @@ pub unsafe extern "C" fn fuji_usb_transfer(
     // SAFETY: as above.
     unsafe { *transferred = count as c_int };
     status
+}
+
+/// Whether `fuji_usb_read` sends this request with this length.
+#[no_mangle]
+pub extern "C" fn fuji_usb_read_admitted(request: u8, size: c_int) -> c_int {
+    (OWNED_READS.contains(&request) && (1..=OWNED_READ_CEILING).contains(&size)).into()
+}
+
+/// One vendor control read from the open owned device. Returns as
+/// `fuji_usb_transfer` does.
+///
+/// # Safety
+/// `bytes` holds `size` bytes and `transferred` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn fuji_usb_read(
+    request: u8,
+    value: u16,
+    index: u16,
+    bytes: *mut u8,
+    size: c_int,
+    timeout: c_uint,
+    transferred: *mut c_int,
+) -> c_int {
+    // SAFETY: the caller passes a writable count.
+    unsafe { *transferred = 0 };
+    let mut session = session();
+    if session.unreaped {
+        return refusal::UNREAPED;
+    }
+    let Some((_, device)) = session.opened.as_ref().and_then(Opened::owned) else {
+        return refusal::TRANSFER;
+    };
+    if timeout == 0 || timeout > TIMEOUT_CEILING_MS || fuji_usb_read_admitted(request, size) == 0 {
+        return refusal::TRANSFER;
+    }
+    // SAFETY: the caller passes `size` bytes, and `size` is positive.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, size as usize) };
+    let timeout = Duration::from_millis(timeout.into());
+    TRACE.begin();
+    TRACE.note(format_args!("read {request:#04x} value {value:#06x} index {index:#06x} size {size} timeout {} ms", timeout.as_millis()));
+    let setup = read_setup(request, value, index, size as u16);
+    let deadline = Instant::now() + timeout + UNREAPED_GRACE;
+    let (status, count) = match wait_until(device.control_in(setup, timeout), deadline, &TRACE) {
+        Some(Ok(reply)) => finish_read(&reply, bytes),
+        Some(Err(error)) => (transfer_status(error), 0),
+        None => (refusal::UNREAPED, 0),
+    };
+    TRACE.note(format_args!("returning status {status} count {count}"));
+    session.unreaped = status == refusal::UNREAPED;
+    // SAFETY: as above.
+    unsafe { *transferred = count as c_int };
+    status
+}
+
+fn read_setup(request: u8, value: u16, index: u16, length: u16) -> ControlIn {
+    ControlIn { control_type: ControlType::Vendor, recipient: Recipient::Device, request, value, index, length }
+}
+
+fn finish_read(reply: &[u8], bytes: &mut [u8]) -> (c_int, usize) {
+    let (status, count) = completion_outcome(Ok(()), reply.len(), bytes.len());
+    bytes[..count].copy_from_slice(&reply[..count]);
+    (status, count)
 }
 
 /// Copies the latest transfer's trace into `buffer` and returns its length, at
@@ -488,10 +604,10 @@ pub extern "C" fn fuji_usb_exit() -> c_int {
     0
 }
 
-/// Describes eligible devices only; the others keep their ids alone.
+/// Describes stock's devices only; the others keep their ids alone.
 fn inventory<T>(
     devices: &[T],
-    ids: impl Fn(&T) -> (u16, u16),
+    ids: impl Fn(&T) -> (u16, u16, u16),
     mut describe: impl FnMut(&T) -> Result<Entry, c_int>,
 ) -> Result<Vec<Entry>, c_int> {
     if devices.len() > MAX_DEVICES {
@@ -500,14 +616,38 @@ fn inventory<T>(
     devices
         .iter()
         .map(|device| match ids(device) {
-            (VENDOR, PRODUCT) => describe(device),
-            (vendor, product) => Ok(Entry::ineligible(vendor, product)),
+            (VENDOR, PRODUCT, release) if !is_owned(PRODUCT, release) => describe(device),
+            (vendor, product, _) => Ok(Entry::ineligible(vendor, product)),
+        })
+        .collect()
+}
+
+fn owned_inventory<T>(
+    devices: &[T],
+    ids: impl Fn(&T) -> (u16, u16, u16),
+    path: impl Fn(&T) -> Result<String, c_int>,
+) -> Result<Vec<Entry>, c_int> {
+    if devices.len() > MAX_DEVICES {
+        return Err(refusal::TOO_MANY);
+    }
+    devices
+        .iter()
+        .map(|device| {
+            let (vendor, product, release) = ids(device);
+            let mut entry = Entry::ineligible(vendor, product);
+            if vendor == VENDOR && is_owned(product, release) {
+                entry.path = path(device)?;
+                entry.fields[2] = release.into();
+                entry.firmware = Some(Firmware::Owned { release });
+            }
+            Ok(entry)
         })
         .collect()
 }
 
 fn describe(info: &DeviceInfo) -> Result<Entry, c_int> {
     let mut entry = Entry::ineligible(info.vendor_id(), info.product_id());
+    entry.firmware = Some(Firmware::Stock);
     entry.path = device_path(bus_number(info), info.port_chain())?;
     with_active_configuration(info, |configuration| descriptor_fields(configuration, &mut entry.fields))?;
     Ok(entry)

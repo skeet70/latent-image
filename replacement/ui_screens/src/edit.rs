@@ -21,6 +21,15 @@ impl Bank {
     }
 }
 
+impl BankAction {
+    const ALL: [Self; 3] = [Self::Save, Self::MakeDefault, Self::Clear];
+
+    /// `steps` on among what `slot` allows. An empty entry can only be filled.
+    pub fn moved(self, bank: &Bank, slot: BankSlot, steps: i8) -> Self {
+        stepped(Self::ALL.into_iter().filter(|action| *action == Self::Save || bank.is_filled(slot)), self, steps)
+    }
+}
+
 impl IsoChoice {
     /// L100 to H25600, then AUTO.
     pub(crate) fn all() -> impl Iterator<Item = Self> + Clone {
@@ -78,7 +87,7 @@ impl Editor {
             Self::Exposure(value) => Self::Exposure(choice(value, steps)),
             Self::Metering(value) => Self::Metering(choice(value, steps)),
             Self::Drive(value) => Self::Drive(choice(value, steps)),
-            Self::Flash(value) => Self::Flash(choice(value, steps)),
+            Self::Flash(value) => Self::Flash(stepped(settings.flash_modes(), value, steps)),
             Self::DynamicRange(value) => Self::DynamicRange(choice(value, steps)),
             Self::Film(value) => Self::Film(choice(value, steps)),
             Self::Format(value) => Self::Format(stepped(value.siblings().into_iter(), value, steps)),

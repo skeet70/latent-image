@@ -6,6 +6,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::rc::Rc;
 
 type ReadDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, *mut c_void) -> u64;
+type EnterBlock = unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void);
 type WriteDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, u64, *mut c_void);
 
 #[link(name = "unicorn")]
@@ -22,6 +23,7 @@ unsafe extern "C" {
         write: Option<WriteDevice>,
         write_data: *mut c_void,
     ) -> c_int;
+    fn uc_hook_add(engine: *mut c_void, hook: *mut usize, kind: c_int, enter: EnterBlock, data: *mut c_void, begin: u64, end: u64, ...) -> c_int;
     fn uc_mem_write(engine: *mut c_void, address: u64, bytes: *const c_void, size: usize) -> c_int;
     fn uc_mem_read(engine: *mut c_void, address: u64, bytes: *mut c_void, size: usize) -> c_int;
     fn uc_reg_write(engine: *mut c_void, register: c_int, value: *const c_void) -> c_int;
@@ -36,12 +38,14 @@ const PC: c_int = 11;
 const SP: c_int = 12;
 const R0: c_int = 66;
 
-const RETURN: u32 = 0x03ff_fff0;
+/// Reaching it ends a call.
+pub(crate) const RETURN: u32 = 0x03ff_fff0;
 const STACK: u32 = 0x701f_0000;
 const MOST_INSTRUCTIONS: usize = 40_000_000;
 
 const PAGE: u32 = 0x1000;
 
+#[derive(Debug)]
 pub struct Fault(pub String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +66,26 @@ struct DevicePage {
     devices: Rc<RefCell<Devices>>,
 }
 
+/// The blocks of code that ran: the first address and the bytes of each.
+pub type Reached = RefCell<BTreeMap<u32, u32>>;
+
+unsafe extern "C" fn enter_block(_: *mut c_void, address: u64, bytes: u32, reached: *mut c_void) {
+    let mut reached = unsafe { &*reached.cast::<Reached>() }.borrow_mut();
+    let known = reached.entry(address as u32).or_default();
+    *known = bytes.max(*known);
+}
+
+/// r0 to r12 and the stack pointer.
+pub(crate) struct Suspended {
+    registers: [u32; 13],
+    stack: u32,
+}
+
 pub struct Stock {
     engine: *mut c_void,
     devices: Rc<RefCell<Devices>>,
     pages: Vec<Box<DevicePage>>,
+    reached: Option<Rc<Reached>>,
 }
 
 unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
@@ -89,12 +109,31 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new(), reached: None };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
         stock.write(0, &memory[..0x0200_0000]);
         stock
+    }
+
+    /// Writes the loaded bytes of a little-endian ELF32 to their physical addresses.
+    pub(crate) fn place(&self, elf: &[u8]) {
+        let half = |at: usize| usize::from(u16::from_le_bytes(elf[at..at + 2].try_into().unwrap()));
+        let word = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+        const LOAD: u32 = 1;
+        for header in (0..half(44)).map(|index| word(28) as usize + index * half(42)).filter(|&header| word(header) == LOAD) {
+            let from = word(header + 4) as usize;
+            self.write(word(header + 12), &elf[from..from + word(header + 16) as usize]);
+        }
+    }
+
+    /// Keeps which code runs from now on.
+    pub fn watch(&mut self, reached: Rc<Reached>) {
+        const BLOCK: c_int = 8;
+        let data = Rc::as_ptr(&reached).cast_mut().cast();
+        self.reached = Some(reached);
+        sound(unsafe { uc_hook_add(self.engine, &mut 0, BLOCK, enter_block, data, 1, 0) });
     }
 
     /// Every device page has to be here before the first call.
@@ -169,14 +208,43 @@ impl Stock {
     }
 
     pub fn call(&self, function: u32, arguments: &[u32]) -> Result<u32, Fault> {
+        self.call_on(STACK, function, arguments)
+    }
+
+    /// A call while a suspended one keeps its stack.
+    pub fn call_beside(&self, function: u32, arguments: &[u32]) -> Result<u32, Fault> {
+        self.call_on(STACK - 0x8_0000, function, arguments)
+    }
+
+    /// After a call whose code jumped to [`RETURN`] from the middle.
+    pub(crate) fn suspended(&self) -> Suspended {
+        Suspended { registers: std::array::from_fn(|index| self.get(R0 + index as c_int)), stack: self.get(SP) }
+    }
+
+    /// Goes on at `at` with `result` in r0.
+    pub(crate) fn resume(&self, suspended: &Suspended, at: u32, result: u32) -> Result<(), Fault> {
+        for (index, &value) in suspended.registers.iter().enumerate() {
+            self.set(R0 + index as c_int, value);
+        }
+        self.set(R0, result);
+        self.set(SP, suspended.stack);
+        self.run(at)
+    }
+
+    fn call_on(&self, stack: u32, function: u32, arguments: &[u32]) -> Result<u32, Fault> {
         let (registers, stacked) = arguments.split_at(arguments.len().min(4));
         for (index, &argument) in registers.iter().enumerate() {
             self.set(R0 + index as c_int, argument);
         }
-        self.write_words(STACK, stacked);
-        self.set(SP, STACK);
+        self.write_words(stack, stacked);
+        self.set(SP, stack);
         self.set(LR, RETURN);
-        let error = unsafe { uc_emu_start(self.engine, function.into(), RETURN.into(), 0, MOST_INSTRUCTIONS) };
+        self.run(function)?;
+        Ok(self.get(R0))
+    }
+
+    fn run(&self, from: u32) -> Result<(), Fault> {
+        let error = unsafe { uc_emu_start(self.engine, from.into(), RETURN.into(), 0, MOST_INSTRUCTIONS) };
         let at = self.get(PC);
         if error != 0 {
             let reason = unsafe { CStr::from_ptr(uc_strerror(error)) }.to_string_lossy();
@@ -185,7 +253,7 @@ impl Stock {
         if at != RETURN {
             return Err(Fault(format!("still running at {at:#010x}")));
         }
-        Ok(self.get(R0))
+        Ok(())
     }
 }
 

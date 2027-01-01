@@ -89,6 +89,7 @@ peer ring = do
           P.BulkIn _ count -> do
             response <- atomicModifyIORef' replies (\queuedReplies -> case queuedReplies of [] -> ([],[]); first:rest -> (rest,first))
             pure (min count (length response), take count response)
+          P.ControlRead {} -> P.reject "control read in a stock session"
       api = UsbApi (\_ -> pure ())
         (\_ -> pure [Candidate "synthetic" 0x04cb 0xff80 (Descriptors 1 0 0 255 0 0 0x81 2 512 512 0 1 [])])
         (\_ _ -> pure ()) (\_ _ -> pure ()) transfer (\_ _ -> pure ()) (\_ -> pure ()) (\_ -> pure ())

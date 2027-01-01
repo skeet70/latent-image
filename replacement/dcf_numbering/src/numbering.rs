@@ -1,6 +1,8 @@
 //! DCF folder and file numbering over the stock media context, through a [`Guest`] that
 //! supplies memory and the retained services.
 
+use crate::taken::{counter, directory_group, COUNTER_DIRECTORY, COUNTER_FILE, PATH_END, PATH_FILE, PATH_FOLDER, PATH_SUFFIX};
+
 /// Guest memory and the retained services the numbering calls. Addresses are guest
 /// addresses.
 pub trait Guest {
@@ -66,9 +68,7 @@ const WRITTEN_FILES: u32 = 0x1fc;
 const MAXIMUM_DIRECTORY: u32 = 0x2168;
 const MAXIMUM_FILE: u32 = 0x216c;
 const LARGEST_FIRST_GROUP_DIRECTORY: u32 = 0x21b8;
-const COUNTERS: u32 = 0x21d0;
 const SELECTED_GROUPS: u32 = 0x2210;
-const DIRECTORY_GROUPS: u32 = 0x2218;
 const COUNTER_COUNT: u32 = 0x2600;
 const DIRECTORY_CLUSTERS: u32 = 0x2604;
 const SEQUENCE: u32 = 0x127d4;
@@ -78,19 +78,13 @@ const LAST_SEQUENCE: u32 = 0x16c64;
 const PROFILE_ENABLED: u32 = 0x16c6c;
 
 // Counter record: count, directory, file, then the five-byte folder suffix.
-const COUNTER_DIRECTORY: u32 = 4;
-const COUNTER_FILE: u32 = 6;
 const COUNTER_SUFFIX: u32 = 0xa;
 
 // Path layout `L:\DCIM\NNN_SSSSS\PPPPFFFF`.
 const PATH_DCIM: u32 = 2;
-const PATH_FOLDER: u32 = 8;
-const PATH_SUFFIX: u32 = 0xb;
 const PATH_SEPARATOR: u32 = 0x10;
 const PATH_PREFIX: u32 = 0x11;
 const PATH_SEQUENCE: u32 = 0x13;
-const PATH_FILE: u32 = 0x15;
-const PATH_END: u32 = 0x19;
 
 const NO_GROUP: u32 = 0xff;
 const FIRST_FOLDER: u32 = 100;
@@ -166,16 +160,8 @@ enum Latch {
     Armed = 2,
 }
 
-fn counter(context: u32, group: u32) -> u32 {
-    context.wrapping_add(COUNTERS).wrapping_add(group.wrapping_mul(16))
-}
-
 fn directory_cluster(context: u32, number: u32) -> u32 {
     context.wrapping_add(DIRECTORY_CLUSTERS).wrapping_add(number.wrapping_mul(4))
-}
-
-fn directory_group(context: u32, number: u32) -> u32 {
-    context.wrapping_add(DIRECTORY_GROUPS).wrapping_add(number)
 }
 
 /// Reciprocal multiplication: the image does not link `__aeabi_uidiv`.

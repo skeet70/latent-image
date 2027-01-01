@@ -663,6 +663,8 @@ fn journal_sequence(writes: impl Iterator<Item = SdRegisterWrite>, plan: &Journa
     let ordered = plan.ordered().is_some();
     let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
     let mut addresses = Vec::new();
+    // The record under way and its sectors so far.
+    let mut open: Option<(SectorAddress, u16)> = None;
     for row in writes {
         let command = match (row.address.wrapping_sub(SD), row.size) {
             (6, 2) if row.accepted => { blocks = Some(row.value as u16); continue; }
@@ -684,13 +686,23 @@ fn journal_sequence(writes: impl Iterator<Item = SdRegisterWrite>, plan: &Journa
         match (command >> 8) & 0x3f {
             25 => {
                 let index = addresses.len() + 1;
-                if !(row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
-                    && blocks == Some(JOURNAL_SECTORS as u16)) {
-                    return Err(format!("journal plan: write {index} is not an eight-sector CMD25 from core 0"));
+                // 0x0027 moves the sectors by DMA.
+                if !(row.accepted && row.cpu == 0 && command == 0x193a && matches!(transfer, Some(0x0026 | 0x0027))
+                    && blocks.is_some_and(|count| (1..=JOURNAL_SECTORS as u16).contains(&count))) {
+                    return Err(format!("journal plan: write {index} is not a CMD25 of up to eight sectors from core 0"));
                 }
+                let count = blocks.unwrap_or(0);
                 let address = argument_lo.zip(argument_hi)
                     .map(|(low, high)| SectorAddress(u32::from(low) | u32::from(high) << 16))
                     .ok_or_else(|| format!("journal plan: write {index} lacks its sector argument"))?;
+                let (address, done) = match open.take() {
+                    Some((start, done)) if address.0 == start.0 + u32::from(done) => (start, done + count),
+                    Some((start, done)) => return Err(format!("journal plan: write {index} at LBA {} ends after {done} sectors", start.0)),
+                    None => (address, count),
+                };
+                if u32::from(done) > JOURNAL_SECTORS {
+                    return Err(format!("journal plan: write {index} at LBA {} is longer than a record", address.0));
+                }
                 if address != plan.first_lba && address != plan.next() {
                     return Err(format!("journal plan: write {index} at LBA {} is outside the two slots", address.0));
                 }
@@ -703,12 +715,15 @@ fn journal_sequence(writes: impl Iterator<Item = SdRegisterWrite>, plan: &Journa
                             address.0, planned.len())),
                     }
                 }
-                addresses.push(address);
+                if u32::from(done) == JOURNAL_SECTORS { addresses.push(address); } else { open = Some((address, done)); }
             }
             24 | 38 => return Err(format!("journal plan: command {:#x} is not a sector write", command)),
             _ => {}
         }
         (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
+    }
+    if let Some((start, done)) = open.filter(|_| complete) {
+        return Err(format!("journal plan: the last write at LBA {} ends after {done} sectors", start.0));
     }
     if ordered {
         if complete && addresses.len() != planned.len() {
@@ -769,6 +784,34 @@ mod tests {
         let observed = journal_sequence(sequence(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]).into_iter(), &plan, true)
             .expect("an exact ordered plan");
         assert_eq!(observed, plan.planned_writes());
+    }
+
+    #[test]
+    fn a_write_by_dma_counts_and_one_of_another_mode_does_not() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let with_mode = |mode: u64| {
+            let mut writes = sequence(&[NEXT, FIRST]);
+            for row in writes.iter_mut().filter(|row| row.address == SD + 12) { row.value = mode; }
+            journal_sequence(writes.into_iter(), &plan, true)
+        };
+        assert_eq!(with_mode(0x27).unwrap(), plan.planned_writes());
+        assert!(with_mode(0x36).is_err());
+    }
+
+    #[test]
+    fn a_record_may_come_sector_by_sector_but_has_to_be_whole() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let sectors = |start: u32, count: u32| (start..start + count).flat_map(|lba| {
+            let mut rows = write(lba);
+            rows[0].value = 1;
+            rows
+        }).collect::<Vec<_>>();
+        let run = |rows: Vec<SdRegisterWrite>, complete| journal_sequence(rows.into_iter(), &plan, complete);
+        assert_eq!(run([sectors(NEXT, 8), sectors(FIRST, 8)].concat(), true).unwrap(), plan.planned_writes());
+        assert_eq!(run([sectors(NEXT, 8), sectors(FIRST, 3)].concat(), false).unwrap(), [SectorAddress(NEXT)]);
+        assert!(run([sectors(NEXT, 8), sectors(FIRST, 7)].concat(), true).is_err());
+        assert!(run([sectors(NEXT, 7), sectors(FIRST, 8)].concat(), true).is_err());
+        assert!(run([sectors(NEXT, 4), sectors(NEXT + 5, 3)].concat(), true).is_err());
     }
 
     #[test]

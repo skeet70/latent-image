@@ -1,0 +1,26 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "usb-readback-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_usb_readback",
+    rlib_deps = {"xm1_usb": "//replacement/usb:arm"},
+    rustc_flags = ["-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "usb-readback-image",
+    rust_staticlib = ":usb-readback-rust",
+    asm_srcs = ["entries.S"],
+    entry = "xm1_usb_start",
+    link_script = "usb-readback.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json", "usb-readback.ld"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

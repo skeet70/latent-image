@@ -161,10 +161,10 @@ newReferencesInto spans member entries known stock boot =
     inRegions (GuestAddress at) = member at
 
 -- | Sites and the values read there that are not references: a property's table row, a literal of the file service,
--- rows of the file service's halfword table, two rows of the renderer's screen table, the NAND guard's ARM `dcimvac`, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
+-- rows of the file service's halfword table, three rows of the renderer's screen table, the NAND guard's ARM `dcimvac`, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
 reviewedSites :: [(Word32, Word32)]
 reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xaec9e0, 0xf00110), (0xaec9e8, 0xf40114), (0xaeca24, 0x12c014c), (0xaeca28, 0x1300150), (0xaeca2c, 0x1340154), (0xaeca30, 0x1380158), (0xaeca34, 0x13c015c), (0xaeca38, 0x1400160), (0xaeca3c, 0x1440164)
-  , (0xb024dc, 0x1390000), (0xb026e0, 0x13c0000), (0xaefc00, 0xf3f702), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
+  , (0xb024dc, 0x1390000), (0xb024e0, 0xc424e8), (0xb026e0, 0x13c0000), (0xaefc00, 0xf3f702), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
 
 -- | Every halfword read as a Thumb-2 @BL@, @BLX@, @B.W@ or the @MOVW@ of a pair whose @MOVT@ follows within 16 halfwords:
 -- site, target, and whether it enters the target in Thumb state.

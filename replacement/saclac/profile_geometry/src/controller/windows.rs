@@ -378,7 +378,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.memory.write_u16(at.plus(0xe), grid.column_gap);
     }
 
-    fn grid_request(&self, kind: GridKind) -> GridRequest {
+    pub(crate) fn grid_request(&self, kind: GridKind) -> GridRequest {
         let at = |offset: u16| kind.request().plus(offset);
         let half = |offset: u16| self.memory.read_u16(at(offset));
         let word = |offset: u16| self.memory.read_u32(at(offset));
@@ -554,7 +554,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GridKind {
+pub enum GridKind {
     Compact,
     Extended,
     Record,
@@ -578,7 +578,7 @@ impl GridKind {
         }
     }
 
-    const fn subscription(self) -> Subscription {
+    pub(super) const fn subscription(self) -> Subscription {
         match self {
             GridKind::Compact => Subscription::Grouped(6),
             GridKind::Extended => Subscription::Grouped(7),
@@ -586,7 +586,7 @@ impl GridKind {
         }
     }
 
-    const fn stage(self) -> u32 {
+    pub(super) const fn stage(self) -> u32 {
         match self {
             GridKind::Compact => 0x10,
             GridKind::Extended => 0x40,
@@ -594,7 +594,7 @@ impl GridKind {
         }
     }
 
-    const fn record(self) -> Location {
+    pub(super) const fn record(self) -> Location {
         match self {
             GridKind::Compact => records::COMPACT_GRID,
             GridKind::Extended => records::EXTENDED_GRID,

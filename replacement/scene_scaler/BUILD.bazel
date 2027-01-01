@@ -1,0 +1,62 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_RUSTC = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"]
+
+xm1_rust_rlib(
+    name = "scene_scaler",
+    src = "src/lib.rs",
+    crate_name = "xm1_scene_scaler",
+    out = "arm/libxm1_scene_scaler.rlib",
+    data = [
+        "src/conversion.rs",
+        "src/layout.rs",
+    ],
+)
+
+xm1_rust_staticlib(
+    name = "probe-rust",
+    src = "compare/probe.rs",
+    crate_name = "xm1_scene_scaler_probe",
+    rustc_flags = _RUSTC,
+    rlib_deps = {"xm1_scene_scaler": ":scene_scaler"},
+)
+
+xm1_rust_elf(
+    name = "probe",
+    rust_staticlib = ":probe-rust",
+    entry = "xm1_compare",
+    link_script = "//replacement/native_cohort:probe.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,-u,XM1_REPORT"] + ["-Wl,-u,xm1_record_" + name for name in [
+        "restart",
+        "convert",
+        "sum",
+        "filter",
+        "start",
+        "finish",
+        "stop",
+    ]],
+)
+
+haskell_binary(
+    name = "compare",
+    srcs = ["compare/ScalerMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    main_file = "compare/ScalerMain.hs",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:bank-allowlist",
+        "//replacement/native_cohort",
+    ],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

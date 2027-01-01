@@ -284,11 +284,12 @@ pub extern "C" fn s3c_exception_delivery() {
     guard.release();
 }
 
-/// `k7a::PEER` when `id` names a domain B task.
+/// `k7a::PEER` when `id` names a task of the other domain.
 #[cfg(feature = "k7a")]
 #[inline(always)]
 fn peer(id: TaskId) -> u32 {
-    if id.0 >> 16 == 2 { crate::k7a::PEER } else { 0 }
+    const CLASS: i32 = crate::k7a::PEER_DOMAIN.word() as i32;
+    if id.0 >> 16 == CLASS { crate::k7a::PEER } else { 0 }
 }
 
 #[cfg(not(any(feature = "component", feature = "k7a")))]

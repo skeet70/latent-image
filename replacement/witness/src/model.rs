@@ -39,6 +39,8 @@ pub struct Machine {
     pub interrupted_lr: u32,
     /// What `interrupted_pc` returns: the pc, and whether the tick is nested.
     pub interrupted_pc: (u32, bool),
+    /// Core 1's MPU regions.
+    pub regions: [[u32; 2]; 8],
     /// The count at which the other core stores 0, and where.
     pub release: Option<(u64, u32)>,
     /// The other core's next such store, after `release`'s.
@@ -60,6 +62,7 @@ impl Machine {
             outermost: true,
             interrupted_lr: 0,
             interrupted_pc: (0, false),
+            regions: crate::regions::SETTLED,
             release: None,
             next_release: None,
         }
@@ -170,6 +173,7 @@ impl Bus for Machine {
     }
 
     fn dsb(&mut self) {}
+    fn region(&mut self, region: u32) -> [u32; 2] { self.regions[region as usize] }
 
     fn test_terminal(&mut self, line: u32) {
         self.terminals.push((self.get(TICK_CELL), line));
