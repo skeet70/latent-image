@@ -97,7 +97,7 @@ pub const CHARGER_RETURN: i32 = 0;
 /// control register (SpiExclusion; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150). The C1 trampoline
 /// replaces the `orr r3, r3, r1` at 0x64c5e0. With the local's upper half zero it stores exactly
 /// what stock computes. Otherwise the whole local is treated as contaminated and the store gets
-/// stock's value from a clean local, which is this.
+/// stock's value from a clean local, which is this. The residue is r2 or ip before the call; one below 0x10000 passes.
 pub const fn fifo_control_value(register_high: u32) -> u32 {
     (register_high & 0xffff_0000) | FIFO_CONTROL_CLEAN_LOCAL
 }

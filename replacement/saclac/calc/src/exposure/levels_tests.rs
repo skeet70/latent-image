@@ -10,8 +10,8 @@ fn world() -> World {
     world.property_word(property::level_step(2), -50i16 as u16);
     world.property_word(property::level_step(3), 300);
     world.property_word(property::TARGET_LEVEL, 640);
-    world.set(&group_00::AT_0022, 420);
-    world.set(&group_00::AT_0045, 6);
+    world.set(&group_00::ISO_SPEED, 420);
+    world.set(&group_00::ISO_CHOICE, 6);
     world.level_offsets.insert(1, 100);
     world
 }
@@ -33,7 +33,7 @@ fn the_adjustment_path_targets_step_three() {
 #[test]
 fn an_unmeasured_record_starts_from_step_three_and_never_below_the_floor() {
     let mut world = world();
-    world.set(&group_00::AT_0022, 0);
+    world.set(&group_00::ISO_SPEED, 0);
     world.level_offsets.insert(1, 380);
     let levels = levels::start(&mut world, handle(), false);
     assert!(levels.unmeasured);

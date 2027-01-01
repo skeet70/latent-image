@@ -158,7 +158,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
         let cell = self.focus_cell(record, category);
         let (block_reference, block_word) = boundary::lens_snapshot_reference(&self.shared_bytes(record, &shared::group_17::LENS_SNAPSHOT));
         let selected = xm1_saclac_calc::profile::selection_code(self.services.entries.measurement_selection(record));
-        let profile_level = self.field(record, &h::AT_0022);
+        let profile_level = self.field(record, &h::ISO_SPEED);
         let converted_level = if selected == 1 || profile_level == 0 {
             self.services.stock.zone_limit(3)
         } else {
@@ -184,21 +184,21 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
         RecordView {
             start: Start::of(self.shared(record, &c::AT_0140)), selection: profile_selection(u32::from(selected)),
             s1_mode: AcquisitionMode(u32::from(profile_position)),
-            halfword: profile_position_halfword, mode_word: u32::from(self.field(record, &h::AT_0032)),
+            halfword: profile_position_halfword, mode_word: u32::from(self.field(record, &h::DRIVE)),
             byte: self.field(record, &h::AT_0033), second_halfword: self.field(record, &h::AT_0026),
-            setting_word: u32::from(self.field(record, &h::AT_005B)), grid_kind: u32::from(self.field(record, &h::AT_005D)),
-            focus_word: u32::from(self.field(record, &h::AT_0034)), window: self.field(record, &h::AT_0000),
-            seventh_word: RetainedWord(u32::from(self.field(record, &h::AT_0036))), fourth_word: RetainedWord(u32::from(self.field(record, &h::AT_003D))),
-            third_word: RetainedWord(u32::from(self.field(record, &h::AT_003F))), request: u32::from(self.field(record, &h::AT_003E)),
-            detail_flag: u32::from(self.field(record, &h::AT_0041)), word: u32::from(self.field(record, &h::AT_0043)),
-            reference: self.field(record, &h::AT_001C) as u16, selection_word: self.field(record, &h::AT_0014),
-            lens_halfword: self.field(record, &h::AT_001E) as u16, lens_reference: u32::from(self.field(record, &h::AT_0044)),
-            halfwords: [self.field(record, &h::AT_0020) as u16, self.field(record, &h::AT_0024) as u16],
+            setting_word: u32::from(self.field(record, &h::AT_005B)), grid_kind: u32::from(self.field(record, &h::FACE_DETECTION)),
+            focus_word: u32::from(self.field(record, &h::FILES)), window: self.field(record, &h::AT_0000),
+            seventh_word: RetainedWord(u32::from(self.field(record, &h::COLOR))), fourth_word: RetainedWord(u32::from(self.field(record, &h::AT_003D))),
+            third_word: RetainedWord(u32::from(self.field(record, &h::FLASH_MODE))), request: u32::from(self.field(record, &h::AT_003E)),
+            detail_flag: u32::from(self.field(record, &h::AT_0041)), word: u32::from(self.field(record, &h::METERING)),
+            reference: self.field(record, &h::EXPOSURE_COMPENSATION) as u16, selection_word: self.field(record, &h::AT_0014),
+            lens_halfword: self.field(record, &h::SHUTTER_SPEED) as u16, lens_reference: u32::from(self.field(record, &h::AT_0044)),
+            halfwords: [self.field(record, &h::APERTURE) as u16, self.field(record, &h::AUTO_ISO_DEFAULT) as u16],
             zero_word: RetainedWord(u32::from(self.services.entries.header_byte(record, SharedHeaderByte::At46))), category: u32::from(category),
             pair: boundary::words(&self.field(record, &h::AT_0004)), tenth_word: RetainedWord(u32::from(self.field(record, &h::AT_005F))),
             change_category: u32::from(self.services.entries.header_byte(record, SharedHeaderByte::At61)),
-            signed_word: if selected == 1 { self.services.stock.zone_limit(2) as u16 } else { self.field(record, &h::AT_0022) as u16 },
-            eighth_word: RetainedWord(u32::from(self.field(record, &h::AT_0045))), second_word: RetainedWord(u32::from(self.field(record, &h::AT_004B))),
+            signed_word: if selected == 1 { self.services.stock.zone_limit(2) as u16 } else { self.field(record, &h::ISO_SPEED) as u16 },
+            eighth_word: RetainedWord(u32::from(self.field(record, &h::ISO_CHOICE))), second_word: RetainedWord(u32::from(self.field(record, &h::AT_004B))),
             mode_flag: u32::from(armed),
             rate_enabled: u32::from(self.field(record, &h::INTERVAL_TRACKING).0), fifth_word: RetainedWord(u32::from(self.field(record, &h::AT_0051))),
             forced: u32::from(self.field(record, &h::AT_006B)), ninth_word: RetainedWord(u32::from(self.field(record, &h::AT_0066))),

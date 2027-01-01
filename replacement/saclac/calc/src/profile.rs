@@ -76,7 +76,7 @@ impl<'a, M: Memory, E: StockEntries> Profile<'a, M, E> {
     /// some kinds and replaces it with 6 when the flags carry bit 1.
     pub fn selection_style(&mut self, handle: RecordHandle, refinement_pass: bool) -> u8 {
         let kind = self.selection_kind(handle, refinement_pass);
-        let style = self.read(handle, &group_00::AT_003F);
+        let style = self.read(handle, &group_00::FLASH_MODE);
         let flags = self.selection_flags(handle, refinement_pass);
         if self.header(handle, SharedHeaderByte::At63) == 0 {
             return style;
