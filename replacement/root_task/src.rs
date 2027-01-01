@@ -20,42 +20,52 @@ mod boundary;
 mod rtb3;
 #[cfg(xm1_root_rtb3)]
 mod owned_marker;
-
-#[cfg(all(xm1_root_rtb3, any(xm1_root_boundary, xm1_root_milestones, xm1_root_telemetry)))]
-compile_error!("RTB3 is a separate task-only image");
+#[cfg(xm1_root_rtb4)]
+mod rtb4;
 
 #[cfg(xm1_root_rtb3)]
+use rtb3 as receipt;
+#[cfg(xm1_root_rtb4)]
+use rtb4 as receipt;
+
+#[cfg(all(xm1_root_rtb3, any(xm1_root_rtb4, xm1_root_boundary, xm1_root_milestones, xm1_root_telemetry)))]
+compile_error!("RTB3 is a separate task-only image");
+#[cfg(all(xm1_root_rtb4, any(xm1_root_boundary, xm1_root_milestones, xm1_root_telemetry)))]
+compile_error!("RTB4 is a separate task-only image");
+
+#[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
 macro_rules! record_intent {
-    ($site:ident, []) => { rtb3::intent0(rtb3::Site::$site) };
-    ($site:ident, [$a:expr]) => { rtb3::intent1(rtb3::Site::$site, $a) };
-    ($site:ident, [$a:expr, $b:expr]) => { rtb3::intent2(rtb3::Site::$site, $a, $b) };
-    ($site:ident, [$a:expr, $b:expr, $c:expr]) => { rtb3::intent3(rtb3::Site::$site, $a, $b, $c) };
+    ($site:ident, []) => { receipt::intent0(receipt::Site::$site) };
+    ($site:ident, [$a:expr]) => { receipt::intent1(receipt::Site::$site, $a) };
+    ($site:ident, [$a:expr, $b:expr]) => { receipt::intent2(receipt::Site::$site, $a, $b) };
+    ($site:ident, [$a:expr, $b:expr, $c:expr]) => { receipt::intent3(receipt::Site::$site, $a, $b, $c) };
 }
 macro_rules! observed {
     ($site:ident, [$($argument:expr),*], $call:expr, void) => {{
-        #[cfg(xm1_root_rtb3)]
+        #[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
         {
             record_intent!($site, [$($argument),*]);
             let result = $call;
-            rtb3::handback(rtb3::Site::$site);
+            receipt::handback(receipt::Site::$site);
             result
         }
-        #[cfg(not(xm1_root_rtb3))]
+        #[cfg(not(any(xm1_root_rtb3, xm1_root_rtb4)))]
         { $call }
     }};
     ($site:ident, [$($argument:expr),*], $call:expr, raw) => {{
-        #[cfg(xm1_root_rtb3)]
+        #[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
         {
             record_intent!($site, [$($argument),*]);
             let result = $call;
-            rtb3::raw(rtb3::Site::$site, result.0 as u32);
+            receipt::raw(receipt::Site::$site, result.0 as u32);
             result
         }
-        #[cfg(not(xm1_root_rtb3))]
+        #[cfg(not(any(xm1_root_rtb3, xm1_root_rtb4)))]
         { $call }
     }};
 }
 
+#[cfg(not(xm1_root_rtb4))]
 #[cfg_attr(xm1_root_rtb3, inline(never))]
 #[cfg_attr(not(xm1_root_rtb3), inline(always))]
 unsafe fn mark(marker: PhaseMarker) {
@@ -75,6 +85,19 @@ unsafe fn mark_initial() { unsafe { mark(PhaseMarker::Initial); } }
 #[cfg(xm1_root_rtb3)]
 #[inline(never)]
 unsafe fn mark_later() { unsafe { mark(PhaseMarker::Later); } }
+
+#[cfg(xm1_root_rtb4)]
+enum MarkerPosition { First, Later }
+
+#[cfg(xm1_root_rtb4)]
+#[inline(never)]
+fn marker_argument(position: MarkerPosition) -> PhaseMarker {
+    let marker = match position {
+        MarkerPosition::First => PhaseMarker::Initial,
+        MarkerPosition::Later => PhaseMarker::Later,
+    };
+    unsafe { core::ptr::read_volatile(&marker) }
+}
 
 macro_rules! boundary {
     ($name:ident($($arg:expr),*)) => {
@@ -143,10 +166,10 @@ enum CleanupTarget {
 }
 #[repr(transparent)]
 pub struct CleanupStatus(i32);
-#[cfg(xm1_root_rtb3)]
+#[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
 #[inline(never)]
 fn registration_intent(callback: CallbackHandler, token: TokenOutput) {
-    rtb3::intent(rtb3::Site::RegisterCallback, &[30, 0, callback.0, token.0]);
+    receipt::intent(receipt::Site::RegisterCallback, &[30, 0, callback.0, token.0]);
 }
 
 macro_rules! retained_services {
@@ -220,13 +243,17 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
     unsafe {
         milestone!(enter());
         boundary!(phase(boundary::Phase::Entered));
-        #[cfg(xm1_root_rtb3)]
-        rtb3::begin();
+        #[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
+        receipt::begin();
         observed!(PlatformInit, [], root_platform_init(), void);
         observed!(RuntimeInit, [], root_runtime_init(), void);
         #[cfg(xm1_root_rtb3)]
         mark_initial();
-        #[cfg(not(xm1_root_rtb3))]
+        #[cfg(xm1_root_rtb4)]
+        let initial_marker = marker_argument(MarkerPosition::First);
+        #[cfg(xm1_root_rtb4)]
+        observed!(Mark, [initial_marker as u32], root_mark(initial_marker), void);
+        #[cfg(not(any(xm1_root_rtb3, xm1_root_rtb4)))]
         mark(PhaseMarker::Initial);
         observed!(InstallTable, [0x72835c], root_install_table(DataAddress(0x72835c)), void);
 
@@ -306,7 +333,7 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         #[cfg(not(xm1_root_milestones))]
         let handler = root_periodic_callback;
         let token = TokenOutput(core::ptr::addr_of!(root_periodic_context) as u32);
-        #[cfg(xm1_root_rtb3)]
+        #[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
         registration_intent(CallbackHandler(handler as *const () as u32), token);
         let _status = xm1_app_register_callback(
             PeriodTicks(30),
@@ -314,13 +341,17 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
             CallbackHandler(handler as *const () as u32),
             token,
         );
-        #[cfg(xm1_root_rtb3)]
-        rtb3::registration(_status.0, core::ptr::read_volatile(token.0 as *const u32));
+        #[cfg(any(xm1_root_rtb3, xm1_root_rtb4))]
+        receipt::registration(_status.0, core::ptr::read_volatile(token.0 as *const u32));
         milestone!(registration(_status, token));
         boundary!(registration(_status, token));
         #[cfg(xm1_root_rtb3)]
         mark_later();
-        #[cfg(not(xm1_root_rtb3))]
+        #[cfg(xm1_root_rtb4)]
+        let later_marker = marker_argument(MarkerPosition::Later);
+        #[cfg(xm1_root_rtb4)]
+        observed!(Mark, [later_marker as u32], root_mark(later_marker), void);
+        #[cfg(not(any(xm1_root_rtb3, xm1_root_rtb4)))]
         mark(PhaseMarker::Later);
         milestone!(phase(Step::CleanupRequested));
         boundary!(phase(boundary::Phase::CleanupRequested));

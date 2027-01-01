@@ -15619,5 +15619,68 @@
       {"name":"injected_slot_prefix","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["injected_slot_prefix"],"expected":"000001112f7500000000000000000000000000000000000000000000"},
       {"name":"device_scope","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["device_scope"],"expected":"selected emulator store hooks only"}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-RTB4-HOST-150",
+    "claim": "The separate RTB4 Root104 image {{boot}} cold-boots in FujiMod. A {{windows}}-window USB pass decodes {{intents}} private intents and {{results}} sealed results, ending at {{stop}}; {{direct}} direct retained stock entries and {{returns}} continuations join in order with the decoded arguments and raw return words where defined. Both direct stock marker calls have private void handbacks, not proven stock effects. In the same guest, the shared stock trace count is {{cleanup_count}} at Root cleanup, a later core-0 store at instruction {{reset_instruction}} resets it from {{reset_before}} to {{reset_after}}, and core 1 replaces {{replaced_slots}} earlier stock marker operations in four observed slots. The shared count is {{finish_count}} at Finish; {{callbacks}} periodic callback entries occurred after cleanup. Modeled NAND and SD are unchanged.",
+    "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, whole-Root FFBOOT parent {{parent}}, staged RTB4 FFBOOT {{boot}}, {{bank_bytes}}-byte bounded bank and challenge {{challenge}}. The exact 61-window plan has SHA-256 749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034. The linked ARM controls include stock marker retention, refusal, clobber, synthetic reset and wrong-SP stops. The original cold run and later offline verdict use one guest; the physical write watch covers only the {{watch_coverage}}.",
+    "notes": "The post-Root reset and reuse are from one emulator run, not a reset within a reservation or a Body B observation. The four overwritten values are in shared stock slots, not the separately sealed private receipt. Periodic callback hits are entries, not completions. The six guard hashes and paired USB windows bind the attach read to the staged image but do not prove whole-lifetime receipt ownership, cleanup nonreturn or an IRQ/preemption bound. Device observation is selected emulator hooks, not electrical bus safety. BIG45 native actual-open attachment binding, independent release review, #187/#188/#190 and owner authorization remain open.",
+    "label": "emulated",
+    "status": "established",
+    "topic": "root104-retained-stock-marker-rtb4-host",
+    "sources": [
+      "replacement/root_task/src.rs",
+      "replacement/root_task/rtb4.rs",
+      "replacement/root_task/Rtb4Cases.hs",
+      "replacement/root_task/Replacement/RootTask/Rtb4Receipt.hs",
+      "emulation/Xm1HaltReadE2E.hs"
+    ],
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270101T173444Z-rtb4-focused-final/result/cases.txt",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/staged.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/plan.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/gate.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/decoded.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/session.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/application.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/transport.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/device-stores.jsonl",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/medium-unchanged.txt",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/journal.v1",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/outgoing.v1",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/device-verdict.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/original-run.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/offline-run.json",
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/artifacts.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"parent","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/staged.json","pointer":["parent_ffboot_sha256"],"expected":"cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a"},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/staged.json","pointer":["ffboot_sha256"],"expected":"62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6"},
+      {"name":"bank_bytes","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/staged.json","pointer":["bank_bytes"],"expected":29824},
+      {"name":"challenge","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/staged.json","pointer":["challenge_hex"],"expected":"b011b8bc6f07547a570a7f8a569798fc"},
+      {"name":"passed","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["host_probe_passed"],"expected":true},
+      {"name":"media","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["modeled_media_unchanged"],"expected":true},
+      {"name":"windows","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["usb_windows"],"expected":61},
+      {"name":"intents","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["intents"],"expected":120},
+      {"name":"results","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["results"],"expected":119},
+      {"name":"stop","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["stop"],"expected":"CleanupIntent"},
+      {"name":"direct","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["retained_direct_entries"],"expected":120},
+      {"name":"returns","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["retained_returns"],"expected":119},
+      {"name":"callbacks","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["callback_observed"],"expected":173},
+      {"name":"marker_rows","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["marker_rows"],"expected":2},
+      {"name":"stock_entries","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["stock_marker_entries"],"expected":4},
+      {"name":"watch_coverage","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/verdict.json","pointer":["effect_write_coverage"],"expected":"physical receipt header 64, first marker row 48, shared trace count 4, four slots starting at index 10"},
+      {"name":"cleanup_count","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["root_cleanup_shared_count"],"expected":14},
+      {"name":"reset_instruction","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["reset_instruction"],"expected":524456649},
+      {"name":"reset_before","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["reset_before_count"],"expected":78},
+      {"name":"reset_after","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["reset_after_count"],"expected":0},
+      {"name":"replaced_slots","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["replaced_slots"],"expected":4},
+      {"name":"finish_count","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["finish_shared_count"],"expected":21}
+    ]
   }
 ]

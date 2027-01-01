@@ -6,11 +6,10 @@ module Replacement.RootTask.Rtb3Receipt
 
 import Control.Monad (unless)
 import Data.Aeson (Value, object, (.=))
-import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
+import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString as B
 import Data.Word (Word8, Word32)
-import qualified FujiAF.UpdateContainer as U
-import Numeric (showHex)
+import Replacement.RootTask.RtbWire (Window(..), WindowRole(..), word, seal, highSeal, readWindows, readPlanValue)
 
 receiptBytes :: Int
 receiptBytes = 6272
@@ -51,47 +50,6 @@ data Receipt = Receipt
 data Refusal = WrongExtent | Unpaired | WrongHeader | WrongBuild | WrongChallenge | WrongSeal
   | WrongGrammar | Torn | Lost | WrongTail | WrongStop deriving (Eq, Show)
 
-data WindowRole = HighHeaderFirst | LowRows | HighRows | LowHeaderLast
-  | BankIdentity | RootEntry | StockMarker | StockCallback | ChargerLeaf | FifoWriter | UsbClock
-  deriving (Eq, Show)
-data Window = Window { windowAddress :: Word32, windowLength :: Int, windowRole :: WindowRole }
-  deriving (Eq, Show)
-
-readWindows :: [Window]
-readWindows = [Window 0x40ad0000 128 HighHeaderFirst]
-  ++ chunks 0x00ad0080 LowRows
-  ++ chunks 0x40ad0080 HighRows
-  ++ [Window 0x00ad0000 128 LowHeaderLast]
-  where
-    chunks base role = [Window (base + fromIntegral (240 * index)) (if index == 25 then 144 else 240) role
-                       | index <- [0 :: Int .. 25]]
-
-readPlanValue :: Value
-readPlanValue = object ["windows" .= zipWith planWindow [0 :: Int ..] windows]
-  where
-    windows = [Window 0x40aca400 32 BankIdentity, Window 0x00aca420 16 RootEntry
-      , Window 0x0072872c 120 StockMarker, Window 0x0069cc18 52 StockCallback
-      , Window 0x006b5b40 8 ChargerLeaf, Window 0x0064c5e0 8 FifoWriter]
-      ++ readWindows ++ [Window 0x400c0800 4 UsbClock]
-    planWindow index window = object
-      [ "index" .= index
-      , "address" .= ("0x" ++ pad (showHex (windowAddress window) ""))
-      , "length" .= windowLength window
-      , "purpose" .= show (windowRole window)
-      ]
-    pad digits = replicate (8 - length digits) '0' ++ digits
-
-word :: B.ByteString -> Int -> Word32
-word bytes index = U.word32At bytes (4 * index)
-
-foldWord :: Word32 -> Word32 -> Word32
-foldWord state value = (state `xor` value) * 0x01000193
-
-seal :: Word32 -> [Word32] -> Word32
-seal = foldl foldWord
-
-highSeal :: Word32 -> Word32
-highSeal value = value .|. 0x80000000
 
 expectedSite :: Int -> [B.ByteString] -> Maybe Word8
 expectedSite index entries
