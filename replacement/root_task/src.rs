@@ -10,6 +10,19 @@ mod milestones;
 #[cfg(xm1_root_milestones)]
 use milestones::Phase as Step;
 
+#[cfg(all(xm1_root_boundary, any(xm1_root_milestones, xm1_root_telemetry)))]
+compile_error!("Root boundary receipts require the task-only variant");
+
+#[cfg(xm1_root_boundary)]
+mod boundary;
+
+macro_rules! boundary {
+    ($name:ident($($arg:expr),*)) => {
+        #[cfg(xm1_root_boundary)]
+        boundary::$name($($arg),*);
+    };
+}
+
 macro_rules! milestone {
     ($name:ident($($arg:expr),*)) => {
         #[cfg(xm1_root_milestones)]
@@ -140,6 +153,7 @@ fn halt() -> ! {
 pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
     unsafe {
         milestone!(enter());
+        boundary!(phase(boundary::Phase::Entered));
         root_platform_init();
         root_runtime_init();
         root_mark(PhaseMarker::Initial);
@@ -161,15 +175,19 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         root_init_649070();
         root_init_6490dc(InitOption::One);
         milestone!(phase(Step::CheckingInitA));
+        boundary!(phase(boundary::Phase::CheckingInitA));
         let init_a = root_checked_init_a();
         if init_a.0 != 0 {
+            boundary!(init_refused(boundary::Phase::InitARefused, init_a));
             milestone!(init_a(init_a));
             milestone!(phase(Step::InitARefused));
             halt();
         }
         milestone!(phase(Step::CheckingInitB));
+        boundary!(phase(boundary::Phase::CheckingInitB));
         let init_b = root_checked_init_b();
         if init_b.0 != 0 {
+            boundary!(init_refused(boundary::Phase::InitBRefused, init_b));
             milestone!(init_b(init_b));
             milestone!(phase(Step::InitBRefused));
             halt();
@@ -182,7 +200,11 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         root_init_6a5634();
         root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
 
-        if root_mode().0 == 0 {
+        boundary!(phase(boundary::Phase::ModeInFlight));
+        let mode = root_mode();
+        #[cfg(xm1_root_boundary)]
+        let mode = boundary::mode(mode);
+        if mode.0 == 0 {
             milestone!(phase(Step::AlternateStartup));
             if root_config_query(ConfigKey::Index34).0 != 0 {
                 root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
@@ -196,8 +218,11 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
             halt();
         }
 
+        boundary!(phase(boundary::Phase::LaterInFlight));
         root_submit_later();
+        boundary!(phase(boundary::Phase::LaterHandback));
         milestone!(phase(Step::Registering));
+        boundary!(phase(boundary::Phase::RegistrationInFlight));
         #[cfg(xm1_root_milestones)]
         let handler = milestones::xm1_root_callback_witness;
         #[cfg(not(xm1_root_milestones))]
@@ -210,11 +235,15 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
             token,
         );
         milestone!(registration(_status, token));
+        boundary!(registration(_status, token));
         root_mark(PhaseMarker::Later);
         milestone!(phase(Step::CleanupRequested));
+        boundary!(phase(boundary::Phase::CleanupRequested));
         let status = root_cleanup(CleanupTarget::Current);
         #[cfg(xm1_root_milestones)]
         let status = milestones::cleanup(status);
+        #[cfg(xm1_root_boundary)]
+        let status = boundary::cleanup(status);
         status
     }
 }

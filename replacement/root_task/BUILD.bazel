@@ -55,6 +55,24 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 
+xm1_rust_staticlib(
+    name = "root-boundary-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["boundary.rs"],
+    rustc_flags = ["--cfg", "xm1_root_boundary"],
+)
+
+xm1_rust_elf(
+    name = "root-boundary",
+    testonly = True,
+    rust_staticlib = ":root-boundary-rust",
+    entry = "xm1_root_task",
+    link_script = "boundary.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
 xm1_rust_elf(
     name = "root-startup-receipt",
     testonly = True,
@@ -108,6 +126,7 @@ haskell_binary(
     main_file = "StageTelemetryMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":boundary-receipt",
         ":root-task-artifact",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
@@ -175,6 +194,40 @@ haskell_test(
     deps = [":witness-placement", "//host:base", "//host:bytestring"],
 )
 
+haskell_library(
+    name = "boundary-receipt",
+    srcs = ["Replacement/RootTask/BoundaryReceipt.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:bytestring", "//host:update-container"],
+)
+
+haskell_test(
+    name = "boundary-receipt-tests",
+    srcs = ["BoundaryReceiptTests.hs"],
+    main_file = "BoundaryReceiptTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":boundary-receipt", "//host:aeson", "//host:base", "//host:bytestring", "//host:update-container"],
+)
+
+haskell_binary(
+    name = "root-boundary-cases",
+    testonly = True,
+    srcs = ["BoundaryCases.hs"],
+    main_file = "BoundaryCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":boundary-receipt",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
 haskell_binary(
     name = "root-telemetry-check",
     testonly = True,
@@ -182,6 +235,7 @@ haskell_binary(
     main_file = "TelemetryMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":boundary-receipt",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

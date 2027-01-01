@@ -39,6 +39,7 @@ import qualified Replacement.PropertyService.Placement as Property
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.BoundaryReceipt as Boundary
 import qualified Replacement.RootTask.DomainB as DomainB
 import qualified Replacement.RootTask.PrimaryInterrupts as PrimaryInterrupts
 import qualified Replacement.RootTask.HeldLoops as Loops
@@ -396,6 +397,63 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
      , "body_sha256" .= sha body, "entry" .= entry, "build_id" .= build
      , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "publication_words" .= length rows
      ] ++ metadata ++ appMetadata ++ chargerMetadata)) <> "\n")
+
+stageBoundary :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageBoundary bodyPath symbolsPath bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  let parentDigest = "cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      base = Layout.imageBase
+      bodyStart = base + Layout.headerBytes
+      oldBytes = 928
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest)
+    "Root boundary staging requires the reviewed whole-Root SD pair"
+  body <- H.readRegular (fromIntegral (Layout.imageLimit - bodyStart)) bodyPath
+  names <- H.readRegular 0x400000 symbolsPath >>= checked . F.parseSymbols
+  let symbol = checked . F.lookupSymbol names
+      address name = F.symbolAddress <$> symbol name
+  first <- address "__fixed_body_start"
+  end <- address "__fixed_body_end"
+  bssFirst <- address "__fixed_bss_start"
+  bssEnd <- address "__fixed_bss_end"
+  entry <- address "xm1_root_task"
+  callback <- symbol "root_periodic_callback"
+  tokenAddress <- address "root_periodic_context"
+  registrationEntry <- address "xm1_app_register_callback"
+  receipt <- symbol "XM1_ROOT_BOUNDARY"
+  let receiptAddress = F.symbolAddress receipt
+      receiptBytes = Boundary.receiptBytes
+  H.ensure (entry == bodyStart && entry == first && B.take 4 body == atOffset parent entry 4)
+    "Root boundary changed the Root entry or save mask"
+  H.ensure (F.symbolAddress callback == 0x69cc18 && F.symbolSize callback == 0
+    && tokenAddress == 0x96ca4c && registrationEntry == 0x725424
+    && all (isLeft . F.lookupSymbol names) ["xm1_root_callback_witness", "XM1_ROOT_MILESTONES", "XM1_TRACE"])
+    "Root boundary does not link the retained callback ABI"
+  H.ensure (receiptAddress > entry && receiptAddress `mod` 32 == 0
+    && F.symbolSize receipt == fromIntegral receiptBytes
+    && toInteger receiptAddress + toInteger receiptBytes == toInteger end
+    && bssFirst == end && bssEnd == end
+    && atOffset body (receiptAddress - first) receiptBytes == Boundary.initialReceipt)
+    "Root boundary does not end in its aligned, file-backed Empty receipt"
+  let build = R.crc32 (atOffset parent (base + 16) 4 <> body)
+  H.ensure (build /= U.word32At (atOffset parent base 32) 16) "Root boundary build ID matches its parent"
+  bank <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss bssFirst bssEnd) body)
+  let spanBytes = max oldBytes (B.length bank)
+      previous = atOffset parent base spanBytes
+      replacement = bank <> B.replicate (spanBytes - B.length bank) 0
+  H.ensure (U.word32At previous 8 == fromIntegral oldBytes && B.all (== 0) (B.drop oldBytes previous))
+    "Root boundary bank extension is not unused parent fill"
+  boot <- composeChanges parent [(base, previous, replacement)]
+  _ <- checked (Charger.prove boot)
+  writeColdStage bootPath sys boot [("root-boundary-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest
+    , "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sysDigest, "body_sha256" .= sha body
+    , "bank_base" .= base, "bank_bytes" .= B.length bank, "changed_extent_bytes" .= spanBytes, "build_id" .= build
+    , "entry" .= entry, "callback_entry" .= F.symbolAddress callback
+    , "record_address" .= receiptAddress, "record_uncached" .= (receiptAddress + 0x40000000)
+    , "record_bytes" .= receiptBytes, "initial_record_sha256" .= sha Boundary.initialReceipt
+    ])]
 
 stageResidentLoaders :: App.LinkedImage -> App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes image5Symbols))
@@ -4420,6 +4478,8 @@ main = getArgs >>= \args -> case args of
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
+  ["root-boundary", body, symbols, parentBoot, parentSys] -> stageBoundary body symbols parentBoot parentSys
+  "root-boundary" : _ -> H.failH "usage: stage-root-telemetry root-boundary BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
   "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
   "root-task1" : rest -> stageTask1 StockInitializers rest
   "root-startup" : rest -> stageStartup WithoutReceipt rest
@@ -4446,6 +4506,7 @@ main = getArgs >>= \args -> case args of
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
     stageWith _ _ = H.failH (unlines
       ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+      ,"       stage-root-telemetry root-boundary BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"

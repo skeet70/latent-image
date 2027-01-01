@@ -9,6 +9,7 @@ import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Int (Int32)
 import Data.Word (Word16, Word32)
 import qualified FujiAF.Host as H
+import qualified Replacement.RootTask.BoundaryReceipt as Boundary
 import qualified Replacement.Trace.Layout as T
 import System.Environment (getArgs)
 import Task60Publication (Copies(..), decodeColdTask60, decodePostedTask60)
@@ -271,6 +272,11 @@ main = getArgs >>= \args -> case args of
     bytes <- H.readRegular 64 capture
     result <- either (H.failH . show) pure (decodeStartupReceipt bytes)
     L.putStrLn (encode result)
+  ["boundary", low, high] -> do
+    lo <- H.readRegular Boundary.receiptBytes low
+    hi <- H.readRegular Boundary.receiptBytes high
+    result <- either (H.failH . show) pure (Boundary.decodeBoundary lo hi)
+    L.putStrLn (encode (Boundary.receiptValue result))
   ["milestones", capture] -> do
     bytes <- H.readRegular 64 capture
     result <- either (H.failH . show) pure (decodeMilestones bytes)
@@ -286,4 +292,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
