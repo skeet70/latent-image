@@ -59,3 +59,4 @@ entry exposure_phase
 entry free_frames
 entry free_when_done
 entry next_exposure
+entry new_picture

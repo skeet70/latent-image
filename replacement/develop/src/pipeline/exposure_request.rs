@@ -1,6 +1,7 @@
 //! What development gives the sensor's side for one exposure: a raw frame, a still buffer, the settings and where the record goes.
 
 use super::frame_buffers::{Entry, Shutter, KEEPS_ORDER};
+use super::new_picture::new_picture;
 use super::notices::Notice;
 use super::picture_order_stock::{mark_reached, picture_record};
 use super::pictures::{begun, count, current, first_of_kind, kind_of_exposure, numbered, wanted, Bracket, Class, Picture, Step, DARK_FRAME, MODE, MODE_FAST_SERIES, SERVICE};
@@ -50,7 +51,6 @@ const TIME: u32 = 0x5fec_35c0;
 const STEPS: Address32 = Address32(0x00e7_f9ec);
 
 unsafe extern "C" {
-    fn xm1_pictures_prepare_exposure(class: Class);
     fn xm1_pictures_stop_faces(picture: u32);
     fn xm1_pictures_exposure_settings(state: Address32, first: Entry, second: Entry, settings: Address32, parameters: Address32);
     fn xm1_pictures_exposure_time_block(exposure: u32) -> Address32;
@@ -257,7 +257,7 @@ impl Picture {
             last.reached(35).then_some(())?;
             last.move_on(Step::RoomForMore);
         }
-        unsafe { xm1_pictures_prepare_exposure(class) };
+        new_picture(class);
         request_exposure(class, Shutter::Open);
         if let Some(current) = current() {
             current.move_on(Step::ExposureRequested);

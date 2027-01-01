@@ -27,6 +27,7 @@ pub(super) enum Notice {
     ExposureOver = 0x107,
     Exposed = 0x108,
     SeriesExposureRequested = 0x10b,
+    SeriesFilled = 0x113,
     SmallImageBegins = 0x114,
     SmallImageEnds = 0x115,
     CompositionBegins = 0x116,

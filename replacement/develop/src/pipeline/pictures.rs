@@ -25,8 +25,8 @@ pub(super) const TAKEN: u32 = 1;
 /// Set while a service program takes the picture.
 pub(super) const SERVICE: [Address32; 2] = [Address32(0x0157_dd34), Address32(0x0157_dd35)];
 const EXPOSURES_WANTED: Address32 = Address32(0x0158_1f60);
-const EXPOSURES_BEGUN: Address32 = Address32(0x0159_67c4);
-const EXPOSURES_LEFT: [Address32; 3] = [Address32(0x0158_1f64), Address32(0x0158_1f68), Address32(0x0158_1f6c)];
+pub(super) const EXPOSURES_BEGUN: Address32 = Address32(0x0159_67c4);
+pub(super) const EXPOSURES_LEFT: [Address32; 3] = [Address32(0x0158_1f64), Address32(0x0158_1f68), Address32(0x0158_1f6c)];
 const ENDS_WITH_LEFT: Address32 = Address32(0x0159_67b7);
 
 pub(super) const DRIVE: u32 = 0x4a8;
@@ -36,10 +36,10 @@ const FLASH: u32 = 0x4e8;
 pub(super) const FACE_DETECTION: u32 = 0x5a0;
 const FACE_MARKS: u32 = 0x5c4;
 pub(super) const DARK_FRAME: u32 = 0x640;
-const ORIGIN: u32 = 0x710;
-const FRAME: u32 = 0x1680;
-const FRAMES: u32 = 0x1682;
-const NOT_SAVED: u32 = 0x27ac;
+pub(super) const ORIGIN: u32 = 0x710;
+pub(super) const FRAME: u32 = 0x1680;
+pub(super) const FRAMES: u32 = 0x1682;
+pub(super) const NOT_SAVED: u32 = 0x27ac;
 pub(super) const SERIES: u32 = 0x2fa0;
 pub(super) const BASE_FRAME: u32 = 0x2fb8;
 const PLAN: u32 = 0x3098;
@@ -89,11 +89,32 @@ pub(super) enum Bracket {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
 pub(super) struct Picture(pub(super) u32);
 
 fn place(at: u32) -> (u32, u32) {
     let entry = PLACES.offset(ByteOffset(at.wrapping_mul(PLACE_BYTES)));
     unsafe { (entry.word(), entry.offset(ByteOffset(4)).word()) }
+}
+
+pub(super) const PICTURES_HELD: u32 = PICTURES as u32;
+/// Before all others. Not when it is under way already or no place is free.
+pub(super) fn insert_first(picture: Picture, kind: u32) {
+    let full = place(PICTURES_HELD - 1).0 != NOBODY;
+    if full || picture.is_under_way() {
+        return;
+    }
+    let write = |at: u32, (picture, kind): (u32, u32)| {
+        let entry = PLACES.offset(ByteOffset(at * PLACE_BYTES));
+        unsafe {
+            entry.write_word(picture);
+            entry.offset(ByteOffset(4)).write_word(kind);
+        }
+    };
+    for at in (1..PICTURES_HELD).rev() {
+        write(at, place(at - 1));
+    }
+    write(0, (picture.0, kind));
 }
 
 fn places() -> impl Iterator<Item = (u32, u32)> {

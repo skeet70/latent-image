@@ -16,6 +16,8 @@ struct Kept([u32; 3]);
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Pool {
+    /// Of a picture that has no state yet.
+    Early = 0,
     RequestBlock = 7,
     RawFrames = 20,
     StillWork = 22,
@@ -310,6 +312,10 @@ impl Picture {
     pub(super) fn take_request_block(self) {
         unsafe { xm1_pictures_pool_take(self.holder(), Pool::RequestBlock, Use::Work, 1) };
     }
+}
+
+pub(super) fn take_early_block(holder: Address32) {
+    unsafe { xm1_pictures_pool_take(holder, Pool::Early, Use::Work, 1) };
 }
 
 impl Shutter {

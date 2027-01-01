@@ -43,6 +43,7 @@ mod exposure_request;
 mod frame_arrival;
 mod frame_buffers;
 mod messages;
+mod new_picture;
 mod notices;
 mod steps;
 mod preparation;

@@ -15,6 +15,7 @@ mod media_permit;
 mod media_permit_stock;
 #[path = "src/lib.rs"]
 mod develop;
+mod picture_conditions;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }

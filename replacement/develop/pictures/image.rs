@@ -19,6 +19,8 @@ mod frame_buffers;
 mod messages;
 #[path = "../src/pipeline/steps.rs"]
 mod steps;
+#[path = "../src/pipeline/new_picture.rs"]
+mod new_picture;
 #[path = "../src/pipeline/notices.rs"]
 mod notices;
 #[allow(dead_code)]

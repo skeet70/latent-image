@@ -358,6 +358,7 @@
 0x00e7cd80	xm1_pictures_small_image_ready
 0x00e7ce9c	xm1_pictures_composition_allows
 0x00e7d6f0	xm1_pictures_frame_arrived
+0x00e80e84	xm1_pictures_new_picture
 0x00e83dc0	xm1_pictures_next_exposure
 0x00e843d4	xm1_pictures_begin_event
 0x00e85378	xm1_pipeline_image_order_picture
