@@ -192,6 +192,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/live_view:image` | live_view | Not in a frozen image. A trial of block C. |
 | `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:balance-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:evaluation-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
@@ -924,6 +925,19 @@ Classification: `linked`. [Declarations](lens_transport/shims.json).
 | retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) | trampoline into retained stock | stock RTOS task, queue and IRQ services | no | the RTOS platform owns those services | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) |
 | `Callbacks` C-ABI struct and callback registration in `src/abi.rs` | callback registry for guest words | stock callers that pass function pointers and context words | no | callers use the typed completion sink | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. `Callbacks` C-ABI struct and callback registration in `src/abi.rs` |
 | `lens_actor_request`, `lens_actor_wake`, `lens_actor_timer`, `lens_actor_device_callback` and the fixed stock addresses in `src/actor_abi.rs`, built only with feature `native-actor` and placed by `native/actor.ld` | stock-ABI export | the native comparison harness, not stock firmware | no | the actor is compared with stock through its owned interface in a linked image | required | unestablished | `//replacement/lens_transport:actor` (Export, 4 symbols, 0 definite references) |
+
+## live_view
+
+Live view, half press and shot of task 48 behind branches at their stock entries.
+
+Classification: `reference-only`. [Declarations](live_view/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Twenty-three branches at stock's entries: message handlers and interrupt callbacks | stock-ABI export | task 48's message tables; stock's restart calls the readout's start through this unit | no | task 48's message tables are owned | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`. |
+| The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
+| Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
+| Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
 
 ## loader_orchestration
 

@@ -4025,6 +4025,14 @@
       "reason": "Not in a frozen image. For the fourth composition."
     },
     {
+      "id": "//replacement/live_view:image",
+      "units": [
+        "live_view"
+      ],
+      "contract": "replacement/live_view/image.ld",
+      "reason": "Not in a frozen image. A trial of block C."
+    },
+    {
       "id": "//replacement/frame_measurement:measurement-image",
       "units": [
         "frame_measurement"

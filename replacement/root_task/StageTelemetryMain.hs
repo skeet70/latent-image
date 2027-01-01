@@ -3538,6 +3538,16 @@ stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twi
   H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
   stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
 
+-- | The steady live view over an image whose closed requests are trapped.
+stageColdLiveView :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdLiveView image5Path elfPath bootPath sysPath twinPath = do
+  image5 <- canonicalImage5 image5Path
+  input <- H.readRegular 0x1000000 elfPath
+  placed <- checked (E.parseElf input >>= InPlace.liveViewPlaced image5)
+  receipts <- map fst <$> parentLineage (takeDirectory bootPath)
+  H.ensure (any ("cold-closed-requests-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the closed requests"
+  stageInPlace "cold-live-view-sd.json" (("elf_sha256" .= sha input) : placedFields placed) (InPlace.placeOver placed) bootPath sysPath twinPath
+
 -- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
 stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
   -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
@@ -4593,6 +4603,7 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldCaptureFloor image5 elf root parentBoot parentSys twin
   ["cold-frame-measurement", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldFrameMeasurement image5 elf root parentBoot parentSys twin
+  ["cold-live-view", image5, elf, parentBoot, parentSys, twin] -> stageColdLiveView image5 elf parentBoot parentSys twin
   ["cold-frame-evaluation", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldFrameEvaluation image5 elf root parentBoot parentSys twin
   ["cold-frame-balance", image5, elf, root, parentBoot, parentSys, twin] ->
