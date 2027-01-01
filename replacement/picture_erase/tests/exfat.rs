@@ -341,6 +341,7 @@ fn clusters_that_are_not_the_pictures_own_are_not_given_back() {
     let cases: Vec<(&str, Item, Box<dyn Fn(&mut Disk)>, Damage)> = vec![
         ("a file without a chain that runs into it", item(TARGET, &[60, 61], false), Box::new(beside(item("DSCF0009.JPG", &[58, 59, 60], false))), Damage::Shared),
         ("a file with a chain that starts in it", item(TARGET, &[60, 61], false), Box::new(beside(item("DSCF0009.JPG", &[61, 62], true))), Damage::Shared),
+        ("a file with a chain that runs into it", item(TARGET, &[60, 61], false), Box::new(beside(item("DSCF0009.JPG", &[58, 59, 60], true))), Damage::Shared),
         ("its folder", item(TARGET, &[9], false), Box::new(|_| ()), Damage::Shared),
         ("the bitmap", item(TARGET, &[60, 3], true), Box::new(|_| ()), Damage::Shared),
         ("the root", item(TARGET, &[ROOT], false), Box::new(|_| ()), Damage::Shared),
@@ -385,6 +386,32 @@ fn a_damaged_entry_set_stops_only_the_erase_of_what_it_owns() {
 }
 
 #[test]
+fn another_file_with_a_broken_chain_or_a_wrong_length_stops_no_erase() {
+    let breaks: [fn(&mut Disk); 4] = [
+        |disk| set_link(disk, 31, u32::MAX),
+        |disk| set_link(disk, 31, 0),
+        |disk| put(disk, FOLDER_END, &Item { size: 1 << 40, ..item("DSCF0009.JPG", &[70], true) }),
+        |disk| put(disk, FOLDER_END, &Item { size: 1 << 40, ..item("DSCF0009.JPG", &[70], false) }),
+    ];
+    for (number, damage) in breaks.into_iter().enumerate() {
+        let mut disk = card(0, item(TARGET, &[60, 61], true));
+        damage(&mut disk);
+        assert_eq!(erase(&mut disk, None), Ok(Space::Returned), "{number}");
+        assert!([30, 31, 200, 32].iter().all(|cluster| used(&disk, *cluster)), "{number}");
+    }
+}
+
+#[test]
+fn a_chain_that_reads_differently_after_the_name_is_gone_frees_no_other_file() {
+    let mut disk = card(0, item(TARGET, &[60, 61], true));
+    let place = link_at(&disk, 60);
+    // Cluster 32 ends the first picture.
+    let result = erase(&mut disk, Some(Fault::Turned { at: 0, places: [place; 2], value: [32, 0] }));
+    assert_eq!(result, Ok(Space::Kept));
+    assert!(used(&disk, 32) && used(&disk, 60));
+}
+
+#[test]
 fn a_list_starts_only_on_a_card_without_crossed_files() {
     let clean = card(0, item(TARGET, &[60, 61, 62], true));
     assert_eq!(is_uncrossed(&mut clean.clone()), Ok(()));
@@ -415,6 +442,9 @@ fn what_may_not_go_is_refused_as_on_fat() {
     let mut pair = card(0, item(TARGET, &[60], false));
     put(&mut pair, FOLDER_END, &item("DSCF0002.RAF", &[61], false));
     assert_eq!(Session::new(&mut pair).identify(&mut pair, TARGET).err(), Some(Refusal::Pair));
+    let mut without_dot = card(0, item(TARGET, &[60], false));
+    put(&mut without_dot, FOLDER_END, &item("DSCF0002RAF", &[61], false));
+    assert_eq!(Session::new(&mut without_dot).identify(&mut without_dot, TARGET).err(), None);
     let mut twice = card(0, item(TARGET, &[60], false));
     put(&mut twice, FOLDER_END, &item(TARGET, &[61], false));
     assert_eq!(Session::new(&mut twice).identify(&mut twice, TARGET).err(), Some(Refusal::Damaged(Damage::Folder)));

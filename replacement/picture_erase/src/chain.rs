@@ -174,7 +174,7 @@ pub fn uncrossed(io: &mut impl SectorIo, layout: &Layout, memory: &mut [u8], wor
         return Err(CardFault::Unsupported);
     }
     let mut marks = Marks::new(memory, layout).ok_or(CardFault::Memory)?;
-    if EXFAT && layout.kind == FatKind::ExFat { exfat::uncrossed(io, layout, &mut marks, &mut workspace.tables) } else { single_entries(io, layout, &mut marks, &mut workspace.page) }
+    if EXFAT && layout.kind == FatKind::ExFat { exfat::uncrossed(io, layout, &mut marks, &mut workspace.tables, &mut workspace.folders) } else { single_entries(io, layout, &mut marks, &mut workspace.page) }
 }
 
 #[inline(never)]

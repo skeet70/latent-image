@@ -3,7 +3,7 @@
 use crate::chain::{check, clusters_of, first_cluster, head_digest, meets, start, CardFault, Damage, Fault, Marks, ATTRIBUTES, FOLDER, LONG_NAME};
 use crate::exfat;
 use crate::filesystem_catalog::{Cursor, Entry, EntryLocation, FileSize, EXFAT};
-use crate::filesystem_exfat_save::{Extent, Run};
+use crate::filesystem_exfat_save::{Extent, OpenFolders, Run};
 use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
@@ -107,6 +107,7 @@ pub struct Workspace {
     /// Where exFAT's entry sets are read.
     entry: Entry,
     pub(crate) tables: TablePages,
+    pub(crate) folders: OpenFolders,
     pub(crate) compared: Compared,
     old: Page,
     pub(crate) page: Page,
@@ -115,7 +116,7 @@ pub struct Workspace {
 }
 impl Workspace {
     pub const fn new() -> Self {
-        Self { found: Found::new(), other: Found::new(), entry: Entry::EMPTY, tables: TablePages::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH], runs: [Run { first: Cluster(0), count: 0 }; STRETCH] }
+        Self { found: Found::new(), other: Found::new(), entry: Entry::EMPTY, tables: TablePages::new(), folders: OpenFolders::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH], runs: [Run { first: Cluster(0), count: 0 }; STRETCH] }
     }
 }
 
@@ -331,17 +332,17 @@ pub fn identify(io: &mut impl Card, volume: &Volume<'_>, name: PictureName, part
     Ok(describe(io, volume, name, found, page)?)
 }
 
-/// Whether the chain is whole, once everything allows the erase. Writes nothing.
-fn examine(
+/// The chain's clusters if it is whole, once everything allows the erase. Writes nothing.
+fn examine<'a>(
     card: &mut impl Card,
     volume: &Volume<'_>,
     conditions: Conditions,
     picture: &PictureIdentity,
     partner: Partner,
     damaged: DamagedChain,
-    marks: &mut [u8],
+    marks: &'a mut [u8],
     workspace: &mut Workspace,
-) -> Result<bool, Refusal> {
+) -> Result<Option<Marks<'a>>, Refusal> {
     let layout = volume.layout;
     admit(card, volume, conditions, picture)?;
     let place = locate(card, layout, &picture.name, workspace)?.ok_or(Refusal::PictureChanged)?;
@@ -352,9 +353,9 @@ fn examine(
     may_go(card, layout, entries_of(place.folder), &picture.name, partner, workspace)?;
     let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
     match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
-        Ok(()) => Ok(true),
-        Err(Fault::Damaged(_)) if damaged == DamagedChain::EraseNameOnly => Ok(false),
-        Err(Fault::Read) if cfg!(picture_erase_control_read_error_is_damage) => Ok(false),
+        Ok(()) => Ok(Some(marks)),
+        Err(Fault::Damaged(_)) if damaged == DamagedChain::EraseNameOnly => Ok(None),
+        Err(Fault::Read) if cfg!(picture_erase_control_read_error_is_damage) => Ok(None),
         Err(fault) => Err(fault.into()),
     }
 }
@@ -383,6 +384,9 @@ pub fn erase_shown<C: Card>(
         let erased = erase_picture(card, volume, conditions, shown, Partner::Refuse, damaged, marks, workspace);
         return Outcome { answer: erased.map_or_else(Answer::from, Answer::from), returned: erased.map_or(0, |space| returned(shown, space)) };
     };
+    if shown.name.with_partner() != Some(other.name) {
+        return Outcome { answer: Failure::Refused(Refusal::PictureChanged).into(), returned: 0 };
+    }
     let (first, second) = if other.name.is_raw() { (other, shown) } else { (shown, other) };
     if let Err(refusal) = examine(card, volume, conditions, second, Partner::Goes, damaged, marks, workspace) {
         return Outcome { answer: Failure::Refused(refusal).into(), returned: 0 };
@@ -416,9 +420,9 @@ pub fn erase_picture<C: Card>(
     workspace: &mut Workspace,
 ) -> Result<Space, Failure> {
     let layout = volume.layout;
-    let whole = examine(card, volume, conditions, picture, partner, damaged, marks, workspace)?;
+    let owned = examine(card, volume, conditions, picture, partner, damaged, marks, workspace)?;
     let insertions = picture.card;
-    if whole {
+    if owned.is_some() {
         let Workspace { compared, page, .. } = &mut *workspace;
         forget_free_count(card, layout, insertions, compared, page).map_err(|fault| match fault {
             CountFault::Read => Failure::Refused(Refusal::Read),
@@ -427,8 +431,8 @@ pub fn erase_picture<C: Card>(
             CountFault::Damaged => Failure::CountDamaged,
         })?;
     }
-    if cfg!(picture_erase_control_chain_first) {
-        free_space(card, layout, picture, insertions, workspace);
+    if let (true, Some(marks)) = (cfg!(picture_erase_control_chain_first), &owned) {
+        free_space(card, layout, picture, insertions, marks, workspace);
     }
     let name = erase_name(card, layout, insertions, workspace)?;
     if name == Name::Unconfirmed && !cfg!(picture_erase_control_unconfirmed_name_frees) {
@@ -439,10 +443,8 @@ pub fn erase_picture<C: Card>(
         Holds::Other => return Ok(close(card, Cause::Folder)),
         Holds::Old | Holds::NewUnconfirmed | Holds::Gone => return Ok(Space::Kept),
     }
-    if !whole {
-        return Ok(Space::KeptDamaged);
-    }
-    Ok(free_space(card, layout, picture, insertions, workspace))
+    let Some(marks) = owned else { return Ok(Space::KeptDamaged) };
+    Ok(free_space(card, layout, picture, insertions, &marks, workspace))
 }
 
 fn close(card: &mut impl Card, cause: Cause) -> Space {
@@ -587,19 +589,22 @@ fn write_names(card: &mut impl Card, layout: &Layout, sector: Sector, entries: u
     permitted.holds(page)
 }
 
-fn free_space(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, insertions: Insertions, workspace: &mut Workspace) -> Space {
-    if is_exfat(layout) { exfat::free(card, layout, insertions, workspace) } else { free_chain(card, layout, picture, insertions, workspace) }
+fn free_space(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, insertions: Insertions, marks: &Marks<'_>, workspace: &mut Workspace) -> Space {
+    if is_exfat(layout) { exfat::free(card, layout, insertions, marks, workspace) } else { free_chain(card, layout, picture, insertions, marks, workspace) }
 }
 
 /// Frees the chain from its start, one unbroken stretch within a table sector at a time, so that a cut leaves the rest of
-/// it whole: a cluster still taken never leads to a free one that a new file could take.
-fn free_chain(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, insertions: Insertions, workspace: &mut Workspace) -> Space {
+/// it whole: a cluster still taken never leads to a free one that a new file could take. Stops at a cluster without a mark.
+fn free_chain(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, insertions: Insertions, marks: &Marks<'_>, workspace: &mut Workspace) -> Space {
     let mut left = clusters_of(layout, picture.size);
     let mut cluster = picture.first;
     while left > 0 {
         let Some(sector) = table_sector(layout, cluster) else { return Space::Kept };
         let mut count = 0;
         while count < STRETCH && left > 0 && (count == 0 || sector.alone() && table_sector(layout, cluster) == Some(sector)) {
+            if !marks.has(cluster) {
+                return Space::Kept;
+            }
             let Ok(next) = entry_in_both(card, layout, cluster, &mut workspace.tables) else { return Space::Kept };
             workspace.edits[count] = TableEdit { cluster, from: next, value: 0 };
             cluster = Cluster(next);
