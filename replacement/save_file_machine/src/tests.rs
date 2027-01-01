@@ -1,4 +1,4 @@
-use crate::machine::{self, Extension, Fault, Guest, Message, OpenMode, Request, Task, Worker, EXTENSIONS, PENDING, RECORD, SAVED_PATH};
+use crate::machine::{self, Extension, Fault, Guest, Message, OpenMode, Refusal, Request, Task, Worker, EXTENSIONS, PENDING, RECORD, SAVED_PATH};
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -10,6 +10,7 @@ enum Call {
     Report(Fault),
     PrepareName(u32, Option<[u8; 4]>),
     NumberTaken(String),
+    FolderTaken(String),
     PrefixMode(u32),
     Complete(u32, i32),
     Run(u32),
@@ -27,6 +28,7 @@ struct Sim {
     calls: Vec<Call>,
     taken: u32,
     naming_status: u32,
+    new_folder: bool,
 }
 
 impl Sim {
@@ -91,9 +93,12 @@ impl Guest for Sim {
         }
         self.naming_status
     }
-    fn number_taken(&mut self, name: u32) {
-        self.calls.push(Call::NumberTaken(self.text(name)));
+    fn number_taken(&mut self, name: u32, refusal: Refusal) -> bool {
+        let folder = refusal == Refusal::Folder;
+        let text = self.text(name);
+        self.calls.push(if folder { Call::FolderTaken(text) } else { Call::NumberTaken(text) });
         self.taken += 1;
+        !(folder && self.new_folder)
     }
     fn set_prefix_mode(&mut self, mode: u32) {
         self.calls.push(Call::PrefixMode(mode));
@@ -238,6 +243,29 @@ fn a_taken_name_opens_the_next_number_with_the_same_extension() {
     assert_eq!(sim.calls.last(), Some(&Call::Request(Request::Open { name, mode: OpenMode::Create })));
     assert_eq!(sim.text(name), "L:\\DCIM\\100_FUJI\\DSCF0002.RAF");
     assert_eq!(sim.r8(SAVED_PATH), 0);
+}
+
+#[test]
+fn a_refused_folder_opens_the_next_name_behind_it() {
+    let mut sim = Sim::started(0);
+    machine::open(&mut sim, Task(RECORD));
+    sim.calls.clear();
+    sim.w32(MESSAGE + 4, 16);
+    machine::opened(&mut sim, Task(RECORD));
+    assert_eq!(sim.calls.first(), Some(&Call::FolderTaken("L:\\DCIM\\100_FUJI\\DSCF0001.JPG".into())));
+    assert_eq!(sim.calls.last(), Some(&Call::Request(Request::Open { name: DESCRIPTOR + 0x8c, mode: OpenMode::Create })));
+}
+
+#[test]
+fn a_new_folder_that_is_refused_too_fails_the_open() {
+    let mut sim = Sim::started(0);
+    machine::open(&mut sim, Task(RECORD));
+    sim.new_folder = true;
+    sim.calls.clear();
+    sim.w32(MESSAGE + 4, 16);
+    machine::opened(&mut sim, Task(RECORD));
+    assert!(!sim.calls.iter().any(|call| matches!(call, Call::Request(_))));
+    assert_eq!(sim.calls.last(), Some(&Call::Complete(COMPLETION, -1)));
 }
 
 #[test]

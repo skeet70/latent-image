@@ -27,11 +27,13 @@ const EXPECTED: ByteOffset = ByteOffset(0x30c);
 const REACHED: ByteOffset = ByteOffset(0x328);
 const WAITING: ByteOffset = ByteOffset(0x344);
 const EVENT_WORDS: u32 = 7;
+/// 217 events in all.
+const LAST_WORD: u32 = (1 << 25) - 1;
 const WORD: u32 = 4;
 
 /// How many files the picture has begun to save and how many it has ended.
-const FILES_BEGUN: ByteOffset = ByteOffset(0x3a8);
-const FILES_ENDED: ByteOffset = ByteOffset(0x3a9);
+pub(super) const FILES_BEGUN: ByteOffset = ByteOffset(0x3a8);
+pub(super) const FILES_ENDED: ByteOffset = ByteOffset(0x3a9);
 /// The operations that save the JPEG, the second JPEG and the RAF, by their starts.
 const SAVES: [Event; 3] = [Event(62), Event(64), Event(66)];
 
@@ -59,6 +61,34 @@ pub(super) fn picture_record(picture: u32) -> Address32 {
 pub(super) unsafe fn holds_condition(picture: u32, condition: u32) -> bool {
     let word = picture_record(picture).offset(CONDITIONS).offset(ByteOffset(condition / 32 * 4));
     unsafe { word.word() & 1 << (condition % 32) != 0 }
+}
+
+pub(super) unsafe fn reached_event(picture: u32, event: u32) -> bool {
+    let word = picture_record(picture).offset(REACHED).offset(ByteOffset(event / 32 * 4));
+    unsafe { word.word() & 1 << (event % 32) != 0 }
+}
+
+/// Something it expects has not come.
+pub(super) fn expects_more(picture: u32) -> bool {
+    let word = |set: ByteOffset, at: u32| unsafe { picture_record(picture).offset(set).offset(ByteOffset(at * WORD)).word() };
+    (0..EVENT_WORDS).any(|at| word(EXPECTED, at) & !word(REACHED, at) & if at + 1 == EVENT_WORDS { LAST_WORD } else { u32::MAX } != 0)
+}
+
+fn put_event(picture: u32, events: ByteOffset, event: u32, set: bool) {
+    let word = picture_record(picture).offset(events).offset(ByteOffset(event / 32 * 4));
+    let bit = 1 << (event % 32);
+    with_critical(|| unsafe { word.write_word(if set { word.word() | bit } else { word.word() & !bit }) });
+}
+pub(super) fn mark_reached(picture: u32, event: u32) {
+    put_event(picture, REACHED, event, true);
+}
+/// It has begun, and waits no more.
+pub(super) fn settle(picture: u32, event: u32) {
+    mark_reached(picture, event);
+    put_event(picture, WAITING, event, false);
+}
+pub(super) fn postpone(picture: u32, event: u32) {
+    put_event(picture, WAITING, event, true);
 }
 
 /// The event of each message: code, kind, operation, event, action.

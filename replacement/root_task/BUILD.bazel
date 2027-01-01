@@ -151,6 +151,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":kernel-numbers",
+        ":picture-units",
         ":address-names",
         ":place-words",
         ":ui-units",
@@ -487,6 +488,22 @@ haskell_test(
     main_file = "KernelNumbersTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":kernel-numbers", ":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "picture-units",
+    srcs = ["Replacement/RootTask/PictureUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
 )
 
 haskell_library(
