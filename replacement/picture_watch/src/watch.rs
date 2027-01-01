@@ -72,8 +72,6 @@ pub trait Task {
     fn mode(&mut self) -> Mode;
     fn next_name(&mut self) -> NextName;
     fn next_shot(&mut self) -> NextShot;
-    /// Whether the switch-off has begun.
-    fn switching_off(&mut self) -> bool;
     /// Whether a full press has to wait for `next_shot` until the half press has ended.
     fn half_press_measures(&mut self) -> bool;
     fn shutter(&mut self) -> ShutterWord;
@@ -102,7 +100,7 @@ pub enum Verdict {
 
 /// A full press that came before the half press had ended, and what the interface sent after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Hold { None, Until(Tick), Ended, Overdue }
+enum Hold { None, Until(Tick), Overdue }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -211,9 +209,9 @@ impl Watch {
         self.give_up(now, task);
         if let Some(closing) = &mut self.closing { closing.advance(now, task); }
         task.show_busy(self.sequence.admits() == Err(Refusal::Busy));
-        let not_begun = self.pressed.is_some() || matches!(self.hold, Hold::Until(_) | Hold::Ended);
+        let not_begun = self.pressed.is_some() || matches!(self.hold, Hold::Until(_));
         task.show_unsaved(self.sequence.unsaved() + not_begun as u32);
-        let held = match self.hold { Hold::Until(until) => Some(until), Hold::None | Hold::Ended | Hold::Overdue => None };
+        let held = match self.hold { Hold::Until(until) => Some(until), Hold::None | Hold::Overdue => None };
         match self.sequence.deadline().or_else(|| self.closing.as_ref()?.deadline()).into_iter().chain(held).min_by_key(|due| due.left(now)) {
             Some(due) => Wait::For(due.left(now)),
             None => Wait::Forever,
@@ -228,7 +226,7 @@ impl Watch {
         if let (Hold::Until(until), None) = (self.hold, &self.closing) {
             let measured = self.open.0[HALF_PRESS].is_none();
             if !measured && until.left(now) > 0 { return None; }
-            self.hold = if measured { Hold::Ended } else { Hold::Overdue };
+            self.hold = if measured { Hold::None } else { Hold::Overdue };
         }
         self.kept.pop()
     }
@@ -246,9 +244,8 @@ impl Watch {
         if self.closing.is_some() { return self.answer_alone(meaning, task); }
         if matches!(self.hold, Hold::Until(_)) && message.is_request() { return self.keep(message); }
         if let Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) = meaning {
-            let hold = core::mem::replace(&mut self.hold, Hold::None);
-            if hold == Hold::Overdue || hold == Hold::None && task.switching_off() { return self.refuse(id, task); }
-            if hold == Hold::None && self.kept.is_empty() && press == Press::Single && self.sequence.admits().is_ok() && self.open.0[HALF_PRESS].is_some() && task.half_press_measures() {
+            if core::mem::replace(&mut self.hold, Hold::None) == Hold::Overdue { return self.refuse(id, task); }
+            if self.kept.is_empty() && press == Press::Single && self.sequence.admits().is_ok() && self.open.0[HALF_PRESS].is_some() && task.half_press_measures() {
                 self.hold = Hold::Until(task.now().after(self.half_press));
                 return self.keep(message);
             }

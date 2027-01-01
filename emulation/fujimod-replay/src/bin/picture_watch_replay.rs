@@ -41,10 +41,9 @@ const SEND_NOTICE: u32 = 0x72b680;
 const NEXT_NAME: u32 = 0xf08f00;
 const TICK: u32 = 0xc0800;
 const SHUTTER: u32 = 0xb20fc0;
+const INTERFACE: u32 = 1;
 /// Root's answer to the half press. 1: it takes the picture.
 const NEXT_SHOT: u32 = 0xbf19a8;
-/// The interface's screen state. 13: the switch-off has begun.
-const SCREEN_STATE: u32 = 0x9500ec;
 const STATES: u32 = 0x1545850;
 const LENS_MOVES: [u32; 2] = [0x942b90, 0x942b94];
 const CURRENT_TASK: u32 = 0x723cb8;
@@ -92,7 +91,6 @@ enum Step {
     /// Stock calls its notice function from another task.
     NoticeFrom(u32, u16, u32),
     NextShot(u32),
-    Screen(u32),
     ReadRestart,
     ReadBusy,
     ReadUnsaved,
@@ -118,13 +116,15 @@ unsafe fn parts<'a>(data: *mut c_void) -> (&'a dyn Cpu, &'a mut State) {
 }
 fn fail(cpu: &dyn Cpu, state: &mut State, what: String) { state.failure.get_or_insert(what); let _ = cpu.stop(); }
 
+/// A message's first word: its code, the sender and this task.
+fn header(code: u16) -> u32 { u32::from(code) | QUEUE << 24 | if code & 0xff00 == 0x200 { INTERFACE << 16 } else { 0 } }
 fn receive(cpu: &dyn Cpu, state: &mut State) -> Result<()> {
     let [queue, message, timeout] = [0, 1, 2].map(|register| get(cpu, arm::CORE[register]));
     let (queue, message, timeout) = (queue?, message?, timeout?);
     if (queue, message) != (QUEUE, MESSAGE) { return Err(format!("receives from {queue:#x} into {message:#x}")); }
     state.waits.push(timeout);
     if let Some((status, code, payload)) = state.event.take() {
-        put(cpu, MESSAGE, &[u32::from(code) | QUEUE << 24, payload.len() as u32 * 4, PAYLOAD])?;
+        put(cpu, MESSAGE, &[header(code), payload.len() as u32 * 4, PAYLOAD])?;
         put(cpu, PAYLOAD, &payload)?;
         return set(cpu, arm::CORE[0], status);
     }
@@ -192,7 +192,7 @@ impl Guest {
     fn reset(&mut self, tick: u32) -> Result<()> {
         self.cpu.write_memory(u64::from(self.data.0), &self.data.1)?;
         self.state.get_mut().next_name = 1;
-        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (UNSAVED, 7), (SAVED, 0), (PICTURE_ENDED, 0), (NEXT_SHOT, 0x0123_0601), (SCREEN_STATE, 3), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
+        for (address, value) in [(TICK, tick), (SHUTTER, 0), (RESTART, 0), (LOST_DEVICES, 0), (BUSY, 7), (UNSAVED, 7), (SAVED, 0), (PICTURE_ENDED, 0), (NEXT_SHOT, 0x0123_0601), (LENS_MOVES[0], 0), (LENS_MOVES[1], 0), (SHORT_LENS_END, 0), (PICTURE_SETTINGS, SETTINGS), (SETTINGS, 34), (RECOGNITION, 0), (SCENE_FLAGS, 0x400)] { put(&*self.cpu, address, &[value])?; }
         for (machine, value) in [(20, 0), (21, 9), (77, 0), (78, 7)] { self.machine(machine, value)?; }
         Ok(())
     }
@@ -216,6 +216,7 @@ impl Guest {
         if entry == RECEIVE_CALL {
             let message = words(cpu, MESSAGE, 12)?;
             if message[2] != PAYLOAD { return Err("moves the payload".into()); }
+            if message[0] != header(message[0] as u16) { return Err(format!("names other tasks: {:#x}", message[0])); }
             let handed = Effect::Handed(get(cpu, arm::CORE[0])?, message[0] as u16, words(cpu, PAYLOAD, message[1] as usize)?);
             state.effects.push(handed);
         }
@@ -248,7 +249,6 @@ impl Guest {
             Step::NextName(answer) => self.state.get_mut().next_name = *answer,
             Step::LensMoves(moves) => put(&*self.cpu, LENS_MOVES[0], moves)?,
             Step::ShortLensEnd(word) => put(&*self.cpu, SHORT_LENS_END, &[*word])?,
-            Step::Screen(state) => put(&*self.cpu, SCREEN_STATE, &[*state])?,
             Step::NextShot(word) => put(&*self.cpu, NEXT_SHOT, &[*word])?,
             Step::Mode(number) => put(&*self.cpu, SETTINGS, &[*number])?,
             Step::Recognition(words) => put(&*self.cpu, RECOGNITION, words)?,
@@ -290,7 +290,7 @@ fn sound(step: Step) -> (Step, Vec<Effect>) {
         Step::Message(code, payload) => vec![Effect::Handed(0, *code, payload.clone())],
         Step::Status(status) => vec![Effect::Handed(*status, 0, Vec::new())],
         Step::Notice(code, number) | Step::NoticeFrom(_, code, number) => vec![Effect::Notice(u32::from(*code), *number)],
-        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::NextShot(_) | Step::Screen(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) | Step::Recognition(_) => Vec::new(),
+        Step::Wait(_) | Step::Machine(..) | Step::Shutter(_) | Step::NextName(_) | Step::NextShot(_) | Step::LostDevices(_) | Step::LensMoves(_) | Step::ShortLensEnd(_) | Step::Mode(_) | Step::Recognition(_) => Vec::new(),
         Step::LensClosed => vec![Effect::Send(3, 0x0332_139a, Vec::new())],
         Step::ReadRestart => vec![Effect::Restart(0)],
         Step::ReadBusy => vec![Effect::Busy(0)],
@@ -594,7 +594,7 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     all.push(("twelve pictures at once".into(), full));
 
     let mut by_stock = [to_live_view(PICTURE), to_live_view(0x2382)].concat();
-    by_stock.extend([Step::Notice(DONE, PICTURE), Step::Wait(FILE_LIMIT - 1)].map(sound));
+    by_stock.extend([sound(Step::Notice(DONE, PICTURE)), (Step::ReadEnded, vec![Effect::Ended(1)]), sound(Step::Wait(FILE_LIMIT - 1))]);
     by_stock.push((Step::Wait(1), vec![notice(FAILED, 0x2382)]));
     all.push(("the earlier picture ended by stock".into(), by_stock));
 
@@ -621,6 +621,36 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     shutter_later.extend(of(PICTURE, &[0x136a]));
     shutter_later.extend([(event(0x9334, PICTURE), vec![notice(FAILED, 0x2382)]), (Step::ReadRestart, vec![Effect::Restart(1)]), saved(1)]);
     all.push(("no raw frame while the file before it is open".into(), shutter_later));
+
+    let both_lost = |restart| [(Step::Wait(1), vec![notice(FAILED, PICTURE), notice(FAILED, 0x2382)]), (Step::ReadRestart, vec![Effect::Restart(restart)])];
+    let mut worse_later = to_live_view(PICTURE);
+    worse_later.extend(begin(0x2382));
+    worse_later.push(sound(Step::Wait(FILE_LIMIT - 1)));
+    worse_later.extend(both_lost(1));
+    worse_later.extend(after_the_fault(false));
+    all.push(("no file, then no raw frame of the next".into(), worse_later));
+
+    let mut stuck = to_live_view(PICTURE);
+    stuck.push(sound(Step::Wait(FILE_LIMIT - 3)));
+    stuck.extend(begin(0x2382));
+    stuck.extend(of(0x2382, &[0x1354]));
+    stuck.push(sound(Step::Wait(100)));
+    stuck.extend(of(0x2382, &[0x135d]));
+    stuck.push(sound(Step::Wait(100)));
+    stuck.extend([(event(0x13a4, 0x2382), vec![notice(FAILED, PICTURE), notice(FAILED, 0x2382)]), (Step::ReadRestart, vec![Effect::Restart(2)])]);
+    all.push(("the file's limit while the next picture is taken".into(), stuck));
+
+    let mut reused = to_live_view(PICTURE);
+    reused.extend(of(PICTURE, &[0x136a, 0xac27, 0x9334]));
+    reused.extend(begin(0x2382));
+    for code in [0x1354, 0x135d, 0x13a4] {
+        reused.extend(of(0x2382, &[code]));
+        reused.push(sound(Step::Wait(150)));
+    }
+    reused.extend(of(0x2382, &[0x136a, 0xac27, 0x9334]));
+    reused.extend([Step::Machine(20, 0), Step::Wait(100_000), Step::ReadRestart].map(sound));
+    reused.push(saved(2));
+    all.push(("the next picture's sensor at its limit".into(), reused));
 
     let mut late = open();
     late.extend(events(&[0x1354]));
@@ -683,11 +713,14 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     full_queue.push((Step::Message(0x205, vec![0x2303, 0, 0]), [vec![notice(REFUSED, PICTURE)], handed(&[release()])].concat()));
     full_queue.extend([0x2302, 0x2303].map(|number| Step::Message(0x205, vec![number, 0, 0])).map(|step| (Step::Wait(0), handed(&[step]))));
     all.push(("more requests than are held".into(), full_queue));
-    let mut off = begun();
-    off.extend([Step::Wait(100), Step::Screen(13), Step::Notice(DONE, 0x22c1)].map(sound));
-    off.extend([(Step::Wait(0), handed(&[press(PICTURE)])), (Step::Wait(0), handed(&[release()]))]);
-    off.push((press(0x2382), vec![notice(REFUSED, 0x2382)]));
-    all.push(("only a press from before the switch went to off".into(), off));
+    let mut lost_in_hold = open();
+    lost_in_hold.extend(events(&[0x1354, 0x135d, 0x13a4]));
+    lost_in_hold.extend([Step::Machine(20, 11), Step::Wait(FILE_LIMIT - 10), half(), Step::Notice(ACCEPTED, 0x22c1)].map(sound));
+    lost_in_hold.extend([held(press(0x2382)), held(release()), sound(Step::Wait(9))]);
+    lost_in_hold.push((Step::Wait(1), vec![notice(FAILED, PICTURE), notice(DONE, 0x22c1), notice(REFUSED, 0x2382), notice(ACCEPTED, 0x2301), notice(DONE, 0x2301)]));
+    lost_in_hold.extend([(Step::ReadRestart, vec![Effect::Restart(2)]), sound(Step::Wait(100_000))]);
+    lost_in_hold.extend(after_the_fault(true));
+    all.push(("a picture lost while a press is held".into(), lost_in_hold));
     let mut answers = Vec::new();
     for word in [0, 2, 3, 4, 5, 0x0100, 0xffff_ff00] {
         answers.extend([sound(Step::NextShot(word)), sound(half()), (press(PICTURE), vec![notice(REFUSED, PICTURE)]), sound(Step::Message(0x20a, vec![0, 0]))]);

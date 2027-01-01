@@ -46,13 +46,12 @@ fn limits() -> WatchLimits {
 enum Sent { Notice(Notice, RequestId), To(Order), PowerPart }
 use Sent::{PowerPart, To};
 
-struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, next_shot: NextShot, switching_off: bool, half_press_measures: bool, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, unsaved: u32, saved: u32, ends_told: u32 }
+struct Recording { now: Tick, mode: Mode, devices: Devices, next_name: NextName, next_shot: NextShot, half_press_measures: bool, shutter: ShutterWord, takes_series: bool, single_picture: u16, lens_moves: bool, sent: Vec<Sent>, restart: Option<Restart>, busy: bool, unsaved: u32, saved: u32, ends_told: u32 }
 
 impl Task for Recording {
     fn now(&mut self) -> Tick { self.now }
     fn next_name(&mut self) -> NextName { self.next_name }
     fn next_shot(&mut self) -> NextShot { self.next_shot }
-    fn switching_off(&mut self) -> bool { self.switching_off }
     fn half_press_measures(&mut self) -> bool { self.half_press_measures }
     fn devices(&mut self) -> Devices { self.devices }
     fn mode(&mut self) -> Mode { self.mode }
@@ -76,7 +75,7 @@ struct Camera { watch: Watch, task: Recording }
 
 impl Camera {
     fn new() -> Self {
-        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, next_shot: NextShot::Taken, switching_off: false, half_press_measures: true, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, unsaved: 0, saved: 0, ends_told: 0 };
+        let task = Recording { now: Tick(1000), mode: Mode::Followed, devices: Devices::Ready, next_name: NextName::Free, next_shot: NextShot::Taken, half_press_measures: true, shutter: ShutterWord::Clear, takes_series: true, single_picture: 0, lens_moves: false, sent: vec![], restart: None, busy: false, unsaved: 0, saved: 0, ends_told: 0 };
         Self { watch: Watch::new(limits()), task }
     }
     fn receive(&mut self, code: u16, payload: &[u32]) -> Verdict {
@@ -385,15 +384,6 @@ fn a_half_press_that_never_ends_costs_the_picture_but_not_the_next_one() {
     assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
     camera.stock_notices(Notice::Done, HALF);
     assert_eq!(camera.press(NEXT), Verdict::ToStock);
-}
-
-#[test]
-fn after_the_switch_went_to_off_only_a_press_from_before_it_is_taken() {
-    let mut camera = pressed_through();
-    camera.task.switching_off = true;
-    camera.stock_notices(Notice::Done, HALF);
-    assert_eq!(handed_on(&mut camera), [(0x206, Verdict::ToStock), (0x205, Verdict::ToStock)]);
-    assert_eq!((camera.press(NEXT), camera.sent()), (Verdict::Kept, vec![Sent::Notice(Notice::Refused, NEXT)]));
 }
 
 #[test]

@@ -124,10 +124,6 @@ const NEXT_SHOT: *const u32 = 0x00bf_19a8 as *const u32;
 #[cfg(not(xm1_beside_stock_root))]
 const TAKEN: u32 = 1;
 
-/// The interface's screen state, and its values from the switch-off's begin on: 12 while an external supply keeps the camera on.
-const SCREEN_STATE: *const u32 = 0x0095_00ec as *const u32;
-const SWITCHING_OFF: [u32; 2] = [12, 13];
-
 struct RecordingTask;
 
 impl Task for RecordingTask {
@@ -154,8 +150,6 @@ impl Task for RecordingTask {
     fn next_shot(&mut self) -> NextShot { if unsafe { read_volatile(NEXT_SHOT) } & 0xff == TAKEN { NextShot::Taken } else { NextShot::NotTaken } }
     #[cfg(xm1_beside_stock_root)]
     fn next_shot(&mut self) -> NextShot { NextShot::Taken }
-
-    fn switching_off(&mut self) -> bool { SWITCHING_OFF.contains(&unsafe { read_volatile(SCREEN_STATE) }) }
 
     fn half_press_measures(&mut self) -> bool { !cfg!(xm1_beside_stock_root) }
 
