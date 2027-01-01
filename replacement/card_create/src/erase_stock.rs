@@ -81,9 +81,9 @@ fn run(volume: Volume, name: PictureName, ask: Ask, order: &mut EraseOrder) -> A
         return refused(raw);
     }
     // SAFETY: Task 28.
-    let (_, mut card) = unsafe { parts(volume) };
-    match mounted(&mut card) {
-        Ok((insertions, layout)) => carry_out(&mut card, volume, &ErasedFrom { layout: &layout, card: insertions }, name, ask, order),
+    let (_, card) = unsafe { parts(volume) };
+    match mounted(card) {
+        Ok((insertions, layout)) => carry_out(card, volume, &ErasedFrom { layout: &layout, card: insertions }, name, ask, order),
         Err(raw) => refused(raw),
     }
 }

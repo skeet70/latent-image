@@ -35,12 +35,12 @@ pub(super) fn forget_place() {
 /// `None` for a picture.
 pub(super) fn seek(low: u32, high: u32, whence: u32) -> Option<Raw> {
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(Volume(0)) };
+    let (writer, card) = unsafe { parts(Volume(0)) };
     if !CLIPS || !writer.is_clip() {
         return None;
     }
     Some(match (whence, low, high) {
-        (2, 0, 0) => commit(writer, &mut card, now()),
+        (2, 0, 0) => commit(writer, card, now()),
         (0, _, 0) => writer.seek(Some(low)).map_or(Raw::BadSeek, |()| Raw::Done),
         _ => {
             forget_place();

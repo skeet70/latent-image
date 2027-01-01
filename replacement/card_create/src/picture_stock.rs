@@ -142,7 +142,9 @@ static mut FOLDER_HELD: u32 = 0;
 
 #[link_section = ".state.boot"]
 static mut BOOT_SECTOR: BootSector = [0; CARD_SECTOR_BYTES];
-/// Of the card that an entry works on.
+/// The card and its layout, for the entry that is running. They lie here and not on the stack.
+#[link_section = ".state.card"]
+static mut CARD: core::mem::MaybeUninit<CameraCard> = core::mem::MaybeUninit::uninit();
 #[link_section = ".state.layout"]
 static mut LAYOUT: core::mem::MaybeUninit<Layout> = core::mem::MaybeUninit::zeroed();
 
@@ -229,11 +231,11 @@ fn cards() -> Insertions {
 ///
 /// # Safety
 /// On Task 28, once per entry.
-unsafe fn parts(volume: Volume) -> (&'static mut PictureWriter, CameraCard) {
+unsafe fn parts(volume: Volume) -> (&'static mut PictureWriter, &'static mut CameraCard) {
     // SAFETY: the entries do not nest, so each static is borrowed once.
     unsafe {
         let sectors = CardSectors::new(volume, SectorCount(load(volume.record() + CAPACITY)), &mut *addr_of_mut!(PAGE));
-        (&mut *addr_of_mut!(WRITER), CameraCard { sectors, stop: &mut *addr_of_mut!(STOP) })
+        (&mut *addr_of_mut!(WRITER), (*addr_of_mut!(CARD)).write(CameraCard { sectors, stop: &mut *addr_of_mut!(STOP) }))
     }
 }
 
@@ -261,7 +263,6 @@ fn volume_for(path: &OpenPath) -> Result<Option<Volume>, u32> {
     Ok((crate::filesystem_catalog::EXFAT || byte(volume.record() + KIND) != EXFAT).then_some(volume))
 }
 
-/// The layout lies here and not on the stack.
 fn mounted(card: &mut CameraCard) -> Result<(Insertions, &'static Layout), Raw> {
     let insertions = cards();
     let capacity = card.sectors.capacity();
@@ -386,9 +387,9 @@ unsafe extern "C" fn xm1_picture_folder(path: *const OpenPath, entry: *mut u8, f
 fn make_folder(volume: Volume, name: &str) -> Result<(), Raw> {
     may_write(volume)?;
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(volume) };
-    let (insertions, layout) = mounted(&mut card)?;
-    let made = writer.create_folder(&mut card, insertions, layout, name, now().created);
+    let (writer, card) = unsafe { parts(volume) };
+    let (insertions, layout) = mounted(card)?;
+    let made = writer.create_folder(card, insertions, layout, name, now().created);
     settle(volume, writer);
     match made {
         Err(SaveError::NameTaken) => Ok(()),
@@ -417,17 +418,17 @@ fn open(volume: Volume, path: &OpenPath, picture: Picture<'_>, index: u32) -> Re
     }
     may_write(volume)?;
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(volume) };
-    let (insertions, layout) = mounted(&mut card)?;
+    let (writer, card) = unsafe { parts(volume) };
+    let (insertions, layout) = mounted(card)?;
     let stem = Stem::of(path.iter().copied());
     let partner = picture.partner();
     let partner = (stem.is_some() && stem == stock::last_created()).then(|| partner.as_str());
-    let mut opened = writer.open(&mut card, insertions, layout, picture.folder_path, picture.name, partner);
+    let mut opened = writer.open(card, insertions, layout, picture.folder_path, picture.name, partner);
     if opened == Err(SaveError::NoFolder) {
-        opened = writer.create_folder(&mut card, insertions, layout, picture.folder, now().created)
-            .and_then(|()| writer.open(&mut card, insertions, layout, picture.folder_path, picture.name, partner));
+        opened = writer.create_folder(card, insertions, layout, picture.folder, now().created)
+            .and_then(|()| writer.open(card, insertions, layout, picture.folder_path, picture.name, partner));
     }
-    let opened = opened.and_then(|()| clip::begin(writer, &mut card, picture));
+    let opened = opened.and_then(|()| clip::begin(writer, card, picture));
     settle(volume, writer);
     opened?;
     if let Some(stem) = stem {
@@ -496,8 +497,8 @@ unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u3
         (Raw::NothingToWrite, 0)
     } else {
         // SAFETY: the client's buffer of `length` bytes. The volume cannot change without a start of a card.
-        let (writer, mut card) = unsafe { parts(Volume(0)) };
-        match clip::write(writer, &mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
+        let (writer, card) = unsafe { parts(Volume(0)) };
+        match clip::write(writer, card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
             Ok(()) => (Raw::Done, length),
             Err(result) => {
                 if writer.has_failed() && !clip::is_named(writer) {
@@ -532,9 +533,9 @@ unsafe extern "C" fn xm1_picture_seek(index: u32, pad: u32, low: u32, high: u32,
 #[inline(never)]
 fn finish(index: u32, limit: Option<u32>, stamp: Stamp) -> u32 {
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(Volume(0)) };
+    let (writer, card) = unsafe { parts(Volume(0)) };
     let named = clip::is_named(writer);
-    let result = unsafe { write_caches() }.and_then(|()| Ok(clip::close(writer, &mut card, limit, stamp)?));
+    let result = unsafe { write_caches() }.and_then(|()| Ok(clip::close(writer, card, limit, stamp)?));
     writer.release();
     settle(Volume(0), writer);
     // The name lies in no table.
@@ -634,7 +635,7 @@ fn ours_free(path: &OpenPath) -> Option<u32> {
 #[inline(always)]
 fn check(volume: Volume, picture: Picture<'_>) -> Raw {
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(volume) };
+    let (writer, card) = unsafe { parts(volume) };
     if stock_writes() {
         return Raw::TooManyOpen;
     }
@@ -642,8 +643,8 @@ fn check(volume: Volume, picture: Picture<'_>) -> Raw {
     if bitmap_page::changed() && unsafe { write_caches() }.is_err() {
         return Raw::CachesNotWritten;
     }
-    match mounted(&mut card) {
-        Ok((insertions, layout)) => answer(writer.check(&mut card, insertions, layout, picture.folder_path, picture.name)),
+    match mounted(card) {
+        Ok((insertions, layout)) => answer(writer.check(card, insertions, layout, picture.folder_path, picture.name)),
         Err(raw) => raw,
     }
 }

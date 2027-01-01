@@ -75,6 +75,12 @@ static mut GUARD: Guard = Guard::Open;
 #[link_section = ".data.guard_created"]
 #[export_name = "create_last"]
 static mut CREATED: Stem = Stem::NONE;
+/// What stock's search was asked. It stands here because the second search comes close to the end of the task's stack.
+#[link_section = ".data.guard_created"]
+static mut ASKED: core::mem::MaybeUninit<Search> = core::mem::MaybeUninit::zeroed();
+/// The walk for the other name, for the same reason.
+#[link_section = ".data.guard_created"]
+static mut WALK: core::mem::MaybeUninit<StockFolder<'static>> = core::mem::MaybeUninit::zeroed();
 
 #[cfg(card_writer)]
 pub fn last_created() -> Option<Stem> {
@@ -135,8 +141,14 @@ pub unsafe extern "C" fn xm1_create_search_exfat(search: *mut Search) -> u32 {
     unsafe { search_folder(search, create_search_exfat) }
 }
 
+#[inline(never)]
 unsafe fn search_folder(search: *mut Search, stock: unsafe extern "C" fn(*mut Search) -> u32) -> u32 {
-    let start = unsafe { search.read() };
+    // SAFETY: one create at a time, on Task 28.
+    let start = unsafe {
+        let asked = core::ptr::addr_of_mut!(ASKED).cast::<Search>();
+        core::ptr::copy_nonoverlapping(search, asked, 1);
+        &*asked
+    };
     let result = unsafe { stock(search) };
     let asked = guard();
     match asked {
@@ -147,7 +159,7 @@ unsafe fn search_folder(search: *mut Search, stock: unsafe extern "C" fn(*mut Se
     let taken = match result {
         0 => true,
         NOT_FOUND if cfg!(card_create_control_stock_search_only) => false,
-        NOT_FOUND => match other_name(&start, asked != Guard::ArmedForPartner) {
+        NOT_FOUND => match other_name(start, asked != Guard::ArmedForPartner) {
             Ok(taken) => taken,
             Err(Failure(code)) => return code,
         },
@@ -163,7 +175,7 @@ unsafe fn search_folder(search: *mut Search, stock: unsafe extern "C" fn(*mut Se
 
 /// Out of line: its frame then does not lie under stock's search.
 #[inline(never)]
-fn other_name(start: &Search, pair: bool) -> Result<bool, Failure> {
+fn other_name(start: &'static Search, pair: bool) -> Result<bool, Failure> {
     let record = unsafe { read_volatile(VOLUMES as *const u32) } + start.volume * VOLUME_BYTES;
     let format = if unsafe { read_volatile((record + 0x4b) as *const u8) } == EXFAT { Format::ExFat } else { Format::Fat };
     let sectors = if start.fixed_root != 0 {
@@ -171,10 +183,11 @@ fn other_name(start: &Search, pair: bool) -> Result<bool, Failure> {
     } else {
         unsafe { read_volatile((record + 0x48) as *const u16) }.into()
     };
-    let mut folder = StockFolder { start, format, sectors, cluster: start.cluster, sector: start.sector, slot: start.slot as usize, passed: 0, page: core::ptr::null() };
+    // SAFETY: as `ASKED`.
+    let folder = unsafe { &mut *core::ptr::addr_of_mut!(WALK) }.write(StockFolder { start, format, sectors, cluster: start.cluster, sector: start.sector, slot: start.slot as usize, passed: 0, page: core::ptr::null() });
     match Name::partner(&start.name).filter(|_| pair) {
-        Some(partner) => holds(&mut folder, format, &[start.name, partner]),
-        None => holds(&mut folder, format, &[start.name]),
+        Some(partner) => holds(folder, format, &[start.name, partner]),
+        None => holds(folder, format, &[start.name]),
     }
 }
 
@@ -226,7 +239,7 @@ impl StockFolder<'_> {
         if self.passed > LONGEST_FOLDER {
             return Err(Failure(CHAIN_UNREADABLE));
         }
-        let Search { volume, workspace, .. } = *self.start;
+        let (volume, workspace) = (self.start.volume, self.start.workspace);
         let sector = if self.start.fixed_root != 0 { self.cluster + self.sector } else { unsafe { create_cluster_sector(volume, self.cluster, self.sector) } };
         // Stock's exFAT code takes its one held page to hold two sectors.
         let sectors = if self.format == Format::ExFat { 2 } else { 1 };

@@ -406,16 +406,26 @@ impl PictureWriter {
 impl Work {
     /// Adds an empty cluster to a folder that ends in `last`.
     fn grow(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, last: Cluster, free: &mut Free) -> Result<EntryLocation, SaveError> {
+        let (end, cluster, first) = self.fill_next(card, layout, insertions, last, free)?;
+        self.change_link(card, layout, insertions, cluster, 0, end_of_chain(layout))?;
+        self.change_link(card, layout, insertions, last, end, cluster.0)?;
+        Ok(EntryLocation { sector: first, offset: 0 })
+    }
+
+    /// Clears the next free cluster. Returns what the tables hold for `last`, the cluster and its first sector.
+    #[inline(never)]
+    fn fill_next(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, last: Cluster, free: &mut Free) -> Result<(u32, Cluster, Sector), SaveError> {
         let end = match entry_in_both(card, layout, last, &mut self.pages) {
             Err(TableError::CopiesDiffer) => return Err(SaveError::FolderFull),
             end => end.map_err(|error| table_error(card, insertions, error))?,
         };
         let cluster = next_free(card, layout, insertions, free, &mut self.pages)?;
-        let first = self.fill(card, layout, insertions, cluster, &[])?;
-        for edit in [TableEdit { cluster, from: 0, value: end_of_chain(layout) }, TableEdit { cluster: last, from: end, value: cluster.0 }] {
-            self.edit(card, layout, insertions, &[edit])?;
-        }
-        Ok(EntryLocation { sector: first, offset: 0 })
+        Ok((end, cluster, self.fill(card, layout, insertions, cluster, &[])?))
+    }
+
+    #[inline(never)]
+    fn change_link(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, cluster: Cluster, from: u32, value: u32) -> Result<(), SaveError> {
+        self.edit(card, layout, insertions, &[TableEdit { cluster, from, value }])
     }
 
     #[inline(never)]
@@ -625,18 +635,24 @@ impl PictureWriter {
 
     #[inline(never)]
     fn create_exfat_folder(&mut self, card: &mut impl Card, insertions: Insertions, layout: &Layout, name: &[u8; 11], now: FatTimestamp) -> Result<(), SaveError> {
-        let bitmap = bitmap_of(card, layout).map_err(|error| catalog_error(card, insertions, error))?;
-        self.check_bitmap(card, layout, insertions, bitmap)?;
-        self.start_at_root(card, layout, insertions, bitmap)?;
+        self.start_at_root(card, layout, insertions)?;
+        self.check_target_bitmap(card, layout, insertions)?;
         if !self.find_dcim(card, layout, insertions)? { self.add_exfat_folder(card, layout, insertions, b"DCIM       ", now)?; }
         if taken(card, layout, insertions, &self.dcim, &self.wanted, &mut self.search)? { return Err(SaveError::NameTaken); }
         self.add_exfat_folder(card, layout, insertions, name, now)
     }
 
     #[inline(never)]
-    fn start_at_root(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<(), SaveError> {
+    fn start_at_root(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions) -> Result<(), SaveError> {
+        let bitmap = bitmap_of(card, layout).map_err(|error| catalog_error(card, insertions, error))?;
         let root = Folder::root(card, layout, &bitmap).map_err(|error| catalog_error(card, insertions, error))?;
         self.take_target(card, layout, insertions, bitmap, root)
+    }
+
+    #[inline(never)]
+    fn check_target_bitmap(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions) -> Result<(), SaveError> {
+        let Some(Target { free: Free::Bits(bits), .. }) = &self.target else { return Err(SaveError::NotOpen) };
+        self.check_bitmap(card, layout, insertions, bits.bitmap())
     }
 
     /// Goes from the root to `DCIM`, if there is one.

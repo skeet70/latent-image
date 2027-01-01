@@ -7,7 +7,7 @@ picture_stock_erase_rest = 0x6ff850;
 SECTIONS {
   /* A piece of Root's old code, and pieces of the closed Wi-Fi's. */
   .erase_entry 0xf2cb3c : { KEEP(*(.erase_order)) *(.text.*erase_stock*) *(.text.xm1_picture_erase) }
-  .erase_check 0x1294400 : { *(.text.*5chain9uncrossed*) *(.text.*17filesystem_survey*) *(.text.*xm1_card_create8identity*) *(.text.*4core3str*) *(.text.*4core5slice*) *(.text._RNvNtCs*13picture_stock7time_at) }
+  .erase_check 0x1294400 : { *(.text.*5chain9uncrossed*) *(.text.*17filesystem_survey*) *(.text.*xm1_card_create8identity*) *(.text.*4core3str*) *(.text.*4core5slice*) }
   .erase_exfat 0x1292900 : { *(.text.*xm1_card_create5exfat*) }
   .erase 0x1290100 : { *(.text.*xm1_card_create5erase*) *(.text.*xm1_card_create5chain*) }
 }

@@ -1,12 +1,12 @@
 SECTIONS {
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
-  .exfat_check 0xf1d770 : { *(.text.*21filesystem_exfat_save5check*) *(.text.*21filesystem_exfat_save*7Checked*) *(.text.*21filesystem_exfat_save*8FreeBits*) *(.text.*21filesystem_exfat_save4room*) *(.text.*21filesystem_exfat_save3set*) }
+  .exfat_check 0xf1d770 : { *(.text.*filesystem_writer*fat_place*) *(.text.*21filesystem_exfat_save5check*) *(.text.*21filesystem_exfat_save*7Checked*) *(.text.*21filesystem_exfat_save*8FreeBits*) *(.text.*21filesystem_exfat_save4room*) *(.text.*21filesystem_exfat_save3set*) }
   .writer_exfat 0xf22960 : { *(.text.*filesystem_writer*create_folder*) *(.text.*filesystem_writer*fresh*) *(.text.*filesystem_writer*find_growth*) *(.text.*filesystem_writer*lengthen*) *(.text.*filesystem_writer*take_target*) *(.text.*filesystem_writer*start_at_root*) *(.text.*filesystem_writer*_dcim*) *(.text.*filesystem_writer*find_cluster*) *(.text.*filesystem_writer*publish_folder*) *(.text.*filesystem_writer*exfat*) *(.text.*filesystem_writer*clear*) *(.text.*filesystem_writer*change*) *(.text.*filesystem_writer*mark_clusters*) *(.text.*filesystem_writer*write_links*) }
   .exfat exfat_folders : { *(.text.*16filesystem_exfat*) *(.text.*21filesystem_exfat_save*) }
   .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }
   .stock 0xf290a4 : { *(.text.*filesystem_writer*start_look*) *(.text.*filesystem_writer*look_for_names*) *(.text.*filesystem_writer*check_dots*) *(.text.*filesystem_writer*4Work5close*) *(.text._RNvNtCs*13picture_stock4open) *(.text._RNvNtCs*13picture_stock5check) *(.text._RNvNtCs*13picture_stock7mounted) *(.text._RNvNtCs*13picture_stock4lost) *(.text._RNvNtCs*13picture_stock11make_folder) *(.text.*filesystem_writer*free_bits*) *(.text.*filesystem_writer*publish_set*) }
-  .catalog 0xf335b0 : { *(.text.*filesystem_writer*fat_place*) *(.text.*filesystem_writer*write_folder*) *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
+  .catalog 0xf335b0 : { *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
   .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text._RNvNtCs*13picture_stock9may_write) *(.text._RNvNtCs*13picture_stock7time_at) }
   .body 0xf9ed44 : { *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.got*) }

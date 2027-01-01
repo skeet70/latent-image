@@ -168,18 +168,28 @@ impl Cursor {
     fn raw_into(&mut self,io:&mut impl SectorIo,layout:&Layout,raw:&mut [u8;32])->Result<Option<EntryLocation>,CatalogError> {
         if self.ended || self.remaining==Some(0) {return Ok(None);}
         let entries=u32::from(layout.sector_bytes)/32;
-        if self.cluster.is_some() && self.index>=entries*u32::from(layout.cluster_sectors) {
-            self.sectors+=u32::from(layout.cluster_sectors); if self.sectors/u32::from(layout.cluster_sectors)>layout.clusters {return Err(CatalogError::CorruptChain);}
-            let current=self.cluster.ok_or(CatalogError::CorruptChain)?;
-            self.cluster=if self.contiguous {Some(Cluster(current.0.checked_add(1).ok_or(CatalogError::CorruptChain)?))} else {next_cluster(io,layout,current)?};
-            self.index=0; if self.cluster.is_none() {self.ended=true;return Ok(None);}
-        }
-        if self.cluster.is_none() && self.index>=self.fixed_entries {self.ended=true;return Ok(None);}
+        if self.cluster.is_some() && self.index>=entries*u32::from(layout.cluster_sectors) {self.step(io,layout)?;}
+        if self.cluster.is_none() && self.index>=self.fixed_entries {self.ended=true;}
+        if self.ended {return Ok(None);}
+        self.read_here(io,layout,raw).map(Some)
+    }
+    /// Into the folder's next cluster.
+    #[inline(never)]
+    fn step(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<(),CatalogError> {
+        self.sectors+=u32::from(layout.cluster_sectors); if self.sectors/u32::from(layout.cluster_sectors)>layout.clusters {return Err(CatalogError::CorruptChain);}
+        let current=self.cluster.ok_or(CatalogError::CorruptChain)?;
+        self.cluster=if self.contiguous {Some(Cluster(current.0.checked_add(1).ok_or(CatalogError::CorruptChain)?))} else {next_cluster(io,layout,current)?};
+        self.index=0;self.ended=self.cluster.is_none();
+        Ok(())
+    }
+    #[inline(never)]
+    fn read_here(&mut self,io:&mut impl SectorIo,layout:&Layout,raw:&mut [u8;32])->Result<EntryLocation,CatalogError> {
+        let entries=u32::from(layout.sector_bytes)/32;
         let first=match self.cluster {Some(cluster)=>cluster_sector(layout,cluster)?,None=>self.fixed_sector};
         let sector=Sector(first.0.checked_add(self.index/entries).ok_or(CatalogError::CorruptChain)?);let offset=(self.index%entries)*32;
         io.read_bytes(sector,offset as usize,raw)?;self.index+=1;
         if let Some(left)=&mut self.remaining {*left-=1;}
-        Ok(Some(EntryLocation {sector,offset:offset as u16}))
+        Ok(EntryLocation {sector,offset:offset as u16})
     }
 }
 fn le16(raw:&[u8],offset:usize)->u16 {u16::from_le_bytes([raw[offset],raw[offset+1]])}
@@ -434,6 +444,7 @@ impl<I:SectorIo> Catalog<'_,I> {
     }
     /// Whether an entry holds `name` as its long name or as the 8.3 name beside it.
     /// From `search.cursor` on.
+    #[inline(never)]
     fn taken(&mut self,name:&EntryName,NameSearch {entry,short,cursor}:&mut NameSearch)->Result<bool,CatalogError> {
         while next_entry(self.io,self.layout,cursor,&mut Damaged::Refuse,entry)? {
             if same_name(entry.name.units(),name.units()) {return Ok(true);}
