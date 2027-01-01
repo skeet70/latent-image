@@ -298,6 +298,17 @@ haskell_test(
 )
 
 haskell_test(
+    name = "big45-acquisition-model-tests",
+    srcs = ["Big45AcquisitionModelTest.hs"],
+    ghcopts = _GHCOPTS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//host:base",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
     name = "identify-tests",
     srcs = ["IdentifyTest.hs"],
     ghcopts = _GHCOPTS,
