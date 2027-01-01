@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The recorder's state, columns and results at stock's addresses, and the pointers that stock's callers pass."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

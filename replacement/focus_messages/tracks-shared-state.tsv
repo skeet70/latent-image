@@ -1,0 +1,7 @@
+from	to	kind	ruling	reason
+0x16d6cbc	0x16d6cbf	B	read in place	whether Root has closed the recording
+0x16d6cc0	0x16d6cc3	A+B	maintained	the frames recorded, which 0x3c04 counts, and the frames followed
+0x16d6e44	0x16d6e47	B	read in place	where a frame's contrast lies, from the recorder's set-up
+0x16d6e84	0x16d6e87	B	not needed	the smoothing's weights: ours reads them, but adds up their address where the check cannot follow it
+0x16d7368	0x16d736b	B	read in place	where the tracks lie, from the recorder's set-up
+0x16d7388	0x16d738b	B	read in place	where the results lie, from the recorder's set-up

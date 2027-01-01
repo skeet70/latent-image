@@ -32,6 +32,7 @@ module Replacement.RootTask.InPlace
   , exposureCorrection
   , shotBalance
   , shotTargets
+  , focusTracks
   , frameMeasurement
   , frameEvaluation
   , frameBalance
@@ -287,6 +288,14 @@ shotTargets = bare
   { unitImage = Image5
   , unitCode = [(0xf49668, 0xf4968c), (0xf5f5bc, 0xf5f5d4), (0xf5f734, 0xf5f9fc), (0xf60198, 0xf601fc), (0xf66080, 0xf68b14), (0xf788dc, 0xf78980), (0xf79178, 0xf792e4), (0xf7948c, 0xf797f0), (0xf79a6c, 0xf79b94), (0xf79e48, 0xf7a0cc)]
   , unitEntries = [0xf49668, 0xf5f734, 0xf5f86c, 0xf66e3c, 0xf788dc, 0xf79178, 0xf79a6c, 0xf79e48]
+  }
+
+-- | Message 0x3c12 (`//replacement/focus_messages:tracks-image`). Message 0x3c04 calls its second entry.
+focusTracks :: Unit
+focusTracks = bare
+  { unitImage = Image5
+  , unitCode = [(0xf4935c, 0xf49384), (0xf8bc10, 0xf8bcec), (0xf8c198, 0xf8c2b0), (0xf8d620, 0xf8d754)]
+  , unitEntries = [0xf4935c, 0xf8bc10]
   }
 
 -- | Message 0x3c0e (`//replacement/calculation_messages:floor-image`).
