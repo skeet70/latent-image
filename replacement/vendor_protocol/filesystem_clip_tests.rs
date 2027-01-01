@@ -49,7 +49,7 @@ fn course() -> Vec<Step> {
 }
 fn run(io: &mut Medium<'_>, layout: Layout, steps: &[Step]) -> Result<(), (usize, SaveError)> {
     let mut writer = PictureWriter::new();
-    writer.open(io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(io)).map_err(|error| (0, error))?;
+    writer.open(io, CARD, &layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(io)).map_err(|error| (0, error))?;
     for (number, step) in steps.iter().enumerate() { step.on_card(&mut writer, io).map_err(|error| (number, error))?; }
     writer.close_clip().map_err(|error| (steps.len(), error))
 }
@@ -180,7 +180,7 @@ fn a_clip_without_a_commit_leaves_no_name_and_no_taken_cluster() {
         let free = free_clusters(&card, &layout);
         let mut io = Medium::new(&mut card, None);
         let mut writer = PictureWriter::new();
-        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
         writer.write(&mut io, &filled(9000, 1)).unwrap();
         assert!(!writer.is_named());
         writer.release();
@@ -193,7 +193,7 @@ fn the_open_sector_takes_no_overwrite_and_the_clip_goes_on() {
     let (mut card, layout) = card(CardKind::Fat16);
     let mut io = Medium::new(&mut card, None);
     let mut writer = PictureWriter::new();
-    writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+    writer.open(&mut io, CARD, &layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
     writer.write(&mut io, &filled(700, 1)).unwrap();
     writer.commit(&mut io, WRITTEN).unwrap();
     let before = io.writes;
@@ -211,7 +211,7 @@ fn a_place_holds_for_one_write_and_not_across_a_commit() {
         let (mut card, layout) = card(kind);
         let mut io = Medium::new(&mut card, None);
         let mut writer = PictureWriter::new();
-        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
         let mut expected = filled(4000, 1);
         writer.write_next(&mut io, &expected).unwrap();
         for (at, bytes) in [(512, filled(SECTOR, 2)), (1024, filled(3 * SECTOR, 3))] {
@@ -244,7 +244,7 @@ fn a_clip_goes_on_without_the_append_that_the_card_has_no_room_for() {
         let room = free_clusters(&card, &layout).len() * layout.cluster_sectors as usize * SECTOR;
         let mut io = Medium::new(&mut card, None);
         let mut writer = PictureWriter::new();
-        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
         let mut expected = filled(4196, 1);
         writer.write(&mut io, &expected).unwrap();
         writer.commit(&mut io, WRITTEN).unwrap();

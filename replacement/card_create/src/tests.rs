@@ -2,8 +2,8 @@ use super::*;
 
 struct Slots<'a>(core::slice::Iter<'a, Slot>);
 impl Folder for Slots<'_> {
-    fn next(&mut self) -> Result<Option<Slot>, Failure> {
-        Ok(self.0.next().copied())
+    fn next(&mut self) -> Result<Option<&Slot>, Failure> {
+        Ok(self.0.next())
     }
 }
 
@@ -71,7 +71,7 @@ fn a_set_behind_a_deleted_one_is_found() {
 fn a_folder_that_cannot_be_read_is_not_a_free_name() {
     struct Broken;
     impl Folder for Broken {
-        fn next(&mut self) -> Result<Option<Slot>, Failure> {
+        fn next(&mut self) -> Result<Option<&Slot>, Failure> {
             Err(Failure(0x104))
         }
     }

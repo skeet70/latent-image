@@ -16,7 +16,7 @@ fn scan_filters_real_directory_records_and_resolves_case_insensitive_paths() {
     image[offset+32..offset+64].copy_from_slice(&fat_record(b"IMG00002RAF",33,5678));
     image[offset+64..offset+96].copy_from_slice(&fat_record(b"IGNORED JPG",32,9));image[offset+64]=0xe5;
     image[offset+96..offset+128].copy_from_slice(&fat_record(b"DCIM       ",16,0));
-    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();
+    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,&layout,drive).unwrap();
     let root=MediaPath::root(drive);let mut scan=storage_path_pair_option(&mut catalog,&root,Pattern::parse("*.jpg").unwrap()).unwrap();
     let entry=scan.next().unwrap().unwrap();assert_eq!(entry.size,FileSize(1234));assert_eq!(scan.next().unwrap(),None);scan.close();
     let entry=catalog.resolve(&MediaPath::parse("A:/img00002.raf").unwrap()).unwrap();assert!(entry.attributes.protected());assert_eq!(entry.size,FileSize(5678));
@@ -26,14 +26,14 @@ fn scan_filters_real_directory_records_and_resolves_case_insensitive_paths() {
 #[test]
 fn cancelled_scan_releases_media_for_a_new_scan() {
     let layout=layout();let mut image=vec![0u8;32768*512];let offset=root_sector(&layout)*512;image[offset..offset+32].copy_from_slice(&fat_record(b"ONE     JPG",32,1));
-    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let root=MediaPath::root(drive);
+    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,&layout,drive).unwrap();let root=MediaPath::root(drive);
     catalog.scan(&root,Pattern::all(),EntryFilter::All).unwrap().cancel();
     let mut scan=catalog.scan(&root,Pattern::all(),EntryFilter::Files).unwrap();assert_eq!(scan.next().unwrap().unwrap().size,FileSize(1));
 }
 
 #[test]
 fn long_name_creation_metadata_commit_and_deletion_round_trip() {
-    let layout=layout();let mut image=vec![0u8;32768*512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let root=MediaPath::root(drive);
+    let layout=layout();let mut image=vec![0u8;32768*512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,&layout,drive).unwrap();let root=MediaPath::root(drive);
     let name=EntryName::parse("A long synthetic image.jpg").unwrap();let path=root.join(&name).unwrap();let mut entry=catalog.create(&root,name,CreateKind::File).unwrap();assert_eq!(entry.name,name);
     entry.size=FileSize(27);entry.valid_size=FileSize(27);entry.modified=FatTimestamp(0x58210000);commit_file(catalog.io(),&layout,&entry).unwrap();
     let stored=catalog.resolve(&path).unwrap();assert_eq!(stored.size,FileSize(27));assert_eq!(stored.modified,entry.modified);
@@ -50,18 +50,18 @@ fn exfat_entry_sets_publish_64bit_sizes_and_contiguous_state() {
     for (index,unit) in "one.jpg".encode_utf16().enumerate() {records[2][2+index*2..4+index*2].copy_from_slice(&unit.to_le_bytes());}
     let mut sum=0u16;for (index,record) in records.iter().enumerate() {for (at,byte) in record.iter().enumerate() {if index!=0 || !matches!(at,2|3) {sum=sum.rotate_right(1).wrapping_add(u16::from(*byte));}}}records[0][2..4].copy_from_slice(&sum.to_le_bytes());
     for (index,record) in records.iter().enumerate() {image[offset+index*32..offset+(index+1)*32].copy_from_slice(record);}
-    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let entry=catalog.resolve(&MediaPath::parse("A:/ONE.JPG").unwrap()).unwrap();assert_eq!(entry.size,FileSize(0x100000004));assert_eq!(entry.valid_size,FileSize(4));assert!(entry.contiguous);assert!(entry.attributes.readonly());
+    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,&layout,drive).unwrap();let entry=catalog.resolve(&MediaPath::parse("A:/ONE.JPG").unwrap()).unwrap();assert_eq!(entry.size,FileSize(0x100000004));assert_eq!(entry.valid_size,FileSize(4));assert!(entry.contiguous);assert!(entry.attributes.readonly());
 }
 
 #[test]
 fn wrong_drive_and_sector_failures_remain_errors() {
-    let layout=layout();let mut image=[0u8;512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let mut catalog=Catalog::new(&mut volume,layout,Drive::parse(b'A').unwrap()).unwrap();
+    let layout=layout();let mut image=[0u8;512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let mut catalog=Catalog::new(&mut volume,&layout,Drive::parse(b'A').unwrap()).unwrap();
     assert_eq!(catalog.resolve(&MediaPath::parse("B:/ONE.JPG").unwrap()),Err(CatalogError::WrongDrive));assert!(matches!(catalog.resolve(&MediaPath::parse("A:/ONE.JPG").unwrap()),Err(CatalogError::Io(_))));
 }
 
 #[test]
 fn directory_creation_nested_lookup_and_nonempty_delete() {
-    let layout=layout();let mut image=vec![0u8;32768*512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let root=MediaPath::root(drive);
+    let layout=layout();let mut image=vec![0u8;32768*512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,&layout,drive).unwrap();let root=MediaPath::root(drive);
     let directory_name=EntryName::parse("DCIM").unwrap();let directory=root.join(&directory_name).unwrap();let entry=catalog.create(&root,directory_name,CreateKind::Directory).unwrap();assert!(entry.attributes.directory());
     let file_name=EntryName::parse("IMG_0001.JPG").unwrap();let file=directory.join(&file_name).unwrap();catalog.create(&directory,file_name,CreateKind::File).unwrap();
     assert_eq!(catalog.delete(&directory),Err(CatalogError::DirectoryNotEmpty));assert_eq!(catalog.resolve(&file).unwrap().name,file_name);

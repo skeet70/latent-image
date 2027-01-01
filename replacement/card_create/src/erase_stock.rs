@@ -81,9 +81,9 @@ fn run(volume: Volume, name: PictureName, ask: Ask, order: &mut EraseOrder) -> A
         return refused(raw);
     }
     // SAFETY: Task 28.
-    let (_, mut card) = unsafe { parts(volume) };
-    match mounted(&mut card) {
-        Ok((insertions, layout)) => carry_out(&mut card, volume, &ErasedFrom { layout: &layout, card: insertions }, name, ask, order),
+    let (_, card) = unsafe { parts(volume) };
+    match mounted(card) {
+        Ok((insertions, layout)) => carry_out(card, volume, &ErasedFrom { layout: &layout, card: insertions }, name, ask, order),
         Err(raw) => refused(raw),
     }
 }
@@ -98,25 +98,37 @@ fn refused(raw: Raw) -> Answer {
     }
 }
 
-#[inline(never)]
+/// Inlined, and the two ways to the card are not: neither lies on the other's frame. Task 28's stack is small.
+#[inline(always)]
 fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name: PictureName, ask: Ask, order: &mut EraseOrder) -> Answer {
-    let conditions = Conditions { supply: Supply::from_level(load(SUPPLY_LEVEL)), file_open: load(OPEN_COUNT) != 0, write_protected: false };
     // Before the question, not after it.
-    if conditions.supply == Supply::Low {
+    if Supply::from_level(load(SUPPLY_LEVEL)) == Supply::Low {
         return Answer::SupplyLow;
     }
     let Some((workspace, marks)) = split(order.memory, order.memory_bytes) else { return Answer::Unsupported };
-    let damaged = match ask {
-        Ask::Identify => {
-            return identify_both(card, from, name, workspace, order).unwrap_or_else(|refusal| Failure::Refused(refusal).into());
-        }
+    match ask {
+        Ask::Identify => identify_both(card, from, name, workspace, order).unwrap_or_else(|refusal| Failure::Refused(refusal).into()),
         Ask::CheckCard => {
             order.identity = Identity { insertions: from.card.0, ..Identity::NONE };
-            return uncrossed(card, from.layout, marks, workspace).into();
+            uncrossed(card, from.layout, marks, workspace).into()
         }
-        Ask::Erase => DamagedChain::Refuse,
-        Ask::EraseNameOnly => DamagedChain::EraseNameOnly,
-    };
+        Ask::Erase => erase_ordered(card, volume, from, name, DamagedChain::Refuse, marks, workspace, order),
+        Ask::EraseNameOnly => erase_ordered(card, volume, from, name, DamagedChain::EraseNameOnly, marks, workspace, order),
+    }
+}
+
+#[inline(never)]
+fn erase_ordered(
+    card: &mut CameraCard,
+    volume: Volume,
+    from: &ErasedFrom<'_>,
+    name: PictureName,
+    damaged: DamagedChain,
+    marks: &mut [u8],
+    workspace: &mut Workspace,
+    order: &mut EraseOrder,
+) -> Answer {
+    let conditions = Conditions { supply: Supply::from_level(load(SUPPLY_LEVEL)), file_open: load(OPEN_COUNT) != 0, write_protected: false };
     let Some(shown) = PictureIdentity::from_order(&order.identity).filter(|picture| picture.name == name) else { return Answer::Changed };
     let other = PictureIdentity::from_order(&order.partner);
     let Outcome { answer, returned } = erase_shown(card, from, conditions, &shown, other.as_ref(), damaged, marks, workspace);

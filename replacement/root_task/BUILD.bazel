@@ -109,6 +109,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":root-task-artifact",
+        ":card-writer-stack",
         ":task-stack",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
@@ -604,6 +605,19 @@ haskell_library(
 )
 
 haskell_library(
+    name = "card-writer-stack",
+    srcs = ["Replacement/RootTask/CardWriterStack.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_library(
     name = "task-stack",
     srcs = ["Replacement/RootTask/TaskStack.hs"],
     src_strip_prefix = ".",
@@ -684,6 +698,7 @@ haskell_test(
         ":address-names",
         ":in-place",
         ":nand-guards",
+        ":card-writer-stack",
         ":task-stack",
         "//host:base",
         "//host:bytestring",

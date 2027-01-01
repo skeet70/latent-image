@@ -179,7 +179,7 @@ fn canonical_sector_file_caller_matches_byte_parser() {
     directory[28..32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
     image[13 * 512..13 * 512 + bytes.len()].copy_from_slice(&bytes);
     let mut io = HostVolume::adopt(&mut image, 512).unwrap();
-    let mut catalog = Catalog::new(&mut io, layout, Drive::parse(b'A').unwrap()).unwrap();
+    let mut catalog = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let entry = catalog.resolve(&MediaPath::parse("A:/PHOTO.JPG").unwrap()).unwrap();
     let mut files = FileCpu::new(layout, None).unwrap();
     assert_eq!(metadata(&mut files, &mut catalog, entry, MediaFormat::Jpeg, &mut [0; 32]), parse(&bytes, MediaFormat::Jpeg));

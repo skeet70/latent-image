@@ -10,6 +10,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.AddressNames (readLink)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
+import qualified Replacement.RootTask.CardWriterStack as CardWriter
 import Replacement.RootTask.TaskStack
 import System.Environment (getArgs)
 
@@ -158,6 +159,12 @@ main = do
   check "the task keeps its room" (map (length . (`refusals` taskImage) . task) [672, 676] == [0, 1])
   check "a changed priority is refused" (refusals (task 672) (applyChanges taskImage [Change 0x120 7 5]) == ["the priority is not 7: 0x120 holds 0x5"])
   check "an entry that outgrows its completion's figure is refused" (isLeft (depth (task 672) {stackLimits = [(0x118, 4)]} taskImage))
+  let holding at words' = applyChanges (B.replicate 0x701f00 0) (zipWith (`Change` 0) [at, at + 4 ..] words')
+      -- Eight bytes and a conditional branch over a call of a function with 16, which calls the first again. Behind it a jump to a function with 40.
+      paths = holding 0x40000 [0xe92d4010, 0x0a000000, 0xeb000002, 0xe8bd4010, 0xea000003, 0, 0xe24dd010, 0xebfffff7, 0xe12fff1e, 0xe92d4010, 0xe24dd020, 0xe8bd8010]
+  check "the deepest path goes through the calls, and a jump gives the frame back" (CardWriter.deepest paths [0x40000, 0x40018, 0x40024] == [40, 16, 40])
+  let erasing = CardWriter.refusals . holding 0x6ff84c
+  check "an erase keeps its room" (map (length . erasing) [[0xe24dde8e, 0xe12fff1e], [0xe24dde8e, 0xe24dd004, 0xe12fff1e]] == [0, 1])
   let entered = [0x10289ec, 0x1028a80, 0x1028c4c, 0x1029584, 0x1029d00, 0x102a058, 0x102d1d8, 0x102d4e8, 0x1031928, 0x1031ad4, 0x1031b78, 0x1031c54, 0x1031ca8, 0x1031dc0, 0x103243c, 0x10324e8, 0x1033344, 0x103357c, 0x1033844, 0x1033b90, 0x1033e00, 0x1033e40, 0x1033ee8]
       gates = [0x1032a98]
       reach kind to at = kind .|. (((to - at - 8) `shiftR` 2) .&. 0xffffff)
