@@ -1,7 +1,7 @@
 .syntax unified
 .arm
 
-@ Published at the frame step 0x6d7920 and at the application task's receive 0xc23214. The memory protection closes the
+@ Published at the frame step 0x6d7920 and at the application task's receives 0xc23214 and 0xc22fe0. The memory protection closes the
 @ unit's place until stock has loaded its images, and both may run before that.
 .macro hook name, target
 .global \name
@@ -54,3 +54,12 @@ xm1_parent_application_receive:
 xm1_ui_parent_receive:
     .word 0
 .size xm1_parent_application_receive, .-xm1_parent_application_receive
+
+@ The stage writes 1 when the parent image can take a picture.
+.section .rodata.xm1_ui_takes_pictures,"a",%progbits
+.balign 4
+.global xm1_ui_takes_pictures
+.type xm1_ui_takes_pictures,%object
+xm1_ui_takes_pictures:
+    .word 0
+.size xm1_ui_takes_pictures, .-xm1_ui_takes_pictures

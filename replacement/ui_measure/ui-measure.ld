@@ -6,9 +6,9 @@ xm1_stock_delete_task = 0x72612c;
 xm1_stock_after_tasks = 0xf4c368;
 
 MEMORY {
-  /* From the end of the Root image's state to the results. The Root image's record follows them at 0xbf19bc. */
-  BANK (rwx) : ORIGIN = 0xbefd38, LENGTH = 0xbf1970 - 0xbefd38
-  RESULTS (rw) : ORIGIN = 0xbf1970, LENGTH = 0x40
+  /* The end of the queue unit's bank, open from the start. */
+  BANK (rwx) : ORIGIN = 0xb15000, LENGTH = 0xb16c40 - 0xb15000
+  RESULTS (rw) : ORIGIN = 0xb16c40, LENGTH = 0x40
 }
 
 SECTIONS

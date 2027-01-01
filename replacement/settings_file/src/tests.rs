@@ -17,7 +17,7 @@ const SIZE: PropertyId = PropertyId(0xf6);
 const FREE: Busy = Busy { pictures_open: false, armed: false, half_pressed: false, usb_session: false };
 
 const fn row(id: PropertyId, kept: bool) -> Setting {
-    Setting { id, codes: Codes::Range(StoredCode(0), StoredCode(99)), default: None, in_custom_record: false, kept, companions: &[] }
+    Setting { id, codes: Codes::Range(StoredCode(0), StoredCode(99)), default: None, in_custom_record: false, kept, commit: None, companions: &[] }
 }
 
 const TIMER: PropertyId = PropertyId(0x13a);

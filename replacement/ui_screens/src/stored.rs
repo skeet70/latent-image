@@ -10,15 +10,19 @@ pub trait Stored: Choice {
     const SETTING: Setting;
     fn code(self) -> StoredCode;
 
+    /// Whether the screens offer it. The table's codes are those that the settings store keeps.
+    fn is_offered(self) -> bool {
+        Self::SETTING.allows(self.code())
+    }
     /// `None` for a code this version leaves out.
     fn from_code(code: StoredCode) -> Option<Self> {
         offered().find(|value: &Self| value.code() == code)
     }
 }
 
-/// The choices the table allows, in the order of the editors.
+/// The choices the screens offer, in the order of the editors.
 pub(crate) fn offered<T: Stored>() -> impl Iterator<Item = T> + Clone {
-    T::ALL.iter().copied().filter(|value| T::SETTING.allows(value.code()))
+    T::ALL.iter().copied().filter(|value| value.is_offered())
 }
 
 macro_rules! stored {
@@ -33,10 +37,26 @@ macro_rules! stored {
     };
 }
 
-stored! { WhiteBalance in white_balance {
-    Auto = AUTO, Custom = StoredCode(9), Fine = FINE, Shade = SHADE, Fluorescent1 = FLUORESCENT_1, Fluorescent2 = FLUORESCENT_2,
-    Fluorescent3 = FLUORESCENT_3, Incandescent = INCANDESCENT,
-} }
+impl Stored for WhiteBalance {
+    const SETTING: Setting = table::white_balance::SETTING;
+    fn code(self) -> StoredCode {
+        use table::white_balance::*;
+        match self {
+            Self::Auto => AUTO,
+            Self::Custom => CUSTOM,
+            Self::Fine => FINE,
+            Self::Shade => SHADE,
+            Self::Fluorescent1 => FLUORESCENT_1,
+            Self::Fluorescent2 => FLUORESCENT_2,
+            Self::Fluorescent3 => FLUORESCENT_3,
+            Self::Incandescent => INCANDESCENT,
+        }
+    }
+    /// The measurement is lost at switch-off.
+    fn is_offered(self) -> bool {
+        self == Self::Custom || Self::SETTING.allows(self.code())
+    }
+}
 stored! { FocusMode in focus_mode { Area = AREA, Multi = MULTI, Continuous = CONTINUOUS, Manual = MANUAL } }
 stored! { Metering in metering { Multi = MULTI, Spot = SPOT, Average = AVERAGE } }
 stored! { Drive in drive {
@@ -92,20 +112,6 @@ impl Sensitivity {
             table::iso_is_fixed::AUTO => Some(Self::Auto { picked: None }),
             table::iso_is_fixed::FIXED => Iso::from_code(iso).map(Self::Fixed),
             _ => None,
-        }
-    }
-}
-
-impl AutoIso {
-    /// The code of `0x141` for AUTO with this maximum.
-    fn limit_code(self) -> StoredCode {
-        use table::iso::*;
-        match self.maximum().number() {
-            ..=400 => AUTO_400,
-            ..=800 => AUTO_800,
-            ..=1600 => AUTO_1600,
-            ..=3200 => AUTO_3200,
-            _ => AUTO_6400,
         }
     }
 }
@@ -174,6 +180,9 @@ impl Changes {
     }
 }
 
+/// AUTO in stock's list of ISO values. Stock then keeps the code of the limit in use.
+const ISO_AUTO: StoredCode = StoredCode(0x1b);
+
 impl Settings {
     /// What applying `value` commits. Nothing for an entry of the bank, which is a record and not a property.
     pub fn changes(&self, value: Editor, effect: Effect) -> Changes {
@@ -195,7 +204,7 @@ impl Settings {
             Editor::Aperture(value) => at(if manual { table::aperture_manual::ID } else { table::aperture_priority::ID }, value),
             Editor::Shutter(value) => at(if manual { table::shutter_manual::ID } else { table::shutter_priority::ID }, value),
             Editor::Sensitivity(IsoChoice::Fixed(iso)) => of(iso),
-            Editor::Sensitivity(IsoChoice::Auto) => Some(Change { property: table::iso::ID, code: self.auto_iso.limit_code() }),
+            Editor::Sensitivity(IsoChoice::Auto) => Some(Change { property: table::iso::ID, code: ISO_AUTO }),
             Editor::Exposure(value) => of(value),
             Editor::Metering(value) => of(value),
             Editor::Drive(value) => of(value),

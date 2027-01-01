@@ -56,6 +56,7 @@ data Setting = Setting
   , settingDefault :: Maybe Word32
   , settingKept :: Bool
   , settingMenu :: Maybe (Word32, Word32)
+  , settingCommit :: Maybe Word32
   , settingValues :: Values
   , settingUnsaved :: [Choice]
   , settingLeftOut :: [Choice]
@@ -82,6 +83,7 @@ instance FromJSON Setting where
     Hex property <- o .: "property"
     menu <- o .:? "menu"
     node <- o .:? "node"
+    commit <- o .:? "commit"
     listed <- mapM choices =<< o .:? "codes"
     range <- o .:? "range"
     values <- case (listed, range) of
@@ -91,6 +93,7 @@ instance FromJSON Setting where
     Setting <$> o .: "name" <*> pure property <*> o .: "field" <*> o .: "custom_record" <*> o .: "default"
       <*> o .:? "kept" .!= True
       <*> pure (do { Hex m <- menu; Hex n <- node; pure (m, n) })
+      <*> pure (do { Hex c <- commit; pure c })
       <*> pure values <*> (maybe (pure []) choices =<< o .:? "unsaved") <*> (maybe (pure []) choices =<< o .:? "left_out") <*> o .: "screen" <*> o .: "companions"
 
 instance FromJSON Table where
@@ -225,6 +228,7 @@ render (Table settings) = unlines (concatMap setting settings ++ ["pub static SE
          , "        default: " ++ maybe "None" (\code -> "Some(StoredCode(" ++ show code ++ "))") (settingDefault s) ++ ","
          , "        in_custom_record: " ++ bool (settingCustomRecord s) ++ ","
          , "        kept: " ++ bool (settingKept s) ++ ","
+         , "        commit: " ++ maybe "None" (\c -> "Some(PropertyId(" ++ hex c ++ "))") (settingCommit s) ++ ","
          , "        companions: &[" ++ intercalate ", " ["PropertyId(" ++ hex (companionProperty c) ++ ")" | c <- settingCompanions s] ++ "],"
          , "    };"
          , "}" ]
