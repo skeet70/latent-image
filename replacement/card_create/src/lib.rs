@@ -7,6 +7,61 @@
 
 #[cfg(not(test))]
 mod stock;
+#[cfg(any(card_writer, test))]
+pub mod picture;
+#[cfg(all(card_writer, not(test)))]
+mod picture_stock;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_card.rs"]
+pub mod filesystem_card;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_catalog.rs"]
+pub mod filesystem_catalog;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_exfat.rs"]
+pub mod filesystem_exfat;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_exfat_save.rs"]
+pub mod filesystem_exfat_save;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_file_cpu.rs"]
+pub mod filesystem_file_cpu;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_format.rs"]
+pub mod filesystem_format;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_mount.rs"]
+pub mod filesystem_mount;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_permit.rs"]
+pub mod filesystem_permit;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_sector.rs"]
+pub mod filesystem_sector;
+#[cfg(card_erase)]
+#[path = "../../vendor_protocol/filesystem_survey.rs"]
+pub mod filesystem_survey;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_tables.rs"]
+pub mod filesystem_tables;
+#[cfg(card_writer)]
+#[path = "../../vendor_protocol/filesystem_writer.rs"]
+pub mod filesystem_writer;
+#[cfg(card_erase)]
+#[path = "../../picture_erase/src/chain.rs"]
+pub mod chain;
+#[cfg(card_erase)]
+#[path = "../../picture_erase/src/erase.rs"]
+pub mod erase;
+#[cfg(card_erase)]
+#[path = "../../picture_erase/src/exfat.rs"]
+mod exfat;
+#[cfg(card_erase)]
+#[path = "../../picture_erase/src/identity.rs"]
+pub mod identity;
+#[cfg(card_erase)]
+#[path = "../../picture_erase/src/order.rs"]
+pub mod order;
 #[cfg(test)]
 mod tests;
 

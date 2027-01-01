@@ -11,7 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, intercalate, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
+import Data.List (find, intercalate, isPrefixOf, isSuffixOf, nub, partition, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
@@ -4388,6 +4388,29 @@ stageCardSurvey elfPath bootPath sysPath twinPath = do
     ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
     changesOf bootPath sysPath twinPath
 
+-- | Places the photo writer: 17 words of stock's filesystem and its code in Root's old code. The create of
+-- `card-create-image` has the same entries, so its image is no parent.
+stageCardPictures :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageCardPictures elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  let push = 0xe92d48f0
+      entries =
+        [ (0x6faa38, push), (0x6ff000, push), (0x6ff138, push), (0x6ffb10, 0xe92d49f0), (0x6ffdcc, 0xe92d49f0), (0x6ffff4, 0xe92d4870)
+        , (0x701634, 0xe92d4ff0), (0x7018ec, 0xeb000b00), (0x7018fc, 0xeb001750), (0x701e18, 0xe92d4df0), (0x703f94, 0xe52db004)
+        , (0x6ff2b4, push), (0x6ff5ec, 0xe92d4ff0), (0x6ff84c, 0xe92d4ff0), (0x702e30, 0xe92d4ff0), (0x70e1c4, 0xe92d4830), (0x70e328, 0xe92d4830) ]
+      sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
+      (atEntries, bodies) = partition ((`elem` map fst entries) . fst) sections
+      new at = fromMaybe 0 (E.wordAt elf at)
+      changes = [Guards.Change at old (new at) | (at, old) <- entries] ++ [Guards.Change at InPlace.bothTrap (new at) | (low, high) <- bodies, at <- [low, low + 4 .. high - 4]]
+      changesOf boot = case [at | Guards.Change at old _ <- changes, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent holds other code at 0x" ++ showHex at "")
+        [] -> Right changes
+  H.ensure (sort atEntries == sort [(at, at + 4) | (at, _) <- entries]) "the link does not enter at stock's 17 places"
+  stageInPlaceListed (take 17) "cold-card-pictures-sd.json"
+    ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
+    changesOf bootPath sysPath twinPath
+
 -- | The checked RT1 with a spin of @loops@ turns between the boot clear and the call after it. The spin uses r12 and the
 -- flags. Its five words take the start of a fill run in loader A.
 stageColdClearDelayControl :: Word32 -> FilePath -> FilePath -> IO ()
@@ -4823,6 +4846,7 @@ main = getArgs >>= \args -> case args of
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
+  ["cold-card-pictures", elfPath, parentBoot, parentSys, twinBoot] -> stageCardPictures elfPath parentBoot parentSys twinBoot
   ["cold-card-survey", elfPath, parentBoot, parentSys, twinBoot] -> stageCardSurvey elfPath parentBoot parentSys twinBoot
   ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
     elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf

@@ -74,7 +74,7 @@ fn validate(layout: &Layout, io: &impl SectorIo) -> Result<(), FileError> {
 fn valid_cluster(layout: &Layout, cluster: Cluster) -> bool {
     cluster.0 >= 2 && cluster.0 - 2 < layout.clusters
 }
-fn fat_address(layout: &Layout, cluster: Cluster) -> Result<(u64, usize), FileError> {
+pub(crate) fn fat_address(layout: &Layout, cluster: Cluster) -> Result<(u64, usize), FileError> {
     if !valid_cluster(layout, cluster) { return Err(FileError::Chain); }
     Ok(match layout.kind {
         FatKind::Fat12 => (u64::from(cluster.0) * 3 / 2, 2),

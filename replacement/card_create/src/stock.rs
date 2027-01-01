@@ -76,6 +76,15 @@ static mut GUARD: Guard = Guard::Open;
 #[export_name = "create_last"]
 static mut CREATED: Stem = Stem::NONE;
 
+#[cfg(card_writer)]
+pub fn last_created() -> Option<Stem> {
+    Some(unsafe { read_volatile(addr_of!(CREATED)) })
+}
+#[cfg(card_writer)]
+pub fn set_last_created(stem: Stem) {
+    unsafe { write_volatile(core::ptr::addr_of_mut!(CREATED), stem) }
+}
+
 fn guard() -> Guard {
     unsafe { read_volatile(addr_of!(GUARD)) }
 }
@@ -100,8 +109,8 @@ pub unsafe extern "C" fn xm1_create_open(path: *const u8, mode: u32, index: u32,
 }
 
 /// Asks whether a create of `path` would find its name free: 0, 21, or stock's error. Nothing is written.
-#[no_mangle]
-pub unsafe extern "C" fn xm1_card_name_free(path: *const u8) -> u32 {
+#[cfg_attr(not(card_writer), export_name = "xm1_card_name_free")]
+pub unsafe extern "C" fn name_free(path: *const u8) -> u32 {
     set_guard(Guard::Asked);
     let result = unsafe { create_stock_open(path, b'r'.into(), 0, 0) };
     match guard() {
