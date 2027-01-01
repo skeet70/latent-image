@@ -14,8 +14,8 @@ xm1_stock_stamp_readout = 0xedb51c;
 xm1_stock_get_exposure = 0xed8af4;
 xm1_stock_set_exposure = 0xed8b2c;
 xm1_stock_set_targets = 0xed9378;
-xm1_stock_aperture_index = 0x76d9c8;
-xm1_stock_aperture_position = 0x76da84;
+xm1_stock_zoom_index = 0x76d9c8;
+xm1_stock_focus_position = 0x76da84;
 xm1_stock_place = 0xeeb888;
 xm1_stock_hide_picture = 0xeeb75c;
 xm1_stock_flush_display = 0xeeb5b4;
@@ -35,7 +35,7 @@ xm1_stock_step_scaler = 0x1035f6c;
 xm1_stock_search_faces = 0x1030ed4;
 xm1_stock_place_movie_picture = 0x102cae4;
 xm1_stock_reduce_movie_frame = 0x1031664;
-xm1_stock_release_movie_aperture = 0x740b18;
+xm1_stock_tell_movie_zoom = 0x740b18;
 xm1_stock_stop_display_signals = 0xeeb83c;
 xm1_stock_attach_field = 0x7411c4;
 xm1_stock_detach_field = 0x74140c;
@@ -48,7 +48,20 @@ xm1_stock_stop_shot_pair_after_frame = 0xed9edc;
 xm1_stock_set_selection = 0xed8bac;
 xm1_stock_balance = 0xef4b1c;
 xm1_stock_switch_extra_target = 0xef320c;
-xm1_stock_finish_press_stop = 0x10332ac;
+xm1_stock_begin_press_transfers = 0xed98d4;
+xm1_stock_start_movie_press_readout = 0x102e978;
+xm1_stock_aim_movie_sensor = 0x102eeb4;
+xm1_stock_turn_movie_frames = 0x1040ee0;
+xm1_stock_turn_movie_display = 0x104147c;
+xm1_stock_show_movie = 0x1041608;
+xm1_stock_place_movie_press = 0x102fe34;
+xm1_stock_rest_movie_press = 0x1030008;
+xm1_stock_stop_movie_press = 0x102ffb0;
+xm1_stock_prepare_focus_copies = 0x1042de0;
+xm1_stock_shape_focus_copies = 0x10430f8;
+xm1_stock_filled_frame = 0x1042c9c;
+xm1_stock_copy_for_focus = 0x1042f28;
+xm1_stock_end_focus_copies = 0x1042e24;
 xm1_stock_finish_movie_stop = 0x10301a4;
 xm1_stock_stop_contrast = 0x10321b0;
 xm1_stock_clear_overlay = 0x1037a60;
@@ -63,6 +76,7 @@ xm1_stock_reset_process = 0x103c618;
 xm1_stock_prepare_process = 0x103c91c;
 xm1_stock_clear_frame_memory = 0x1042c38;
 xm1_stock_request_start = 0x16fea38;
+xm1_stock_request_press = 0x16fea38;
 xm1_stock_request_metered = 0x16fea38;
 xm1_stock_request_shot = 0x16fea38;
 xm1_stock_request_stop = 0x16fea38;
@@ -91,6 +105,14 @@ SECTIONS
   .entry.1031dc0 0x1031dc0 : { LONG(0xea000000 | (((xm1_live_on_display - 0x1031dc0 - 8) >> 2) & 0xffffff)) }
   .entry.103243c 0x103243c : { LONG(0xea000000 | (((xm1_live_on_first_field - 0x103243c - 8) >> 2) & 0xffffff)) }
   .entry.10324e8 0x10324e8 : { LONG(0xea000000 | (((xm1_live_on_start - 0x10324e8 - 8) >> 2) & 0xffffff)) }
+  .entry.1032b40 0x1032b40 : { LONG(0xea000000 | (((xm1_live_press_display - 0x1032b40 - 8) >> 2) & 0xffffff)) }
+  .entry.1032b94 0x1032b94 : { LONG(0xea000000 | (((xm1_live_press_display - 0x1032b94 - 8) >> 2) & 0xffffff)) }
+  .entry.1032c34 0x1032c34 : { LONG(0xea000000 | (((xm1_live_press_first_field - 0x1032c34 - 8) >> 2) & 0xffffff)) }
+  .entry.1032cb0 0x1032cb0 : { LONG(0xea000000 | (((xm1_live_press_second_field - 0x1032cb0 - 8) >> 2) & 0xffffff)) }
+  .entry.1032d4c 0x1032d4c : { LONG(0xea000000 | (((xm1_live_on_start_press - 0x1032d4c - 8) >> 2) & 0xffffff)) }
+  .entry.1033004 0x1033004 : { LONG(0xea000000 | (((xm1_live_on_press_first_field - 0x1033004 - 8) >> 2) & 0xffffff)) }
+  .entry.10330c0 0x10330c0 : { LONG(0xea000000 | (((xm1_live_on_press_second_field - 0x10330c0 - 8) >> 2) & 0xffffff)) }
+  .entry.1033240 0x1033240 : { LONG(0xea000000 | (((xm1_live_on_press_display - 0x1033240 - 8) >> 2) & 0xffffff)) }
   .entry.1033344 0x1033344 : { LONG(0xea000000 | (((xm1_live_metered_display - 0x1033344 - 8) >> 2) & 0xffffff)) }
   .entry.103357c 0x103357c : { LONG(0xea000000 | (((xm1_live_metered_second_field - 0x103357c - 8) >> 2) & 0xffffff)) }
   .entry.1033844 0x1033844 : { LONG(0xea000000 | (((xm1_live_metered_first_field - 0x1033844 - 8) >> 2) & 0xffffff)) }

@@ -26,7 +26,7 @@
     },
     {
       "id": "live_view-02",
-      "shim": "The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts",
+      "shim": "The sensor controller, the display planes, the reductions, the lens, critical sections and message posts",
       "kind": "trampoline into retained stock",
       "other_side": "stock's functions",
       "owned": "no",

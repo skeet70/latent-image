@@ -36,6 +36,8 @@ const SNAPSHOT: Range<u32> = 0x16feb2c..0x16fec30;
 const PAYLOAD: u32 = 0x16fea38;
 /// The controller's own state, which its services write.
 const CONTROLLER_STATE: Range<u32> = 0x1698a34..0x169cefc;
+/// The tables that stock makes of the display's registers for the focus copies, and its note of a copy, which the copy's interrupt changes.
+const FOCUS_TABLES: [Range<u32>; 3] = [0x1705684..0x1705784, 0x1705788..0x170588c, 0x17058b4..0x17058b8];
 /// Where stock notes the time.
 const CLOCKS: [u32; 1] = [0x170390c];
 /// The handles of the two field callbacks, which the stub of `Service::Attach` gives.
@@ -61,10 +63,12 @@ const TICKS: u32 = 0xad8;
 const SENDER: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, StopScalerJob, ClearOverlayCounts, Ticks, Callback }
+enum Service { EnterCritical, LeaveCritical, CurrentTask, Send, ReduceFrame, ReducePlane, StartDisplaySignals, Attach, Detach, WaitForEngine, SignalEngine, OpenEngine, StartCopy, RunEngine, StopEngine, CloseEngine, AttachEngine, DetachEngine, BeginPressFrames, StartMovieReadout, StopMovieReadout, StartReadout, StartWideReadout, StartShotReadout, StartScaler, ClearFrameMemory, StopReadout, StopShotReadout, StopDisplaySignals, SetSelection, ResetSceneSearchInputs, StopScalerJob, ClearOverlayCounts, Ticks, Callback }
 impl Service {
-    const ALL: [(u32, Self); 23] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
+    const ALL: [(u32, Self); 35] = [(0x7235d8, Self::EnterCritical), (0x7236b0, Self::LeaveCritical), (0x723cb8, Self::CurrentTask), (0x72503c, Self::Send),
         (0x10547b8, Self::ReduceFrame), (0x10547ec, Self::ReducePlane), (0xeeb7c0, Self::StartDisplaySignals), (0x7411c4, Self::Attach), (0x74140c, Self::Detach),
+        (0x724b68, Self::WaitForEngine), (0x724c00, Self::SignalEngine), (0x659164, Self::OpenEngine), (0x6591ac, Self::StartCopy), (0x65950c, Self::RunEngine), (0x65954c, Self::StopEngine), (0x6595ac, Self::CloseEngine), (0x741100, Self::AttachEngine), (0x74116c, Self::DetachEngine),
+        (0xed98d4, Self::BeginPressFrames), (0xed9864, Self::StartMovieReadout), (0xed9594, Self::StopMovieReadout),
         (0xed9040, Self::StartReadout), (0xed95cc, Self::StartWideReadout), (0xed9af0, Self::StartShotReadout), (0xeed7e4, Self::StartScaler), (0x1042c38, Self::ClearFrameMemory),
         (0xed9514, Self::StopReadout), (0xed9edc, Self::StopShotReadout), (0xeeb83c, Self::StopDisplaySignals), (0xed8bac, Self::SetSelection), (0xf4ec04, Self::ResetSceneSearchInputs), (0x105182c, Self::StopScalerJob), (0x10393b4, Self::ClearOverlayCounts), (0x7257a8, Self::Ticks), (CALLBACK, Self::Callback)];
     /// The words behind the pointer in one of the arguments, with the bits the caller sets.
@@ -79,37 +83,38 @@ impl Service {
             _ => &[],
         }
     }
-    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::ClearFrameMemory | Self::ResetSceneSearchInputs | Self::StopScalerJob | Self::ClearOverlayCounts) }
+    fn is_an_effect(self) -> bool { self.arguments() > 0 || self.is_controllers() || matches!(self, Self::OpenEngine | Self::RunEngine | Self::StopEngine | Self::CloseEngine | Self::ClearFrameMemory | Self::ResetSceneSearchInputs | Self::StopScalerJob | Self::ClearOverlayCounts) }
     fn described_by(self) -> usize { usize::from(self != Self::StartShotReadout) }
     /// Of the controller. Its starts wait for the sensor, the display or the scaler, so nothing of them runs here.
-    fn is_controllers(self) -> bool { matches!(self, Self::StartReadout | Self::StartWideReadout | Self::StartShotReadout | Self::StartScaler | Self::StartDisplaySignals
+    fn is_controllers(self) -> bool { matches!(self, Self::BeginPressFrames | Self::StartMovieReadout | Self::StopMovieReadout | Self::StartReadout | Self::StartWideReadout | Self::StartShotReadout | Self::StartScaler | Self::StartDisplaySignals
         | Self::StopReadout | Self::StopShotReadout | Self::StopDisplaySignals | Self::SetSelection) }
     /// The argument that is a function of the caller's.
     fn callback(self) -> Option<usize> {
         match self {
             Self::ReduceFrame | Self::StartDisplaySignals => Some(0),
             Self::Attach | Self::StartShotReadout => Some(1),
-            Self::StartReadout | Self::StartWideReadout => Some(2),
+            Self::StartReadout | Self::StartWideReadout | Self::StartMovieReadout => Some(2),
             _ => None,
         }
     }
     fn arguments(self) -> usize {
-        match self { Self::Attach | Self::StartReadout | Self::StartWideReadout | Self::StartScaler => 3, Self::StartShotReadout => 2, Self::Detach => 2, Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::SetSelection | Self::Callback => 1, _ => 0 }
+        match self { Self::Attach | Self::StartReadout | Self::StartWideReadout | Self::StartMovieReadout | Self::StartScaler | Self::StartCopy => 3, Self::StartShotReadout | Self::Detach | Self::WaitForEngine | Self::AttachEngine => 2, Self::SignalEngine | Self::DetachEngine | Self::Send | Self::ReduceFrame | Self::ReducePlane | Self::StartDisplaySignals | Self::SetSelection | Self::Callback => 1, _ => 0 }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 enum Effect { Service { service: Service, arguments: Vec<u32>, described: Vec<u32> }, Register { address: u32, write: bool, value: u32 } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Entry { FirstField, FieldStage, SecondField, Display, Shown, MeteredFirst, MeteredSecond, MeteredDisplay, ShotFirst, ShotSecond, Message(u32) }
+enum Entry { FirstField, FieldStage, SecondField, Display, Shown, PressFirst, PressSecond, PressDisplay, PressMovieDisplay, MeteredFirst, MeteredSecond, MeteredDisplay, ShotFirst, ShotSecond, Message(u32) }
 impl Entry {
     fn address(self) -> u32 {
         match self { Self::FirstField => 0x1031ad4, Self::FieldStage => 0x1031a88, Self::SecondField => 0x1031b78, Self::Display => 0x1031c54, Self::Shown => 0x102dec8,
+            Self::PressFirst => 0x1032c34, Self::PressSecond => 0x1032cb0, Self::PressDisplay => 0x1032b40, Self::PressMovieDisplay => 0x1032b94,
             Self::MeteredFirst => 0x1033844, Self::MeteredSecond => 0x103357c, Self::MeteredDisplay => 0x1033344, Self::ShotFirst => 0x1028a80, Self::ShotSecond => 0x10289ec, Self::Message(handler) => handler }
     }
 }
 #[derive(Clone)]
-struct Event { entry: Entry, arguments: [u32; 2], aperture: u16,
+struct Event { entry: Entry, arguments: [u32; 2], focus: u16,
     /// Added to the configuration's focus limits, once more for each one.
     limits: u8,
     /// The sensor mode that the exposure record names when stock's setter gets it, if not the record's own.
@@ -154,6 +159,7 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
         let name = label(row);
         let entry = match name.as_str() {
             "first" => Entry::FirstField, "stage" => Entry::FieldStage, "second" => Entry::SecondField, "display" => Entry::Display, "shown" | "reduced" => Entry::Shown,
+            "p1" => Entry::PressFirst, "p2" => Entry::PressSecond, "p3" => Entry::PressDisplay,
             "m1" => Entry::MeteredFirst, "m2" => Entry::MeteredSecond, "m3" => Entry::MeteredDisplay, "s2" => Entry::ShotFirst, "s1" => Entry::ShotSecond,
             "message" => Entry::Message(0),
             _ => continue,
@@ -162,7 +168,9 @@ fn recording(plan: &Path, run: &Path) -> Result<Recording> {
         let ends = rows[index + 1..].iter().take_while(|row| label(row) == format!("{name}-done")).last()
             .or_else(|| rows.get(index + 1).filter(|_| entry == Entry::Shown));
         let Some(end) = ends else { continue };
-        events.push(Event { entry, arguments: [number(&row[3])?, number(&row[4])?], aperture: 0, limits: 0, set_mode: None, before: state(row)?, after: state(end)? });
+        let mut event = Event { entry, arguments: [number(&row[3])?, number(&row[4])?], focus: 0, limits: 0, set_mode: None, before: state(row)?, after: state(end)? };
+        event.focus = word_before(&event, &pieces, FOCUS_POSITION) as u16;
+        events.push(event);
     }
     Ok(Recording { digest: sha256(&bytes), memory, pieces, events })
 }
@@ -181,8 +189,8 @@ impl Dice {
 }
 
 /// Words of the state block with the values that decide a branch.
-const WORDS: [(u32, &[u32]); 71] = [
-    (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[1, 2, 3, 3, 4, 7, 8, 9, 14]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
+const WORDS: [(u32, &[u32]); 74] = [
+    (0x8, &[0, 1, 2, 5]), (0xc, &[0, 1, 2]), (0x10, &[0, 1]), (0x18, &[1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 14]), (0x4eec, &[0, 1, 2]), (0x4534, &[0, 1]), (0x453c, &[0, 0x0102_0304]), (0x4438, &[0, 1]), (0x4460, &[0, 1]), (0x446c, &[0, 7]), (0x4470, &[0, 9]), (0x4480, &[0, 2]),
     (0x449c, &[0, 1, 2]), (0x44a8, &[0x40003, 0x100009, 0x30002, 0x10001, 0]), (0x44b0, &[0, 1, 2, 3, 4, 10]), (0x44b8, &[0, 1, 2]), (0x44d0, &[0, 1, 2]), (0x44dc, &[0, 1, 3]),
     (0x44e0, &[0, 1]), (0x4524, &[0, 1]), (0x4568, &[0, 1]), (0x4570, &[0, 1, 2, 3, 4]), (0x4590, &[0, 1, 2, 3]), (0x4630, &[0, 1]), (0x4640, &[0, 1]), (0x4644, &[0, 1]), (0x4648, &[0, 1]),
     (0x4668, &[0, 1]), (0x466c, &[0, 1, 2, 3, 4, 6, 9]), (0x46fc, &[0, 1]), (0x4b9c, &[0, 1]), (0x4bb4, &[0, 1, 2]), (0x4bb8, &[0, 1]), (0x4bd0, &[0, 12, 15, 18, 20, 31, 34]), (0x4cc8, &[0, 1]),
@@ -210,13 +218,21 @@ const START_PAYLOAD: [(u32, &[u8]); 37] = [(0x28, &[0, 1]), (0x2c, &[0, 2]), (0x
 /// The controller's sensor mode. It and the live view's own note of it vary over modes that have a frame time: for the others stock keeps a stack word
 /// as the time and ours the last one.
 const MODE: u32 = 0x169953c;
-/// Its display size, its aperture and the stamp on its readout settings.
+/// Its display size, its lens words and the stamp on its readout settings.
 const CONTROLLER: [u32; 8] = [0x16995b8, 0x16995bc, 0x1699548, 0x1699558, 0x1699610, 0x1699614, 0x1699618, 0x169961c];
 /// The callbacks of the start and of the three delayed changes, the overlay's hold and the face search's head.
 const CALLBACKS: [u32; 6] = [0x16fe9bc, 0x16fe9f8, 0x16fe9fc, 0x16fea04, 0x16fe9cc, 0x16fe9d4];
 const METERED: u32 = 0x16fe9c8;
 const START: u32 = 0x10324e8;
 const START_METERED: u32 = 0x1033b90;
+const START_PRESS: u32 = 0x1032d4c;
+/// Of a half press that focuses: its view runs, and the focus search has a new copy.
+const PRESSED: u32 = 0x16fe9c0;
+const PICTURE_COPIED: u32 = 0x16fe9c4;
+/// Bytes of its message, by offset in the payload.
+const PRESS_PAYLOAD: [(u32, &[u8]); 33] = [(0x0, &[0, 2, 5]), (0x4, &[0, 3]), (0x8, &[0, 7]), (0x10, &[0, 2, 2, 3, 4, 10]), (0x14, &[0, 1]), (0x18, &[0, 2]), (0x1c, &[0, 3]), (0x20, &[0, 4]), (0x24, &[0, 1, 3]), (0x28, &[0, 1, 2, 3]), (0x2c, &[0, 1]),
+    (0x34, &[0, 1]), (0x38, &[0, 2]), (0x3c, &[0, 3]), (0x40, &[0, 1]), (0x44, &[0, 1]), (0x48, &[0, 2]), (0x4c, &[2, 3]), (0x50, &[2, 1]), (0x54, &[0, 1]), (0x58, &[10, 40]), (0x5a, &[20, 50]), (0x5c, &[30, 60]), (0x69, &[0, 0, 4, 6, 14]),
+    (0x6c, &[0, 45, 0x33]), (0x70, &[0, 0, 0, 1]), (0x78, &[0, 1]), (0x7c, &[0, 9]), (0x80, &[0, 5]), (0x88, &[0, 6]), (0x8b, &[0, 1]), (0xa0, &[0, 7]), (0xa4, &[0, 1, 2])];
 const STOP: u32 = 0x1028c4c;
 const SHOT: u32 = 0x1029d00;
 const DOUBLE_BALANCE: u32 = 0x102d4e8;
@@ -224,8 +240,8 @@ const RATE: u32 = 0x102d1d8;
 /// Where stock keeps the place of the configuration, and the focus limits in it.
 const CONFIGURATION: u32 = 0x96ca50;
 const FOCUS_LIMITS: [Range<u32>; 2] = [0x51d7..0x51da, 0x51e6..0x51ef];
-/// The aperture position that the lens last reported. Without a lens it is 0.
-const APERTURE: u32 = 0x942b84;
+/// Where the lens last said that its focus stands. Without a lens it is 0.
+const FOCUS_POSITION: u32 = 0x942b84;
 const HELD: u32 = 0x17037cc;
 const MOVIE: u32 = 0x452c;
 const FACE_SEARCH: (u32, u32) = (0x170332c, 0x1703336);
@@ -254,6 +270,12 @@ fn held<'a>(before: &'a mut [Vec<u8>], pieces: &[(u32, usize)], address: u32, co
     let piece = pieces.iter().position(|(start, size)| (*start..*start + *size as u32).contains(&address)).expect("an address outside the recorded ranges");
     let at = (address - pieces[piece].0) as usize;
     &mut before[piece][at..at + count]
+}
+
+/// The word of the recorded memory at `address` before `event`, 0 outside the ranges.
+fn word_before(event: &Event, pieces: &[(u32, usize)], address: u32) -> u32 {
+    pieces.iter().zip(&event.before).find(|((start, size), _)| (*start..*start + *size as u32).contains(&address))
+        .and_then(|((start, _), bytes)| bytes.get((address - start) as usize..)?.first_chunk::<4>().copied()).map_or(0, u32::from_le_bytes)
 }
 
 /// A half press that ours refuses, and the start that stock has to be given for the same live view.
@@ -303,7 +325,7 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
             for (offset, value) in [(0, 0x4320_0000 + 0x10_0000 * index), (4, dice.of(&BUFFER_STATES)), (8, 640), (12, 480)] { poke(buffer + offset, &value.to_le_bytes()); }
         }
     }
-    for (first, count) in [(0xf4, 7), (0x19c, 5)] {
+    for (first, count) in [(0xf4, 7), (0x19c, 5), (0x4350, 4), (0x43b0, 4)] {
         if dice.below(2) == 0 { continue; }
         for buffer in (0..count).map(|index| STATE + first + 0x18 * index) {
             poke(buffer + 4, &dice.of(&BUFFER_STATES).to_le_bytes());
@@ -325,8 +347,9 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     if dice.below(3) == 0 { poke(STATE + 0x4bb0, &(dice.of(&[0, 1, 0x800, 0x801]) as u16).to_le_bytes()); }
     for callback in CALLBACKS { poke(callback, &dice.of(&[0, CALLBACK, CALLBACK]).to_le_bytes()); }
     // Stock calls these without a look.
-    for callback in [CALLBACKS[0], METERED] { poke(callback, &CALLBACK.to_le_bytes()); }
-    if let Entry::Message(START | START_METERED | SHOT | STOP) = event.entry {
+    poke(PICTURE_COPIED, &dice.of(&[0, CALLBACK]).to_le_bytes());
+    for callback in [CALLBACKS[0], METERED, PRESSED] { poke(callback, &CALLBACK.to_le_bytes()); }
+    if let Entry::Message(START | START_METERED | START_PRESS | SHOT | STOP) = event.entry {
         for (first, count) in RESET {
             if dice.below(2) == 0 { for index in 0..count { poke(STATE + first + 4 * index, &dice.of(&[0, 1, 0x0503_0102]).to_le_bytes()); } }
         }
@@ -340,6 +363,11 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
             // Ours refuses a half press with overlapping frames.
             if handler == START_METERED { poke(PAYLOAD + OVERLAPPED, &[0]); }
             poke(PAYLOAD + if handler == START { 0xc4 } else { 0xcc }, &CALLBACK.to_le_bytes());
+        }
+        Entry::Message(START_PRESS) => {
+            for (offset, choices) in PRESS_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
+            for (offset, choices) in LAST_SETTINGS { poke(PAYLOAD + 0x34 + offset, &[choices[dice.below(choices.len())]]); }
+            poke(PAYLOAD + 0xa8, &CALLBACK.to_le_bytes());
         }
         Entry::Message(SHOT) => {
             for (offset, choices) in SHOT_PAYLOAD { if dice.below(3) == 0 { poke(PAYLOAD + offset, &[choices[dice.below(choices.len())]]); } }
@@ -375,7 +403,8 @@ fn varied(event: &Event, pieces: &[(u32, usize)], seed: u64) -> Event {
     // Only a reduction of ours ends there, and it takes the movie's frames through stock's code.
     if event.entry == Entry::Shown { poke(STATE + MOVIE, &[0; 4]); }
     event.before = before;
-    event.aperture = [0, 0x123, 0x7ff][dice.below(3)];
+    if event.entry == Entry::PressDisplay && held(&mut event.before, pieces, STATE + MOVIE, 1)[0] != 0 { event.entry = Entry::PressMovieDisplay; }
+    event.focus = [0, 0x123, 0x7ff][dice.below(3)];
     event.limits = dice.below(2) as u8;
     event
 }
@@ -512,7 +541,7 @@ impl<'a> Guest<'a> {
         let cpu = &*self.cpu;
         for (address, word) in std::mem::take(&mut self.clean) { put(cpu, address, &[word])?; }
         for ((address, _), bytes) in self.inputs.recording.pieces.iter().zip(&event.before) { cpu.write_memory(u64::from(*address), bytes)?; }
-        cpu.write_memory(u64::from(APERTURE), &event.aperture.to_le_bytes())?;
+        cpu.write_memory(u64::from(FOCUS_POSITION), &event.focus.to_le_bytes())?;
         for (count, address) in (1..).zip(FOCUS_LIMITS.into_iter().flatten()) {
             let address = self.inputs.recording.word(CONFIGURATION)? + address;
             cpu.write_memory(u64::from(address), &[self.inputs.recording.byte(address)?.wrapping_add(event.limits.wrapping_mul(count))])?;
@@ -615,9 +644,10 @@ struct Interrupted { pairs: usize, runs: usize, results: usize, differences: Vec
 struct Case { seed: Option<u64>, index: usize, event: Event, stock: Left, steps: usize, refused: bool }
 
 fn own_stage(inputs: &Inputs) -> Option<u32> { inputs.link.as_ref()?.symbols.get("xm1_live_stage").copied() }
-/// A callback of ours by the address of stock's.
+/// A callback of ours by the address of stock's. Ours has one for the display's signal where stock has another for a movie.
 fn stock_name(entries: &BTreeMap<u32, u32>, own_stage: Option<u32>, address: u32) -> u32 {
-    if Some(address) == own_stage || METERED_STAGE == address { return Entry::FieldStage.address(); }
+    if Some(address) == own_stage || STAGES.contains(&address) { return Entry::FieldStage.address(); }
+    if address == Entry::PressMovieDisplay.address() { return Entry::PressDisplay.address(); }
     entries.iter().find(|(_, owned)| **owned == address).map_or(address, |(stock, _)| *stock)
 }
 
@@ -626,25 +656,31 @@ fn stock_name(entries: &BTreeMap<u32, u32>, own_stage: Option<u32>, address: u32
 fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], unmasked: bool) -> Result<Interrupted> {
     let callbacks = |entry: Entry| -> &[u32] {
         const LIVE: [u32; 3] = [0x1031ad4, 0x1031b78, 0x1031c54];
+        const PRESS: [u32; 3] = [0x1032c34, 0x1032cb0, 0x1032b40];
         const METERED: [u32; 3] = [0x1033844, 0x103357c, 0x1033344];
         // The fields' lines have priority 10, the display's 11.
         match entry {
             Entry::Display => &LIVE[..2],
+            Entry::PressDisplay | Entry::PressMovieDisplay => &PRESS[..2],
             Entry::MeteredDisplay => &METERED[..2],
             Entry::Message(START) => &LIVE[1..2],
+            Entry::Message(START_PRESS) => &PRESS[1..2],
+            Entry::Message(0x1033004 | 0x10330c0 | 0x1033240) => &PRESS,
             Entry::Message(0x1033e00 | 0x1033e40 | 0x1033ee8) => &METERED,
             Entry::Message(0x1029d00 | 0x1029584 | 0x102a058) => &[0x1028a80, 0x10289ec],
             _ => &LIVE,
         }
     };
     let mut longest: BTreeMap<Entry, Vec<&Case>> = BTreeMap::new();
-    for case in cases.iter().filter(|case| !case.refused && matches!(case.event.entry, Entry::Message(_) | Entry::Display | Entry::MeteredDisplay) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
+    for case in cases.iter().filter(|case| !case.refused && matches!(case.event.entry, Entry::Message(_) | Entry::Display | Entry::PressDisplay | Entry::PressMovieDisplay | Entry::MeteredDisplay) && case.steps < INTERRUPTED_STEPS) { longest.entry(case.event.entry).or_default().push(case); }
     for cases in longest.values_mut() {
         cases.sort_by_key(|case| std::cmp::Reverse(case.steps));
         cases.dedup_by_key(|case| case.steps);
         cases.truncate(INTERRUPTED_CASES);
     }
-    let chosen: Vec<_> = longest.values().flatten().flat_map(|case| callbacks(case.event.entry).iter().map(|callback| (*case, *callback))).collect();
+    let movie = |event: &Event| word_before(event, &inputs.recording.pieces, STATE + MOVIE) != 0;
+    let of_case = |event: &Event, callback: u32| if callback == Entry::PressDisplay.address() && movie(event) { Entry::PressMovieDisplay.address() } else { callback };
+    let chosen: Vec<_> = longest.values().flatten().flat_map(|case| callbacks(case.event.entry).iter().map(move |callback| (*case, of_case(&case.event, *callback)))).collect();
     let own_stage = own_stage(inputs);
     let runs = on_threads(chosen.len(), |index| -> Result<(usize, usize, Option<Difference>, Vec<String>)> {
         let (Case { seed, index: event_index, event, stock: plain, .. }, callback) = &chosen[index];
@@ -702,9 +738,10 @@ fn interrupted(inputs: &Inputs, entries: &BTreeMap<u32, u32>, cases: &[Case], un
 }
 
 /// As `Entry::FieldStage`, without an effect.
-const METERED_STAGE: u32 = 0x10332f8;
+const STAGES: [u32; 2] = [0x1032be8, 0x10332f8];
 
-const ENTRY_SYMBOLS: [(&str, u32); 24] = [("xm1_live_first_field", 0x1031ad4), ("xm1_live_second_field", 0x1031b78), ("xm1_live_display", 0x1031c54),
+const ENTRY_SYMBOLS: [(&str, u32); 32] = [("xm1_live_press_first_field", 0x1032c34), ("xm1_live_press_second_field", 0x1032cb0), ("xm1_live_press_display", 0x1032b40), ("xm1_live_press_display", 0x1032b94), ("xm1_live_on_start_press", 0x1032d4c),
+    ("xm1_live_on_press_first_field", 0x1033004), ("xm1_live_on_press_second_field", 0x10330c0), ("xm1_live_on_press_display", 0x1033240), ("xm1_live_first_field", 0x1031ad4), ("xm1_live_second_field", 0x1031b78), ("xm1_live_display", 0x1031c54),
     ("xm1_live_shown", 0x102dec8), ("xm1_live_on_first_field", 0x103243c), ("xm1_live_on_second_field", 0x1031ca8), ("xm1_live_on_display", 0x1031dc0), ("xm1_live_on_shown", 0x1031928),
     ("xm1_live_metered_first_field", 0x1033844), ("xm1_live_metered_second_field", 0x103357c), ("xm1_live_metered_display", 0x1033344), ("xm1_live_shot_first_field", 0x1028a80), ("xm1_live_on_start", 0x10324e8),
     ("xm1_live_on_start_metered", 0x1033b90), ("xm1_live_on_shot", 0x1029d00), ("xm1_live_on_stop", 0x1028c4c), ("xm1_live_on_double_balance", 0x102d4e8), ("xm1_live_on_rate", 0x102d1d8), ("xm1_live_on_shot_first_field", 0x1029584),
@@ -757,7 +794,7 @@ fn report() -> Result<bool> {
             Ok(left) => {
                 let started = left.effects.iter().any(|effect| matches!(effect, Effect::Service { service, .. } if service.is_controllers()));
                 for [address, ..] in guest.against_recording(event)? {
-                    if started && CONTROLLER_STATE.contains(&address) || CLOCKS.contains(&address) { continue; }
+                    if started && CONTROLLER_STATE.contains(&address) || CLOCKS.contains(&address) || FOCUS_TABLES.iter().any(|table| table.contains(&address)) { continue; }
                     if (event.entry != Entry::Shown || !MAILBOX.contains(&address)) && !HANDLES.contains(&address) { *report.stock_differs.entry(format!("{:x?} {address:#x}", event.entry)).or_default() += 1; }
                 }
                 report.changed_words += left.memory.len();

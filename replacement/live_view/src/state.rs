@@ -68,6 +68,15 @@ codes! {
     Contrast(u32) { NONE = 0, WANTED = 1, STARTED = 2, MEASURING = 3, }
 }
 codes! {
+    /// How a half press that focuses begins.
+    PressFocus(u32) {
+        /// With the message, not with the first field.
+        AT_ONCE = 1,
+        /// The focus search reads a copy of every frame.
+        ON_COPIES = 2,
+    }
+}
+codes! {
     /// An extra stage between the sensor's picture and the display.
     Process(u8) { NONE = 0, A = 4, B = 5, C = 6, D = 14, }
 }
@@ -148,14 +157,6 @@ pub struct Reduction {
     pub addresses: [Shared<u32>; 5],
 }
 
-/// Another reader's or writer's buffer.
-#[repr(C)]
-pub struct SideBuffer {
-    pub address: Shared<u32>,
-    pub state: Shared<BufferState>,
-    _users: u32,
-}
-
 /// A change that is answered two display signals after it was made.
 #[repr(C)]
 pub struct Delayed {
@@ -229,10 +230,11 @@ pub struct Channel {
     /// Not 0: the frames lie in the movie's own pools.
     pub movie: Shared<u32>,
     pub at_4c: Shared<u32>,
-    _0: Shared<[u8; 0x4]>,
+    /// 1: a half press that focuses leaves `kept_movie` as it was.
+    pub keeps_movie: Shared<u32>,
     /// A start leaves it as it was.
     pub kept: Shared<u32>,
-    _1: Shared<[u8; 0x9]>,
+    pub kept_movie: Shared<[u8; 0x9]>,
     pub overlapped: Shared<u8>,
     pub faces: Shared<u8>,
     pub overlay: Shared<u8>,
@@ -284,8 +286,8 @@ pub struct State {
     _1: [u8; 0x2ee0],
     pub movie_small_buffers: [Buffer; 3],
     pub reductions: [Reduction; 5],
-    pub side_buffers: [SideBuffer; 8],
-    pub movie_side_buffers: [SideBuffer; 8],
+    pub press_buffers: [Buffer; 4],
+    pub movie_press_buffers: [Buffer; 4],
     /// Index into `display_buffers`; `0xffff` for none.
     pub shown: Shared<u16>,
     _2: [u8; 0x2],
@@ -372,7 +374,7 @@ pub struct State {
     pub at_46a0: Shared<u32>,
     pub at_46a4: Shared<u32>,
     _19: [u8; 0x40],
-    pub last_aperture: Shared<u32>,
+    pub last_zoom_index: Shared<u32>,
     _20: [u8; 0x8],
     pub scaler_job: Shared<u8>,
     _21: [u8; 0x3],
@@ -432,7 +434,7 @@ pub struct State {
     pub rates: [Rate; 5],
     pub shown_height: Shared<u32>,
     pub shown_width: Shared<u32>,
-    _39: [u8; 0x4],
+    pub press_focus: Shared<PressFocus>,
     pub reducing: Shared<u32>,
     pub at_4ef4: Shared<u8>,
     _40: [u8; 0x3],
@@ -460,7 +462,7 @@ const _: () = {
     });
     assert!(size_of::<Settings>() == 0x38);
     offsets!(Channel {
-        processing_option: 0x0, movie: 0x4, at_4c: 0x8, kept: 0x10, overlapped: 0x1d, faces: 0x1e, overlay: 0x1f, split: 0x21, scan_limit: 0x34,
+        processing_option: 0x0, movie: 0x4, at_4c: 0x8, keeps_movie: 0xc, kept: 0x10, kept_movie: 0x14, overlapped: 0x1d, faces: 0x1e, overlay: 0x1f, split: 0x21, scan_limit: 0x34,
     });
     assert!(size_of::<Channel>() == 0x38);
     offsets!(ShotTargets {
@@ -473,21 +475,21 @@ const _: () = {
     assert!(size_of::<ShotCopy>() == 0x14);
     offsets!(State {
         field_handle: 0x0, stage_handle: 0x4, fields: 0x8, seconds: 0xc, placements: 0x10, at_14: 0x14, phase: 0x18, capture_buffers: 0x34, small_buffers: 0x94, display_buffers: 0xf4,
-        frame_buffers: 0x19c, movie_buffers: 0x214, movie_small_buffers: 0x427c, reductions: 0x42c4, side_buffers: 0x4350, movie_side_buffers: 0x43b0, shown: 0x4410, frame_times: 0x4414,
+        frame_buffers: 0x19c, movie_buffers: 0x214, movie_small_buffers: 0x427c, reductions: 0x42c4, press_buffers: 0x4350, movie_press_buffers: 0x43b0, shown: 0x4410, frame_times: 0x4414,
         at_4436: 0x4436, skip_field: 0x4438, at_443c: 0x443c, reduction_memory: 0x4444, first_fields: 0x444c, second_fields: 0x4450, movie_width: 0x4458, cleared: 0x445c,
         area_change: 0x4460, output: 0x4468, at_4478: 0x4478, at_447c: 0x447c, read_mode: 0x4480, at_4484: 0x4484, at_4488: 0x4488, at_4498: 0x4498, size_change: 0x449c, view: 0x44a0,
         first_change: 0x44b8, at_44c0: 0x44c0, second_change: 0x44d0, picture: 0x44d8, settings: 0x44ec, configuration_change: 0x4524, channel: 0x4528, ending: 0x4560, stop_pending: 0x4564,
         keep_fields: 0x4568, balance_doubled: 0x456c, reconfiguration: 0x4570, contrast: 0x4590, shot_time: 0x45f0, shot_buffer: 0x45f4, shot_targets: 0x45f8, shot_copy: 0x4618,
         at_462c: 0x462c, second_output: 0x4630, at_4634: 0x4634, controller_answer: 0x4638, placed: 0x4640, display_ready: 0x4644, rotating: 0x4648, at_464c: 0x464c, shot_pools: 0x4654,
         at_4658: 0x4658, faces_running: 0x465c, faces_stop: 0x4660, at_4664: 0x4664, scaler_busy: 0x4668, scaler: 0x466c, scaler_step: 0x4670, at_4686: 0x4686, at_468c: 0x468c,
-        scaler_stop: 0x4690, at_4694: 0x4694, at_46a0: 0x46a0, at_46a4: 0x46a4, last_aperture: 0x46e8, scaler_job: 0x46f4, scene_search: 0x46f8, process_paused: 0x46fc,
+        scaler_stop: 0x4690, at_4694: 0x4694, at_46a0: 0x46a0, at_46a4: 0x46a4, last_zoom_index: 0x46e8, scaler_job: 0x46f4, scene_search: 0x46f8, process_paused: 0x46fc,
         scene_search_stop: 0x4702, scene_search_memory: 0x4704, overlay_job: 0x4b18, overlay_flush: 0x4b7c, overlay_drawing: 0x4b80, at_4b84: 0x4b84, at_4b88: 0x4b88, overlay_off: 0x4b98,
         overlay_wanted: 0x4b9c, at_4ba0: 0x4ba0, at_4ba4: 0x4ba4, at_4ba8: 0x4ba8, at_4bac: 0x4bac, stop_requests: 0x4bb0, stopping: 0x4bb4, process_locked: 0x4bb8, sensor_mode: 0x4bd0,
         saved_462c: 0x4c50, saved_4634: 0x4c58, saved_callback_54: 0x4c5c, saved_callback_58: 0x4c60, at_4c64: 0x4c64, focus_window: 0x4cc8, focus_limits: 0x4ccc, at_4ce0: 0x4ce0,
-        process_running: 0x4d94, process_ready: 0x4da0, process_stop: 0x4e9c, at_4ea8: 0x4ea8, at_4ecc: 0x4ecc, first_rate: 0x4ece, rate_count: 0x4ecf, rates: 0x4ed0, shown_height: 0x4ee4, shown_width: 0x4ee8, reducing: 0x4ef0, at_4ef4: 0x4ef4,
+        process_running: 0x4d94, process_ready: 0x4da0, process_stop: 0x4e9c, at_4ea8: 0x4ea8, at_4ecc: 0x4ecc, first_rate: 0x4ece, rate_count: 0x4ecf, rates: 0x4ed0, shown_height: 0x4ee4, shown_width: 0x4ee8, press_focus: 0x4eec, reducing: 0x4ef0, at_4ef4: 0x4ef4,
         at_4ef8: 0x4ef8, at_4f0c: 0x4f0c,
     });
-    assert!(size_of::<Buffer>() == 0x18 && size_of::<Reduction>() == 0x1c && size_of::<SideBuffer>() == 0xc && size_of::<Delayed>() == 8);
+    assert!(size_of::<Buffer>() == 0x18 && size_of::<Reduction>() == 0x1c && size_of::<Delayed>() == 8);
     assert!(offset_of!(Delayed, signals) == 4 && size_of::<Rate>() == 4 && offset_of!(Rate, at_2) == 2);
 };
 
@@ -495,7 +497,10 @@ const _: () = {
 #[repr(C)]
 pub struct Callbacks {
     pub started: Shared<Callback>,
-    _0: [u8; 0x8],
+    /// The view of a half press that focuses runs.
+    pub pressed: Shared<Callback>,
+    /// The focus search has a new copy.
+    pub picture_copied: Shared<Callback>,
     /// The metered view runs.
     pub metered: Shared<Callback>,
     pub shot: Shared<Callback>,
@@ -512,6 +517,6 @@ pub struct Callbacks {
 }
 const _: () = {
     offsets!(Callbacks {
-        started: 0x0, metered: 0xc, shot: 0x10, stopped: 0x18, size_changed: 0x3c, first_changed: 0x40, second_changed: 0x48, at_54: 0x54, at_58: 0x58,
+        started: 0x0, pressed: 0x4, picture_copied: 0x8, metered: 0xc, shot: 0x10, stopped: 0x18, size_changed: 0x3c, first_changed: 0x40, second_changed: 0x48, at_54: 0x54, at_58: 0x58,
     });
 };

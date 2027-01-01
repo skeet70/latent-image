@@ -57,9 +57,9 @@ pub struct Readout {
 pub struct Exposure {
     pub mode: SensorMode,
     _0: [u32; 2],
-    pub aperture_index: u32,
+    pub zoom_index: u32,
     _1: [u32; 3],
-    pub aperture_position: u16,
+    pub focus_position: u16,
     _2: u16,
     _3: [u32; 10],
 }
@@ -111,16 +111,16 @@ pub struct ShotPicture { pub height: u32, pub width: u32, pub stride: u32, pub a
 
 /// An interrupt of the sensor and what live view does in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FieldCallback { First, Stage, MeteredFirst, MeteredStage, ShotFirst }
+pub enum FieldCallback { First, Stage, PressFirst, PressStage, MeteredFirst, MeteredStage, ShotFirst }
 /// Whose callbacks follow the second field and the display's signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Watcher { Live, Metered }
+pub enum Watcher { Live, Press, Metered }
 
 const _: () = {
     use core::mem::offset_of;
     assert!(size_of::<Readout>() == 0xc8 && offset_of!(Readout, source) == 0x1c && offset_of!(Readout, frame) == 0x2c && offset_of!(Readout, display) == 0x34 && offset_of!(Readout, at_44) == 0x44 && offset_of!(Readout, output_flags) == 0x54 && offset_of!(Readout, record_kinds) == 0x68
         && offset_of!(Readout, at_78) == 0x78 && offset_of!(Readout, record_kind) == 0x9c && offset_of!(Readout, rate) == 0xa2 && offset_of!(Readout, split_second) == 0xb8 && offset_of!(Readout, scan_limit) == 0xc4);
-    assert!(size_of::<Exposure>() == 0x48 && offset_of!(Exposure, aperture_index) == 0xc && offset_of!(Exposure, aperture_position) == 0x1c);
+    assert!(size_of::<Exposure>() == 0x48 && offset_of!(Exposure, zoom_index) == 0xc && offset_of!(Exposure, focus_position) == 0x1c);
     assert!(size_of::<Placement>() == 0x38 && offset_of!(Placement, area_height) == 0x14 && offset_of!(Placement, fixed) == 0x24);
     assert!(size_of::<Reducing>() == 72);
 };
@@ -161,13 +161,15 @@ pub trait Services {
     /// As [`Services::start_readout`], for two wide pictures.
     fn start_wide_readout(&self, frame: u32, display: u32, watcher: Watcher) -> u32;
     fn stop_readout(&self);
+    /// Starts the transfers of the readout that a half press prepared.
+    fn begin_press_transfers(&self);
     fn start_shot_readout(&self, readout: &ShotReadout) -> u32;
     fn stop_shot_readout_after_frame(&self);
     fn set_selection(&self, selection: u32);
     fn balance(&self, record_code: u32, triplet: [u16; 3], at_78: i16) -> [u16; 3];
     fn switch_extra_target(&self, on: bool);
-    fn aperture_index(&self) -> u32;
-    fn aperture_position(&self) -> u16;
+    fn zoom_index(&self) -> u32;
+    fn focus_position(&self) -> u16;
 
     fn place(&self, placement: &Placement) -> bool;
     fn set_picture_shown(&self, shown: bool);

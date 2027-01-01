@@ -198,7 +198,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
             _ => [0x51e6, 0x51e9, 0x51ec],
         };
         for (limit, offset) in state.focus_limits.iter().zip([0x51d7, 0x51d8, 0x51d9].into_iter().chain(second)) { limit.set(self.services.configuration(offset)); }
-        state.last_aperture.set(self.services.aperture_index());
+        state.last_zoom_index.set(self.services.zoom_index());
         state.scaler_job.set(0);
         state.at_4ce0.set(0);
     }
@@ -228,7 +228,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     pub(crate) fn keep_fields(&self) { if self.state.keep_fields.get() == 0 { self.state.keep_fields.set(1); } }
 
-    fn place_reductions(&self) {
+    pub(crate) fn place_reductions(&self) {
         let state = self.state;
         let [pictures, movie] = &state.reduction_memory;
         let memory = if state.channel.movie.get() == 0 { pictures } else { movie };
@@ -236,7 +236,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         state.at_4ef4.set(0);
     }
 
-    fn reset_counts(&self) {
+    pub(crate) fn reset_counts(&self) {
         let state = self.state;
         for count in [&state.fields, &state.seconds, &state.placements, &state.rotating] { count.set(0); }
         state.skip_field.set(1);
@@ -251,7 +251,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     pub(crate) fn start_readout(&self, watcher: Watcher) {
         let (state, services) = (self.state, &self.services);
         self.settle_exposure();
-        let Some((frame, display_index, display)) = self.next_buffers() else { return };
+        let Some((frame_index, frame, display_index, display)) = self.next_buffers() else { return };
         services.set_selection(state.settings.selection.get());
         let (read, shown) = self.change_readout(|readout| {
             self.fill_readout(readout);
@@ -274,7 +274,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         });
         self.note_frame_time(display_index, state.sensor_mode.get());
         state.sensor_mode.set(services.sensor_mode());
-        note_sizes(frame, display, shown);
+        self.note_sizes(frame_index, display, shown);
         state.shown_width.set(shown.width);
         state.shown_height.set(shown.height);
     }

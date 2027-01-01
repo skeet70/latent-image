@@ -53,7 +53,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
         state.stop_requests.set(waits);
         if waits == StopRequests::NONE { self.finish_stop(); }
-        if state.channel.movie.get() == 1 && request.ending.get() == Ending::HIDE { services.release_movie_aperture(); }
+        if state.channel.movie.get() == 1 && request.ending.get() == Ending::HIDE { services.tell_movie_zoom(); }
     }
 
     /// Whether the scaler still works on a frame.
@@ -83,14 +83,20 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
                 self.end_view();
             }
             Phase::RUNNING | Phase::METERED_RUNNING => self.end_view(),
-            Phase::PRESS_RUNNING => services.finish_press_stop(),
+            Phase::PRESS_RUNNING => self.finish_press_stop(),
             Phase::MOVIE_RUNNING | Phase::MOVIE_RECORDING => services.finish_movie_stop(),
             _ => self.report_stopped(),
         }
     }
 
-    /// Ends the interrupts and the readout. The second field that still comes ends the stop.
     fn end_view(&self) {
+        self.end_frames();
+        self.state.overlay_flush.set(0);
+        self.state.at_4ea8.set(0);
+    }
+
+    /// Ends the interrupts and the readout. The second field that still comes ends the stop.
+    pub(crate) fn end_frames(&self) {
         let (state, services) = (self.state, &self.services);
         state.phase.set(Phase::STOPPING);
         state.stopping.set(0);
@@ -111,8 +117,6 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
             state.scene_search_stop.set(1);
             services.stop_scene_search();
         }
-        state.overlay_flush.set(0);
-        state.at_4ea8.set(0);
     }
 
     /// The last field after a stop: the picture stays or goes, and the stop is answered.
@@ -139,7 +143,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         self.services.critical(|| {
             pool::clear(&state.movie_buffers);
             pool::clear(&state.movie_small_buffers);
-            pool::clear_side(&state.movie_side_buffers);
+            pool::clear_press(&state.movie_press_buffers);
         });
         state.shown.set(NO_BUFFER);
         state.phase.set(Phase::IDLE);
@@ -168,7 +172,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         self.services.critical(|| {
             for buffers in [&state.small_buffers[..], &state.capture_buffers, &state.frame_buffers, &state.display_buffers] { pool::clear(buffers); }
             pool::clear_reductions(&state.reductions);
-            pool::clear_side(&state.side_buffers);
+            pool::clear_press(&state.press_buffers);
         });
     }
 
@@ -178,7 +182,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
             pool::keep_shown(&state.display_buffers, usize::from(state.shown.get()));
             pool::clear(&state.frame_buffers);
             pool::clear_reductions(&state.reductions);
-            pool::clear_side(&state.side_buffers);
+            pool::clear_press(&state.press_buffers);
         });
     }
 }

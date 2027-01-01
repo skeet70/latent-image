@@ -19,8 +19,26 @@ pub trait Unwritten {
     fn feed_second_output(&self);
     /// `0x1035aa0`.
     fn start_focus_window(&self);
-    /// `0x10332ac`.
-    fn finish_press_stop(&self);
+    /// `0x102e978` with the second field's callback.
+    fn start_movie_press_readout(&self);
+    /// `0x102eeb4`.
+    fn aim_movie_sensor(&self);
+    /// `0x1040ee0` and `0x104147c`.
+    fn turn_movie_pools(&self);
+    /// `0x1041608` and `0x102fe34`.
+    fn show_movie_press(&self);
+    /// `0x1030008`.
+    fn rest_movie_press(&self);
+    /// `0x102ffb0`.
+    fn stop_movie_press(&self);
+    /// `0x1042de0`.
+    fn prepare_focus_copies(&self);
+    /// `0x10430f8`.
+    fn shape_focus_copies(&self);
+    /// `0x1042f28` for the frame that `0x1042c9c` finds.
+    fn copy_for_focus(&self);
+    /// `0x1042e24`.
+    fn end_focus_copies(&self);
     /// `0x10301a4`, for the movie's phases.
     fn finish_movie_stop(&self);
     /// `0x10321b0`.
@@ -58,7 +76,7 @@ pub trait Unwritten {
     /// `0x1031664`.
     fn reduce_movie_frame(&self);
     /// `0x740b18`.
-    fn release_movie_aperture(&self);
+    fn tell_movie_zoom(&self);
 }
 
 pub struct LiveView<'a, S> {
@@ -202,7 +220,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
     /// Gives the sensor the buffers and settings of the frame that begins.
     pub(crate) fn aim_sensor(&self) {
         let (state, services) = (self.state, &self.services);
-        let Some((frame, display_index, display)) = self.next_buffers() else { return };
+        let Some((frame_index, frame, display_index, display)) = self.next_buffers() else { return };
         if state.size_change.get() == Progress::WANTED {
             self.change_readout(|readout| {
                 (readout.frame, readout.display) = self.picture_sizes();
@@ -222,7 +240,7 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         });
 
         services.set_targets(first_line(frame, read), display.address.get());
-        note_sizes(frame, display, shown);
+        self.note_sizes(frame_index, display, shown);
         let mode = services.sensor_mode();
         state.sensor_mode.set(mode);
         self.note_frame_time(display_index, mode);
@@ -233,15 +251,20 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         }
     }
 
-    /// The buffers for the exposure that comes next, the display's with its index.
-    pub(crate) fn next_buffers(&self) -> Option<(&Buffer, usize, &Buffer)> {
+    /// The buffers for the exposure that comes next, each with its index.
+    pub(crate) fn next_buffers(&self) -> Option<(usize, &Buffer, usize, &Buffer)> {
         let (state, services) = (self.state, &self.services);
         let given = self.given();
         let next = |buffers| services.critical(|| pool::next(buffers, state.first_fields.get() > state.second_fields.get().wrapping_add(1), given));
-        let (frame, display) = (next(&state.frame_buffers), next(&state.display_buffers));
+        let (frame, display) = (next(self.frames()), next(&state.display_buffers));
         self.end_skip();
-        let ((_, frame), (index, display)) = (frame?, display?);
-        Some((frame, index, display))
+        let ((frame_index, frame), (index, display)) = (frame?, display?);
+        Some((frame_index, frame, index, display))
+    }
+
+    fn frames(&self) -> &[Buffer] {
+        let state = self.state;
+        if matches!(state.phase.get(), Phase::PRESS_STARTING | Phase::PRESS_RUNNING) { &state.press_buffers } else { &state.frame_buffers }
     }
 
     pub(crate) fn given(&self) -> BufferState { if self.state.skip_field.get() == 1 { BufferState::FILLED } else { BufferState::FILLING } }
@@ -252,10 +275,20 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         if let (Some(time), Some(slot)) = (self.services.frame_time(mode), self.state.frame_times.get(display)) { slot.set(time); }
     }
 
+    /// As stock, which notes the size of a frame in `press_buffers` at its index in `frame_buffers`.
+    pub(crate) fn note_sizes(&self, frame: usize, display: &Buffer, shown: Size) {
+        if let Some(frame) = self.state.frame_buffers.get(frame) {
+            frame.width.set(FRAME.width);
+            frame.height.set(FRAME.height);
+        }
+        display.width.set(shown.width);
+        display.height.set(shown.height);
+    }
+
     /// The pools after a second field.
     pub(crate) fn turn_pools(&self) {
         let state = self.state;
-        for buffers in [&state.frame_buffers[..], &state.display_buffers[..]] {
+        for buffers in [self.frames(), &state.display_buffers] {
             self.services.critical(|| pool::turn(buffers, state.keep_fields.get() == 1, state.first_fields.get(), state.second_fields.get()));
         }
         state.rotating.set(0);
@@ -282,14 +315,14 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
 
     /// Not inlined, as `change_readout`.
     #[inline(never)]
-    /// The controller's exposure with the aperture as it stands. A sensor mode with overlapping frames becomes the ordinary one: this unit
+    /// The controller's exposure with the lens as it stands. A sensor mode with overlapping frames becomes the ordinary one: this unit
     /// has no pools for the second frame.
     pub(crate) fn settle_exposure(&self) {
         let services = &self.services;
         let mut exposure = services.exposure();
         if services.mode_overlaps(exposure.mode) { exposure.mode = SensorMode::METERED; }
-        exposure.aperture_index = services.aperture_index();
-        exposure.aperture_position = services.aperture_position();
+        exposure.zoom_index = services.zoom_index();
+        exposure.focus_position = services.focus_position();
         services.set_exposure(&exposure);
     }
 
@@ -438,9 +471,3 @@ pub(crate) fn first_line(frame: &Buffer, read: Size) -> u32 {
     address.wrapping_add((FRAME.height.wrapping_sub(read.height) >> 1).wrapping_mul(2 * FRAME.width))
 }
 
-pub(crate) fn note_sizes(frame: &Buffer, display: &Buffer, shown: Size) {
-    frame.width.set(FRAME.width);
-    frame.height.set(FRAME.height);
-    display.width.set(shown.width);
-    display.height.set(shown.height);
-}

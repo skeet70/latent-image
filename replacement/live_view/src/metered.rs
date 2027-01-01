@@ -122,5 +122,5 @@ impl<S: Services + Unwritten> LiveView<'_, S> {
         state.rate_count.set(count + 1);
     }
 
-    fn change_area(&self) { if self.state.area_change.get() == 1 { self.services.change_area(); } }
+    pub(crate) fn change_area(&self) { if self.state.area_change.get() == 1 { self.services.change_area(); } }
 }

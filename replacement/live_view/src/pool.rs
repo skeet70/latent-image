@@ -1,5 +1,5 @@
 //! Frame buffers that change hands between the sensor, the display and the readers.
-use crate::state::{Buffer, BufferState, Reduction, SideBuffer, Users};
+use crate::state::{Buffer, BufferState, Reduction, Users};
 
 pub fn first(buffers: &[Buffer], state: BufferState) -> Option<&Buffer> { buffers.iter().find(|buffer| buffer.state.get() == state) }
 
@@ -110,7 +110,13 @@ pub fn clear_reductions(reductions: &[Reduction]) {
         reduction.users.set(Users::NONE);
     }
 }
-pub fn clear_side(buffers: &[SideBuffer]) { buffers.iter().for_each(|buffer| buffer.state.set(BufferState::FREE)); }
+/// As [`clear`], but the sizes stay.
+pub fn clear_press(buffers: &[Buffer]) {
+    for buffer in buffers {
+        buffer.state.set(BufferState::FREE);
+        buffer.users.set(Users::NONE);
+    }
+}
 
 /// Clears the reductions and gives them their places from `memory` on.
 pub fn place_reductions(reductions: &[Reduction], memory: u32) {
