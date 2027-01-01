@@ -20,12 +20,12 @@ pub(super) fn card() -> (Vec<u8>, Layout) {
 }
 fn save_in(io: &mut Medium<'_>, layout: Layout, folder: &str, name: &str, data: &[u8]) -> Result<(), SaveError> {
     let mut writer = PictureWriter::new();
-    writer.open(io, CARD, layout, folder, name, None)?;
+    writer.open(io, CARD, &layout, folder, name, None)?;
     for piece in data.chunks(1000) { writer.write(io, piece)?; }
     writer.close(io, WRITTEN)
 }
 fn save(io: &mut Medium<'_>, layout: Layout, name: &str, data: &[u8]) -> Result<(), SaveError> { save_in(io, layout, FOLDER, name, data) }
-fn create(io: &mut Medium<'_>, layout: Layout) -> Result<(), SaveError> { PictureWriter::new().create_folder(io, CARD, layout, "101_FUJI", WRITTEN) }
+fn create(io: &mut Medium<'_>, layout: Layout) -> Result<(), SaveError> { PictureWriter::new().create_folder(io, CARD, &layout, "101_FUJI", WRITTEN) }
 
 fn number(bytes: &[u8]) -> u64 { bytes.iter().rev().fold(0, |value, byte| value << 8 | u64::from(*byte)) }
 fn sum16(sum: u16, byte: u8) -> u16 { sum.rotate_right(1).wrapping_add(u16::from(byte)) }
@@ -240,7 +240,7 @@ fn a_damaged_folder_set_gets_no_second_folder_beside_it() {
         let before = card.clone();
         let mut io = Medium::new(&mut card, None);
         assert_eq!(save(&mut io, layout, "DSCF0102.JPG", &[1]), Err(SaveError::NeedsCheck), "{name}");
-        assert_eq!(PictureWriter::new().check(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG"), Err(SaveError::NeedsCheck), "{name}");
+        assert_eq!(PictureWriter::new().check(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG"), Err(SaveError::NeedsCheck), "{name}");
         assert_eq!(create(&mut io, layout), Err(SaveError::NeedsCheck), "{name}");
         assert!(card == before, "{name}");
     }
@@ -397,7 +397,7 @@ fn a_folder_can_be_deleted_once_its_last_picture_is() {
     let mut io = Medium::new(&mut card, None);
     create(&mut io, layout).unwrap();
     save_in(&mut io, layout, NEW_FOLDER, "DSCF0102.JPG", &picture(900)).unwrap();
-    let mut delete = |path: &str| Catalog::new(&mut io, layout, Drive::A).unwrap().delete(&MediaPath::parse(path).unwrap());
+    let mut delete = |path: &str| Catalog::new(&mut io, &layout, Drive::A).unwrap().delete(&MediaPath::parse(path).unwrap());
     assert_eq!(delete(NEW_FOLDER), Err(CatalogError::DirectoryNotEmpty));
     delete(&format!("{NEW_FOLDER}/DSCF0102.JPG")).unwrap();
     delete(NEW_FOLDER).unwrap();
@@ -408,11 +408,11 @@ fn a_folder_can_be_deleted_once_its_last_picture_is() {
 fn a_refused_save_on_exfat_leaves_nothing_for_the_next_card() {
     let mut writer = PictureWriter::new();
     let (mut first, layout) = card();
-    assert_eq!(writer.open(&mut Medium::new(&mut first, None), CARD, layout, FOLDER, "DSCF0001.RAF", None), Err(SaveError::NameTaken));
+    assert_eq!(writer.open(&mut Medium::new(&mut first, None), CARD, &layout, FOLDER, "DSCF0001.RAF", None), Err(SaveError::NameTaken));
     let (mut second, layout) = fixture(CardKind::Fat16);
     let mut io = Medium::new(&mut second, None);
     io.insertions = 2;
-    writer.open(&mut io, Insertions(2), layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+    writer.open(&mut io, Insertions(2), &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
     writer.write(&mut io, &picture(3000)).unwrap();
     writer.close(&mut io, WRITTEN).unwrap();
     let entry = found(&second, layout, "DSCF0102.JPG").unwrap();

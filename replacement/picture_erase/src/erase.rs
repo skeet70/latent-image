@@ -333,6 +333,9 @@ pub fn identify(io: &mut impl Card, volume: &Volume<'_>, name: PictureName, part
 }
 
 /// The chain's clusters if it is whole, once everything allows the erase. Writes nothing.
+///
+/// Inlined, and its steps are not: none of them lies on another's frame. Task 28's stack is small.
+#[inline(always)]
 fn examine<'a>(
     card: &mut impl Card,
     volume: &Volume<'_>,
@@ -346,18 +349,24 @@ fn examine<'a>(
     let layout = volume.layout;
     admit(card, volume, conditions, picture)?;
     let place = locate(card, layout, &picture.name, workspace)?.ok_or(Refusal::PictureChanged)?;
-    let shown = describe(card, volume, picture.name, &workspace.found, &mut workspace.page)? == *picture;
-    if !shown && !cfg!(picture_erase_control_identity_ignored) {
+    if !is_shown(card, volume, picture, workspace)? && !cfg!(picture_erase_control_identity_ignored) {
         return Err(Refusal::PictureChanged);
     }
     may_go(card, layout, entries_of(place.folder), &picture.name, partner, workspace)?;
     let mut marks = Marks::new(marks, layout).ok_or(Refusal::Memory)?;
-    match chain_is_own(card, layout, place, picture, &mut marks, workspace) {
+    let own = if is_exfat(layout) { exfat::is_own(card, layout, &mut marks, workspace) } else { chain_is_own(card, layout, place, picture, &mut marks, workspace) };
+    match own {
         Ok(()) => Ok(Some(marks)),
         Err(Fault::Damaged(_)) if damaged == DamagedChain::EraseNameOnly => Ok(None),
         Err(Fault::Read) if cfg!(picture_erase_control_read_error_is_damage) => Ok(None),
         Err(fault) => Err(fault.into()),
     }
+}
+
+/// Whether the entry in `workspace.found` is the picture's.
+#[inline(never)]
+fn is_shown(io: &mut impl SectorIo, volume: &Volume<'_>, picture: &PictureIdentity, workspace: &mut Workspace) -> Result<bool, Fault> {
+    Ok(describe(io, volume, picture.name, &workspace.found, &mut workspace.page)? == *picture)
 }
 
 /// What became of the picture on the display.
@@ -472,6 +481,7 @@ fn admit(card: &mut impl Card, volume: &Volume<'_>, conditions: Conditions, pict
     Err(refusal)
 }
 
+/// On FAT.
 #[inline(never)]
 fn chain_is_own(
     io: &mut impl SectorIo,
@@ -481,9 +491,6 @@ fn chain_is_own(
     marks: &mut Marks<'_>,
     workspace: &mut Workspace,
 ) -> Result<(), Fault> {
-    if is_exfat(layout) {
-        return exfat::is_own(io, layout, marks, workspace);
-    }
     check(io, layout, picture.first, picture.size, marks, &mut workspace.tables)?;
     if another_starts_inside(io, layout, place, workspace.found.at, marks)? && !cfg!(picture_erase_control_shared_ignored) {
         return Err(Fault::Damaged(Damage::Shared));
@@ -503,22 +510,37 @@ fn chain_is_own(
 #[inline(never)]
 fn another_starts_inside(io: &mut impl SectorIo, layout: &Layout, place: Place, own: EntryLocation, marks: &Marks<'_>) -> Result<bool, Fault> {
     let mut folders = entries_of(place.dcim);
-    while let Some((entry, _)) = folders.raw(io, layout)?.filter(|(entry, _)| entry[0] != 0) {
-        let Some(first) = start(layout, &entry) else { continue };
-        if marks.has(first) {
-            return Ok(true);
-        }
-        if entry[ATTRIBUTES] & FOLDER == 0 {
+    while let Some(folder) = next_start(io, layout, &mut folders)? {
+        if folder.first.0 == 0 {
             continue;
         }
-        let mut files = Cursor::chain(first);
-        while let Some((entry, at)) = files.raw(io, layout)?.filter(|(entry, _)| entry[0] != 0) {
-            if at != own && start(layout, &entry).is_some_and(|first| marks.has(first)) {
+        if marks.has(folder.first) {
+            return Ok(true);
+        }
+        if !folder.is_folder {
+            continue;
+        }
+        let mut files = Cursor::chain(folder.first);
+        while let Some(file) = next_start(io, layout, &mut files)? {
+            if file.at != own && marks.has(file.first) {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+struct Start {
+    /// 0: none.
+    first: Cluster,
+    at: EntryLocation,
+    is_folder: bool,
+}
+/// Apart from the walk, which keeps two folders: an entry's copies need more stack than both.
+#[inline(never)]
+fn next_start(io: &mut impl SectorIo, layout: &Layout, folder: &mut Cursor) -> Result<Option<Start>, Fault> {
+    let Some((entry, at)) = folder.raw(io, layout)?.filter(|(entry, _)| entry[0] != 0) else { return Ok(None) };
+    Ok(Some(Start { first: start(layout, &entry).unwrap_or(Cluster(0)), at, is_folder: entry[ATTRIBUTES] & FOLDER != 0 }))
 }
 
 #[derive(Eq, PartialEq)]

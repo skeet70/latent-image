@@ -138,7 +138,7 @@ pub(crate) fn card_at(kind: CardKind, partition: u32) -> (Vec<u8>, Layout) {
 /// Creates a file in the fixture's picture folder and writes it.
 fn save(io: &mut Medium<'_>, layout: Layout, name: &str) -> Result<(), FileError> {
     let parent = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
-    let entry = Catalog::new(io, layout, Drive::A).unwrap().create(&parent, EntryName::parse(name).unwrap(), CreateKind::File)
+    let entry = Catalog::new(io, &layout, Drive::A).unwrap().create(&parent, EntryName::parse(name).unwrap(), CreateKind::File)
         .map_err(|error| if let CatalogError::File(error) = error { error } else { FileError::Metadata })?;
     let mut files = FileCpu::new(layout, None)?;
     let file = files.open(io, entry, OpenMode::Write)?;
@@ -193,7 +193,7 @@ pub(crate) fn kept(card: &[u8], layout: &Layout) -> Kept {
 pub(crate) fn folder_clusters(card: &[u8], layout: &Layout) -> Vec<u32> {
     let mut copy = card.to_vec();
     let mut io = Medium::new(&mut copy, None);
-    let folder = Catalog::new(&mut io, *layout, Drive::A).unwrap().resolve(&MediaPath::parse("A:/DCIM/100_FUJI").unwrap()).unwrap();
+    let folder = Catalog::new(&mut io, layout, Drive::A).unwrap().resolve(&MediaPath::parse("A:/DCIM/100_FUJI").unwrap()).unwrap();
     let mut chain = vec![folder.first_cluster.0];
     while let Some(next) = crate::filesystem_catalog::next_cluster(&mut io, layout, Cluster(*chain.last().unwrap())).unwrap() { chain.push(next.0); }
     chain

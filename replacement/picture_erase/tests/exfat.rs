@@ -219,7 +219,7 @@ fn erase(disk: &mut Disk, fault: Option<Fault>) -> Result<Space, Failure> {
 fn save(disk: &mut Disk, name: &str, bytes: &[u8]) -> Result<(), SaveError> {
     let (insertions, layout) = (Insertions(disk.insertions), Session::new(disk).layout);
     let mut writer = Box::new(PictureWriter::new());
-    writer.open(disk, insertions, layout, "A:/DCIM/100_FUJI", name, None)?;
+    writer.open(disk, insertions, &layout, "A:/DCIM/100_FUJI", name, None)?;
     for piece in bytes.chunks(5000) {
         writer.write(disk, piece)?;
     }

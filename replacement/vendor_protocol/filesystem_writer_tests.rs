@@ -18,14 +18,14 @@ pub(super) fn picture(bytes: usize) -> Vec<u8> { (0..bytes).map(|at| (at / 7 + a
 
 fn save(io: &mut Medium<'_>, layout: Layout, name: &str, data: &[u8], piece: usize) -> Result<(), SaveError> {
     let mut writer = PictureWriter::new();
-    writer.open(io, CARD, layout, FOLDER, name, None)?;
+    writer.open(io, CARD, &layout, FOLDER, name, None)?;
     for piece in data.chunks(piece.max(1)) { writer.write(io, piece)?; }
     writer.close(io, WRITTEN)
 }
 
 pub(super) fn found(card: &[u8], layout: Layout, name: &str) -> Option<Entry> {
     let mut copy = card.to_vec();
-    Catalog::new(&mut Medium::new(&mut copy, None), layout, Drive::A).unwrap().resolve(&MediaPath::parse(&format!("{FOLDER}/{name}")).unwrap()).ok()
+    Catalog::new(&mut Medium::new(&mut copy, None), &layout, Drive::A).unwrap().resolve(&MediaPath::parse(&format!("{FOLDER}/{name}")).unwrap()).ok()
 }
 /// The bytes a reader gets.
 pub(super) fn content(card: &[u8], layout: Layout, entry: &Entry) -> Vec<u8> {
@@ -92,10 +92,10 @@ fn a_released_picture_leaves_the_card_as_it_was_but_for_free_clusters() {
         let mut card = start.clone();
         let mut writer = PictureWriter::new();
         let mut io = Medium::new(&mut card, None);
-        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
         writer.write(&mut io, &picture(9000)).unwrap();
         writer.release();
-        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0103.JPG", None).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0103.JPG", None).unwrap();
         assert_eq!(free_clusters(&card, &layout), free_clusters(&start, &layout));
         assert!(found(&card, layout, "DSCF0102.JPG").is_none());
         assert_eq!(lost(&card, &layout, &kept(&start, &layout)), None);
@@ -112,11 +112,11 @@ fn a_taken_name_is_refused_in_every_spelling_and_the_partner_only_within_its_pic
             assert_eq!(save(&mut io, layout, name, &[1], 1), Err(SaveError::NameTaken), "{kind:?} {name}");
         }
         let mut writer = PictureWriter::new();
-        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", Some("DSCF0102.RAF")).unwrap();
-        assert_eq!(writer.open(&mut io, CARD, layout, FOLDER, "DSCF0103.JPG", None), Err(SaveError::Busy));
-        assert_eq!(PictureWriter::new().open(&mut io, CARD, layout, "A:/DCIM/101_FUJI", "DSCF0103.JPG", None), Err(SaveError::NoFolder));
-        assert_eq!(PictureWriter::new().open(&mut io, CARD, layout, "A:/DCIM", "DSCF0103.JPG", None), Err(SaveError::NeedsCheck));
-        assert_eq!(PictureWriter::new().open(&mut io, Insertions(0), layout, FOLDER, "DSCF0103.JPG", None), Err(SaveError::CardChanged));
+        writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", Some("DSCF0102.RAF")).unwrap();
+        assert_eq!(writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0103.JPG", None), Err(SaveError::Busy));
+        assert_eq!(PictureWriter::new().open(&mut io, CARD, &layout, "A:/DCIM/101_FUJI", "DSCF0103.JPG", None), Err(SaveError::NoFolder));
+        assert_eq!(PictureWriter::new().open(&mut io, CARD, &layout, "A:/DCIM", "DSCF0103.JPG", None), Err(SaveError::NeedsCheck));
+        assert_eq!(PictureWriter::new().open(&mut io, Insertions(0), &layout, FOLDER, "DSCF0103.JPG", None), Err(SaveError::CardChanged));
     }
 }
 
@@ -236,7 +236,7 @@ fn a_picture_with_a_failed_write_gets_no_name() {
             let mut card = start.clone();
             let mut writer = PictureWriter::new();
             let mut io = Medium::new(&mut card, Some((0, fault)));
-            writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+            writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
             assert_eq!(writer.write(&mut io, &[1; SECTOR]), Err(SaveError::Write));
             assert_eq!(writer.write(&mut io, &[1; SECTOR]), Err(SaveError::Write));
             assert_eq!(writer.close(&mut io, WRITTEN), Err(SaveError::Write));
@@ -253,7 +253,7 @@ fn a_card_that_stops_answering_ends_the_picture_at_the_first_read() {
         let (mut card, layout) = card(kind);
         let mut writer = PictureWriter::new();
         let mut io = Medium::new(&mut card, None);
-        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
         (io.dead, io.reads) = (true, 0);
         assert_eq!(writer.write(&mut io, &[1; 3000]), Err(SaveError::Read), "{kind:?}");
         assert_eq!(io.reads, 1);
@@ -267,7 +267,7 @@ fn nothing_is_written_to_a_card_put_in_during_a_save() {
             let (mut card, layout) = card(kind);
             let mut writer = PictureWriter::new();
             let mut io = Medium::new(&mut card, None);
-            writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+            writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
             if swapped_before_close { writer.write(&mut io, &[1; 3000]).unwrap(); }
             let (writes, other) = (io.writes, io.bytes.to_vec());
             io.insertions = 2;
@@ -286,7 +286,7 @@ fn a_cluster_that_stock_took_during_a_save_stays_stocks() {
         let cluster = free_clusters(&card, &layout)[1];
         let mut writer = PictureWriter::new();
         let mut io = Medium::new(&mut card, None);
-        writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+        writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
         writer.write(&mut io, &[1; 3000]).unwrap();
         for copy in [TableCopy::First, TableCopy::Second] { set_entry(io.bytes, &layout, copy, cluster, end_of_chain(&layout)); }
         assert_eq!(writer.close(&mut io, WRITTEN), Err(SaveError::Write), "{kind:?}");
@@ -467,13 +467,13 @@ fn a_new_folder_takes_pictures_and_costs_no_other_one_through_every_fault() {
     for kind in KINDS {
         let (start, layout) = card(kind);
         let kept = kept(&start, &layout).without_data(&layout, DCIM);
-        let make = |io: &mut Medium<'_>, name: &str| PictureWriter::new().create_folder(io, CARD, layout, name, WRITTEN);
+        let make = |io: &mut Medium<'_>, name: &str| PictureWriter::new().create_folder(io, CARD, &layout, name, WRITTEN);
         let mut whole = start.clone();
         let mut io = Medium::new(&mut whole, None);
         make(&mut io, "101_FUJI").unwrap();
         let writes = io.writes;
         let mut writer = PictureWriter::new();
-        writer.open(&mut io, CARD, layout, "A:/DCIM/101_FUJI", "DSCF0001.RAF", None).unwrap();
+        writer.open(&mut io, CARD, &layout, "A:/DCIM/101_FUJI", "DSCF0001.RAF", None).unwrap();
         writer.write(&mut io, b"new").unwrap();
         writer.close(&mut io, WRITTEN).unwrap();
         assert_eq!(make(&mut io, "101_FUJI"), Err(SaveError::NameTaken));
@@ -497,7 +497,7 @@ fn a_card_without_dcim_gets_one() {
         card[at] = 0xe5;
         let mut io = Medium::new(&mut card, None);
         assert_eq!(save(&mut io, layout, "DSCF0102.JPG", b"new", 512), Err(SaveError::NoFolder));
-        PictureWriter::new().create_folder(&mut io, CARD, layout, "100_FUJI", WRITTEN).unwrap();
+        PictureWriter::new().create_folder(&mut io, CARD, &layout, "100_FUJI", WRITTEN).unwrap();
         save(&mut io, layout, "DSCF0102.JPG", b"new", 512).unwrap();
         assert_eq!(content(&card, layout, &found(&card, layout, "DSCF0102.JPG").unwrap()), b"new");
     }
@@ -513,7 +513,7 @@ fn a_cut_picture_keeps_its_first_bytes_and_no_cluster_behind_them() {
             let mut card = start.clone();
             let mut io = Medium::new(&mut card, None);
             let mut writer = PictureWriter::new();
-            writer.open(&mut io, CARD, layout, FOLDER, "DSCF0102.JPG", None).unwrap();
+            writer.open(&mut io, CARD, &layout, FOLDER, "DSCF0102.JPG", None).unwrap();
             writer.write(&mut io, &data).unwrap();
             writer.cut(limit as u32).unwrap();
             writer.close(&mut io, WRITTEN).unwrap();
@@ -535,7 +535,7 @@ fn a_check_says_what_a_save_would_find_and_writes_nothing() {
             (&full, "DSCF0102.JPG", Ok(())), (&full, "DSCF0200.RAF", Err(SaveError::NameTaken)), (&closed, "DSCF0102.JPG", Err(SaveError::FolderFull)),
         ] {
             let mut card = start.clone();
-            assert_eq!(PictureWriter::new().check(&mut Medium::new(&mut card, None), CARD, layout, FOLDER, name), expected, "{kind:?} {name}");
+            assert_eq!(PictureWriter::new().check(&mut Medium::new(&mut card, None), CARD, &layout, FOLDER, name), expected, "{kind:?} {name}");
             assert!(card == *start);
         }
     }

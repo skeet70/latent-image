@@ -75,7 +75,7 @@ pub type Slot = [u8; 32];
 
 /// The 32-byte slots of one folder, up to its end.
 pub trait Folder {
-    fn next(&mut self) -> Result<Option<Slot>, Failure>;
+    fn next(&mut self) -> Result<Option<&Slot>, Failure>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,7 +157,7 @@ pub fn holds(folder: &mut impl Folder, format: Format, padded: &[[u8; 11]]) -> R
     let mut length = 0;
     while let Some(slot) = folder.next()? {
         for padded in padded {
-            if is_in(&slot, format, padded, if previous == STREAM { length } else { 0 }) {
+            if is_in(slot, format, padded, if previous == STREAM { length } else { 0 }) {
                 return Ok(true);
             }
         }

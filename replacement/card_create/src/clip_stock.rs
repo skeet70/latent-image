@@ -35,12 +35,12 @@ pub(super) fn forget_place() {
 /// `None` for a picture.
 pub(super) fn seek(low: u32, high: u32, whence: u32) -> Option<Raw> {
     // SAFETY: Task 28.
-    let (writer, mut card) = unsafe { parts(Volume(0)) };
+    let (writer, card) = unsafe { parts(Volume(0)) };
     if !CLIPS || !writer.is_clip() {
         return None;
     }
     Some(match (whence, low, high) {
-        (2, 0, 0) => commit(writer, &mut card, now()),
+        (2, 0, 0) => commit(writer, card, now()),
         (0, _, 0) => writer.seek(Some(low)).map_or(Raw::BadSeek, |()| Raw::Done),
         _ => {
             forget_place();
@@ -63,13 +63,18 @@ fn commit(writer: &mut PictureWriter, card: &mut CameraCard, stamp: Stamp) -> Ra
     raw
 }
 
+#[inline(never)]
+fn close_clip(writer: &mut PictureWriter, card: &mut CameraCard, stamp: Stamp) -> Result<(), SaveError> {
+    if !writer.is_named() {
+        writer.commit(card, stamp)?;
+    }
+    writer.close_clip()
+}
+
 /// A clip that has its name stays as its last commit left it.
 pub(super) fn close(writer: &mut PictureWriter, card: &mut CameraCard, limit: Option<u32>, stamp: Stamp) -> Result<(), SaveError> {
     if CLIPS && writer.is_clip() {
-        if !writer.is_named() {
-            writer.commit(card, stamp)?;
-        }
-        return writer.close_clip();
+        return close_clip(writer, card, stamp);
     }
     if let Some(bytes) = limit {
         writer.cut(bytes)?;

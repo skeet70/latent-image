@@ -84,7 +84,7 @@ fn raise(highest: &mut Option<Highest>, number: FolderNumber, entry: &Entry, fol
 pub fn survey<I: SectorIo>(io: &mut I, layout: Layout, workspace: &mut Workspace) -> Result<Survey, CatalogError> {
     let Workspace { entry, own: own_folder, any: any_folder, path } = workspace;
     path.set("A:/DCIM")?;
-    let mut catalog = Catalog::new(io, layout, path.drive())?;
+    let mut catalog = Catalog::new(io, &layout, path.drive())?;
     let mut survey = Survey { own: None, any: None, long_name_higher: false };
     let mut long_folder = None;
     catalog.each(Folder::Path(path), entry, |entry, short| {

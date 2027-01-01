@@ -128,7 +128,7 @@ fn save_photo(disk: &mut Disk, clusters: usize) -> Result<File, SaveError> {
     let layout = Session::new(disk).mounted.layout;
     let mut photo = picture(&PHOTO, &vec![0; clusters], 0x5830_0000);
     let mut writer = Box::new(PictureWriter::new());
-    writer.open(disk, insertions, layout, "A:/DCIM/100_FUJI", "DSCF0099.JPG", None)?;
+    writer.open(disk, insertions, &layout, "A:/DCIM/100_FUJI", "DSCF0099.JPG", None)?;
     for piece in photo.data().chunks(5000) {
         writer.write(disk, piece)?;
     }

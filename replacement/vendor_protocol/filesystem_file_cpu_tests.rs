@@ -56,7 +56,7 @@ fn fat_image(kind: FatKind, readonly: bool) -> (Layout, Vec<u8>) {
     (layout, image)
 }
 fn resolve(io: &mut impl SectorIo, layout: Layout) -> Entry {
-    Catalog::new(io, layout, Drive::parse(b'A').unwrap()).unwrap()
+    Catalog::new(io, &layout, Drive::parse(b'A').unwrap()).unwrap()
         .resolve(&MediaPath::parse("A:/PHOTO.JPG").unwrap()).unwrap()
 }
 
