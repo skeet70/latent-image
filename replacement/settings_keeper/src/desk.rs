@@ -34,7 +34,7 @@ pub(crate) enum Answer {
     None,
     Read(Result<[Reading; 2], MediumError>),
     Written(Result<(), MediumError>),
-    Claimed(Result<(), MediumError>),
+    LaidOut(Result<(), MediumError>),
 }
 
 pub(crate) struct Shared {
@@ -144,8 +144,8 @@ impl Desk {
             }
             Answer::Read(answer)
         } else {
-            if let Some((card, body)) = shared.store.claiming() {
-                Answer::Claimed(raw.lay_out(card, body, free))
+            if let Some(layout) = shared.store.layout() {
+                Answer::LaidOut(raw.lay_out(&layout, free))
             } else if let Some(replace) = shared.store.replacing() {
                 Answer::Written(raw.replace(&replace, free))
             } else {

@@ -64,6 +64,8 @@ enum State {
     Closed(NotKept),
     /// The owner has agreed, and the area is being laid out.
     Claiming(CardNumber),
+    /// The camera has formatted the card. The area is being laid out again with `draft` in both slots.
+    Returning { card: CardNumber, stamp: Stamp },
     /// `held` is loaded, and nothing is written until the next start.
     ReadOnly(NotKept),
     Open { winner: Side, generation: Generation },
@@ -104,6 +106,13 @@ impl Busy {
 pub struct Held<'a> {
     pub side: Side,
     pub record: &'a Record,
+}
+
+/// An area to lay out where there is none. Without a record the slots are empty.
+pub struct Layout<'a> {
+    pub card: CardNumber,
+    pub body: &'a BodyIdentity,
+    pub record: Option<&'a Record>,
 }
 
 /// A slot to put on the medium, read back and compare.
@@ -204,6 +213,7 @@ impl Store {
             State::Closed(NotKept::Unclaimed) if self.obstacle == Some(Obstacle::Passing(NotKept::Locked)) => Some(NotKept::Locked),
             State::Closed(reason) | State::ReadOnly(reason) => Some(reason),
             State::Claiming(_) => Some(NotKept::Unclaimed),
+            State::Returning { .. } => Some(NotKept::NoArea),
             State::Open { .. } | State::Writing { .. } => match self.obstacle {
                 Some(Obstacle::Passing(reason)) => Some(reason),
                 Some(Obstacle::Failing) => Some(NotKept::Failing),
@@ -275,15 +285,42 @@ impl Store {
         claims
     }
 
-    /// The card number and the body to lay the area out for, until `claimed`.
-    pub fn claiming(&self) -> Option<(CardNumber, &BodyIdentity)> {
-        let State::Claiming(card) = self.state else { return None };
-        Some((card, &self.body))
+    /// The camera has formatted the card it was switched on with. `ready` says whether the card can be written now; if not,
+    /// this is asked for again. `false` also if no settings from this card are held.
+    pub fn formatted<const N: usize>(&mut self, card: CardNumber, notes: &Notes<N>, ready: bool) -> bool {
+        if !matches!(self.state, State::Open { .. } | State::ReadOnly(_)) {
+            return false;
+        }
+        // An ordinary write would find the marker gone and take the card for another one.
+        self.state = State::ReadOnly(NotKept::NoArea);
+        self.obstacle = None;
+        let Some(base) = Slot::parse(&self.held, &self.body).ok().filter(|_| ready) else { return false };
+        let header = Header { generation: Generation(1), build: self.build, card, body: self.body };
+        if build(&mut self.draft, &header, &base, &notes.pending()).is_err() {
+            self.state = State::ReadOnly(NotKept::TooLong);
+            return false;
+        }
+        self.state = State::Returning { card, stamp: notes.stamp() };
+        true
     }
 
-    /// The medium's answer to `claiming`. After a failure the next start finishes what was begun.
-    pub fn claimed(&mut self, answer: Result<(), MediumError>) {
-        let State::Claiming(card) = self.state else { return };
+    /// What `claim` or `formatted` asked for, until `laid_out`.
+    pub fn layout(&self) -> Option<Layout<'_>> {
+        let (card, record) = match self.state {
+            State::Claiming(card) => (card, None),
+            State::Returning { card, .. } => (card, Some(&self.draft)),
+            _ => return None,
+        };
+        Some(Layout { card, body: &self.body, record })
+    }
+
+    /// The medium's answer to `layout`. After a failure the next start finishes what was begun.
+    pub fn laid_out<const N: usize>(&mut self, notes: &mut Notes<N>, answer: Result<(), MediumError>) {
+        let card = match self.state {
+            State::Claiming(card) => card,
+            State::Returning { stamp, .. } => return self.returned(notes, answer, stamp),
+            _ => return,
+        };
         self.state = match answer {
             Ok(()) => {
                 empty_record(card, &mut self.held);
@@ -296,6 +333,19 @@ impl Store {
             }
             Err(MediumError::NotOurs) => State::Closed(NotKept::NoArea),
             Err(_) => State::Closed(NotKept::Failing),
+        };
+    }
+
+    fn returned<const N: usize>(&mut self, notes: &mut Notes<N>, answer: Result<(), MediumError>, stamp: Stamp) {
+        self.state = match answer {
+            Ok(()) => {
+                self.held.copy_from_slice(&self.draft);
+                (self.failed_writes, self.failed_looks, self.tried) = (0, 0, None);
+                notes.written(stamp);
+                State::Open { winner: Side::A, generation: Generation(1) }
+            }
+            Err(MediumError::Busy | MediumError::Locked | MediumError::NotOurs) => State::ReadOnly(NotKept::NoArea),
+            Err(_) => State::ReadOnly(NotKept::Failing),
         };
     }
 

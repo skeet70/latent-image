@@ -1415,9 +1415,19 @@ const NEW: CardNumber = CardNumber(*b"ordinary");
 impl Session<'_> {
     fn claim(&mut self) -> Result<(), MediumError> {
         assert!(self.store.claim(NEW));
-        let answer = self.store.claiming().map(|(card, body)| self.raw.lay_out(card, body, || true)).unwrap();
-        self.store.claimed(answer);
+        self.lay_out()
+    }
+
+    fn lay_out(&mut self) -> Result<(), MediumError> {
+        let answer = self.store.layout().map(|layout| self.raw.lay_out(&layout, || true)).unwrap();
+        self.store.laid_out(&mut self.notes, answer);
         answer
+    }
+
+    /// The camera says that it has formatted the card.
+    fn formatted(&mut self) -> Result<(), MediumError> {
+        assert!(self.store.formatted(NEW, &self.notes, true));
+        self.lay_out()
     }
 }
 
@@ -1512,4 +1522,74 @@ fn a_locked_ordinary_card_says_so_and_can_be_asked_for_again() {
     assert_eq!((session.claim(), session.not_kept()), (Err(MediumError::Locked), Some(NotKept::Locked)));
     card.borrow_mut().locked = false;
     assert_eq!((session.claim(), session.not_kept()), (Ok(()), None));
+}
+
+/// What stock's format leaves of the area.
+fn wipe(card: &RefCell<FakeCard>) {
+    card.borrow_mut().sectors.extend((64..128).map(|at| (Sector(at), [0; 512])));
+}
+
+#[test]
+fn a_formatted_card_carries_the_settings_again_in_both_slots() {
+    let card = prepared();
+    let mut session = Session::on(&card);
+    assert_eq!(session.change(5, START), Some(Ok(())));
+    // Noted and not yet written when the format comes.
+    session.notes.setting(&TABLE, note(FILM, 6), Urgency::Settled, START).unwrap();
+    wipe(&card);
+    assert_eq!((session.formatted(), session.not_kept()), (Ok(()), None));
+    assert!(!session.notes.any());
+    assert_eq!(card.borrow().sector(Sector(88)), marker(NEW));
+    for lost in [Unit::SettingsA, Unit::SettingsB] {
+        let kept = card.borrow().sector(lost.first());
+        card.borrow_mut().sectors.insert(lost.first(), [0x55; 512]);
+        assert_eq!(Session::on(&card).film(), Some(6));
+        card.borrow_mut().sectors.insert(lost.first(), kept);
+    }
+    assert_eq!(session.change(1, START), Some(Ok(())));
+    assert_eq!(Session::on(&card).film(), Some(1));
+}
+
+#[test]
+fn a_cut_while_the_settings_return_leaves_a_card_that_keeps_settings() {
+    for cut in 1..=48 {
+        let card = prepared();
+        let mut session = Session::on(&card);
+        session.change(5, START);
+        wipe(&card);
+        card.borrow_mut().sectors_left = Some(cut);
+        let _ = session.formatted();
+        card.borrow_mut().sectors_left = None;
+        let next = Session::on(&card);
+        // The marker, then slot A.
+        assert_eq!((next.not_kept(), next.film()), (None, (cut >= 16).then_some(5)), "cut {cut}");
+    }
+}
+
+#[test]
+fn a_formatted_card_that_cannot_be_written_yet_is_asked_for_again() {
+    let card = prepared();
+    let mut session = Session::on(&card);
+    session.change(5, START);
+    wipe(&card);
+    assert!(!session.store.formatted(NEW, &session.notes, false));
+    assert_eq!((session.not_kept(), session.change(6, START)), (Some(NotKept::NoArea), None));
+    card.borrow_mut().locked = true;
+    assert_eq!((session.formatted(), session.not_kept()), (Err(MediumError::Locked), Some(NotKept::NoArea)));
+    card.borrow_mut().locked = false;
+    assert_eq!(session.formatted(), Ok(()));
+    assert_eq!(Session::on(&card).film(), Some(6));
+}
+
+#[test]
+fn a_card_without_our_settings_gets_none_by_a_format_and_one_that_was_not_formatted_is_not_written() {
+    let card = ordinary(0);
+    let mut session = Session::on(&card);
+    assert!(!session.store.formatted(NEW, &session.notes, true));
+    assert_eq!(session.not_kept(), Some(NotKept::Unclaimed));
+
+    let card = prepared();
+    let mut session = Session::on(&card);
+    assert_eq!(session.formatted(), Err(MediumError::NotOurs));
+    assert!(card.borrow().writes.is_empty());
 }
