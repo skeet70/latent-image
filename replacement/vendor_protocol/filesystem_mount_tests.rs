@@ -76,7 +76,7 @@ fn files_read_back_through_every_transfer_size() {
         let mut io = CardSectors::new(Medium { bytes: &card.bytes, broken: None }, SectorCount(card.capacity), &mut page);
         let mut files = FileCpu::new(layout, bitmap).unwrap();
         for file in &card.files {
-            let entry = Catalog::new(&mut io, layout, drive()).unwrap().resolve(&path(file.path)).unwrap();
+            let entry = Catalog::new(&mut io, &layout, drive()).unwrap().resolve(&path(file.path)).unwrap();
             assert_eq!((entry.first_cluster.0, entry.size.0, entry.valid_size.0, entry.contiguous),
                 (file.first_cluster, u64::from(file.size), u64::from(file.valid), file.contiguous), "{kind:?} {}", file.path);
             for size in [1, 100, 512, 700, 1024, 1536, 8192] {
@@ -105,7 +105,7 @@ fn a_directory_lists_its_files_and_counts_a_damaged_set() {
         let layout = mounted(&card).unwrap().layout;
         let mut page = Page::new();
         let mut io = CardSectors::new(Medium { bytes: &card.bytes, broken: None }, SectorCount(card.capacity), &mut page);
-        let mut catalog = Catalog::new(&mut io, layout, drive()).unwrap();
+        let mut catalog = Catalog::new(&mut io, &layout, drive()).unwrap();
         let mut scan = catalog.scan(&MediaPath::root(drive()), Pattern::all(), EntryFilter::All).unwrap();
         let mut names = Vec::new();
         while let Some(entry) = scan.next().unwrap() {
@@ -125,7 +125,7 @@ fn a_damaged_set_stops_a_create_in_its_directory() {
     let layout = mounted(&card).unwrap().layout;
     let before = card.bytes.clone();
     let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
-    let mut catalog = Catalog::new(&mut io, layout, drive()).unwrap();
+    let mut catalog = Catalog::new(&mut io, &layout, drive()).unwrap();
     let created = catalog.create(&MediaPath::root(drive()), EntryName::parse("DAMAGED.BIN").unwrap(), CreateKind::File);
     assert_eq!(created.unwrap_err(), CatalogError::CorruptEntry);
     assert!(card.bytes == before);
@@ -146,7 +146,7 @@ fn a_create_never_takes_a_name_the_card_already_holds() {
             let layout = mounted(&card).unwrap().layout;
             let before = card.bytes.clone();
             let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
-            let mut catalog = Catalog::new(&mut io, layout, drive()).unwrap();
+            let mut catalog = Catalog::new(&mut io, &layout, drive()).unwrap();
             let created = catalog.create(&MediaPath::root(drive()), EntryName::parse(name).unwrap(), CreateKind::File);
             assert_eq!(created.unwrap_err(), CatalogError::AlreadyExists, "{kind:?} {name}");
             assert!(card.bytes == before, "{kind:?} {name}");
@@ -223,16 +223,16 @@ fn a_new_layout_is_noticed_while_the_old_directory_still_names_the_file() {
             assert_eq!(confirmed(&before, &card), Ok(()));
             let old_file = {
                 let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
-                Catalog::new(&mut io, before.layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")).unwrap()
+                Catalog::new(&mut io, &before.layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")).unwrap()
             };
             card.reformat(new, 2048);
             let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
-            let left = Catalog::new(&mut io, before.layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")).unwrap();
+            let left = Catalog::new(&mut io, &before.layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")).unwrap();
             assert_eq!(left, old_file, "{old:?} to {new:?}");
             assert_eq!(confirmed(&before, &card), Err(MountError::Changed), "{old:?} to {new:?}");
             let layout = mounted(&card).unwrap().layout;
             let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
-            assert_eq!(Catalog::new(&mut io, layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")), Err(CatalogError::NotFound));
+            assert_eq!(Catalog::new(&mut io, &layout, drive()).unwrap().resolve(&path("A:/FRAG.BIN")), Err(CatalogError::NotFound));
         }
     }
 }

@@ -26,7 +26,7 @@ fn surveyed(kind: CardKind, added: &[&str]) -> Result<Survey, CatalogError> {
     for path in added {
         let (path, create) = path.strip_suffix('/').map_or((*path, CreateKind::File), |path| (path, CreateKind::Directory));
         let (parent, name) = path.rsplit_once('/').unwrap();
-        Catalog::new(&mut volume, layout, Drive::A).unwrap().create(&MediaPath::parse(parent).unwrap(), EntryName::parse(name).unwrap(), create).unwrap();
+        Catalog::new(&mut volume, &layout, Drive::A).unwrap().create(&MediaPath::parse(parent).unwrap(), EntryName::parse(name).unwrap(), create).unwrap();
     }
     survey(&mut volume, layout, &mut Workspace::new())
 }

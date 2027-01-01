@@ -54,25 +54,29 @@ const FAT32_CLUSTERS: u32 = 65525;
 /// The file code and the format write both copies of the table.
 const FAT_COPIES: u8 = 2;
 
-type BootSector = [u8; SECTOR_BYTES as usize];
+pub type BootSector = [u8; SECTOR_BYTES as usize];
 
 pub fn mount(io: &mut impl SectorIo, capacity: SectorCount, control: &FormatControl) -> Result<Mounted, MountError> {
+    mount_with(io, capacity, control, &mut [0; SECTOR_BYTES as usize])
+}
+
+/// [`mount`] for a stack that has no room for a sector.
+pub fn mount_with(io: &mut impl SectorIo, capacity: SectorCount, control: &FormatControl, sector: &mut BootSector) -> Result<Mounted, MountError> {
     if io.sector_bytes() != SECTOR_BYTES {
         return Err(MountError::Unsupported);
     }
-    let mut sector = [0; SECTOR_BYTES as usize];
-    read(io, control, Sector(0), &mut sector)?;
-    if !signed(&sector) {
+    read(io, control, Sector(0), sector)?;
+    if !signed(sector) {
         return Err(MountError::Unformatted);
     }
-    let layout = match partitioned(io, control, capacity, &mut sector)? {
+    let layout = match partitioned(io, control, capacity, sector)? {
         Some(layout) => layout,
         None => {
-            read(io, control, Sector(0), &mut sector)?;
-            volume(&sector, Sector(0), capacity)?
+            read(io, control, Sector(0), sector)?;
+            volume(sector, Sector(0), capacity)?
         }
     };
-    let serial = VolumeSerial(le32(&sector, match layout.kind {
+    let serial = VolumeSerial(le32(sector, match layout.kind {
         FatKind::Fat12 | FatKind::Fat16 => 39,
         FatKind::Fat32 => 67,
         FatKind::ExFat => 100,

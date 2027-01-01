@@ -237,7 +237,7 @@ impl StockFolder<'_> {
 }
 
 impl Folder for StockFolder<'_> {
-    fn next(&mut self) -> Result<Option<Slot>, Failure> {
+    fn next(&mut self) -> Result<Option<&Slot>, Failure> {
         if self.slot == SLOTS {
             self.slot = 0;
             self.sector += 1;
@@ -249,7 +249,8 @@ impl Folder for StockFolder<'_> {
             }
             self.load()?;
         }
-        let slot = unsafe { self.page.add(self.slot).read() };
+        // SAFETY: stock's page stays as it is until the next load.
+        let slot = unsafe { &*self.page.add(self.slot) };
         self.slot += 1;
         Ok(if slot[0] == 0 { None } else { Some(slot) })
     }

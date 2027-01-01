@@ -28,13 +28,18 @@ impl PictureWriter {
     /// Makes a clip of the file that [`Self::open`] has opened. [`Self::write`] appends.
     #[inline(never)]
     pub fn begin_clip(&mut self, card: &mut impl Card) -> Result<(), SaveError> {
-        let mut file = self.open.take().ok_or(SaveError::NotOpen)?;
-        if let Free::Bits(bits) = &file.free {
-            let bits = FreeBits::widest(card, &file.layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, file.insertions, error))?;
-            file.free = Free::Bits(bits);
+        let file = self.open.as_mut().ok_or(SaveError::NotOpen)?;
+        if let Free::Bits(bits) = &mut file.free {
+            match FreeBits::widest(card, &file.layout, bits.bitmap(), &mut self.work.pages) {
+                Ok(widest) => *bits = widest,
+                Err(error) => {
+                    let error = catalog_error(card, file.insertions, error);
+                    self.open = None;
+                    return Err(error);
+                }
+            }
         }
         file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None, place: None });
-        self.open = Some(file);
         Ok(())
     }
 
@@ -63,7 +68,7 @@ impl PictureWriter {
 
     pub(super) fn before_append(&self) -> Option<Before> {
         let file = self.open.as_ref()?;
-        let last_count = file.runs.checked_sub(1).map_or(0, |last| self.runs[last].count);
+        let last_count = file.runs.checked_sub(1).map_or(0, |last| self.work.runs[last].count);
         Some(Before { runs: file.runs, last_count, room: file.room, size: file.size, joined: file.clip.as_ref()?.joined(), free: file.free })
     }
 
@@ -73,29 +78,29 @@ impl PictureWriter {
         let Some(file) = &mut self.open else { return };
         if file.clip.as_ref().is_none_or(|clip| clip.joined() != before.joined) { return; }
         (file.runs, file.room, file.size, file.free, file.failed) = (before.runs, before.room, before.size, before.free, None);
-        if let Some(last) = before.runs.checked_sub(1) { self.runs[last].count = before.last_count; }
+        if let Some(last) = before.runs.checked_sub(1) { self.work.runs[last].count = before.last_count; }
     }
 
     /// Everything appended so far belongs to the named file afterwards. The order: data, the new clusters' own chain, the link
     /// to them, name and length.
     pub fn commit(&mut self, card: &mut impl Card, stamp: impl Into<Stamp>) -> Result<(), SaveError> {
         if let Some(clip) = self.open.as_mut().and_then(|file| file.clip.as_mut()) { clip.place = None; }
-        self.in_clip(card, |writer, card, file| writer.commit_open(card, file, stamp.into()))
+        self.in_clip(card, |work, card, file| work.commit_open(card, file, stamp.into()))
     }
 
     /// Writes whole sectors in place, at a sector's start.
     pub fn overwrite(&mut self, card: &mut impl Card, offset: u32, bytes: &[u8]) -> Result<(), SaveError> {
-        self.in_clip(card, |writer, card, file| writer.place(card, file, offset, bytes))
+        self.in_clip(card, |work, card, file| work.place(card, file, offset, bytes))
     }
 
     /// Writes one sector in place and reads it back.
     pub fn overwrite_sector(&mut self, card: &mut impl Card, offset: u32, bytes: &Page) -> Result<(), SaveError> {
-        self.in_clip(card, |writer, card, file| {
-            writer.place(card, file, offset, bytes)?;
+        self.in_clip(card, |work, card, file| {
+            work.place(card, file, offset, bytes)?;
             let clip = file.clip.as_ref().ok_or(SaveError::NotOpen)?;
-            let (sector, _) = writer.sector_at(card, file, clip, offset)?;
-            writer.pages.load(card, sector).map_err(|_| read_error(card, file.insertions))?;
-            if writer.pages.first() == bytes { Ok(()) } else { Err(write_error(card, file.insertions)) }
+            let (sector, _) = work.sector_at(card, file, clip, offset)?;
+            work.pages.load(card, sector).map_err(|_| read_error(card, file.insertions))?;
+            if work.pages.first() == bytes { Ok(()) } else { Err(write_error(card, file.insertions)) }
         })
     }
 
@@ -110,20 +115,21 @@ impl PictureWriter {
         }
     }
 
-    fn in_clip<C: Card>(&mut self, card: &mut C, work: impl FnOnce(&mut Self, &mut C, &mut Open) -> Result<(), SaveError>) -> Result<(), SaveError> {
-        let mut file = self.open.take().ok_or(SaveError::NotOpen)?;
+    fn in_clip<C: Card>(&mut self, card: &mut C, step: impl FnOnce(&mut Work, &mut C, &mut Open) -> Result<(), SaveError>) -> Result<(), SaveError> {
+        let Self { open: Some(file), work, .. } = self else { return Err(SaveError::NotOpen) };
         let result = match file.failed {
             Some(error) => Err(error),
             None if file.clip.is_none() => Err(SaveError::NotOpen),
             None if card.stop().stopped() => Err(SaveError::Stopped),
-            None => work(self, card, &mut file),
+            None => step(work, card, file),
         };
         // A wrong argument wrote nothing.
         file.failed = file.failed.or(result.err().filter(|error| *error != SaveError::Unsupported));
-        self.open = Some(file);
         result
     }
+}
 
+impl Work {
     fn commit_open(&mut self, card: &mut impl Card, file: &mut Open, stamp: Stamp) -> Result<(), SaveError> {
         let held = (file.size % SECTOR as u64) as usize;
         if held != 0 {
@@ -217,7 +223,7 @@ impl PictureWriter {
         let bytes = if exfat { SET } else { ENTRY };
         let mut new = [0; SET];
         if exfat {
-            new = file_set(&file.name, Extent { first: clip.first, bytes: file.size, chained: clip.chained }, stamp);
+            file_set(&file.name, Extent { first: clip.first, bytes: file.size, chained: clip.chained }, stamp, &mut new);
         } else {
             new[..ENTRY].copy_from_slice(&record(&file.name, clip.first, file.size as u32, stamp));
         }
@@ -227,7 +233,10 @@ impl PictureWriter {
                 let permit = Permit::Replace { at: file.place, from: &old[..bytes], to: &new[..bytes] };
                 self.change(card, &file.layout, file.insertions, file.place.sector, permit, Cause::Folder)?;
             }
-            None if exfat => self.put_new_set(card, &file.layout, file.insertions, file.place, file.pass, &new)?,
+            None if exfat => {
+                self.set = new;
+                self.put_new_set(card, &file.layout, file.insertions, file.place, file.pass)?;
+            }
             None => {
                 let mut entry = [0; ENTRY];
                 entry.copy_from_slice(&new[..ENTRY]);

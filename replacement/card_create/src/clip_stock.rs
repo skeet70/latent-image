@@ -63,13 +63,18 @@ fn commit(writer: &mut PictureWriter, card: &mut CameraCard, stamp: Stamp) -> Ra
     raw
 }
 
+#[inline(never)]
+fn close_clip(writer: &mut PictureWriter, card: &mut CameraCard, stamp: Stamp) -> Result<(), SaveError> {
+    if !writer.is_named() {
+        writer.commit(card, stamp)?;
+    }
+    writer.close_clip()
+}
+
 /// A clip that has its name stays as its last commit left it.
 pub(super) fn close(writer: &mut PictureWriter, card: &mut CameraCard, limit: Option<u32>, stamp: Stamp) -> Result<(), SaveError> {
     if CLIPS && writer.is_clip() {
-        if !writer.is_named() {
-            writer.commit(card, stamp)?;
-        }
-        return writer.close_clip();
+        return close_clip(writer, card, stamp);
     }
     if let Some(bytes) = limit {
         writer.cut(bytes)?;

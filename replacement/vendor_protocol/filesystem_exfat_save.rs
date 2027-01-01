@@ -70,6 +70,7 @@ pub(crate) fn chain_links(index: u32, runs: &[Run], page: &mut Page) {
     }
 }
 
+#[inline(never)]
 pub(crate) fn holds_links(index: u32, runs: &[Run], chained: bool, page: &Page) -> bool {
     let from = index * LINKS;
     runs.iter().enumerate().all(|(piece, run)| run.within(from, from + LINKS).all(|cluster| {
@@ -77,13 +78,17 @@ pub(crate) fn holds_links(index: u32, runs: &[Run], chained: bool, page: &Page) 
     }))
 }
 
-/// Each sector once. A sector says something of `per` clusters.
-fn sectors_of(runs: &[Run], per: u32, base: u32) -> impl Iterator<Item = u32> + '_ {
-    let sectors = move |run: &Run| (run.first.0 - base) / per..=(run.end() - 1 - base) / per;
-    runs.iter().enumerate().flat_map(move |(piece, run)| sectors(run).filter(move |index| !runs[..piece].iter().any(|earlier| sectors(earlier).contains(index))))
+/// The sectors that say something of a run, each of `per` clusters.
+pub(crate) struct Sectors { per: u32, base: u32 }
+pub(crate) const OF_BITMAP: Sectors = Sectors { per: BITS, base: 2 };
+pub(crate) const OF_TABLE: Sectors = Sectors { per: LINKS, base: 0 };
+impl Sectors {
+    pub(crate) fn of(&self, run: &Run) -> core::ops::RangeInclusive<u32> { (run.first.0 - self.base) / self.per..=(run.end() - 1 - self.base) / self.per }
+    /// Whether a run before `piece` has the sector too.
+    #[inline(never)]
+    pub(crate) fn before(&self, runs: &[Run], piece: usize, index: u32) -> bool { runs[..piece].iter().any(|earlier| self.of(earlier).contains(&index)) }
 }
-pub(crate) fn bitmap_sectors(runs: &[Run]) -> impl Iterator<Item = u32> + '_ { sectors_of(runs, BITS, 2) }
-pub(crate) fn table_sectors(runs: &[Run]) -> impl Iterator<Item = u32> + '_ { sectors_of(runs, LINKS, 0) }
+
 
 pub(crate) fn bitmap_sector(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, index: u32) -> Result<Sector, CatalogError> {
     if u64::from(index) * SECTOR as u64 >= bitmap.bitmap_bytes { return Err(CatalogError::CorruptChain); }
@@ -213,8 +218,8 @@ pub(crate) struct Extent { pub(crate) first: Cluster, pub(crate) bytes: u64, pub
 pub(crate) struct Times { pub(crate) created: u32, pub(crate) created_hundredths: u8, pub(crate) modified: u32, pub(crate) modified_hundredths: u8 }
 
 /// `name` holds at most 15 letters, all in the capitals that every up-case table leaves as they are.
-pub(crate) fn set(name: &str, attributes: u8, extent: Extent, times: Times) -> [u8; SET] {
-    let mut set = [0; SET];
+pub(crate) fn set(name: &str, attributes: u8, extent: Extent, times: Times, set: &mut [u8; SET]) {
+    set.fill(0);
     set[0] = FILE;
     set[1] = SET_ENTRIES as u8 - 1;
     set[4] = attributes;
@@ -232,8 +237,7 @@ pub(crate) fn set(name: &str, attributes: u8, extent: Extent, times: Times) -> [
     let named = &mut set[2 * ENTRY..];
     named[0] = NAME;
     for (unit, letter) in named[2..].chunks_exact_mut(2).zip(name.bytes()) { unit[0] = letter; }
-    place(&mut set, extent);
-    set
+    place(set, extent);
 }
 
 fn place(set: &mut [u8], extent: Extent) {
@@ -451,7 +455,8 @@ impl<I: SectorIo> Checked<'_, I> {
         }
         Ok(true)
     }
-    fn next(&mut self, place: &mut Place) -> Result<Option<([u8; ENTRY], EntryLocation)>, CatalogError> {
+    /// `entry` holds it only after `Some`.
+    fn next(&mut self, place: &mut Place, entry: &mut [u8; ENTRY]) -> Result<Option<EntryLocation>, CatalogError> {
         let per = u32::from(self.layout.cluster_sectors) * (SECTOR / ENTRY) as u32;
         if place.left == 0 { return Ok(None); }
         if place.entry == per {
@@ -460,12 +465,11 @@ impl<I: SectorIo> Checked<'_, I> {
             (place.cluster, place.entry) = (next, 0);
         }
         let sector = Sector(cluster_sector(self.layout, place.cluster)?.0 + place.entry / (SECTOR / ENTRY) as u32);
-        let mut entry = [0; ENTRY];
         entry.copy_from_slice(&self.pages.cached(self.io, ENTRIES, sector, &mut self.held)?[place.entry as usize % (SECTOR / ENTRY) * ENTRY..][..ENTRY]);
         let offset = (place.entry as usize % (SECTOR / ENTRY) * ENTRY) as u16;
         place.entry += 1;
         place.left -= 1;
-        Ok(Some((entry, EntryLocation { sector, offset })))
+        Ok(Some(EntryLocation { sector, offset }))
     }
 }
 
@@ -504,21 +508,22 @@ pub(crate) fn owners<I: SectorIo>(io: &mut I, layout: &Layout, bitmap: ExfatAllo
     if !passes(&mut card, Owner::Volume, root)? { return Ok(false); }
     open[0] = Place { cluster: layout.root, entry: 0, left: root.bytes / ENTRY as u64, chained: true };
     let mut depth = 1;
+    let mut entry = [0; ENTRY];
     while depth != 0 {
-        let Some((entry, at)) = card.next(&mut open[depth - 1])? else { depth -= 1; continue };
+        let Some(at) = card.next(&mut open[depth - 1], &mut entry)? else { depth -= 1; continue };
         match entry[0] {
             0 => depth -= 1,
             0x81 | 0x82 => if !passes(&mut card, Owner::Volume, extent_in(&entry, true))? { return Ok(false); },
             FILE => {
                 let before = open[depth - 1];
-                let Some((stream, _)) = card.next(&mut open[depth - 1])? else { continue };
-                if stream[0] != STREAM {
+                let folder = entry[4] & FOLDER as u8 != 0;
+                if card.next(&mut open[depth - 1], &mut entry)?.is_none() { continue; }
+                if entry[0] != STREAM {
                     open[depth - 1] = before;
                     continue;
                 }
-                let extent = extent_in(&stream, stream[1] & NO_CHAIN == 0);
+                let extent = extent_in(&entry, entry[1] & NO_CHAIN == 0);
                 if extent.first.0 == 0 { continue; }
-                let folder = entry[4] & FOLDER as u8 != 0;
                 if !passes(&mut card, if folder { Owner::Folder } else { Owner::File(at) }, extent)? { return Ok(false); }
                 if folder {
                     if depth == DEPTH { return Ok(false); }
