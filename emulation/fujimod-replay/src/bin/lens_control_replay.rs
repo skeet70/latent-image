@@ -95,6 +95,8 @@ const SHOW_PLACE: u32 = 0x76fb00;
 const PICTURE_PLACE: u32 = 0x749be4;
 const PICTURE_TAKES: u32 = 0x740384;
 const STATUS_BIT: u32 = 0x744eac;
+/// Whether the lens has told its warmth, and the value.
+const WARMTH: u32 = 0x744be0;
 /// Keep other tasks off.
 const CRITICAL: [u32; 2] = [0x723efc, 0x723f7c];
 const OPEN_QUEUE: u32 = 0x724cdc;
@@ -145,8 +147,8 @@ const MINE: std::ops::Range<u32> = 0x75e000..0x76f400;
 const NESTED: u32 = END + 0x300;
 /// Stock's note of a request that does not fit. Ours makes none.
 const MISFIT: u32 = 0x7420b4;
-const SERVICES: [u32; 60] = [
-    RECEIVE, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MISFIT, SAME_LENS, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM, ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154, GROUPS[0], GROUPS[1], GROUPS[2], GROUPS[3], TELL_ZOOM, READ_ZOOM, KEEP_LENS, PICTURE_PLACE, PICTURE_TAKES, STATUS_BIT, CRITICAL[0], CRITICAL[1], OPEN_QUEUE, START_TASK,
+const SERVICES: [u32; 61] = [
+    WARMTH,     RECEIVE, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MISFIT, SAME_LENS, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM, ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154, GROUPS[0], GROUPS[1], GROUPS[2], GROUPS[3], TELL_ZOOM, READ_ZOOM, KEEP_LENS, PICTURE_PLACE, PICTURE_TAKES, STATUS_BIT, CRITICAL[0], CRITICAL[1], OPEN_QUEUE, START_TASK,
 ];
 
 /// The states of the machines of requests `0x4202` and `0x4203`, and the requests with their askers.
@@ -337,7 +339,8 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
         PICTURE_PLACE => { state.effects.push(Effect::Tables(at, vec![argument(0)?, argument(1)?, argument(2)?, argument(3)?, words(cpu, get(cpu, arm::CORE[13])?, 4)?[0]])); answer(lens.ticks) }
         PICTURE_TAKES => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
         STATUS_BIT => answer(lens.ticks & 1),
-        _ if CRITICAL.contains(&at) => Ok(()),
+        _ if CRITICAL.contains(&at) => { state.effects.push(Effect::Announce(at, [0; 2])); Ok(()) }
+        WARMTH => put(cpu, argument(0)?, &[u32::from(lens.ticks % 9 == 0), lens.ticks & 0xff]),
         OPEN_QUEUE => { let mut given = vec![argument(0)?]; given.extend(words(cpu, argument(1)?, 8)?); state.effects.push(Effect::Tables(at, given)); answer(u32::from(lens.ticks % 4 == 0)) }
         // The name's letters for its address.
         START_TASK => { let mut given = words(cpu, argument(0)?, 28)?; let name = words(cpu, given[1] & !3, 12)?; let from = (given[1] & 3) as usize; let letters: Vec<u8> = name.iter().flat_map(|word| word.to_le_bytes()).skip(from).take(7).collect(); given.remove(1); given.extend(letters.iter().map(|letter| u32::from(*letter))); state.effects.push(Effect::Tables(at, given)); answer(0) }
@@ -579,6 +582,7 @@ impl Guest {
         };
         if entry == 0 { return Ok(None); }
         // A drive that comes at the wrong time is answered to the asker its message names first.
+        if entry == CREATE { put(&*self.cpu, MESSAGE, &[0xa5a5_a5a5; 9])?; }
         if matches!(entry, GIVE_KEPT | ZOOM_NOW) { put(&*self.cpu, DATA, &[0xa5a5_a5a5; 8])?; }
         if entry == WHOLE { put(&*self.cpu, MESSAGE, &[TOLD + 4])?; }
         if entry == TASK {
@@ -591,6 +595,7 @@ impl Guest {
         let result = self.run(entry, arguments)?;
         let untouched = words(&*self.cpu, STACK - 0x800, 0x800)?.iter().take_while(|word| **word == 0xa5a5_a5a5).count() as u32;
         self.deepest = self.deepest.max(0x800 - 4 * untouched);
+        if entry == CREATE { let inbox = words(&*self.cpu, MESSAGE, 36)?; self.state.get_mut().effects.push(Effect::Tables(entry, inbox)); }
         if matches!(entry, GIVE_KEPT | ZOOM_NOW) { let given = words(&*self.cpu, DATA, 0x20)?; self.state.get_mut().effects.push(Effect::Tables(entry, given)); }
         let nothing = !matches!(step, Step::Call { .. }) || NOTHING.contains(&entry);
         let state = self.state.get_mut();
@@ -658,7 +663,7 @@ fn case(index: usize) -> Case {
     words.push((VERSION, random.pick(&[0, 0xc7, 0xc8, 0xa1a2, 0xffff, 0x2525]) << 16));
     words.push((NEW, random.below(3) | random.below(2) << 16));
     let maybe = |random: &mut Random, count: u64, value: u32| if random.one_in(count) { 0 } else { value };
-    words.extend([(JOBS + 0x8c, maybe(&mut random, 4, ASKER)), (RUNTIME + 0x88, maybe(&mut random, 4, ASKER)), (JOBS + 0x74, maybe(&mut random, 4, ASKER)), (JOBS + 0x78, maybe(&mut random, 4, ASKER)), (RUNTIME + 0xc4, ASKER), (RUNTIME + 0xc8, ASKER), (JOBS + 0x90, random.below(2)), (RUNTIME + 0x148, if random.one_in(2) { 0x8000_0000 } else { random.below(0x2000) }), (RUNTIME + 0xb0, random.below(2))]);
+    words.extend([(JOBS + 0x8c, maybe(&mut random, 4, ASKER)), (RUNTIME + 0x88, maybe(&mut random, 4, TOLD)), (JOBS + 0x74, maybe(&mut random, 4, TOLD)), (JOBS + 0x78, maybe(&mut random, 4, ASKER)), (RUNTIME + 0xc4, ASKER), (RUNTIME + 0xc8, ASKER), (JOBS + 0x90, random.below(2)), (RUNTIME + 0x148, if random.one_in(2) { 0x8000_0000 } else { random.below(0x2000) }), (RUNTIME + 0xb0, random.below(2))]);
     words.extend([(RUNTIME + 0x110, if random.one_in(3) { 0x8000 } else { random.below(0x300) }), (RUNTIME + 0x114, random.below(4)), (RUNTIME + 0x11c, random.below(4)), (SLEPT, u32::from(random.one_in(4))), (SLEPT + 0xc, random.below(0x300)), (SLEPT + 0x10, random.below(4)), (SLEPT + 0x18, random.below(4))]);
     // Request `0x420b` with its drive, and the aperture along with it.
     let distance = random.below(0x200).wrapping_sub(0x100);
@@ -699,7 +704,7 @@ fn case(index: usize) -> Case {
     let mut settings = vec![(GEAR_PLAY, random.pick(&[0, 3, 9]) as u8), (0x88ef, if random.one_in(2) { 0xf1 } else { random.below(0x100) as u8 }), (RATE_SHIFT, random.below(5) as u8), (ZOOM_COUNT, random.pick(&[1, 1, 4, 100]) as u8)];
     settings.extend((0..0x40).map(|stop| (STOP_CLASS + stop, random.below(4) as u8)));
     // The bounds of the lens's warmth, the voltage, and what lets two groups move at once.
-    settings.extend([(0x3e15a1, random.below(20).wrapping_sub(8) as u8), (0x3e15df, (30 + random.below(30)) as u8), (0x3e15a2, random.below(6) as u8), (0x3e00b0, random.pick(&[0, 1, 1]) as u8)]);
+    settings.extend([(0x3e15a1, random.below(40).wrapping_sub(8) as u8), (0x3e15df, (10 + random.below(50)) as u8), (0x3e15a2, random.below(6) as u8), (0x3e00b0, random.pick(&[0, 1, 1]) as u8)]);
     for key in [0x4071, 0x4073] { settings.extend([(key, random.below(0x100) as u8), (key + 1, random.below(8) as u8)]); }
     for key in (0x3e00b2..0x3e00be).step_by(2) { settings.extend([(key, random.below(0x100) as u8), (key + 1, random.below(3) as u8)]); }
     settings.push((STOP_COUNT, random.pick(&[0, 1, 8, 31]) as u8));
