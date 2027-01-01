@@ -118,7 +118,7 @@ fn file(request: &Request, session: &mut Session, words: &mut FileWords) -> Resu
     };
     core::str::from_utf8(path).ok().and_then(|path| sought.set(path).ok()).ok_or(REFUSED)?;
     let mut io = CardSectors::new(StockVolume(Volume(request.volume)), SectorCount(request.capacity), page);
-    Catalog::new(&mut io, layout, Drive::A).and_then(|mut catalog| catalog.resolve_into(sought, entry)).map_err(|error| match error {
+    Catalog::new(&mut io, &layout, Drive::A).and_then(|mut catalog| catalog.resolve_into(sought, entry)).map_err(|error| match error {
         CatalogError::NotFound => MISSING,
         CatalogError::Io(FormatError::Device(_)) => UNREADABLE,
         _ => REFUSED,

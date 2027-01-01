@@ -101,7 +101,7 @@ impl Session {
         self.path.set(path)?;
         let mut io = CardSectors::new(place, place.capacity, &mut self.page);
         let layout = mount(&mut io, place.capacity, &FormatControl::new())?.layout;
-        Catalog::new(&mut io, layout, self.path.drive())?.resolve_into(&self.path, &mut self.entry)?;
+        Catalog::new(&mut io, &layout, self.path.drive())?.resolve_into(&self.path, &mut self.entry)?;
         self.reader.open(&layout, &self.entry).map_err(|_| Refusal::Unsupported)?;
         self.place = Some(place);
         Ok(self.entry.size.0 as u32)

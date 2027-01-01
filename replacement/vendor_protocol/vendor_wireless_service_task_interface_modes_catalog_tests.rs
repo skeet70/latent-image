@@ -43,7 +43,8 @@ fn medium() -> std::vec::Vec<u8> {
 fn primary_walk_publishes_actual_entries_in_numeric_and_collision_order() {
     let mut bytes = medium();
     let mut io = HostVolume::adopt(&mut bytes, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout(), Drive::parse(b'A').unwrap()).unwrap();
+    let layout = layout();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [None; 16];
     let mut scratch = [None; 16];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);
@@ -58,7 +59,8 @@ fn primary_walk_publishes_actual_entries_in_numeric_and_collision_order() {
 fn mode3_initialization_walks_reverse_and_does_not_include_raw_files() {
     let mut bytes = medium();
     let mut io = HostVolume::adopt(&mut bytes, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout(), Drive::parse(b'A').unwrap()).unwrap();
+    let layout = layout();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [None; 16];
     let mut scratch = [None; 16];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);
@@ -71,7 +73,8 @@ fn mode3_initialization_walks_reverse_and_does_not_include_raw_files() {
 fn deletion_preserves_remaining_handles_and_teardown_removes_visibility() {
     let mut bytes = medium();
     let mut io = HostVolume::adopt(&mut bytes, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout(), Drive::parse(b'A').unwrap()).unwrap();
+    let layout = layout();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [None; 16];
     let mut scratch = [None; 16];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);
@@ -100,7 +103,8 @@ fn deletion_preserves_remaining_handles_and_teardown_removes_visibility() {
 fn short_output_preserves_published_objects_and_reports_failure() {
     let mut bytes = medium();
     let mut io = HostVolume::adopt(&mut bytes, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout(), Drive::parse(b'A').unwrap()).unwrap();
+    let layout = layout();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [None; 2];
     let mut scratch = [None; 16];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);
@@ -119,7 +123,8 @@ impl SectorIo for CancelledMedium {
 #[test]
 fn media_cancellation_remains_a_cancelled_completion() {
     let mut io = CancelledMedium;
-    let mut fs = Catalog::new(&mut io, layout(), Drive::parse(b'A').unwrap()).unwrap();
+    let layout = layout();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [None; 1];
     let mut scratch = [None; 1];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);

@@ -123,7 +123,7 @@ fn remote_partial_read_sends_actual_fragmented_file_bytes_and_count() {
     use super::super::executor::SessionIdentifier;
     let (layout, mut disk) = disk_fixture();
     let mut io = HostVolume::adopt(&mut disk, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout, Drive::parse(b'A').unwrap()).unwrap();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let path = MediaPath::parse("A:/PHOTO.JPG").unwrap();
     let entry = fs.resolve(&path).unwrap();
     let metadata = ObjectMetadata::from_entry(&MediaPath::root(Drive::parse(b'A').unwrap()), entry, ObjectFormat::Jpeg, ObjectHandle::from_wire(1), None).unwrap();
@@ -154,7 +154,7 @@ fn upload_info_waits_for_its_transaction_then_reports_installed_null_creator() {
     let (layout, mut disk) = disk_fixture();
     let original = disk.clone();
     let mut io = HostVolume::adopt(&mut disk, 512).unwrap();
-    let mut fs = Catalog::new(&mut io, layout, Drive::parse(b'A').unwrap()).unwrap();
+    let mut fs = Catalog::new(&mut io, &layout, Drive::parse(b'A').unwrap()).unwrap();
     let mut objects = [];
     let mut scratch = [];
     let mut catalog = CatalogRuntime::new(&mut objects, &mut scratch);
