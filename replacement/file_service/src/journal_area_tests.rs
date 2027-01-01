@@ -44,6 +44,7 @@ struct Fake {
     writes: Vec<u32>,
     /// The transfer that fails, counted from 1, and its status.
     fails: Option<(usize, u32)>,
+    torn_write: bool,
 }
 
 impl Fake {
@@ -53,7 +54,7 @@ impl Fake {
         table[0x1be + 8..0x1be + 12].copy_from_slice(&2048u32.to_le_bytes());
         table[0x1be + 12..0x1be + 16].copy_from_slice(&100_000u32.to_le_bytes());
         table[510..].copy_from_slice(&[0x55, 0xaa]);
-        Self { sectors: [(0, table)].into(), page: [0; 4096], words: BTreeMap::new(), transfers: 0, writes: Vec::new(), fails: None }
+        Self { sectors: [(0, table)].into(), page: [0; 4096], words: BTreeMap::new(), transfers: 0, writes: Vec::new(), fails: None, torn_write: false }
     }
 
     fn prepared() -> Self {
@@ -109,7 +110,11 @@ impl Port for Fake {
     }
 
     fn write(&mut self, first: u32) -> Result<(), RawStatus> {
-        self.transfer()?;
+        let transfer = self.transfer();
+        if transfer.is_err() && self.torn_write {
+            self.sectors.insert(first, self.page[..512].try_into().unwrap());
+        }
+        transfer?;
         self.writes.push(first);
         let page = self.page;
         self.put_slot(first, &page);
@@ -204,4 +209,26 @@ fn a_failed_transfer_asks_for_the_mount_and_ends_the_copies() {
             assert_eq!((card.transfers, card.slot(120)), (transfers, first));
         }
     }
+}
+
+#[test]
+fn generation_five_partial_write_stops_later_area_copies_without_erasing_the_failed_slot() {
+    let mut card = Fake::prepared();
+    for generation in 2..=4 {
+        assert!(card.generation(generation));
+    }
+    let before_a = card.slot(Unit::JournalA.first().0);
+    let before_b = card.slot(Unit::JournalB.first().0);
+    card.fails = Some((card.transfers + 5, 0x18));
+    card.torn_write = true;
+    assert!(!card.generation(5));
+    assert_eq!((card.word(COPIES), card.word(FAILURE)), (0b1_1100, failure(5, Step::Write, Some(0x18))));
+    let torn = card.slot(Unit::JournalA.first().0);
+    assert_ne!(torn[..512], before_a[..512]);
+    assert_eq!(torn[512..], before_a[512..]);
+    let transfers = card.transfers;
+    assert!(copy(&mut card, &Written { generation: 6, build: BUILD, source: FILE[0] }));
+    assert_eq!(card.transfers, transfers);
+    assert_eq!(card.slot(Unit::JournalA.first().0), torn);
+    assert_eq!(card.slot(Unit::JournalB.first().0), before_b);
 }
