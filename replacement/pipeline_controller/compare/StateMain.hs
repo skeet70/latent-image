@@ -780,6 +780,26 @@ main = getArgs >>= \arguments -> case arguments of
           ++ [ Trial ("reach-taken-" ++ show at) (patched (running 47 state) [(at, word 1), (0x1698a50 + 0xd8, B.pack [2, 3])])
                  [live StartDisplay 0 0 (pictureBuffers 3 1), live ChangeDisplay 0 0 (pictureBuffers 3 2), live StopDisplay 0 0 [0, 0], live PrepareDisplay 0 0 (pictureBuffers 3 1), live StartPrepared 0 0 [0, 0], asked Start 0 0xff 1 15 0 (draws 9), asked Update 0 0 0 15 0 (draws 19), third StopAfterFrame, third StopNow]
              | state <- take 1 (concatMap unstarted (take 1 starts)), at <- [0x1698a50 + 0xabc, 0x1698a50 + 0xac0, 0x1698a50 + 0xac4] ]
+        focusedFaults =
+          [ Trial "fault-log-one" (patched idle [(0x1699626, half 1)])
+              [live StartDisplay 0 0 (pictureBuffers 3 4)]
+          | idle <- faultStarts ]
+          ++ [ Trial "fault-rectangle-mask" (patched (running 8 idle) [(stateAt + 8, B.pack [0x40]), (0x1699698, word 0)])
+                 [Step Parameters 0 (recordOf Parameters idle)]
+             | idle <- faultStarts ]
+          ++ [ Trial ("fault-mode-hold-" ++ show profile) (patched (running 2 idle)
+                   [(stateAt + 2, B.pack [0x80]), (stateAt + 0x14, B.pack [0x10]), (stateAt + 0x18, B.pack [0])])
+                 [Step Parameters 0 (putAt 0 (word profile) (putAt 0x38 (words32le [1, 0, 0, 1]) (recordOf Parameters idle)))]
+             | idle <- faultStarts, profile <- [0, 1, 10, 12] ]
+          ++ [ Trial ("fault-follow-" ++ label) (patched idle
+                   [(0x1699584 + 0x90, word 0x1020304), (0x1699688 + 8, word 3)])
+                 [live which 0 1 (pictureBuffers 3 4)]
+             | idle <- faultStarts, (label, which) <- [("display", StartDisplay), ("readout", StartReadoutPair)] ]
+          ++ [ Trial ("fault-grid-gain-" ++ show gain) (patched (running 8 idle)
+                   [(stateAt + 8, B.pack [2]), (0x1698a50 + 0x518, words32le [0x004b004b, 2, 0x00010001]), (0x1698a50 + 0x548, words32le [gain, 0])])
+                 [Step Parameters 0 (putAt 0x10 (words32le [1, 10000, 10000]) (recordOf Parameters idle))]
+             | idle <- faultStarts, gain <- [0, 1] ]
+        faultStarts = take 1 (concatMap unstarted (take 1 starts))
         withScan = take 1 (drop 1 (concatMap unstarted (take 1 starts)))
         -- The port has no contrast statistics (bit 4), whose window a new mode changes.
         withoutContrast = [number | number <- [0 .. 63], number .&. 16 == 0]
@@ -851,7 +871,7 @@ main = getArgs >>= \arguments -> case arguments of
         -- colon, with commas between them; then only the trials of those names run. With ! the configuration is varied.
         (faultCount, chosenPrefix) = drop 1 <$> break (== ':') faultText
         prefixes = words (map (\letter -> if letter == ',' then ' ' else letter) chosenPrefix)
-        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ profileQuestions ++ summaries ++ kinds' ++ services ++ scrambled ++ reached ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
+        trials = filter (\trial -> null prefixes || any (`isPrefixOf` trialName trial) prefixes) (replay ++ modes ++ settings ++ refusals ++ derived ++ profileQuestions ++ summaries ++ kinds' ++ services ++ scrambled ++ reached ++ focusedFaults ++ limits ++ channel ++ channelRefusals ++ closed ++ raw ++ rawBesideThird ++ rawRefusals ++ rawClosed ++ frame ++ switches ++ switchRefusals ++ display ++ displayRefusals ++ displayClosed ++ prepared ++ preparedRefusals ++ preparedStartRefusals ++ picturePlaces ++ watches ++ faces ++ faceRefusals ++ asks ++ holds ++ commits ++ begins ++ readout ++ readoutRefusals ++ readoutClosed)
         differing a b = [at | (at, x, y) <- zip3 [stateAt, stateAt + 4 ..] (wordsOf a) (wordsOf b), x /= y]
     putStrLn (show (length calls) ++ " recorded calls with state, " ++ show (length distinct) ++ " distinct, " ++ show (length changing) ++ " change the state; " ++ show (length starts) ++ " starting states")
     results <- run "compare" probe trials
