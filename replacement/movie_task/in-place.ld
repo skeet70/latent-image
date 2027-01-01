@@ -79,11 +79,11 @@ SECTIONS
   .picture : { KEEP(*(.text.xm1_movie_task_picture)) } > PICTURE
   .stop : { KEEP(*(.text.xm1_movie_task_stop)) } > STOP
   .close : { KEEP(*(.text.xm1_movie_task_close)) } > CLOSE
-  .front : { *(.text.*7devices6follow* .text.*4tags* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
+  .front : { *(.text.*7devices6follow* .text.*7devices*Port* .text.*7devices*Devices*) } > FRONT
   .middle : { *(.text.*5sound* .text.*4clip* .text.*4card*) } > MIDDLE
   .sound_front : { *(.text.*13engine_notice* .text.*7picture* .text.*6engine*) } > SOUND_FRONT
   .ended : { KEEP(*(.data.ended)) } > SOUND_END
-  .sound_end : { *(.text.*8messages7receive*) } > SOUND_END
+  .sound_end : { *(.text.*4tags* .text.*8messages7receive*) } > SOUND_END
   .sound_body : { *(.text.*4file*) } > SOUND_BODY
   .sound_body_data : { *(.rodata..L*) } > SOUND_BODY
   .body : { *(.text.*4taskINt*) } > BODY

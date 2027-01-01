@@ -348,7 +348,10 @@ impl<'a, D: Devices, const SLOTS: usize> Task<'a, D, SLOTS> {
                 FinishStep::Busy(finishing) => Engine::Finishing(finishing),
                 FinishStep::Done(_) => Engine::Off,
             },
-            engine => engine,
+            engine => {
+                engine::discard_notices(&mut self.devices.engine());
+                engine
+            }
         };
     }
 

@@ -120,8 +120,15 @@ struct Running {
 static mut RUNNING: MaybeUninit<Running> = MaybeUninit::uninit();
 #[link_section = ".data.state"]
 static mut LENGTH_SECTOR: [u8; SECTOR] = [0; SECTOR];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Closed,
+    Running,
+    /// A clip that the task does not record. Each question up to the close gets a fault.
+    Refused,
+}
 #[link_section = ".data.state"]
-static mut IS_RUNNING: bool = false;
+static mut STATE: State = State::Closed;
 
 pub fn post(code: Code, first: u32) { unsafe { xm1_stock_machine_post(MACHINE, code as u32, first, 0, 0) } }
 
@@ -152,19 +159,43 @@ extern "C" fn xm1_movie_task_close(request: u32) { ask(Code::Close, Place::Close
 
 extern "C" fn tick() { post(Code::Tick, 0) }
 
+fn refuse(code: Code) {
+    let question = match code {
+        Code::Open => Question::Open,
+        Code::Start => Question::Start,
+        Code::Picture => Question::Picture,
+        Code::Stop => Question::Stop,
+        Code::Close => {
+            unsafe {
+                STATE = State::Closed;
+                xm1_stock_machine_leave(MACHINE);
+            }
+            tell(Told::Fault);
+            Question::Close
+        }
+        _ => return,
+    };
+    answer(question, Status::FAULT);
+}
+
 unsafe extern "C" fn receive(machine: *const Machine) {
     let message = *(*machine).message;
     let Some(code) = CODES.into_iter().find(|&code| code as u16 == message.code) else { return };
     let running = &raw mut RUNNING;
     if code == Code::Open {
-        open(running, set_up());
-        IS_RUNNING = true;
+        card::forget_file();
+        STATE = if read(Place::Open.at()) == NORMAL_SPEED { State::Running } else { State::Refused };
+        if STATE == State::Running { open(running, set_up()); }
     }
-    if !IS_RUNNING { return; }
+    match STATE {
+        State::Closed => return,
+        State::Refused => return refuse(code),
+        State::Running => {}
+    }
     let running = (*running).assume_init_mut();
     running.take(code, message.first);
     if running.task.is_done() {
-        IS_RUNNING = false;
+        STATE = State::Closed;
         xm1_stock_timer_cancel(running.timer);
         devices::power_off();
         xm1_stock_machine_leave(MACHINE);
@@ -249,7 +280,10 @@ pub fn answer(to: Question, status: Status) {
     function(status.0);
 }
 
-/// The sizes and rates of the recording task's setup. High-speed films have another mode in word 0.
+/// Word 0 of the setup. High-speed films have 1, with sizes and rate values of their own.
+const NORMAL_SPEED: u32 = 0;
+
+/// The sizes and rates of the recording task's setup.
 fn format() -> Format {
     let [size, rate] = [4, 8].map(|offset| read(Place::Open.at() + offset));
     let size = match size {

@@ -23,6 +23,8 @@ const TAGS: [u8; 100] = [0x55; 100];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Due {
     Engine,
+    /// A notice that comes by itself.
+    Late(u32),
     Thumbnail,
     Copied,
     Card(CardOutcome),
@@ -40,6 +42,9 @@ struct Lab {
     /// The banks that the engine may fill.
     free: [bool; 2],
     engine_dead: bool,
+    /// What the engine reports once more when it has coded a picture, and when it has finished.
+    late_when_coded: u32,
+    late_when_finished: u32,
     piece: Option<(u32, u32)>,
     sound: Vec<u8>,
     converter: Vec<Converter>,
@@ -84,6 +89,9 @@ impl Lab {
         self.registers.insert(video::NOTICES.0, 1 << 12 | crossed.map_or(0, |bit| 1 << bit));
         self.pictures.push(picture);
         self.due.extend(crossed.map(|_| Due::Engine).into_iter().chain([Due::Engine]));
+        if self.late_when_coded != 0 {
+            self.due.push_back(Due::Late(self.late_when_coded));
+        }
     }
 
     fn position(&mut self) {
@@ -157,8 +165,12 @@ impl engine::Port for Bench {
         match value {
             0x8000 => lab.code(),
             0x2000 => {
-                lab.registers.insert(video::NOTICES.0, 1 << 13);
+                let late = lab.late_when_finished;
+                lab.registers.insert(video::NOTICES.0, 1 << 13 | late);
                 lab.due.push_back(Due::Engine);
+                if late != 0 {
+                    lab.due.push_back(Due::Late(late));
+                }
             }
             _ => {}
         }
@@ -294,7 +306,24 @@ fn run(indexes: Indexes, pictures: u32, prepare: impl FnOnce(&mut Lab)) -> Run {
     while !task.is_done() {
         let due = lab.borrow_mut().take_due(told);
         match due {
-            Some(Due::Engine) => task.event(Event::EngineNotice),
+            // As the camera's side does: until no notice is left.
+            Some(Due::Engine) => {
+                let mut events = 0;
+                while events == 0 || lab.borrow().get(video::NOTICES) != 0 {
+                    task.event(Event::EngineNotice);
+                    events += 1;
+                    assert!(events < 9, "a notice stays");
+                }
+            }
+            Some(Due::Late(notices)) => {
+                lab.borrow_mut().registers.insert(video::NOTICES.0, notices);
+                let mut events = 0;
+                while lab.borrow().get(video::NOTICES) != 0 {
+                    task.event(Event::EngineNotice);
+                    events += 1;
+                    assert!(events < 9, "a notice stays");
+                }
+            }
             Some(Due::Thumbnail) => task.event(Event::Thumbnail),
             Some(Due::Copied) => task.event(Event::Copied),
             Some(Due::Card(outcome)) => task.event(Event::Card(outcome)),
@@ -430,4 +459,16 @@ fn a_silent_engine_ends_the_clip_and_leaves_no_file() {
     assert_eq!((run.end, lab.dropped), (End::EngineSilent, true));
     assert_eq!(lab.answers.last().map(|answer| answer.0), Some(Question::Close));
     assert_eq!(lab.converter.last(), Some(&Converter::Rest));
+}
+
+#[test]
+fn notices_that_nobody_waits_for_end_nothing() {
+    const CODED: u32 = 1 << 12;
+    const FINISHED: u32 = 1 << 13 | 1 << 15;
+    for (coded, finished) in [(CODED, 0), (0, CODED), (0, FINISHED), (CODED | FINISHED, CODED | FINISHED)] {
+        let run = run(Indexes::None, 2 * PICTURES, |lab| (lab.late_when_coded, lab.late_when_finished) = (coded, finished));
+        let lab = run.lab.borrow();
+        assert_eq!(run.end, End::Button, "{coded:#x} {finished:#x}");
+        assert!(lab.closed && lab.file[HEADER_BYTES..] == pieces(&lab, 2)[..], "{coded:#x} {finished:#x}");
+    }
 }

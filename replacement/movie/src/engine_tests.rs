@@ -164,3 +164,21 @@ fn an_end_without_a_picture_starts_none() {
     coder.finish();
     assert_eq!(*chip.commands.borrow(), [1 << 13]);
 }
+
+#[test]
+fn a_bank_is_given_back_even_when_its_notice_is_late() {
+    let chip = Chip::default();
+    let coder = Coder::start(&chip, Format::new(Size::Vga, Rate::Thirty).unwrap(), 2979, BANKS);
+    chip.set(register::OFFSET, 0xc8);
+    let coding = coder.code(Source([BusAddress(0); 3]));
+    let bytes = stream(&FIRST);
+    for (index, &byte) in bytes.iter().enumerate() {
+        let at = 0xc8 + index as u32;
+        chip.memory.borrow_mut().insert(if at < 0x100 { 0x1000 + at } else { 0x3000 + at - 0x100 }, byte);
+    }
+    chip.set(register::BITS_LOW, 8 * bytes.len() as u32);
+    chip.set(register::BANKS, 1 << 5);
+    chip.set(register::NOTICES, 1 << 12);
+    let CodingStep::Done { done, .. } = coding.interrupt() else { panic!("the picture is ready") };
+    assert_eq!(done, Some(Bank::First));
+}

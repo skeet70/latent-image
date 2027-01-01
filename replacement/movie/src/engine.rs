@@ -154,6 +154,12 @@ fn take_notice<P: Port>(port: &mut P) -> Option<Notice> {
     Some(notice)
 }
 
+/// For notices that nobody waits for.
+pub fn discard_notices<P: Port>(port: &mut P) {
+    let pending = port.read(NOTICES);
+    port.write(NOTICES, pending);
+}
+
 fn position<P: Port>(port: &mut P) -> (Bank, u32) {
     let offset = port.read(OFFSET);
     let bank = if port.read(BANKS) & IN_USE == 0 { Bank::First } else { Bank::Second };
@@ -383,7 +389,9 @@ impl<P: Port> Coding<P> {
             Some(Notice::Coded) => {
                 let bits = self.coder.port.read(BITS_LOW) & 0xffff | self.coder.port.read(BITS_HIGH) << 16;
                 let picture = self.coder.picture(self.bank, self.offset, bits.div_ceil(8));
-                CodingStep::Done { coder: self.coder, picture, done: self.crossed.then_some(self.bank) }
+                // The bank's own notice can come later than this one.
+                let crossed = self.crossed || position(&mut self.coder.port).0 != self.bank;
+                CodingStep::Done { coder: self.coder, picture, done: crossed.then_some(self.bank) }
             }
             _ => CodingStep::Busy(self),
         }

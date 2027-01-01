@@ -11,11 +11,13 @@ use crate::stock::*;
 
 pub enum Step { Busy, Ended(CardOutcome) }
 
+const NO_FILE: u32 = 0;
+
 #[derive(Clone, Copy)]
 struct Write { from: u32, bytes: u32 }
 
 #[link_section = ".data.state"]
-static mut FILE: u32 = 0;
+static mut FILE: u32 = NO_FILE;
 /// Follows the answer of the create or the seek.
 #[link_section = ".data.state"]
 static mut NEXT: Option<Write> = None;
@@ -52,6 +54,8 @@ fn write_at(place: usize, bytes: &[u8]) {
     unsafe { xm1_stock_file_seek(done, file(), place as u32, 0, FROM_START) };
 }
 
+pub fn forget_file() { unsafe { addr_of_mut!(FILE).write(NO_FILE) } }
+
 pub fn begin(work: CardWork) {
     match work {
         CardWork::Begin(header) => {
@@ -69,6 +73,7 @@ pub fn begin(work: CardWork) {
         CardWork::Header(header) => write_at(SECTOR, &header[SECTOR..LENGTH_SECTOR]),
         CardWork::FirstSector(header) => write_at(0, &header[..SECTOR]),
         CardWork::LengthSector(sector) => write_at(LENGTH_SECTOR, sector),
+        CardWork::Close | CardWork::Drop if file() == NO_FILE => done(0, 0),
         CardWork::Close => unsafe { xm1_stock_file_close(done, file(), 0, 0) },
         CardWork::Drop => unsafe { xm1_stock_file_drop(done, file()) },
     }

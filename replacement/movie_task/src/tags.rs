@@ -68,6 +68,8 @@ pub fn block() -> &'static [u8] {
         xm1_stock_date_header(BOXES, 1, 1);
         xm1_stock_finish_header(BOXES);
         xm1_stock_write_header(BOXES, SPARE, read(HEADER_PLACE));
+        // No line of it may reach memory after the clip.
+        xm1_stock_clean_cache(0, 0);
         core::slice::from_raw_parts(SPARE as *const u8, HEADER_BYTES)
     };
     let tail = &header[HEADER_BYTES - SEARCHED..];
