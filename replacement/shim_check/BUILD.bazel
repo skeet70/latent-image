@@ -48,6 +48,7 @@ filegroup(
         "//replacement/key_sounds:in-place-image.elf",
         "//replacement/movie_machine:in-place-image.elf",
         "//replacement/movie_task:in-place-image.elf",
+        "//replacement/movie_task:in-place-safe-from-cuts-image.elf",
         "//replacement/lamps:in-place-image.elf",
         "//replacement/lens_transport:actor.elf",
         "//replacement/loader_orchestration:loader-a-orchestration-image.elf",

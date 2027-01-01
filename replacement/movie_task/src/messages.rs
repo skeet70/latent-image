@@ -2,7 +2,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
-use xm1_movie::clip::{BusAddress, End, Part, Ring};
+use xm1_movie::clip::{BusAddress, End, Part, Ring, SAFE_FROM_CUTS};
 use xm1_movie::engine::{Banks, Source};
 use xm1_movie::file::{FileTime, Indexes, HEADER_BYTES, SECTOR};
 use xm1_movie::format::{Format, Rate, Size};
@@ -279,6 +279,9 @@ const fn rate_item(format: Format) -> u32 {
     }
 }
 
+/// Stock's writer below the file service knows neither a name before the close nor data behind the pieces.
+const INDEXES: Indexes = if cfg!(movie_safe_from_cuts) { SAFE_FROM_CUTS } else { Indexes::None };
+
 struct Setup { format: Format, limit: u16, seconds: u16, space: u32, timer: u32 }
 
 /// Stock's header planner takes 1,236 bytes of Task 29's 3,072 bytes of stack, so this runs before [`open`] has its frame.
@@ -308,9 +311,10 @@ fn open(running: *mut MaybeUninit<Running>, Setup { format, limit, seconds, spac
         spill: SPILL,
         ring: RING,
         header: unsafe { &mut *(header as *mut [u8; HEADER_BYTES]) },
-        index: &mut [],
+        // Stock's header code uses this memory only after the last index is on the card.
+        index: unsafe { core::slice::from_raw_parts_mut(tags::SPARE as *mut u8, tags::SPARE_BYTES as usize) },
         sector: unsafe { &mut *addr_of_mut!(LENGTH_SECTOR) },
-        indexes: Indexes::None,
+        indexes: INDEXES,
         most_seconds: seconds.into(),
         most_bytes: space,
         created: FileTime(0),

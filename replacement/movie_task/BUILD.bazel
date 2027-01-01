@@ -4,30 +4,40 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
-xm1_rust_staticlib(
-    name = "in-place-rust",
-    src = "src/lib.rs",
-    data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
-    crate_name = "xm1_movie_task",
-    # "s" gives 2 KB more.
-    opt_level = "z",
-    rustc_flags = ["-C", "lto=fat"],
-    rlib_deps = {
-        "bounded_wait": "//replacement/bounded_wait:arm",
-        "xm1_clock_chip": "//replacement/clock_chip:arm",
-        "xm1_movie": "//replacement/movie:arm",
-        "xm1_witness_panic": "//replacement/witness:panic",
-    },
-)
+_DEPS = {
+    "bounded_wait": "//replacement/bounded_wait:arm",
+    "xm1_clock_chip": "//replacement/clock_chip:arm",
+    "xm1_movie": "//replacement/movie:arm",
+    "xm1_witness_panic": "//replacement/witness:panic",
+}
 
-xm1_rust_elf(
-    name = "in-place-image",
-    rust_staticlib = ":in-place-rust",
-    entry = "xm1_movie_task_open",
-    link_script = "in-place.ld",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--nmagic", "-Wl,--emit-relocs"],
-    link_map = True,
-)
+# The second one appends indexes and commits them, for an image whose file service has our own writer below it.
+[
+    (
+        xm1_rust_staticlib(
+            name = name + "-rust",
+            src = "src/lib.rs",
+            data = glob(["src/*.rs"], exclude = ["src/lib.rs"]),
+            crate_name = "xm1_movie_task",
+            # "s" gives 2 KB more.
+            opt_level = "z",
+            rustc_flags = ["-C", "lto=fat"] + flags,
+            rlib_deps = _DEPS,
+        ),
+        xm1_rust_elf(
+            name = name + "-image",
+            rust_staticlib = ":" + name + "-rust",
+            entry = "xm1_movie_task_open",
+            link_script = "in-place.ld",
+            extra_ldflags = ["-Wl,--gc-sections", "-Wl,--nmagic", "-Wl,--emit-relocs"],
+            link_map = True,
+        ),
+    )
+    for name, flags in [
+        ("in-place", []),
+        ("in-place-safe-from-cuts", ["--cfg", "movie_safe_from_cuts"]),
+    ]
+]
 
 stock_compare(
     name = "movie-task-compare",

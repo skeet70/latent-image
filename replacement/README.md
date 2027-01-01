@@ -1137,7 +1137,7 @@ bazel-bin/replacement/movie_machine/movie-machine-compare-bin private-data/sessi
 
 ## Recording clips: the file task
 
-`replacement/movie_task` is our task behind the clip writer's six entries (`0x11d886c` to `0x11d8b78`). It runs the video engine, the sound unit and the converter through `replacement/movie`, keeps up to eight seconds in 64 MiB at `0x47800000`, and writes the file through stock's file service. The Exif block of the header still comes from stock's header code. `:in-place-image` stands over the rest of stock's writer and in `[0x6e50b0, 0x6ea4cc)`, stock's sound code, so it goes only into images with `silent_sound`. A cut of the battery loses the clip that is being recorded, as with stock.
+`replacement/movie_task` is our task behind the clip writer's six entries (`0x11d886c` to `0x11d8b78`). It runs the video engine, the sound unit and the converter through `replacement/movie`, keeps up to eight seconds in 64 MiB at `0x47800000`, and writes the file through stock's file service. The Exif block of the header still comes from stock's header code. `:in-place-image` stands over the rest of stock's writer and in `[0x6e50b0, 0x6ea4cc)`, stock's sound code, so it goes only into images with `silent_sound`. A cut of the battery loses the clip that is being recorded, as with stock. `:in-place-safe-from-cuts-image` also writes an index behind second 1 and every tenth second and has it committed, which needs our own card writer below the file service.
 
 `movie-task-compare` gives our task and stock's the same requests, pictures and sound, and compares the answers, the engine's registers and the finished file. `XM1_CLIP` names a clip that stock recorded.
 

@@ -8,9 +8,9 @@ use crate::messages::{post, Code};
 use crate::stock::*;
 
 /// Behind the clip's slots, in stock's ring.
-const SPARE: u32 = 0x0b80_0000;
+pub const SPARE: u32 = 0x0b80_0000;
 /// As in stock's request. The planner needs more than the header takes.
-const SPARE_BYTES: u32 = 1 << 20;
+pub const SPARE_BYTES: u32 = 1 << 20;
 const BOXES: u32 = DATA + 744;
 const PLACES: u32 = DATA + 660;
 const HEADER_PLACE: u32 = DATA + 656;
