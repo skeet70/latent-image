@@ -44,6 +44,19 @@ rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-boo
 
 `OUTDIR` must be absolute and must not exist; the command creates it with mode 0700. Without it, `bazel run` supplies `BUILD_WORKSPACE_DIRECTORY` and the output goes to `private-data/sessions/<UTC yyyymmddTHHMMSSZ>-<operation>/`; with neither, the operation refuses. Each command prints the output directory and one result line, and exits nonzero on any stop.
 
+## BIG45 stock read route
+
+`//transport:big45-stock` is a draft Linux host orchestrator, not a released camera guide. It calls only the closed `//transport:camera read-ram` operation for USB reads. Both modes require an explicit `run-output exec` result directory, an absolute workspace path, and a pinned offline stock checker:
+
+```text
+big45-stock ROOT OFFLINE_CHECKER pre ON_EPOCH RESULT
+big45-stock ROOT OFFLINE_CHECKER post ON_EPOCH PRE_RESULT IMAGE_READ|none RESULT
+```
+
+`RESULT` must equal `$XM1_RUN_RESULT`. The tool verifies the camera, plans and offline checkers against its fixed digests before announcing `READY`; the settings and R0 plans must have mode 0400 or 0600. USB must be absent before arming. It waits at most 20 seconds for one `04cb:ff80` device at port `5-2`, then makes one G1 read without reopening after failure. The preread, log-map, restoration, conditions, settings, R0 and tick stages stop at the first failed read or verdict. In `post`, settings are checked before R0 and R0 before the tick read. All accepted output and the precheck receipt stay in `RESULT`.
+
+This tool does not own the supply cut, a reader process group, or the sitting's freeze attempt. Its caller must cut on an independent deadline, initiate disarm on every abort and establish group termination before another attachment. Neither the tool nor its synthetic test releases BIG45 for a body run.
+
 ## Device selection
 
 A run refuses unless exactly one connected device is `04cb:ff80` and carries the supported profile: one configuration, interface 0, alternate setting 0, exactly one bulk IN and one bulk OUT, and at most six non-bulk extra endpoints. Endpoint numbers, packet sizes and intervals are read from the live descriptors; no value is expected or pre-recorded, and no physical path selects the device. Inventory is capped at 64. Zero devices, two eligible devices and an unsupported profile each stop before a handle is opened.

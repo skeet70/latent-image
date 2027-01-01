@@ -234,6 +234,52 @@ haskell_binary(
     ],
 )
 
+haskell_library(
+    name = "big45-stock-core",
+    srcs = ["FujiAF/Big45Stock.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:cryptohash-sha256",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:text",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
+haskell_binary(
+    name = "big45-stock",
+    srcs = ["Big45StockMain.hs"],
+    ghcopts = _GHCOPTS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":big45-stock-core",
+        "//host:base",
+    ],
+)
+
+haskell_test(
+    name = "big45-stock-tests",
+    srcs = ["Big45StockTest.hs"],
+    ghcopts = _GHCOPTS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":big45-stock-core",
+        ":test-scratch",
+        "//host:base",
+        "//host:directory",
+        "//host:filepath",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
 haskell_test(
     name = "identify-tests",
     srcs = ["IdentifyTest.hs"],
