@@ -1715,6 +1715,14 @@ Scope: Body B with stock 1.50, no lens, body cap on, dummy battery, Card B, USB 
 
 <!-- /evidence-record E-BODY-B-ST1-SHUTTER-150 -->
 
+<!-- evidence-record E-USB1-REPEATED-EMU-150 -->
+
+E-USB1-REPEATED-EMU-150: In FujiMod, the USB1 candidate answered 128 repeated A/B memory reads with 0 mismatches and 0 refusals. Its 140 controls included 4 area replies and 4 identity pairs; 11 build windows matched the candidate. Across 147 candidate and 147 no-USB parent samples, frame mismatches were 0. The candidate OFF action was -356 board ticks relative to the parent, not tick-equal.
+
+Scope: Host-only X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, USB1 image 0ceb75b36455ff782eb436cf2657f17d3c3caaf65a4b8037b6123ba4b6e4cc8c, FACE1 parent af7cd872c4872b9d8ad417ce438dbbf31b7907d6a392384d74ef201a3e3ec4e3, repeated control-read plan 8f3f7aa2eda8425db78bc2ad042b85e09808c55c4e7afc048048390ace03c017. The emulated reads are spaced 100 ms per request, not the host read-owned command's 200 ms interpass pause.
+
+<!-- /evidence-record E-USB1-REPEATED-EMU-150 -->
+
 ## Authoritative references
 
 | Question | Home |

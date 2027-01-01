@@ -15462,5 +15462,34 @@
       {"name":"big1_noise","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","big1_quiet","mean"],"expected":-40.6},
       {"name":"big1_start","path":"private-data/scratch/main/runs/20261231T074647Z-st1-evaluate/result/st1.json","pointer":["sound_db","big1_start","largest"],"expected":-38.9}
     ]
+  },
+  {
+    "id": "E-USB1-REPEATED-EMU-150",
+    "claim": "In FujiMod, the USB1 candidate answered {{memory_reads}} repeated A/B memory reads with {{memory_mismatches_count}} mismatches and {{refused_count}} refusals. Its {{control_reads}} controls included {{areas_count}} area replies and {{identity_count}} identity pairs; {{build_answer_count}} build windows matched the candidate. Across {{candidate_samples}} candidate and {{parent_samples}} no-USB parent samples, frame mismatches were {{frame_mismatches_count}}. The candidate OFF action was {{off_tick_delta}} board ticks relative to the parent, not tick-equal.",
+    "scope": "Host-only X-M1 1.50 DAT {{firmware_sha256}}, USB1 image {{candidate_sha256}}, FACE1 parent {{parent_sha256}}, repeated control-read plan {{plan_sha256}}. The emulated reads are spaced 100 ms per request, not the host read-owned command's 200 ms interpass pause.",
+    "notes": "The emulator control-read observer does not exercise the host read-owned CLI, its live USB transport, an attached freeze, or a physical body. The OFF tick difference precludes an exact switch-timing equality claim; the BIG45 and USB1 body gates remain open. The inline host commands' run metadata does not include their script bodies.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270101T112245Z-USB1-repeat-plan-corrected/result/usb1-repeat-plan.json",
+      "private-data/scratch/main/runs/20270101T113253Z-USB1-repeat-route-verdict/result/verdict.json",
+      "private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"candidate_sha256","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["candidate_sha256"],"expected":"0ceb75b36455ff782eb436cf2657f17d3c3caaf65a4b8037b6123ba4b6e4cc8c"},
+      {"name":"parent_sha256","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["parent_sha256"],"expected":"af7cd872c4872b9d8ad417ce438dbbf31b7907d6a392384d74ef201a3e3ec4e3"},
+      {"name":"plan_sha256","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["plan_sha256"],"expected":"8f3f7aa2eda8425db78bc2ad042b85e09808c55c4e7afc048048390ace03c017"},
+      {"name":"candidate_samples","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["candidate_samples"],"expected":147},
+      {"name":"control_reads","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["control_reads"],"expected":140},
+      {"name":"memory_reads","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["memory_reads"],"expected":128},
+      {"name":"memory_mismatches_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["memory_mismatches_count"],"expected":0},
+      {"name":"refused_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["refused_count"],"expected":0},
+      {"name":"areas_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["areas_count"],"expected":4},
+      {"name":"identity_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["identity_count"],"expected":4},
+      {"name":"build_answer_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["build_answer_count"],"expected":11},
+      {"name":"parent_samples","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["parent_samples"],"expected":147},
+      {"name":"frame_mismatches_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["frame_mismatches_count"],"expected":0},
+      {"name":"off_tick_delta","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["off_tick_delta"],"expected":-356}
+    ]
   }
 ]
