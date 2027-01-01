@@ -678,10 +678,10 @@ fn scripts(fine: &[Step], recordings: &[Vec<Step>]) -> Vec<(String, Script)> {
     overdue.extend([sound(Step::Wait(499)), (Step::Wait(1), [vec![notice(REFUSED, PICTURE)], handed(&[release()])].concat()), sound(Step::Notice(DONE, 0x22c1)), sound(press(0x2382))]);
     all.push(("the half press never ends".into(), overdue));
     let mut full_queue = begun();
-    full_queue.extend([0x2302, 0x2303].map(|number| held(Step::Message(0x205, vec![number, 0, 0]))));
-    full_queue.push((Step::Message(0x205, vec![0x2304, 0, 0]), vec![notice(ACCEPTED, 0x2304), notice(DONE, 0x2304)]));
-    full_queue.push(sound(Step::Notice(DONE, 0x22c1)));
-    full_queue.extend([press(PICTURE), release(), Step::Message(0x205, vec![0x2302, 0, 0]), Step::Message(0x205, vec![0x2303, 0, 0])].map(|step| (Step::Wait(0), handed(&[step]))));
+    full_queue.push(held(Step::Message(0x205, vec![0x2302, 0, 0])));
+    // The fourth message fills the queue, and the first two go on with it: the press as refused, the release to stock.
+    full_queue.push((Step::Message(0x205, vec![0x2303, 0, 0]), [vec![notice(REFUSED, PICTURE)], handed(&[release()])].concat()));
+    full_queue.extend([0x2302, 0x2303].map(|number| Step::Message(0x205, vec![number, 0, 0])).map(|step| (Step::Wait(0), handed(&[step]))));
     all.push(("more requests than are held".into(), full_queue));
     let mut off = begun();
     off.extend([Step::Wait(100), Step::Screen(13), Step::Notice(DONE, 0x22c1)].map(sound));

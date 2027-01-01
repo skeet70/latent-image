@@ -233,18 +233,10 @@ impl Watch {
         self.kept.pop()
     }
 
-    /// Without room the request is answered at once, so that the interface does not wait for its end.
-    fn keep(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
-        if !self.kept.push(message) {
-            match message.meaning() {
-                Meaning::Pressed(_, id) => return self.refuse(id, task),
-                Meaning::Request(number) | Meaning::Stop(number) | Meaning::Released(Some(number)) => {
-                    task.notify(Notice::Accepted, number);
-                    task.notify(Notice::Done, number);
-                }
-                _ => {}
-            }
-        }
+    /// A full queue ends the hold.
+    fn keep(&mut self, message: Message<'_>) -> Verdict {
+        self.kept.push(message);
+        if self.kept.is_full() { self.hold = Hold::Overdue; }
         Verdict::Kept
     }
 
@@ -252,20 +244,20 @@ impl Watch {
     pub fn message(&mut self, message: Message<'_>, task: &mut impl Task) -> Verdict {
         let meaning = message.meaning();
         if self.closing.is_some() { return self.answer_alone(meaning, task); }
-        if matches!(self.hold, Hold::Until(_)) && message.is_request() { return self.keep(message, task); }
+        if matches!(self.hold, Hold::Until(_)) && message.is_request() { return self.keep(message); }
         if let Meaning::Pressed(press @ (Press::Single | Press::Series | Press::Special), id) = meaning {
             let hold = core::mem::replace(&mut self.hold, Hold::None);
             if hold == Hold::Overdue || hold == Hold::None && task.switching_off() { return self.refuse(id, task); }
-            if hold == Hold::None && press == Press::Single && self.sequence.admits().is_ok() && self.open.0[HALF_PRESS].is_some() && task.half_press_measures() {
+            if hold == Hold::None && self.kept.is_empty() && press == Press::Single && self.sequence.admits().is_ok() && self.open.0[HALF_PRESS].is_some() && task.half_press_measures() {
                 self.hold = Hold::Until(task.now().after(self.half_press));
-                return self.keep(message, task);
+                return self.keep(message);
             }
         }
         self.while_sound(meaning, task)
     }
 
     /// Each of stock's notices. `false` keeps it from the interface.
-    pub fn notice(&mut self, code: u16, number: RequestId, now: Tick) -> bool {
+    pub fn notice(&mut self, code: u16, number: RequestId, task: &mut impl Task) -> bool {
         let [accepted, refused, done, series_done, failed] = [Notice::Accepted, Notice::Refused, Notice::Done, Notice::SeriesDone, Notice::Failed].map(|notice| notice as u16 == code);
         if !(accepted || refused || done || series_done || failed) { return true; }
         if self.closing.is_some() {
@@ -278,7 +270,11 @@ impl Watch {
         }
         self.open.close(number);
         if refused && self.pressed == Some(number) { self.pressed = None; }
-        if done || failed { self.sequence.take(Input::EndedByStock(number), now); }
+        if done || failed {
+            let overruled = self.sequence.overruled();
+            self.sequence.take(Input::EndedByStock(number), task.now());
+            if self.sequence.overruled() != overruled { task.tell_fault_path_of_an_end(); }
+        }
         true
     }
 
@@ -353,6 +349,7 @@ impl Watch {
     fn give_up(&mut self, now: Tick, task: &mut impl Task) {
         if !self.sequence.is_lost() { return; }
         let restart = self.sequence.lost().map(|lost| Restart::after(lost.fault, lost.file)).fold(Restart::PictureSaved, Restart::worse);
+        self.hold = Hold::None;
         self.closing = Some(Closing::new(self.limits, if restart == Restart::ShutterFailed { Shutter::Unknown } else { Shutter::AtRest }));
         task.ask_for_restart(restart);
         while let Some(lost) = self.sequence.give_up(now) {

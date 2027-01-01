@@ -90,7 +90,7 @@ impl Camera {
     fn release(&mut self) -> Verdict { self.receive(0x205, &[0x2301, 0, 0]) }
     fn stop(&mut self) -> Verdict { self.receive(0x201, &[0xe6, 0x81, 0, 0x81, STOP.0]) }
     fn power_part(&mut self) -> Verdict { self.receive(0x13e7, &[1, 0, 0]) }
-    fn stock_notices(&mut self, notice: Notice, number: RequestId) -> bool { self.watch.notice(notice as u16, number, self.task.now) }
+    fn stock_notices(&mut self, notice: Notice, number: RequestId) -> bool { self.watch.notice(notice as u16, number, &mut self.task) }
 
     /// Lets time pass as the loop does, each receive running into its timeout.
     fn wait(&mut self, time: u32) {
@@ -170,7 +170,7 @@ fn a_sound_picture_and_a_sound_stop_are_left_to_stock() {
         let mut camera = Camera::new();
         for line in lines(recording) {
             match line {
-                Line::Notice { code, number } => assert!(camera.watch.notice(code, number, camera.task.now), "{code:x} kept"),
+                Line::Notice { code, number } => assert!(camera.watch.notice(code, number, &mut camera.task), "{code:x} kept"),
                 Line::Message { code, payload } => {
                     assert_eq!(camera.receive(code, &payload), Verdict::ToStock, "{code:x}");
                     if code == 0x206 && payload[0] == 0x87 { camera.task.single_picture = 2; }
@@ -397,12 +397,52 @@ fn after_the_switch_went_to_off_only_a_press_from_before_it_is_taken() {
 }
 
 #[test]
-fn every_request_behind_a_held_press_gets_an_answer() {
+fn more_requests_than_can_be_held_go_on_in_their_order_without_the_picture() {
     let mut camera = pressed_through();
-    for number in 0x2302..0x2308 { camera.receive(0x205, &[number, 0, 0]); }
-    camera.stock_notices(Notice::Done, HALF);
-    let answered = camera.sent().iter().filter(|sent| matches!(sent, Sent::Notice(Notice::Done, _))).count();
-    assert_eq!(answered + handed_on(&mut camera).iter().filter(|(code, _)| *code == 0x205).count(), 7);
+    for number in [0x2302, 0x2303] { camera.receive(0x205, &[number, 0, 0]); }
+    assert_eq!(handed_on(&mut camera), [(0x206, Verdict::Kept), (0x205, Verdict::ToStock), (0x205, Verdict::ToStock), (0x205, Verdict::ToStock)]);
+    assert_eq!(camera.sent(), [Sent::Notice(Notice::Refused, PICTURE)]);
+}
+
+#[test]
+fn a_second_press_behind_an_overdue_one_keeps_its_place_before_its_release() {
+    let mut camera = pressed_through();
+    camera.press(NEXT);
+    camera.receive(0x205, &[0x2302, 0, 0]);
+    let codes = handed_on(&mut camera).iter().map(|(code, _)| *code).collect::<Vec<_>>();
+    assert_eq!(codes, [0x206, 0x205, 0x206, 0x205]);
+}
+
+#[test]
+fn a_picture_lost_while_a_press_is_held_answers_the_press_and_lets_the_task_rest() {
+    let mut camera = Camera::new();
+    up_to_live_view(&mut camera, PICTURE);
+    let mut same = Camera::new();
+    up_to_live_view(&mut same, PICTURE);
+    let lost_in = 1 + (0..10_000).find(|_| { same.wait(1); same.task.restart.is_some() }).expect("the file's limit");
+    camera.wait(lost_in - 10);
+    camera.half_press();
+    camera.stock_notices(Notice::Accepted, HALF);
+    camera.press(NEXT);
+    camera.release();
+    camera.wait(10);
+    assert!(camera.task.restart.is_some());
+    assert_eq!(handed_on(&mut camera).iter().map(|(_, verdict)| *verdict).collect::<Vec<_>>(), [Verdict::Kept; 2]);
+    let release = RequestId(0x2301);
+    assert_eq!(camera.sent(), [(Notice::Failed, PICTURE), (Notice::Done, HALF), (Notice::Refused, NEXT), (Notice::Accepted, release), (Notice::Done, release)].map(|(notice, id)| Sent::Notice(notice, id)));
+    assert_eq!(camera.task.unsaved, 0);
+    camera.task.now.0 += 1000;
+    camera.watch.before_wait(ticks(2), &mut camera.task);
+    assert_ne!(camera.watch.before_wait(ticks(2), &mut camera.task), Wait::For(0));
+}
+
+#[test]
+fn the_fault_path_hears_of_a_picture_that_stock_ends_first() {
+    let mut camera = Camera::new();
+    up_to_live_view(&mut camera, PICTURE);
+    let told = camera.task.ends_told;
+    camera.stock_notices(Notice::Done, PICTURE);
+    assert_eq!(camera.task.ends_told, told + 1);
 }
 
 #[test]

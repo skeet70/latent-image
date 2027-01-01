@@ -124,9 +124,9 @@ const NEXT_SHOT: *const u32 = 0x00bf_19a8 as *const u32;
 #[cfg(not(xm1_beside_stock_root))]
 const TAKEN: u32 = 1;
 
-/// The interface's screen state, and its value from the switch-off's begin on.
+/// The interface's screen state, and its values from the switch-off's begin on: 12 while an external supply keeps the camera on.
 const SCREEN_STATE: *const u32 = 0x0095_00ec as *const u32;
-const SWITCHING_OFF: u32 = 13;
+const SWITCHING_OFF: [u32; 2] = [12, 13];
 
 struct RecordingTask;
 
@@ -155,7 +155,7 @@ impl Task for RecordingTask {
     #[cfg(xm1_beside_stock_root)]
     fn next_shot(&mut self) -> NextShot { NextShot::Taken }
 
-    fn switching_off(&mut self) -> bool { (unsafe { read_volatile(SCREEN_STATE) }) == SWITCHING_OFF }
+    fn switching_off(&mut self) -> bool { SWITCHING_OFF.contains(&unsafe { read_volatile(SCREEN_STATE) }) }
 
     fn half_press_measures(&mut self) -> bool { !cfg!(xm1_beside_stock_root) }
 
@@ -283,7 +283,7 @@ extern "C" fn xm1_picture_watch_notice(code: u32, number: u32) -> i32 {
     let (code, number) = (code as u16, RequestId(number));
     if unsafe { xm1_stock_current_task() } as u8 != RECORDING_TASK { send_notice(code, number); return 0; }
     if cfg!(xm1_lose_half_press_end) && code == Notice::Done as u16 && number.0 & 0xffc0 == 0x22c0 { return 0; }
-    if watch().notice(code, number, RecordingTask.now()) { send_notice(code, number); }
+    if watch().notice(code, number, &mut RecordingTask) { send_notice(code, number); }
     0
 }
 
