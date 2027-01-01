@@ -10,6 +10,7 @@ linked	linked	0x459e4	an offset in the recording state
 linked	linked	0x48d3c	an offset in the recording state
 linked	linked	0x12e13d0	a table in the data of the owned Root
 linked	linked	0xf40154	a table of 16-bit numbers
+linked	linked	0xf28c60	the writer's folder-held word
 0x78211c	0x782120	0xfa0254	text
 0x7a6908	0x7a690c	0xf40000	a value for the register named before it
 0x7a6920	0x7a6924	0xf40000	a value for the register named before it

@@ -28,6 +28,7 @@ SECTIONS {
   } > OWNED_FIXED
   .text 0xae0000 : {
     __fixed_body_start = .;
+    KEEP(*(.text.xm1_file_service_media_task))
     *(.text .text.*)
   } > OWNED_FIXED
   .rodata ALIGN(ADDR(.text) + SIZEOF(.text), 8) : {
@@ -61,5 +62,6 @@ ASSERT(SIZEOF(.bss.journal_writer) == 0 ||
 ASSERT(ADDR(.text.card_area) + SIZEOF(.text.card_area) <= 0xaecdb0
        && ADDR(.bss.journal_writer) + SIZEOF(.bss.journal_writer) <= ADDR(.text.journal_area)
        && ADDR(.text.journal_area) + SIZEOF(.text.journal_area) <= 0xaef000, "the journal's copy leaves its extents")
+ASSERT(xm1_file_service_media_task == __fixed_body_start, "the startup check must enter the media task")
 ASSERT(__fixed_body_end <= 0xaea000, "cold file service reaches the display unit")
 ASSERT(__fixed_body_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold file service leaves the bank")

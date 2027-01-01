@@ -2,6 +2,27 @@
 
 use crate::handles::{self, Acquired, FileCache, FileIndex, HandleMemory, Pair, Slot, Tag, TagLock};
 
+#[cfg(all(target_arch = "arm", file_service_writer_guard))]
+#[path = "../../vendor_protocol/filesystem_write_gate.rs"]
+mod gate_abi;
+
+#[cfg_attr(all(target_arch = "arm", file_service_writer_guard), inline(never))]
+pub(crate) fn writes_stopped() -> bool {
+    #[cfg(all(target_arch = "arm", file_service_writer_guard))]
+    {
+        // SAFETY: FFBOOT maps the slot; the signature identifies the entry in the photo writer.
+        unsafe {
+            if (gate_abi::SLOT as *const u32).read_volatile() != gate_abi::SIGNATURE {
+                return true;
+            }
+            let gate: extern "C" fn() -> bool = core::mem::transmute(gate_abi::SLOT + 4);
+            gate()
+        }
+    }
+    #[cfg(not(all(target_arch = "arm", file_service_writer_guard)))]
+    false
+}
+
 const MAP: u32 = 0x910140;
 const TAGS: u32 = 0x9101c0;
 const SEQUENCE: u32 = 0x910200;

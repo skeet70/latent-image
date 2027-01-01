@@ -1,6 +1,7 @@
 SECTIONS {
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
+  .write_gate picture_write_gate_address : { KEEP(*(.text.write_gate)) }
   .exfat_check 0xf1d770 : { *(.text.*filesystem_writer*fat_place*) *(.text.*21filesystem_exfat_save5check*) *(.text.*21filesystem_exfat_save*7Checked*) *(.text.*21filesystem_exfat_save*8FreeBits*) *(.text.*21filesystem_exfat_save4room*) *(.text.*21filesystem_exfat_save3set*) }
   .writer_exfat 0xf22960 : { *(.text.*filesystem_writer*create_folder*) *(.text.*filesystem_writer*fresh*) *(.text.*filesystem_writer*find_growth*) *(.text.*filesystem_writer*lengthen*) *(.text.*filesystem_writer*take_target*) *(.text.*filesystem_writer*start_at_root*) *(.text.*filesystem_writer*_dcim*) *(.text.*filesystem_writer*find_cluster*) *(.text.*filesystem_writer*publish_folder*) *(.text.*filesystem_writer*exfat*) *(.text.*filesystem_writer*clear*) *(.text.*filesystem_writer*change*) *(.text.*filesystem_writer*mark_clusters*) *(.text.*filesystem_writer*write_links*) }
   .exfat exfat_folders : { *(.text.*16filesystem_exfat*) *(.text.*21filesystem_exfat_save*) }
@@ -13,7 +14,7 @@ SECTIONS {
   .bss : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
-ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08c00, "the entries leave the create's piece")
+ASSERT(ADDR(.question) + SIZEOF(.question) <= ADDR(.write_gate), "the entries leave the create's piece")
 ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
 ASSERT(ADDR(.exfat) + SIZEOF(.exfat) <= exfat_folders_end, "the exFAT folders leave their piece")
 ASSERT(ADDR(.exfat_check) + SIZEOF(.exfat_check) <= 0xf1ed80, "the exFAT check leaves its piece")

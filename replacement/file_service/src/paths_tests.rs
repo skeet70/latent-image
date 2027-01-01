@@ -34,6 +34,7 @@ struct Fake {
     context: bool,
     cancelled: Option<Cancel>,
     record: u32,
+    writes_stopped: bool,
     helper: u32,
     rebuild: u32,
     reload: u32,
@@ -63,6 +64,7 @@ impl Fake {
             context: true,
             cancelled: None,
             record: 0x4000,
+            writes_stopped: false,
             helper: 0,
             rebuild: 0,
             reload: 0,
@@ -102,6 +104,8 @@ impl Fake {
 }
 
 impl Port for Fake {
+    fn writes_stopped(&self) -> bool { self.writes_stopped }
+
     fn word(&self, at: Offset) -> u32 {
         self.word_at(at.0 as usize)
     }
@@ -268,6 +272,17 @@ fn the_file_delete_ignores_the_metadata_cancel_and_the_read_only_ignores_the_fil
     port.cancelled = Some(Cancel::Metadata);
     read_only(&mut port);
     assert_eq!(port.events, vec![Event::Complete(CALLBACK_WORD, 11)]);
+}
+
+#[test]
+fn stopped_mount_refuses_renaming_and_attribute_changes() {
+    for worker in [filename_set::<Fake>, attribute_set::<Fake>, read_only::<Fake>] {
+        let mut port = Fake::new().path(NAME);
+        port.writes_stopped = true;
+        worker(&mut port);
+        assert_eq!(port.events, vec![Event::Complete(CALLBACK_WORD, translated(40))]);
+        assert_eq!(port.word_at(0), CALLBACK_WORD);
+    }
 }
 
 #[test]

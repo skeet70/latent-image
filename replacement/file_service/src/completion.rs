@@ -5,6 +5,10 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStatus(pub u32);
 
+impl RawStatus {
+    pub const CARD_NEEDS_CHECK: Self = Self(40);
+}
+
 /// The status word a completion callback receives: 0 to 14 from stock, 15 "the card needs a check", 16 "another folder can take the picture", 17 "a picture is being written".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientStatus(pub u32);

@@ -234,18 +234,16 @@ fn a_failed_fat_publication_stops_the_mount_without_freeing_the_picture() {
     let data = picture(3 * SECTOR);
     let name = "DSCF0102.JPG";
     let next = "DSCF0103.JPG";
-    let mut healthy = start.clone();
-    let mut normal = Medium::new(&mut healthy, None);
-    save(&mut normal, layout, name, &data, SECTOR).unwrap();
-    let publication = normal.writes - 1;
-    let allocated = free_clusters(&start, &layout).len() - free_clusters(&healthy, &layout).len();
+    let publication = cluster_sector(&layout, Cluster(FOLDER_CLUSTER)).unwrap();
+    let initial_free = free_clusters(&start, &layout).len();
+    let allocated = data.len().div_ceil(usize::from(layout.cluster_sectors) * SECTOR);
 
     for (fault, published) in [(Fault::Refused, false), (Fault::Misreported, true)] {
         let mut card = start.clone();
-        let mut io = Medium::new(&mut card, Some((publication, fault)));
+        let mut io = Medium::with_sector_fault(&mut card, publication, fault);
         assert_eq!(save(&mut io, layout, name, &data, SECTOR), Err(SaveError::Write));
         let free = free_clusters(io.bytes, &layout).len();
-        assert_eq!(free_clusters(&start, &layout).len() - free, allocated);
+        assert_eq!(initial_free - free, allocated);
         assert_eq!(PictureWriter::new().check(&mut io, CARD, &layout, FOLDER, next), Err(SaveError::Stopped));
         assert_eq!(save(&mut io, layout, next, &data, SECTOR), Err(SaveError::Stopped));
         assert_eq!(free_clusters(io.bytes, &layout).len(), free);

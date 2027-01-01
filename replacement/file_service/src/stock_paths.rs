@@ -81,6 +81,8 @@ impl Port for StockPaths {
         self.context_word() != 0
     }
 
+    fn writes_stopped(&self) -> bool { crate::stock::writes_stopped() }
+
     fn cancelled(&self, cancel: Cancel) -> bool {
         let at = match cancel {
             Cancel::Filename => CONTEXT_FILENAME_CANCEL,

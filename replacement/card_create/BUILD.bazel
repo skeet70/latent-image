@@ -27,7 +27,7 @@ _VARIANTS = {
 
 _FILE_CODE = [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["card", "catalog", "clip", "exfat", "exfat_save", "file_cpu", "format", "mount", "permit", "sector", "tables", "writer"]
+    for name in ["card", "catalog", "clip", "exfat", "exfat_save", "file_cpu", "format", "mount", "permit", "sector", "tables", "write_gate", "writer"]
 ]
 
 _ERASE_CODE = ["src/erase_stock.rs", "src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE + [

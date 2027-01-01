@@ -127,6 +127,7 @@ pub trait Port {
 
     /// The active media-state context's device; none without a context.
     fn device(&self) -> Option<Device>;
+    fn writes_stopped(&self) -> bool;
     fn capacity(&self) -> Sectors;
     /// Sets the attach-state word at 0x910208 to all ones.
     fn reset_attach_state(&mut self);
@@ -191,7 +192,13 @@ pub fn pattern_test<P: Port>(port: &mut P) -> u32 {
     } else {
         port.word(pattern::REPEATS)
     };
-    let raw = if port.device().is_none() { RAW_PATTERN_NO_CONTEXT } else { RawStatus(passes(port, repeats)) };
+    let raw = if port.device().is_none() {
+        RAW_PATTERN_NO_CONTEXT
+    } else if port.writes_stopped() {
+        RawStatus::CARD_NEEDS_CHECK
+    } else {
+        RawStatus(passes(port, repeats))
+    };
     let status = port.translate(raw);
     port.complete_status(callback, status);
     status
@@ -228,8 +235,11 @@ pub fn query_device<P: Port>(port: &mut P) -> u32 {
 /// sectors refuses with 19.
 pub fn transfer<P: Port>(port: &mut P, direction: Direction) -> u32 {
     let callback = Callback(port.word(CALLBACK));
-    let raw = match port.device() {
+    let device = port.device();
+    let stopped = device.is_some() && direction == Direction::Write && port.writes_stopped();
+    let raw = match device {
         None => RAW_NO_CONTEXT,
+        Some(_) if stopped => RawStatus::CARD_NEEDS_CHECK,
         Some(device) => {
             let pages = Pages {
                 first: Sectors(port.word(pages::FIRST)),
@@ -250,7 +260,7 @@ pub fn transfer<P: Port>(port: &mut P, direction: Direction) -> u32 {
         }
     };
     let status = port.translate(raw);
-    if !cfg!(file_service_control_pages_keep_state) {
+    if !stopped && !cfg!(file_service_control_pages_keep_state) {
         port.reset_attach_state();
     }
     port.complete_status(callback, status);

@@ -1,6 +1,7 @@
 SECTIONS {
   /* Pieces of Root's old code. */
   .question 0xf07de8 : { KEEP(*(.text.xm1_card_name_free)) *(.text.picture_*) *(.text.create_*) *(.text.xm1_create_*) *(.text.xm1_picture_*) KEEP(*(.data.guard)) KEEP(*(.data.guard_created)) }
+  .write_gate picture_write_gate_address : { KEEP(*(.text.write_gate)) }
   .state 0xf257a0 : { KEEP(*(.state.stop)) KEEP(*(.state.lost)) KEEP(*(.state.*)) }
   .catalog 0xf335b0 : { *(.text.*filesystem_writer*4Work5close*) *(.text.*18filesystem_catalog*) *(.text.*16filesystem_mount*) *(.text.*17filesystem_tables*) *(.text.*17filesystem_permit*) }
   .writer 0xf69c60 : { *(.text.*17filesystem_writer*) *(.text._RNvNtCs*13picture_stock11make_folder) *(.text._RNvNtCs*13picture_stock4lost) }
@@ -9,7 +10,7 @@ SECTIONS {
   .bss : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }
-ASSERT(ADDR(.question) + SIZEOF(.question) <= 0xf08c00, "the entries leave the create's piece")
+ASSERT(ADDR(.question) + SIZEOF(.question) <= ADDR(.write_gate), "the entries leave the create's piece")
 ASSERT(ADDR(.state) + SIZEOF(.state) <= 0xf28e38, "the state leaves its piece")
 ASSERT(ADDR(.catalog) + SIZEOF(.catalog) <= 0xf37854, "the catalog leaves its piece")
 ASSERT(ADDR(.writer) + SIZEOF(.writer) <= 0xf6c8fc, "the writer leaves its piece")

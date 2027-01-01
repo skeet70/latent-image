@@ -161,6 +161,7 @@ pub trait Port {
 
     /// Whether a media-state context is active.
     fn context(&self) -> bool;
+    fn writes_stopped(&self) -> bool;
     fn cancelled(&self, cancel: Cancel) -> bool;
     fn directory_record(&self, number: DirectoryNumber) -> DirectoryRecord;
     /// Refreshes the media state of the context's device.
@@ -231,15 +232,17 @@ fn after_request<P: Port>(port: &mut P, status: u32) -> u32 {
     status
 }
 
-fn cancellable<P: Port>(port: &mut P, cancel_byte: Cancel, request: fn(&mut P) -> u32) -> u32 {
+fn cancellable<P: Port>(port: &mut P, cancel_byte: Cancel, request: fn(&mut P) -> Result<u32, RawStatus>) -> u32 {
     let callback = take_callback(port);
     let status = if !port.context() {
         NO_CONTEXT
     } else if port.cancelled(cancel_byte) {
         return cancel(port, callback);
     } else {
-        let status = request(port);
-        after_request(port, status)
+        match request(port) {
+            Ok(status) => after_request(port, status),
+            Err(raw) => port.translate(raw),
+        }
     };
     if !cfg!(file_service_control_paths_request_callback_unrestored) {
         port.set_word(CALLBACK, callback.0);
@@ -250,12 +253,14 @@ fn cancellable<P: Port>(port: &mut P, cancel_byte: Cancel, request: fn(&mut P) -
 
 /// The file delete worker at 0x7118fc (code 0x2c0a).
 pub fn file_delete<P: Port>(port: &mut P) -> u32 {
-    cancellable(port, Cancel::Filename, P::delete_file)
+    cancellable(port, Cancel::Filename, |port| Ok(port.delete_file()))
 }
 
 /// The read-only worker at 0x711ea4 (code 0x2c0c).
 pub fn read_only<P: Port>(port: &mut P) -> u32 {
-    cancellable(port, Cancel::Metadata, P::set_read_only)
+    cancellable(port, Cancel::Metadata, |port| {
+        if port.writes_stopped() { Err(RawStatus::CARD_NEEDS_CHECK) } else { Ok(port.set_read_only()) }
+    })
 }
 
 /// The directory delete worker at 0x711b50 (code 0x2c0b).
@@ -290,18 +295,28 @@ fn numbered_record<P: Port, const D: usize, const N: usize>(port: &mut P, split:
     (record.0 != 0 && record.0 != u32::MAX && number.0 >= 100).then_some(record)
 }
 
-/// The filename worker at 0x7119b0 (code 0x2c03).
-pub fn filename_set<P: Port>(port: &mut P) -> u32 {
+#[derive(Clone, Copy)]
+enum EntryChange { Filename, Attributes }
+
+#[inline(never)]
+fn change_entry<P: Port>(port: &mut P, change: EntryChange) -> u32 {
     let callback = take_callback(port);
-    let keep_catalog = port.byte(KEEP_CATALOG) != 0;
+    let cancel_byte = match change { EntryChange::Filename => Cancel::Filename, EntryChange::Attributes => Cancel::Metadata };
     let raw = if !port.context() {
         RAW_NO_CONTEXT
-    } else if port.cancelled(Cancel::Filename) {
+    } else if port.cancelled(cancel_byte) {
         return cancel(port, callback);
+    } else if port.writes_stopped() {
+        RawStatus::CARD_NEEDS_CHECK
     } else {
-        update_filename(port, keep_catalog)
+        update_entry(port, change)
     };
-    let status = finish(port, callback, raw);
+    finish(port, callback, raw)
+}
+
+/// The filename worker at 0x7119b0 (code 0x2c03).
+pub fn filename_set<P: Port>(port: &mut P) -> u32 {
+    let status = change_entry(port, EntryChange::Filename);
     if cfg!(file_service_control_paths_filename_returns_status) {
         status
     } else {
@@ -309,7 +324,7 @@ pub fn filename_set<P: Port>(port: &mut P) -> u32 {
     }
 }
 
-fn update_filename<P: Port>(port: &mut P, keep_catalog: bool) -> RawStatus {
+fn update_entry<P: Port>(port: &mut P, change: EntryChange) -> RawStatus {
     let path = port.address(PATH);
     let mut split = Split::<32, 16>::default();
     let raw = port.split_path(path, &mut split);
@@ -317,9 +332,18 @@ fn update_filename<P: Port>(port: &mut P, keep_catalog: bool) -> RawStatus {
     if raw != RAW_OK {
         return raw;
     }
-    let raw = match numbered_record(port, &split) {
+    let record = numbered_record(port, &split);
+    match change {
+        EntryChange::Filename => update_filename(port, record, &split, wildcard),
+        EntryChange::Attributes => update_attribute(port, record, &split, wildcard),
+    }
+}
+
+fn update_filename<P: Port>(port: &mut P, record: Option<DirectoryRecord>, split: &Split<32, 16>, wildcard: u32) -> RawStatus {
+    let keep_catalog = port.byte(KEEP_CATALOG) != 0;
+    let raw = match record {
         Some(record) => {
-            let raw = port.update_entry(EntryService::Update, record, &split, 0, 0, wildcard);
+            let raw = port.update_entry(EntryService::Update, record, split, 0, 0, wildcard);
             port.refresh_media();
             if raw != RAW_OK && raw != RAW_ENTRY_KEPT {
                 if raw != RAW_ENTRY_UNRESET {
@@ -343,32 +367,16 @@ fn update_filename<P: Port>(port: &mut P, keep_catalog: bool) -> RawStatus {
 
 /// The attribute worker at 0x711f58 (code 0x2c04).
 pub fn attribute_set<P: Port>(port: &mut P) -> u32 {
-    let callback = take_callback(port);
-    let selector = port.byte(ATTRIBUTE_SELECTOR);
-    let raw = if !port.context() {
-        RAW_NO_CONTEXT
-    } else if port.cancelled(Cancel::Metadata) {
-        return cancel(port, callback);
-    } else {
-        update_attribute(port, selector)
-    };
-    finish(port, callback, raw);
+    change_entry(port, EntryChange::Attributes);
     0
 }
 
-fn update_attribute<P: Port>(port: &mut P, selector: u8) -> RawStatus {
-    let path = port.address(PATH);
-    let mut split = Split::<32, 16>::default();
-    let raw = port.split_path(path, &mut split);
-    let wildcard = port.wildcard(path);
-    if raw != RAW_OK {
-        return raw;
-    }
-    match (numbered_record(port, &split), selector) {
+fn update_attribute<P: Port>(port: &mut P, record: Option<DirectoryRecord>, split: &Split<32, 16>, wildcard: u32) -> RawStatus {
+    match (record, port.byte(ATTRIBUTE_SELECTOR)) {
         (None, 0) => port.reload_catalog(),
         (None, _) => RAW_OK,
         (Some(record), 0) => {
-            let raw = port.update_entry(EntryService::Update, record, &split, 1, port.word(ATTRIBUTE_VALUE), wildcard);
+            let raw = port.update_entry(EntryService::Update, record, split, 1, port.word(ATTRIBUTE_VALUE), wildcard);
             if raw == RAW_OK {
                 port.reload_catalog()
             } else {
@@ -378,7 +386,7 @@ fn update_attribute<P: Port>(port: &mut P, selector: u8) -> RawStatus {
                 raw
             }
         }
-        (Some(record), 1) => port.update_entry(EntryService::UpdateOne, record, &split, 1, port.word(ATTRIBUTE_VALUE), wildcard),
+        (Some(record), 1) => port.update_entry(EntryService::UpdateOne, record, split, 1, port.word(ATTRIBUTE_VALUE), wildcard),
         (Some(_), _) => RAW_OK,
     }
 }

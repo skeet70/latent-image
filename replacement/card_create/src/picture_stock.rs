@@ -24,6 +24,23 @@ core::arch::global_asm!(
 #[path = "clip_stock.rs"]
 mod clip;
 
+#[path = "../../vendor_protocol/filesystem_write_gate.rs"]
+mod gate_abi;
+
+core::arch::global_asm!(
+    ".global picture_write_gate_address",
+    ".set picture_write_gate_address, {slot}",
+    ".pushsection .text.write_gate,\"ax\",%progbits",
+    ".word {signature}",
+    "b {stopped}",
+    ".popsection",
+    slot = const gate_abi::SLOT,
+    signature = const gate_abi::SIGNATURE,
+    stopped = sym request_writes_stopped,
+);
+
+extern "C" fn request_writes_stopped() -> bool { writes_stopped() }
+
 extern "C" {
     /// 0x700cd8
     fn picture_volume_read(volume: u32, first: u32, count: u32, buffer: *mut u8) -> u32;
@@ -112,7 +129,7 @@ const FREE: u32 = u32::MAX;
 static mut WRITER: PictureWriter = PictureWriter::new();
 #[link_section = ".state.page"]
 static mut PAGE: Page = Page::new();
-/// The screen reads it: 0, 1 for the folder, 2 for a table or the free count.
+/// Cleared by boot, not by reattaching or formatting. The screen reads the cause.
 #[link_section = ".state.stop"]
 #[export_name = "picture_card_stop"]
 static mut STOP: CardStop = CardStop::new();
@@ -595,6 +612,10 @@ mod trial;
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_close_named(index: u32, limit: u32, time: *const u8) -> u32 {
     if !ours(index) {
+        if writes_stopped() {
+            unsafe { picture_stock_release(index) };
+            return Raw::CardNeedsCheck as u32;
+        }
         return unsafe { picture_stock_close_named(index, limit, time) };
     }
     finish(index, (limit != 0).then_some(limit), unsafe { time_at(time) })
@@ -604,6 +625,10 @@ unsafe extern "C" fn xm1_picture_close_named(index: u32, limit: u32, time: *cons
 #[no_mangle]
 unsafe extern "C" fn xm1_picture_close_entry(index: u32, attributes: u32, created: *const u8, modified: *const u8) -> u32 {
     if !ours(index) {
+        if writes_stopped() {
+            unsafe { picture_stock_release(index) };
+            return Raw::CardNeedsCheck as u32;
+        }
         return unsafe { picture_stock_close_entry(index, attributes, created, modified) };
     }
     let (created, modified) = unsafe { (time_at(created), time_at(modified)) };

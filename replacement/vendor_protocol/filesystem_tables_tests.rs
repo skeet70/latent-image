@@ -66,10 +66,13 @@ impl Fault {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FaultSite { Write(usize), Sector(Sector) }
+
 pub(crate) struct Medium<'a> {
     pub(crate) bytes: &'a mut [u8],
     pub(crate) writes: usize,
-    fault: Option<(usize, Fault)>,
+    fault: Option<(FaultSite, Fault)>,
     pub(crate) dead: bool,
     pub(crate) reads: usize,
     pub(crate) stop: CardStop,
@@ -80,7 +83,14 @@ impl permit::Card for Medium<'_> {
     fn stop(&mut self) -> &mut CardStop { &mut self.stop }
 }
 impl<'a> Medium<'a> {
-    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self { Self { bytes, writes: 0, fault, dead: false, reads: 0, stop: CardStop::new(), insertions: 1 } }
+    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self {
+        let fault = fault.map(|(number, fault)| (FaultSite::Write(number), fault));
+        Self { bytes, writes: 0, fault, dead: false, reads: 0, stop: CardStop::new(), insertions: 1 }
+    }
+
+    pub(crate) fn with_sector_fault(bytes: &'a mut [u8], sector: Sector, fault: Fault) -> Self {
+        Self { fault: Some((FaultSite::Sector(sector), fault)), ..Self::new(bytes, None) }
+    }
 }
 impl SectorIo for Medium<'_> {
     fn sector_bytes(&self) -> u16 { SECTOR as u16 }
@@ -96,7 +106,13 @@ impl SectorIo for Medium<'_> {
         if self.dead { return Err(FormatError::Device(1)); }
         let at = sector.0 as usize * SECTOR;
         let target = self.bytes.get_mut(at..at + bytes.len()).ok_or(FormatError::Device(2))?;
-        let fault = self.fault.filter(|(number, _)| *number == self.writes).map(|(_, fault)| fault);
+        let fault = self.fault.and_then(|(site, fault)| {
+            match site {
+                FaultSite::Write(number) if number == self.writes => Some(fault),
+                FaultSite::Sector(lba) if lba == sector => Some(fault),
+                _ => None,
+            }
+        });
         self.writes += 1;
         match fault {
             None => target.copy_from_slice(bytes),

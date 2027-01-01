@@ -30,6 +30,7 @@ const DEVICE: u32 = 7;
 struct Fake {
     payload: Vec<u8>,
     context: bool,
+    writes_stopped: bool,
     capacity: u32,
     attach_state: u32,
     map: Vec<(u32, u32)>,
@@ -51,6 +52,7 @@ impl Fake {
         Fake {
             payload: vec![0; 0x40],
             context: true,
+            writes_stopped: false,
             capacity: 0x100,
             attach_state: 0,
             map: vec![(0x41, 3)],
@@ -84,6 +86,8 @@ fn translated(raw: u32) -> u32 {
 }
 
 impl Port for Fake {
+    fn writes_stopped(&self) -> bool { self.writes_stopped }
+
     fn word(&self, at: Offset) -> u32 {
         self.get(at.0)
     }
@@ -267,6 +271,30 @@ fn the_device_query_reports_eleven_for_any_failure() {
 
 fn pages_request(first: u32, count: u32) -> Fake {
     Fake::new().with(0, CALLBACK_WORD).with(4, first).with(8, count).with(0xc, 0xd00000)
+}
+
+#[test]
+fn stopped_mount_allows_page_reads_but_refuses_writes_and_pattern_tests() {
+    let mut port = pages_request(0xfe, 2);
+    port.writes_stopped = true;
+    assert_eq!(transfer(&mut port, Direction::Write), translated(40));
+    assert_eq!(port.attach_state, 0);
+    assert_eq!(port.events, [Event::Complete(CALLBACK_WORD, translated(40), None)]);
+    port.events.clear();
+    assert_eq!(transfer(&mut port, Direction::Read), 0);
+    let pages = Pages { first: Sectors(0xfe), count: Sectors(2), buffer: 0xd00000 };
+    assert_eq!(port.events, [Event::Transfer(Direction::Read, DEVICE, pages), Event::Complete(CALLBACK_WORD, 0, None)]);
+
+    let mut port = Fake::new().with(0, CALLBACK_WORD).with(4, 1);
+    port.writes_stopped = true;
+    assert_eq!(pattern_test(&mut port), translated(40));
+    assert_eq!(port.events, [Event::Complete(CALLBACK_WORD, translated(40), None)]);
+
+    let mut port = read_request(false);
+    port.writes_stopped = true;
+    port.count = 0x200;
+    assert_eq!(read(&mut port), 0);
+    assert_eq!(port.events, [Event::Read(3, 0xd00001, 0x200), Event::Complete(CALLBACK_WORD, 0, Some(0x200))]);
 }
 
 #[test]

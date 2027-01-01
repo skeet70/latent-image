@@ -53,6 +53,8 @@ fn word_at(bytes: &[u8], at: usize) -> u32 {
 }
 
 impl Port for StockStorage {
+    fn writes_stopped(&self) -> bool { crate::stock::writes_stopped() }
+
     fn word(&self, at: Offset) -> u32 {
         read_word(self.payload + at.0)
     }
