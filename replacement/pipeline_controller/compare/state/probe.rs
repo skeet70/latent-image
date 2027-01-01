@@ -107,6 +107,13 @@ enum Entry {
     SetFilterLevel = 0xedadf0,
     ResetServices = 0xeecbf4,
     OffRatio = 0xeec168,
+    StartGeometry = 0xeeccc0,
+    StartFaces = 0xeecc34,
+    StopScannedAfterFrame = 0xed94f4,
+    StopScanned = 0xed9594,
+    WhiteBalance = 0xedb574,
+    BlockExtent = 0xed8dc0,
+    TrackFaces = 0xeecf78,
 }
 
 impl Entry {
@@ -186,6 +193,13 @@ impl Entry {
             Entry::SetFilterLevel => Some(Action::SetFilterLevel),
             Entry::ResetServices => Some(Action::ResetServices),
             Entry::OffRatio => Some(Action::OffRatio),
+            Entry::StartGeometry => Some(Action::StartGeometry),
+            Entry::StartFaces => Some(Action::StartFaces),
+            Entry::StopScannedAfterFrame => Some(Action::StopScannedAfterFrame),
+            Entry::StopScanned => Some(Action::StopScanned),
+            Entry::WhiteBalance => Some(Action::WhiteBalance),
+            Entry::BlockExtent => Some(Action::BlockExtent),
+            Entry::TrackFaces => Some(Action::TrackFaces),
         }
     }
 }

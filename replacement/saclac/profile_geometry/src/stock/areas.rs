@@ -71,7 +71,7 @@ impl AreaList {
 
 /// Each area field as (area offset, answer offset, bytes); the area's +0x26 byte takes the low
 /// byte of the answer's word at +0x54.
-const FIELDS: [(usize, usize, usize); 23] = [
+pub const FIELDS: [(usize, usize, usize); 23] = [
     (0x00, 0x06, 2),
     (0x04, 0x08, 2),
     (0x08, 0x0c, 2),

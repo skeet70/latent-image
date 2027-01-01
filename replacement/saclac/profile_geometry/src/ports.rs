@@ -739,6 +739,8 @@ pub trait FacePorts: ChannelPorts {
     /// False when the service refuses (0x106639c, with the completion that enters
     /// `ProfileGeometry::complete_cancel`).
     fn cancel_face_search(&mut self) -> bool;
+    /// False when the service refuses (0x10663e0). `kind` is that of `GeometryStart`.
+    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool;
     /// False when the service refuses (0x106635c).
     fn shut_down_faces(&mut self) -> bool;
     fn deliver_face_search(&mut self, callback: StockCode, status: u32);

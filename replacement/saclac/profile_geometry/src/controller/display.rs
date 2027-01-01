@@ -383,6 +383,18 @@ impl<M: Memory, P: DisplayPorts, T: Tables> ProfileGeometry<M, P, T> {
         Ok(())
     }
 
+    /// 0xed94f4. The scan option is cleared even when the stop is refused.
+    pub fn stop_scanned_display_after_frame(&mut self) -> Status {
+        self.memory.write_u32(field::SCAN_OPTION, 0);
+        self.stop_display_after_frame()
+    }
+
+    /// 0xed9594. The scan option is cleared even when the stop is refused.
+    pub fn stop_scanned_display(&mut self) -> Status {
+        self.memory.write_u32(field::SCAN_OPTION, 0);
+        self.stop_display()
+    }
+
     /// 0xed848c, 0xed844c, which the pipeline enters when `picture` of a frame is in memory.
     pub fn complete_picture(&mut self, picture: Picture) {
         let done = self.memory.read_u32(display_pair::DONE_STAGES) | picture.stage();

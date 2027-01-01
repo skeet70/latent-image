@@ -1,0 +1,16 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_rlib(
+    name = "pipeline_controller",
+    src = "src/lib.rs",
+    crate_name = "xm1_pipeline_controller",
+    out = "arm/libxm1_pipeline_controller.rlib",
+    data = ["src/block_extent.rs", "src/face_tracking.rs"],
+    rlib_deps = {"xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry"},
+    rlib_search_deps = [
+        "//replacement/saclac/shared",
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)

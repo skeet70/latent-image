@@ -14,7 +14,7 @@ use crate::stock::layout::{callbacks, geometry as state};
 use crate::stock::Parameters;
 
 /// The status the start entry gives a starter it refuses while the service runs.
-const BUSY: i32 = -14;
+pub(crate) const BUSY: i32 = -14;
 /// The selection words 0xeeccc0 reads from 0xeee4a4 on; past them it reads code.
 const SELECTIONS: [u32; 7] = [0, 1, 0, 1, 0, 1, 2];
 /// The profile whose window the standard and paired area queries use.

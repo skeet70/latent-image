@@ -2,6 +2,7 @@
 
 use core::mem::transmute;
 
+use xm1_pipeline_controller::face_tracking::{FaceTracker, TrackedPicture, TrackingWork};
 use xm1_saclac_config::{
     compiled::{store_four, store_nine, CompiledScan},
     scan::{self, Part},
@@ -528,7 +529,9 @@ impl FrameDumps for StockPorts {
 }
 
 impl GeometryService for StockPorts {
-    fn start_geometry(&mut self, _: &GeometryStart, _: StockCode) -> bool { unexpected() }
+    fn start_geometry(&mut self, start: &GeometryStart, callback: StockCode) -> bool {
+        call(0x106631c, [to(&mut [start.mode, start.selection, start.kind]), callback.0]) == 0
+    }
     fn stop_geometry(&mut self) -> bool { call(0x106637c, []) == 0 }
     fn query_areas(&mut self, code: u32, query: &AreaQuery) -> AreaAnswer {
         let mut answer = Aligned([0u8; ANSWER_BYTES]);
@@ -549,6 +552,15 @@ impl GeometryService for StockPorts {
 const NO_AREAS: i32 = -11;
 const ANSWER_BYTES: usize = 4 + AREAS * TRANSITION_AREA_BYTES;
 
+impl FaceTracker for StockPorts {
+    fn track_faces(&mut self, picture: &TrackedPicture, areas: &TransitionAreas, work: &TrackingWork) -> bool {
+        let mut block = [0u8; ANSWER_BYTES];
+        block[0] = areas.count;
+        block[4..].copy_from_slice(areas.areas.as_flattened());
+        call(0x10663d0, [to(&mut picture.words()), block.as_ptr() as u32, work.option, work.buffer.0]) == 0
+    }
+}
+
 impl FacePorts for StockPorts {
     fn search_faces(&mut self, request: &SearchRequest) -> bool {
         let SearchLevels { gain, first_threshold, second_threshold } = request.levels;
@@ -558,6 +570,7 @@ impl FacePorts for StockPorts {
         call(0x106636c, [to(&mut block), to(&mut picture), 0xeede5c]) == 0
     }
     fn cancel_face_search(&mut self) -> bool { call(0x106639c, [0xeebb28]) == 0 }
+    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool { call(0x10663e0, [kind, callback.0]) == 0 }
     fn shut_down_faces(&mut self) -> bool { call(0x106635c, []) == 0 }
     fn deliver_face_search(&mut self, callback: StockCode, status: u32) { call(callback.0 as usize, [0, status]); }
     fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16 {

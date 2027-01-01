@@ -17,7 +17,7 @@ import Data.Bits (shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, nub, nubBy, transpose)
+import Data.List (isInfixOf, isPrefixOf, nub, nubBy, sort, transpose)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -43,7 +43,7 @@ data Live = StartDisplay | ChangeDisplay | StopDisplayAfterFrame | StopDisplay |
   | ReadParameters | ReadStatus | SensorMode | CommitDisplay | BeginDisplay
   | WindowScale | QuadSelection | EnabledQuad | RecordDecade | LevelPairFor | RecordMode | SummarizeStatistics
   | ResetFaces | ShutDownFaces | PeakActive | RaiseOperations | LowerOperations | SetAuxiliary | HoldFlashLine | RequestLine
-  | PlaceWindows | PlaceConfigured | SetFilterLevel | ResetServices | OffRatio
+  | PlaceWindows | PlaceConfigured | SetFilterLevel | ResetServices | OffRatio | StartGeometry | StartFaces | StopScannedAfterFrame | StopScanned | WhiteBalance | BlockExtent | TrackFaces
   deriving (Eq, Show)
 
 liveEntry :: Live -> Word32
@@ -105,6 +105,13 @@ liveEntry entry = case entry of
   SetFilterLevel -> 0xedadf0
   ResetServices -> 0xeecbf4
   OffRatio -> 0xeec168
+  StartGeometry -> 0xeeccc0
+  StartFaces -> 0xeecc34
+  StopScannedAfterFrame -> 0xed94f4
+  StopScanned -> 0xed9594
+  WhiteBalance -> 0xedb574
+  BlockExtent -> 0xed8dc0
+  TrackFaces -> 0xeecf78
 
 -- | `SetService` is the probe's own step: it writes the geometry service's state.
 data Settings = SetService | Parameters | Status | Third !Action | Primary !Action | Controller !Switch | Live !Live deriving (Eq, Show)
@@ -144,6 +151,13 @@ required entry = case entry of
   Live SetFilterLevel -> [Succeeds]
   Live ResetServices -> [Succeeds, Changes]
   Live OffRatio -> [Fills]
+  Live StartGeometry -> [Succeeds, Changes]
+  Live StartFaces -> [Succeeds]
+  Live StopScannedAfterFrame -> [Succeeds, Changes]
+  Live StopScanned -> operation StopNow
+  Live WhiteBalance -> [Fills]
+  Live BlockExtent -> [Fills]
+  Live TrackFaces -> [Succeeds, Changes]
   Live ReadParameters -> [Fills]
   Live ReadStatus -> [Fills]
   Live SensorMode -> [Fills]
@@ -213,13 +227,17 @@ stockCode :: [(String, Extent)]
 stockCode =
   [ ("copy", Extent 0x4357c 0x43620), ("word-divide", Extent 0x4d978 0x4db54), ("scan-limits", Extent 0x690924 0x690ce4)
   , ("configuration", Extent 0x69f8fc 0x6a0028), ("radial", Extent 0x6e30c4 0x6e3b38), ("text", Extent 0x721b04 0x72232c)
-  , ("load-test", Extent 0x73abec 0x73ac0c), ("interface", Extent 0x73ec0c 0x7411c4), ("interface-rest", Extent 0x741604 0x741c7c), ("interface-end", Extent 0x741f50 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
-  , ("scan-limit-tables", Extent 0x824bc4 0x828094), ("logarithm", Extent 0x894778 0x8948dc), ("divide", Extent 0x897aec 0x89cb00), ("light-sources", Extent 0x940b00 0x940d00)
+  , ("interface", Extent 0x73abec 0x7411c4), ("interface-rest", Extent 0x741604 0x741c7c), ("interface-end", Extent 0x741f50 0x742250), ("index", Extent 0x74677c 0x74f000), ("lens-zones", Extent 0x772f28 0x7730c8)
+  , ("scan-limit-tables", Extent 0x824bc4 0x828094), ("runtime", Extent 0x894778 0x89cb00), ("light-sources", Extent 0x940b00 0x940d00)
   , ("scan-take", Extent 0xd5d25c 0xd5d268), ("scan", Extent 0xd5d294 0xd5e1d4), ("scan-parts", Extent 0xd5e208 0xd6c000), ("scan-settings", Extent 0xd77590 0xd7a000), ("payloads", Extent 0xda0758 0xda2600)
   , ("gains", Extent 0xdaa46c 0xdac100), ("controller", Extent 0xed7588 0xede4b8), ("controller-rest", Extent 0xede4e0 0xef7900), ("record-mode", Extent 0xef7a90 0xef8c08), ("face-adjustments", Extent 0xf5ee68 0xf5f324)
   , ("levels", Extent 0x10033fc 0x1023000) ]
+
+-- | The parts of the configuration that the entries read.
+configurationParts :: [(String, Extent)]
+configurationParts =
   -- For a mode without gains stock reads the byte before the configuration; it is 0 here.
-  ++ [("before-configuration", Extent (configuration - 16) configuration)]
+  [("before-configuration", Extent (configuration - 16) configuration)]
   ++ [("configuration-" ++ hex low, Extent (configuration + low) (configuration + high)) | (low, high) <- [(0, 0x60000), (0xf8000, 0xfa000), (0x1f0000, 0x1f2000), (0x3e0000, 0x3e8000), (0x400000, 0x410000)]]
 
 -- | Stock's check at 0xede4b8 reads and writes an unaligned word, which the runner refuses.
@@ -242,7 +260,7 @@ outgoing =
   , (0x6cfed0, "xm1_record_display_quad"), (0x6cfe14, "xm1_record_display_channel"), (0x6d0000, "xm1_record_display_layout"), (0x6d1b24, "xm1_record_display_graphic")
   , (0x6cffbc, "xm1_record_display_bits"), (0x6d0244, "xm1_record_display_selection"), (0x6d1520, "xm1_record_display_selected"), (0x6d0ee4, "xm1_record_display_colour")
   , (0x6d01bc, "xm1_record_display_value"), (0x6cfcf4, "xm1_record_display_event")
-  , (0x106637c, "xm1_record_reset_faces"), (0x106635c, "xm1_record_shut_down_faces"), (0x723a14, "xm1_record_configure_task"), (0x6b7820, "xm1_record_read_peak_state"), (0x741c7c, "xm1_record_set_pin"), (0x6d0f6c, "xm1_record_line_request"), (0xd9fc84, "xm1_record_filter_level")
+  , (0x106637c, "xm1_record_reset_faces"), (0x106635c, "xm1_record_shut_down_faces"), (0x106631c, "xm1_record_start_geometry"), (0x10663e0, "xm1_record_start_faces"), (0x10663d0, "xm1_record_track_faces"), (0x723a14, "xm1_record_configure_task"), (0x6b7820, "xm1_record_read_peak_state"), (0x741c7c, "xm1_record_set_pin"), (0x6d0f6c, "xm1_record_line_request"), (0xd9fc84, "xm1_record_filter_level")
   , (0x7235d8, "xm1_record_enter_critical"), (0x7236b0, "xm1_record_leave_critical") ]
 
 ramRegions :: [(String, Word32, Word32)]
@@ -487,13 +505,18 @@ main = getArgs >>= \arguments -> case arguments of
         curves = B.concat [half (90 + 9 * curve + 3 * knot) | curve <- [0 .. 4], knot <- [0 .. 17]]
         stock = B.take 0xff0000 (B.drop (fromIntegral base) boot)
         withConfiguration = stock <> B.replicate (fromIntegral (configuration - base) - B.length stock) 0 <> (if varied then foldl' (\bytes (at, new) -> putAt at new bytes) configured variations else configured)
-        image = foldl' (\bytes (at, to) -> putAt (at - base) (words32le [0xe51ff004, to]) bytes) withConfiguration recorders
-        small = [("record-" ++ hex at, Extent at (at + 8)) | (at, _) <- bytewise : outgoing, and [at < low || at >= high | (_, Extent low high) <- stockCode]]
+        image = foldl' (\bytes (at, to) -> putAt (at - base) (word (branch at to)) bytes) trapped recorders
+        branch at to = 0xea000000 .|. ((to - at - 8) `shiftR` 2 .&. 0xffffff)
+        trapped = foldl' (\bytes (_, Extent low high) -> putAt (low - base) (words32le (replicate (fromIntegral ((high - low) `div` 4)) 0xe7f000f0)) bytes) withConfiguration small
+        -- The runner takes at most 512 functions, so recorded calls close together share one, with undefined instructions between them.
+        small = [("record-" ++ hex low, Extent low high) | (low, high) <- foldr join [] (sort [at | (at, _) <- bytewise : outgoing, and [at < low || at >= high | (_, Extent low high) <- stockCode]])]
+        join at ((low, high) : rest) | low - at < 0x400, and [end <= at || start >= low | (_, Extent start end) <- stockCode] = (at, high) : rest
+        join at rest = (at, at + 8) : rest
         code elf = Code
           { codeImageBase = base
           , codeExtents = [("probe", probeExtent elf)]
           , codeStockFunctions = []
-          , codeRetained = stockCode ++ small
+          , codeRetained = stockCode ++ configurationParts ++ small
           , codeRetainedFunctions = [(low, high - low) | (_, Extent low high) <- stockCode ++ small] }
         same name at bytes = DataRegion name at bytes bytes
         fixed = [same name at (slice (at - ramAt) size ram) | (name, at, size) <- ramRegions]
@@ -672,6 +695,23 @@ main = getArgs >>= \arguments -> case arguments of
           [ Trial ("service-" ++ show running' ++ "-" ++ show refused) state
               [ faceService running', question ResetFaces refused 0 0 0, faceService running', question ShutDownFaces refused 0 0 0, question ShutDownFaces 0 0 0 0, question ResetFaces 0 0 0 0 ]
           | state <- take 1 starts, running' <- [0 .. 3], refused <- [0, 1] ]
+          ++ [ Trial ("service-start-" ++ show running' ++ "-" ++ show refused) state
+                 (concat [ [faceService running', startOf which refused mode selection kind] | which <- [StartGeometry, StartFaces], (mode, selection, kind) <- [(0, 0, 50), (1, 6, 51), (2, 3, 52)] ])
+             | state <- take 1 starts, running' <- [0, 1], refused <- [0, 1] ]
+          ++ [ Trial ("scanned-stop-" ++ show (index :: Int) ++ "-" ++ show which ++ "-" ++ show option) (putAt (0x1698a50 + 2792 - stateAt) (word option) state)
+                 ([live StopScanned 0 0 [0, 0], live StartDisplay 0 0 (pictureBuffers which 1), question WhiteBalance 0 0 0 0]
+                   ++ (if which == 3 then [live StopScanned 0 0 [0, 0], live StopScanned 0 0 [0, 0]] else [live StopScannedAfterFrame 0 0 [0, 0], live StopScannedAfterFrame 0 0 [0, 0]] ++ picturesDone which))
+             | (index, state) <- zip [0 ..] (take 2 starts), which <- [1, 3], option <- [0, 1] ]
+          ++ [ Trial ("track-faces-" ++ show running' ++ "-" ++ show lines' ++ "-" ++ show across ++ "-" ++ show refused) state
+                 (faceService running' : [Step (Live TrackFaces) refused (words32le [count, count * 7919 + lines', 1 + count, 0x42e40000, 0x42e8b000, lines', across, 0]) | count <- counts])
+             | state <- take 1 starts
+             , (running', lines', across, refused, counts) <-
+                 [ (0, 480, 640, 0, [1]), (1, 480, 640, 0, [0, 1, 4]), (1, 480, 640, 0x101, [9, 10, 11]), (1, 240, 640, 0, [3, 10]), (1, 240, 320, 0, [2, 10]), (1, 480, 640, 1, [5])
+                 , (1, 480, 320, 0, [1]), (1, 360, 640, 0, [1]), (1, 240, 800, 0, [1]) ] ]
+          ++ [ Trial ("block-extent-" ++ show format) state
+                 [ Step (Live BlockExtent) 0 (words32le [format, scale, 0, 0, 0, width, height, 0])
+                 | scale <- [0 .. 3], (width, height) <- [(4896, 3264), (4952, 3265), (640, 1), (0x12345, 0xfffff)] ]
+             | state <- take 1 starts, format <- [0 .. 3] ]
           ++ [ Trial ("service-tasks-" ++ show (index :: Int)) state steps | state <- take 1 starts, (index, steps) <- zip [0 ..] (chunks 6 ([question PeakActive number 0 0 0 | number <- [0x100 .. 0x107]] ++ [question RaiseOperations 0 0 0 0, question LowerOperations 0 0 0 0]
               ++ [question which 0 value number 0 | which <- [SetAuxiliary, HoldFlashLine, RequestLine], (value, number) <- [(1, 0), (0, 300), (1, 4095), (2, 7), (1, 0x12345)]])) ]
           ++ [ Trial ("service-reset-" ++ show index) state [faceService 3, question ResetServices 0 0 0 0] | (index, state) <- zip [0 :: Int ..] (take 3 starts) ]
@@ -685,6 +725,7 @@ main = getArgs >>= \arguments -> case arguments of
              | state <- take 1 starts, kind <- [0 .. 5]
              , (index, levels) <- zip [0 ..] (chunks 10 ([question SetFilterLevel 0 kind (level * 100) 0 | level <- [0 .. 16]] ++ [question SetFilterLevel 0 kind level 0 | level <- take 20 (map (`mod` 1700) (draws (kind + 3)))] ++ [question SetFilterLevel 1 kind 450 0, question SetFilterLevel 0 kind 0xff38 0])) ]
           where
+           startOf which refused mode selection kind = Step (Live which) refused (words32le [mode, selection, kind, 0, cancelled, 0, 0, 0])
            faceService running' = Step SetService 0 (words32le (running' : [0x01010101 * index | index <- [1 .. 53]]))
            -- Seven records of width, height, top, left, both gaps and both counts, behind 16 bytes.
            windowsOf parts numbers = words32le [parts, 0, 0, 0, 0, 0, 0, 0] <> B.replicate 12 0 <> B.replicate 16 0 <> B.concat (map windowOf (chunks 8 (take 56 numbers)))

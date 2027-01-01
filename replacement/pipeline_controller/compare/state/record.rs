@@ -63,6 +63,9 @@ pub enum Entry {
     SetPin,
     LineRequest,
     SetFilterLevel,
+    StartGeometry,
+    StartFaces,
+    TrackFaces,
 }
 
 #[repr(C)]
@@ -339,6 +342,21 @@ unsafe extern "C" fn xm1_record_read_converter(channel: u32, value: *mut u8) -> 
     value.write(if refused == 0 { REFUSED as u8 } else { 0 });
     refused
 }
+
+/// Stock leaves the three bytes behind the count and byte 31 of each area as its stack had them.
+#[no_mangle]
+unsafe extern "C" fn xm1_record_track_faces(picture: *const u32, areas: *const u8, option: u32, work: u32) -> u32 {
+    let unset = |at: usize| matches!(at, 1..=3) || at >= 4 && (at - 4) % 88 == 31;
+    let given = (0..4 + 10 * 88).map(|at| if unset(at) { 0 } else { unsafe { areas.add(at).read_volatile() as u32 } });
+    let whole = digest((0..5).map(|index| unsafe { picture.add(index).read_volatile() }).chain(given));
+    note(Entry::TrackFaces, [option, work, areas.read_volatile() as u32], whole)
+}
+
+#[no_mangle]
+unsafe extern "C" fn xm1_record_start_geometry(start: *const [u32; 3], callback: u32) -> u32 { note(Entry::StartGeometry, start.read_volatile(), callback) }
+
+#[no_mangle]
+extern "C" fn xm1_record_start_faces(kind: u32, callback: u32) -> u32 { note(Entry::StartFaces, [kind, callback, 0], 0) }
 
 #[no_mangle]
 extern "C" fn xm1_record_reset_faces() -> u32 { note(Entry::ResetFaces, [0; 3], 0) }

@@ -38,6 +38,7 @@ xm1_rust_staticlib(
     ],
     rustc_flags = _RUSTC,
     rlib_deps = {
+        "xm1_pipeline_controller": "//replacement/pipeline_controller",
         "xm1_saclac_config": "//replacement/saclac/config",
         "xm1_saclac_interface": "//replacement/saclac_interface:saclac-interface",
         "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry",
@@ -53,6 +54,9 @@ _RECORDERS = [
     "reset_faces",
     "set_pin",
     "shut_down_faces",
+    "start_faces",
+    "track_faces",
+    "start_geometry",
     "enable",
     "disable",
     "apply",

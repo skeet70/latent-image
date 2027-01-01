@@ -161,7 +161,8 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.set_diagnostic_value(self.memory.read_u32(parameters::AREA));
     }
 
-    pub(crate) fn white_balance(&self) -> [u16; 3] {
+    /// 0xedb574.
+    pub fn white_balance(&self) -> [u16; 3] {
         work::WHITE_BALANCE.map(|at| self.memory.read_u16(at))
     }
 }

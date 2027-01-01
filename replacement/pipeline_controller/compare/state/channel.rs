@@ -2,6 +2,7 @@
 
 use core::mem::transmute;
 
+use xm1_pipeline_controller::{block_extent::block_extent, face_tracking::{track_faces, TrackedPicture, TrackedSize, TrackingWork}};
 use xm1_saclac_profile_geometry::{
     controller::{
         channel::{Parts, ThirdRecords},
@@ -14,7 +15,7 @@ use xm1_saclac_profile_geometry::{
         statistics::{SummaryAreas, SummaryRequest},
         status_code,
         windows::{Grid, GridKind},
-        ProfileGeometry,
+        ProfileGeometry, Refusal,
     },
     face_search::{FaceExposure, FacePicture},
     ports::{StatisticsBuffer, StockCode, StockData},
@@ -22,6 +23,7 @@ use xm1_saclac_profile_geometry::{
     record_mode::RecordChannel,
     services::{ExtendedOperations, LevelPair},
     stock::{
+        areas::{Area, AreaList, AREAS, AREA_BYTES, AREA_LIST_BYTES},
         statistics::{write_summary, RECORD_BYTES},
         Parameters, StatusSnapshot, StockTables,
     },
@@ -250,6 +252,29 @@ pub enum Action {
     SetFilterLevel,
     ResetServices,
     OffRatio,
+    StartGeometry,
+    StartFaces,
+    StopScannedAfterFrame,
+    StopScanned,
+    WhiteBalance,
+    BlockExtent,
+    TrackFaces,
+}
+
+/// The runner's stack holds 8 KiB.
+static mut DRAWN_AREAS: AreaList = AreaList { count: 0, areas: [Area([0; AREA_BYTES]); AREAS] };
+static mut STOCK_AREAS: Aligned<[u8; AREA_LIST_BYTES]> = Aligned([0; AREA_LIST_BYTES]);
+
+/// An area list of `count` areas whose bytes are drawn from `seed`.
+fn drawn_areas(count: u32, seed: u32) -> &'static AreaList {
+    let list = unsafe { &mut *(&raw mut DRAWN_AREAS) };
+    list.count = count;
+    let mut drawn = seed;
+    for byte in list.areas.iter_mut().flat_map(|area| &mut area.0) {
+        drawn = drawn.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *byte = (drawn >> 16) as u8;
+    }
+    list
 }
 
 fn answered(value: u32) { record::bytes(&value.to_le_bytes(), &[0; 4]); }
@@ -523,6 +548,33 @@ pub fn on_stock(action: Action, request: &Request) {
         Action::PlaceWindows => (enter(0xeda9c4)(request.parts, request.extended.as_ptr() as u32, 0, 0, 0, 0, 0, 0) != 0) as u32 * REFUSED,
         Action::PlaceConfigured => (enter(0xedb160)(0, 0, 0, 0, 0, 0, 0, 0) != 0) as u32 * REFUSED,
         Action::SetFilterLevel => enter(0xedadf0)(request.parts, request.payloads as i16 as u32, 0, 0, 0, 0, 0, 0),
+        Action::StartGeometry => enter(0xeeccc0)(request.parts, request.payloads, request.present, request.completion, 0, 0, 0, 0),
+        Action::StartFaces => enter(0xeecc34)(request.completion, request.present, 0, 0, 0, 0, 0, 0),
+        Action::StopScannedAfterFrame => enter(0xed94f4)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::StopScanned => enter(0xed9594)(0, 0, 0, 0, 0, 0, 0, 0),
+        Action::TrackFaces => {
+            let areas = drawn_areas(request.parts, request.payloads);
+            let list = unsafe { &mut *(&raw mut STOCK_AREAS) };
+            list.0[..4].copy_from_slice(&areas.count.to_le_bytes());
+            for (bytes, area) in list.0[4..].chunks_exact_mut(AREA_BYTES).zip(&areas.areas) {
+                bytes.copy_from_slice(&area.0);
+            }
+            enter(0xeecf78)(list as *const _ as u32, request.completion, request.buffers.as_ptr() as u32, request.present, request.tracked, 0, 0, 0)
+        }
+        Action::BlockExtent => {
+            let mut size = [0u32; 2];
+            answered(enter(0xed8dc0)(request.buffers.as_ptr() as u32, request.parts, request.payloads, &mut size as *mut _ as u32, 0, 0, 0, 0));
+            for word in &size {
+                answered(unsafe { (word as *const u32).read_volatile() });
+            }
+            0
+        }
+        Action::WhiteBalance => {
+            let mut left = Aligned([0u8; 6]);
+            enter(0xedb574)(&mut left as *mut _ as u32, 0, 0, 0, 0, 0, 0, 0);
+            record::bytes(&left.0, &[0; 6]);
+            0
+        }
         Action::OffRatio => {
             answered(enter(0xeec168)(request.parts, 0, 0, 0, 0, 0, 0, 0));
             0
@@ -750,6 +802,35 @@ pub fn on_port(action: Action, request: &Request) {
         Action::PlaceWindows => controller.place_windows(&request.given_windows()),
         Action::PlaceConfigured => controller.place_configured_rectangles(),
         Action::SetFilterLevel => controller.set_filter_level(request.parts, request.payloads as i16),
+        Action::StartGeometry => controller.start_geometry(request.parts, request.payloads, request.present, StockCode(request.completion)),
+        Action::StartFaces => controller.start_faces(StockCode(request.completion), request.present),
+        Action::StopScannedAfterFrame => controller.stop_scanned_display_after_frame(),
+        Action::StopScanned => controller.stop_scanned_display(),
+        Action::TrackFaces => match TrackedSize::of(request.buffers[1], request.buffers[0]) {
+            Some(size) => track_faces(
+                &mut Ram,
+                &mut StockPorts,
+                drawn_areas(request.parts, request.payloads),
+                &TrackedPicture { buffer: StockData(request.completion), size },
+                &TrackingWork { option: request.present, buffer: StockData(request.tracked) },
+            ),
+            None => Err(Refusal::BadArgument),
+        },
+        Action::BlockExtent => {
+            if let Some(extent) = block_extent(&mut controller, request.buffers, request.parts, request.payloads) {
+                answered(extent.bytes);
+                extent.size.into_iter().for_each(answered);
+            }
+            Ok(())
+        }
+        Action::WhiteBalance => {
+            let mut left = [0u8; 6];
+            for (bytes, value) in left.chunks_exact_mut(2).zip(controller.white_balance()) {
+                bytes.copy_from_slice(&value.to_le_bytes());
+            }
+            record::bytes(&left, &[0; 6]);
+            Ok(())
+        }
         Action::OffRatio => {
             answered(controller.off_ratio(ProfileHandle(request.parts)) as u32);
             Ok(())

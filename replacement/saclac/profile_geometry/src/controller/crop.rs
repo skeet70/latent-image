@@ -32,7 +32,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The block height the format and scale mode give (0xee0ef0, 0xee0ec4).
-    fn scale_denominator(&mut self, format: u32, scale_mode: u32) -> u32 {
+    pub fn scale_denominator(&mut self, format: u32, scale_mode: u32) -> u32 {
         let exponent = match scale_mode {
             1 => self.ports.byte(CONFIGURED_EXPONENT) as u32,
             2 => 4,

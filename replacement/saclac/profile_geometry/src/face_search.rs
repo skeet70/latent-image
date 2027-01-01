@@ -4,7 +4,7 @@
 //! thresholds, the completion and the cancel.
 
 use crate::controller::{ProfileGeometry, Refusal, Status, Tables};
-use crate::geometry::AreaSource;
+use crate::geometry::{AreaSource, BUSY};
 use crate::memory::{Location, Memory};
 use crate::numeric::{linear, LinearTable};
 use crate::ports::{ConfigOffset, FacePorts, StockCode, StockData};
@@ -15,6 +15,9 @@ const STATE_READY: u32 = 1;
 const STATE_ARMED: u32 = 2;
 const STATE_SEARCHING: u32 = 3;
 const STATE_CANCELLING: u32 = 4;
+
+/// What the callback of a refused start takes.
+const NOT_POSTED: i32 = -255;
 
 const GRID_SIDE: u32 = 16;
 /// The record kind whose still picture never gets the dark subject's gain.
@@ -438,6 +441,24 @@ impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> 
                 Err(Refusal::WrongState)
             }
         }
+    }
+
+    /// 0xeecc34.
+    pub fn start_faces(&mut self, callback: StockCode, record_kind: u32) -> Status {
+        if self.search_state() != 0 {
+            self.ports.notify_geometry(callback, BUSY);
+            return Err(Refusal::WrongState);
+        }
+        let kind = match record_kind {
+            51 => 1,
+            52 => 2,
+            _ => 0,
+        };
+        if !self.ports.start_faces(kind, callback) {
+            self.ports.notify_geometry(callback, NOT_POSTED);
+            return Err(Refusal::PipelineRefused);
+        }
+        Ok(())
     }
 
     /// 0xeecd94.
