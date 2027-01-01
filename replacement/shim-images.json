@@ -1177,7 +1177,7 @@
         "xm1_stock_write_header",
         "xm1_stock_writer_clock"
       ],
-      "expected_sha256": "66a80ebd3bbf1d463fe10e6b82b793955a4366a60962629f15bd56f81bb3bd01"
+      "expected_sha256": "8cf97876f213b1585f0684363f9449b9b85c89d87e1c1e0896c99ba3c3556911"
     },
     {
       "id": "//replacement/movie_task:in-place-safe-from-cuts-image",
@@ -1237,7 +1237,7 @@
         "xm1_stock_write_header",
         "xm1_stock_writer_clock"
       ],
-      "expected_sha256": "dd4fb58938348d2d9ef46c248e9963d2f6c55b7ef636e1a87971e7c5027cb467"
+      "expected_sha256": "5429352764e88374bfaf415b26f811d53cd64a6a635922b71adf5449531f7684"
     },
     {
       "id": "//replacement/movie_machine:in-place-image",
