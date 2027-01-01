@@ -593,7 +593,7 @@ pub(crate) fn after_worker_return(lane: &Lane) {
                 return;
             }
             progress_put(display_progress::ATTACH_ORDINAL, ordinal + 1);
-            match transact_first(receipt, lane, ordinal) {
+            match transact_first(receipt, lane) {
                 Attach::Written { passed: true } => {
                     let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
                 }
@@ -703,9 +703,9 @@ fn progress_put(offset: u32, word: u32) {
     unsafe { core::ptr::write_volatile((ALIAS | (BASE + offset)) as *mut u32, word) }
 }
 
-/// Generation 2 from the seed. `ordinal` counts attach returns from 0.
+/// Generation 2 from the seed.
 #[cfg(file_service_journal_startup_probe)]
-fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
+fn transact_first(receipt: &Receipt, lane: &Lane) -> Attach {
     let Some(completion) = checkpoint() else { return Attach::Unwritten; };
     let expected = completion.volume;
     let found = AttachMark::take();
