@@ -59,6 +59,9 @@ mod exfat;
 #[cfg(card_erase)]
 #[path = "../../picture_erase/src/identity.rs"]
 pub mod identity;
+#[cfg(card_listing)]
+#[path = "../../picture_erase/src/listing.rs"]
+pub mod listing;
 #[cfg(card_erase)]
 #[path = "../../picture_erase/src/order.rs"]
 pub mod order;

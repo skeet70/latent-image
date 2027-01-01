@@ -127,3 +127,63 @@ impl Default for EraseOrder {
         Self::new()
     }
 }
+
+/// In [`EraseOrder::ask`]: list the folder in the identity's `folder`, or `DCIM` if that is zeros. After
+/// [`Answer::Identified`] the identity's `first` is the address of a [`Listing`] in the lent memory.
+pub const ASK_LIST: u32 = 5;
+
+pub const LISTING_BYTES: usize = 16;
+pub const LISTED_BYTES: usize = 24;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Listing {
+    pub cluster_bytes: u32,
+    pub clusters: u32,
+    pub free: u32,
+    /// Of the [`Listed`] behind it.
+    pub count: u32,
+}
+impl Listing {
+    pub fn to_bytes(self) -> [u8; LISTING_BYTES] {
+        words([self.cluster_bytes, self.clusters, self.free, self.count])
+    }
+    pub fn from_bytes(bytes: &[u8; LISTING_BYTES]) -> Self {
+        let word = |index| word(bytes, index);
+        Self { cluster_bytes: word(0), clusters: word(1), free: word(2), count: word(3) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Listed {
+    /// `DSCF0001.JPG`, zeros behind the end.
+    pub name: [u8; 12],
+    pub bytes: u32,
+    /// The date in the upper half, as FAT writes both.
+    pub written: u32,
+    pub folder: bool,
+}
+impl Listed {
+    pub fn to_bytes(self) -> [u8; LISTED_BYTES] {
+        let mut bytes = [0; LISTED_BYTES];
+        bytes[..12].copy_from_slice(&self.name);
+        bytes[12..].copy_from_slice(&words::<3, 12>([self.bytes, self.written, self.folder.into()]));
+        bytes
+    }
+    pub fn from_bytes(bytes: &[u8; LISTED_BYTES]) -> Self {
+        let mut name = [0; 12];
+        name.copy_from_slice(&bytes[..12]);
+        Self { name, bytes: word(bytes, 3), written: word(bytes, 4), folder: word(bytes, 5) != 0 }
+    }
+}
+
+fn words<const WORDS: usize, const BYTES: usize>(words: [u32; WORDS]) -> [u8; BYTES] {
+    let mut bytes = [0; BYTES];
+    for (to, word) in bytes.chunks_exact_mut(4).zip(words) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+fn word(bytes: &[u8], index: usize) -> u32 {
+    let at = index * 4;
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}

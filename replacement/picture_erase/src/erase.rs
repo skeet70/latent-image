@@ -105,7 +105,7 @@ pub struct Workspace {
     pub(crate) found: Found,
     other: Found,
     /// Where exFAT's entry sets are read.
-    entry: Entry,
+    pub(crate) entry: Entry,
     pub(crate) tables: TablePages,
     pub(crate) folders: OpenFolders,
     pub(crate) compared: Compared,
@@ -162,10 +162,10 @@ impl From<Space> for Answer {
     }
 }
 
-const DCIM: ShortName = ShortName(*b"DCIM       ");
+pub(crate) const DCIM: ShortName = ShortName(*b"DCIM       ");
 const BOOT_FILE: ShortName = ShortName(*b"FFBOOT  BIN");
 const READ_ONLY: u8 = 0x01;
-const HIDDEN: u8 = 0x02;
+pub(crate) const HIDDEN: u8 = 0x02;
 const SYSTEM: u8 = 0x04;
 const LABEL: u8 = 0x08;
 const LONG_ENTRIES: usize = 20;
@@ -247,11 +247,11 @@ fn find_short(io: &mut impl SectorIo, layout: &Layout, mut folder: Cursor, name:
     Ok(seen)
 }
 
-fn entries_of(folder: Extent) -> Cursor {
+pub(crate) fn entries_of(folder: Extent) -> Cursor {
     Cursor::folder(folder.first, FileSize(folder.bytes), !folder.chained)
 }
 
-fn folder(io: &mut impl SectorIo, layout: &Layout, parent: Cursor, name: ShortName, found: &mut Found, entry: &mut Entry) -> Result<Option<Extent>, Fault> {
+pub(crate) fn folder(io: &mut impl SectorIo, layout: &Layout, parent: Cursor, name: ShortName, found: &mut Found, entry: &mut Entry) -> Result<Option<Extent>, Fault> {
     if !find(io, layout, parent, name, found, entry)? {
         return Ok(None);
     }

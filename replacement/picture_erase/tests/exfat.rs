@@ -12,7 +12,9 @@ use xm1_picture_erase::filesystem_format::{FormatControl, Layout, SectorCount};
 use xm1_picture_erase::filesystem_mount::mount;
 use xm1_picture_erase::filesystem_permit::Insertions;
 use xm1_picture_erase::filesystem_writer::{PictureWriter, SaveError};
-use xm1_picture_erase::identity::{Conditions, PictureIdentity, PictureName, Supply};
+use xm1_picture_erase::identity::{Conditions, PictureIdentity, PictureName, ShortName, Supply};
+use xm1_picture_erase::listing::list;
+use xm1_picture_erase::order::{Listed, Listing, LISTED_BYTES, LISTING_BYTES};
 
 const GOOD: Conditions = Conditions { supply: Supply::Sufficient, file_open: false, write_protected: false };
 const TARGET: &str = "DSCF0002.JPG";
@@ -475,4 +477,16 @@ fn a_photo_saved_and_erased_leaves_the_table_and_the_bitmap_as_they_were() {
     assert_eq!(session.erase(&mut disk, &identity, DamagedChain::Refuse), Ok(Space::Returned));
     assert!(system(&disk) == before);
     assert_eq!(files(&disk).unwrap().len(), 4);
+}
+
+#[test]
+fn a_computer_gets_the_whole_sets_of_a_folder() {
+    let mut disk = card_with(0, &[item("DSCF0001.JPG", &[30, 31], true), Item { attributes: 0x22, ..item("DSCF0002.JPG", &[40], false) }, item("DSCF0003.RAF", &[33, 34, 35], false)]);
+    let mut session = Session::new(&mut disk);
+    let mut memory = vec![0; LISTING_BYTES + 4 * LISTED_BYTES];
+    list(&mut disk, &session.layout, Some(ShortName(*b"100_FUJI   ")), 9, &mut memory, &mut session.workspace).unwrap();
+    let (head, rest) = memory.split_first_chunk().unwrap();
+    let files: Vec<_> = rest.chunks_exact(LISTED_BYTES).take(Listing::from_bytes(head).count as usize).map(|bytes| Listed::from_bytes(bytes.try_into().unwrap())).map(|file| (file.name, file.bytes)).collect();
+    assert_eq!(files, [(*b"DSCF0001.JPG", 924), (*b"DSCF0003.RAF", 1436)]);
+    assert!(disk.writes.is_empty());
 }

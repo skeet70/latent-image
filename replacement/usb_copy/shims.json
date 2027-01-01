@@ -1,0 +1,70 @@
+{
+  "unit": "usb_copy",
+  "summary": "The owned USB with the memory readback and the copying of pictures. It takes the places of `usb_readback`, and stock's USB task runs its session.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "usb_copy-01",
+      "shim": "the changed places at 0x0061c8c4, 0x0073ae10, 0x00d7b2bc, 0x00d7b98c and 0x00ec812c",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock's USB driver, its two looks at the cable outside of it, and image 4's fault entries",
+      "owned": "no",
+      "removal": "stock's USB code leaves the image, and the data entry is owned and knows the copy loop",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/usb_copy/usb-copy.ld",
+          "requirement": "the changed places at 0x0061c8c4, 0x0073ae10, 0x00d7b2bc, 0x00d7b98c and 0x00ec812c. stock's USB driver, its two looks at the cable outside of it, and image 4's fault entries. stock's USB code leaves the image, and the data entry is owned and knows the copy loop"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "usb_copy-02",
+      "shim": "the dispatcher's call at 0x00d8124c",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock's USB task 36, its queue and its dispatcher at 0x00d80e98",
+      "owned": "no",
+      "removal": "the session has an owned task",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/usb_copy/usb-copy.ld",
+          "requirement": "the dispatcher's call at 0x00d8124c. stock's USB task 36, its queue and its dispatcher at 0x00d80e98. the session has an owned task"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "usb_copy-03",
+      "shim": "the stock addresses in `usb-copy.ld`",
+      "kind": "trampoline into retained stock",
+      "other_side": "the retained clock, interrupt, timer, delay, mask, cache, message and file services",
+      "owned": "no",
+      "removal": "the unit links the owned services directly",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/usb_copy/usb-copy.ld",
+          "requirement": "the stock addresses in `usb-copy.ld`. the retained clock, interrupt, timer, delay, mask, cache, message and file services. the unit links the owned services directly"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -35,8 +35,21 @@ unsafe extern "C" fn xm1_picture_erase(path: *const OpenPath, first: u32) -> u32
     let bytes = unsafe { &*path };
     let order = unsafe { &mut *addr_of_mut!(ORDER) };
     // SAFETY: the player writes the order before its request and does not touch it until the answer.
-    let ask = Ask::from_word(unsafe { read_volatile(&order.ask) });
+    let word = unsafe { read_volatile(&order.ask) };
+    let ask = Ask::from_word(word);
     order.ask = 0;
+    #[cfg(card_listing)]
+    if word == crate::order::ASK_LIST {
+        let answer = match volume_for(bytes) {
+            _ if picture_open() => Answer::FileOpen,
+            Ok(Some(volume)) => list(volume, order),
+            Ok(None) => Answer::Unsupported,
+            Err(_) => Answer::CardGone,
+        };
+        // SAFETY: as above. The answer is written last.
+        unsafe { write_volatile(&mut order.answer, answer as u32) };
+        return raw_of(answer) as u32;
+    }
     if picture_open() {
         if ask.is_some() {
             // SAFETY: as above.
@@ -124,6 +137,26 @@ fn carry_out(card: &mut CameraCard, volume: Volume, from: &ErasedFrom<'_>, name:
     store(free, load(free).wrapping_add(returned));
     drop_caches();
     answer
+}
+
+#[cfg(card_listing)]
+#[inline(never)]
+fn list(volume: Volume, order: &mut EraseOrder) -> Answer {
+    match may_write(volume) {
+        Ok(()) | Err(Raw::WriteProtected) => {}
+        Err(raw) => return refused(raw),
+    }
+    // SAFETY: Task 28.
+    let (_, mut card) = unsafe { parts(volume) };
+    let layout = match mounted(&mut card) {
+        Ok((_, layout)) => layout,
+        Err(raw) => return refused(raw),
+    };
+    let Some((workspace, memory)) = split(order.memory, order.memory_bytes) else { return Answer::Unsupported };
+    let within = Some(order.identity.folder).filter(|name| name[0] != 0).map(crate::identity::ShortName);
+    let listed = crate::listing::list(&mut card, &layout, within, load(volume.record() + FREE_CLUSTERS), memory, workspace);
+    order.identity.first = memory.as_ptr() as u32;
+    listed.map_or_else(|refusal| Failure::Refused(refusal).into(), |()| Answer::Identified)
 }
 
 #[inline(never)]

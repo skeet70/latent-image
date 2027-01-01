@@ -33,4 +33,5 @@ pub mod chain;
 pub mod erase;
 mod exfat;
 pub mod identity;
+pub mod listing;
 pub mod order;

@@ -2,6 +2,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["entries.S"])
+
 xm1_rust_staticlib(
     name = "usb-readback-rust",
     src = "src/lib.rs",

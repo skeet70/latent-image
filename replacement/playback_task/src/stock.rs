@@ -318,9 +318,12 @@ enum OwnCode {
     OutputCleared = 0x14e7,
     OutputDark = 0x14e8,
     Ordered = 0x14e9,
+    /// From the task that copies to a computer.
+    Borrow = 0x14ea,
+    Returned = 0x14eb,
 }
 
-const OWN_CODES: [OwnCode; 20] = [
+const OWN_CODES: [OwnCode; 22] = [
     OwnCode::Decoded,
     OwnCode::DecoderInputNeeded,
     OwnCode::DecoderLimit,
@@ -341,9 +344,17 @@ const OWN_CODES: [OwnCode; 20] = [
     OwnCode::OutputCleared,
     OwnCode::OutputDark,
     OwnCode::Ordered,
+    OwnCode::Borrow,
+    OwnCode::Returned,
 ];
 
 const PLAYBACK: u8 = 4;
+/// The task that copies to a computer, with `//replacement/usb_copy` in the image.
+const COPIER: u8 = 36;
+/// To queue 36: whether the memory is lent.
+const LENT: u16 = 0x34f1;
+/// To queue 36.
+const RECALLED: u16 = 0x34f2;
 /// From the owned interface to queue 4: number, command, argument.
 const COMMAND: u16 = 0x14e0;
 
@@ -370,6 +381,10 @@ static SECOND_ON_DISPLAY: AtomicBool = AtomicBool::new(false);
 
 static mut TASK: Task = Task::new();
 static mut SERVICES: Services = Services { path: [0; PATH_BYTES], kept: [0; PATH_BYTES], timer: Timer(0), choose: false, output: Output { row: 0, resolution: 0, fill: false }, files_listed: false, record: core::ptr::null_mut() };
+
+fn tell_copier(code: u16, word: u32) {
+    unsafe { player_send(COPIER.into(), &Header { code, sender: PLAYBACK, receiver: COPIER, bytes: 4, payload: (&raw const word) as u32 }) };
+}
 
 fn post(code: OwnCode, payload: [u32; 2]) {
     const NO_TASK: u8 = 0xff;
@@ -929,6 +944,14 @@ impl Port for Services {
         MEASURED as u32
     }
 
+    fn lend(&mut self, lent: bool) {
+        tell_copier(LENT, lent.into());
+    }
+
+    fn recall(&mut self) {
+        tell_copier(RECALLED, 0);
+    }
+
     #[inline(never)]
     fn publish(&mut self, state: &State) {
         const INTERFACE: u8 = 33;
@@ -1050,6 +1073,8 @@ impl Received {
                 OwnCode::FilesListed => Message::FilesListed,
                 OwnCode::OutputDark => Message::OutputDark,
                 OwnCode::Ordered => Message::Ordered,
+                OwnCode::Borrow => Message::Borrow,
+                OwnCode::Returned => Message::Returned,
                 OwnCode::OutputSettled => Message::OutputSettled,
                 OwnCode::OutputReady => Message::OutputReady,
                 OwnCode::Chosen => Message::Chosen(file_result(first, FileAnswer::Found).map(|_| ())),

@@ -55,6 +55,8 @@ struct Devices {
     pair: bool,
     orders: Vec<(u32, Ask)>,
     answer: Option<Answer>,
+    lent: Vec<bool>,
+    recalls: u32,
 }
 
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
@@ -200,6 +202,15 @@ impl Port for Devices {
 
     fn measure(&mut self, _: BusAddress, _: &MeasuredArea) -> u32 {
         0x468a_cc00
+    }
+
+    fn lend(&mut self, lent: bool) {
+        assert!(!lent || !self.file_open && !self.decoder && self.drawing.is_none(), "a device still uses the memory");
+        self.lent.push(lent);
+    }
+
+    fn recall(&mut self) {
+        self.recalls += 1;
     }
 
     fn publish(&mut self, state: &State) {
@@ -369,6 +380,8 @@ impl Camera {
             pair: false,
             orders: vec![],
             answer: None,
+            lent: vec![],
+            recalls: 0,
         };
         Self { task: Task::new(), port }
     }
@@ -1068,4 +1081,51 @@ fn stock_s_interface_takes_the_question_away() {
             assert_eq!(camera.port.files.len(), 25, "{message:?}");
         }
     }
+}
+
+#[test]
+fn a_computer_gets_the_memory_and_the_picture_comes_back() {
+    let mut camera = Camera::entered(7);
+    camera.port.notices.clear();
+    camera.message(Message::Borrow);
+    camera.settle();
+    assert_eq!(camera.port.lent, [true]);
+    let decoded = camera.port.decoded.len();
+    camera.message(SHOW(2));
+    camera.own(1, Command::Step(1));
+    camera.settle();
+    assert!(camera.failed(2));
+    assert_eq!(camera.port.decoded.len(), decoded, "the picture loads into lent memory");
+    camera.message(Message::Returned);
+    camera.settle();
+    assert_eq!(camera.port.decoded[decoded..].iter().map(|piece| piece.0).collect::<Vec<_>>(), [7, 7]);
+    camera.message(Message::Show(Tag(3), PANEL, View::Zoom(ZoomKey::Closer)));
+    camera.settle();
+    assert!(camera.done(3), "{:?}", camera.port.notices);
+}
+
+#[test]
+fn playback_is_left_only_when_the_computer_gave_the_memory_back() {
+    let mut camera = Camera::entered(7);
+    camera.message(Message::Borrow);
+    camera.settle();
+    camera.message(Message::Leave(Tag(9)));
+    camera.settle();
+    assert_eq!((camera.port.recalls, camera.done(9)), (1, false));
+    camera.message(Message::Returned);
+    camera.settle();
+    assert!(camera.done(9));
+    camera.message(Message::Borrow);
+    assert_eq!(camera.port.lent, [true, false]);
+}
+
+#[test]
+fn a_picture_that_loads_keeps_the_memory() {
+    let mut camera = Camera::new();
+    camera.choose(1);
+    camera.message(SHOW(1));
+    camera.message(Message::Borrow);
+    camera.settle();
+    assert_eq!(camera.port.lent, [false]);
+    assert!(camera.done(1));
 }

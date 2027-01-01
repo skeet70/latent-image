@@ -4424,7 +4424,15 @@ stagePlaybackTask = stageAtEntries "cold-playback-task-sd.json" [(0x12154b0, 0xe
 -- | Places our USB (`//replacement/usb_readback`): the word that image 4's abort entries jump through, stock's three questions
 -- about the cable and its reset of the controller, and its code in Root's old code.
 stageUsbReadback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageUsbReadback = stageAtEntries "cold-usb-readback-sd.json"
+stageUsbReadback = stageAtEntries "cold-usb-readback-sd.json" usbEntries
+
+-- | Places our USB with the copying of pictures (`//replacement/usb_copy`): the places of `stageUsbReadback`, and the call of
+-- the dispatcher in stock's USB task.
+stageUsbCopy :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageUsbCopy = stageAtEntries "cold-usb-copy-sd.json" ((0xd8124c, 0xebffff11) : usbEntries)
+
+usbEntries :: [(Word32, Word32)]
+usbEntries =
   [ (0x61c8c4, 0x40cac), (0x73ae10, 0xe92d4800), (0x73ae14, 0xe28db004), (0xd7b2bc, 0xe92d4878), (0xd7b98c, 0xe52db004), (0xd7b990, 0xe28db000), (0xec812c, 0xe5133efb) ]
 
 -- | Links over the given words of stock, each with its old value. The other words replace traps.
@@ -4883,6 +4891,7 @@ main = getArgs >>= \args -> case args of
     parentBoot parentSys
   ["cold-card-pictures", elfPath, parentBoot, parentSys, twinBoot] -> stageCardPictures elfPath parentBoot parentSys twinBoot
   ["cold-usb-readback", elfPath, parentBoot, parentSys, twinBoot] -> stageUsbReadback elfPath parentBoot parentSys twinBoot
+  ["cold-usb-copy", elfPath, parentBoot, parentSys, twinBoot] -> stageUsbCopy elfPath parentBoot parentSys twinBoot
   ["cold-playback-task", elfPath, parentBoot, parentSys, twinBoot] -> stagePlaybackTask elfPath parentBoot parentSys twinBoot
   ["cold-card-survey", elfPath, parentBoot, parentSys, twinBoot] -> stageCardSurvey elfPath parentBoot parentSys twinBoot
   ["card-reader-trial", elfPath, parentBoot, parentSys] -> do

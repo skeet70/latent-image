@@ -4426,6 +4426,14 @@
       "reason": "Not in a frozen image. For the fifth composition."
     },
     {
+      "id": "//replacement/usb_copy:usb-copy-image",
+      "units": [
+        "usb_copy"
+      ],
+      "contract": "replacement/usb_copy/usb-copy.ld",
+      "reason": "Not in a frozen image. For the image that copies pictures to a computer."
+    },
+    {
       "id": "//replacement/usb_readback:usb-readback-image",
       "units": [
         "usb_readback"

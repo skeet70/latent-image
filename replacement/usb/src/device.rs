@@ -779,6 +779,11 @@ impl<M: Memory> Device<M> {
         clear_bits(port, HOLD, HOLD_BULK);
     }
 
+    /// The length of a full bulk packet.
+    pub fn packet_bytes<P: Port>(&self, port: &mut P) -> usize {
+        speed(port).bulk_packet()
+    }
+
     /// The packet stays until `release_packet`.
     pub fn packet(&self) -> Option<&[u8]> {
         self.packet_bytes.map(|bytes| &self.packet[..bytes])

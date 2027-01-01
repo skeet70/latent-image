@@ -3,7 +3,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_te
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["src/%s.rs" % name for name in ["chain", "erase", "exfat", "identity", "order"]])
+exports_files(["src/%s.rs" % name for name in ["chain", "erase", "exfat", "identity", "listing", "order"]])
 
 _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name

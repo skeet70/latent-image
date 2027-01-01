@@ -93,6 +93,10 @@ pub enum Message {
     File(Result<FileAnswer, ReadFailure>),
     /// The card's worker has answered an order.
     Ordered,
+    /// The task that copies to a computer asks for the files' memory. It gets `lend`.
+    Borrow,
+    /// It has given the memory back.
+    Returned,
     Decoded(Start),
     DecoderInputNeeded(Start),
     DecoderLimit(Start),
@@ -278,6 +282,10 @@ pub trait Port {
     fn measure(&mut self, memory: BusAddress, area: &MeasuredArea) -> u32;
 
     fn zoom_marks(&mut self, marks: ZoomMarks);
+    /// Answers `Borrow`. `true`: the memory and the order record are the borrower's until `Returned`.
+    fn lend(&mut self, lent: bool);
+    /// Asks the borrower for `Returned`.
+    fn recall(&mut self);
     /// Shows the state to the owned interface and wakes it.
     fn publish(&mut self, state: &State);
     fn notify(&mut self, notice: Notice);
@@ -346,6 +354,9 @@ enum Visit {
     Choosing(Tag),
     Connecting(Tag),
     Leaving(Tag, Exit),
+    Lending { shown: bool },
+    /// `shown`: a picture or a page comes back afterwards.
+    Lent { shown: bool },
 }
 
 /// What the exit waits for.
@@ -464,7 +475,13 @@ impl Task {
 
     pub fn handle(&mut self, message: Message, port: &mut impl Port) {
         self.take(message, port);
-        if let Some(later) = self.later.take_if(|_| !self.erase.is_working()) {
+        if let (Visit::Lending { shown }, Seat::Free) = (self.visit, self.seat) {
+            let lent = self.later.is_none();
+            self.visit = if lent { Visit::Lent { shown } } else { Visit::Inside };
+            port.lend(lent);
+        }
+        let away = self.erase.is_working() || matches!(self.visit, Visit::Lending { .. } | Visit::Lent { .. });
+        if let Some(later) = self.later.take_if(|_| !away) {
             self.take(later, port);
         }
         self.state.erase = self.erase.progress;
@@ -556,6 +573,27 @@ impl Task {
                 self.refused = self.refused.saturating_add(1);
                 port.notify(Notice::CannotDisplay(tag));
             }
+            (Message::Borrow, Visit::Inside) if !self.erase.is_working() && self.owed.is_none() => {
+                let shown = self.seat == Seat::Ours;
+                self.visit = Visit::Lending { shown };
+                if shown {
+                    self.seat = Seat::Leaving;
+                    self.run(Event::Command(Command::Leave), port);
+                }
+            }
+            (Message::Borrow, _) => port.lend(false),
+            (Message::Returned, Visit::Lent { shown }) => {
+                self.visit = Visit::Inside;
+                if shown && self.later.is_none() {
+                    self.show_again(port);
+                }
+            }
+            (Message::Leave(_), Visit::Lending { .. } | Visit::Lent { .. }) => {
+                self.later = Some(message);
+                if let Visit::Lent { .. } = self.visit {
+                    port.recall();
+                }
+            }
             (Message::Leave(tag), Visit::Entering { .. } | Visit::Inside | Visit::Choosing(_) | Visit::Connecting(_)) => {
                 self.visit = Visit::Leaving(tag, Exit::Devices);
                 if self.seat == Seat::Ours {
@@ -611,6 +649,14 @@ impl Task {
         self.stock_shows = self.stock_shows.wrapping_add(1) & !OWN;
         self.picture = PictureId(self.stock_shows);
         self.run(Event::Command(Command::Show(self.picture)), port);
+    }
+
+    fn show_again(&mut self, port: &mut impl Port) {
+        self.sit(self.display, port);
+        match self.grid.take() {
+            Some(grid) => self.page(grid, self.state.place, port),
+            None => self.run(Event::Command(Command::Show(self.picture)), port),
+        }
     }
 
     fn page_for_stock(&mut self, tag: Tag, grid: Grid, display: Display, port: &mut impl Port) {

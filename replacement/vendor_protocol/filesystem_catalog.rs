@@ -276,7 +276,7 @@ pub(crate) enum Damaged<'a> {
     Refuse,
     Count(&'a mut u32),
 }
-fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
+pub(crate) fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
     if EXFAT && layout.kind==FatKind::ExFat {next_set(io,layout,cursor,damaged,entry)} else {read_entry(io,layout,cursor,entry)}
 }
 

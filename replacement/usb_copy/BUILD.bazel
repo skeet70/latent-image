@@ -1,0 +1,27 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+xm1_rust_staticlib(
+    name = "usb-copy-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_usb_copy",
+    data = ["src/link.rs", "//replacement/picture_erase:src/order.rs", "src/services.rs"],
+    rlib_deps = {"xm1_usb": "//replacement/usb:arm"},
+    rustc_flags = ["-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "usb-copy-image",
+    rust_staticlib = ":usb-copy-rust",
+    asm_srcs = ["hook.S", "//replacement/usb_readback:entries.S"],
+    entry = "xm1_usb_start",
+    link_script = "usb-copy.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json", "usb-copy.ld"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

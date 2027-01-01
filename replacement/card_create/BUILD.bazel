@@ -32,7 +32,7 @@ _FILE_CODE = [
 
 _ERASE_CODE = ["src/erase_stock.rs", "src/picture.rs", "src/clip_stock.rs", "src/picture_stock.rs", "src/stock.rs"] + _FILE_CODE + [
     "//replacement/vendor_protocol:filesystem_survey.rs",
-] + ["//replacement/picture_erase:src/%s.rs" % name for name in ["chain", "erase", "exfat", "identity", "order"]]
+] + ["//replacement/picture_erase:src/%s.rs" % name for name in ["chain", "erase", "exfat", "identity", "listing", "order"]]
 
 # The create with the owned writer below it for pictures on FAT cards.
 xm1_rust_staticlib(
@@ -163,6 +163,25 @@ xm1_rust_staticlib(
 xm1_rust_elf(
     name = "card-writer-exfat-erase-image",
     rust_staticlib = ":card-writer-exfat-erase-rust",
+    asm_srcs = ["entry-writer.S"],
+    entry = "xm1_picture_open",
+    link_script = "card-writer-exfat-erase.ld",
+    link_includes = ["card-writer-entries.ld", "card-writer-exfat-pieces.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+# The same, and it lists the folders for a computer that copies from the card.
+xm1_rust_staticlib(
+    name = "card-writer-listing-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_create",
+    data = _ERASE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_writer", "--cfg", "card_exfat", "--cfg", "card_erase", "--cfg", "card_listing"],
+)
+
+xm1_rust_elf(
+    name = "card-writer-listing-image",
+    rust_staticlib = ":card-writer-listing-rust",
     asm_srcs = ["entry-writer.S"],
     entry = "xm1_picture_open",
     link_script = "card-writer-exfat-erase.ld",

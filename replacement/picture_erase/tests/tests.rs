@@ -13,7 +13,8 @@ use xm1_picture_erase::filesystem_permit::{Compared, Insertions, Permit, Permitt
 use xm1_picture_erase::filesystem_catalog::FatTimestamp;
 use xm1_picture_erase::filesystem_writer::{PictureWriter, SaveError};
 use xm1_picture_erase::filesystem_mount::{mount, Mounted};
-use xm1_picture_erase::order::Answer;
+use xm1_picture_erase::listing::list;
+use xm1_picture_erase::order::{Answer, Listed, Listing, LISTED_BYTES, LISTING_BYTES};
 use xm1_picture_erase::identity::{Conditions, PictureIdentity, PictureName, ShortName, Supply};
 
 const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
@@ -972,4 +973,40 @@ fn a_list_starts_only_on_a_card_without_crossed_chains() {
         let layout = Session::new(&mut clean).mounted.layout;
         assert_eq!(uncrossed(&mut clean, &layout, &mut [0; 8], &mut Workspace::new()), Err(CardFault::Memory));
     }
+}
+
+fn listed(disk: &mut Disk, within: Option<&[u8; 11]>, room: usize) -> Result<(Listing, Vec<Listed>), Refusal> {
+    let mut session = Session::new(disk);
+    let mut memory = vec![0xee; LISTING_BYTES + room * LISTED_BYTES];
+    list(disk, &session.mounted.layout, within.map(|name| ShortName(*name)), 77, &mut memory, &mut session.workspace)?;
+    let (head, rest) = memory.split_first_chunk().unwrap();
+    let listing = Listing::from_bytes(head);
+    Ok((listing, rest.chunks_exact(LISTED_BYTES).take(listing.count as usize).map(|bytes| Listed::from_bytes(bytes.try_into().unwrap())).collect()))
+}
+
+#[test]
+fn a_computer_gets_every_picture_with_its_size_and_time() {
+    for kind in KINDS {
+        let mut disk = disk(kind, File { attributes: 0x21, ..picture(&TARGET, &[40, 41], 0x5822_4444) });
+        let before = disk.bytes.clone();
+        let (listing, folders) = listed(&mut disk, None, 1).unwrap();
+        assert_eq!((listing.clusters, listing.cluster_bytes, listing.free), (disk.clusters, disk.cluster_sectors * 512, 77));
+        assert_eq!(folders.iter().map(|entry| (entry.name, entry.folder)).collect::<Vec<_>>(), [(*b"100_FUJI\0\0\0\0", true)]);
+        let (_, files) = listed(&mut disk, Some(b"100_FUJI   "), 4).unwrap();
+        let wanted = [(*b"DSCF0001.JPG", 1948, 0x5822_1111), (*b"DSCF0002.JPG", 924, 0x5822_4444), (*b"DSCF0003.RAF", 1436, 0x5822_2222), (*b"DSCF0004.MOV", 412, 0x5822_3333)];
+        assert_eq!(files.iter().map(|file| (file.name, file.bytes, file.written)).collect::<Vec<_>>(), wanted);
+        assert!(files.iter().all(|file| !file.folder));
+        assert!(disk.bytes == before && disk.writes.is_empty());
+    }
+}
+
+#[test]
+fn a_list_that_is_not_whole_is_an_error() {
+    let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[40], 0));
+    assert_eq!(listed(&mut disk, Some(b"100_FUJI   "), 3), Err(Refusal::Memory));
+    assert_eq!(listed(&mut disk, Some(b"101_FUJI   "), 9), Err(Refusal::PictureChanged));
+    let mut session = Session::new(&mut disk);
+    disk.fault = Some(Fault::ReadError { sector: disk.data_start + (4 - 2) * disk.cluster_sectors });
+    let mut memory = [0; 400];
+    assert_eq!(list(&mut disk, &session.mounted.layout, Some(FOLDER), 0, &mut memory, &mut session.workspace), Err(Refusal::Read));
 }

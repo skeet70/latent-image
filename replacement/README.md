@@ -1111,14 +1111,14 @@ bazel-bin/replacement/hdmi/hdmi-image-compare-bin private-data/sessions/20261025
 
 ## USB
 
-`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. `replacement/usb_readback` links the readback.
+`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. `replacement/usb_readback` links the readback, `replacement/usb_copy` both.
 
 - `port.rs` has the controller's registers and the packet buffer, stock `0xd7ae94` to `0xd7d154`.
 - `descriptors.rs` has the two devices a computer may see: `04cb:ff80` release `5a01` with the memory readback alone, and the camera `04cb:02b6` release `5a02` with the readback beside it.
 - `control.rs` reads a request on the control endpoint, `readback.rs` the areas and the identity.
 - `device.rs` drives cable, bus, control endpoint and transfers. Every wait has a limit; stock waits for a channel to stop without one, `0xd7c13c`.
 - `ptp.rs` has the 13 picture transfer operations that read, and the delete, which it always refuses as stock does on a write-protected card (`0x200e`). Every other operation is refused as not supported, among them `0x100f`, which formats the card in stock.
-- `copy.rs` serves a session from the card: it lists `DCIM`, sends files from two buffers and gives the camera back at the end. `list.rs` and `thumbnail.rs` belong to it. It is in no image yet.
+- `copy.rs` serves a session from the card: it lists `DCIM`, sends files from two buffers and gives the camera back at the end. `list.rs` and `thumbnail.rs` belong to it.
 
 The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
 
@@ -1157,6 +1157,18 @@ TMPDIR=$PWD result/bin/run-xm1-usb-computer-vm -nographic
 
 ```sh
 devenv shell -- host-build build //replacement/usb_readback:all
+```
+
+### Copying from the image
+
+`replacement/usb_copy` takes the places of `usb_readback` and adds the session. A computer sees `04cb:02b6`. The stage step is `cold-usb-copy`, over an image with the owned player and `card-writer-listing-image`.
+
+- `src/lib.rs` has the two interrupts and the hook: the call of the dispatcher in stock's USB task, `0xd8124c`. Messages `0x34f0` to `0x34f7` of queue 36 are the session's, all others go on to stock.
+- `src/link.rs` has the session's side of the camera. It borrows the player's memory, `[0x45fc9c00, 0x46780c00)`, with `0x14ea` and gives it back with `0x14eb`. The player lends it only inside playback; elsewhere the computer gets "busy". An exit from playback ends the session first.
+- The card writer's worker lists the folders (`picture_erase/src/listing.rs`), and the file service opens and reads. A session has room for 20,000 files.
+
+```sh
+devenv shell -- host-build build //replacement/usb_copy:all
 ```
 
 ## Clock and power chip
