@@ -272,31 +272,20 @@ loaderCompare n k
   | otherwise = Cost (14 + 6 * k) (9 + 6 * k)
 
 loaderDivide, loaderDivideRemainder :: Word32 -> Word32 -> Cost
-loaderDivide n d = Cost (unsignedDivide n d) owned
-  where
-    k = countLeadingZeros d - countLeadingZeros n
-    owned
-      | d == 1 = 2
-      | n <= d = 8
-      | powerOfTwo d = 11
-      | otherwise = 16 + 16 * passes n (d `shiftL` k) (1 `shiftL` k)
+loaderDivide n d = Cost (unsignedDivide n d) 21
 loaderDivideRemainder n d = Cost 8 8 `plus` loaderDivide n d
 
 signedDivide :: Int32 -> Int32 -> Cost
 signedDivide n d = Cost 2 2 `plus` signedCore n d
 
 signedCore :: Int32 -> Int32 -> Cost
-signedCore n d
-  | b == 1 = Cost 7 7
-  | a <= b = Cost 12 12
-  | powerOfTwo b = Cost 27 16
-  | otherwise =
-      let (aligning, x, bit) = align a b
-          k = countLeadingZeros b - countLeadingZeros a
-       in Cost
-            (10 + aligning + 1 + 16 * passes a x bit + 3)
-            (10 + 7 + 16 * passes a (b `shiftL` k) (1 `shiftL` k) + 3)
+signedCore n d = Cost stock 25
   where
+    stock
+      | b == 1 = 7
+      | a <= b = 12
+      | powerOfTwo b = 27
+      | otherwise = let (aligning, x, bit) = align a b in 10 + aligning + 1 + 16 * passes a x bit + 3
     a = magnitude n
     b = magnitude d
     magnitude v = fromIntegral (abs (fromIntegral v :: Int)) :: Word32

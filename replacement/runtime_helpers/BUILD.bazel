@@ -8,11 +8,15 @@ _SRCS = {
         "src/decimal.rs",
         "src/divide.rs",
         "src/memory.rs",
+        "src/reciprocal.rs",
         "src/seeded.rs",
         "src/string.rs",
         "src/string16.rs",
     ],
-    "loader": ["src/seeded.rs"],
+    "loader": [
+        "src/reciprocal.rs",
+        "src/seeded.rs",
+    ],
 }
 
 # Each run spans whole stock extents, unused words filled with `udf`.
