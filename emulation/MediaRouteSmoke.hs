@@ -2134,6 +2134,9 @@ browse recorder bridge names = do
       pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
 -- | In seconds and in kernel ticks.
+browseFrames :: Int
+browseFrames = 60
+
 browsePause, pictureDelay :: Int
 browsePause = 5
 pictureDelay = 100
