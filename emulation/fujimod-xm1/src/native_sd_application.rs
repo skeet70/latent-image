@@ -20,6 +20,7 @@ const GREEN_PORT: (u64, u64) = (0xfff8_93c0, 0xfff8_9400);
 const GUARD_SHA256: &str = "508e0dbd1ca742e89ad282978486d56d4c0b92cbfdd142b5c311cd326d749b35";
 const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
 const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
+const RTB4_FFBOOT_SHA256: &str = "62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6";
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
     (0xac1848, "task43-entry"), (0xf01bc8, "task43-slot"), (0xf2f6ac, "root-cycle"),
@@ -168,7 +169,12 @@ impl Gate {
             ranges.sort_unstable_by_key(|range| range.start);
             if role != Role::InstallerComparison
                 || ranges.len() > 4
-                || ranges.iter().any(|range| range.end > input.ffboot_bytes.get() as u64 || range.end - range.start > 64)
+                || ranges.iter().any(|range| {
+                    range.end > input.ffboot_bytes.get() as u64
+                        || (range.end - range.start > 64
+                            && !(input.ffboot_sha256.0 == RTB4_FFBOOT_SHA256
+                                && range.start == 0x00ad_0000 && range.end == 0x00ad_1880))
+                })
                 || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
                 return Err("native SD application writes need disjoint bounded loaded-memory ranges".into());
             }

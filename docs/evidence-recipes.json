@@ -15622,9 +15622,9 @@
   },
   {
     "id": "E-XM1-ROOT-RTB4-HOST-150",
-    "claim": "The separate RTB4 Root104 image {{boot}} cold-boots in FujiMod. A {{windows}}-window USB pass decodes {{intents}} private intents and {{results}} sealed results, ending at {{stop}}; {{direct}} direct retained stock entries and {{returns}} continuations join in order with the decoded arguments and raw return words where defined. Both direct stock marker calls have private void handbacks, not proven stock effects. In the same guest, the shared stock trace count is {{cleanup_count}} at Root cleanup, a later core-0 store at instruction {{reset_instruction}} resets it from {{reset_before}} to {{reset_after}}, and core 1 replaces {{replaced_slots}} earlier stock marker operations in four observed slots. The shared count is {{finish_count}} at Finish; {{callbacks}} periodic callback entries occurred after cleanup. Modeled NAND and SD are unchanged.",
-    "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, whole-Root FFBOOT parent {{parent}}, staged RTB4 FFBOOT {{boot}}, {{bank_bytes}}-byte bounded bank and challenge {{challenge}}. The exact 61-window plan has SHA-256 749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034. The linked ARM controls include stock marker retention, refusal, clobber, synthetic reset and wrong-SP stops. The original cold run and later offline verdict use one guest; the physical write watch covers only the {{watch_coverage}}.",
-    "notes": "The post-Root reset and reuse are from one emulator run, not a reset within a reservation or a Body B observation. The four overwritten values are in shared stock slots, not the separately sealed private receipt. Periodic callback hits are entries, not completions. The six guard hashes and paired USB windows bind the attach read to the staged image but do not prove whole-lifetime receipt ownership, cleanup nonreturn or an IRQ/preemption bound. Device observation is selected emulator hooks, not electrical bus safety. BIG45 native actual-open attachment binding, independent release review, #187/#188/#190 and owner authorization remain open.",
+    "claim": "The separate RTB4 Root104 image {{boot}} cold-boots in FujiMod. A {{windows}}-window USB pass decodes {{intents}} private intents and {{results}} sealed results, ending at {{stop}}; {{direct}} direct retained stock entries and {{returns}} continuations join in order with the decoded arguments and raw return words where defined. Both direct stock marker calls have private void handbacks, not proven stock effects. In the same guest, the shared stock trace count is {{cleanup_count}} at Root cleanup, a later core-0 store at instruction {{reset_instruction}} resets it from {{reset_before}} to {{reset_after}}, and core 1 replaces {{replaced_slots}} earlier stock marker operations in four observed slots. The shared count is {{finish_count}} at Finish; {{callbacks}} periodic callback entries occurred after cleanup. A second cold guest of the same image watched the full physical private receipt from vector to Finish: {{private_stores}} classified four-byte core-0 writes in owned Root text, the last at instruction {{last_private_store}} before retained cleanup entry {{cleanup_entry}}. Replaying their before bytes from the zero vector image reproduces all 6,272 Finish bytes. Modeled NAND and SD are unchanged.",
+    "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, whole-Root FFBOOT parent {{parent}}, staged RTB4 FFBOOT {{boot}}, {{bank_bytes}}-byte bounded bank and challenge {{challenge}}. The exact 61-window plan has SHA-256 749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034. The linked ARM controls include stock marker retention, refusal, clobber, synthetic reset and wrong-SP stops. The original cold run and later offline verdict use one guest with a write watch covering only the {{watch_coverage}}. The later same-image cold run uses an FFBOOT-digest- and exact-range-bound 6,272-byte classified physical watch in Observe mode, with a shared 4,096-record limit. Wrong digest, neighboring full-size range and overlapping range each refuse at admission.",
+    "notes": "The post-Root reset and reuse are from the first emulator run, not a reset within a reservation or a Body B observation. The four overwritten values are in shared stock slots, not the separately sealed private receipt. Periodic callback hits are entries, not completions. The second run's observed PCs and core do not establish exclusive task or IRQ ownership; Observe-mode view decoding and the untested writer aliases are not a fail-closed all-writer proof. The final observed store and cleanup entry have separate instruction coordinates, not a proven cleanup return. The six guard hashes and paired USB windows bind the attach read to the staged image but do not prove post-Finish or silicon receipt lifetime. Device observation is selected emulator hooks, not electrical bus safety. BIG45 native actual-open attachment binding, independent release review, #187/#188/#190 and owner authorization remain open.",
     "label": "emulated",
     "status": "established",
     "topic": "root104-retained-stock-marker-rtb4-host",
@@ -15633,7 +15633,8 @@
       "replacement/root_task/rtb4.rs",
       "replacement/root_task/Rtb4Cases.hs",
       "replacement/root_task/Replacement/RootTask/Rtb4Receipt.hs",
-      "emulation/Xm1HaltReadE2E.hs"
+      "emulation/Xm1HaltReadE2E.hs",
+      "emulation/fujimod-xm1/src/native_sd_application.rs"
     ],
     "camera_state_change": "none",
     "artifacts": [
@@ -15655,7 +15656,13 @@
       "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json",
       "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/original-run.json",
       "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/offline-run.json",
-      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/artifacts.sha256"
+      "private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/artifacts.sha256",
+      "private-data/scratch/main/runs/20270101T210939Z-rtb4-watch-admission-controls/result/refusals.txt",
+      "private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/gate.json",
+      "private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/application.json",
+      "private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/sdk.sha256",
+      "private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/verdict.json",
+      "private-data/scratch/main/runs/20270101T211309Z-rtb4-full-receipt-store-replay/result/store-replay.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -15680,7 +15687,11 @@
       {"name":"reset_before","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["reset_before_count"],"expected":78},
       {"name":"reset_after","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["reset_after_count"],"expected":0},
       {"name":"replaced_slots","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["replaced_slots"],"expected":4},
-      {"name":"finish_count","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["finish_shared_count"],"expected":21}
+      {"name":"finish_count","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/reuse-facts.json","pointer":["finish_shared_count"],"expected":21},
+      {"name":"private_stores","path":"private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/verdict.json","pointer":["private_receipt_core0_text_stores"],"expected":2142},
+      {"name":"last_private_store","path":"private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/verdict.json","pointer":["last_private_store_instruction"],"expected":470658471},
+      {"name":"cleanup_entry","path":"private-data/scratch/main/runs/20270101T211002Z-rtb4-whole-receipt-writers/result/verdict.json","pointer":["retained_cleanup_entry_instruction"],"expected":470658478},
+      {"name":"replayed_finish","path":"private-data/scratch/main/runs/20270101T211309Z-rtb4-full-receipt-store-replay/result/store-replay.json","pointer":["finish_matches"],"expected":true}
     ]
   }
 ]
