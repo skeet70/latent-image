@@ -182,3 +182,22 @@ fn a_bank_is_given_back_even_when_its_notice_is_late() {
     let CodingStep::Done { done, .. } = coding.interrupt() else { panic!("the picture is ready") };
     assert_eq!(done, Some(Bank::First));
 }
+
+#[test]
+fn a_late_notice_for_the_bank_before_gives_back_none() {
+    let chip = Chip::default();
+    let (coder, ..) = code(&chip, 0, &stream(&FIRST));
+    chip.set(register::OFFSET, 0);
+    chip.set(register::BANKS, 1 << 5);
+    for (index, byte) in stream(&FIRST[2..]).into_iter().enumerate() {
+        chip.memory.borrow_mut().insert(0x3000 + index as u32, byte);
+    }
+    let coding = coder.code(Source([BusAddress(0); 3]));
+    chip.set(register::BITS_LOW, 8 * 54);
+    chip.set(register::BANKS, 1 << 5);
+    chip.set(register::NOTICES, 1 << 9);
+    let CodingStep::Busy(coding) = coding.interrupt() else { panic!("a bank is not a picture") };
+    chip.set(register::NOTICES, 1 << 12);
+    let CodingStep::Done { done, .. } = coding.interrupt() else { panic!("the picture is ready") };
+    assert_eq!(done, None);
+}

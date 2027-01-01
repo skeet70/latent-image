@@ -382,8 +382,9 @@ impl<P: Port> Coder<P> {
 impl<P: Port> Coding<P> {
     pub fn interrupt(mut self) -> CodingStep<P> {
         match take_notice(&mut self.coder.port) {
-            Some(Notice::BankDone(_)) => {
-                self.crossed = true;
+            Some(Notice::BankDone(bank)) => {
+                // A late one names the bank before, which has been given back.
+                self.crossed |= bank == self.bank;
                 CodingStep::Busy(self)
             }
             Some(Notice::Coded) => {
