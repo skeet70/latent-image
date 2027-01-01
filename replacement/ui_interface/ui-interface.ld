@@ -40,7 +40,7 @@ xm1_stock_program_shift = 0x9568d0;
 xm1_stock_menu_date = 0x954538;
 xm1_stock_menu_time = 0x95453c;
 xm1_stock_set_clock = 0xd46a1c;
-xm1_stock_clock = 0x6b199c;
+xm1_stock_clock = 0x69d328;
 xm1_stock_battery = 0x6a0bb0;
 xm1_stock_input_is_on = 0x6a0d00;
 
