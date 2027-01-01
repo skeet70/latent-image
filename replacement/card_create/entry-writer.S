@@ -55,17 +55,18 @@ picture_card_starts:
     b picture_card_start_rest
 .size picture_card_starts, .-picture_card_starts
 
-@ Stock's erase and format do not look at open files. They answer 42 while a picture is being written.
+@ Stock's erase and format do not look at open files.
 .macro held name, first:vararg
 .section .text.\name,"ax",%progbits
 .global \name
 .type \name,%function
 \name:
     push {r0, r1, r2, r3, r4, lr}
-    bl xm1_picture_is_open
+    bl xm1_picture_write_gate
     cmp r0, #0
+    mov r12, r0
     pop {r0, r1, r2, r3, r4, lr}
-    movne r0, #42
+    movne r0, r12
     bxne lr
     \first
     b \name\()_rest
@@ -83,6 +84,12 @@ picture_card_starts:
 picture_make_folder:
     movw r12, #:lower16:picture_folder_held
     movt r12, #:upper16:picture_folder_held
+    ldr r12, [r12]
+    cmp r12, #0
+    movne r0, #0x100
+    bxne lr
+    movw r12, #:lower16:picture_card_stop
+    movt r12, #:upper16:picture_card_stop
     ldr r12, [r12]
     cmp r12, #0
     movne r0, #0x100

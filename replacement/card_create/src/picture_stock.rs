@@ -303,7 +303,14 @@ unsafe fn time_at(text: *const u8) -> Stamp {
 unsafe extern "C" fn xm1_picture_open(path: *const OpenPath, mode: u32, index: u32, word: u32) -> u32 {
     // SAFETY: the service's copy of the path, which outlives the call.
     let bytes = unsafe { &*path };
-    if picture_open() && (creates(mode as u8) || (mode as u8).eq_ignore_ascii_case(&b'a')) {
+    let writing = creates(mode as u8) || (mode as u8).eq_ignore_ascii_case(&b'a');
+    if writing && writes_stopped() {
+        if let Some(picture) = Picture::of(bytes).filter(|picture| !picture.is_clip()) {
+            lost(picture.number(), Raw::CardNeedsCheck as u32);
+        }
+        return Raw::CardNeedsCheck as u32;
+    }
+    if writing && picture_open() {
         if let Some(picture) = Picture::of(bytes) {
             if picture.is_clip() {
                 return Raw::PictureOpen as u32;
@@ -399,6 +406,9 @@ fn make_folder(volume: Volume, name: &str) -> Result<(), Raw> {
 
 /// Afterwards the card holds all that stock had to write.
 fn may_write(volume: Volume) -> Result<(), Raw> {
+    if writes_stopped() {
+        return Err(Raw::CardNeedsCheck);
+    }
     if byte(volume.record() + FLAGS) & PROTECTED != 0 {
         return Err(Raw::WriteProtected);
     }
@@ -474,9 +484,19 @@ fn drop_caches() {
     bitmap_page::drop();
 }
 
-/// Asked by the entries of stock's erase and format, which then answer 3.
-#[export_name = "xm1_picture_is_open"]
-extern "C" fn picture_open() -> bool {
+fn writes_stopped() -> bool {
+    // SAFETY: Task 28.
+    unsafe { (*addr_of!(STOP)).stopped() }
+}
+
+#[no_mangle]
+extern "C" fn xm1_picture_write_gate() -> u32 {
+    if writes_stopped() { return Raw::CardNeedsCheck as u32; }
+    if picture_open() { return Raw::PictureOpen as u32; }
+    Raw::Done as u32
+}
+
+fn picture_open() -> bool {
     // SAFETY: Task 28.
     unsafe { (*addr_of!(WRITER)).is_open() }
 }
@@ -634,6 +654,9 @@ fn ours_free(path: &OpenPath) -> Option<u32> {
 
 #[inline(always)]
 fn check(volume: Volume, picture: Picture<'_>) -> Raw {
+    if writes_stopped() {
+        return Raw::CardNeedsCheck;
+    }
     // SAFETY: Task 28.
     let (writer, card) = unsafe { parts(volume) };
     if stock_writes() {

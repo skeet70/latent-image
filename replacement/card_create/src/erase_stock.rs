@@ -37,6 +37,13 @@ unsafe extern "C" fn xm1_picture_erase(path: *const OpenPath, first: u32) -> u32
     // SAFETY: the player writes the order before its request and does not touch it until the answer.
     let ask = Ask::from_word(unsafe { read_volatile(&order.ask) });
     order.ask = 0;
+    if writes_stopped() {
+        if ask.is_some() {
+            // SAFETY: as above.
+            unsafe { write_volatile(&mut order.answer, Answer::TableDamaged as u32) };
+        }
+        return Raw::CardNeedsCheck as u32;
+    }
     if picture_open() {
         if ask.is_some() {
             // SAFETY: as above.

@@ -17,7 +17,7 @@ mod clip;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveError {
-    /// A sector of this card reads neither as before nor as written. Nothing is written until the next start.
+    /// Further writes are refused after a failed metadata update.
     Stopped,
     Busy,
     NotOpen,
@@ -526,7 +526,11 @@ impl Work {
 
     fn publish(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, place: EntryLocation, record: &[u8; ENTRY]) -> Result<(), SaveError> {
         let page = &mut self.tail;
-        if card.read(place.sector, page).is_err() { return Err(SaveError::Read); }
+        if card.read(place.sector, page).is_err() {
+            let error = read_error(card, insertions);
+            if error == SaveError::Read { card.stop().set(Cause::Folder); }
+            return Err(error);
+        }
         page[usize::from(place.offset)..][..ENTRY].copy_from_slice(record);
         let mut permitted = Permitted::new(card, layout, Permit::Entry { at: place, record }, insertions, &mut self.compared);
         // What the sector holds afterwards decides.
@@ -536,9 +540,8 @@ impl Work {
         let _ = reported;
         match permitted.holds(page) {
             Holds::New => Ok(()),
-            Holds::NewUnconfirmed | Holds::Old => Err(SaveError::Write),
             Holds::Gone => Err(SaveError::CardChanged),
-            Holds::Other => {
+            Holds::NewUnconfirmed | Holds::Old | Holds::Other => {
                 card.stop().set(Cause::Folder);
                 Err(SaveError::Write)
             }

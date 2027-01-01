@@ -229,6 +229,40 @@ fn a_neighbour_damaged_in_a_table_or_the_folder_stops_the_card() {
 }
 
 #[test]
+fn a_failed_fat_publication_stops_the_mount_without_freeing_the_picture() {
+    let (start, layout) = card(CardKind::Fat32);
+    let data = picture(3 * SECTOR);
+    let name = "DSCF0102.JPG";
+    let next = "DSCF0103.JPG";
+    let mut healthy = start.clone();
+    let mut normal = Medium::new(&mut healthy, None);
+    save(&mut normal, layout, name, &data, SECTOR).unwrap();
+    let publication = normal.writes - 1;
+    let allocated = free_clusters(&start, &layout).len() - free_clusters(&healthy, &layout).len();
+
+    for (fault, published) in [(Fault::Refused, false), (Fault::Misreported, true)] {
+        let mut card = start.clone();
+        let mut io = Medium::new(&mut card, Some((publication, fault)));
+        assert_eq!(save(&mut io, layout, name, &data, SECTOR), Err(SaveError::Write));
+        let free = free_clusters(io.bytes, &layout).len();
+        assert_eq!(free_clusters(&start, &layout).len() - free, allocated);
+        assert_eq!(PictureWriter::new().check(&mut io, CARD, &layout, FOLDER, next), Err(SaveError::Stopped));
+        assert_eq!(save(&mut io, layout, next, &data, SECTOR), Err(SaveError::Stopped));
+        assert_eq!(free_clusters(io.bytes, &layout).len(), free);
+        assert!(found(&card, layout, next).is_none());
+        assert_eq!(
+            found(&card, layout, name).map(|entry| content(&card, layout, &entry)),
+            published.then(|| data.clone()),
+        );
+        let old = "DSCF0001.RAF";
+        assert_eq!(
+            content(&card, layout, &found(&card, layout, old).unwrap()),
+            content(&start, layout, &found(&start, layout, old).unwrap()),
+        );
+    }
+}
+
+#[test]
 fn a_picture_with_a_failed_write_gets_no_name() {
     for kind in KINDS {
         for fault in [Fault::Refused, Fault::Misreported] {
