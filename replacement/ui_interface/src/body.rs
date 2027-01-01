@@ -18,6 +18,13 @@ const STOCK_SCREEN: u32 = 0x015e_4b44;
 const TIMER: u32 = 0x0095_1530;
 /// A row of stock's input table.
 const LENS_PRESENT: u32 = 0x38;
+/// 0 while stock speaks with no lens.
+const LENS_WATCH: u32 = 0x96_aff4;
+
+fn has_lens() -> bool {
+    // The input alone stays on after the lens is taken off.
+    unsafe { xm1_stock_input_is_on(LENS_PRESENT) && stock::<u32>(LENS_WATCH) != 0 }
+}
 
 unsafe extern "C" {
     fn xm1_stock_property(property: u32, record: u32) -> u32;
@@ -109,7 +116,7 @@ impl Body for Xm1 {
         unsafe {
             LiveExposure {
                 shutter: stock(LIVE + 0xf4),
-                aperture: if xm1_stock_input_is_on(LENS_PRESENT) { stock(LIVE + 0x106) } else { 0 },
+                aperture: if has_lens() { stock(LIVE + 0x106) } else { 0 },
                 deviation: stock(LIVE + 0x108),
                 sensitivity: stock(LIVE + 0x168),
                 fixed_iso: stock(FIXED_ISO),
@@ -163,7 +170,7 @@ impl Body for Xm1 {
     fn fault(&self) -> Option<Fault> {
         let no_lens = || {
             let needs_one = self.property(shoot_without_lens::ID) == shoot_without_lens::OFF;
-            (needs_one && !unsafe { xm1_stock_input_is_on(LENS_PRESENT) }).then_some(Fault::NoLens)
+            (needs_one && !has_lens()).then_some(Fault::NoLens)
         };
         /// `picture_card_stop` of the card writer.
         const CARD_STOP: u32 = 0x00f2_57a0;
