@@ -224,7 +224,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
           windows <- either (usageError . ((v ++ ": ") ++)) pure (A.eitherDecode file >>= AT.parseEither planWindows)
           go s h out r o { optPlayPlan = Listed windows } rest
     go s h out r o ("--browse" : v : rest)
-      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait", "left-frames", "right-frames"]) names = go s h out r o { optBrowse = names } rest
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "play", "wait", "left-frames", "right-frames"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
     go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
