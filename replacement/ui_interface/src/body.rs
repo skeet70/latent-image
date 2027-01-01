@@ -75,7 +75,7 @@ impl Body for Xm1 {
         &mut self.panel
     }
     fn is_ready(&self) -> bool {
-        self.panel.is_ready()
+        application::receiving() && self.panel.is_ready()
     }
     fn stock_screen(&self) -> StockScreen {
         match unsafe { stock::<u16>(STOCK_SCREEN) } {

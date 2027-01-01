@@ -16,6 +16,11 @@ pub static EVENTS: Ring<32> = Ring::new();
 pub static REQUESTS: Ring<16> = Ring::new();
 
 static SCREENS: AtomicU32 = AtomicU32::new(0);
+static RECEIVING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn receiving() -> bool {
+    RECEIVING.load(Ordering::Acquire)
+}
 /// Changes stock did not allow and codes its table does not have, for the memory reader.
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 
@@ -281,6 +286,10 @@ impl Application {
 pub unsafe extern "C" fn xm1_ui_application_receive(request: *const ReceiveRequest) -> i32 {
     /// Any failure sends stock's loop round again.
     const TAKEN: i32 = -1;
+    if !RECEIVING.load(Ordering::Relaxed) {
+        RECEIVING.store(true, Ordering::Release);
+        wake_interface();
+    }
     let application = &mut *(&raw mut APPLICATION);
     let words = &*request;
     if !holds_keys() {

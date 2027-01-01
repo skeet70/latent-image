@@ -13,7 +13,7 @@ use core::ptr::read_volatile;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use body::Xm1;
 use input::InputEvent;
-use message::{Message, CHANGED, INTERFACE_TASK};
+use message::{wake_application, Message, CHANGED, INTERFACE_TASK};
 use ui_session::{Session, StockCode};
 
 const TICK_MS: u32 = 10;
@@ -31,10 +31,11 @@ unsafe extern "C" {
 struct Interface {
     body: Xm1,
     session: Session,
+    application_hook_installed: bool,
 }
 
 // SAFETY: only `INTERFACE` holds a body.
-static mut INTERFACE: Interface = Interface { body: unsafe { Xm1::new() }, session: Session::new() };
+static mut INTERFACE: Interface = Interface { body: unsafe { Xm1::new() }, session: Session::new(), application_hook_installed: false };
 
 impl Interface {
     #[inline(never)]
@@ -68,9 +69,12 @@ extern "C" fn xm1_ui_receive(queue: u32, message: *mut Message, _forever: u32) -
     // SAFETY: the interface task alone calls this.
     let interface = unsafe { &mut *(&raw mut INTERFACE) };
     // SAFETY: this task's own code lies in the place that is closed at the start, so the place is open.
-    unsafe {
-        xm1_ui_frame_step.store(xm1_ui_frame_entry as *mut (), Ordering::Release);
-        xm1_ui_application_step.store(application::xm1_ui_application_receive as *mut (), Ordering::Release);
+    unsafe { xm1_ui_frame_step.store(xm1_ui_frame_entry as *mut (), Ordering::Release) };
+    if !interface.application_hook_installed {
+        interface.application_hook_installed = true;
+        unsafe { xm1_ui_application_step.store(application::xm1_ui_application_receive as *mut (), Ordering::Release) };
+        // A receive that began before this store may still be waiting in stock.
+        wake_application();
     }
     loop {
         interface.step();
