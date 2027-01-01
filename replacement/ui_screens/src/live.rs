@@ -19,6 +19,8 @@ pub struct LiveExposure {
     pub fixed_iso: u32,
     /// `0x9568b8`: the film simulation in use.
     pub film: u32,
+    /// `0x9168dc`: the scene SR+ recognizes, by the code of the picture's development.
+    pub scene: u32,
     pub flash: Lever,
 }
 

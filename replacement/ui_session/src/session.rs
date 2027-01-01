@@ -234,8 +234,8 @@ fn stock_frame(settings: &Settings, stock: StockScreen) -> bool {
 /// AUTO and SR+ choose their exposure at the half press. Stock's record keeps the last one after it.
 fn metered(settings: Settings, stock: StockScreen) -> Settings {
     match settings.shooting {
-        Shooting::Automatic { program, iso_limit, .. } if stock != StockScreen::HalfPressed => Settings {
-            shooting: Shooting::Automatic { program, shutter: None, aperture: None, iso_limit },
+        Shooting::Automatic { program, iso_limit, scene, .. } if stock != StockScreen::HalfPressed => Settings {
+            shooting: Shooting::Automatic { program, shutter: None, aperture: None, iso_limit, scene },
             gain: Gain::automatic(None),
             ..settings
         },

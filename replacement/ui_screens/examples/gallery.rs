@@ -22,13 +22,13 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
     let unmetered = LiveView {
         not_kept: None,
         shutter: ShutterRelease::Free, marks: LiveMarks::Values, guidelines: Guidelines::ThreeByThree,
-        shooting: Shooting::Automatic { program: AutomaticProgram::SceneRecognition, shutter: None, aperture: None, iso_limit: None },
+        shooting: Shooting::Automatic { program: AutomaticProgram::SceneRecognition, shutter: None, aperture: None, iso_limit: None, scene: Some(RecognizedScene::SkyAndGreeneryPortrait) },
         gain: Gain::new(Sensitivity::Auto { picked: None }, DynamicRange::Auto).expect("an allowed range"),
         battery: Battery::Low,
         readiness: ready(Focus::Chosen),
     };
     let auto = LiveView {
-        shooting: Shooting::Automatic { program: AutomaticProgram::Auto, shutter: None, aperture: None, iso_limit: Some(iso("800")) },
+        shooting: Shooting::Automatic { program: AutomaticProgram::Auto, shutter: None, aperture: None, iso_limit: Some(iso("800")), scene: None },
         ..unmetered.clone()
     };
     let blocked = |fault| LiveView { readiness: Readiness::Blocked(fault), ..live.clone() };
@@ -66,7 +66,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ..settings
     };
     let automatic = Settings {
-        shooting: Shooting::Automatic { program: AutomaticProgram::Auto, shutter: Some(speed("1/125")), aperture: Aperture::named("F4.5"), iso_limit: Some(iso("800")) },
+        shooting: Shooting::Automatic { program: AutomaticProgram::Auto, shutter: Some(speed("1/125")), aperture: Aperture::named("F4.5"), iso_limit: Some(iso("800")), scene: None },
         gain: Gain::new(Sensitivity::Auto { picked: Some(iso("800")) }, DynamicRange::Auto).expect("an allowed range"),
         auto_iso: None,
         ..settings

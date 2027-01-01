@@ -47,7 +47,7 @@ xm1_stock_input_is_on = 0x6a0d00;
 MEMORY {
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12a0000, LENGTH = 0x20000
-  FACES (r) : ORIGIN = 0x12c8000, LENGTH = 0x18000
+  CONSTANTS (r) : ORIGIN = 0x12c8000, LENGTH = 0x18000
   STATE (rw) : ORIGIN = 0x12c0000, LENGTH = 0x8000
   /* The end of the queue unit's bank, open from the start. */
   HOOK (rwx) : ORIGIN = 0xb17ff0, LENGTH = 16
@@ -56,8 +56,10 @@ MEMORY {
 SECTIONS
 {
   .hook : { KEEP(*(.hook)) } > HOOK
-  .faces : { *(.rodata.*_GLYPHS*) *(.rodata.*_COVERAGE*) . = ALIGN(4); } > FACES
-  .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > CODE
+  /* The stage looks for no addresses in this one. */
+  .faces : { *(.rodata.*_GLYPHS*) *(.rodata.*_COVERAGE*) . = ALIGN(4); } > CONSTANTS
+  .constants : { *(.rodata*) . = ALIGN(4); } > CONSTANTS
+  .text : { *(.text*) . = ALIGN(4); } > CODE
   .data : { *(.data*) . = ALIGN(4); } > STATE
   .state (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(4); } > STATE
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

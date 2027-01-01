@@ -190,7 +190,7 @@ impl Body for Camera {
         self.clock
     }
     fn live(&self) -> LiveExposure {
-        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised }
+        LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 400, fixed_iso: 0, film: 0, scene: 0, flash: Lever::Raised }
     }
     fn bank(&self) -> Option<Bank> {
         self.bank

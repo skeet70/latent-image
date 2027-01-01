@@ -16,6 +16,7 @@ const DIAL: u32 = 0x0095_0424;
 const STOCK_SCREEN: u32 = 0x015e_4b44;
 /// The self-timer's seconds, which stock's application task counts down.
 const TIMER: u32 = 0x0095_1530;
+const SCENE: u32 = 0x0091_68dc;
 /// A row of stock's input table.
 const LENS_PRESENT: u32 = 0x38;
 /// 0 while stock speaks with no lens.
@@ -121,6 +122,7 @@ impl Body for Xm1 {
                 sensitivity: stock(LIVE + 0x168),
                 fixed_iso: stock(FIXED_ISO),
                 film: stock(FILM),
+                scene: stock(SCENE),
                 flash: if xm1_stock_input_is_on(FLASH_RAISED) { Lever::Raised } else { Lever::Lowered },
             }
         }

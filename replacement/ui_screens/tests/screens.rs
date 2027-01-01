@@ -295,7 +295,7 @@ impl Properties {
         }
     }
     fn read(&self, mode: ExposureMode) -> Result<Settings, Change> {
-        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400, fixed_iso: 0, film: 0, flash: Lever::Raised };
+        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400, fixed_iso: 0, film: 0, scene: 0, flash: Lever::Raised };
         Settings::read(mode, live, |property| self.0[&property.0])
     }
 }
@@ -334,10 +334,25 @@ fn the_flash_offers_the_modes_of_the_position_and_none_while_it_is_down() {
     assert_eq!(offered(ExposureMode::AperturePriority), editors(&[Forced, Slow, Rear]));
     assert_eq!(offered(ExposureMode::ShutterPriority), editors(&[Forced, Rear]));
     assert_eq!(offered(ExposureMode::Manual), editors(&[Forced, Rear]));
-    let down = LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso: 0, film: 0, flash: Lever::Lowered };
+    let down = LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso: 0, film: 0, scene: 0, flash: Lever::Lowered };
     let properties = Properties::new();
     let settings = Settings::read(ExposureMode::Program, down, |property| properties.0[&property.0]).expect("the defaults");
     assert_eq!(Editor::open(&settings, Tile::Flash), None);
+}
+
+/// The code of a night picture is left over in the word when the dial turns from SR+ to AUTO.
+#[test]
+fn only_sr_plus_names_the_scene_it_recognizes() {
+    let properties = Properties::new();
+    let scene = |program, code| {
+        let live = LiveExposure { shutter: 0, aperture: 0, deviation: 0, sensitivity: 0, fixed_iso: 2, film: 0, scene: code, flash: Lever::Lowered };
+        let settings = Settings::read_automatic(program, live, |property| properties.0.get(&property.0).copied().unwrap_or(StoredCode(0))).expect("the defaults");
+        let Shooting::Automatic { scene, .. } = settings.shooting else { panic!("an automatic program") };
+        scene
+    };
+    assert_eq!(scene(AutomaticProgram::SceneRecognition, 0x0d), Some(RecognizedScene::Night));
+    assert_eq!(scene(AutomaticProgram::SceneRecognition, 0), None, "it works as AUTO");
+    assert_eq!(scene(AutomaticProgram::Auto, 0x0d), None);
 }
 
 /// Stock at AUTO: 2 in the word while its screen showed AUTO 800, and a flash mode of its own.
@@ -346,7 +361,7 @@ fn the_automatic_programs_leave_the_focus_the_files_and_the_flash_to_choose() {
     let mut properties = Properties::new();
     properties.0.insert(0x1ef, StoredCode(1));
     properties.0.insert(0x209, StoredCode(0));
-    let live = LiveExposure { shutter: 400, aperture: 0, deviation: 0, sensitivity: 0, fixed_iso: 2, film: 0, flash: Lever::Raised };
+    let live = LiveExposure { shutter: 400, aperture: 0, deviation: 0, sensitivity: 0, fixed_iso: 2, film: 0, scene: 0, flash: Lever::Raised };
     let read = |program| Settings::read_automatic(program, live, |property| properties.0[&property.0]).expect("the defaults");
     let auto = read(AutomaticProgram::Auto);
     let Shooting::Automatic { iso_limit, .. } = auto.shooting else { panic!("an automatic program") };
@@ -362,7 +377,7 @@ fn the_automatic_programs_leave_the_focus_the_files_and_the_flash_to_choose() {
 #[test]
 fn the_iso_in_use_is_shown_where_stock_raised_it() {
     let properties = Properties::new();
-    let live = |fixed_iso| LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso, film: 0, flash: Lever::Lowered };
+    let live = |fixed_iso| LiveExposure { shutter: 6000, aperture: 560, deviation: 0, sensitivity: 0, fixed_iso, film: 0, scene: 0, flash: Lever::Lowered };
     for (word, name) in [(10, "200"), (13, "400"), (16, "800"), (25, "6400")] {
         let settings = Settings::read(ExposureMode::ShutterPriority, live(word), |property| properties.0[&property.0]).expect("the defaults");
         assert_eq!(settings.gain.sensitivity(), Sensitivity::Fixed(Iso::named(name).expect("a step")));
@@ -385,7 +400,7 @@ fn codes_this_version_leaves_out_are_replaced_until_the_settings_can_be_read() {
 /// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.
 #[test]
 fn stocks_live_words_read_as_its_screen_shows_them() {
-    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200, fixed_iso: 0, film: 0, flash: Lever::Raised };
+    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200, fixed_iso: 0, film: 0, scene: 0, flash: Lever::Raised };
     assert_eq!(live.shutter(), ShutterSpeed::named("1/60"));
     assert_eq!(live.aperture(), Aperture::named("F3.5"));
     assert_eq!(live.deviation(), Stops::from_thirds(-4));
@@ -398,7 +413,7 @@ fn stocks_live_words_read_as_its_screen_shows_them() {
 
 #[test]
 fn a_live_word_outside_the_steps_shows_no_value() {
-    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0, fixed_iso: 0, film: 0, flash: Lever::Raised };
+    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0, fixed_iso: 0, film: 0, scene: 0, flash: Lever::Raised };
     assert_eq!((live.shutter(), live.aperture(), live.deviation(), live.sensitivity()), (None, None, None, None));
 }
 

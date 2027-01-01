@@ -213,13 +213,13 @@ impl Line {
             Self::Clock => "DATE AND TIME",
             Self::Bank => "SETTINGS AT C",
             Self::Store => "SAVE SETTINGS",
-            Self::FocalLength => "ITS FOCAL LENGTH",
+            Self::FocalLength => "LENS FOCAL LENGTH",
             Self::Shift(Shifted::WhiteBalance) => "WHITE BALANCE SHIFT",
             Self::Shift(Shifted::Corner(corner)) => match corner {
-                Corner::TopLeft => "ITS COLOR, TOP LEFT",
-                Corner::TopRight => "ITS COLOR, TOP RIGHT",
-                Corner::BottomLeft => "ITS COLOR, BOTTOM LEFT",
-                Corner::BottomRight => "ITS COLOR, BOTTOM RIGHT",
+                Corner::TopLeft => "LENS COLOR, TOP LEFT",
+                Corner::TopRight => "LENS COLOR, TOP RIGHT",
+                Corner::BottomLeft => "LENS COLOR, BOTTOM LEFT",
+                Corner::BottomRight => "LENS COLOR, BOTTOM RIGHT",
             },
         }
     }
@@ -271,7 +271,7 @@ impl Row {
             Self::AdapterLens => ("LENS ON THE ADAPTER", Free, words! { adapter_lens:
                 LENS_1 "LENS 1", LENS_2 "LENS 2", LENS_3 "LENS 3", LENS_4 "LENS 4", LENS_5 "LENS 5", LENS_6 "LENS 6",
             }),
-            Self::Distortion => ("ITS DISTORTION", Free, {
+            Self::Distortion => ("LENS DISTORTION", Free, {
                 use table::adapter_lens_1_distortion::*;
                 const WORDS: Words = &[
                     (BARREL_STRONG, "BARREL, STRONG"), (BARREL_MEDIUM, "BARREL, MEDIUM"), (BARREL_WEAK, "BARREL, WEAK"), (OFF, "OFF"),
@@ -279,7 +279,7 @@ impl Row {
                 ];
                 (Source::PerLens(&DISTORTION), Values::Named(WORDS))
             }),
-            Self::DarkCorners => ("ITS CORNERS, DARKER OR BRIGHTER", Free, {
+            Self::DarkCorners => ("LENS CORNERS, DARKER OR BRIGHTER", Free, {
                 const WORDS: Words = &[
                     (StoredCode(10), "-5"), (StoredCode(9), "-4"), (StoredCode(8), "-3"), (StoredCode(7), "-2"), (StoredCode(6), "-1"), (StoredCode(5), "0"),
                     (StoredCode(4), "+1"), (StoredCode(3), "+2"), (StoredCode(2), "+3"), (StoredCode(1), "+4"), (StoredCode(0), "+5"),

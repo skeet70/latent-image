@@ -205,7 +205,7 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
             band(list, 0, 44);
             let mut end = list.text(at(20, 31), Align::Start, ITEM, TEXT, mode_letter(&view.shooting));
             // A state shows only when it is not the default.
-            let entry = match &view.shooting { Shooting::Custom { bank, .. } => bank.current_name().map(Label::from), _ => None };
+            let entry = match &view.shooting { Shooting::Custom { bank, .. } => bank.current_name().map(Label::from), Shooting::Automatic { scene, .. } => scene.map(|scene| scene.words().into()), _ => None };
             let film = (film != FilmSimulation::Provia).then(|| film.label());
             let range = match view.gain.range() {
                 _ if matches!(view.shooting, Shooting::Automatic { .. }) => None,

@@ -1,6 +1,7 @@
 use crate::adapter::AdapterLens;
 use crate::menu::Menu;
 use crate::playback::PlaybackScreen;
+use crate::scene::RecognizedScene;
 use crate::values::*;
 use settings_table::StoredCode;
 use ui_drawing::Short;
@@ -67,6 +68,8 @@ pub enum Shooting {
         aperture: Option<Aperture>,
         /// The highest ISO that AUTO picks. SR+ has none to show.
         iso_limit: Option<Iso>,
+        /// What SR+ recognizes.
+        scene: Option<RecognizedScene>,
     },
 }
 

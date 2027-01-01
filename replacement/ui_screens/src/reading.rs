@@ -2,6 +2,7 @@
 
 use crate::adapter::AdapterLens;
 use crate::live::LiveExposure;
+use crate::scene::RecognizedScene;
 use crate::state::*;
 use crate::stored::{offered, Change, Stored};
 use crate::values::*;
@@ -73,7 +74,10 @@ impl Settings {
         let read = Reader(get);
         let flash = Setting { id: PropertyId(match program { AutomaticProgram::Auto => 0x1ef, AutomaticProgram::SceneRecognition => 0x209 }), ..FlashMode::SETTING };
         Ok(Self {
-            shooting: Shooting::Automatic { program, shutter: live.shutter(), aperture: live.aperture(), iso_limit: live.auto_iso_limit() },
+            shooting: Shooting::Automatic {
+                program, shutter: live.shutter(), aperture: live.aperture(), iso_limit: live.auto_iso_limit(),
+                scene: RecognizedScene::from_code(live.scene).filter(|_| program == AutomaticProgram::SceneRecognition),
+            },
             gain: Gain::automatic(live.sensitivity()),
             auto_iso: None,
             white_balance: WhiteBalance::Auto,
