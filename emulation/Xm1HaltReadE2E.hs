@@ -8,16 +8,17 @@
 module Main (main) where
 
 import Control.Exception (SomeException, bracket, displayException, try)
-import Control.Monad (forM, replicateM, when)
+import Control.Monad (forM, forM_, replicateM)
 import Data.Bits ((.&.))
-import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
+import Data.Aeson (ToJSON (..), Value (..), encode, object, withObject, (.:), (.=))
+import Data.Aeson.Types (parseEither)
 import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isJust, listToMaybe)
 import Data.Word (Word32, Word64)
 import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
@@ -29,7 +30,7 @@ import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
   ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
   , emulatorIdleTicks, emulatorKey, emulatorPowerOff, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
-  , emulatorUsbApi, startEmulator, stopEmulator )
+  , emulatorBridgeCommand, emulatorUsbApi, startEmulator, stopEmulator )
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (readRoutePlanFileWithBytes)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
@@ -61,6 +62,8 @@ data NativeRoute = InstallerComparison | RootBoundaryDiagnostic | Rtb3Diagnostic
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
+data Rtb4PostRead = AttachedIdle | DetachedIdle
+
 data Options = Options
   { optNand, optReceipt, optFirmware, optRunDocument, optCard, optPlan :: Maybe FilePath
   , optSdBoot :: Maybe SdBoot
@@ -70,7 +73,7 @@ data Options = Options
   , optReads :: [(Word32, Int, String)]
   , optTraceReads :: [(Word32, Int)]
   , optSdk :: Maybe FilePath
-  , optRtb4PostReadIdle :: Bool
+  , optRtb4PostRead :: Maybe Rtb4PostRead
   }
 
 usage :: String
@@ -80,7 +83,8 @@ usage = unlines
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. Installer comparison accepts 11 or the pinned 18-window plan."
   , "Root boundary, RTB3/RTB4, application startup, Task60 and C1 require their exact 11-, 61-, five-, 13- and 22-window plans."
-  , "--rtb4-post-read-idle runs one emulated second after a successful RTB4 USB read and before Finish, recording idle replies in post-read-idle.json."
+  , "--rtb4-post-read-idle or --rtb4-post-read-detach runs one emulated second after RTB4 USB readback, respectively"
+  , "still attached or with USB detached. Idle replies go in post-read-idle.json; the detach reply goes in post-read-detach.json."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -93,11 +97,11 @@ usage = unlines
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing False)
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing Nothing)
   where
-    go o@Options { optRtb4PostReadIdle = True } [] = case optSdBoot o of
+    go o@Options { optRtb4PostRead = Just _ } [] = case optSdBoot o of
       Just (NativeGate Rtb4Diagnostic _) -> Right o
-      _ -> Left "--rtb4-post-read-idle requires --native-root-rtb4-gate"
+      _ -> Left "RTB4 post-read observation requires --native-root-rtb4-gate"
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
     go o ("--receipt-output" : v : rest) = go o { optReceipt = Just v } rest
@@ -114,7 +118,10 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
     go o ("--fujimod-sdk" : v : rest) = go o { optSdk = Just v } rest
-    go o ("--rtb4-post-read-idle" : rest) = go o { optRtb4PostReadIdle = True } rest
+    go o@Options { optRtb4PostRead = Nothing } ("--rtb4-post-read-idle" : rest) =
+      go o { optRtb4PostRead = Just AttachedIdle } rest
+    go o@Options { optRtb4PostRead = Nothing } ("--rtb4-post-read-detach" : rest) =
+      go o { optRtb4PostRead = Just DetachedIdle } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
     go o ("--trace" : v : rest)
       | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
@@ -340,7 +347,7 @@ run options = do
                               , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
                      | hit <- hits, traceSite hit == "heap-extend" ]
         readDirectory = receipt </> "read-ram"
-    readResult <- if optRtb4PostReadIdle options then readPlan readDirectory else attempt (readPlan readDirectory)
+    readResult <- if isJust (optRtb4PostRead options) then readPlan readDirectory else attempt (readPlan readDirectory)
     putStrLn ("read-ram: " ++ show (encode readResult))
     duringRead <- if null (optTraces options) || null windows then pure Null else attempt sitesSince
     let record = object
@@ -351,7 +358,14 @@ run options = do
           , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult
           , "traced_during_read" .= duringRead ]
     BL.writeFile (receipt </> "result.json") (encode record)
-    when (optRtb4PostReadIdle options) $ do
+    forM_ (optRtb4PostRead options) $ \postRead -> do
+      case postRead of
+        AttachedIdle -> pure ()
+        DetachedIdle -> do
+          detached <- emulatorBridgeCommand emulator (object ["command" .= String "cable", "connected" .= False])
+          connected <- either (ioError . userError) pure (parseEither (withObject "cable reply" (.: "usb_connected")) detached)
+          require (not connected) "emulator did not detach USB after RTB4 readback"
+          BL.writeFile (receipt </> "post-read-detach.json") (encode detached)
       idle <- replicateM 100 (idleQuantum emulator)
       BL.writeFile (receipt </> "post-read-idle.json") (encode idle)
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
