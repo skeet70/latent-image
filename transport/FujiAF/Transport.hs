@@ -372,7 +372,7 @@ dispatchTimed s packet ms = do
   where record result count bytes = note s "native-outcome" (nativeOutcomeFor packet result count bytes)
 
 -- A bulk IN above transferCeilingBytes is a read-bulk chunk, which calls
--- dispatchTransfer directly, as an owned-firmware read is; through here both are
+-- dispatchTimed directly, as an owned-firmware read is; through here both are
 -- refused before the provider.
 txWithin :: Int -> Session -> P.Transfer -> Int -> IO [Word8]
 txWithin budget s packet count = do
