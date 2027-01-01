@@ -53,6 +53,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO, lever: Lever::Raised } },
         film: FilmSimulation::Provia,
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
+        adapter: AdapterLens::Five,
     };
     let card = CardStatus::Frames(FramesLeft(412));
     let control = |settings, focus| Screen::Control(ControlScreen::new(settings, card, Battery::Full, None, focus).expect("a tile of the dial position"));
@@ -113,7 +114,10 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
         ("menu-image-end", menu(&settings, MenuFocus::Line(Line::Setting(Row::DateStamp)))),
         ("menu-camera", menu(&settings, MenuFocus::Line(Line::Clock))),
         ("menu-bank-name", menu(&settings, MenuFocus::BankName(BankSlot::new(1).expect("a place"), EntryName::new("STREET B&W"), NamePlace::default().along(4)))),
-        ("menu-white-balance-shift", menu(&settings, MenuFocus::Shift(WhiteBalanceShift::default().moved(3, -2)))),
+        ("menu-lens", menu(&settings, MenuFocus::Line(Line::Setting(Row::Distortion)))),
+        ("menu-lens-length", menu(&settings, MenuFocus::FocalLength(FocalLength::new(58)))),
+        ("menu-lens-corner", menu(&settings, MenuFocus::Shift(Shifted::Corner(Corner::TopRight), ColorShift::default().moved(-4, 5)))),
+        ("menu-white-balance-shift", menu(&settings, MenuFocus::Shift(Shifted::WhiteBalance, ColorShift::default().moved(3, -2)))),
         ("menu-keep-settings", menu(&settings, MenuFocus::KeepSettings(false))),
         ("menu-bank", menu(&settings, MenuFocus::Bank(BankSlot::new(1).expect("a place")))),
         ("menu-bank-replace", menu(&settings, MenuFocus::BankAction(BankSlot::new(1).expect("a place"), BankAction::Save))),

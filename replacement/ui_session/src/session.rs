@@ -201,12 +201,13 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command, measurem
         Command::KeepSettings => Some(Request::KeepSettings),
         Command::Magnify => Some(Request::PushSubDial),
         Command::SetClock(time) => Some(Request::SetClock(time)),
-        Command::SetShift(shift) => {
-            for change in shift.changes(settings.white_balance) {
+        Command::SetShift(of, shift) => {
+            for change in shift.changes(of, settings) {
                 body.request(Request::Commit(change));
             }
             None
         }
+        Command::SetFocalLength(length) => settings.adapter.set_length(length).map(Request::Commit),
         Command::OpenPlayback => Some(Request::OpenPlayback),
         Command::OpenMenu => Some(Request::OpenMenu),
     };

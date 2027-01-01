@@ -3,7 +3,8 @@
 use crate::state::{AutomaticProgram, Bank, BankAction, BankSlot, Settings, Shooting, Store};
 use crate::values::{Aspect, Choice, ImageFormat, ImageSize, Stops};
 use crate::entry_name::{EntryName, NamePlace};
-use crate::shift::WhiteBalanceShift;
+use crate::adapter::{Corner, FocalLength, LensLength, DISTORTION, ILLUMINATION};
+use crate::shift::{ColorShift, Shifted};
 use crate::stored::{Change, Stored};
 use settings_table::{self as table, PropertyId, StoredCode};
 use ui_drawing::{Label, Short};
@@ -30,8 +31,9 @@ pub enum Line {
     Bank,
     /// Whether the card keeps the settings.
     Store,
-    /// The shift of the white balance in use.
-    Shift,
+    /// For the lens on the adapter.
+    FocalLength,
+    Shift(Shifted),
 }
 
 /// A setting with a list of values.
@@ -64,6 +66,8 @@ pub enum Row {
     SaveOriginal,
     ShootWithoutLens,
     AdapterLens,
+    Distortion,
+    DarkCorners,
     Guidelines,
     Sunlight,
     AutoPowerOff,
@@ -77,6 +81,7 @@ pub enum RowLocked {
     RawOnly,
     /// No place keeps the bank.
     NoBank,
+    FixedLength,
 }
 
 /// How AUTO and SR+ treat a setting, from stock's table `0x79944c`.
@@ -96,16 +101,22 @@ enum Values {
     Stops,
 }
 
+enum Source {
+    One(PropertyId),
+    /// Each lens on the adapter has its own.
+    PerLens(&'static [PropertyId; 6]),
+}
+
 struct Specification {
     name: &'static str,
-    property: PropertyId,
+    property: Source,
     values: Values,
     automatic: Automatic,
 }
 
 macro_rules! words {
     ($setting:ident: $($code:ident $word:literal),+ $(,)?) => {
-        (table::$setting::ID, Values::Named(&[$((table::$setting::$code, $word)),+]))
+        (Source::One(table::$setting::ID), Values::Named(&[$((table::$setting::$code, $word)),+]))
     };
 }
 
@@ -147,14 +158,18 @@ impl Group {
             ],
             Self::Image => &[
                 Setting(Row::ImageSize), Setting(Row::AspectRatio), Setting(Row::Color), Setting(Row::Sharpness), Setting(Row::Highlights),
-                Setting(Row::Shadows), Setting(Row::NoiseReduction), Line::Shift,
+                Setting(Row::Shadows), Setting(Row::NoiseReduction), Line::Shift(Shifted::WhiteBalance),
             ],
             Self::Drive => &[
                 Setting(Row::SelfTimer), Setting(Row::ExposureBracket), Setting(Row::IsoBracket), Setting(Row::FilmBracket1),
                 Setting(Row::FilmBracket2), Setting(Row::FilmBracket3),
             ],
             Self::Flash => &[Setting(Row::FlashStrength), Setting(Row::RedEye), Setting(Row::SaveOriginal)],
-            Self::Lens => &[Setting(Row::ShootWithoutLens), Setting(Row::AdapterLens)],
+            Self::Lens => &[
+                Setting(Row::ShootWithoutLens), Setting(Row::AdapterLens), Line::FocalLength, Setting(Row::Distortion), Setting(Row::DarkCorners),
+                Line::Shift(Shifted::Corner(Corner::TopLeft)), Line::Shift(Shifted::Corner(Corner::TopRight)),
+                Line::Shift(Shifted::Corner(Corner::BottomLeft)), Line::Shift(Shifted::Corner(Corner::BottomRight)),
+            ],
             Self::Display => &[Setting(Row::Guidelines), Setting(Row::Sunlight)],
             Self::Camera => &[Line::Clock, Line::Bank, Line::Store, Setting(Row::AutoPowerOff), Setting(Row::DateStamp)],
         }
@@ -177,7 +192,7 @@ impl Line {
     pub fn locked(self, settings: &Settings) -> Option<RowLocked> {
         match (self, settings.shooting) {
             (Self::Setting(row), _) => row.locked(settings),
-            (Self::Shift, Shooting::Automatic { program, .. }) => Some(RowLocked::Automatic(program)),
+            (Self::Shift(Shifted::WhiteBalance), Shooting::Automatic { program, .. }) => Some(RowLocked::Automatic(program)),
             _ => None,
         }
     }
@@ -198,7 +213,14 @@ impl Line {
             Self::Clock => "DATE AND TIME",
             Self::Bank => "SETTINGS AT C",
             Self::Store => "SAVE SETTINGS",
-            Self::Shift => "WHITE BALANCE SHIFT",
+            Self::FocalLength => "ITS FOCAL LENGTH",
+            Self::Shift(Shifted::WhiteBalance) => "WHITE BALANCE SHIFT",
+            Self::Shift(Shifted::Corner(corner)) => match corner {
+                Corner::TopLeft => "ITS COLOR, TOP LEFT",
+                Corner::TopRight => "ITS COLOR, TOP RIGHT",
+                Corner::BottomLeft => "ITS COLOR, BOTTOM LEFT",
+                Corner::BottomRight => "ITS COLOR, BOTTOM RIGHT",
+            },
         }
     }
 }
@@ -242,12 +264,27 @@ impl Row {
             Self::FilmBracket3 => ("FILM BRACKET, 3RD PICTURE", Never, words! { film_bracket_3:
                 PROVIA "PROVIA", VELVIA "VELVIA", ASTIA "ASTIA", MONOCHROME "B&W", SEPIA "SEPIA",
             }),
-            Self::FlashStrength => ("FLASH STRENGTH", Never, (table::flash_compensation::ID, Values::Stops)),
+            Self::FlashStrength => ("FLASH STRENGTH", Never, (Source::One(table::flash_compensation::ID), Values::Stops)),
             Self::RedEye => ("RED EYE REMOVAL", Free, words! { red_eye_removal: OFF "OFF", ON "ON" }),
             Self::SaveOriginal => ("ALSO SAVE WITH RED EYES", Free, words! { save_original_image: OFF "OFF", ON "ON" }),
             Self::ShootWithoutLens => ("SHOOT WITHOUT LENS", Free, words! { shoot_without_lens: OFF "OFF", ON "ON" }),
             Self::AdapterLens => ("LENS ON THE ADAPTER", Free, words! { adapter_lens:
                 LENS_1 "LENS 1", LENS_2 "LENS 2", LENS_3 "LENS 3", LENS_4 "LENS 4", LENS_5 "LENS 5", LENS_6 "LENS 6",
+            }),
+            Self::Distortion => ("ITS DISTORTION", Free, {
+                use table::adapter_lens_1_distortion::*;
+                const WORDS: Words = &[
+                    (BARREL_STRONG, "BARREL, STRONG"), (BARREL_MEDIUM, "BARREL, MEDIUM"), (BARREL_WEAK, "BARREL, WEAK"), (OFF, "OFF"),
+                    (PINCUSHION_WEAK, "PINCUSHION, WEAK"), (PINCUSHION_MEDIUM, "PINCUSHION, MEDIUM"), (PINCUSHION_STRONG, "PINCUSHION, STRONG"),
+                ];
+                (Source::PerLens(&DISTORTION), Values::Named(WORDS))
+            }),
+            Self::DarkCorners => ("ITS CORNERS, DARKER OR BRIGHTER", Free, {
+                const WORDS: Words = &[
+                    (StoredCode(10), "-5"), (StoredCode(9), "-4"), (StoredCode(8), "-3"), (StoredCode(7), "-2"), (StoredCode(6), "-1"), (StoredCode(5), "0"),
+                    (StoredCode(4), "+1"), (StoredCode(3), "+2"), (StoredCode(2), "+3"), (StoredCode(1), "+4"), (StoredCode(0), "+5"),
+                ];
+                (Source::PerLens(&ILLUMINATION), Values::Named(WORDS))
             }),
             Self::Guidelines => ("GUIDELINES", Free, words! { framing_guideline: GRID_9 "3 x 3", GRID_24 "6 x 4", HD_FRAMING "HD FRAME" }),
             Self::Sunlight => ("SUNLIGHT MODE", Free, words! { sunlight_mode: OFF "OFF", ON "ON" }),
@@ -256,8 +293,11 @@ impl Row {
         Specification { name, property, values, automatic }
     }
 
-    pub const fn property(self) -> PropertyId {
-        self.specification().property
+    pub const fn property(self, settings: &Settings) -> PropertyId {
+        match self.specification().property {
+            Source::One(property) => property,
+            Source::PerLens(properties) => properties[settings.adapter as usize],
+        }
     }
 
     pub(crate) fn choices(self) -> impl Iterator<Item = (StoredCode, Label)> + Clone {
@@ -298,7 +338,7 @@ impl Row {
         match self {
             Self::ImageSize => shape(|_, aspect, code| Some((ImageSize::from_code(code)?, aspect))),
             Self::AspectRatio => shape(|size, _, code| Some((size, Aspect::from_code(code)?))),
-            _ => self.word(code).map(|_| RowChange::Property(Change { property: self.property(), code })),
+            _ => self.word(code).map(|_| RowChange::Property(Change { property: self.property(settings), code })),
         }
     }
 }
@@ -386,8 +426,9 @@ pub enum MenuFocus {
     BankName(BankSlot, EntryName, NamePlace),
     /// The question whether this card is to keep the settings, and the answer in focus.
     KeepSettings(bool),
+    FocalLength(FocalLength),
     /// The shift it would set.
-    Shift(WhiteBalanceShift),
+    Shift(Shifted, ColorShift),
 }
 
 /// The menu with the values of the open group.
@@ -406,20 +447,25 @@ pub(crate) struct LineState {
 }
 
 impl Menu {
-    const MOST_LINES: usize = 8;
+    const MOST_LINES: usize = 9;
 
     pub fn read(focus: MenuFocus, settings: &Settings, clock: Option<DateTime>, bank: Option<Bank>, store: Store, get: impl Fn(PropertyId) -> StoredCode) -> Self {
         let lines = match focus {
-            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) | MenuFocus::BankName(..) | MenuFocus::Shift(_) => &[],
+            MenuFocus::Group(_) | MenuFocus::Clock(..) | MenuFocus::Bank(_) | MenuFocus::BankAction(..) | MenuFocus::BankName(..) | MenuFocus::Shift(..)
+            | MenuFocus::FocalLength(_) => &[],
             MenuFocus::Line(line) => line.group().lines(),
             MenuFocus::KeepSettings(_) => Line::Store.group().lines(),
             MenuFocus::Editing(row, _) => Line::Setting(row).group().lines(),
         };
         let state = |line: Line| match line {
-            Line::Setting(row) => LineState { line, value: row.word(get(row.property())), locked: row.locked(settings) },
+            Line::Setting(row) => LineState { line, value: row.word(get(row.property(settings))), locked: row.locked(settings) },
             Line::Store => LineState { line, value: Some(store.words().into()), locked: None },
             Line::Clock => LineState { line, value: clock.map(date), locked: None },
-            Line::Shift => LineState { line, value: Some(WhiteBalanceShift::read(settings.white_balance, &get).words()), locked: line.locked(settings) },
+            Line::Shift(of) => LineState { line, value: Some(ColorShift::read(of, settings, &get).words()), locked: line.locked(settings) },
+            Line::FocalLength => match settings.adapter.length(&get) {
+                LensLength::Fixed(length) => LineState { line, value: Some(length.words()), locked: Some(RowLocked::FixedLength) },
+                LensLength::Chosen(length) => LineState { line, value: Some(length.words()), locked: None },
+            },
             Line::Bank => LineState {
                 line,
                 value: bank.and_then(|bank| bank.current_name()).map(Label::from),

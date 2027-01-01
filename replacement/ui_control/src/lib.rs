@@ -14,10 +14,13 @@ pub use shutter::{ShutterCommands, ShutterPath, ShutterRelay};
 use hold::{has_hold, Holding};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
-use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, WhiteBalanceShift, EntryName, NamePlace};
+use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, ColorShift, Shifted, FocalLength, LensLength, EntryName, NamePlace};
 
 /// How long after start an unknown dial position is waited for before the notice.
 pub const DIAL_TICKS: u32 = 100;
+
+/// The coarse step of a focal length, in millimeters.
+const TENS: i16 = 10;
 
 /// What the interface asks the rest of the camera for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,8 +37,9 @@ pub enum Command {
     /// A row of the menu and its new code.
     Set(Row, StoredCode),
     SetClock(DateTime),
-    /// For the white balance in use.
-    SetShift(WhiteBalanceShift),
+    SetShift(Shifted, ColorShift),
+    /// For the lens on the adapter.
+    SetFocalLength(FocalLength),
     /// Another action than a save.
     ChangeBank(BankSlot, BankAction),
     SaveEntry(BankSlot, EntryName),
@@ -296,7 +300,7 @@ impl Controller {
                 None
             }
             (Place::Menu(MenuFocus::Line(Line::Setting(row))), Dial::Main) if row.locked(settings).is_none() => {
-                let code = (camera.stored)(row.property());
+                let code = (camera.stored)(row.property(camera.settings));
                 let next = row.moved(code, steps);
                 (next != code).then_some(Command::Set(row, next))
             }
@@ -327,8 +331,12 @@ impl Controller {
                 });
                 None
             }
-            (Place::Menu(MenuFocus::Shift(shift)), dial) => {
-                self.place = Place::Menu(MenuFocus::Shift(match dial {
+            (Place::Menu(MenuFocus::FocalLength(length)), dial) => {
+                self.place = Place::Menu(MenuFocus::FocalLength(length.moved(i16::from(steps) * if dial == Dial::Main { TENS } else { 1 })));
+                None
+            }
+            (Place::Menu(MenuFocus::Shift(of, shift)), dial) => {
+                self.place = Place::Menu(MenuFocus::Shift(of, match dial {
                     Dial::Sub => shift.moved(steps, 0),
                     Dial::Main => shift.moved(0, steps),
                 }));
@@ -436,24 +444,37 @@ impl Controller {
             (MenuFocus::Line(line), Key::Up) => MenuFocus::Line(line.along(-1)),
             (MenuFocus::Line(line), Key::Down) => MenuFocus::Line(line.along(1)),
             (MenuFocus::Line(Line::Setting(row)), Key::MenuOk | Key::SubDial) if row.locked(camera.settings).is_none() => {
-                MenuFocus::Editing(row, (camera.stored)(row.property()))
+                MenuFocus::Editing(row, (camera.stored)(row.property(camera.settings)))
             }
             (MenuFocus::Line(Line::Clock), Key::MenuOk | Key::SubDial) => {
                 const NEVER_SET: DateTime = match DateTime::new(27, 1, 1, 12, 0, 0) { Some(time) => time, None => panic!("a date") };
                 MenuFocus::Clock(ClockField::Year, camera.clock.unwrap_or(NEVER_SET))
             }
-            (MenuFocus::Line(Line::Shift), Key::MenuOk | Key::SubDial) if Line::Shift.locked(camera.settings).is_none() => {
-                MenuFocus::Shift(WhiteBalanceShift::read(camera.settings.white_balance, camera.stored))
+            (MenuFocus::Line(line @ Line::Shift(of)), Key::MenuOk | Key::SubDial) if line.locked(camera.settings).is_none() => {
+                MenuFocus::Shift(of, ColorShift::read(of, camera.settings, camera.stored))
             }
-            (MenuFocus::Shift(shift), Key::Left) => MenuFocus::Shift(shift.moved(-1, 0)),
-            (MenuFocus::Shift(shift), Key::Right) => MenuFocus::Shift(shift.moved(1, 0)),
-            (MenuFocus::Shift(shift), Key::Up) => MenuFocus::Shift(shift.moved(0, 1)),
-            (MenuFocus::Shift(shift), Key::Down) => MenuFocus::Shift(shift.moved(0, -1)),
-            (MenuFocus::Shift(shift), Key::MenuOk | Key::SubDial) => {
-                self.place = Place::Menu(MenuFocus::Line(Line::Shift));
-                return Some(Command::SetShift(shift));
+            (MenuFocus::Shift(of, shift), Key::Left) => MenuFocus::Shift(of, shift.moved(-1, 0)),
+            (MenuFocus::Shift(of, shift), Key::Right) => MenuFocus::Shift(of, shift.moved(1, 0)),
+            (MenuFocus::Shift(of, shift), Key::Up) => MenuFocus::Shift(of, shift.moved(0, 1)),
+            (MenuFocus::Shift(of, shift), Key::Down) => MenuFocus::Shift(of, shift.moved(0, -1)),
+            (MenuFocus::Shift(of, shift), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::Shift(of)));
+                return Some(Command::SetShift(of, shift));
             }
-            (MenuFocus::Shift(_), Key::DispBack) => MenuFocus::Line(Line::Shift),
+            (MenuFocus::Shift(of, _), Key::DispBack) => MenuFocus::Line(Line::Shift(of)),
+            (MenuFocus::Line(Line::FocalLength), Key::MenuOk | Key::SubDial) => match camera.settings.adapter.length(camera.stored) {
+                LensLength::Chosen(length) => MenuFocus::FocalLength(length),
+                LensLength::Fixed(_) => focus,
+            },
+            (MenuFocus::FocalLength(length), Key::Left) => MenuFocus::FocalLength(length.moved(-1)),
+            (MenuFocus::FocalLength(length), Key::Right) => MenuFocus::FocalLength(length.moved(1)),
+            (MenuFocus::FocalLength(length), Key::Up) => MenuFocus::FocalLength(length.moved(TENS)),
+            (MenuFocus::FocalLength(length), Key::Down) => MenuFocus::FocalLength(length.moved(-TENS)),
+            (MenuFocus::FocalLength(length), Key::MenuOk | Key::SubDial) => {
+                self.place = Place::Menu(MenuFocus::Line(Line::FocalLength));
+                return Some(Command::SetFocalLength(length));
+            }
+            (MenuFocus::FocalLength(_), Key::DispBack) => MenuFocus::Line(Line::FocalLength),
             (MenuFocus::Line(Line::Bank), Key::MenuOk | Key::SubDial) => match camera.bank {
                 Some(bank) => MenuFocus::Bank(bank.current()),
                 None => focus,

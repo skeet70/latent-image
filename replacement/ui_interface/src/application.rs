@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicI8, AtomicU32, AtomicU8, Ordering};
 use input::Tick;
 use settings_table::{flash_mode, focus_area_size, image_size, sunlight_mode, PropertyId, StoredCode, SETTINGS};
-use ui_screens::{Aspect, BankAction, Change, DateTime, EntryName, FocusArea, ImageSize, Stored};
+use ui_screens::{Aspect, BankAction, Change, Corner, DateTime, EntryName, FocusArea, ImageSize, Stored};
 use ui_session::{Gate, Request, Ring, Screens, StockCode};
 
 use crate::bank;
@@ -39,6 +39,8 @@ unsafe extern "C" {
     fn xm1_parent_application_receive(request: *const ReceiveRequest) -> i32;
     fn xm1_stock_property(property: u32, record: u32) -> u32;
     fn xm1_stock_set_property(property: u32, code: u32, record: u32);
+    /// Gives the lens on the adapter's focal length to the camera.
+    fn xm1_stock_use_focal_length();
     /// Column 0 is the row's number in the property's table, 1 the stored code and 3 the live value.
     fn xm1_stock_convert(property: u32, value: u32, from_column: u32, to_column: u32) -> u32;
     static xm1_stock_convert_failed: AtomicU32;
@@ -88,9 +90,25 @@ fn commit(change: Change) {
     }
     /// AUTO and SR+ keep a flash mode of their own.
     const AUTOMATIC_FLASH: [PropertyId; 2] = [PropertyId(0x1ef), PropertyId(0x209)];
+    /// Stock's menu commits each digit under a number of its own, from this one on.
+    const FOCAL_LENGTH: PropertyId = PropertyId(0x58);
+    const SHADED_CORNER: PropertyId = PropertyId(0x68);
     let menu = if AUTOMATIC_FLASH.contains(&change.property) { Some(&flash_mode::SETTING) } else { SETTINGS.get(change.property) };
     let Some(property) = menu.and_then(|setting| setting.commit) else { return count_refusal() };
     let code = u32::from(change.code.0);
+    if property == FOCAL_LENGTH {
+        // SAFETY: stock's menu ends with these calls in this task, after one for each digit.
+        unsafe {
+            xm1_stock_set_property(change.property.0.into(), code, 0);
+            xm1_stock_use_focal_length();
+            xm1_stock_publish_settings();
+        }
+        return;
+    }
+    if let Some(corner) = Corner::of(change.property) {
+        // SAFETY: stock's menu sets the corner in this task before it commits a shading.
+        unsafe { xm1_stock_set_property(SHADED_CORNER.0.into(), xm1_stock_convert(SHADED_CORNER.0.into(), corner as u32, 0, 1), 0) };
+    }
     // SAFETY: stock's menus make these calls in this task.
     unsafe {
         let row = xm1_stock_convert(property.0.into(), code, 1, 0);

@@ -1,3 +1,4 @@
+use crate::adapter::AdapterLens;
 use crate::menu::Menu;
 use crate::playback::PlaybackScreen;
 use crate::values::*;
@@ -446,6 +447,8 @@ pub struct Settings {
     pub release: Release,
     pub film: FilmSimulation,
     pub format: ImageFormat,
+    /// The lens without contacts whose corrections apply.
+    pub adapter: AdapterLens,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

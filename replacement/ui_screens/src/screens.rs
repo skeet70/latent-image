@@ -2,7 +2,7 @@
 
 use crate::entry_name::{EntryName, NamePlace};
 use crate::menu::{ClockField, Group, Line, Menu, MenuFocus, RowLocked};
-use crate::shift::WhiteBalanceShift;
+use crate::shift::{ColorShift, Shifted};
 use crate::state::*;
 use crate::theme::*;
 use crate::stored::{offered, Stored};
@@ -643,8 +643,13 @@ fn menu(list: &mut DisplayList, menu: &Menu) {
             entry_name(list, slot, name, place);
             "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: letter   \u{b7}   OK: save   \u{b7}   BACK: cancel"
         }
-        MenuFocus::Shift(shift) => {
-            balance_shift(list, shift);
+        MenuFocus::FocalLength(length) => {
+            menu_title(list, Line::FocalLength.name());
+            list.text(at(360, 250), Align::Middle, ITEM, ACCENT, length.words());
+            "\u{25c0} \u{25b6} or sub-dial: 1 mm   \u{b7}   \u{25b2} \u{25bc} or main dial: 10 mm   \u{b7}   OK: set   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::Shift(of, shift) => {
+            color_shift(list, of, shift);
             "\u{25c0} \u{25b6} or sub-dial: red   \u{b7}   \u{25b2} \u{25bc} or main dial: blue   \u{b7}   OK: set   \u{b7}   BACK: cancel"
         }
         MenuFocus::Clock(field, time) => {
@@ -684,12 +689,12 @@ fn entry_name(list: &mut DisplayList, slot: BankSlot, name: EntryName, focused: 
     list.text(at(360, 310), Align::Middle, CAPTION, SECONDARY, "Left blank, it keeps its name or its number.");
 }
 
-fn balance_shift(list: &mut DisplayList, shift: WhiteBalanceShift) {
+fn color_shift(list: &mut DisplayList, of: Shifted, shift: ColorShift) {
     const STEP: i16 = 18;
-    const HALF: i16 = STEP * WhiteBalanceShift::MOST as i16;
+    const HALF: i16 = STEP * ColorShift::MOST as i16;
     const CENTRE: (i16, i16) = (360, 236);
     const PAD: Rect = Rect::new(CENTRE.0 - HALF - STEP / 2, CENTRE.1 - HALF - STEP / 2, 2 * HALF + STEP, 2 * HALF + STEP);
-    menu_title(list, Line::Shift.name());
+    menu_title(list, Line::Shift(of).name());
     list.text(at(700, 38), Align::End, ROW, ACCENT, shift.words());
     list.fill(PAD, TILE_RADIUS, SURFACE);
     list.fill(Rect::new(CENTRE.0, PAD.top, 1, PAD.height()), Radius::SQUARE, GRID_LINE);
@@ -801,6 +806,7 @@ fn row_locked_words(reason: RowLocked) -> &'static str {
         RowLocked::Automatic(AutomaticProgram::Auto) => "Set by AUTO. Turn the mode dial to P, S, A or M to choose it.",
         RowLocked::Automatic(AutomaticProgram::SceneRecognition) => "Set by SR+. Turn the mode dial to P, S, A or M to choose it.",
         RowLocked::NoBank => "This card keeps no settings.",
+        RowLocked::FixedLength => "Lenses 1 to 4 have a fixed length. Lenses 5 and 6 take any.",
         RowLocked::RawOnly => "Raw pictures always have the full size.",
     }
 }

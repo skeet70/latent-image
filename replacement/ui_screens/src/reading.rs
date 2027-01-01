@@ -1,5 +1,6 @@
 //! The settings in use, from the property service and stock's live words.
 
+use crate::adapter::AdapterLens;
 use crate::live::LiveExposure;
 use crate::state::*;
 use crate::stored::{offered, Change, Stored};
@@ -29,6 +30,7 @@ impl Settings {
             release: read.release(live.flash, FlashMode::SETTING)?,
             film: read.value()?,
             format: read.format()?,
+            adapter: AdapterLens::read(&read.0),
         };
         // Stock takes ON where the position has not the stored mode.
         let modes = settings.flash_modes();
@@ -80,6 +82,7 @@ impl Settings {
             release: read.release(live.flash, flash)?,
             film: live.film().unwrap_or(FilmSimulation::Provia),
             format: read.format()?,
+            adapter: AdapterLens::read(&read.0),
         })
     }
 }

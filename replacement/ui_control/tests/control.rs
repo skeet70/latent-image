@@ -19,6 +19,7 @@ fn settings(shooting: Shooting) -> Settings {
         release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO, lever: Lever::Raised } },
         film: FilmSimulation::Provia,
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
+        adapter: AdapterLens::Five,
     }
 }
 
@@ -496,4 +497,30 @@ fn the_sub_dial_goes_from_a_hundred_pictures_to_the_magnified_one_and_back() {
     assert_eq!(on(PlayerDisplay::Photo, 1, down), Some(Move(Toward::Down)));
     assert_eq!(on(PlayerDisplay::Photo, 0, InputKind::Key(Key::MenuOk, KeyChange::Pressed)), None, "this player cannot erase");
     assert_eq!(controls.dialog, PlaybackDialog::None);
+}
+
+#[test]
+fn a_correction_goes_to_the_lens_in_use_and_only_lenses_5_and_6_take_a_focal_length() {
+    let mut bench = Bench::at_a();
+    bench.stored = StoredCode(50);
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Lens)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Sub, Direction::Right, 2);
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 1);
+    bench.press(Key::Left);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetFocalLength(FocalLength::new(59))));
+    bench.settings.adapter = AdapterLens::Two;
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::FocalLength)), "lens 2 has a fixed length");
+
+    let of = Shifted::Corner(Corner::BottomRight);
+    let owners = [AdapterLens::One, AdapterLens::Two, AdapterLens::Six].map(|adapter| {
+        let settings = Settings { adapter, ..bench.settings };
+        ColorShift::default().moved(1, -9).changes(of, &settings).map(|change| (change.property.0, change.code.0))
+    });
+    assert_eq!(owners, [[(0x72, 8), (0x73, 18)], [(0x7a, 8), (0x7b, 18)], [(0x9a, 8), (0x9b, 18)]]);
 }

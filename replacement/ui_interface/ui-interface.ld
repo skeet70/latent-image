@@ -15,6 +15,7 @@ xm1_stock_sleep = 0x728c60;
 xm1_stock_schedule_frame = 0x6dcb60;
 xm1_stock_property = 0x61c93c;
 xm1_stock_set_property = 0x61c91c;
+xm1_stock_use_focal_length = 0x63bc84;
 xm1_stock_convert = 0x61d514;
 xm1_stock_convert_failed = 0x89edc8;
 xm1_stock_commit = 0xd4fc74;
