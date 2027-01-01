@@ -73,11 +73,15 @@ capture parent
 applicationReceive :: Word32
 applicationReceive = 0xc23214
 
--- | The settings unit over stock's Wi-Fi code, its receive in front of the parent's, and its calls in place of stock's in
--- the setter, the commits, the reset, the restores and the media task's loop. Stock's settings in the camera's own memory
--- stay as they are: the only function that writes its records (`0x6ac7d4`) answers 0 and does nothing.
+-- | The settings unit over stock's Wi-Fi code and its hooks in the application and media tasks.
+-- Stock's settings wrappers for record areas 2 and 3 cannot append or erase.
 settingsChanges :: E.Elf -> B.ByteString -> Either String [Change]
 settingsChanges elf parent = do
+  case [s | s <- unitSections elf, E.sectionName s == ".switches"] of
+    [s] | E.sectionAddress s == switchBase && E.sectionSize s <= switchBytes && loaded s -> pure ()
+    _ -> Left "the settings switches are not in their early carrier"
+  forM_ [switchBase, switchBase + 4 .. switchBase + switchBytes - 4] $ \at ->
+    unless (wordAt parent at == 0) (Left ("the settings switch carrier is not zero at " ++ hex at))
   receiveWord <- symbolAddress elf "xm1_settings_parent_receive"
   stockIdle <- symbolAddress elf "xm1_stock_idle"
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
@@ -90,12 +94,24 @@ settingsChanges elf parent = do
     unless (wordAt parent site == expected) (Left ("the parent does not make stock's call at " ++ hex site))
   calls <- mapM (\(site, name) -> (,) site <$> (symbolAddress elf name >>= call site))
     ([(applicationReceive, "xm1_settings_gate"), (idle, "xm1_settings_switch_idle")] ++ [(site, name) | (site, _, name) <- stockCalls])
-  unless (wordAt parent recordWrite == stockPush) (Left ("the parent's record write starts with " ++ hex (wordAt parent recordWrite)))
-  pure (placed ++ [Change site (wordAt parent site) word | (site, word) <- calls ++ zip [recordWrite, recordWrite + 4] answerZero])
+  unless (wordAt parent append == stockPush || registeredStore) (Left ("the parent's record write starts with " ++ hex (wordAt parent append)))
+  skipSnapshot <- jump customAppend 0x6a876c
+  guards <- mapM stopWrite
+    [ (0x6a81b4, append, 0xe320f000), (customAppend, append, skipSnapshot)
+    , (0x6a83ec, erase, 0xe3a00000), (0x6a8be4, erase, 0xe3a00000) ]
+  pure (placed ++ guards ++ [Change site (wordAt parent site) word | (site, word) <- calls])
   where
-    recordWrite = 0x6ac7d4
+    switchBase = 0xb17f80
+    switchBytes = 0x40
+    append = 0x6ac7d4
+    erase = 0x6ac984
     stockPush = 0xe92d48f0
-    answerZero = [0xe3a00000, 0xe12fff1e] -- mov r0, #0; bx lr
+    customAppend = 0x6a874c
+    registeredStore = branchTarget append (wordAt parent append) == Just 0x6acabc && wordAt parent (append + 4) == 0xe92d4ff8
+    stopWrite (site, target, replacement) = do
+      old <- call site target
+      unless (wordAt parent site == old) (Left ("the parent's settings write has changed at " ++ hex site))
+      pure (Change site old replacement)
     stockCalls =
       [ (0x61c924, 0x6309c4, "xm1_settings_switch_set_outer"), (0xc2d920, 0xd4fc74, "xm1_settings_commit"), (0xc321dc, 0xd4fc74, "xm1_settings_commit")
       , (0xc32340, 0xd4e4d4, "xm1_settings_reset"), (0x61c914, 0x61daa8, "xm1_settings_switch_restore_named"), (0x61c904, 0x61db18, "xm1_settings_switch_restore_previous") ]

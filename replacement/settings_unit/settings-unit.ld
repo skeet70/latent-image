@@ -30,7 +30,7 @@ xm1_stock_await_extent = 0x73b7a0;
 
 MEMORY {
   /* Below the range that the start closes while it loads the extents (`0x73badc`). */
-  SWITCHES (rx) : ORIGIN = 0xaecdc0, LENGTH = 0x40
+  SWITCHES (rx) : ORIGIN = 0xb17f80, LENGTH = 0x40
   /* Stock's Wi-Fi code. */
   CODE (rx) : ORIGIN = 0x12f0000, LENGTH = 0x8000
   /* The interface reads its first words at these addresses. */

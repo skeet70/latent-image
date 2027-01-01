@@ -3398,14 +3398,19 @@ stageColdSettings uiPath elfPath bootPath sysPath twinPath = do
   ui <- mapM (H.readRegular 0x100000) uiPath
   interface <- mapM (checked . E.parseElf) ui
   let changesOf parent = do
-        below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
-        above <- UiUnits.settingsChanges elf (InPlace.applyChanges parent below)
-        let words' = M.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
-        -- The unit fills the copy of C's record that stock appends to the NAND from.
-        Guards.guardsHeld (InPlace.applyChanges (InPlace.applyChanges parent below) above)
-        Right [Guards.Change at old new | (at, new) <- M.toAscList words', let old = Guards.wordAt parent at, old /= new]
+        changes <- settingsAbove interface elf parent
+        Guards.guardsHeld (InPlace.applyChanges parent changes)
+        pure ([], controlMarker : changes)
   stageColdChanges "cold-settings-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked, "interface_elf_sha256" .= fmap sha ui]
-    (fmap ((,) [] . (controlMarker :)) . changesOf) bootPath sysPath twinPath
+    changesOf bootPath sysPath twinPath
+
+-- | The settings gate chains to the interface's application receive when both are present.
+settingsAbove :: Maybe E.Elf -> E.Elf -> B.ByteString -> Either String [Guards.Change]
+settingsAbove interface settings parent = do
+  below <- maybe (Right []) (`UiUnits.interfaceChanges` parent) interface
+  above <- UiUnits.settingsChanges settings (InPlace.applyChanges parent below)
+  let words' = M.fromList [(Guards.changeAddress c, Guards.changeNew c) | c <- below ++ above]
+  pure [Guards.Change at old new | (at, new) <- M.toAscList words', let old = Guards.wordAt parent at, old /= new]
 
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
 stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3441,15 +3446,18 @@ stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twi
 
 -- | The interface for the camera. The digest is the caller's, against a wrong file. Refused besides: a control image, one
 -- whose core 1 has no owned fault report, and one that takes no pictures on a camera.
-stageColdUiInterfaceCamera :: String -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUiInterfaceCamera parentDigest elfPath bootPath sysPath twinPath = do
+stageColdUiInterfaceCamera :: String -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterfaceCamera parentDigest elfPath settingsPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
+  settingsBytes <- H.readRegular 0x100000 settingsPath
+  settings <- checked (E.parseElf settingsBytes)
   parent <- H.readRegular 0x2000000 bootPath
   H.ensure (sha parent == parentDigest) "the parent is not the one with the given digest"
   requireCore1Witness bootPath
   H.ensure (UiUnits.capture parent `elem` map Just [UiUnits.StockCapture, UiUnits.OwnedCapture]) "the parent takes no pictures on a camera"
-  stageInPlace "cold-ui-interface-sd.json" ["elf_sha256" .= sha linked] (UiUnits.interfaceChanges elf) bootPath sysPath twinPath
+  stageInPlace "cold-ui-interface-sd.json" ["elf_sha256" .= sha linked, "settings_elf_sha256" .= sha settingsBytes]
+    (settingsAbove (Just elf) settings) bootPath sysPath twinPath
 
 -- | The interface (`stageColdUiInterface`) and traps over the code of stock's screens that nothing enters while it is up
 -- (`closed-stock-interface.tsv`). Refused: a new reference into them from the parent or the interface.
@@ -4552,7 +4560,7 @@ main = getArgs >>= \args -> case args of
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
-  ["cold-ui-interface-camera", parentDigest, elf, parentBoot, parentSys, twin] -> stageColdUiInterfaceCamera parentDigest elf parentBoot parentSys twin
+  ["cold-ui-interface-camera", parentDigest, elf, settings, parentBoot, parentSys, twin] -> stageColdUiInterfaceCamera parentDigest elf settings parentBoot parentSys twin
   "cold-ui-interface-traps" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdUiInterfaceTraps dat analysis pieces elf parentBoot parentSys twin links
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
