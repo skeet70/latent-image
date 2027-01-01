@@ -4426,6 +4426,14 @@
       "reason": "Not in a frozen image. For the fifth composition."
     },
     {
+      "id": "//replacement/usb_readback:usb-readback-image",
+      "units": [
+        "usb_readback"
+      ],
+      "contract": "replacement/usb_readback/usb-readback.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
       "id": "//replacement/calculation_messages:flicker-image",
       "units": [
         "calculation_messages"
