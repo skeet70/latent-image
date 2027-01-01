@@ -2977,6 +2977,24 @@ stageColdRuntimeHelpers selection bootPath sysPath sources twinPath = do
   where
     kept (HelperImage image _ contract _) = object ["image" .= Helpers.imageName image, "helpers" .= map Helpers.helperSymbol (Helpers.keptStock selection contract)]
 
+-- | Replaces the owned runtime helpers with another link of the same extents, for an image that took them by RT1. Each
+-- source is an image with the prefixes of its old and its new linked runs.
+stageColdHelpersUpdate :: [(Helpers.Image, FilePath, FilePath)] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdHelpersUpdate sources bootPath sysPath twinPath = do
+  pieces <- concat <$> forM sources (\(image, oldPrefix, newPrefix) -> forM (Helpers.runs image) $ \(Helpers.Run name extent) -> do
+    let linked prefix = H.readRegular (Helpers.extentBytes extent) (prefix ++ "-" ++ name ++ ".bin")
+    old <- linked oldPrefix
+    new <- linked newPrefix
+    H.ensure (all ((== Helpers.extentBytes extent) . B.length) [old, new]) ("a linked run " ++ name ++ " has another length")
+    pure (Helpers.imageName image ++ "-" ++ name, Helpers.extentStart extent, old, new))
+  let changes = [ Guards.Change (start + at) before after | (_, start, old, new) <- pieces, at <- [0, 4 .. fromIntegral (B.length old) - 4]
+                , let before = U.word32At old (fromIntegral at); after = U.word32At new (fromIntegral at), before /= after ]
+  stageInPlace "cold-runtime-helpers-update-sd.json"
+    ["runs" .= [object ["run" .= name, "old_sha256" .= sha old, "new_sha256" .= sha new] | (name, _, old, new) <- pieces, old /= new]]
+    (\parent -> case [at | Guards.Change at before _ <- changes, Guards.wordAt parent at /= before] of
+      [] -> Right changes
+      at : _ -> Left ("the parent does not hold the old helpers at 0x" ++ showHex at "")) bootPath sysPath twinPath
+
 -- | Closes stock's operation log in an owned FFBOOT and its full stock twin. `composeColdWitness` copies the record's
 -- build id into the witness block, so this stage precedes it.
 stageColdLogClosed :: FilePath -> FilePath -> FilePath -> IO ()
@@ -4707,6 +4725,8 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
+  ["cold-runtime-helpers-update", old4, new4, oldA, newA, oldB, newB, parentBoot, parentSys, twin] ->
+    stageColdHelpersUpdate [(Helpers.Image4, old4, new4), (Helpers.LoaderA, oldA, newA), (Helpers.LoaderB, oldB, newB)] parentBoot parentSys twin
   "cold-runtime-helpers" : helpers : parentBoot : parentSys : image4 : contract4 : prefix4 : loaderA : contractA : prefixA : loaderB : contractB : prefixB : twin
     | length twin <= 1, Just selection <- lookup helpers [("all", Helpers.EveryHelper), ("without-early", Helpers.WithoutEarlyHelpers)] ->
       stageColdRuntimeHelpers selection parentBoot parentSys
@@ -5009,6 +5029,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry cold-clear-delay-control TURNS CHECKED_RT1_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-runtime-helpers-update OLD_IMAGE4_PREFIX NEW_IMAGE4_PREFIX OLD_LOADER_A_PREFIX NEW_LOADER_A_PREFIX OLD_LOADER_B_PREFIX NEW_LOADER_B_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-runtime-helpers (all | without-early) PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT4 IMAGE4_INTEGER_PREFIX LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
