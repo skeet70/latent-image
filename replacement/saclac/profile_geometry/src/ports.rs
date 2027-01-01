@@ -680,17 +680,20 @@ pub trait SwitchPorts: Ports {
     fn forget_pipeline(&mut self);
 }
 
-pub trait ChannelPorts: Ports {
-    /// Takes `stages` on `channel`; false when the pipeline refuses (0xd9edac).
-    fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool;
-    /// False when the pipeline refuses, as below (0xda027c on channel 2, alignment stage).
-    fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool;
+pub trait CaptureControls {
     /// False when the pipeline refuses (0xd9fc84).
     fn set_filter_level(&mut self, channel: PipelineChannel, level: u8) -> bool;
     /// 0x741c7c with a mode of 0 or 1.
     fn set_pin_mode(&mut self, pin: u32, mode: u32);
     /// 0x6d0f6c.
     fn set_line_request(&mut self, request: LineRequest);
+}
+
+pub trait ChannelPorts: Ports + CaptureControls {
+    /// Takes `stages` on `channel`; false when the pipeline refuses (0xd9edac).
+    fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool;
+    /// False when the pipeline refuses, as below (0xda027c on channel 2, alignment stage).
+    fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool;
     /// 0xd9fce8.
     fn read_filter(&mut self, channel: PipelineChannel, into: Location);
     /// 0xd9fbc4.
@@ -732,17 +735,20 @@ pub struct DisplayFrame {
     pub description: Location,
 }
 
-pub trait FacePorts: ChannelPorts {
+pub trait FaceServiceControl {
+    /// False when the service refuses (0x10663e0). `kind` is that of `GeometryStart`.
+    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool;
+    /// False when the service refuses (0x106635c).
+    fn shut_down_faces(&mut self) -> bool;
+}
+
+pub trait FacePorts: ChannelPorts + FaceServiceControl {
     /// False when the service refuses (0x106636c, with the completion that enters
     /// `ProfileGeometry::complete_face_search`).
     fn search_faces(&mut self, request: &crate::face_search::SearchRequest) -> bool;
     /// False when the service refuses (0x106639c, with the completion that enters
     /// `ProfileGeometry::complete_cancel`).
     fn cancel_face_search(&mut self) -> bool;
-    /// False when the service refuses (0x10663e0). `kind` is that of `GeometryStart`.
-    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool;
-    /// False when the service refuses (0x106635c).
-    fn shut_down_faces(&mut self) -> bool;
     fn deliver_face_search(&mut self, callback: StockCode, status: u32);
     /// 0xf5f2d8.
     fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16;

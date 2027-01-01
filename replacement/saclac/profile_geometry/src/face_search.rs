@@ -7,7 +7,7 @@ use crate::controller::{ProfileGeometry, Refusal, Status, Tables};
 use crate::geometry::{AreaSource, BUSY};
 use crate::memory::{Location, Memory};
 use crate::numeric::{linear, LinearTable};
-use crate::ports::{ConfigOffset, FacePorts, StockCode, StockData};
+use crate::ports::{ConfigOffset, FacePorts, FaceServiceControl, GeometryService, StockCode, StockData};
 use crate::profile::{ProfileHandle, ProfileKind};
 use crate::stock::layout::geometry as state;
 
@@ -442,10 +442,12 @@ impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> 
             }
         }
     }
+}
 
+impl<M: Memory, P: FaceServiceControl + GeometryService, T> ProfileGeometry<M, P, T> {
     /// 0xeecc34.
     pub fn start_faces(&mut self, callback: StockCode, record_kind: u32) -> Status {
-        if self.search_state() != 0 {
+        if self.memory.read_u32(state::RUNNING) != 0 {
             self.ports.notify_geometry(callback, BUSY);
             return Err(Refusal::WrongState);
         }
@@ -463,7 +465,7 @@ impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> 
 
     /// 0xeecd94.
     pub fn shut_down_faces(&mut self) -> Status {
-        if self.search_state() != STATE_READY {
+        if self.memory.read_u32(state::RUNNING) != STATE_READY {
             return Err(Refusal::WrongState);
         }
         if !self.ports.shut_down_faces() {
@@ -473,7 +475,9 @@ impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> 
         self.memory.write_u32(state::SELECTION, 0);
         Ok(())
     }
+}
 
+impl<M: Memory, P: FacePorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> {
     /// 0xeebb28.
     pub fn complete_cancel(&mut self) {
         if self.search_state() == STATE_CANCELLING {

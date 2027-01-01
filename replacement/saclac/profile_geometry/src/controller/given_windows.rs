@@ -11,7 +11,7 @@ use super::windows::{Grid, GridKind};
 use super::{ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::Memory;
 use crate::numeric::{linear, LinearTable};
-use crate::ports::{ChannelPorts, ConfigOffset, Ports};
+use crate::ports::{CaptureControls, ConfigOffset, Configuration, Ports};
 use crate::profile::{ClassIndex, RectangleKind};
 use crate::stock::layout::work::records;
 
@@ -77,7 +77,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 }
 
-impl<M: Memory, P: ChannelPorts, T: Tables + LinearTable> ProfileGeometry<M, P, T> {
+impl<M: Memory, P: CaptureControls + Configuration, T: Tables + LinearTable> ProfileGeometry<M, P, T> {
     /// `level` is in hundredths of an octave (0xedadf0).
     pub fn set_filter_level(&mut self, record_kind: u32, level: i16) -> Status {
         let factor = match record_kind {
