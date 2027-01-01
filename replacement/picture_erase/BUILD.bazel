@@ -88,3 +88,9 @@ sh_test(
         "@lab_dosfstools//:bin/fsck.fat",
     ],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

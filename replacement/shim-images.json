@@ -2790,7 +2790,7 @@
       "allowed_imports": [
         "xm1_stock_idiv0"
       ],
-      "expected_sha256": "08cb8de1e05a4813803a53a8e059d60a15750f441b8104ce666c6fb2cc854327"
+      "expected_sha256": "a72a0f070d82f77f8137f5cae6dc18df4f8125c8deccef200e980185a18da5cc"
     },
     {
       "id": "//replacement/runtime_helpers:loader-a",
@@ -2807,7 +2807,7 @@
       "allowed_imports": [
         "xm1_stock_div0"
       ],
-      "expected_sha256": "218665c31a64aafcb56d43ad30b10fe68c6e87133d4505eb809be3c8e6cb4c03"
+      "expected_sha256": "7b07f095e0b6a4e60cc24b391bc187d7b9ff759df2f524dc09944fe46116042d"
     },
     {
       "id": "//replacement/runtime_helpers:loader-b",
@@ -2824,7 +2824,7 @@
       "allowed_imports": [
         "xm1_stock_div0"
       ],
-      "expected_sha256": "546255c4c6996a7ba53b5ae27e2cdc74f2a5420d3a519132ce0351f3c410c383"
+      "expected_sha256": "28558dca664e7bed858acd90f686583da7e347c8df808a239f7a94cd0a6f03c9"
     },
     {
       "id": "//replacement/task_storage:task-storage-image",
@@ -3167,7 +3167,7 @@
         "file_service_wake",
         "file_service_write_pages"
       ],
-      "expected_sha256": "3ae9199d847665aa1755fcc0c28f4a3f7b44d4cb2e3547d6767da3d4ed26b80b",
+      "expected_sha256": "f081d5e6c30a72aa5d6a6a6f88fb638d2e0361ac7cfe8918b5173e28ac5cf2fa",
       "range_rule": "enforced"
     },
     {
@@ -4423,6 +4423,14 @@
         "panel_task"
       ],
       "contract": "replacement/panel_task/panel.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
+      "id": "//replacement/usb_readback:usb-readback-image",
+      "units": [
+        "usb_readback"
+      ],
+      "contract": "replacement/usb_readback/usb-readback.ld",
       "reason": "Not in a frozen image. For the fifth composition."
     },
     {

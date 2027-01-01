@@ -2977,6 +2977,24 @@ stageColdRuntimeHelpers selection bootPath sysPath sources twinPath = do
   where
     kept (HelperImage image _ contract _) = object ["image" .= Helpers.imageName image, "helpers" .= map Helpers.helperSymbol (Helpers.keptStock selection contract)]
 
+-- | Replaces the owned runtime helpers with another link of the same extents, for an image that took them by RT1. Each
+-- source is an image with the prefixes of its old and its new linked runs.
+stageColdHelpersUpdate :: [(Helpers.Image, FilePath, FilePath)] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdHelpersUpdate sources bootPath sysPath twinPath = do
+  pieces <- concat <$> forM sources (\(image, oldPrefix, newPrefix) -> forM (Helpers.runs image) $ \(Helpers.Run name extent) -> do
+    let linked prefix = H.readRegular (Helpers.extentBytes extent) (prefix ++ "-" ++ name ++ ".bin")
+    old <- linked oldPrefix
+    new <- linked newPrefix
+    H.ensure (all ((== Helpers.extentBytes extent) . B.length) [old, new]) ("a linked run " ++ name ++ " has another length")
+    pure (Helpers.imageName image ++ "-" ++ name, Helpers.extentStart extent, old, new))
+  let changes = [ Guards.Change (start + at) before after | (_, start, old, new) <- pieces, at <- [0, 4 .. fromIntegral (B.length old) - 4]
+                , let before = U.word32At old (fromIntegral at); after = U.word32At new (fromIntegral at), before /= after ]
+  stageInPlace "cold-runtime-helpers-update-sd.json"
+    ["runs" .= [object ["run" .= name, "old_sha256" .= sha old, "new_sha256" .= sha new] | (name, _, old, new) <- pieces, old /= new]]
+    (\parent -> case [at | Guards.Change at before _ <- changes, Guards.wordAt parent at /= before] of
+      [] -> Right changes
+      at : _ -> Left ("the parent does not hold the old helpers at 0x" ++ showHex at "")) bootPath sysPath twinPath
+
 -- | Closes stock's operation log in an owned FFBOOT and its full stock twin. `composeColdWitness` copies the record's
 -- build id into the witness block, so this stage precedes it.
 stageColdLogClosed :: FilePath -> FilePath -> FilePath -> IO ()
@@ -4392,22 +4410,37 @@ stageCardSurvey elfPath bootPath sysPath twinPath = do
 -- `card-create-image` has the same entries, so its image is no parent.
 stageCardPictures :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageCardPictures elfPath bootPath sysPath twinPath = do
+  let push = 0xe92d48f0
+  stageAtEntries "cold-card-pictures-sd.json"
+    [ (0x6faa38, push), (0x6ff000, push), (0x6ff138, push), (0x6ffb10, 0xe92d49f0), (0x6ffdcc, 0xe92d49f0), (0x6ffff4, 0xe92d4870)
+    , (0x701634, 0xe92d4ff0), (0x7018ec, 0xeb000b00), (0x7018fc, 0xeb001750), (0x701e18, 0xe92d4df0), (0x703f94, 0xe52db004)
+    , (0x6ff2b4, push), (0x6ff5ec, 0xe92d4ff0), (0x6ff84c, 0xe92d4ff0), (0x702e30, 0xe92d4ff0), (0x70e1c4, 0xe92d4830), (0x70e328, 0xe92d4830) ]
+    elfPath bootPath sysPath twinPath
+
+-- | Places the playback task (`//replacement/playback_task`): stock's call of its dispatcher, and its code where CL1 closed Wi-Fi.
+stagePlaybackTask :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stagePlaybackTask = stageAtEntries "cold-playback-task-sd.json" [(0x12154b0, 0xebffd8b0)]
+
+-- | Places our USB (`//replacement/usb_readback`): the word that image 4's abort entries jump through, stock's three questions
+-- about the cable and its reset of the controller, and its code in Root's old code.
+stageUsbReadback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageUsbReadback = stageAtEntries "cold-usb-readback-sd.json"
+  [ (0x61c8c4, 0x40cac), (0x73ae10, 0xe92d4800), (0x73ae14, 0xe28db004), (0xd7b2bc, 0xe92d4878), (0xd7b98c, 0xe52db004), (0xd7b990, 0xe28db000), (0xec812c, 0xe5133efb) ]
+
+-- | Links over the given words of stock, each with its old value. The other words replace traps.
+stageAtEntries :: FilePath -> [(Word32, Word32)] -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageAtEntries reportName entries elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x1000000 elfPath
   elf <- checked (E.parseElf linked)
-  let push = 0xe92d48f0
-      entries =
-        [ (0x6faa38, push), (0x6ff000, push), (0x6ff138, push), (0x6ffb10, 0xe92d49f0), (0x6ffdcc, 0xe92d49f0), (0x6ffff4, 0xe92d4870)
-        , (0x701634, 0xe92d4ff0), (0x7018ec, 0xeb000b00), (0x7018fc, 0xeb001750), (0x701e18, 0xe92d4df0), (0x703f94, 0xe52db004)
-        , (0x6ff2b4, push), (0x6ff5ec, 0xe92d4ff0), (0x6ff84c, 0xe92d4ff0), (0x702e30, 0xe92d4ff0), (0x70e1c4, 0xe92d4830), (0x70e328, 0xe92d4830) ]
-      sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
+  let sections = [(low, (E.sectionAddress s + E.sectionSize s + 3) .&. complement 3) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. complement 3]
       (atEntries, bodies) = partition ((`elem` map fst entries) . fst) sections
       new at = fromMaybe 0 (E.wordAt elf at)
       changes = [Guards.Change at old (new at) | (at, old) <- entries] ++ [Guards.Change at InPlace.bothTrap (new at) | (low, high) <- bodies, at <- [low, low + 4 .. high - 4]]
       changesOf boot = case [at | Guards.Change at old _ <- changes, Guards.wordAt boot at /= old] of
         at : _ -> Left ("the parent holds other code at 0x" ++ showHex at "")
         [] -> Right changes
-  H.ensure (sort atEntries == sort [(at, at + 4) | (at, _) <- entries]) "the link does not enter at stock's 17 places"
-  stageInPlaceListed (take 17) "cold-card-pictures-sd.json"
+  H.ensure (sort [at | (low, high) <- atEntries, at <- [low, low + 4 .. high - 4]] == sort (map fst entries)) ("the link does not enter at stock's " ++ show (length entries) ++ " places")
+  stageInPlaceListed (take (length entries)) reportName
     ["elf_sha256" .= sha linked, "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- bodies]]
     changesOf bootPath sysPath twinPath
 
@@ -4707,6 +4740,8 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
+  ["cold-runtime-helpers-update", old4, new4, oldA, newA, oldB, newB, parentBoot, parentSys, twin] ->
+    stageColdHelpersUpdate [(Helpers.Image4, old4, new4), (Helpers.LoaderA, oldA, newA), (Helpers.LoaderB, oldB, newB)] parentBoot parentSys twin
   "cold-runtime-helpers" : helpers : parentBoot : parentSys : image4 : contract4 : prefix4 : loaderA : contractA : prefixA : loaderB : contractB : prefixB : twin
     | length twin <= 1, Just selection <- lookup helpers [("all", Helpers.EveryHelper), ("without-early", Helpers.WithoutEarlyHelpers)] ->
       stageColdRuntimeHelpers selection parentBoot parentSys
@@ -4847,6 +4882,8 @@ main = getArgs >>= \args -> case args of
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
     parentBoot parentSys
   ["cold-card-pictures", elfPath, parentBoot, parentSys, twinBoot] -> stageCardPictures elfPath parentBoot parentSys twinBoot
+  ["cold-usb-readback", elfPath, parentBoot, parentSys, twinBoot] -> stageUsbReadback elfPath parentBoot parentSys twinBoot
+  ["cold-playback-task", elfPath, parentBoot, parentSys, twinBoot] -> stagePlaybackTask elfPath parentBoot parentSys twinBoot
   ["cold-card-survey", elfPath, parentBoot, parentSys, twinBoot] -> stageCardSurvey elfPath parentBoot parentSys twinBoot
   ["card-reader-trial", elfPath, parentBoot, parentSys] -> do
     elf <- H.readRegular 0x1000000 elfPath >>= checked . E.parseElf
@@ -5009,6 +5046,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry cold-clear-delay-control TURNS CHECKED_RT1_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-runtime-helpers-update OLD_IMAGE4_PREFIX NEW_IMAGE4_PREFIX OLD_LOADER_A_PREFIX NEW_LOADER_A_PREFIX OLD_LOADER_B_PREFIX NEW_LOADER_B_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-runtime-helpers (all | without-early) PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT4 IMAGE4_INTEGER_PREFIX LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

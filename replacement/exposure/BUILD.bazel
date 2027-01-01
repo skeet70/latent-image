@@ -22,3 +22,9 @@ xm1_rust_host_test(
     rlib_deps = {"xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry:host"},
     rlib_search_deps = ["//replacement/saclac/shared:host", "//replacement/saclac_interface:host"],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

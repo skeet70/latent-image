@@ -77,6 +77,7 @@ Research output is working state, not a record. [Run output](../build-support/RE
 7. **Expiry.** Anything else under `private-data/scratch/` and `private-data/verify-candidate/` outside `baselines*` is deleted seven days after its last modification. A file whose citation was removed stays seven more days.
 8. **Supersession.** When your record or section leaves an older one with no claim, limitation or open question of its own, delete the older record and prose in the same commit and name each removed id with its replacement in the message. Do not delete the files; rule 7 does.
 9. **Budget.** A task holds at most 10 GiB outside open runs, and one run's `work/` at most 20 GiB unless `--work-budget` raises it and `run.json` records that. Over the task budget `run-output` drops the task's oldest failed `work/`, then refuses to open a run.
+10. **Cited SDKs.** An emulator SDK that a ledger record cites and nobody runs any more is packed into `private-data/kept-tools/ledger-sdks`, as the README there describes, and loses its GC root only after the packed copy has been restored and compared byte for byte.
 
 Firmware, body-specific backups, sessions, `analysis/` and baselines are durable and are deleted only with the owner's confirmation of the exact paths.
 
