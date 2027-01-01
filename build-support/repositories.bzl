@@ -101,6 +101,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-translation-admission.patch",
     "//build-support:fujimod-unicorn-context-align.patch",
     "//build-support:fujimod-wifi-unanswered-cmd53.patch",
+    "//build-support:fujimod-usb-host.patch",
     "//build-support:fujimod.nix",
     "//build-support:nixpkgs.nix",
 ]

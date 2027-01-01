@@ -1,0 +1,212 @@
+diff --git a/crates/emulator-devices/src/capability.rs b/crates/emulator-devices/src/capability.rs
+index 8290d80..a0032c2 100644
+--- a/crates/emulator-devices/src/capability.rs
++++ b/crates/emulator-devices/src/capability.rs
+@@ -83,6 +83,10 @@ pub trait UsbPort {
+     fn host_detach(&mut self, cx: &mut Cx<'_>) -> Result<(), String>;
+     /// Keeps a started DMA channel from finishing or stopping.
+     fn host_stick_channels(&mut self, stuck: bool) -> Result<(), String>;
++    /// The link's speed from the next bus reset on.
++    fn host_speed(&mut self, high: bool) -> Result<(), String>;
++    /// The addresses of the two bulk ports, as the guest's descriptor gives them.
++    fn host_bulk_endpoints(&mut self, out: u8, input: u8) -> Result<(), String>;
+ }
+ impl Capability for dyn UsbPort {
+     fn of(device: &dyn Device) -> Option<&Self> {
+diff --git a/crates/emulator-exr2-io/src/usb/device.rs b/crates/emulator-exr2-io/src/usb/device.rs
+index 5533669..066241e 100644
+--- a/crates/emulator-exr2-io/src/usb/device.rs
++++ b/crates/emulator-exr2-io/src/usb/device.rs
+@@ -199,4 +199,11 @@ impl fujimod_emulator_devices::capability::UsbPort for UsbController {
+         self.endpoint_mut()?.host_stick_channels(stuck);
+         Ok(())
+     }
++    fn host_speed(&mut self, high: bool) -> std::result::Result<(), String> {
++        self.endpoint_mut()?.host_speed(high);
++        Ok(())
++    }
++    fn host_bulk_endpoints(&mut self, out: u8, input: u8) -> std::result::Result<(), String> {
++        self.endpoint_mut()?.host_bulk_endpoints(out, input)
++    }
+ }
+diff --git a/crates/emulator-parts-io/src/usb_endpoint.rs b/crates/emulator-parts-io/src/usb_endpoint.rs
+index aabe3de..8c6526f 100644
+--- a/crates/emulator-parts-io/src/usb_endpoint.rs
++++ b/crates/emulator-parts-io/src/usb_endpoint.rs
+@@ -33,6 +33,28 @@ pub struct Wiring {
+     pub dma_irq: InterruptLine,
+     pub ram_bytes: u64,
+ }
++impl EndpointOptions {
++    fn check_endpoints(&self) -> Result<(), String> {
++        for (rows, input, max_channel) in [
++            (&self.out_endpoints, false, 1),
++            (&self.in_endpoints, true, 2),
++        ] {
++            if rows.is_empty()
++                || rows.iter().any(|&(ep, ch)| {
++                    ep & 0x70 != 0 || (ep & 0x80 != 0) != input || ch > max_channel
++                })
++            {
++                return Err("Invalid USB endpoint wiring".into());
++            }
++            for (i, row) in rows.iter().enumerate() {
++                if rows[..i].iter().any(|r| r.0 == row.0 || r.1 == row.1) {
++                    return Err("Duplicate USB endpoint or FIFO port".into());
++                }
++            }
++        }
++        Ok(())
++    }
++}
+ /// Bus progress observed by a host, without DMA payloads.
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+ #[cfg_attr(feature = "typescript", derive(tsify::Tsify), tsify(hashmap_as_object, missing_as_null))]
+@@ -137,6 +159,8 @@ struct Transfer {
+     exact: usize,
+     received: usize,
+     due: Option<u64>,
++    /// A bus reset took its packets. The channel stays busy until the guest stops it.
++    cut: bool,
+ }
+ pub struct Endpoint {
+     options: EndpointOptions,
+@@ -171,23 +195,7 @@ impl Endpoint {
+         {
+             return Err("Invalid USB packet, DMA or timing inputs".into());
+         }
+-        for (rows, input, max_channel) in [
+-            (&options.out_endpoints, false, 1),
+-            (&options.in_endpoints, true, 2),
+-        ] {
+-            if rows.is_empty()
+-                || rows.iter().any(|&(ep, ch)| {
+-                    ep & 0x70 != 0 || (ep & 0x80 != 0) != input || ch > max_channel
+-                })
+-            {
+-                return Err("Invalid USB endpoint wiring".into());
+-            }
+-            for (i, row) in rows.iter().enumerate() {
+-                if rows[..i].iter().any(|r| r.0 == row.0 || r.1 == row.1) {
+-                    return Err("Duplicate USB endpoint or FIFO port".into());
+-                }
+-            }
+-        }
++        options.check_endpoints()?;
+         let mut regs = vec![0; 0x1130 / 4].into_boxed_slice();
+         regs[0x9c / 4] = if options.packet_bytes == 512 {
+             0x4000
+@@ -249,8 +257,8 @@ impl Endpoint {
+         }
+     }
+     pub fn host_reset(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+-        if self.active.is_some() {
+-            return Err("USB bus reset during active DMA unsupported".into());
++        if let Some(active) = self.active.as_mut() {
++            (active.cut, active.due) = (true, None);
+         }
+         self.rx_length = [0; 2];
+         self.rx_position = [0; 2];
+@@ -269,6 +277,21 @@ impl Endpoint {
+     pub fn host_stick_channels(&mut self, stuck: bool) {
+         self.channels_stuck = stuck;
+     }
++    /// The link's speed from the next bus reset on.
++    pub fn host_speed(&mut self, high: bool) {
++        self.options.packet_bytes = if high { 512 } else { 64 };
++        self.put(0x9c, if high { 0x4000 } else { 0 });
++    }
++    /// The addresses of the two bulk ports, as the guest's descriptor gives them.
++    pub fn host_bulk_endpoints(&mut self, out: u8, input: u8) -> Result<(), String> {
++        let mut options = self.options.clone();
++        for (rows, address) in [(&mut options.out_endpoints, out), (&mut options.in_endpoints, input)] {
++            rows.iter_mut().find(|row| row.1 == 1).ok_or("USB bulk port is missing")?.0 = address;
++        }
++        options.check_endpoints()?;
++        self.options = options;
++        Ok(())
++    }
+     pub fn host_setup(&mut self, cx: &mut Cx<'_>, packet: &[u8]) -> Result<(), String> {
+         if packet.len() != 8 || self.setup_position < self.setup_length {
+             return Err("USB setup requires eight bytes and empty FIFO".into());
+@@ -407,6 +430,7 @@ impl Endpoint {
+             } else {
+                 None
+             },
++            cut: false,
+         });
+         if !input {
+             self.receive(cx)?;
+@@ -417,7 +441,7 @@ impl Endpoint {
+         let Some(a) = self.active.as_mut() else {
+             return Ok(());
+         };
+-        if a.direction != Direction::Out {
++        if a.direction != Direction::Out || a.cut {
+             return Ok(());
+         }
+         let count = (self.rx_length[1] - self.rx_position[1]).min(a.exact - a.received);
+@@ -877,6 +901,45 @@ mod tests {
+         assert_eq!(read(&mut m, &mut h, PHY + 0x810, 4) & 7, 0);
+     }
+     #[test]
++    fn a_bus_reset_cuts_a_running_transfer_until_the_guest_stops_its_channel() {
++        for input in [true, false] {
++            let (mut m, mut h) = (model(), Ram::new(0x10000));
++            h.bytes[0x1000..0x1080].fill(0x5a);
++            arm(&mut m, &mut h, input, 128, 100);
++            if !input {
++                m.host_out(&mut h.cx(), 1, &[1; 64]).unwrap();
++            }
++            m.host_reset(&mut h.cx()).unwrap();
++            assert_eq!(read(&mut m, &mut h, CORE + 0x34, 2), 0x1000);
++            if !input {
++                m.host_out(&mut h.cx(), 1, &[2; 64]).unwrap();
++            }
++            h.now = 100;
++            m.advance(&mut h.cx());
++            assert!(m.host_in(&mut h.cx(), 0x82, 64).is_err());
++            assert_eq!(h.bytes[0x1000..0x1080], [0x5a; 128]);
++            assert_eq!(read(&mut m, &mut h, PHY + 0x810, 4) & 7, 1);
++            write(&mut m, &mut h, PHY + 0x804, 4, 0x10000);
++            assert_eq!(read(&mut m, &mut h, PHY + 0x810, 4) & 7, 0);
++        }
++    }
++    #[test]
++    fn a_host_follows_the_descriptor_and_the_speed() {
++        let (mut m, mut h) = (model(), Ram::new(0x10000));
++        m.host_speed(true);
++        assert_eq!(read(&mut m, &mut h, CORE + 0x9c, 2), 0x4000);
++        m.host_bulk_endpoints(2, 0x81).unwrap();
++        arm(&mut m, &mut h, true, 600, 600);
++        h.now = 4;
++        m.advance(&mut h.cx());
++        assert_eq!([512, 88].map(|_| m.host_in(&mut h.cx(), 0x81, 1024).unwrap().len()), [512, 88]);
++        assert!(m.host_in(&mut h.cx(), 0x82, 64).is_err());
++        m.host_out(&mut h.cx(), 2, &[7; 512]).unwrap();
++        for (out, input) in [(0x81, 2), (0, 0x81), (2, 0x83)] {
++            assert!(m.host_bulk_endpoints(out, input).is_err(), "{out:x} {input:x}");
++        }
++    }
++    #[test]
+     fn unread_status_packets_fill_port_two_then_drop_while_control_refuses() {
+         let mut device = model();
+         let mut host = Ram::new(0x10000);
+diff --git a/crates/emulator/src/session/usb.rs b/crates/emulator/src/session/usb.rs
+index 00bb563..71534b8 100644
+--- a/crates/emulator/src/session/usb.rs
++++ b/crates/emulator/src/session/usb.rs
+@@ -37,6 +37,13 @@ impl Session {
+     pub fn usb_stick_channels(&mut self, name: &str, stuck: bool) -> Result<(), String> {
+         self.usb_input(name, |port, _| port.host_stick_channels(stuck))
+     }
++    /// Before the cable too.
++    pub fn usb_speed(&mut self, name: &str, high: bool) -> Result<(), String> {
++        self.board.capability_input::<dyn UsbPort, _>(self.node(name)?, |port, _| port.host_speed(high))
++    }
++    pub fn usb_bulk_endpoints(&mut self, name: &str, out: u8, input: u8) -> Result<(), String> {
++        self.usb_input(name, |port, _| port.host_bulk_endpoints(out, input))
++    }
+     pub fn usb_status(&self, name: &str) -> Result<serde_json::Value, String> {
+         self.board.inspect_capability::<dyn UsbPort, _>(self.node(name)?,|controller| Ok(serde_json::json!({"connected":controller.cable_connected(),"endpoint":controller.bus_status()?})))
+     }
