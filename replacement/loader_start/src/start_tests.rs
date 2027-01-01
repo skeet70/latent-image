@@ -1,4 +1,4 @@
-use crate::meeting::{meet, open, take_lamp, take_lamp_after_tick, Lamp, PeerMissing};
+use crate::meeting::{arrive, meet, open, take_lamp, take_lamp_after_tick, Lamp, PeerMissing};
 use crate::page::WAIT_BEGAN;
 use crate::startup::layout::GuestAddress;
 use crate::startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine};
@@ -38,6 +38,7 @@ struct Board {
     pace: u32,
     words: RefCell<BTreeMap<u32, u32>>,
     arrives: Option<u32>,
+    peer_pauses: Cell<Option<u32>>,
     /// Core 1 holds the lamp until this count, its frame moving until `frame_ends`.
     held_until: Option<u32>,
     frame_ends: u32,
@@ -46,7 +47,7 @@ struct Board {
 
 impl Board {
     fn new(arrives: Option<u32>) -> Self {
-        Board { clock: Cell::new(START), origin: START, mode: SimTimer::BootFreeRunning, pace: 1_000, words: RefCell::new(BTreeMap::new()), arrives, held_until: Some(0), frame_ends: 0, half_bit: 10 }
+        Board { clock: Cell::new(START), origin: START, mode: SimTimer::BootFreeRunning, pace: 1_000, words: RefCell::new(BTreeMap::new()), arrives, peer_pauses: Cell::new(None), held_until: Some(0), frame_ends: 0, half_bit: 10 }
     }
 
     fn periodic() -> Self {
@@ -100,7 +101,15 @@ impl Machine for Board {
     }
     fn publish_interfaces(&self) {}
     fn barrier(&self) {}
-    fn pause(&self) {}
+    fn pause(&self) {
+        if let Some(pauses) = self.peer_pauses.get() {
+            assert!(pauses < 10_000, "peer did not accept the published release key");
+            self.peer_pauses.set(Some(pauses + 1));
+            if pauses == 0 {
+                assert_eq!(meet(self), Ok(()));
+            }
+        }
+    }
 }
 
 impl Lamp for Board {
@@ -124,6 +133,20 @@ fn core_1_goes_on_once_both_are_there() {
         assert_eq!(meet(&board), Ok(()));
         assert_eq!((board.word(RELEASED), board.word(OPEN)), (KEY, 0));
     }
+}
+
+#[test]
+fn the_peer_announces_arrival_but_waits_for_the_primary_release_key() {
+    let board = Board::new(None);
+    open(&board);
+    board.store(RELEASED, 1);
+    board.peer_pauses.set(Some(0));
+
+    arrive(&board);
+
+    assert_eq!(board.word(PEER_HERE), 1);
+    assert_eq!(board.word(RELEASED), KEY);
+    assert_eq!(board.word(OPEN), 0);
 }
 
 #[test]
