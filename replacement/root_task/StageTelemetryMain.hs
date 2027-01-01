@@ -3461,13 +3461,23 @@ stageColdUiInterfaceCamera parentDigest elfPath settingsPath bootPath sysPath tw
 
 -- | The interface (`stageColdUiInterface`) and traps over the code of stock's screens that nothing enters while it is up
 -- (`closed-stock-interface.tsv`). Refused: a new reference into them from the parent or the interface.
-stageColdUiInterfaceTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
-stageColdUiInterfaceTraps datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+stageColdUiInterfaceTraps :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdUiInterfaceTraps datPath analysis piecesPath elfPath settingsPath bootPath sysPath twinPath links = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
+  settings <- traverse (\path -> do
+    bytes <- H.readRegular 0x100000 path
+    unit <- checked (E.parseElf bytes)
+    pure (path, bytes, unit)) settingsPath
   let glyphs = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionName s == ".faces"]
-  stageTraps "cold-ui-interface-traps-control-sd.json" "closed-interface" ["elf_sha256" .= sha linked] glyphs (fmap (controlMarker :) . UiUnits.interfaceChanges elf)
-    Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath (elfPath : links)
+      changes parent = case settings of
+        Nothing -> UiUnits.interfaceChanges elf parent
+        Just (_, _, unit) -> settingsAbove (Just elf) unit parent
+      filled = Right
+      fields = ["elf_sha256" .= sha linked, "settings_elf_sha256" .= fmap (\(_, bytes, _) -> sha bytes) settings]
+      inputs = elfPath : maybe [] (\(path, _, _) -> [path]) settings ++ links
+  stageTraps "cold-ui-interface-traps-control-sd.json" "closed-interface" fields glyphs (fmap (controlMarker :) . changes)
+    filled (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath inputs
 
 -- | Refused: a parent on which a trap that core 1 fetches would report nothing. The emulator needs no report.
 requireCore1Witness :: FilePath -> IO ()
@@ -4561,7 +4571,8 @@ main = getArgs >>= \args -> case args of
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   ["cold-ui-interface-camera", parentDigest, elf, settings, parentBoot, parentSys, twin] -> stageColdUiInterfaceCamera parentDigest elf settings parentBoot parentSys twin
-  "cold-ui-interface-traps" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdUiInterfaceTraps dat analysis pieces elf parentBoot parentSys twin links
+  "cold-ui-interface-traps" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdUiInterfaceTraps dat analysis pieces elf Nothing parentBoot parentSys twin links
+  "cold-ui-settings-traps" : dat : analysis : pieces : elf : settings : parentBoot : parentSys : twin : links -> stageColdUiInterfaceTraps dat analysis pieces elf (Just settings) parentBoot parentSys twin links
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
   ["cold-settings", ui, elf, parentBoot, parentSys, twin] -> stageColdSettings (if ui == "-" then Nothing else Just ui) elf parentBoot parentSys twin
