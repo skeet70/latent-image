@@ -40,9 +40,24 @@ const CLIP: &[Step] = &[
     Write { from: DATA + 0x3_0000, bytes: 512 },
 ];
 
+/// The close of the trial's own clip comes back here.
+#[link_section = ".state.trial"]
+static mut INSIDE: u32 = 0;
+
 #[inline(never)]
 pub(super) fn after_a_picture() {
     // SAFETY: Task 28 after a close of ours, so the writer is free. The entries are called as the file service calls them.
+    unsafe {
+        if core::ptr::replace(addr_of_mut!(INSIDE), 1) == 0 {
+            write_a_file();
+            write_volatile(addr_of_mut!(INSIDE), 0);
+        }
+    }
+}
+
+/// # Safety
+/// As for the caller.
+unsafe fn write_a_file() {
     unsafe {
         let seen = &mut *addr_of_mut!(SEEN);
         let Some(index) = (1..=load(FILE_COUNT)).find(|index| load(file(*index)) == FREE) else { return };
