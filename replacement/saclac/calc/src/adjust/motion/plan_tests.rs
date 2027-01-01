@@ -1,3 +1,4 @@
+use crate::adjust::motion::ports::{X, Y};
 use super::drive::{DriveKind, DriveLimits, DriveMode};
 use super::plan::{AreaLayout, Motion, PlanKind};
 use super::plan_ports::{PlanServices, PlanSpeedRequest, PositionRemap};
@@ -125,15 +126,15 @@ fn fixture() -> (MotionState, MotionWorld) {
     s.exposures.second.gain_scale = 10;
     s.exposures.second.frames = 4;
     s.layout.grids[0] = AreaGrid {
-        cell_height: 10,
-        cell_width: 20,
-        columns: 3,
-        rows: 3,
+        cell_height: Y(10),
+        cell_width: X(20),
+        columns: X(3),
+        rows: Y(3),
         ..AreaGrid::default()
     };
     s.search.frames[0] = AreaGrid {
-        cell_height: 20,
-        cell_width: 40,
+        cell_height: Y(20),
+        cell_width: X(40),
         ..AreaGrid::default()
     };
     s.sampling = SampleSchedule::new(10_000, &[1000], &[], 0, 0);
@@ -164,9 +165,9 @@ fn planned_grid_dimensions_govern_targets_and_measurement_after_sample_layout() 
         s.readings.class = 1;
         s.readings.channel = 1;
         s.search.mode = SearchMode::Channel;
-        let primary = AreaGrid { cell_height: 10, cell_width: 10, columns: 7, rows: 7, ..AreaGrid::default() };
-        w.sample_frames = [primary, AreaGrid { columns: initial_side, rows: initial_side, ..primary }];
-        s.search.frames = [AreaGrid { columns: 3, rows: 3, ..primary }; 2];
+        let primary = AreaGrid { cell_height: Y(10), cell_width: X(10), columns: X(7), rows: Y(7), ..AreaGrid::default() };
+        w.sample_frames = [primary, AreaGrid { columns: X(initial_side), rows: Y(initial_side), ..primary }];
+        s.search.frames = [AreaGrid { columns: X(3), rows: Y(3), ..primary }; 2];
         w.bounds.insert(0, SearchBounds { low: 100, high: 800 });
         w.bounds.insert(1, SearchBounds { low: 100, high: 900 });
         byte(&mut w, 0x94d2, alternate);
@@ -307,8 +308,8 @@ fn a_search_that_finds_nothing_returns_the_lens_to_its_start() {
     let (mut s, mut w) = fixture();
     s.plan.kind = PlanKind(1);
     s.plan.result.kind = 2;
-    s.layout.start_position = 97;
-    s.layout.low_limit = -72;
+    s.layout.start_position.0 = 97;
+    s.layout.low_limit.0 = -72;
     assert_eq!(s.plan_next(&mut w), PlanKind::SETTLED);
     assert_eq!(s.plan().result.position, 97);
 }

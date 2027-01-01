@@ -7,7 +7,7 @@ use xm1_saclac_profile_records::stock::shared::{group_15, group_18, group_23};
 use xm1_saclac_profile_records::{MeasurementSelection, SharedHeaderByte};
 
 use crate::adjust::motion::drive::{DriveKind, DriveMode, DriveSpeed};
-use crate::adjust::motion::ports::{ExposureTimes, GridArea, LensCalibration, LensTables, LimitQuery, MeasurementReadings};
+use crate::adjust::motion::ports::{ExposureTimes, GridArea, LensCalibration, LensTables, LimitQuery, MeasurementReadings, X, Y};
 use crate::adjust::motion::queries;
 use crate::exposure::levels;
 use crate::exposure::ports::{Lens, ProfileAccess, Properties};
@@ -34,12 +34,12 @@ pub const LISTED_AREAS: usize = 10;
 /// One listed area; the coordinate words scale with the capture mode's frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ListedArea {
-    pub x: u32,
-    pub y: u32,
-    pub height: u32,
-    pub width: u32,
-    pub centre_x: u32,
-    pub centre_y: u32,
+    pub x: X,
+    pub y: Y,
+    pub height: Y,
+    pub width: X,
+    pub centre_x: X,
+    pub centre_y: Y,
     pub at_18: u32,
     pub at_1c: u32,
     pub at_20: u16,
@@ -49,7 +49,7 @@ pub struct ListedArea {
 }
 
 impl Default for ListedArea {
-    fn default() -> Self { Self { x: 0, y: 0, height: 0, width: 0, centre_x: 0, centre_y: 0, at_18: 0, at_1c: 0, at_20: 0, at_22: 0, rest: [0; 0x44] } }
+    fn default() -> Self { Self { x: X(0), y: Y(0), height: Y(0), width: X(0), centre_x: X(0), centre_y: Y(0), at_18: 0, at_1c: 0, at_20: 0, at_22: 0, rest: [0; 0x44] } }
 }
 
 impl ListedArea {

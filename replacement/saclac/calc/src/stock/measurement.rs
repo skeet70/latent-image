@@ -183,7 +183,7 @@ fn write_fields<P: Properties + StockMemory>(records: MeasurementRecords, state:
     w!(a, 0x70, state.layout.cell_rate); h!(a, 0x74, state.exposures.second.at_06);
     for (index, value) in state.layout.weights.iter().enumerate() { h!(a, 0x76 + 2 * index as u32, *value); }
     w!(a, 0x7c, 1); w!(a, 0x84, 1);
-    w!(a, 0x8c, state.layout.grids[0].cell_height); w!(a, 0x90, state.layout.grids[0].cell_width);
+    w!(a, 0x8c, state.layout.grids[0].cell_height.0); w!(a, 0x90, state.layout.grids[0].cell_width.0);
     for index in 0..3 { pb!(a, 0x94 + index, 0x9417 + index); }
     w!(b, 0, limit[0]); w!(b, 4, limit[1]); w!(b, 8, if mode == SearchMode::Treated { 0 } else { 3 });
     pb!(b, 0xc, 0x92c0); h!(b, 0xe, ports.property(Property(0x94bb)).wrapping_mul(10));

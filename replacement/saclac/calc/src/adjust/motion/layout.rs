@@ -10,7 +10,7 @@ use crate::adjust::metering::MeteringTables;
 use crate::adjust::motion::exposure::FrameExposure;
 use crate::adjust::motion::ports::{
     AreaClass, AreaCurves, AreaGrid, CaptureFraming, CropGeometry, FrameGeometry, GridRequest, LensBounds, LensCalibration, LensTables, LimitQuery,
-    Rectangle, SampleFrameRequest, Tracking,
+    Rectangle, SampleFrameRequest, Tracking, X, Y,
 };
 use crate::adjust::motion::prepare::{channel_bounds, search_bounds, stored_second_level};
 use crate::adjust::motion::readings::{ListedArea, RecordReadings};
@@ -63,6 +63,14 @@ impl<
 {
 }
 
+/// Where a run's drive starts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StartPosition(pub i16);
+
+/// The lens's low end for a run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LowLimit(pub i16);
+
 /// What the layout leaves for the pipeline and the run's later steps.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SampleLayout {
@@ -75,11 +83,11 @@ pub struct SampleLayout {
     /// The primary and secondary sample grids.
     pub grids: [AreaGrid; 2],
     /// Where the run's drive starts, within its bounds, and where the lens returns when nothing is found.
-    pub start_position: i16,
+    pub start_position: StartPosition,
     /// Channel 0's two table positions at the second exposure's lens step.
     pub channel_positions: [i16; 2],
     /// The lens's low limit with the calibration margins.
-    pub low_limit: i16,
+    pub low_limit: LowLimit,
     pub exposure_at_06: i16,
     pub weights: [u16; 3],
     /// The default curve with the record's profile factors.
@@ -94,47 +102,47 @@ pub struct SampleLayout {
 }
 
 /// The centre of `area` in the crop's eighths.
-fn crop_cell_centre(crop: &Rectangle, area: AreaCell) -> [u32; 2] {
+fn crop_cell_centre(crop: &Rectangle, area: AreaCell) -> (X, Y) {
     let eighths = |origin: u32, size: u32, index: u8| origin.wrapping_add(size.wrapping_mul(u32::from(index.wrapping_add(1))) >> 3);
-    [eighths(crop.left, crop.width, area.column), eighths(crop.top, crop.height, area.row)]
+    (X(eighths(crop.left.0, crop.width.0, area.column)), Y(eighths(crop.top.0, crop.height.0, area.row)))
 }
 
 /// The centre of the grid's cell at `area`.
-fn grid_cell_centre(grid: &AreaGrid, area: AreaCell) -> [u32; 2] {
+fn grid_cell_centre(grid: &AreaGrid, area: AreaCell) -> (X, Y) {
     let centre = |origin: u32, size: u32, gap: u16, index: u8| {
         origin.wrapping_add(size >> 1).wrapping_add(u32::from(gap).wrapping_add(size).wrapping_mul(u32::from(index)))
     };
-    [centre(grid.left, grid.cell_width, grid.gap_horizontal, area.column), centre(grid.top, grid.cell_height, grid.gap_vertical, area.row)]
+    (X(centre(grid.left.0, grid.cell_width.0, grid.gap_horizontal.0, area.column)), Y(centre(grid.top.0, grid.cell_height.0, grid.gap_vertical.0, area.row)))
 }
 
 /// One cell of `scale` percent of the grid's, floored to the profile's cell steps and held
 /// within the crop and above one step, centred on `centre` as far as the frame's edge allows.
-fn single_cell(steps: [u32; 2], grid: &AreaGrid, centre: [u32; 2], scale: u16, crop: &Rectangle) -> AreaGrid {
-    let [height_step, width_step] = steps;
+fn single_cell(steps: (Y, X), grid: &AreaGrid, centre: (X, Y), scale: u16, crop: &Rectangle) -> AreaGrid {
+    let (Y(height_step), X(width_step)) = steps;
     let sized = |size: u32, step: u32, limit: u32| {
         let scaled = size.wrapping_mul(u32::from(scale)) / 100;
         (scaled - scaled.checked_rem(step).unwrap_or(0)).min(limit).max(step)
     };
-    let width = sized(grid.cell_width, width_step, crop.width);
-    let height = sized(grid.cell_height, height_step, crop.height);
-    let [x, y] = centre;
+    let width = sized(grid.cell_width.0, width_step, crop.width.0);
+    let height = sized(grid.cell_height.0, height_step, crop.height.0);
+    let (X(x), Y(y)) = centre;
     AreaGrid {
-        cell_height: height,
-        cell_width: width,
-        left: x.checked_sub(width >> 1).unwrap_or(0),
-        top: y.checked_sub(height >> 1).unwrap_or(0),
-        gap_horizontal: 0,
-        gap_vertical: 0,
-        columns: 1,
-        rows: 1,
+        cell_height: Y(height),
+        cell_width: X(width),
+        left: X(x.saturating_sub(width >> 1)),
+        top: Y(y.saturating_sub(height >> 1)),
+        gap_horizontal: X(0),
+        gap_vertical: Y(0),
+        columns: X(1),
+        rows: Y(1),
         at_16: grid.at_16,
     }
 }
 
 /// The readout line of each row's centre, from the grid's first row.
 fn row_lines(grid: &AreaGrid, line_offset: u32) -> impl Iterator<Item = u32> + '_ {
-    let first = grid.top.wrapping_add(grid.cell_height >> 1).wrapping_add(line_offset);
-    let spacing = u32::from(grid.gap_vertical).wrapping_add(grid.cell_height);
+    let first = grid.top.0.wrapping_add(grid.cell_height.0 >> 1).wrapping_add(line_offset);
+    let spacing = u32::from(grid.gap_vertical.0).wrapping_add(grid.cell_height.0);
     (0..).map(move |row: u32| first.wrapping_add(spacing.wrapping_mul(row)))
 }
 
@@ -142,7 +150,7 @@ fn row_lines(grid: &AreaGrid, line_offset: u32) -> impl Iterator<Item = u32> + '
 /// bottom or the top, or every column on the first row. Areas the class leaves are line 0.
 fn secondary_lines(grid: &AreaGrid, class: AreaClass, line_offset: u32) -> [u32; SECONDARY_AREAS] {
     let mut lines = [0; SECONDARY_AREAS];
-    let rows = usize::from(grid.rows);
+    let rows = usize::from(grid.rows.0);
     match class {
         AreaClass::RowsUpward => {
             for (step, line) in row_lines(grid, line_offset).take(rows).enumerate() {
@@ -154,7 +162,7 @@ fn secondary_lines(grid: &AreaGrid, class: AreaClass, line_offset: u32) -> [u32;
         AreaClass::RowsDownward => lines.iter_mut().zip(row_lines(grid, line_offset).take(rows)).for_each(|(slot, line)| *slot = line),
         AreaClass::Columns | AreaClass::ColumnsAlternate => {
             let first = row_lines(grid, line_offset).next().unwrap_or(0);
-            lines.iter_mut().take(usize::from(grid.columns)).for_each(|slot| *slot = first);
+            lines.iter_mut().take(usize::from(grid.columns.0)).for_each(|slot| *slot = first);
         }
     }
     lines
@@ -226,13 +234,13 @@ impl MotionState {
     pub fn lay_out_samples(&mut self, ports: &mut impl LayoutPorts) {
         let second = self.exposures.second;
         let readings = self.readings;
-        let [height_percent, width_percent] = stock::SAMPLE_GRID_PERCENT.map(|id| ports.property(id) as u8);
+        let [width_percent, height_percent] = stock::SAMPLE_GRID_PERCENT.map(|id| ports.property(id) as u8);
         let grid = GridRequest {
-            height_percent,
-            width_percent,
+            width_percent: X(width_percent),
+            height_percent: Y(height_percent),
             bands: stock::SAMPLE_GRID_BANDS,
-            row_percent: ports.property(stock::sample_row_percent(second.step)) as u8,
-            column_percent: ports.property(stock::sample_column_percent(second.step)) as u8,
+            cell_width_percent: X(ports.property(stock::cell_width_percent(second.step)) as u8),
+            cell_height_percent: Y(ports.property(stock::cell_height_percent(second.step)) as u8),
         };
         let treated = self.search.mode == SearchMode::Treated;
         let tracking = treated.then(|| {
@@ -255,7 +263,7 @@ impl MotionState {
         let selector = ports.profile().read(readings.record, &group_00::AT_003E);
         let curve_points = ports.with_profile_factors(curve.gains, deltas, selector);
         let exposure_ratio = exposure_ratio(ports, &readings, &second);
-        let expanded = ports.expanded_ratio(grids[0].cell_height.wrapping_mul(grids[0].cell_width));
+        let expanded = ports.expanded_ratio(grids[0].cell_height.0.wrapping_mul(grids[0].cell_width.0));
         let cell_rate = rate_policy::scaled_by_configured_factor(ports, expanded);
         let lowest = &self.program[0];
         self.layout = SampleLayout {
@@ -266,7 +274,7 @@ impl MotionState {
             grids,
             start_position,
             channel_positions,
-            low_limit: limits.low,
+            low_limit: LowLimit(limits.low),
             exposure_at_06: second.at_06,
             weights,
             curve: curve_points,
@@ -329,13 +337,13 @@ impl MotionState {
         };
         let [primary_grid, secondary_grid] = grids;
         let mut primary = [(0, 0); PRIMARY_AREAS];
-        let primary_count = usize::from(primary_grid.rows).min(PRIMARY_AREAS);
+        let primary_count = usize::from(primary_grid.rows.0).min(PRIMARY_AREAS);
         primary.iter_mut().zip(row_lines(primary_grid, line_offset)).take(primary_count).for_each(|(slot, line)| *slot = timed(line));
         let mut secondary = [(0, 0); SECONDARY_AREAS];
         let secondary_count = match tracking {
             Some(tracking) => {
                 let lines = secondary_lines(secondary_grid, tracking.class, line_offset);
-                let count = usize::from(secondary_grid.columns.wrapping_mul(secondary_grid.rows)).min(SECONDARY_AREAS);
+                let count = usize::from(secondary_grid.columns.0.wrapping_mul(secondary_grid.rows.0)).min(SECONDARY_AREAS);
                 secondary.iter_mut().zip(lines).take(count).for_each(|(slot, line)| *slot = timed(line));
                 count
             }
@@ -344,17 +352,17 @@ impl MotionState {
         stock::trace_schedule(self.section, &primary[..primary_count], &secondary[..secondary_count], line_offset, ports);
         let primary = primary.map(|(start, _)| start as i32);
         let secondary = secondary.map(|(start, _)| start as i32);
-        SampleSchedule::new(exposure as i32, &primary[..primary_count], &secondary[..secondary_count], secondary_grid.rows, secondary_grid.columns)
+        SampleSchedule::new(exposure as i32, &primary[..primary_count], &secondary[..secondary_count], secondary_grid.rows.0, secondary_grid.columns.0)
     }
 
     /// A treated run whose case the configuration names starts at its window's end; any other
     /// run at its channel's configured start, or channel 0's table position for a scene that
     /// takes it, moved to the second exposure's lens step and held within its bounds.
-    fn start_position(&self, ports: &mut impl LayoutPorts, treated: bool) -> i16 {
+    fn start_position(&self, ports: &mut impl LayoutPorts, treated: bool) -> StartPosition {
         let readings = &self.readings;
         let step = self.exposures.second.lens_step;
         if treated && window_start_case(readings, &self.areas.areas[0]) & ports.property(stock::TREATED_WINDOW_START) != 0 {
-            return treated_window(ports, self, step);
+            return StartPosition(treated_window(ports, self, step));
         }
         let configured = ports.channel_start(readings.lens, readings.channel, readings.reference);
         let position = if readings.channel == 0 && stock::scene_channels(readings.scene).starts_at_channel_position {
@@ -363,7 +371,7 @@ impl MotionState {
             configured
         };
         let moved = ports.remap(i32::from(position) as u32, readings.lens as i32, step);
-        (moved.max(i32::from(self.bounds.low)) as i16).min(self.bounds.high)
+        StartPosition((moved.max(i32::from(self.bounds.low)) as i16).min(self.bounds.high))
     }
 
     /// The record's default curve and its limit (0xf4d5bc).

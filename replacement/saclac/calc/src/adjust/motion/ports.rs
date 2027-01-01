@@ -141,17 +141,26 @@ pub trait Logarithms10 {
     fn log10(&mut self, value: f32) -> f32;
 }
 
+/// A place, length or count along the picture's long side, which the sensor reads within a line. The geometry unit calls
+/// this direction its rows.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct X<T = u32>(pub T);
+
+/// As [`X`], along the short side, from line to line: the geometry unit's columns.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Y<T = u32>(pub T);
+
 /// A grid of equal cells the geometry layer lays over a capture frame.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AreaGrid {
-    pub cell_height: u32,
-    pub cell_width: u32,
-    pub left: u32,
-    pub top: u32,
-    pub gap_horizontal: u16,
-    pub gap_vertical: u16,
-    pub columns: u8,
-    pub rows: u8,
+    pub cell_height: Y,
+    pub cell_width: X,
+    pub left: X,
+    pub top: Y,
+    pub gap_horizontal: X<u16>,
+    pub gap_vertical: Y<u16>,
+    pub columns: X<u8>,
+    pub rows: Y<u8>,
     pub at_16: [u8; 2],
 }
 
@@ -185,10 +194,10 @@ pub struct CaptureFraming {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Rectangle {
-    pub left: u32,
-    pub top: u32,
-    pub height: u32,
-    pub width: u32,
+    pub left: X,
+    pub top: Y,
+    pub height: Y,
+    pub width: X,
 }
 
 /// A capture's frame window and the crop centred in it.
@@ -201,11 +210,12 @@ pub struct CropGeometry {
 /// The grid of equal bands a frame's samples take, in percent of its crop.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GridRequest {
-    pub height_percent: u8,
-    pub width_percent: u8,
+    pub width_percent: X<u8>,
+    pub height_percent: Y<u8>,
     pub bands: u8,
-    pub row_percent: u8,
-    pub column_percent: u8,
+    /// The largest cell; 0 for no limit.
+    pub cell_width_percent: X<u8>,
+    pub cell_height_percent: Y<u8>,
 }
 
 /// Which way a listed area's secondary samples run: rows from the bottom or the top, or along
@@ -256,15 +266,15 @@ pub struct SampleFrameRequest {
 pub trait FrameGeometry {
     /// The two grids of the search profile's frame (0xeda668 with flags 0x81).
     fn search_frames(&mut self, request: &SearchFrameRequest) -> [AreaGrid; 2];
-    /// The height and width of the statistics area at 100 percent with 16-pixel cells
+    /// The cell of the statistics area at 100 percent with 16-pixel cells
     /// (0xeda668 with flags 2).
-    fn statistics_frame(&mut self, request: &StatisticsFrameRequest) -> [u32; 2];
+    fn statistics_frame(&mut self, request: &StatisticsFrameRequest) -> (Y, X);
     /// The two grids of the second exposure's frame (0xeda668 with flags 0x81).
     fn sample_frames(&mut self, request: &SampleFrameRequest) -> [AreaGrid; 2];
     /// The window and crop of `framing`'s frame (0xef6030 with its sixth word 1).
     fn crop_geometry(&mut self, framing: &CaptureFraming) -> CropGeometry;
     /// The steps a cell's height and width are floored to (0xef5b5c).
-    fn cell_steps(&mut self, profile: u32) -> [u32; 2];
+    fn cell_steps(&mut self, profile: u32) -> (Y, X);
     /// `value` scaled by the profile template's expansion ratio (0xef5658).
     fn expanded_ratio(&mut self, value: u32) -> u32;
     /// The profile's feature class (0xef53d0).

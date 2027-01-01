@@ -108,7 +108,7 @@ impl<M: Machine + Clone, R, E, P, I, T: ProfileTables, A> CaptureFrames for Calc
     fn frame_size(&mut self, mode: u32) -> FrameSize {
         let frame = self.geometry.ports().relative_rectangle(ProfileHandle(mode), true);
         //f991e0..f991fc requests relative1 for both capture modes.
-        FrameSize { height: frame.height, width: frame.width }
+        FrameSize { height: Y(frame.width), width: X(frame.height) }
     }
 }
 implement!(ChannelRates { fn channel_rate(&mut self, lens: u32, channel: u8) -> u32 { self.services.machine.enter(0x749e40, &[lens as usize, usize::from(channel)]) } });

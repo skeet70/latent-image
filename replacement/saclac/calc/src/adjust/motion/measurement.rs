@@ -401,8 +401,8 @@ fn tracked_cell(state: &MotionState) -> u16 {
         let offset = (u32::from(gap) >> 1).wrapping_sub(origin.wrapping_sub(window_origin)).wrapping_add(centre);
         (offset.checked_div(u32::from(gap).wrapping_add(size)).unwrap_or(0) as i8).min(6)
     };
-    let column = along(grid.gap_horizontal, grid.left, window.left, tracking.area.centre_x, grid.cell_width);
-    let row = along(grid.gap_vertical, grid.top, window.top, tracking.area.centre_y, grid.cell_height).max(0);
+    let column = along(grid.gap_horizontal.0, grid.left.0, window.left.0, tracking.area.centre_x.0, grid.cell_width.0);
+    let row = along(grid.gap_vertical.0, grid.top.0, window.top.0, tracking.area.centre_y.0, grid.cell_height.0).max(0);
     (i32::from(row) * 7 + i32::from(column.max(0))) as u16
 }
 
@@ -416,9 +416,9 @@ impl MotionState {
         let checks = stock::LIMIT_CHECKS;
         let primary = &self.layout.grids[0];
         let (map, measured_cell) =
-            if primary.columns == 1 && primary.rows == 1 { (AreaMap::single(), None) } else { (AreaMap::around(self.search.area), (self.search.area.row < 7 && self.search.area.column < 7).then(|| self.search.area.index())) };
+            if primary.columns.0 == 1 && primary.rows.0 == 1 { (AreaMap::single(), None) } else { (AreaMap::around(self.search.area), (self.search.area.row < 7 && self.search.area.column < 7).then(|| self.search.area.index())) };
         let secondary = &self.layout.grids[1];
-        let secondary_areas = if self.plan.layout.code() == 0 { 0 } else { secondary.columns.wrapping_mul(secondary.rows) };
+        let secondary_areas = if self.plan.layout.code() == 0 { 0 } else { secondary.columns.0.wrapping_mul(secondary.rows.0) };
         let plain_configured = ports.property(stock::PLAIN_SEARCH) & 1 != 0;
         let search_limit = match mode {
             _ if plain_configured || readings.load_test => SearchLimit::Off,
@@ -529,7 +529,7 @@ impl MotionState {
             DriveBounds {
                 low: ports.side_adjusted(self.bounds.low, 1, side),
                 high: ports.side_adjusted(self.bounds.high, 1, side),
-                low_limit: ports.side_adjusted(self.layout.low_limit, 1, side),
+                low_limit: ports.side_adjusted(self.layout.low_limit.0, 1, side),
                 drive_kind,
                 depth,
             }

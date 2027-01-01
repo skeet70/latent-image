@@ -1,3 +1,4 @@
+use crate::adjust::motion::ports::{X, Y};
 use std::vec::Vec;
 
 use xm1_saclac_interface::calc::SharedAddress;
@@ -50,7 +51,7 @@ fn treated(state: &mut MotionState, kind: u32) {
 fn each_primary_row_starts_its_exposure_before_its_readout() {
     let mut world = MotionWorld::default();
     timed(&mut world);
-    world.sample_frames = [AreaGrid { cell_height: 20, top: 100, gap_vertical: 10, rows: 3, columns: 7, ..AreaGrid::default() }, AreaGrid { rows: 2, columns: 1, ..AreaGrid::default() }];
+    world.sample_frames = [AreaGrid { cell_height: Y(20), top: Y(100), gap_vertical: Y(10), rows: Y(3), columns: X(7), ..AreaGrid::default() }, AreaGrid { rows: Y(2), columns: X(1), ..AreaGrid::default() }];
     let mut state = state();
     lay_out(&mut state, &mut world);
     let schedule = state.schedule();
@@ -66,7 +67,7 @@ fn each_primary_row_starts_its_exposure_before_its_readout() {
 fn a_treated_run_schedules_its_secondary_areas_along_its_listed_areas_class() {
     let mut world = MotionWorld::default();
     timed(&mut world);
-    let secondary = AreaGrid { cell_height: 40, top: 300, rows: 3, columns: 1, ..AreaGrid::default() };
+    let secondary = AreaGrid { cell_height: Y(40), top: Y(300), rows: Y(3), columns: X(1), ..AreaGrid::default() };
     world.sample_frames = [AreaGrid::default(), secondary];
     let mut state = state();
     treated(&mut state, 6);
@@ -77,7 +78,7 @@ fn a_treated_run_schedules_its_secondary_areas_along_its_listed_areas_class() {
     let request = world.sample_frame_requests.last().unwrap();
     assert_eq!(request.tracking.map(|tracking| tracking.class), Some(AreaClass::RowsUpward));
     assert!(request.whole_frame);
-    world.sample_frames[1] = AreaGrid { cell_height: 40, top: 300, rows: 1, columns: 3, ..AreaGrid::default() };
+    world.sample_frames[1] = AreaGrid { cell_height: Y(40), top: Y(300), rows: Y(1), columns: X(3), ..AreaGrid::default() };
     treated(&mut state, 3);
     lay_out(&mut state, &mut world);
     assert_eq!(section_words(&world, 0x445e0, 3), [360 * 3; 3]);
@@ -87,39 +88,39 @@ fn a_treated_run_schedules_its_secondary_areas_along_its_listed_areas_class() {
 #[test]
 fn an_area_run_samples_one_scaled_cell_around_its_area() {
     let mut world = MotionWorld::default();
-    let primary = AreaGrid { cell_height: 30, cell_width: 40, left: 100, top: 200, gap_horizontal: 4, gap_vertical: 6, columns: 7, rows: 7, at_16: [1, 2] };
+    let primary = AreaGrid { cell_height: Y(30), cell_width: X(40), left: X(100), top: Y(200), gap_horizontal: X(4), gap_vertical: Y(6), columns: X(7), rows: Y(7), at_16: [1, 2] };
     world.sample_frames = [primary, AreaGrid::default()];
-    world.cell_steps = [4, 6];
-    world.crop = CropGeometry { crop: Rectangle { left: 0, top: 0, height: 1000, width: 1000 }, ..CropGeometry::default() };
+    world.cell_steps = (Y(4), X(6));
+    world.crop = CropGeometry { crop: Rectangle { left: X(0), top: Y(0), height: Y(1000), width: X(1000) }, ..CropGeometry::default() };
     let mut state = state();
     state.readings.class = 2;
     state.search.mode = SearchMode::Area;
     state.search.area = AreaCell { column: 2, row: 1 };
     state.search.area_scale = 50;
     lay_out(&mut state, &mut world);
-    let expected = AreaGrid { cell_height: 12, cell_width: 18, left: 199, top: 245, gap_horizontal: 0, gap_vertical: 0, columns: 1, rows: 1, at_16: [1, 2] };
+    let expected = AreaGrid { cell_height: Y(12), cell_width: X(18), left: X(199), top: Y(245), gap_horizontal: X(0), gap_vertical: Y(0), columns: X(1), rows: Y(1), at_16: [1, 2] };
     assert_eq!(state.layout().grids[0], expected);
     assert!(!world.sample_frame_requests[0].whole_frame);
-    world.crop.crop.width = 10;
+    world.crop.crop.width = X(10);
     state.search.area = AreaCell { column: 0, row: 0 };
     lay_out(&mut state, &mut world);
     let cell = state.layout().grids[0];
-    assert_eq!((cell.cell_width, cell.left, cell.top), (10, 115, 209));
+    assert_eq!((cell.cell_width, cell.left, cell.top), (X(10), X(115), Y(209)));
 }
 
 #[test]
 fn a_class_0_run_samples_its_area_in_the_crops_eighths_unless_its_scene_masks_the_second_channel() {
     let mut world = MotionWorld::default();
-    let primary = AreaGrid { cell_height: 30, cell_width: 40, columns: 7, rows: 7, ..AreaGrid::default() };
+    let primary = AreaGrid { cell_height: Y(30), cell_width: X(40), columns: X(7), rows: Y(7), ..AreaGrid::default() };
     world.sample_frames = [primary, AreaGrid::default()];
-    world.crop = CropGeometry { crop: Rectangle { left: 80, top: 40, height: 800, width: 1600 }, ..CropGeometry::default() };
+    world.crop = CropGeometry { crop: Rectangle { left: X(80), top: Y(40), height: Y(800), width: X(1600) }, ..CropGeometry::default() };
     let mut state = state();
     state.readings.class = 0;
     state.search.area = AreaCell { column: 3, row: 3 };
     state.search.area_scale = 100;
     lay_out(&mut state, &mut world);
     let cell = state.layout().grids[0];
-    assert_eq!((cell.left, cell.top, cell.cell_width, cell.cell_height), (860, 425, 40, 30));
+    assert_eq!((cell.left, cell.top, cell.cell_width, cell.cell_height), (X(860), Y(425), X(40), Y(30)));
     state.readings.scene = stock::MASKED_SCENE;
     lay_out(&mut state, &mut world);
     assert_eq!(state.layout().grids[0], primary);
@@ -133,11 +134,11 @@ fn the_drive_starts_at_its_channels_start_moved_to_the_lens_step_within_the_boun
     let mut state = state();
     state.readings.channel = 1;
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, 20);
+    assert_eq!(state.layout().start_position.0, 20);
     assert_eq!(state.bounds(), SearchBounds { low: -10, high: 20 });
     world.channel_starts.insert(1, -40);
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, -10);
+    assert_eq!(state.layout().start_position.0, -10);
 }
 
 #[test]
@@ -149,10 +150,10 @@ fn a_channel_0_run_of_a_listed_scene_starts_at_channel_0s_table_position() {
     let mut state = state();
     state.readings.scene = 5;
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, 17);
+    assert_eq!(state.layout().start_position.0, 17);
     state.readings.scene = 1;
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, 35);
+    assert_eq!(state.layout().start_position.0, 35);
 }
 
 /// A drive rate of 50 for 500 of lens 7: a period of 2000, at position 15.
@@ -174,15 +175,15 @@ fn a_treated_run_ends_its_window_where_its_areas_rate_drives_and_traces_it() {
     rated(&mut world, &mut state);
     lay_out(&mut state, &mut world);
     assert_eq!(section_words(&world, 0x469e0, 9), [500, 500, 500_000, 1000, LENS, 100, 50, 2000, 15]);
-    assert_ne!(state.layout().start_position, 15);
+    assert_ne!(state.layout().start_position.0, 15);
     world.property(stock::TREATED_WINDOW_START, 1);
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, 15);
+    assert_eq!(state.layout().start_position.0, 15);
     world.property(stock::TREATED_WINDOW_START, 0x10);
     state.readings.auxiliary = 1;
     world.property(RATE_SECOND_FACTOR, 100);
     lay_out(&mut state, &mut world);
-    assert_eq!(state.layout().start_position, 15);
+    assert_eq!(state.layout().start_position.0, 15);
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn the_layout_keeps_the_second_exposures_positions_weights_and_rates() {
     world.feature_classes.insert(PROFILE, 9);
     world.property(stock::program_setting(ProgramKind::Even.index(), 2), 9);
     world.property(CONFIGURED_FACTOR[2], 3);
-    world.sample_frames = [AreaGrid { cell_height: 3, cell_width: 4, ..AreaGrid::default() }, AreaGrid::default()];
+    world.sample_frames = [AreaGrid { cell_height: Y(3), cell_width: X(4), ..AreaGrid::default() }, AreaGrid::default()];
     let mut state = state();
     state.exposures.second.at_06 = -2;
     state.exposures.second.step = 2;
@@ -258,7 +259,7 @@ fn the_layout_keeps_the_second_exposures_positions_weights_and_rates() {
     lay_out(&mut state, &mut world);
     let layout = state.layout();
     assert_eq!(layout.channel_positions, [3, 4]);
-    assert_eq!(layout.low_limit, -7);
+    assert_eq!(layout.low_limit, crate::adjust::motion::layout::LowLimit(-7));
     let query = world.limit_queries.last().unwrap();
     assert!(query.with_margins && query.channel == 0 && query.step == 5);
     assert_eq!(layout.exposure_at_06, -2);
@@ -273,9 +274,9 @@ fn the_layout_traces_its_grid_settings_grids_and_bounds() {
     let mut world = MotionWorld::default();
     world.property(stock::SAMPLE_GRID_PERCENT[0], 80);
     world.property(stock::SAMPLE_GRID_PERCENT[1], 70);
-    world.property(stock::sample_row_percent(2), 9);
-    world.property(stock::sample_column_percent(2), 11);
-    let grid = AreaGrid { cell_height: 1, cell_width: 2, left: 3, top: 4, gap_horizontal: 5, gap_vertical: 6, columns: 7, rows: 8, at_16: [0; 2] };
+    world.property(stock::cell_width_percent(2), 9);
+    world.property(stock::cell_height_percent(2), 11);
+    let grid = AreaGrid { cell_height: Y(1), cell_width: X(2), left: X(3), top: Y(4), gap_horizontal: X(5), gap_vertical: Y(6), columns: X(7), rows: Y(8), at_16: [0; 2] };
     world.sample_frames = [grid, grid];
     world.bounds.insert(0, SearchBounds { low: -2, high: 300 });
     let mut state = state();
@@ -289,17 +290,17 @@ fn the_layout_traces_its_grid_settings_grids_and_bounds() {
     assert_eq!(section_word(&world, 0x44bfc), 0xfffe_012c);
     assert_eq!(section_word(&world, 0x44c00), 0xfffe_012c);
     let request = world.sample_frame_requests.last().unwrap();
-    assert_eq!((request.grid.height_percent, request.grid.row_percent, request.grid.bands, request.lens_step), (80, 9, 7, 5));
+    assert_eq!((request.grid.width_percent, request.grid.cell_width_percent, request.grid.bands, request.lens_step), (X(80), X(9), 7, 5));
 }
 
 #[test]
 fn a_treated_layout_traces_its_crop_and_tracked_grid_against_the_window() {
     let mut world = MotionWorld::default();
     world.crop = CropGeometry {
-        window: Rectangle { left: 10, top: 20, height: 600, width: 800 },
-        crop: Rectangle { left: 15, top: 30, height: 500, width: 700 },
+        window: Rectangle { left: X(10), top: Y(20), height: Y(600), width: X(800) },
+        crop: Rectangle { left: X(15), top: Y(30), height: Y(500), width: X(700) },
     };
-    let tracked = AreaGrid { cell_height: 40, cell_width: 50, left: 110, top: 220, columns: 1, rows: 3, ..AreaGrid::default() };
+    let tracked = AreaGrid { cell_height: Y(40), cell_width: X(50), left: X(110), top: Y(220), columns: X(1), rows: Y(3), ..AreaGrid::default() };
     world.sample_frames = [AreaGrid::default(), tracked];
     let mut state = state();
     treated(&mut state, 0);

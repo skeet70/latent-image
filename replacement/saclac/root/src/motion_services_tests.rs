@@ -65,11 +65,11 @@ fn prepared_candidate_areas_use_relative_non_square_capture_dimensions() {
     let converted = areas.in_mode(&mut calculation, 34);
     assert_eq!(converted.count, 1);
     let area = converted.areas[0];
-    assert_eq!((area.x, area.y, area.height, area.width, area.centre_x, area.centre_y), (45, 13, 6, 15, 50, 16));
+    assert_eq!((area.x.0, area.y.0, area.width.0, area.height.0, area.centre_x.0, area.centre_y.0), (13, 45, 6, 15, 16, 50));
     let mut expected = [0xa5; 0x44];
     expected[0x38..0x3c].copy_from_slice(&0x87654321u32.to_le_bytes());
     assert_eq!((area.at_18, area.rest), (0x12345678, expected));
-    assert_eq!((converted.areas[1].x, converted.areas[1].height), (71, 39));
+    assert_eq!((converted.areas[1].y.0, converted.areas[1].width.0), (71, 39));
 }
 
 /// Both entries answer 0, their status, and store a different word.

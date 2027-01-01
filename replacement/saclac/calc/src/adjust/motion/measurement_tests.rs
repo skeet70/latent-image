@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::adjust::motion::ports::{X, Y};
 use xm1_saclac_interface::calc::SharedAddress;
 use crate::adjust::motion::measurement::{KindSettings, SearchLimit};
 use crate::adjust::motion::plan::{AreaLayout, PlanKind};
@@ -21,8 +22,8 @@ fn state() -> MotionState {
     state.exposures.second.frames = 4;
     state.plan.frame_depth = 150;
     state.plan.frame_travel = 50;
-    state.layout.grids[0].columns = 7;
-    state.layout.grids[0].rows = 7;
+    state.layout.grids[0].columns = X(7);
+    state.layout.grids[0].rows = Y(7);
     state
 }
 
@@ -49,8 +50,8 @@ fn map_marks_neighbours_but_never_invents_an_invalid_measured_cell() {
     assert_eq!(result.map.0[0][0], 1);
     state.search.area.column = 0xff;
     assert_eq!(state.measurement_settings(&mut world).measured_cell, None);
-    state.layout.grids[0].columns = 1;
-    state.layout.grids[0].rows = 1;
+    state.layout.grids[0].columns = X(1);
+    state.layout.grids[0].rows = Y(1);
     let result = state.measurement_settings(&mut world);
     assert_eq!(result.map.0[0][0], 0x85);
     assert_eq!(result.map.0[0][1], 0);

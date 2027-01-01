@@ -105,7 +105,7 @@ fn reuse_reason(s: &MotionState, p: &mut impl PlanPorts) -> u32 {
     if position < s.bounds.low
         || position > s.bounds.high
         || ((position == s.bounds.low || position == s.bounds.high)
-            && position != s.layout.low_limit)
+            && position != s.layout.low_limit.0)
     {
         return 14;
     }
@@ -138,7 +138,7 @@ pub(crate) fn first(s: &MotionState, p: &mut impl PlanPorts, pass: &mut Plan) {
             let window = symmetric(
                 s,
                 p,
-                s.layout.start_position,
+                s.layout.start_position.0,
                 travel,
                 cfg::Window::Treated,
             );
@@ -202,14 +202,14 @@ pub(crate) fn first(s: &MotionState, p: &mut impl PlanPorts, pass: &mut Plan) {
                 step: s.exposures.second.lens_step,
                 side: r.confirmation[5],
             }),
-            4 => s.layout.start_position,
+            4 => s.layout.start_position.0,
             _ => current(s, p),
         }
     } else {
         current(s, p)
     };
     let direction = if mode == 3 {
-        u32::from(current(s, p) >= s.layout.start_position)
+        u32::from(current(s, p) >= s.layout.start_position.0)
     } else if source < 6 {
         let configured = (b(p, TargetDirections) >> source) & 1;
         if (4..=6).contains(&r.class)

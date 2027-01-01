@@ -1,3 +1,4 @@
+use crate::adjust::motion::ports::{X, Y};
 use std::vec::Vec;
 
 use xm1_saclac_interface::calc::SharedAddress;
@@ -111,8 +112,8 @@ fn a_grid_takes_the_centre_primary_target_in_every_area() {
     let sampling = SampleSchedule::new(2000, &[0, 1000, -3000], &[0, 0], 2, 3);
     for layout in [AreaLayout::Grid, AreaLayout::GridAlternate] {
         let mut motion = state(cruise(0, 1000), layout, sampling);
-        motion.layout.grids[1].columns = 2;
-        motion.layout.grids[1].rows = 3;
+        motion.layout.grids[1].columns = X(2);
+        motion.layout.grids[1].rows = Y(3);
         assert_eq!(motion.targets(&mut corrections(), 200, 3).secondary, [198, 198, 198, 198, 198, 198, 0, 0, 0, 0]);
     }
 }

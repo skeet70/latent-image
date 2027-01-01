@@ -6,7 +6,7 @@ use xm1_saclac_profile_records::stock::record::group_00;
 
 use crate::adjust::metering::MeteringTables;
 use crate::adjust::motion::exposure::FrameExposure;
-use crate::adjust::motion::ports::{FrameGeometry, GridArea, StatisticsFrameRequest};
+use crate::adjust::motion::ports::{FrameGeometry, GridArea, StatisticsFrameRequest, X, Y};
 use crate::adjust::motion::readings::RecordReadings;
 use crate::adjust::rate_policy;
 use crate::adjust::scene_settings::{self, SceneSelection};
@@ -48,7 +48,7 @@ pub(crate) fn profile_weights(ports: &mut (impl FrameGeometry + MeteringTables),
 
 impl Statistics {
     pub fn set_up(ports: &mut (impl Properties + ProfileAccess + FrameGeometry + MeteringTables), readings: &RecordReadings, first: &FrameExposure, section: SharedAddress) -> Self {
-        let [height, width] = ports.statistics_frame(&StatisticsFrameRequest {
+        let (Y(height), X(width)) = ports.statistics_frame(&StatisticsFrameRequest {
             profile: first.profile,
             lens: readings.lens,
             row_scale: readings.row_scale,

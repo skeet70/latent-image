@@ -15,6 +15,7 @@ use crate::adjust::motion::exposure::{FrameExposure, ProgramStep, PROGRAM_STEPS}
 use crate::adjust::motion::plan::{ContrastThresholds, DepthSettings, Plan};
 use crate::adjust::motion::layout::SampleLayout;
 use crate::adjust::motion::ports::{
+    X, Y,
     AreaCurves, AreaGrid, BoundsQuery, CaptureFraming, ChannelRates, Clock, CropGeometry, ExposureTimes, FrameGeometry, GridArea,
     LensBounds, LensCalibration, LensLimits, LensTables, LimitQuery, Logarithms10, MeasurementReadings, ProfileGains, SampleFrameRequest, SearchBounds,
     SearchFrameRequest, StatisticsFrameRequest, Ticks,
@@ -56,7 +57,7 @@ pub struct MotionWorld {
     pub bounds_queries: Vec<BoundsQuery>,
     pub search_frames: [AreaGrid; 2],
     pub search_frame_requests: Vec<SearchFrameRequest>,
-    pub statistics_frame: [u32; 2],
+    pub statistics_frame: (Y, X),
     pub feature_classes: BTreeMap<u32, u8>,
     pub channel_rates: BTreeMap<(u32, u8), u32>,
     pub line_periods: BTreeMap<u32, u32>,
@@ -72,7 +73,7 @@ pub struct MotionWorld {
     pub sample_frames: [AreaGrid; 2],
     pub sample_frame_requests: Vec<SampleFrameRequest>,
     pub crop: CropGeometry,
-    pub cell_steps: [u32; 2],
+    pub cell_steps: (Y, X),
     pub readout_start: u32,
     pub reference_line: u16,
     pub selected_gains: SelectedGains,
@@ -106,7 +107,7 @@ impl Default for MotionWorld {
             bounds_queries: Vec::new(),
             search_frames: [AreaGrid::default(); 2],
             search_frame_requests: Vec::new(),
-            statistics_frame: [0; 2],
+            statistics_frame: (Y(0), X(0)),
             feature_classes: BTreeMap::new(),
             channel_rates: BTreeMap::new(),
             line_periods: BTreeMap::new(),
@@ -120,7 +121,7 @@ impl Default for MotionWorld {
             sample_frames: [AreaGrid::default(); 2],
             sample_frame_requests: Vec::new(),
             crop: CropGeometry::default(),
-            cell_steps: [1, 1],
+            cell_steps: (Y(1), X(1)),
             readout_start: 0,
             reference_line: 0,
             selected_gains: SelectedGains::default(),
@@ -376,13 +377,13 @@ impl FrameGeometry for MotionWorld {
         self.search_frame_requests.push(*request);
         self.search_frames
     }
-    fn statistics_frame(&mut self, _request: &StatisticsFrameRequest) -> [u32; 2] { self.statistics_frame }
+    fn statistics_frame(&mut self, _request: &StatisticsFrameRequest) -> (Y, X) { self.statistics_frame }
     fn sample_frames(&mut self, request: &SampleFrameRequest) -> [AreaGrid; 2] {
         self.sample_frame_requests.push(*request);
         self.sample_frames
     }
     fn crop_geometry(&mut self, _framing: &CaptureFraming) -> CropGeometry { self.crop }
-    fn cell_steps(&mut self, _profile: u32) -> [u32; 2] { self.cell_steps }
+    fn cell_steps(&mut self, _profile: u32) -> (Y, X) { self.cell_steps }
     /// Doubles the value.
     fn expanded_ratio(&mut self, value: u32) -> u32 { value * 2 }
     fn feature_class(&mut self, profile: u32) -> u8 { self.feature_classes.get(&profile).copied().unwrap_or(0) }

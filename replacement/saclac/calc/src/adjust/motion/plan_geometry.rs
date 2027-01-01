@@ -1,6 +1,6 @@
 use crate::adjust::motion::plan::{AreaLayout, Plan, PlanKind, StartTarget};
 use crate::adjust::motion::plan_ports::{PlanPorts, PlanSpeedRequest};
-use crate::adjust::motion::ports::{AreaGrid, BoundsQuery, SearchBounds};
+use crate::adjust::motion::ports::{AreaGrid, BoundsQuery, SearchBounds, X, Y};
 use crate::adjust::motion::prepare::channel_bounds;
 use crate::adjust::motion::queries::round_tenths;
 use crate::adjust::motion::state::MotionState;
@@ -243,67 +243,50 @@ pub(crate) fn secondary_grid(
 ) -> AreaGrid {
     match mode {
         AreaLayout::Grid => {
-            let [height_step, width_step] = p.cell_steps(profile);
+            let (Y(height_step), X(width_step)) = p.cell_steps(profile);
             let frame = p.frame_size(profile);
             let width_scale = b(p, GridSize);
             let height_scale = b(p, GridSize);
             let width_frame_scale = u32::from(w(p, GridFrameSize));
             let height_frame_scale = u32::from(w(p, GridFrameSize));
-            let width = (primary.cell_width.wrapping_mul(width_scale) / 100)
-                .max(frame.width.wrapping_mul(width_frame_scale) / 1000)
-                .min(primary.cell_width)
+            let width = (primary.cell_width.0.wrapping_mul(width_scale) / 100)
+                .max(frame.width.0.wrapping_mul(width_frame_scale) / 1000)
+                .min(primary.cell_width.0)
                 / 3;
-            let height = (primary.cell_height.wrapping_mul(height_scale) / 100)
-                .max(frame.height.wrapping_mul(height_frame_scale) / 1000)
-                .min(primary.cell_height)
+            let height = (primary.cell_height.0.wrapping_mul(height_scale) / 100)
+                .max(frame.height.0.wrapping_mul(height_frame_scale) / 1000)
+                .min(primary.cell_height.0)
                 / 3;
-            secondary.cell_width = width
+            secondary.cell_width = X(width
                 .wrapping_sub(width.checked_rem(width_step).unwrap_or(0))
-                .max(width_step);
-            secondary.cell_height = height
+                .max(width_step));
+            secondary.cell_height = Y(height
                 .wrapping_sub(height.checked_rem(height_step).unwrap_or(0))
-                .max(height_step);
-            secondary.columns = 3;
-            secondary.rows = 3;
+                .max(height_step));
+            secondary.columns = X(3);
+            secondary.rows = Y(3);
         }
         AreaLayout::GridAlternate => {
             secondary.cell_width = primary.cell_width;
             secondary.cell_height = primary.cell_height;
-            secondary.columns = 1;
-            secondary.rows = 1;
+            secondary.columns = X(1);
+            secondary.rows = Y(1);
         }
         _ => return secondary,
     }
-    secondary.left = primary.left.wrapping_add(
-        u32::from(primary.columns >> 1).wrapping_mul(
-            primary
-                .cell_width
-                .wrapping_add(u32::from(primary.gap_horizontal)),
-        ),
-    );
-    secondary.top = primary.top.wrapping_add(
-        u32::from(primary.rows >> 1).wrapping_mul(
-            primary
-                .cell_height
-                .wrapping_add(u32::from(primary.gap_vertical)),
-        ),
-    );
+    let middle = |origin: u32, count: u8, size: u32, gap: u16| {
+        origin.wrapping_add(u32::from(count >> 1).wrapping_mul(size.wrapping_add(u32::from(gap))))
+    };
+    let mut left = middle(primary.left.0, primary.columns.0, primary.cell_width.0, primary.gap_horizontal.0);
+    let mut top = middle(primary.top.0, primary.rows.0, primary.cell_height.0, primary.gap_vertical.0);
     if mode == AreaLayout::Grid {
-        secondary.left = secondary.left.wrapping_add(
-            primary
-                .cell_width
-                .wrapping_sub(secondary.cell_width.wrapping_mul(3))
-                >> 1,
-        );
-        secondary.top = secondary.top.wrapping_add(
-            primary
-                .cell_height
-                .wrapping_sub(secondary.cell_height.wrapping_mul(3))
-                >> 1,
-        );
+        left = left.wrapping_add(primary.cell_width.0.wrapping_sub(secondary.cell_width.0.wrapping_mul(3)) >> 1);
+        top = top.wrapping_add(primary.cell_height.0.wrapping_sub(secondary.cell_height.0.wrapping_mul(3)) >> 1);
     }
-    secondary.gap_horizontal = 0;
-    secondary.gap_vertical = 0;
+    secondary.left = X(left);
+    secondary.top = Y(top);
+    secondary.gap_horizontal = X(0);
+    secondary.gap_vertical = Y(0);
     secondary
 }
 
@@ -338,11 +321,12 @@ pub(crate) fn alternate(s: &MotionState, p: &mut impl PlanPorts, pass: &Plan) ->
     );
     if sample
         .cell_width
+        .0
         .wrapping_mul(100)
-        .checked_div(search.cell_width)
+        .checked_div(search.cell_width.0)
         .unwrap_or(0)
         < b(p, AlternateWidth)
-        || sample.cell_height.wrapping_mul(u32::from(search.rows)) > s.layout.grids[0].cell_height
+        || sample.cell_height.0.wrapping_mul(u32::from(search.rows.0)) > s.layout.grids[0].cell_height.0
     {
         return false;
     }

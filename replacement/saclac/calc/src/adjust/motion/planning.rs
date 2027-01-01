@@ -241,7 +241,7 @@ fn pass_bounds(
         8 => symmetric(
             s,
             p,
-            s.layout.start_position,
+            s.layout.start_position.0,
             travel,
             cfg::Window::Treated,
         ),
@@ -361,7 +361,8 @@ fn lead(s: &MotionState, speed: u32) -> u16 {
         let count = usize::from(
             s.layout.grids[1]
                 .columns
-                .wrapping_mul(s.layout.grids[1].rows),
+                .0
+                .wrapping_mul(s.layout.grids[1].rows.0),
         );
         for &offset in s.sampling.secondary_cells().iter().take(count) {
             latest = latest.max(offset);
@@ -761,11 +762,12 @@ impl MotionState {
         );
         let reference = self.search.frames[0]
             .cell_height
-            .wrapping_mul(self.search.frames[0].cell_width);
+            .0
+            .wrapping_mul(self.search.frames[0].cell_width.0);
         let share = |grid: crate::adjust::motion::ports::AreaGrid| {
             quotient(
-                u64::from(grid.cell_height)
-                    .wrapping_mul(u64::from(grid.cell_width))
+                u64::from(grid.cell_height.0)
+                    .wrapping_mul(u64::from(grid.cell_width.0))
                     .wrapping_mul(10_000),
                 u64::from(reference),
             ) as u32

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use xm1_saclac_calc::adjust::motion::ports::{X, Y};
 use xm1_saclac_calc::adjust::motion::readings::{AreaList, FocusRequest, ListedArea, SelectionLists, AREA_POSITIONS};
 use xm1_saclac_shared::stock::Machine;
 use xm1_shot_sequence::subjects::Candidates;
@@ -25,9 +26,9 @@ impl SelectionLists for Selection<'_> {
                 rest[..0x38].copy_from_slice(&subject.detail[0x24..0x5c]);
                 rest[0x38..0x3c].copy_from_slice(&subject.id.0.to_le_bytes());
                 rest[0x3c..].copy_from_slice(&subject.detail[0x5c..]);
-                //Native areas store top/left,width/height,centre-top/centre-left.
+                // In the geometry unit's order: top, left, width, height, the centre's top and left.
                 ListedArea {
-                    x: word(4), y: word(0), height: word(0xc), width: word(8), centre_x: word(0x14), centre_y: word(0x10),
+                    x: X(word(0)), y: Y(word(4)), height: Y(word(8)), width: X(word(0xc)), centre_x: X(word(0x10)), centre_y: Y(word(0x14)),
                     at_18: word(0x18), at_1c: word(0x1c), at_20: half(0x20), at_22: half(0x22), rest,
                 }
             }),

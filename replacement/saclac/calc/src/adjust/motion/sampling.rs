@@ -90,7 +90,7 @@ impl MotionState {
             }
             AreaLayout::Grid | AreaLayout::GridAlternate => {
                 let centre = targets.primary[usize::from(self.sampling.primary_count >> 1)];
-                let areas = self.layout.grids[1].columns.wrapping_mul(self.layout.grids[1].rows);
+                let areas = self.layout.grids[1].columns.0.wrapping_mul(self.layout.grids[1].rows.0);
                 for slot in targets.secondary.iter_mut().take(usize::from(areas)) {
                     *slot = centre;
                 }

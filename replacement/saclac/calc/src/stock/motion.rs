@@ -4,7 +4,7 @@
 use xm1_saclac_interface::calc::SharedAddress;
 
 use crate::adjust::motion::measured::MeasuredLevels;
-use crate::adjust::motion::ports::{AreaClass, AreaGrid, CropGeometry, GridRequest, SearchBounds};
+use crate::adjust::motion::ports::{AreaClass, AreaGrid, CropGeometry, GridRequest, SearchBounds, X, Y};
 use crate::exposure::ports::{Properties, Property, StockMemory};
 
 /// The section starts 0x116cc into the frame and is addressed through its alias with bit 30
@@ -465,11 +465,11 @@ pub const fn exposure_trace(section: SharedAddress, word: u32) -> SharedAddress 
 /// Plan header bytes 2 to 5 of a treated run (0xfa4498..0xfa44d0).
 pub const TREATED_PLAN_SETTINGS: [Property; 4] = [Property(0xa48e), Property(0xa48f), Property(0xa48c), Property(0xa4d6)];
 
-/// The sample grid's height and width in percent of the crop (0xf99af0, 0xf99afc).
+/// The sample grid's width and height in percent of the crop (0xf99af0, 0xf99afc).
 pub const SAMPLE_GRID_PERCENT: [Property; 2] = [Property(0x920c), Property(0x920d)];
-/// The sample grid's row and column percent for a program step (0xf99b0c, 0xf99b18).
-pub const fn sample_row_percent(step: u8) -> Property { Property(0x920e + step as u32) }
-pub const fn sample_column_percent(step: u8) -> Property { Property(0x9220 + step as u32) }
+/// The width and height a cell may have for a program step, in percent of the crop (0xf99b0c, 0xf99b18).
+pub const fn cell_width_percent(step: u8) -> Property { Property(0x920e + step as u32) }
+pub const fn cell_height_percent(step: u8) -> Property { Property(0x9220 + step as u32) }
 pub const SAMPLE_GRID_BANDS: u8 = 7;
 
 /// A program step's setting the pipeline reads, per program (0xf99bc0..0xf99be4).
@@ -552,10 +552,10 @@ const fn bound_halves(bounds: SearchBounds) -> u32 { halves(bounds.low as u16 as
 /// The grid's position, cell size, gaps and counts, each as two halves.
 const fn grid_words(grid: &AreaGrid) -> [u32; 4] {
     [
-        halves(grid.left, grid.top),
-        halves(grid.cell_width, grid.cell_height),
-        halves(grid.gap_horizontal as u32, grid.gap_vertical as u32),
-        halves(grid.columns as u32, grid.rows as u32),
+        halves(grid.left.0, grid.top.0),
+        halves(grid.cell_width.0, grid.cell_height.0),
+        halves(grid.gap_horizontal.0 as u32, grid.gap_vertical.0 as u32),
+        halves(grid.columns.0 as u32, grid.rows.0 as u32),
     ]
 }
 
@@ -563,7 +563,7 @@ const fn grid_words(grid: &AreaGrid) -> [u32; 4] {
 pub fn trace_layout(section: SharedAddress, trace: &LayoutTrace, memory: &mut impl StockMemory) {
     let mut store = |offset: u32, value: u32| memory.write_u32(at(section, offset), value);
     let grid = &trace.grid;
-    for (index, value) in (0..).zip([grid.height_percent, grid.width_percent, grid.row_percent, grid.column_percent]) {
+    for (index, value) in (0..).zip([grid.width_percent.0, grid.height_percent.0, grid.cell_width_percent.0, grid.cell_height_percent.0]) {
         store(0x44c28 + 4 * index, u32::from(value));
     }
     let [first, second] = trace.sample_grids.map(|grid| grid_words(&grid));
@@ -575,16 +575,16 @@ pub fn trace_layout(section: SharedAddress, trace: &LayoutTrace, memory: &mut im
     if let Some(CropGeometry { window, crop }) = trace.treated {
         let tracked = &trace.sample_grids[1];
         let words = [
-            window.width,
-            window.height,
-            crop.left.wrapping_sub(window.left),
-            crop.top.wrapping_sub(window.top),
-            tracked.left.wrapping_sub(window.left),
-            tracked.top.wrapping_sub(window.top),
-            tracked.cell_width,
-            tracked.cell_height,
-            u32::from(tracked.columns),
-            u32::from(tracked.rows),
+            window.width.0,
+            window.height.0,
+            crop.left.0.wrapping_sub(window.left.0),
+            crop.top.0.wrapping_sub(window.top.0),
+            tracked.left.0.wrapping_sub(window.left.0),
+            tracked.top.0.wrapping_sub(window.top.0),
+            tracked.cell_width.0,
+            tracked.cell_height.0,
+            u32::from(tracked.columns.0),
+            u32::from(tracked.rows.0),
         ];
         for (index, value) in (0..).zip(words) {
             store(0x469b4 + 4 * index, value);
@@ -598,13 +598,13 @@ pub fn trace_layout(section: SharedAddress, trace: &LayoutTrace, memory: &mut im
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AreaTrace {
     pub position: i32,
-    pub centre_x: u32,
-    pub centre_y: u32,
+    pub centre_x: X,
+    pub centre_y: Y,
     pub at_22: u16,
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
+    pub x: X,
+    pub y: Y,
+    pub width: X,
+    pub height: Y,
     pub at_20: u16,
     pub at_18: u32,
     pub at_1c: u32,
@@ -706,13 +706,13 @@ pub fn trace_preparation<P: Properties + StockMemory>(section: SharedAddress, tr
         //fa5b24..fa5bcc: r3=section+0x8d278+44*i; the signed offsets start at -0x46868.
         let words = [
             area.position as u32,
-            area.centre_y,
-            area.centre_x,
+            area.centre_x.0,
+            area.centre_y.0,
             u32::from(area.at_22),
-            area.y,
-            area.x,
-            area.height,
-            area.width,
+            area.x.0,
+            area.y.0,
+            area.width.0,
+            area.height.0,
             u32::from(area.at_20),
             area.at_18,
             area.at_1c,

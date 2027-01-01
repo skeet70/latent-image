@@ -1,3 +1,4 @@
+use crate::adjust::motion::ports::{X, Y};
 use xm1_saclac_profile_records::stock::record::group_01;
 use xm1_saclac_profile_records::stock::shared::group_15;
 use xm1_saclac_profile_records::SharedHeaderByte;
@@ -85,14 +86,14 @@ fn otherwise_the_record_class_must_be_admitted_at_a_high_enough_level() {
 #[test]
 fn listed_areas_scale_from_the_selection_frame_to_the_modes_frame() {
     let mut world = MotionWorld::default();
-    world.frames.insert(stock::SELECTION_MODE, FrameSize { height: 500, width: 1000 });
-    world.frames.insert(0x22, FrameSize { height: 1500, width: 2000 });
-    let area = ListedArea { x: 100, y: 100, height: 40, width: 50, centre_x: 125, centre_y: 120, at_18: 9, at_22: 3, ..ListedArea::default() };
+    world.frames.insert(stock::SELECTION_MODE, FrameSize { height: Y(500), width: X(1000) });
+    world.frames.insert(0x22, FrameSize { height: Y(1500), width: X(2000) });
+    let area = ListedArea { x: X(100), y: Y(100), height: Y(40), width: X(50), centre_x: X(125), centre_y: Y(120), at_18: 9, at_22: 3, ..ListedArea::default() };
     let mut list = AreaList { count: 1, ..AreaList::default() };
     list.areas[0] = area;
     list.areas[1] = area;
     let converted = list.in_mode(&mut world, 0x22);
-    assert_eq!(converted.areas[0], ListedArea { x: 200, y: 300, height: 120, width: 100, centre_x: 250, centre_y: 360, ..area });
+    assert_eq!(converted.areas[0], ListedArea { x: X(200), y: Y(300), height: Y(120), width: X(100), centre_x: X(250), centre_y: Y(360), ..area });
     assert_eq!(converted.areas[1], area, "areas past the count stay as they were");
 }
 

@@ -4,6 +4,7 @@
 
 use xm1_saclac_profile_records::stock::record::group_01;
 
+use crate::adjust::motion::ports::{X, Y};
 use crate::adjust::motion::readings::{AreaList, ListedArea, RecordReadings};
 use crate::exposure::ports::{ProfileAccess, Properties};
 use crate::exposure::settings;
@@ -61,11 +62,11 @@ impl PreviousFocus {
     }
 }
 
-/// A capture mode's frame (0xef5d44's third and fourth words).
+/// A capture mode's frame (0xef5d44's third word, the height, and fourth).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FrameSize {
-    pub height: u32,
-    pub width: u32,
+    pub height: Y,
+    pub width: X,
 }
 
 pub trait CaptureFrames {
@@ -78,16 +79,18 @@ impl AreaList {
         let from = frames.frame_size(stock::SELECTION_MODE);
         let to = frames.frame_size(mode);
         let scale = |value: u32, to: u32, from: u32| value.wrapping_mul(to).checked_div(from).unwrap_or(0);
+        let across = |X(value): X| X(scale(value, to.width.0, from.width.0));
+        let down = |Y(value): Y| Y(scale(value, to.height.0, from.height.0));
         let mut converted = *self;
         let count = self.listed().len();
         for area in &mut converted.areas[..count] {
             *area = ListedArea {
-                x: scale(area.x, to.width, from.width),
-                y: scale(area.y, to.height, from.height),
-                width: scale(area.width, to.width, from.width),
-                height: scale(area.height, to.height, from.height),
-                centre_x: scale(area.centre_x, to.width, from.width),
-                centre_y: scale(area.centre_y, to.height, from.height),
+                x: across(area.x),
+                y: down(area.y),
+                width: across(area.width),
+                height: down(area.height),
+                centre_x: across(area.centre_x),
+                centre_y: down(area.centre_y),
                 ..*area
             };
         }

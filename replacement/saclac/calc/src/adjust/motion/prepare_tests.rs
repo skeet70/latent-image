@@ -1,3 +1,4 @@
+use crate::adjust::motion::ports::{X, Y};
 use std::vec::Vec;
 
 use xm1_saclac_interface::calc::SharedAddress;
@@ -44,7 +45,7 @@ fn treated(world: &mut MotionWorld) -> Lists {
 /// The selection's frame and the search profile's are the same size.
 fn unscaled(world: &mut MotionWorld) {
     for mode in [stock::SELECTION_MODE, stock::SEARCH_PROFILE] {
-        world.frames.insert(mode, FrameSize { height: 100, width: 100 });
+        world.frames.insert(mode, FrameSize { height: Y(100), width: X(100) });
     }
 }
 
@@ -244,8 +245,8 @@ fn the_statistics_double_their_weights_for_a_high_feature_class_and_keep_the_cha
 fn the_search_frames_take_the_first_listed_area_with_its_class() {
     let mut world = MotionWorld::default();
     unscaled(&mut world);
-    world.search_frames = [AreaGrid { cell_height: 5, ..AreaGrid::default() }, AreaGrid { columns: 3, ..AreaGrid::default() }];
-    let area = ListedArea { x: 1, y: 2, at_1c: 6, ..ListedArea::default() };
+    world.search_frames = [AreaGrid { cell_height: Y(5), ..AreaGrid::default() }, AreaGrid { columns: X(3), ..AreaGrid::default() }];
+    let area = ListedArea { x: X(1), y: Y(2), at_1c: 6, ..ListedArea::default() };
     let mut areas = AreaList { count: 1, ..AreaList::default() };
     areas.areas[0] = area;
     let mut lists = Lists { areas, ..Lists::default() };
@@ -265,7 +266,7 @@ fn the_preparation_traces_its_configuration_and_ten_area_records() {
     let mut lists = treated(&mut world);
     lists.area_positions = [30; 10];
     let mut areas = AreaList { count: 2, ..AreaList::default() };
-    areas.areas[1] = ListedArea { x: 11, y: 12, width: 13, height: 14, centre_x: 19, centre_y: 20, at_18: 15, at_1c: 16, at_20: 17, at_22: 18, ..ListedArea::default() };
+    areas.areas[1] = ListedArea { x: X(11), y: Y(12), width: X(13), height: Y(14), centre_x: X(19), centre_y: Y(20), at_18: 15, at_1c: 16, at_20: 17, at_22: 18, ..ListedArea::default() };
     lists.areas = areas;
     prepare_with(&mut world, &mut lists, false);
     assert_eq!(section_word(&world, 0x44c38), 7);
@@ -274,5 +275,5 @@ fn the_preparation_traces_its_configuration_and_ten_area_records() {
     assert_eq!(section_word(&world, 0x46998), 0x1234);
     assert_eq!(section_word(&world, 0x46a0c), 2);
     let record: Vec<u32> = (0..11).map(|word| section_word(&world, 0x46a10 + 0x2c + 4 * word)).collect();
-    assert_eq!(record, [30, 20, 19, 18, 12, 11, 14, 13, 17, 15, 16]);
+    assert_eq!(record, [30, 19, 20, 18, 11, 12, 13, 14, 17, 15, 16]);
 }
