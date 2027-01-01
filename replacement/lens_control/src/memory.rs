@@ -96,12 +96,12 @@ pub(crate) struct Runtime {
     pub(crate) kept_aperture: Shared<u32>,
     pub(crate) kept_approach: Shared<u32>,
     unused_120: [Shared<u32>; 5],
-    pub(crate) iris_side: Shared<u32>,
-    pub(crate) iris: Shared<u32>,
+    pub(crate) warmth_side: Shared<u32>,
+    pub(crate) warmth: Shared<u32>,
     pub(crate) zoom_slow: Shared<u32>,
     pub(crate) scaled_place: Shared<i16>,
     unused_142: Shared<u16>,
-    pub(crate) scaled_iris: Shared<u32>,
+    pub(crate) scaled_warmth: Shared<u32>,
     /// The scale of the wanted distance.
     pub(crate) scale: Shared<i32>,
     unused_14c: Shared<u32>,
@@ -114,7 +114,7 @@ const _: () = assert!(core::mem::offset_of!(Runtime, turned) == 0x74);
 const _: () = assert!(core::mem::offset_of!(Runtime, way_noted) == 0x98);
 const _: () = assert!(core::mem::offset_of!(Runtime, halted) == 0xb0);
 const _: () = assert!(core::mem::offset_of!(Runtime, kept_approach) == 0x11c);
-const _: () = assert!(core::mem::offset_of!(Runtime, iris) == 0x138);
+const _: () = assert!(core::mem::offset_of!(Runtime, warmth) == 0x138);
 const _: () = assert!(core::mem::size_of::<Runtime>() == 0x150);
 const _: () = assert!(core::mem::offset_of!(Runtime, scale) == 0x148);
 
@@ -138,7 +138,7 @@ pub(crate) struct Answers {
     unused_5c: [Shared<u32>; 4],
     pub(crate) unknown_failed: Shared<u32>,
     pub(crate) switches_failed: Shared<u32>,
-    pub(crate) iris_failed: Shared<u32>,
+    pub(crate) warmth_failed: Shared<u32>,
     unused_78: [Shared<u32>; 2],
     pub(crate) switches: [Shared<u32>; 3],
     pub(crate) unknown: [Shared<u32>; 3],

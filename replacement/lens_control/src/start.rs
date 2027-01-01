@@ -65,19 +65,19 @@ pub(crate) trait StartServices: Services {
     fn unknown(&mut self) -> bool;
     fn place_from_sleep(&mut self) -> Option<Kept>;
     fn same_lens(&mut self) -> bool;
-    fn place_for_scale(&mut self, scale: i32, iris: u32) -> i16;
-    fn wanted_place(&mut self, wanted: Wanted, iris: u32) -> i16;
-    fn far_place(&mut self, wanted: Wanted, iris: u32) -> i16;
+    fn place_for_scale(&mut self, scale: i32, warmth: u32) -> i16;
+    fn wanted_place(&mut self, wanted: Wanted, warmth: u32) -> i16;
+    fn far_place(&mut self, wanted: Wanted, warmth: u32) -> i16;
     fn has_distance(&mut self, wanted: Wanted) -> bool;
     /// The kept place at the zoom of now, within the lens's range there.
-    fn place_now(&mut self, kept: Kept, wanted: Wanted, iris: u32) -> i16;
+    fn place_now(&mut self, kept: Kept, wanted: Wanted, warmth: u32) -> i16;
     fn is_last(&mut self) -> bool;
 }
 
 /// The class of a drive to a place the calculations gave.
 const CALCULATED: u32 = 0xb;
 /// No distance is wanted.
-const NO_SCALE: i32 = i32::MIN;
+pub(crate) const NO_SCALE: i32 = i32::MIN;
 /// No place is kept.
 pub(crate) const NO_PLACE: i16 = i16::MIN;
 pub(crate) const FROM_EITHER_SIDE: u32 = 2;
@@ -163,22 +163,22 @@ impl<S: FocusServices> Lens<'_, S> {
         }
         state.set(State::Moves as u16);
         let runtime = self.memory.runtime;
-        let iris = runtime.iris.get();
+        let warmth = runtime.warmth.get();
         let (target, approach, class) = if !self.services.has_distance(wanted) {
             let scale = runtime.scale.get();
-            if scale == NO_SCALE { (self.services.wanted_place(wanted, iris), 1, CALCULATED) } else {
-                let place = self.services.place_for_scale(scale, iris);
+            if scale == NO_SCALE { (self.services.wanted_place(wanted, warmth), 1, CALCULATED) } else {
+                let place = self.services.place_for_scale(scale, warmth);
                 runtime.scaled_place.set(place);
-                runtime.scaled_iris.set(iris);
+                runtime.scaled_warmth.set(warmth);
                 (place, FROM_EITHER_SIDE, CALCULATED)
             }
         } else if let Some(kept) = self.services.place_from_sleep() {
-            (self.services.place_now(kept, wanted, iris), kept.approach.min(FROM_EITHER_SIDE), 0)
+            (self.services.place_now(kept, wanted, warmth), kept.approach.min(FROM_EITHER_SIDE), 0)
         } else if runtime.kept_place.get() != NO_PLACE && self.services.same_lens() {
             let kept = Kept { place: runtime.kept_place.get(), approach: runtime.kept_approach.get(), zoom: runtime.kept_zoom.get() };
-            (self.services.place_now(kept, wanted, iris), kept.approach.min(FROM_EITHER_SIDE), 0)
+            (self.services.place_now(kept, wanted, warmth), kept.approach.min(FROM_EITHER_SIDE), 0)
         } else {
-            (self.services.far_place(wanted, iris), 1, 0)
+            (self.services.far_place(wanted, warmth), 1, 0)
         };
         let last = self.services.is_last();
         let done = self.services.teller(Teller::Moved);

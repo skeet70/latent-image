@@ -49,7 +49,7 @@ impl<S: FocusServices> Lens<'_, S> {
             Goal::Scale(number) => {
                 let Some(scale) = jobs.wanted_scale(number) else { return };
                 runtime.zoom_read.set(scale as u32);
-                let place = self.services.place_of_scale(scale, wanted, runtime.iris.get());
+                let place = self.services.place_of_scale(scale, wanted, runtime.warmth.get());
                 runtime.aim.set(place);
                 if number == KEPT && self.services.picture_notes_aim() {
                     runtime.last_zoom.set(scale as u32);

@@ -2,7 +2,7 @@
 use crate::aim::{Goal, Zoomed};
 use crate::drive::Lens;
 use crate::focus_requests::{FocusServices, Group, NO_ZOOM};
-use crate::start::{Moving, Wanted, FROM_EITHER_SIDE, NO_PLACE};
+use crate::start::{Moving, Wanted, FROM_EITHER_SIDE, NO_PLACE, NO_SCALE};
 
 /// What a lens drives whatever its aperture does, by the row of its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,8 +11,9 @@ pub(crate) enum Kind { Combined = 2, Second, Other, Limits, First = 9, Third }
 /// The rows for a class of a focus drive and of an aperture movement.
 const FAST: u32 = 6;
 const SLOW: u32 = 8;
-/// The table's column for a movement of focus and aperture. The next one is for a zoom that moves too.
-const FOCUS_AND_APERTURE: usize = 6;
+/// The table's columns by what moves. Bit 0 is the zoom.
+const FOCUS: usize = 2;
+const APERTURE: usize = 4;
 
 /// The zoom as the lens gives it: a place and how far it is from there.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +40,7 @@ const STARTED: u32 = 2;
 const REQUEST_START: u32 = 2;
 const REQUEST_START_AGAIN: u32 = 3;
 
-/// The lens's warmth in degrees, whose bounds are settings.
+/// Stock holds it to -5 to 55 and has a low and a high bound for it among the settings; the recorded lens answers 28. That it is the warmth in degrees is an inference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Degrees(i16);
 impl Degrees {
@@ -76,15 +77,26 @@ impl<S: FocusServices> Lens<'_, S> {
         self.services.tell_taken(moving, false);
         if asked { self.services.tell_busy(moving, false); }
     }
-    pub(crate) fn class_goes_alone(&mut self, class: u32) -> bool { self.row_goes_alone(match class { 5 => FAST, 6 | 7 => SLOW, _ => Kind::Other as u32 }) }
-    pub(crate) fn aperture_goes_alone(&mut self, class: u32) -> bool { self.row_goes_alone(match class { 1 | 2 => FAST, 3 | 4 => SLOW, _ => Kind::Other as u32 }) }
-    pub(crate) fn kind_goes_alone(&mut self, kind: Kind) -> bool { self.row_goes_alone(kind as u32) }
+    pub(crate) fn class_goes_alone(&mut self, class: u32) -> bool { self.row_goes_alone(match class { 5 => FAST, 6 | 7 => SLOW, _ => Kind::Other as u32 }, APERTURE | FOCUS) }
+    pub(crate) fn aperture_goes_alone(&mut self, class: u32) -> bool { self.row_goes_alone(match class { 1 | 2 => FAST, 3 | 4 => SLOW, _ => Kind::Other as u32 }, APERTURE | FOCUS) }
+    pub(crate) fn kind_goes_alone(&mut self, kind: Kind) -> bool { self.row_goes_alone(kind as u32, APERTURE | FOCUS) }
     #[inline(never)]
-    fn row_goes_alone(&mut self, row: u32) -> bool {
-        let column = FOCUS_AND_APERTURE + usize::from(self.services.zoom_moved());
-        self.services.goes_alone(row, column)
+    fn row_goes_alone(&mut self, row: u32, moving: usize) -> bool {
+        let zoom = usize::from(self.services.zoom_moved());
+        self.services.goes_alone(row, moving | zoom)
     }
 
+    /// Yes also marks a movement as under way.
+    #[inline(never)]
+    pub(crate) fn claim_aperture(&mut self) -> bool {
+        let halted = &self.memory.runtime.halted;
+        if self.services.aperture() != Group::Rest { return false; }
+        if halted.get() == 1 { return true; }
+        let kind = if self.services.zoom() == Group::Rest { Kind::Other } else { Kind::Combined };
+        let alone = self.row_goes_alone(kind as u32, APERTURE | FOCUS * usize::from(self.services.focus_moved()));
+        if alone { halted.set(1); }
+        alone
+    }
     pub(crate) fn last_way(&self) -> u32 { self.memory.runtime.switch_104.get().min(3) }
     #[inline(never)]
     pub(crate) fn show_aim(&mut self, shown: Shown) {
@@ -92,10 +104,10 @@ impl<S: FocusServices> Lens<'_, S> {
         let runtime = self.memory.runtime;
         let (place, scaled, last) = (runtime.place.get(), runtime.scaled_place.get(), self.last_way());
         match shown {
-            Shown::Here(scale) => self.services.show_place(place, scale, runtime.iris.get(), last),
+            Shown::Here(scale) => self.services.show_place(place, scale, runtime.warmth.get(), last),
             Shown::Scaled => {
                 let way = match place.cmp(&scaled) { core::cmp::Ordering::Less => 0, core::cmp::Ordering::Greater => 1, core::cmp::Ordering::Equal => last };
-                self.services.show_place(scaled, 0, runtime.scaled_iris.get(), way);
+                self.services.show_place(scaled, 0, runtime.scaled_warmth.get(), way);
             }
         }
     }
@@ -171,9 +183,9 @@ impl<S: FocusServices> Lens<'_, S> {
         if self.lost() || !self.services.ready() { self.forget_kept(); return; }
         let runtime = self.memory.runtime;
         if runtime.kept_place.get() != NO_PLACE { return; }
-        let zoom = runtime.zoom.get();
+        let zoom = self.known_zoom();
         runtime.kept_place.set(runtime.place.get());
-        runtime.kept_zoom.set(if self.services.zoom_known(zoom) { zoom as i32 } else { 0 });
+        runtime.kept_zoom.set(zoom as i32);
         runtime.kept_aperture.set(self.services.stop(runtime.aperture.get()));
         runtime.kept_approach.set(self.last_way());
         self.services.keep_lens();
@@ -196,15 +208,15 @@ impl<S: FocusServices> Lens<'_, S> {
     #[inline(never)]
     pub(crate) fn forget_warmth(&mut self) {
         self.services.forget_warmth();
-        self.memory.runtime.iris_side.set(BETWEEN);
-        self.memory.runtime.iris.set(u32::MAX);
+        self.memory.runtime.warmth_side.set(BETWEEN);
+        self.memory.runtime.warmth.set(u32::MAX);
     }
     #[inline(never)]
     pub(crate) fn note_warmth(&mut self, word: u32, first: bool) {
-        let side = &self.memory.runtime.iris_side;
+        let side = &self.memory.runtime.warmth_side;
         let last = if first { BETWEEN } else { side.get() };
         side.set(Degrees::of(word).map_or(last, |now| self.past(now, last)));
-        self.memory.runtime.iris.set(word);
+        self.memory.runtime.warmth.set(word);
     }
     fn past(&mut self, Degrees(now): Degrees, last: u32) -> u32 {
         let (cold, hot) = (i16::from(self.services.setting(COLD) as i8), i16::from(self.services.setting(HOT) as i8));
@@ -218,6 +230,20 @@ impl<S: FocusServices> Lens<'_, S> {
         }
     }
 
+    #[inline(never)]
+    pub(crate) fn known_zoom(&mut self) -> u32 { let zoom = self.memory.runtime.zoom.get(); if self.services.zoom_known(zoom) { zoom } else { 0 } }
+    pub(crate) fn no_scale(&self) {
+        self.memory.runtime.scale.set(NO_SCALE);
+        self.memory.runtime.scaled_place.set(NO_PLACE);
+        self.memory.runtime.scaled_warmth.set(u32::MAX);
+    }
+    #[inline(never)]
+    pub(crate) fn zoom_now(&mut self) -> Zoomed {
+        let last = self.services.zoom_places() - 1;
+        if !(0..=last).contains(&(self.known_zoom() as i32)) { return NOWHERE; }
+        let reading = self.services.read_zoom();
+        if reading.missing != 0 { NOWHERE } else { self.split(reading) }
+    }
     #[inline(never)]
     pub(crate) fn split(&mut self, reading: ZoomReading) -> Zoomed {
         let last = self.services.zoom_places() - 1;
@@ -245,7 +271,7 @@ impl<S: FocusServices> Lens<'_, S> {
         if reading.missing != 0 { return; }
         let split = self.split(reading);
         let place = u32::from(reading.place);
-        let (place, split) = if self.services.zoom_known(split.zoom) && self.services.zoom_known(place) { (place, split) } else { (0, Zoomed { zoom: 0, table: 0 }) };
+        let (place, split) = if self.services.zoom_known(split.zoom) && self.services.zoom_known(place) { (place, split) } else { (0, NOWHERE) };
         let table = if self.services.zoom_has_parts() { split.table } else { Zoomed::word(place, 0) };
         if let Some(watcher) = self.memory.runtime.zoom_watcher.get().given() { self.services.answer(watcher, [place, table, 0, 0]); }
     }
@@ -266,3 +292,4 @@ impl<S: FocusServices> Lens<'_, S> {
     }
 }
 const NO_WAY: u32 = 0xff;
+const NOWHERE: Zoomed = Zoomed { zoom: 0, table: 0 };

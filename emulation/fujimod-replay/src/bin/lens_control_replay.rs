@@ -11,7 +11,7 @@ const USAGE: &str = "lens-control-replay IMAGE4 ELF CAPTURE OUTPUT_JSON";
 
 const IMAGE4: u32 = 0x61c400;
 /// The task with its machines, and what moves.
-const OWNED: [(u32, u32); 6] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x768cd0, 0x769318), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x769e84, 0x76ceb4)];
+const OWNED: [(u32, u32); 23] = [(0x75e71c, 0x76610c), (0x766228, 0x766494), (0x7680f4, 0x768170), (0x768188, 0x768584), (0x768b9c, 0x768bbc), (0x768cd0, 0x769318), (0x769e84, 0x76ceb4), (0x76d8f8, 0x76d9fc), (0x76da28, 0x76da94), (0x76dac4, 0x76db18), (0x76dba4, 0x76dbd4), (0x76e1ac, 0x76e270), (0x76e2d0, 0x76e5b0), (0x76e654, 0x76e7ac), (0x76f1a0, 0x76f210), (0x76f2ec, 0x76f304), (0x76f32c, 0x76f46c), (0x76f5dc, 0x76f6d8), (0x76fb00, 0x76fb94), (0x76fbac, 0x76fc0c), (0x76fc4c, 0x76fc6c), (0x76fce4, 0x76fec8), (0x76ffd4, 0x76ffec)];
 const RAM_BYTES: usize = 0x1000000;
 const END: u32 = 0x60000000;
 /// Guest code that hands the lens's answers to a waiting task.
@@ -91,6 +91,25 @@ const GROUPS: [u32; 4] = [0x740d3c, 0x740d50, 0x74046c, 0x740404];
 const TELL_ZOOM: u32 = 0x740b18;
 /// Tells the display where the focus goes.
 const SHOW_PLACE: u32 = 0x76fb00;
+/// Works out what the display shows for it, and hands that on.
+const PICTURE_PLACE: u32 = 0x749be4;
+const PICTURE_TAKES: u32 = 0x740384;
+const STATUS_BIT: u32 = 0x744eac;
+/// Keep other tasks off.
+const CRITICAL: [u32; 2] = [0x723efc, 0x723f7c];
+const OPEN_QUEUE: u32 = 0x724cdc;
+const START_TASK: u32 = 0x725dd8;
+/// What the rest of the camera calls: the requests, then the values.
+const OPEN: u32 = 0x76d8f8;
+const CLOSE: u32 = 0x76d950;
+const CREATE: u32 = 0x76fce4;
+const DRIVE_BY: u32 = 0x76e1ac;
+const DRIVE_AT: u32 = 0x76e2d0;
+const DRIVE_INTO: u32 = 0x76e4d4;
+/// These two write to where their arguments say.
+const GIVE_KEPT: u32 = 0x76fb54;
+const ZOOM_NOW: u32 = 0x76fbac;
+const DOORS: [u32; 41] = [OPEN, CLOSE, CREATE, DRIVE_BY, DRIVE_AT, DRIVE_INTO, GIVE_KEPT, ZOOM_NOW, SHOW_PLACE, 0x76d9a8, 0x76d9b8, 0x76d9ec, 0x76da28, 0x76da38, 0x76da48, 0x76da84, 0x76dac4, 0x76dad4, 0x76dba4, 0x76dbb4, 0x76dbc4, 0x76e3d4, 0x76e450, 0x76e4b0, 0x76e654, 0x76e73c, 0x76f1a0, 0x76f2ec, 0x76f32c, 0x76f340, 0x76f360, 0x76f394, 0x76f420, 0x76f438, 0x76f5dc, 0x76f660, 0x76fc4c, 0x76fe1c, 0x76ffd4, ZOOM_INDEX, 0x768b9c];
 const READ_ZOOM: u32 = 0x744d3c;
 /// Notes which lens it is.
 const KEEP_LENS: u32 = 0x744cc4;
@@ -99,7 +118,7 @@ const ALONE: u32 = 0x818b00;
 /// How much of a start its asker knows. Stock has two words for the state after its first answer, ours one.
 const TOLD_START: u32 = 0x955e8c;
 /// The lens's tables that a start asks, with the number of words each takes from the stack. They run themselves.
-const ASKED: [(u32, usize); 5] = [(0x74bdd4, 14), (0x7670c0, 2), (0x748730, 2), (0x74b5fc, 6), (0x74a76c, 0)];
+const ASKED: [(u32, usize); 5] = [(0x74bdd4, 14), (0x7499a0, 1), (0x748730, 2), (0x74b5fc, 6), (0x74a76c, 0)];
 /// Where stock's start and ours ask them from.
 const ASKERS: std::ops::Range<u32> = MINE;
 /// Whether the lens is the one whose place was kept.
@@ -126,8 +145,8 @@ const MINE: std::ops::Range<u32> = 0x75e000..0x76f400;
 const NESTED: u32 = END + 0x300;
 /// Stock's note of a request that does not fit. Ours makes none.
 const MISFIT: u32 = 0x7420b4;
-const SERVICES: [u32; 54] = [
-    RECEIVE, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MISFIT, SAME_LENS, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM, ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154, GROUPS[0], GROUPS[1], GROUPS[2], GROUPS[3], TELL_ZOOM, SHOW_PLACE, READ_ZOOM, KEEP_LENS,
+const SERVICES: [u32; 60] = [
+    RECEIVE, ZOOM_FIRST, TOLD - 4, TOLD + 4, TOLD + 8, TOLD + 12, GOOD_PLACES, WAY_IN_LIMITS, TOLD, MISFIT, SAME_LENS, WANTS[0], WANTS[1], WANTS[2], WANTS[3], WANTS[4], NOTE_TIME, SINCE, COPYING[0], COPYING[1], MASK, UNMASK, TIMER_START, TIMER_CANCEL, HOLD_PIN, AWAIT_EDGE, PHASE, WATCH, UNWATCH, CURRENT_TASK, NOTIFY, FORGET, SEND, LOG, ASK_PLACE, ASK_APERTURE, ASK_SWITCHES, ASK_ZOOM, ASK_UNKNOWN, ASK_IRIS, REST, END, NEXT, CHECK, ASKER, 0x742154, GROUPS[0], GROUPS[1], GROUPS[2], GROUPS[3], TELL_ZOOM, READ_ZOOM, KEEP_LENS, PICTURE_PLACE, PICTURE_TAKES, STATUS_BIT, CRITICAL[0], CRITICAL[1], OPEN_QUEUE, START_TASK,
 ];
 
 /// The states of the machines of requests `0x4202` and `0x4203`, and the requests with their askers.
@@ -180,7 +199,7 @@ const PLAIN: [u32; 37] = [0x76a1d8, 0x76a1ec, 0x76a20c, 0x76a224, 0x76a244, 0x76
     0x76a768, 0x76aab8, 0x76af94, 0x76b00c, 0x76b45c, 0x76b494, 0x76b4b4, 0x76b50c, 0x76b8b4, 0x76b9ac, 0x76b9f8, 0x76be84, 0x76bfb0, 0x76c188, 0x76c328, 0x76c338, 0x76c39c, 0x76a5fc, 0x76c318];
 const READINGS: [u32; 6] = [0x76be84, 0x76be84, 0x76bfb0, 0x76c188, 0x76c39c, 0x76a42c];
 /// Entries whose result stock leaves to chance.
-const NOTHING: [u32; 15] = [AIM_AT, TASK, 0x76a1d8, 0x76a244, 0x76a2c8, 0x76a3d8, 0x76a42c, 0x76aab8, 0x76b00c, 0x76b2d8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c338];
+const NOTHING: [u32; 24] = [OPEN, CLOSE, 0x76e73c, 0x76f660, 0x76f32c, SHOW_PLACE, GIVE_KEPT, ZOOM_NOW, CREATE, AIM_AT, TASK, 0x76a1d8, 0x76a244, 0x76a2c8, 0x76a3d8, 0x76a42c, 0x76aab8, 0x76b00c, 0x76b2d8, 0x76be84, 0x76bfb0, 0x76c068, 0x76c188, 0x76c338];
 /// Requests stock can make and the camera never does. Ours only calls the asker back.
 const REFUSED: [u32; 2] = [0x76c8f4, 0x76ca68];
 
@@ -315,8 +334,15 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
         LOG | 0x7235d8 | 0x7236b0 | MISFIT => Ok(()),
         _ if GROUPS.contains(&at) => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); answer(0) }
         TELL_ZOOM => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
-        SHOW_PLACE => { state.effects.push(Effect::Tables(at, vec![argument(0)?, argument(1)?, argument(2)?, argument(3)?, words(cpu, get(cpu, arm::CORE[13])?, 4)?[0]])); Ok(()) }
-        READ_ZOOM => put(cpu, argument(0)?, &[lens.zoom[0], lens.zoom[1]]),
+        PICTURE_PLACE => { state.effects.push(Effect::Tables(at, vec![argument(0)?, argument(1)?, argument(2)?, argument(3)?, words(cpu, get(cpu, arm::CORE[13])?, 4)?[0]])); answer(lens.ticks) }
+        PICTURE_TAKES => { state.effects.push(Effect::Announce(at, [argument(0)?, 0])); Ok(()) }
+        STATUS_BIT => answer(lens.ticks & 1),
+        _ if CRITICAL.contains(&at) => Ok(()),
+        OPEN_QUEUE => { let mut given = vec![argument(0)?]; given.extend(words(cpu, argument(1)?, 8)?); state.effects.push(Effect::Tables(at, given)); answer(u32::from(lens.ticks % 4 == 0)) }
+        // The name's letters for its address.
+        START_TASK => { let mut given = words(cpu, argument(0)?, 28)?; let name = words(cpu, given[1] & !3, 12)?; let from = (given[1] & 3) as usize; let letters: Vec<u8> = name.iter().flat_map(|word| word.to_le_bytes()).skip(from).take(7).collect(); given.remove(1); given.extend(letters.iter().map(|letter| u32::from(*letter))); state.effects.push(Effect::Tables(at, given)); answer(0) }
+        // The zoom may have turned since the lens was asked.
+        READ_ZOOM => put(cpu, argument(0)?, &[lens.zoom[0], lens.zoom[1] ^ u32::from(lens.ticks % 3 == 0)]),
         KEEP_LENS => { state.effects.push(Effect::Announce(at, [0; 2])); cpu.write_memory(u64::from(argument(0)?), &[0x5e; 18]) }
         0x742154 => cpu.write_memory(u64::from(argument(0)?), &vec![argument(1)? as u8; argument(2)? as usize]),
         CURRENT_TASK => answer(0x32),
@@ -445,7 +471,7 @@ fn serve(cpu: &dyn Cpu, state: &mut State, at: u32) -> Result<()> {
             } else if header[1] == 0 { (false, Vec::new()) } else if header[1] % 4 == 0 && header[1] < 0x30 { (false, words(cpu, header[2], header[1] as usize)?) } else { return Err(format!("posts {header:x?}")) };
             if drives(request).is_some() { state.own.push(Own::Drive(words(cpu, DEADLINE, 4)?[0])); }
             state.effects.push(Effect::Post { task: argument(0)?, request, sender: (header[0] >> 16) as u8, asks, commands });
-            answer(0)
+            answer(u32::from(argument(0)? == 0x32 && lens.ticks % 8 == 7))
         }
         _ => Err(format!("no service at {at:#x}")),
     }
@@ -514,6 +540,8 @@ impl Guest {
         let cpu = &*self.cpu;
         for (register, value) in arguments[..4].iter().enumerate() { set(cpu, arm::CORE[register], *value)?; }
         put(cpu, STACK, &arguments[4..])?;
+        // Request `0x420f` has ten arguments.
+        put(cpu, STACK + 16, &[arguments[7] ^ 1, arguments[6].wrapping_add(3)])?;
         for (register, value) in [(13, STACK), (14, END)] { set(cpu, arm::CORE[register], value)?; }
         set(cpu, arm::CPSR, 0x13)?;
         self.state.get_mut().finished = false;
@@ -551,6 +579,7 @@ impl Guest {
         };
         if entry == 0 { return Ok(None); }
         // A drive that comes at the wrong time is answered to the asker its message names first.
+        if matches!(entry, GIVE_KEPT | ZOOM_NOW) { put(&*self.cpu, DATA, &[0xa5a5_a5a5; 8])?; }
         if entry == WHOLE { put(&*self.cpu, MESSAGE, &[TOLD + 4])?; }
         if entry == TASK {
             let machines = words(&*self.cpu, MACHINES, 0x24)?;
@@ -562,15 +591,17 @@ impl Guest {
         let result = self.run(entry, arguments)?;
         let untouched = words(&*self.cpu, STACK - 0x800, 0x800)?.iter().take_while(|word| **word == 0xa5a5_a5a5).count() as u32;
         self.deepest = self.deepest.max(0x800 - 4 * untouched);
+        if matches!(entry, GIVE_KEPT | ZOOM_NOW) { let given = words(&*self.cpu, DATA, 0x20)?; self.state.get_mut().effects.push(Effect::Tables(entry, given)); }
         let nothing = !matches!(step, Step::Call { .. }) || NOTHING.contains(&entry);
         let state = self.state.get_mut();
         if !state.pending.is_empty() { return Err(format!("{entry:x} leaves an answer unread")); }
         Ok(Some(Outcome { result: (!nothing).then_some(result), effects: std::mem::take(&mut state.effects), forgets: state.events & !PIN_FREE == 0, runtime: self.runtime()?, answers: self.answers()? }))
     }
-    /// Without the three words in which stock counts what a request waits for. Nothing of stock's reads them.
+    /// Without what only stock's own replaced code reads: what a request waits for, and two words of the zoom.
     fn runtime(&self) -> Result<Vec<u32>> {
         let mut runtime = words(&*self.cpu, RUNTIME, 0x150)?;
         runtime[0xa0 / 4..0xac / 4].fill(0);
+        runtime[0x90 / 4..0x98 / 4].fill(0);
         Ok(runtime)
     }
     /// Without the failures of orders: stock has a word for each kind, ours one for all.
@@ -700,9 +731,24 @@ fn case(index: usize) -> Case {
             let approach = random.below(3);
             let other = random.below(0x60);
             let rate = if random.one_in(2) { random.below(0x1_0000) } else { argument };
-            let (entry, arguments) = match random.below(112) {
+            let (entry, arguments) = match random.below(140) {
                 45..=74 => (WHOLE, [event(&mut random), random.below(0x21), argument, argument, argument, argument, argument, argument]),
-                105.. => (AIM_AT, [random.pick(&GOALS), random.below(0x21), argument, argument, argument, argument, argument, argument]),
+                112.. => {
+                    let entry = random.pick(&DOORS);
+                    let small = |random: &mut Random| random.below(4);
+                    match entry {
+                        DRIVE_BY => (entry, [asker, distance, small(&mut random), argument, side, class, last, argument]),
+                        // Class 13 is the load test's.
+                        DRIVE_AT => (entry, [asker, distance, small(&mut random), rate, argument, side, if class == 13 { 12 } else { class }, last]),
+                        DRIVE_INTO => (entry, [asker, small(&mut random), rate, distance, distance / 2, argument, side, class]),
+                        GIVE_KEPT => (entry, [DATA, 0, 0, 0, 0, 0, 0, 0]),
+                        ZOOM_NOW => (entry, [DATA, DATA + 8, 0, 0, 0, 0, 0, 0]),
+                        SHOW_PLACE => (entry, [distance, random.below(8), small(&mut random), argument, small(&mut random), 0, 0, 0]),
+                        0x76da28 => (entry, [random.below(8), 0, 0, 0, 0, 0, 0, 0]),
+                        _ => (entry, [asker, distance, argument, rate, side, class, last, argument]),
+                    }
+                }
+                105..=111 => (AIM_AT, [random.pick(&GOALS), random.below(0x21), argument, argument, argument, argument, argument, argument]),
                 75..=104 => {
                     let number = event(&mut random);
                     (TASK, [if LEFT_OUT.contains(&number) { 2 } else { number }, 4 * random.pick(&[0, 1, 2, 5, 9, 9, 9]), argument, argument, argument, argument, argument, argument])
@@ -834,7 +880,7 @@ fn guarded(guest: &mut Guest, own: &[Own], tick: u32, known: &Known, outcome: &O
     match step {
         Step::Released => if let Some(mover) = open.pin.take() { open.began[mover] = None; },
         Step::AtRest => open.began[1] = None,
-        Step::Call { entry: 0x76a42c | 0x76aab8, .. } => (open.began, open.pin) = ([None; 3], None),
+        Step::Call { entry: 0x76a42c | 0x76aab8 | CREATE, .. } => (open.began, open.pin) = ([None; 3], None),
         // Only a new lens is waited for, and only then stock forgets the state.
         Step::Call { entry: START_NEW | TASK | WHOLE, .. } if outcome.effects.iter().any(|effect| matches!(effect, Effect::WaitAtRest(_))) => (open.began, open.pin) = ([None; 3], None),
         _ => {}

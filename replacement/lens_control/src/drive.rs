@@ -13,7 +13,7 @@ const RELEASE: Ticks = Ticks(3200);
 /// Answers of the lens and the end of a wait for pin 0.7, as bits of the task's event word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub(crate) enum Event { Place = 2, Aperture = 4, Zoom = 8, Order = 0x40, Pin = 0x80, Report = 0x1_0000, Unknown = 0x40_0000, Switches = 0x80_0000, Iris = 0x100_0000 }
+pub(crate) enum Event { Place = 2, Aperture = 4, Zoom = 8, Order = 0x40, Pin = 0x80, Report = 0x1_0000, Unknown = 0x40_0000, Switches = 0x80_0000, Warmth = 0x100_0000 }
 
 /// The group whose end the lens reports at pin 0.7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(crate) enum Order { Report(Report), Focus(Drive), Rate(Rate), Aperture(Apert
 
 /// What the layer reads of the lens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Question { Unknown, Zoom, Place(u32), Aperture, Switches, Iris }
+pub(crate) enum Question { Unknown, Zoom, Place(u32), Aperture, Switches, Warmth }
 
 pub(crate) trait Services {
     type Locked;

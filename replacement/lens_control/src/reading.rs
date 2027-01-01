@@ -169,6 +169,6 @@ impl<S: FocusServices> Lens<'_, S> {
             lens.read_aperture()
         });
     }
-    /// Waits for the iris ring's value, whose answer goes to stock's own memory.
-    pub(crate) fn ask_iris(&mut self) { self.answer(Question::Iris, Event::Iris, &self.memory.answers.iris_failed); }
+    /// Waits for the lens's warmth, whose answer goes to stock's own memory.
+    pub(crate) fn ask_warmth(&mut self) { self.answer(Question::Warmth, Event::Warmth, &self.memory.answers.warmth_failed); }
 }

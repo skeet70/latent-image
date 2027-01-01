@@ -26,15 +26,15 @@ xm1_lens_send = 0x72503c;
 xm1_lens_ask_place = 0x744388;
 xm1_lens_ask_aperture = 0x7443e4;
 xm1_lens_ask_switches = 0x7448d0;
-xm1_lens_iris_ready = 0x744b00;
+xm1_lens_warmth_ready = 0x744b00;
 xm1_lens_watch_zoom = 0x744b20;
 xm1_lens_forget_zoom = 0x744b64;
-xm1_lens_watch_iris = 0x744b84;
-xm1_lens_forget_iris = 0x744bc0;
-xm1_lens_iris = 0x744be0;
+xm1_lens_watch_warmth = 0x744b84;
+xm1_lens_forget_warmth = 0x744bc0;
+xm1_lens_give_warmth = 0x744be0;
 xm1_lens_ask_zoom = 0x744c48;
 xm1_lens_ask_unknown = 0x744c6c;
-xm1_lens_ask_iris = 0x744c90;
+xm1_lens_ask_warmth = 0x744c90;
 xm1_lens_wait_at_rest = 0x744cb4;
 xm1_lens_zoom_has_parts = 0x746018;
 xm1_lens_focus_context = 0x746054;
@@ -44,7 +44,6 @@ xm1_lens_stop_number = 0x746834;
 xm1_lens_order_class = 0x748018;
 xm1_lens_zoom_known = 0x74a214;
 xm1_lens_travel = 0x74b05c;
-xm1_lens_zoom_index = 0x76d9c8;
 xm1_lens_told = 0x955e8c;
 xm1_lens_taken = 0x740d3c;
 xm1_lens_free = 0x740d50;
@@ -52,7 +51,13 @@ xm1_lens_busy = 0x74046c;
 xm1_lens_idle = 0x740404;
 xm1_lens_goes_alone = 0x74ca40;
 xm1_lens_tell_zoom = 0x740b18;
-xm1_lens_show_place = 0x76fb00;
+xm1_lens_picture_place = 0x749be4;
+xm1_lens_picture_takes = 0x740384;
+xm1_lens_status_bit = 0x744eac;
+xm1_lens_enter_critical = 0x723efc;
+xm1_lens_leave_critical = 0x723f7c;
+xm1_lens_open_queue = 0x724cdc;
+xm1_lens_start_task = 0x725dd8;
 xm1_lens_read_zoom = 0x744d3c;
 xm1_lens_keep_lens = 0x744cc4;
 xm1_lens_same_lens = 0x744ce0;
@@ -68,7 +73,8 @@ xm1_lens_rooms = 0x95dc24;
 xm1_lens_good_places = 0x74bd64;
 xm1_lens_way_in_limits = 0x74baf4;
 xm1_lens_place_for_scale = 0x74a76c;
-xm1_lens_wanted_place = 0x7670c0;
+xm1_lens_scale_place = 0x7499a0;
+xm1_lens_picture_scale = 0x740394;
 xm1_lens_far_place = 0x748730;
 xm1_lens_no_distance = 0x7503ec;
 xm1_lens_distance = 0x74f9a4;
@@ -162,11 +168,53 @@ MEMORY
   APERTURE_SETTLED (rx) : ORIGIN = 0x76c188, LENGTH = 0x76c23c - 0x76c188
   BEGIN_ZOOM (rx) : ORIGIN = 0x76c318, LENGTH = 0x76c328 - 0x76c318
   END_ZOOM (rx) : ORIGIN = 0x76c328, LENGTH = 0x76c338 - 0x76c328
-  END_IRIS (rx) : ORIGIN = 0x76c338, LENGTH = 0x76c360 - 0x76c338
-  BEGIN_IRIS (rx) : ORIGIN = 0x76c39c, LENGTH = 0x76c414 - 0x76c39c
+  END_WARMTH (rx) : ORIGIN = 0x76c338, LENGTH = 0x76c360 - 0x76c338
+  BEGIN_WARMTH (rx) : ORIGIN = 0x76c39c, LENGTH = 0x76c414 - 0x76c39c
   APERTURE_TO (rx) : ORIGIN = 0x76c51c, LENGTH = 0x76c8f4 - 0x76c51c
   FOCUS_7242 (rx) : ORIGIN = 0x76c8f4, LENGTH = 0x76ca68 - 0x76c8f4
   FOCUS_7241 (rx) : ORIGIN = 0x76ca68, LENGTH = 0x76cbf0 - 0x76ca68
+  OPEN_AT (rx) : ORIGIN = 0x76d8f8, LENGTH = 0x76d950 - 0x76d8f8
+  CLOSE_AT (rx) : ORIGIN = 0x76d950, LENGTH = 0x76d9a8 - 0x76d950
+  DOOR_76D9A8_AT (rx) : ORIGIN = 0x76d9a8, LENGTH = 0x76d9b8 - 0x76d9a8
+  DOOR_76D9B8_AT (rx) : ORIGIN = 0x76d9b8, LENGTH = 0x76d9c8 - 0x76d9b8
+  DOOR_76D9C8_AT (rx) : ORIGIN = 0x76d9c8, LENGTH = 0x76d9ec - 0x76d9c8
+  DOOR_76D9EC_AT (rx) : ORIGIN = 0x76d9ec, LENGTH = 0x76d9fc - 0x76d9ec
+  DOOR_76DA28_AT (rx) : ORIGIN = 0x76da28, LENGTH = 0x76da38 - 0x76da28
+  DOOR_76DA38_AT (rx) : ORIGIN = 0x76da38, LENGTH = 0x76da48 - 0x76da38
+  AIM_ZOOM_AT (rx) : ORIGIN = 0x76da48, LENGTH = 0x76da84 - 0x76da48
+  DOOR_76DA84_AT (rx) : ORIGIN = 0x76da84, LENGTH = 0x76da94 - 0x76da84
+  DOOR_76DAC4_AT (rx) : ORIGIN = 0x76dac4, LENGTH = 0x76dad4 - 0x76dac4
+  LAST_WAY_AT (rx) : ORIGIN = 0x76dad4, LENGTH = 0x76db18 - 0x76dad4
+  DOOR_76DBA4_AT (rx) : ORIGIN = 0x76dba4, LENGTH = 0x76dbb4 - 0x76dba4
+  DOOR_76DBB4_AT (rx) : ORIGIN = 0x76dbb4, LENGTH = 0x76dbc4 - 0x76dbb4
+  DOOR_76DBC4_AT (rx) : ORIGIN = 0x76dbc4, LENGTH = 0x76dbd4 - 0x76dbc4
+  DRIVE_BY_AT (rx) : ORIGIN = 0x76e1ac, LENGTH = 0x76e270 - 0x76e1ac
+  DRIVE_AT_AT (rx) : ORIGIN = 0x76e2d0, LENGTH = 0x76e3d4 - 0x76e2d0
+  DRIVE_FASTER_AT (rx) : ORIGIN = 0x76e3d4, LENGTH = 0x76e450 - 0x76e3d4
+  DRIVE_HALTS_AT (rx) : ORIGIN = 0x76e450, LENGTH = 0x76e4b0 - 0x76e450
+  STATUS_6_AT (rx) : ORIGIN = 0x76e4b0, LENGTH = 0x76e4d4 - 0x76e4b0
+  DRIVE_INTO_AT (rx) : ORIGIN = 0x76e4d4, LENGTH = 0x76e5b0 - 0x76e4d4
+  DRIVE_APERTURE_AT (rx) : ORIGIN = 0x76e654, LENGTH = 0x76e73c - 0x76e654
+  STOP_WAITING_AT (rx) : ORIGIN = 0x76e73c, LENGTH = 0x76e790 - 0x76e73c
+  DOOR_76E790_AT (rx) : ORIGIN = 0x76e790, LENGTH = 0x76e7ac - 0x76e790
+  CLAIM_APERTURE_AT (rx) : ORIGIN = 0x76f1a0, LENGTH = 0x76f210 - 0x76f1a0
+  DOOR_76F2EC_AT (rx) : ORIGIN = 0x76f2ec, LENGTH = 0x76f304 - 0x76f2ec
+  DOOR_76F32C_AT (rx) : ORIGIN = 0x76f32c, LENGTH = 0x76f340 - 0x76f32c
+  WARMTH_AT (rx) : ORIGIN = 0x76f340, LENGTH = 0x76f360 - 0x76f340
+  WARMTH_SIDE_AT (rx) : ORIGIN = 0x76f360, LENGTH = 0x76f394 - 0x76f360
+  GIVE_PICTURE_ZOOM_AT (rx) : ORIGIN = 0x76f394, LENGTH = 0x76f420 - 0x76f394
+  DOOR_76F420_AT (rx) : ORIGIN = 0x76f420, LENGTH = 0x76f438 - 0x76f420
+  TAKE_TURNED_AT (rx) : ORIGIN = 0x76f438, LENGTH = 0x76f46c - 0x76f438
+  WATCH_PLACE_AT (rx) : ORIGIN = 0x76f5dc, LENGTH = 0x76f660 - 0x76f5dc
+  ASK_FOR_PLACE_AT (rx) : ORIGIN = 0x76f660, LENGTH = 0x76f6d8 - 0x76f660
+  SHOW_PLACE_AT (rx) : ORIGIN = 0x76fb00, LENGTH = 0x76fb54 - 0x76fb00
+  GIVE_KEPT_AT (rx) : ORIGIN = 0x76fb54, LENGTH = 0x76fb94 - 0x76fb54
+  ZOOM_NOW_AT (rx) : ORIGIN = 0x76fbac, LENGTH = 0x76fc0c - 0x76fbac
+  WAY_NOTED_AT (rx) : ORIGIN = 0x76fc4c, LENGTH = 0x76fc6c - 0x76fc4c
+  CONTROL_CREATE_AT (rx) : ORIGIN = 0x76fce4, LENGTH = 0x76fe1c - 0x76fce4
+  DRIVE_BETWEEN_AT (rx) : ORIGIN = 0x76fe1c, LENGTH = 0x76fec8 - 0x76fe1c
+  DOOR_76FFD4_AT (rx) : ORIGIN = 0x76ffd4, LENGTH = 0x76ffec - 0x76ffd4
+  TOGETHER_AT (rx) : ORIGIN = 0x768b9c, LENGTH = 0x768bbc - 0x768b9c
   FOCUS_BY (rx) : ORIGIN = 0x76cbf0, LENGTH = 0x76ceb4 - 0x76cbf0
 }
 
@@ -183,7 +231,7 @@ SECTIONS
   .span : { KEEP(*(.text.xm1_lens_span)) } > SPAN
   .task : { KEEP(*(.text.xm1_lens_control_task)) } > TASK
   .to_scale : { KEEP(*(.text.xm1_lens_to_scale)) } > TO_SCALE
-  .focus_requests : { *(.text._RN*11begin_start*) *(.text._RN*14focus_requests*) *(.text._RN*11bookkeeping*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
+  .focus_requests : { *(.text.xm1_lens_known_zoom) *(.text._RN*11begin_start*) *(.text._RN*14focus_requests*) *(.text._RN*11bookkeeping*) *(.text._RN*11focus_event*) *(.text._RN*4task*) } > FOCUS_REQUESTS
   .aim_at : { KEEP(*(.text.xm1_lens_aim_at)) *(.text._RN*3aim*) } > AIM_AT
   .along_event : { KEEP(*(.text.xm1_lens_along_event)) } > ALONG_EVENT
   .forget_along : { KEEP(*(.text.xm1_lens_forget_along)) } > FORGET_ALONG
@@ -234,12 +282,54 @@ SECTIONS
   .aperture_settled : { KEEP(*(.text.xm1_lens_aperture_settled)) } > APERTURE_SETTLED
   .begin_zoom : { KEEP(*(.text.xm1_lens_begin_zoom)) } > BEGIN_ZOOM
   .end_zoom : { KEEP(*(.text.xm1_lens_end_zoom)) } > END_ZOOM
-  .end_iris : { KEEP(*(.text.xm1_lens_end_iris)) } > END_IRIS
-  .begin_iris : { KEEP(*(.text.xm1_lens_begin_iris)) } > BEGIN_IRIS
+  .end_warmth : { KEEP(*(.text.xm1_lens_end_warmth)) } > END_WARMTH
+  .begin_warmth : { KEEP(*(.text.xm1_lens_begin_warmth)) } > BEGIN_WARMTH
   .aperture_to : { KEEP(*(.text.xm1_lens_aperture_to)) *(.text._RN*8read_all*) *(.text._RN*6answer*) *(.text._RN*12read_unknown*) } > APERTURE_TO
-  .focus_7242 : { KEEP(*(.text.xm1_lens_focus_7242)) *(.text._RN*5began) *(.text._RN*4iris) *(.text._RN*5stock4zoom) *(.text._RN*5stock8aperture) *(.text._RN*7command) } > FOCUS_7242
+  .focus_7242 : { KEEP(*(.text.xm1_lens_focus_7242)) *(.text._RN*5began) *(.text._RN*4warmth) *(.text._RN*5stock4zoom) *(.text._RN*5stock8aperture) *(.text._RN*7command) } > FOCUS_7242
   .focus_7241 : { KEEP(*(.text.xm1_lens_focus_7241)) *(.text._RN*4late*) *(.text._RN*4keep*) *(.text._RN*10focus_late) *(.text._RN*10start_late) *(.text._RN*13aperture_late) *(.text._RN*11start_ended) *(.text._RN*14aperture_ended) } > FOCUS_7241
   .focus_by : { KEEP(*(.text.xm1_lens_focus_by)) *(.text._RN*16aperture_settled*) *(.text._RN*11change_rate*) *(.text._RN*5ended*) *(.text._RN*16forget_movements*) *(.text._RN*12stop_reached*) } > FOCUS_BY
+  .at_open : { KEEP(*(.text.xm1_lens_open)) } > OPEN_AT
+  .at_close : { KEEP(*(.text.xm1_lens_close)) } > CLOSE_AT
+  .at_door_76d9a8 : { KEEP(*(.text.xm1_lens_door_76d9a8)) } > DOOR_76D9A8_AT
+  .at_door_76d9b8 : { KEEP(*(.text.xm1_lens_door_76d9b8)) } > DOOR_76D9B8_AT
+  .at_door_76d9c8 : { KEEP(*(.text.xm1_lens_door_76d9c8)) } > DOOR_76D9C8_AT
+  .at_door_76d9ec : { KEEP(*(.text.xm1_lens_door_76d9ec)) } > DOOR_76D9EC_AT
+  .at_door_76da28 : { KEEP(*(.text.xm1_lens_door_76da28)) } > DOOR_76DA28_AT
+  .at_door_76da38 : { KEEP(*(.text.xm1_lens_door_76da38)) } > DOOR_76DA38_AT
+  .at_aim_zoom : { KEEP(*(.text.xm1_lens_aim_zoom)) } > AIM_ZOOM_AT
+  .at_door_76da84 : { KEEP(*(.text.xm1_lens_door_76da84)) } > DOOR_76DA84_AT
+  .at_door_76dac4 : { KEEP(*(.text.xm1_lens_door_76dac4)) } > DOOR_76DAC4_AT
+  .at_last_way : { KEEP(*(.text.xm1_lens_last_way)) } > LAST_WAY_AT
+  .at_door_76dba4 : { KEEP(*(.text.xm1_lens_door_76dba4)) } > DOOR_76DBA4_AT
+  .at_door_76dbb4 : { KEEP(*(.text.xm1_lens_door_76dbb4)) } > DOOR_76DBB4_AT
+  .at_door_76dbc4 : { KEEP(*(.text.xm1_lens_door_76dbc4)) } > DOOR_76DBC4_AT
+  .at_drive_by : { KEEP(*(.text.xm1_lens_drive_by)) } > DRIVE_BY_AT
+  .at_drive_at : { KEEP(*(.text.xm1_lens_drive_at)) } > DRIVE_AT_AT
+  .at_drive_faster : { KEEP(*(.text.xm1_lens_drive_faster)) } > DRIVE_FASTER_AT
+  .at_drive_halts : { KEEP(*(.text.xm1_lens_drive_halts)) } > DRIVE_HALTS_AT
+  .at_status_6 : { KEEP(*(.text.xm1_lens_status_6)) } > STATUS_6_AT
+  .at_drive_into : { KEEP(*(.text.xm1_lens_drive_into)) } > DRIVE_INTO_AT
+  .at_drive_aperture : { KEEP(*(.text.xm1_lens_drive_aperture)) } > DRIVE_APERTURE_AT
+  .at_stop_waiting : { KEEP(*(.text.xm1_lens_stop_waiting)) } > STOP_WAITING_AT
+  .at_door_76e790 : { KEEP(*(.text.xm1_lens_door_76e790)) } > DOOR_76E790_AT
+  .at_claim_aperture : { KEEP(*(.text.xm1_lens_claim_aperture)) } > CLAIM_APERTURE_AT
+  .at_door_76f2ec : { KEEP(*(.text.xm1_lens_door_76f2ec)) } > DOOR_76F2EC_AT
+  .at_door_76f32c : { KEEP(*(.text.xm1_lens_door_76f32c)) } > DOOR_76F32C_AT
+  .at_warmth : { KEEP(*(.text.xm1_lens_warmth)) } > WARMTH_AT
+  .at_warmth_side : { KEEP(*(.text.xm1_lens_warmth_side)) } > WARMTH_SIDE_AT
+  .at_give_picture_zoom : { KEEP(*(.text.xm1_lens_give_picture_zoom)) } > GIVE_PICTURE_ZOOM_AT
+  .at_door_76f420 : { KEEP(*(.text.xm1_lens_door_76f420)) } > DOOR_76F420_AT
+  .at_take_turned : { KEEP(*(.text.xm1_lens_take_turned)) } > TAKE_TURNED_AT
+  .at_watch_place : { KEEP(*(.text.xm1_lens_watch_place)) } > WATCH_PLACE_AT
+  .at_ask_for_place : { KEEP(*(.text.xm1_lens_ask_for_place)) } > ASK_FOR_PLACE_AT
+  .at_show_place : { KEEP(*(.text.xm1_lens_show_place)) } > SHOW_PLACE_AT
+  .at_give_kept : { KEEP(*(.text.xm1_lens_give_kept)) } > GIVE_KEPT_AT
+  .at_zoom_now : { KEEP(*(.text.xm1_lens_zoom_now)) } > ZOOM_NOW_AT
+  .at_way_noted : { KEEP(*(.text.xm1_lens_way_noted)) } > WAY_NOTED_AT
+  .at_control_create : { KEEP(*(.text.xm1_lens_control_create)) } > CONTROL_CREATE_AT
+  .at_drive_between : { KEEP(*(.text.xm1_lens_drive_between)) } > DRIVE_BETWEEN_AT
+  .at_door_76ffd4 : { KEEP(*(.text.xm1_lens_door_76ffd4)) } > DOOR_76FFD4_AT
+  .at_together : { KEEP(*(.text.xm1_lens_together)) } > TOGETHER_AT
   .in_l : { *(.text._RN*5focusB7*) } > L
   .in_h : { *(.text._RN*8apertureB7*) *(.text._RN*5close*) } > H
   .in_a : { *(.text._RN*8Services5order*) *(.text._RN*5begin*) } > A
@@ -251,7 +341,7 @@ SECTIONS
   .in_c : { *(.text._RN*7unknown*) *(.text._RN*8switches*) *(.text._RN*13take_aperture*) } > C
   .in_n : { *(.text._RN*4holdB*) *(.text._RI*4keepKj2*) *(.text._RN*11focus_ended) } > N
   .in_o : { *(.text._RN*3mem6memset*) *(.text._RI*4keepKj3*) *(.text._RN*16aperture_at_rest) } > O
-  .scale_actions : { *(.text._RN*5drive*3armB*) *(.text._RN*13started_again*) *(.text._RN*7arrived*) *(.text._RN*13iris_answered) } > SCALE_ACTIONS
+  .scale_actions : { *(.text._RN*5drive*3armB*) *(.text._RN*13started_again*) *(.text._RN*7arrived*) *(.text._RN*13warmth_answered) } > SCALE_ACTIONS
   .rest : { *(.text .text.* .rodata .rodata.*) } > FIRST_ACTIONS
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > M
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
@@ -264,6 +354,48 @@ ASSERT(xm1_lens_to_third == 0x75f3f4, "to_third moved")
 ASSERT(xm1_lens_at_rate == 0x75f4ec, "at_rate moved")
 ASSERT(xm1_lens_to_first == 0x75f7a8, "to_first moved")
 ASSERT(xm1_lens_to_scale == 0x75fcd0, "to_scale moved")
+ASSERT(xm1_lens_open == 0x76d8f8, "open moved")
+ASSERT(xm1_lens_close == 0x76d950, "close moved")
+ASSERT(xm1_lens_door_76d9a8 == 0x76d9a8, "door_76d9a8 moved")
+ASSERT(xm1_lens_door_76d9b8 == 0x76d9b8, "door_76d9b8 moved")
+ASSERT(xm1_lens_door_76d9c8 == 0x76d9c8, "door_76d9c8 moved")
+ASSERT(xm1_lens_door_76d9ec == 0x76d9ec, "door_76d9ec moved")
+ASSERT(xm1_lens_door_76da28 == 0x76da28, "door_76da28 moved")
+ASSERT(xm1_lens_door_76da38 == 0x76da38, "door_76da38 moved")
+ASSERT(xm1_lens_aim_zoom == 0x76da48, "aim_zoom moved")
+ASSERT(xm1_lens_door_76da84 == 0x76da84, "door_76da84 moved")
+ASSERT(xm1_lens_door_76dac4 == 0x76dac4, "door_76dac4 moved")
+ASSERT(xm1_lens_last_way == 0x76dad4, "last_way moved")
+ASSERT(xm1_lens_door_76dba4 == 0x76dba4, "door_76dba4 moved")
+ASSERT(xm1_lens_door_76dbb4 == 0x76dbb4, "door_76dbb4 moved")
+ASSERT(xm1_lens_door_76dbc4 == 0x76dbc4, "door_76dbc4 moved")
+ASSERT(xm1_lens_drive_by == 0x76e1ac, "drive_by moved")
+ASSERT(xm1_lens_drive_at == 0x76e2d0, "drive_at moved")
+ASSERT(xm1_lens_drive_faster == 0x76e3d4, "drive_faster moved")
+ASSERT(xm1_lens_drive_halts == 0x76e450, "drive_halts moved")
+ASSERT(xm1_lens_status_6 == 0x76e4b0, "status_6 moved")
+ASSERT(xm1_lens_drive_into == 0x76e4d4, "drive_into moved")
+ASSERT(xm1_lens_drive_aperture == 0x76e654, "drive_aperture moved")
+ASSERT(xm1_lens_stop_waiting == 0x76e73c, "stop_waiting moved")
+ASSERT(xm1_lens_door_76e790 == 0x76e790, "door_76e790 moved")
+ASSERT(xm1_lens_claim_aperture == 0x76f1a0, "claim_aperture moved")
+ASSERT(xm1_lens_door_76f2ec == 0x76f2ec, "door_76f2ec moved")
+ASSERT(xm1_lens_door_76f32c == 0x76f32c, "door_76f32c moved")
+ASSERT(xm1_lens_warmth == 0x76f340, "warmth moved")
+ASSERT(xm1_lens_warmth_side == 0x76f360, "warmth_side moved")
+ASSERT(xm1_lens_give_picture_zoom == 0x76f394, "give_picture_zoom moved")
+ASSERT(xm1_lens_door_76f420 == 0x76f420, "door_76f420 moved")
+ASSERT(xm1_lens_take_turned == 0x76f438, "take_turned moved")
+ASSERT(xm1_lens_watch_place == 0x76f5dc, "watch_place moved")
+ASSERT(xm1_lens_ask_for_place == 0x76f660, "ask_for_place moved")
+ASSERT(xm1_lens_show_place == 0x76fb00, "show_place moved")
+ASSERT(xm1_lens_give_kept == 0x76fb54, "give_kept moved")
+ASSERT(xm1_lens_zoom_now == 0x76fbac, "zoom_now moved")
+ASSERT(xm1_lens_way_noted == 0x76fc4c, "way_noted moved")
+ASSERT(xm1_lens_control_create == 0x76fce4, "control_create moved")
+ASSERT(xm1_lens_drive_between == 0x76fe1c, "drive_between moved")
+ASSERT(xm1_lens_door_76ffd4 == 0x76ffd4, "door_76ffd4 moved")
+ASSERT(xm1_lens_together == 0x768b9c, "together moved")
 ASSERT(xm1_lens_aim_at == 0x768da0, "aim_at moved")
 ASSERT(xm1_lens_whole == 0x75e838, "whole moved")
 ASSERT(xm1_lens_combined == 0x75fad4, "combined moved")
@@ -314,8 +446,8 @@ ASSERT(xm1_lens_focus_moved == 0x76c068, "focus_moved moved")
 ASSERT(xm1_lens_aperture_settled == 0x76c188, "aperture_settled moved")
 ASSERT(xm1_lens_begin_zoom == 0x76c318, "begin_zoom moved")
 ASSERT(xm1_lens_end_zoom == 0x76c328, "end_zoom moved")
-ASSERT(xm1_lens_end_iris == 0x76c338, "end_iris moved")
-ASSERT(xm1_lens_begin_iris == 0x76c39c, "begin_iris moved")
+ASSERT(xm1_lens_end_warmth == 0x76c338, "end_warmth moved")
+ASSERT(xm1_lens_begin_warmth == 0x76c39c, "begin_warmth moved")
 ASSERT(xm1_lens_aperture_to == 0x76c51c, "aperture_to moved")
 ASSERT(xm1_lens_focus_7242 == 0x76c8f4, "focus_7242 moved")
 ASSERT(xm1_lens_focus_7241 == 0x76ca68, "focus_7241 moved")

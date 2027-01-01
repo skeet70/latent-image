@@ -52,10 +52,13 @@ impl Event {
     pub(crate) const BEGINS_ALONG: Self = Self(0x58);
     pub(crate) const ASKS: Self = Self(0x5c);
 
+    pub(crate) fn message(self) -> u16 { MESSAGES + self.0 as u16 }
     /// `0x4215`, `0x4216`, `0x4218` to `0x421a`, `0x421c` and `0x421d` serve only stock's service commands and its load test.
     fn left_out(self) -> bool { matches!(self.0, 0x15 | 0x16 | 0x18..=0x1a | 0x1c | 0x1d) }
 }
 
+/// The number of the task's first message.
+pub(crate) const MESSAGES: u16 = 0x4200;
 pub(crate) const REQUESTS: usize = 33;
 /// No request, in the places that name one.
 pub(crate) const NONE: u32 = REQUESTS as u32;

@@ -264,7 +264,7 @@ pub(crate) trait FocusServices: StartServices {
     fn forget_lens(&mut self);
     fn answer(&mut self, callback: Callback, words: [u32; 4]);
     /// The place of a scale for a lens at rest.
-    fn place_of_scale(&mut self, scale: i32, wanted: Wanted, iris: u32) -> i16;
+    fn place_of_scale(&mut self, scale: i32, wanted: Wanted, warmth: u32) -> i16;
     /// The place that belongs to `place` at another zoom.
     fn place_at_zoom(&mut self, from: Zoomed, to: Zoomed, place: i16, wanted: Wanted) -> i16;
     fn read_zoom(&mut self) -> ZoomReading;
@@ -276,7 +276,7 @@ pub(crate) trait FocusServices: StartServices {
     /// Tells the picture's data the zoom.
     fn tell_zoom(&mut self, zoom: u32);
     /// Tells the display where the focus goes, on which scale and from which side.
-    fn show_place(&mut self, place: i16, scale: i32, iris: u32, way: u32);
+    fn show_place(&mut self, place: i16, scale: i32, warmth: u32, way: u32);
     fn zoom_first(&mut self, wanted: Wanted) -> bool;
     /// The number of places of the zoom.
     fn zoom_places(&mut self) -> i32;
@@ -600,10 +600,10 @@ impl<S: FocusServices> Lens<'_, S> {
                 (Focus { distance: runtime.aim.get().saturating_sub(place), rate: Rate::NONE, approach: 0, side: 0, class, last }, Teller::Combined)
             }
             FocusRequest::Scale => {
-                let iris = runtime.iris.get();
-                let target = self.services.place_for_scale(jobs.scale.scale.get(), iris);
+                let warmth = runtime.warmth.get();
+                let target = self.services.place_for_scale(jobs.scale.scale.get(), warmth);
                 runtime.scaled_place.set(target);
-                runtime.scaled_iris.set(iris);
+                runtime.scaled_warmth.set(warmth);
                 let last = self.services.is_last();
                 (Focus { distance: target.wrapping_sub(place), rate: Rate::NONE, approach: FROM_EITHER_SIDE, side: 0, class: jobs.scale.class.get(), last }, Teller::ToScale)
             }
