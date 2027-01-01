@@ -144,6 +144,17 @@ main = do
       == [[(0xaf0008, 0x61c40c)], [], []] )
   check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let over starts words' = E.Elf 0 [section 1 2 at offset size | (at, offset, size) <- starts] [] [] (code words')
+      first = over [(0x100, 0, 4), (0x200, 4, 8)] [1, 2, 3]
+      second = over [(0x100, 0, 4), (0x204, 4, 8)] [4, 5, 6]
+      traps = applyChanges (B.replicate 0x300 0) [Change at 0 (if at == 0x100 then 9 else 0xe7f0def0) | at <- [0, 4 .. 0x2fc]]
+      changed image before link = do
+        (_, changesFrom) <- linkOverEntries [(0x100, 9)] before link
+        applyChanges image <$> changesFrom image
+      holdsFirst = changed traps Nothing first
+  check "an exchanged link leaves the image as if it had been the first" ((holdsFirst >>= \image -> changed image (Just first) second) == changed traps Nothing second)
+  check "an exchange refuses a parent that holds another link" (isLeft (holdsFirst >>= \image -> changed image (Just second) first))
+  check "a link without the given entry is refused" (isLeft (linkOverEntries [(0x104, 9)] Nothing first))
   let startImage4 = B.replicate 0x109800 0
       clearEnd end = E.Elf 0 [section 1 2 0x69cf80 0 4] [] [] (code [end])
       held = startStock (clearEnd 0xaca400) startImage4

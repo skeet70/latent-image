@@ -76,6 +76,7 @@ module Replacement.RootTask.InPlace
   , startStock
   , unitPlaced
   , unitRelinked
+  , linkOverEntries
   , unitHeldStock
   , StackLimit (..)
   , overLimit
@@ -93,7 +94,8 @@ import qualified ArmElf as E
 import Control.Monad (forM_, unless)
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.List (find, sortOn)
+import Data.List (find, partition, sort, sortOn)
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word8)
 import qualified EngineStack as Stack
@@ -778,6 +780,32 @@ unitStock unit stockImage = do
   let guarded = applyChanges stockImage [Change (at - base) old new | Change at old new <- unitGuarded unit]
   pure [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - base)) guarded)) | (from, to) <- unitCode unit]
   where base = stockBase (unitImage unit)
+
+-- | A link over the given words of stock, each with its old value: its spans past them, and its changes, those of the given words
+-- first. The other words replace traps. Over an image that holds the link @before@, every word replaces that link's, and
+-- traps fill what it alone had.
+linkOverEntries :: [(Word32, Word32)] -> Maybe E.Elf -> E.Elf -> Either String ([(Word32, Word32)], B.ByteString -> Either String [Change])
+linkOverEntries entries before elf = do
+  bodies <- bodiesOf elf
+  held <- maybe (Right (M.fromList entries)) (\old -> wordsOf old <$> bodiesOf old) before
+  let placed = wordsOf elf bodies
+      others = M.keys (foldr (M.delete . fst) (M.union placed held) entries)
+      wordIn = M.findWithDefault bothTrap
+      changes = [Change at (wordIn at held) (wordIn at placed) | at <- map fst entries ++ others]
+      changesOf boot = case find (\(Change at old _) -> wordAt boot at /= old) changes of
+        Just (Change at _ _) -> Left ("the parent holds other code at " ++ hex at)
+        Nothing -> Right changes
+  pure (bodies, changesOf)
+  where
+    bodiesOf link = do
+      let spans = [ (low, (E.sectionAddress s + E.sectionSize s + 3) .&. 0xfffffffc)
+                  | s <- E.elfSections link, E.sectionAllocated s, E.sectionSize s > 0, let low = E.sectionAddress s .&. 0xfffffffc ]
+          (atEntries, bodies) = partition ((`elem` map fst entries) . fst) spans
+      unless (sort (concatMap inside atEntries) == sort (map fst entries))
+        (Left ("the link does not enter at stock's " ++ show (length entries) ++ " places"))
+      pure bodies
+    wordsOf link bodies = M.fromList [(at, fromMaybe 0 (E.wordAt link at)) | at <- map fst entries ++ concatMap inside bodies]
+    inside (low, high) = [low, low + 4 .. high - 4]
 
 -- | The unit's second link over an image that holds its first one.
 unitRelinked :: Unit -> B.ByteString -> E.Elf -> E.Elf -> Either String [Placed]

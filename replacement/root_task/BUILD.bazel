@@ -596,6 +596,7 @@ haskell_library(
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:update-container",
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
