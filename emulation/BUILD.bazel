@@ -2027,6 +2027,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "image-blocks-replay",
+    srcs = ["@lab_fujimod_replay//:bin/image-blocks-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "clock-replay",
     srcs = ["@lab_fujimod_replay//:bin/clock-replay"],
     visibility = ["//visibility:public"],

@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The block's registers, stock's copy of them, callers' blocks, the stock bodies that compute a configuration's parts, and the C entries stock callers use."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

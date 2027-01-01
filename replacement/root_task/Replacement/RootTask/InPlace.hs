@@ -39,6 +39,18 @@ module Replacement.RootTask.InPlace
   , LampControl (..)
   , lampControls
   , lampControl
+  , imageInput
+  , imageStatistics
+  , withImage5
+  , imageLevels
+  , imageOutputs
+  , imageParameters
+  , imagePage11
+  , imageSensorClocks
+  , imageSensorSupply
+  , windowConverter
+  , developmentDrivers
+  , timerChannels
   , kernelWrappers
   , startUp
   , flickerDetector
@@ -57,6 +69,8 @@ module Replacement.RootTask.InPlace
   , unitPlaced
   , unitRelinked
   , unitHeldStock
+  , StackLimit (..)
+  , overLimit
   , strayBranches
   , strayPointers
   , stateNames
@@ -74,6 +88,7 @@ import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word8)
+import qualified EngineStack as Stack
 import FujiAF.UpdateContainer (putWord32)
 import Numeric (showHex)
 import Replacement.DcfNumbering.Carrier (extentEnd, extentStart, inExtents)
@@ -255,12 +270,15 @@ stockBase Image5 = 0xbf1a00
 
 -- | A linked unit's stock code extents, the stock RAM its state takes, its entries that other code calls, and the words of
 -- its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@. @unitPointers@
--- are the words that name its code past its entries, or read as a branch there, and stay: site and address. @unitNumbers@
--- are such addresses that the data of owned links holds as numbers. The parent may hold none of @unitExcludes@.
-data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch]}
+-- are the words that name its code past its entries, or read as a branch there, and stay: site and address. The parent may
+-- hold none of @unitExcludes@. No entry goes deeper than @unitStack@ allows.
+data Unit = Unit {unitImage :: StockImage, unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32], unitGuarded :: [Change], unitReliesOn, unitPointers :: [(Word32, Word32)], unitNumbers :: [Word32], unitExcludes :: [Branch], unitStack :: [StackLimit]}
+
+-- | The bytes that the unit's own frames may take below each of the entries, retained callees not counted.
+data StackLimit = StackLimit {limitEntries :: [Word32], limitBytes :: Word32}
 
 bare :: Unit
-bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = []}
+bare = Unit {unitImage = Image4, unitCode = [], unitState = [], unitEntries = [], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitNumbers = [], unitExcludes = [], unitStack = []}
 
 -- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
 timeServices :: Unit
@@ -308,7 +326,8 @@ clocks = bare
   , unitPointers = [(0x10dcbac, 0x649fa8)]
   , unitExcludes =
       [ Branch 0xb2ac58 faultPath "switches the camera off after 50 ms without a tick of core 0"
-      , Branch 0xb2a0e0 faultPath "switches the camera off after 60 ms of core 1's wait for a lock" ] }
+      , Branch 0xb2a0e0 faultPath "switches the camera off after 60 ms of core 1's wait for a lock" ]
+  , unitStack = [] }
   where faultPath = (0xb35800, 0xb35900)
 
 -- | The ADC's start and its reader (`//replacement/adc:in-place-image`). The pointer is a word of a table of numbers.
@@ -384,6 +403,143 @@ panelTask = bare
       , (0x7cf39c, 0x6d3954), (0x7cf3a8, 0x6d38e8), (0x7cf3b4, 0x6d4700), (0x7cf3c0, 0x6d38e8), (0x7cf3cc, 0x6d467c)
       , (0x7cf3d8, 0x6d38e8), (0x7cf3e4, 0x6d3c50), (0x7cf438, 0x6d399c), (0x7cf444, 0x6d3904), (0x7cf450, 0x6d37a4)
       , (0x7cf45c, 0x6d37b8), (0x7cf468, 0x6d3918), (0x7cf480, 0x6d39dc) ] }
+
+-- | The image input block and Task 47's routes over it (`//replacement/image_input:in-place-image`). The pointers are pairs of 16-bit numbers, three-byte
+-- numbers at 0xbda7c0 and Thumb code at 0xba0348. The last ones here and in the next five units are data and Thumb code that read as
+-- branches.
+imageInput :: Unit
+imageInput = bare
+  { unitCode = [(0x65df68, 0x665224), (0xef077c, 0xef0854), (0xef0874, 0xef12f0), (0xef1b3c, 0xef2150)]
+  , unitState = [(0x9431f8, 0x943248), (0x169c00c, 0x169c040)]
+  , unitEntries = [ 0x65df68, 0x65e0c8, 0x65e1c4, 0x65e2c4, 0x65f0c8, 0x65f3d8, 0x65f51c, 0x65f7a4, 0x65f9c8, 0x65fbf4, 0x65fcb4, 0x65fd70, 0x660040, 0x66026c
+                  , 0x66032c, 0x66049c, 0x661f3c, 0x662030, 0x6621a4, 0x662748, 0x662b60, 0x662e48, 0x662f10, 0x662fcc, 0x663040, 0x663204, 0x66382c, 0x663ad0
+                  , 0x663cdc, 0x663d38, 0x6644c8, 0x664c28, 0x664c80, 0x664cd8, 0x664e14, 0x664ea8, 0x665088, 0x6651a4, 0x6651c8, 0xef0874, 0xef0890, 0xef08f0
+                  , 0xef0910, 0xef0930, 0xef09dc, 0xef0a44, 0xef0aac, 0xef0ba0, 0xef0cbc, 0xef0e20, 0xef0f8c, 0xef1014, 0xef10c0, 0xef10f0, 0xef116c, 0xef12ac
+                  , 0xef1b3c, 0xef1c44, 0xef1cd8, 0xef1e68, 0xef1f94, 0xef20b4, 0xef2114 ]
+  , unitNumbers = [0x663b00]
+  , unitPointers =
+      [ (0x7d6a60, 0x660044), (0x7df3fc, 0x660074), (0x7e5120, 0x660068), (0x7e9e18, 0x660074), (0x812a94, 0x660034)
+                   , (0xef6c3c, 0x661320), (0xf56514, 0x660064), (0x1009d78, 0x660064), (0x1183870, 0x66005c), (0x12c6d34, 0x6643d4)
+      , (0x101f1c8, 0x661d30), (0x10954e8, 0x65fd88), (0x1096698, 0x65fb4c), (0x1097054, 0x66291c), (0x10ba434, 0x66266c), (0x10d09ec, 0x662bc4), (0x12bf1e8, 0x662c18), (0x12cb3a8, 0x65ebc0), (0x12cfaec, 0x65ee34) ]
+  -- Half of what the emulator's stock left unused in a RAW shot: 492 bytes of the first task's stack, which runs the start-up,
+  -- and 1,276 of Task 47's. Task 48 left 2,092, and the interrupt stack ends 3,444 below the deepest call of the unit.
+  , unitStack = [StackLimit [0x662e48] 246, StackLimit [at | at <- unitEntries imageInput, at /= 0x662e48] 638] }
+
+-- | The statistics block (`//replacement/image_statistics:in-place-image`). Root drives this block and the next two as well, so
+-- their session records stay stock's. The pointers are the text "peg". The stacks are `imageInput`'s: the first task runs the
+-- start-up, Task 47 the rest.
+imageStatistics :: Unit
+imageStatistics = bare
+  { unitCode = [(0x676054, 0x67c3e0)]
+  , unitState = [(0x956690, 0x9566ac)]
+  , unitEntries = [ 0x676054, 0x676104, 0x676254, 0x676344, 0x67647c, 0x6768f8, 0x676c18, 0x677014, 0x6771b0, 0x6774cc, 0x677698, 0x6777a4, 0x677888, 0x6783b0
+                  , 0x678754, 0x6788e8, 0x6789b4, 0x678dc4, 0x678f60, 0x6792b4, 0x679490, 0x6798a0, 0x679a3c, 0x679c60, 0x679eac, 0x679fb0, 0x67a26c, 0x67a384
+                  , 0x67a640, 0x67a80c, 0x67a930, 0x67aa54, 0x67ab78, 0x67ac9c, 0x67adc0, 0x67aee4, 0x67b08c, 0x67b194, 0x67b3ec, 0x67b510, 0x67b634, 0x67b73c
+                  , 0x67b800, 0x67b878, 0x67ba44, 0x67bfdc ]
+  , unitPointers =
+      [ (0xe49994, 0x676570), (0xe49aac, 0x676570)
+      , (0x7baa00, 0x67aa08), (0x10d1628, 0x67a880), (0x12cca94, 0x677780) ]
+  , unitStack = [StackLimit [0x676054] 246, StackLimit [at | at <- unitEntries imageStatistics, at /= 0x676054] 638] }
+
+-- | The level block (`//replacement/image_levels:in-place-image`). The pointers are the text "tch". The stack is `imageInput`'s for Task 47.
+imageLevels :: Unit
+imageLevels = bare
+  { unitCode = [(0x684eb4, 0x688e7c)]
+  , unitEntries = [ 0x684eb4, 0x685004, 0x685100, 0x685208, 0x6852ec, 0x6853d0, 0x6854b4, 0x685598, 0x6856cc, 0x68577c, 0x6858e0, 0x685a84, 0x685b94, 0x685dd0
+                  , 0x68604c, 0x686308, 0x686560, 0x68661c, 0x6866d4, 0x686904, 0x686b54, 0x686e10, 0x6873b8, 0x687474, 0x68752c, 0x6879a8, 0x687ef0, 0x687fc8
+                  , 0x688098, 0x6882f4, 0x688730, 0x6889f0, 0x688c44 ]
+  , unitPointers =
+      [ (0x781e14, 0x686374), (0x13cdf68, 0x686374), (0x13ce05c, 0x686374), (0x13ce24c, 0x686374)
+      , (0x108e530, 0x6868a8) ]
+  , unitStack = [StackLimit (unitEntries imageLevels) 638] }
+
+-- | The output channels' block (`//replacement/image_outputs:in-place-image`). The pointer is one of the three-byte numbers
+-- `imageInput` has too. The stack is its limit for Task 47 and the interrupts.
+imageOutputs :: Unit
+imageOutputs = bare
+  { unitCode = [(0x671aa8, 0x6742cc)]
+  , unitState = [(0x95ca48, 0x95ca68)]
+  , unitEntries = [ 0x671aa8, 0x671bf8, 0x671cc0, 0x671e50, 0x671eec, 0x672044, 0x6720d8, 0x6721e8, 0x6722ec, 0x6724a8, 0x6725e0, 0x67266c, 0x672830, 0x672a50
+                  , 0x672b2c, 0x672c84, 0x672fcc, 0x6730b4, 0x6732f0, 0x6734d4, 0x6736b4, 0x67395c, 0x673a6c, 0x673af8, 0x673b90, 0x673c28, 0x673db8, 0x673f1c
+                  , 0x674254, 0x674290 ]
+  , unitNumbers = [0x673c00]
+  , unitPointers =
+      [ (0x7aa9f8, 0x6742ac), (0x7e2338, 0x673a08), (0x12c6e80, 0x673778) ]
+  , unitStack = [StackLimit (unitEntries imageOutputs) 638] }
+
+-- | The parameter registers (`//replacement/image_parameters:in-place-image`), with the bodies of stock's that only its own ones
+-- call. The pointers are a word of a table of numbers and the instruction `rsbeq r4, r9, r4`. The stack is `imageInput`'s for
+-- Task 47.
+imageParameters :: Unit
+imageParameters = bare
+  { unitCode = [(0x6913a8, 0x693c94), (0x693df8, 0x6942e4), (0xd5d268, 0xd5d294), (0xd5dfd4, 0xd5dfec), (0xd5e1b8, 0xd5e564), (0xda21cc, 0xda24b4)]
+  , unitEntries = [ 0x6913a8, 0x69191c, 0x691e28, 0x691f74, 0x692190, 0x6923d0, 0x6926e0, 0x692a88, 0x692b8c, 0x692ce8, 0x692e14, 0x69322c, 0x693390, 0x6934dc
+                  , 0x693aec, 0xd5d268, 0xd5d27c, 0xd5dfd4, 0xd5e1b8, 0xd5e1d4, 0xd5e1f4, 0xd5e208, 0xd5e240, 0xd5e258, 0xd5e284, 0xd5e2d4, 0xd5e310, 0xd5e33c
+                  , 0xd5e368, 0xd5e394, 0xd5e3c0, 0xd5e3ec, 0xd5e418, 0xd5e444, 0xd5e474, 0xd5e4a0, 0xd5e50c, 0xd5e538 ]
+  , unitPointers =
+      [ (0x10896d4, 0x692f14), (0x13ffad0, 0x694004)
+      , (0x108f25c, 0x691d48), (0x10a6368, 0xd5e36c), (0x12c4084, 0x691eec), (0x12d309c, 0x691970) ]
+  , unitStack = [StackLimit (unitEntries imageParameters) 638] }
+
+-- | The block at @0xfff11000@ (`//replacement/image_page_11:in-place-image`), with stock's setters that only its bodies call.
+imagePage11 :: Unit
+imagePage11 = bare
+  { unitCode = [(0x6707a0, 0x670810), (0x670860, 0x671118), (0x671204, 0x671300), (0x671450, 0x6717d0), (0x671934, 0x671994), (0x6719e0, 0x671aa8), (0xee8e88, 0xee92e4)]
+  , unitState = [(0x169b3b4, 0x169b3f4)]
+  , unitEntries = [0xee8e88, 0xee8eb8, 0xee9248, 0xee9280, 0xee92d0]
+  , unitPointers = [(0x12b5138, 0x671080), (0x12c7d78, 0xee9124)]
+  , unitStack = [StackLimit (unitEntries imagePage11) 638] }
+
+-- | The sensor's clocks (`//replacement/image_sensor_clocks:in-place-image`), which Tasks 6 and 47 switch.
+imageSensorClocks :: Unit
+imageSensorClocks = bare
+  { unitImage = Image5, unitCode = [(0xef3130, 0xef3350)]
+  , unitState = [(0x169c1cc, 0x169c1d0)]
+  , unitEntries = [0xef3130, 0xef320c, 0xef3234, 0xef325c] }
+
+-- | The sensor's supply (`//replacement/image_sensor_supply:in-place-image`), in the room of a function that nothing calls or
+-- names too. The pointers are words of tables of numbers.
+imageSensorSupply :: Unit
+imageSensorSupply = bare
+  { unitCode = [(0x67c648, 0x67cd7c), (0x1002dbc, 0x10032cc)]
+  , unitEntries = [0x1003020, 0x1003040, 0x100312c]
+  , unitNumbers = [0x1002e00, 0x1002f00, 0x1003000, 0x1003100, 0x1003200]
+  , unitPointers = [(0xe40e14, 0x1003054), (0xe40e34, 0x1003014)] }
+
+-- | The converter that live view's scene recognition and the development share (`//replacement/window_converter:in-place-image`).
+-- The pointers are a word of packed data, a number in a table, and a word of the Root image's Thumb code.
+windowConverter :: Unit
+windowConverter = bare
+  { unitCode = [(0x681478, 0x683824), (0xda5edc, 0xda61d8)]
+  , unitEntries = [0xda5edc, 0xda5f14, 0xda5f24, 0xda5f34, 0xda5f4c, 0xda5f5c, 0xda5f88, 0xda608c, 0xda6158, 0xda6184]
+  , unitPointers = [(0x12bde80, 0x68160c), (0x12d4e80, 0x681590)] }
+
+-- | Development's register drivers (`//replacement/development_drivers:in-place-image`). The pointers are words of the Root image's
+-- Thumb code that read as branches, and words of stock's and of owned data.
+developmentDrivers :: Unit
+developmentDrivers = bare
+  { unitCode = [(0x6748a8, 0x67566c), (0x6757c8, 0x675ff8), (0x688f58, 0x68b674), (0x68b750, 0x68bf44), (0x68ecf8, 0x68edb0), (0x68f5b0, 0x68f668)]
+  , unitEntries =
+      [ 0x6748a8, 0x674978, 0x674a4c, 0x674d8c, 0x6750c4, 0x6757c8, 0x675cbc, 0x675cf0, 0x688f58, 0x688ff0, 0x689048, 0x6890a0
+      , 0x6890f8, 0x689150, 0x6891c8, 0x689240, 0x689298, 0x6893f4, 0x68949c, 0x689604, 0x6899fc, 0x689fe8, 0x68ae24, 0x68b750
+      , 0x68b7a8, 0x68b800, 0x68b858, 0x68bab0, 0x68bd4c, 0x68be84, 0x68ecf8, 0x68f5b0 ]
+  , unitPointers = [ (0x1092f28, 0x689688), (0x12b68d4, 0x68a738)
+      ] }
+
+-- | The pulse unit's and the periodic timers' drivers (`//replacement/timer_channels:in-place-image`). The pointers are pairs of
+-- numbers and texts in stock's tables, and words of the Root image's Thumb code.
+timerChannels :: Unit
+timerChannels = bare
+  { unitCode = [(0x64fbc4, 0x651400), (0x652b90, 0x652ce0), (0x654cc4, 0x655084), (0x655b28, 0x656788)]
+  , unitState = [(0x94446c, 0x9444cc), (0x955a00, 0x955ac4)]
+  , unitEntries =
+      [ 0x64fbc4, 0x64fcc0, 0x64fd68, 0x650738, 0x652b90, 0x654cc4, 0x655b28, 0x655c24, 0x655ccc, 0x655fe8, 0x656128, 0x656178
+      , 0x6561c8, 0x656218 ]
+  , unitPointers =
+      [ (0x7b5e98, 0x650000), (0x7d5d84, 0x64ff88), (0x7dd718, 0x64ffa8), (0x7e014c, 0x64ff38), (0x7e2c64, 0x64ffe8), (0x7e8134, 0x64ffa8)
+      , (0x7eab68, 0x64ff38), (0x812a50, 0x64ff60), (0xb7fbe4, 0x650c30), (0xb801a8, 0x6511f4), (0xd69170, 0x650064), (0xf595d0, 0x650540)
+      , (0xf595d4, 0x650548), (0xf595d8, 0x65054c), (0xf595dc, 0x650550), (0xf595e0, 0x650554), (0xf5a43c, 0x650fac), (0xf5a440, 0x6513b4)
+      , (0xf5a444, 0x6513b8), (0xf5a448, 0x6513bc), (0xfe6970, 0x650064), (0x12c5efc, 0x650418), (0x14285d0, 0x650004) ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit
@@ -462,6 +618,11 @@ loaderHooks = [(0x40b58, 0xea2bd328), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
 
+-- | Stock from image 4's base to image 5's end, zeros between the two: the @Image4@ of a unit
+-- with code in both.
+withImage5 :: B.ByteString -> B.ByteString -> B.ByteString
+withImage5 image4 image5 = image4 <> B.replicate (fromIntegral (0xbf1a00 - image4Base) - B.length image4) 0 <> image5
+
 -- | The unit's stock image as its parent and its twin hold it.
 data Stock = Stock {parentStock, twinStock :: B.ByteString}
 
@@ -487,6 +648,21 @@ unitPlaced unit stockImage elf = do
   held <- unitStock unit stockImage
   pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
        | ((from, to), (_, stock)) <- zip (unitCode unit) held, to > from ]
+
+-- | The entries whose own frames take more than their limit: entry and bytes. Refused: a link whose depth cannot be told.
+overLimit :: Unit -> E.Elf -> Either String [(Word32, Word32)]
+overLimit unit elf = concat <$> mapM limited (unitStack unit)
+  where
+    limited (StackLimit entries most) = filter ((> most) . snd) <$> mapM depth entries
+    depth at = do
+      name <- maybe (Left ("no function at the entry " ++ hex at)) (Right . E.symbolName)
+        (find (\s -> E.symbolValue s == at && E.symbolKind s == E.FunctionSymbol) (E.elfSymbols elf))
+      sites <- refused at (Stack.stackInventory elf inUnit Nothing name)
+      -- A function a caller gave has no depth of ours.
+      table <- Stack.stackTable 4 [(Stack.transferSymbol s, Stack.transferOffset s, "a caller's function", [Stack.RetainedTarget 4]) | s <- sites]
+      (,) at . Stack.pathBytes <$> refused at (Stack.stackPathWithTable elf inUnit table name)
+    refused at = either (\reason -> Left ("the stack below " ++ hex at ++ ": " ++ show reason)) Right
+    inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | The unit's code as the parent holds it: stock with the guard's words.
 unitStock :: Unit -> B.ByteString -> Either String [(Word32, B.ByteString)]

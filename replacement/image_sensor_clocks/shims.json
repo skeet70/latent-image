@@ -1,0 +1,66 @@
+{
+  "unit": "image_sensor_clocks",
+  "summary": "The sensor's clocks over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-sensor-clocks-01",
+      "shim": "The `xm1_image_sensor_clocks_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's list of steps for the sensor's supply at 0x1002ee4 and 0x1002ef4, its readout control at 0x1002280 and 0x100937c, and live view at 0x10299a8 and 0x102a058 in image 5",
+      "owned": "partly",
+      "removal": "the supply's steps and the readout control are owned and use `clocks`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_sensor_clocks:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_sensor_clocks_request_clock_2",
+            "xm1_image_sensor_clocks_request_clock_9",
+            "xm1_image_sensor_clocks_start",
+            "xm1_image_sensor_clocks_stop"
+          ],
+          "contract": "replacement/image_sensor_clocks/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments. No caller has a use for a result."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-sensor-clocks-02",
+      "shim": "The clock services, the configuration and the critical section in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, configuration 0x69f8fc, AV clock 0x649ab0, clock levels 0x6499d0, gates 0x649c4c and 0x649ddc",
+      "owned": "partly",
+      "removal": "the clocks' unit offers its typed interface and the configuration is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_sensor_clocks:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_sensor_clocks_close_gate",
+            "xm1_image_sensor_clocks_configuration",
+            "xm1_image_sensor_clocks_enter_critical",
+            "xm1_image_sensor_clocks_leave_critical",
+            "xm1_image_sensor_clocks_open_gate",
+            "xm1_image_sensor_clocks_request_level",
+            "xm1_image_sensor_clocks_set_av_clock"
+          ],
+          "contract": "replacement/image_sensor_clocks/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there. The AV clock's may answer that it is not ready."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -214,18 +214,22 @@ frameAt litRun dark rest = do
 
 -- | A fault frame's code word (`page::code`): task id (0 for none), exception type, core, nested, and for an owned
 -- panic its unit and line (0 and 0 otherwise). A task id is at most 120, so bit 7 is the unit's sixth bit, except in a
--- bounded wait, whose tag takes the whole byte.
+-- bounded wait, whose tag takes the whole byte. A unit on the second page (`xm1_witness_panic::SECOND_PAGE`) reads with its
+-- line rounded down to a multiple of four, at most 1,020.
 data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore :: !Word32, codeNested :: !Bool, codeUnit :: !Word32, codeLine :: !Word32}
   deriving (Eq, Show)
 
 faultCode :: Word32 -> FaultCode
 faultCode w
   | class' == boundedWait = code (w .&. 0xff) low
-  | otherwise = code (w .&. 0x7f) (low .|. (w .&. 0x80) `shiftR` 2)
+  | class' == 2 && unit == 0x3f = (code (w .&. 0x7f) (0x40 + line `shiftR` 8)) {codeLine = 4 * (line .&. 0xff)}
+  | otherwise = code (w .&. 0x7f) unit
   where
     class' = w `shiftR` 8 .&. 7
     low = w `shiftR` 14 .&. 0x1f
-    code task unit = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit (w `shiftR` 19)
+    unit = low .|. (w .&. 0x80) `shiftR` 2
+    line = w `shiftR` 19
+    code task unit' = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit' line
 
 -- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
 -- saves the address after itself; the undefined entry takes 4 from the link register in either state.

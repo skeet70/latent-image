@@ -12,12 +12,16 @@
 0x7cf904	0x7cf908	0xfa0010	a table of 16-bit numbers
 0x7d54b4	0x7d54b8	0xf9ff74	a table of signed 16-bit numbers
 0x7d9d4c	0x7d9d50	0xfa0044	a table of signed 16-bit numbers
+0x7df418	0x7df41c	0xd58b0	a table of signed 16-bit numbers
 0x7ea308	0x7ea30c	0xf6bd48	a table of signed 16-bit numbers
 0x8167c0	0x8167c4	0xfa00f0	a table of 16-bit numbers
 0x85840c	0x858410	0x12e109c	a table of bytes
 linked	linked	0x456a0	an offset in the recording state
 linked	linked	0x45694	an offset in the recording state
 linked	linked	0x45688	an offset in the recording state
+linked	linked	0x48cc8	an offset in the recording state
+linked	linked	0x459e4	an offset in the recording state
+linked	linked	0x48d3c	an offset in the recording state
 linked	linked	0x12e13d0	a table in the data of the owned Root
 0xbf4684	0xbf4688	0x12e8480	upper half of the double 1000000.0
 0xd69358	0xd6935c	0xfa00f8	a table of 16-bit numbers
@@ -104,3 +108,59 @@ linked	linked	0x12e13d0	a table in the data of the owned Root
 0xaf047c	0xaf0480	0x64c5e0	the kernel's row for its branch at 0x64c5e0
 0xaf09c4	0xaf09c8	0x64c5e0	the kernel's row for its branch at 0x64c5e0
 0xdad714	0xdad718	0x657270	the text "pre"
+0xe5cc8c	0xe5cc90	0xd8b70	an offset from the record that the code reads through its base register
+0xe5da34	0xe5da38	0xd8b70	an offset from the record that the code reads through its base register
+0xe5e464	0xe5e468	0xd8b70	an offset from the record that the code reads through its base register
+0xe5eb5c	0xe5eb60	0xd8b70	an offset from the record that the code reads through its base register
+0xe5ebe8	0xe5ebec	0xd8b74	an offset from the record that the code reads through its base register
+0xe5ec04	0xe5ec08	0xd8b78	an offset from the record that the code reads through its base register
+0xe5ec1c	0xe5ec20	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec3c	0xe5ec40	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec68	0xe5ec6c	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ec90	0xe5ec94	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ecbc	0xe5ecc0	0xd8b9c	an offset from the record that the code reads through its base register
+0xe5ece0	0xe5ece4	0xd8ba4	an offset from the record that the code reads through its base register
+0xe5ecf8	0xe5ecfc	0xd8ba0	an offset from the record that the code reads through its base register
+0xe5ed10	0xe5ed14	0xd8bac	an offset from the record that the code reads through its base register
+0xe5ed24	0xe5ed28	0xd8bb0	an offset from the record that the code reads through its base register
+0xe5ed38	0xe5ed3c	0xd8bb4	an offset from the record that the code reads through its base register
+0xe5ed4c	0xe5ed50	0xd8ba8	an offset from the record that the code reads through its base register
+0xe5ed74	0xe5ed78	0xd8b80	an offset from the record that the code reads through its base register
+0xe5ed8c	0xe5ed90	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5eda8	0xe5edac	0xd8b88	an offset from the record that the code reads through its base register
+0xe5edc0	0xe5edc4	0xd8b84	an offset from the record that the code reads through its base register
+0xe5edd8	0xe5eddc	0xd8b90	an offset from the record that the code reads through its base register
+0xe5edf0	0xe5edf4	0xd8b8c	an offset from the record that the code reads through its base register
+0xe5ee0c	0xe5ee10	0xd8b98	an offset from the record that the code reads through its base register
+0xe5ee28	0xe5ee2c	0xd8b94	an offset from the record that the code reads through its base register
+0xe5ee44	0xe5ee48	0xd8bbc	an offset from the record that the code reads through its base register
+0xe5ee58	0xe5ee5c	0xd8bb8	an offset from the record that the code reads through its base register
+0xe5ee84	0xe5ee88	0xd8bdc	an offset from the record that the code reads through its base register
+0xe5ee98	0xe5ee9c	0xd8bd8	an offset from the record that the code reads through its base register
+0xe5eeac	0xe5eeb0	0xd8bd4	an offset from the record that the code reads through its base register
+0xe5eec0	0xe5eec4	0xd8bd0	an offset from the record that the code reads through its base register
+0xe5eed4	0xe5eed8	0xd8bcc	an offset from the record that the code reads through its base register
+0xe5eee8	0xe5eeec	0xd8bc8	an offset from the record that the code reads through its base register
+0xe5eefc	0xe5ef00	0xd8bc4	an offset from the record that the code reads through its base register
+0xe5ef10	0xe5ef14	0xd8bc0	an offset from the record that the code reads through its base register
+0xe5ef28	0xe5ef2c	0xd8be0	an offset from the record that the code reads through its base register
+0xe5ef40	0xe5ef44	0xd8be8	an offset from the record that the code reads through its base register
+0xe5ef58	0xe5ef5c	0xd8be4	an offset from the record that the code reads through its base register
+0xe5ef70	0xe5ef74	0xd8bf4	an offset from the record that the code reads through its base register
+0xe5ef84	0xe5ef88	0xd8bf0	an offset from the record that the code reads through its base register
+0xe5ef98	0xe5ef9c	0xd8bec	an offset from the record that the code reads through its base register
+0xe5efb0	0xe5efb4	0xd8bfc	an offset from the record that the code reads through its base register
+0xe5efc8	0xe5efcc	0xd8bf8	an offset from the record that the code reads through its base register
+0xe5f00c	0xe5f010	0xd8b70	an offset from the record that the code reads through its base register
+0xe5f058	0xe5f05c	0xd8b80	an offset from the record that the code reads through its base register
+0xe5f060	0xe5f064	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5f0d8	0xe5f0dc	0xd8b80	an offset from the record that the code reads through its base register
+0xe5f0e0	0xe5f0e4	0xd8b7c	an offset from the record that the code reads through its base register
+0xe5f69c	0xe5f6a0	0xd8b70	an offset from the record that the code reads through its base register
+0xf92ad0	0xf92ad4	0x459e4	an offset in the recording state
+0xf9513c	0xf95140	0x48d3c	an offset in the recording state
+0xf951b8	0xf951bc	0x48d3c	an offset in the recording state
+0xf9578c	0xf95790	0x45978	an offset in the recording state
+0xf95794	0xf95798	0x4597c	an offset in the recording state
+0xf957c4	0xf957c8	0x45980	an offset in the recording state
+0xfa4ab4	0xfa4ab8	0x459e4	an offset in the recording state
