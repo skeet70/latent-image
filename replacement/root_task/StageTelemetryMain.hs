@@ -54,6 +54,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
+import qualified Replacement.RootTask.RefusedImages as RefusedImages
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3221,10 +3222,11 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldPanelTask :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldDriverWorkers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldPanelTask :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
+coldDriverWorkers = ColdUnit "cold-driver-workers-sd.json" InPlace.driverWorkers (const sameStock) [Report "cold-kernel-objects-sd.json"]
 coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock [Report "cold-kernel-wrappers-sd.json"]
 coldSerialPort = ColdUnit "cold-serial-port-sd.json" InPlace.serialPort (const sameStock) []
 coldPanelTask = ColdUnit "cold-panel-task-sd.json" InPlace.panelTask (const sameStock) []
@@ -4052,6 +4054,9 @@ writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
   parent <- H.readRegular 0x2000000 parentBoot
+  lineage <- parentLineage (takeDirectory parentBoot)
+  forM_ (RefusedImages.refusal [sha parent, sha boot] (map snd lineage <> map (L.toStrict . encode . snd) reports)) $ \(digest, reason) ->
+    H.ensure False (take 12 digest ++ " is refused: " ++ reason)
   numbers <- checked . KernelNumbers.parseRows =<< readFile "replacement/kernel-numbers.tsv"
   let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
       refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
@@ -4062,7 +4067,6 @@ writeColdStage parentBoot sys boot reports = do
         _ -> report
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
-  lineage <- parentLineage (takeDirectory parentBoot)
   B.writeFile (work </> "ffboot.bin") boot
   B.writeFile (work </> "ffsys.bin") sys
   forM_ [work, result] $ \directory -> do
@@ -4317,6 +4321,8 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldTaskCreation image4 elf root parentBoot parentSys twin
   ["cold-kernel-objects", image4, elf, storage, symbols, root, parentBoot, parentSys, twin] ->
     stageKernelObjects image4 elf storage symbols root parentBoot parentSys twin
+  ["cold-driver-workers", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldDriverWorkers image4 elf root parentBoot parentSys twin
   ["cold-kernel-wrappers", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldKernelWrappers image4 elf root parentBoot parentSys twin
   ["cold-start-up", image4, elf, root, parentBoot, parentSys, twin] ->
@@ -4462,7 +4468,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-kernel-objects CANONICAL_IMAGE4 UNIT_ELF TASK_STORAGE_BIN TASK_STORAGE_SYMBOLS ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-driver-workers | cold-start-up | cold-serial-port | cold-panel-task) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"

@@ -1,0 +1,13 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/stock.rs",
+      "reason": "Stock's tables and services, core 1's interrupt bank, and the jobs, messages and steps callers pass by address."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

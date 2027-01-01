@@ -1,0 +1,136 @@
+{
+  "unit": "driver_workers",
+  "summary": "Image 4's jobs for core 1, interval and device timers, drivers' start and idle work, in the stock extents they replace.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "driver_workers-01",
+      "shim": "The 21 entries, each at its stock address by `workers.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's callers in images 4 and 5, the start-up phases and the kernel install",
+      "owned": "partly",
+      "removal": "every caller uses the typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/driver_workers:workers-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_core1_standby",
+            "xm1_drivers_start",
+            "xm1_exception_report",
+            "xm1_interval_start",
+            "xm1_job_call",
+            "xm1_job_clean_cache",
+            "xm1_job_post",
+            "xm1_job_submit",
+            "xm1_set_exception_callback",
+            "xm1_stack_check_tick",
+            "xm1_timer_0_due",
+            "xm1_timer_1_due",
+            "xm1_timer_2_due",
+            "xm1_timer_3_due",
+            "xm1_timer_4_due",
+            "xm1_timer_task",
+            "xm1_wait_begin",
+            "xm1_wait_end",
+            "xm1_wait_set_completion",
+            "xm1_workers_create",
+            "xm1_workers_start"
+          ],
+          "contract": "replacement/driver_workers/workers.ld",
+          "requirement": "Stock's arguments and results at the 21 addresses of `workers.ld`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "driver_workers-02",
+      "shim": "Kernel, log, cache, timer and number services, and the witness's stack report, in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "the addresses of `workers.ld`, whichever body the image holds there",
+      "owned": "partly",
+      "removal": "the unit links the owned services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/driver_workers:workers-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_check_stack",
+            "xm1_stock_clean_cache",
+            "xm1_stock_code_cache_off",
+            "xm1_stock_code_cache_on",
+            "xm1_stock_copy",
+            "xm1_stock_create_queue",
+            "xm1_stock_create_semaphore",
+            "xm1_stock_create_task",
+            "xm1_stock_current_task",
+            "xm1_stock_data_cache_off",
+            "xm1_stock_data_cache_on",
+            "xm1_stock_give_semaphore",
+            "xm1_stock_log",
+            "xm1_stock_mask",
+            "xm1_stock_mask_interrupts",
+            "xm1_stock_print",
+            "xm1_stock_receive",
+            "xm1_stock_register_cyclic",
+            "xm1_stock_release_number",
+            "xm1_stock_restore",
+            "xm1_stock_restore_interrupts",
+            "xm1_stock_send",
+            "xm1_stock_set_priority",
+            "xm1_stock_sleep",
+            "xm1_stock_start_ticks",
+            "xm1_stock_start_timer",
+            "xm1_stock_stop_ticks",
+            "xm1_stock_stop_timer",
+            "xm1_stock_take_number",
+            "xm1_stock_take_semaphore",
+            "xm1_stock_trace",
+            "xm1_stock_unregister_cyclic",
+            "xm1_stock_wait_flags",
+            "xm1_stock_wake",
+            "xm1_witness_stack_overrun"
+          ],
+          "contract": "replacement/driver_workers/workers.ld",
+          "requirement": "The services at their stock entries."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "driver_workers-03",
+      "shim": "Stock's tables of workers, intervals and device timers, used in place by `src/stock.rs`",
+      "kind": "guest-memory layout view",
+      "other_side": "the image's initial values and the start's clear",
+      "owned": "partly",
+      "removal": "the unit owns the tables",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/driver_workers:workers-image",
+          "kind": "layout",
+          "symbols": [
+            "xm1_job_submit"
+          ],
+          "contract": "replacement/driver_workers/workers.ld",
+          "requirement": "`0x4089e9f8`, `0x409c2f5c`, `0x9552f8`, `0x93ad58`, `0x828094`, `0x89f794`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

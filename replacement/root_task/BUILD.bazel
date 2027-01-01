@@ -149,6 +149,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":kernel-numbers",
+        ":refused-images",
         ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
@@ -422,6 +423,14 @@ haskell_library(
         "//replacement/property_service:property-service-artifact",
         "//replacement/record_store_carrier:record-store-artifact",
     ],
+)
+
+haskell_library(
+    name = "refused-images",
+    srcs = ["Replacement/RootTask/RefusedImages.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring"],
 )
 
 haskell_library(

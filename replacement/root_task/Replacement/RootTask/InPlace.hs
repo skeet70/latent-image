@@ -22,6 +22,7 @@ module Replacement.RootTask.InPlace
   , timeServices
   , taskCreation
   , serialPort
+  , driverWorkers
   , kernelObjects
   , kernelWrappers
   , startUp
@@ -252,6 +253,17 @@ kernelObjects = bare
   , unitEntries = [0x72337c, 0x723470, 0x723acc, 0x723efc, 0x723f7c, 0x724144, 0x724480, 0x7247ac, 0x724974, 0x724ad8
                   , 0x724cbc, 0x724cdc, 0x725214, 0x725424, 0x7256c4, 0x725b54, 0x725b74, 0x725c6c, 0x72612c, 0x7262cc
                   , 0x728c60] }
+
+-- | Jobs for core 1, interval and device timers, the drivers' start and idle work
+-- (`//replacement/driver_workers:workers-image`). The guard is the witness's branch at the overrun stack.
+driverWorkers :: Unit
+driverWorkers = bare
+  { unitCode = [(0x64dc9c, 0x64e4ac), (0x69ca24, 0x69cbf0), (0x69cc18, 0x69cdf8), (0x69cf84, 0x69cfa4), (0x6b0650, 0x6b0e74)
+             , (0x6b7a0c, 0x6b7b4c), (0x6b7b60, 0x6b7db8), (0x6c6b5c, 0x6c6c3c)]
+  , unitEntries = [0x64dc9c, 0x69ca24, 0x69ca44, 0x69cc18, 0x69cc6c, 0x69cd58, 0x69cf84, 0x6b0764, 0x6b090c, 0x6b0aa8
+                  , 0x6b0ae0, 0x6b0c3c, 0x6b0c6c, 0x6b0da8, 0x6b0e1c, 0x6b7a0c, 0x6b7a4c, 0x6b7a8c, 0x6b7acc, 0x6b7b0c
+                  , 0x6b7d7c]
+  , unitGuarded = [Change 0x69cc3c 0xeafffffe 0xeae6b9f6] }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
 -- wrappers leave free.

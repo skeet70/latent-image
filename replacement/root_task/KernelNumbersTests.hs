@@ -47,6 +47,7 @@ main = do
         , ("a creation under another number than its row's passes", refused [ours 84 Nothing] (creating 49))
         , ("a queue created through a register passes without a row", refused [] (queueing 84))
         , ("a queue's number is not read", map passes (found (queueing 84)) == [Just 84])
+        , ("an older constant is taken for a queue's number from memory", map passes (found [(0x1000, 0xe3a00030), (0x1004, 0xe5970000), (0x1008, call 0x1008 0x724cdc)]) == [Nothing])
         , ("a descriptor whose number the words do not say passes", refused [ours 84 Nothing] (creating 0))
         , ("a task from the allocator passes", refused [ours 84 Nothing] [(0x1000, 0xe3a00000), (0x1004, call 0x1004 0x728804)])
         , ("an image that creates nothing is refused", not (refused [] [(0x1000, 0xe12fff1e)]))

@@ -9,7 +9,7 @@ import qualified A32
 import Data.Bits (shiftR, (.&.), (.|.), shiftL)
 import qualified Data.ByteString as B
 import Data.List (find)
-import Data.Maybe (isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (isJust, isNothing, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (readHex, showHex)
@@ -77,13 +77,15 @@ creations image changes = mapMaybe creation (S.toAscList changed)
       , Just high <- listToMaybe [h | step <- [4, 8 .. 16], S.member (a + step) changed, Just (r, h) <- [moveHigh (at (a + step))], r == register] = high `shiftL` 16 .|. low
       | otherwise = at a
     numberBefore object' a = do
-      argument <- listToMaybe (mapMaybe (argumentAt . (a -)) [4, 8 .. 48])
+      argument <- argumentAt =<< find (\word -> isJust (argumentAt word) || sets (at word)) (map (a -) [4, 8 .. 48])
       value <- case object' of
         Queue -> Just argument
         Allocated -> Nothing
         Task | fromIntegral argument + 4 <= B.length image, argument .&. 3 == 0 -> Just (at argument)
              | otherwise -> Nothing
       if value >= 1 && value <= 120 then Just value else Nothing
+    -- A load or a data instruction that writes r0, but for the upper half of a constant.
+    sets w = w .&. 0x0000f000 == 0 && (w .&. 0x0c100000 == 0x04100000 || w .&. 0x0c000000 == 0 && w .&. 0x01900000 /= 0x01100000 && w .&. 0x0ff00000 /= 0x03400000)
     -- What an instruction puts into r0, if it is a constant.
     argumentAt a
       | at a .&. 0xfffff000 == 0xe59f0000 = Just (at (a + 8 + at a .&. 0xfff))

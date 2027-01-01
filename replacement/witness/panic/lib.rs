@@ -59,6 +59,8 @@ pub enum Unit {
     FrameMeasurement = 0x28,
     /// Task 34, the panel.
     PanelTask = 0x2a,
+    /// Jobs for core 1, timers and the drivers' start; lines from 2000 on are places in the drivers' order.
+    DriverWorkers = 0x2b,
     SerialPort = 0x30,
 }
 

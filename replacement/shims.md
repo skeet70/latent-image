@@ -70,6 +70,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/closed_diagnostics:closed-diagnostics-image` | Production | closed_diagnostics | 1 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/kernel_objects:objects-image` | Production | kernel_objects | 3 | reported |
+| `//replacement/driver_workers:workers-image` | Production | driver_workers | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
 | `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
@@ -453,6 +454,18 @@ Classification: `linked`. [Declarations](display_scanout/shims.json).
 | S8 stock per-frame scheduler (`FUN_006c7318` registration) | callback registry for guest words | retained VGLIB one-shots and live-view clients | no | no retained client registers, or the owned driver serves the same request contract | required | unestablished | `//replacement/display_scanout:display-scanout` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/display_scanout:display-scanout-panel` (RetainedEntry, 1 symbols, 0 definite references) |
 | S9 stock panel bring-up (timing, formatter and reset sequences) | retained stock seam in assembly | retained callers and ungrounded L1-L5 device laws | no | timing, formatter and reset laws are grounded, caller migration is complete and owned bring-up passes | required | unestablished | reference-only: No selected linked artifact emits the registered entry symbols xm1_scanout_bootstrap. The family remains required; production binding and caller closure are not established. |
 | `display-scanout.ld` and `display-scanout-panel.ld` placements, plus the `scanout_*` critical/IRQ/yield externs | veneer or carrier at a stock address | stock display callers and the retained IRQ/queue services | no | the display entry is called directly and the IRQ/queue services are owned | required | unestablished | `//replacement/display_scanout:display-scanout` (Import, 5 symbols, 0 definite references); `//replacement/display_scanout:display-scanout-panel` (Import, 5 symbols, 0 definite references) |
+
+## driver_workers
+
+Image 4's jobs for core 1, interval and device timers, drivers' start and idle work, in the stock extents they replace.
+
+Classification: `linked`. [Declarations](driver_workers/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The 21 entries, each at its stock address by `workers.ld` | stock-ABI export | stock's callers in images 4 and 5, the start-up phases and the kernel install | partly | every caller uses the typed interface | required | unestablished | `//replacement/driver_workers:workers-image` (Export, 21 symbols, 0 definite references) |
+| Kernel, log, cache, timer and number services, and the witness's stack report, in `src/stock.rs` | trampoline into retained stock | the addresses of `workers.ld`, whichever body the image holds there | partly | the unit links the owned services | required | unestablished | `//replacement/driver_workers:workers-image` (Import, 35 symbols, 0 definite references) |
+| Stock's tables of workers, intervals and device timers, used in place by `src/stock.rs` | guest-memory layout view | the image's initial values and the start's clear | partly | the unit owns the tables | required | unestablished | `//replacement/driver_workers:workers-image` (Layout, 1 symbols, 0 definite references) |
 
 ## embassy_platform
 

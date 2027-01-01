@@ -2113,6 +2113,56 @@
       "expected_sha256": "ba68251896cc62b4bc69594b01e1c199e07908e0dadd4620156406c579c3741b"
     },
     {
+      "id": "//replacement/driver_workers:workers-image",
+      "elf": "replacement/driver_workers/workers-image.elf",
+      "units": [
+        "driver_workers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/driver_workers/workers.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_check_stack",
+        "xm1_stock_clean_cache",
+        "xm1_stock_code_cache_off",
+        "xm1_stock_code_cache_on",
+        "xm1_stock_copy",
+        "xm1_stock_create_queue",
+        "xm1_stock_create_semaphore",
+        "xm1_stock_create_task",
+        "xm1_stock_current_task",
+        "xm1_stock_data_cache_off",
+        "xm1_stock_data_cache_on",
+        "xm1_stock_give_semaphore",
+        "xm1_stock_log",
+        "xm1_stock_mask",
+        "xm1_stock_mask_interrupts",
+        "xm1_stock_print",
+        "xm1_stock_receive",
+        "xm1_stock_register_cyclic",
+        "xm1_stock_release_number",
+        "xm1_stock_restore",
+        "xm1_stock_restore_interrupts",
+        "xm1_stock_send",
+        "xm1_stock_set_priority",
+        "xm1_stock_sleep",
+        "xm1_stock_start_ticks",
+        "xm1_stock_start_timer",
+        "xm1_stock_stop_ticks",
+        "xm1_stock_stop_timer",
+        "xm1_stock_take_number",
+        "xm1_stock_take_semaphore",
+        "xm1_stock_trace",
+        "xm1_stock_unregister_cyclic",
+        "xm1_stock_wait_flags",
+        "xm1_stock_wake",
+        "xm1_witness_stack_overrun"
+      ],
+      "expected_sha256": "f98bf866c090b585bf35865438c4f07932034feea1abf40165952e871bd0c850"
+    },
+    {
       "id": "//replacement/startup_services:start-image",
       "elf": "replacement/startup_services/start-image.elf",
       "units": [

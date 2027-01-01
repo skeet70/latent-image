@@ -110,6 +110,11 @@
 60	loader	4	0xc00	root-startup-resident-sd.json	0x73b028
 60	loader	4	0xc00	root-startup-task60-sd.json	0x73b028
 60	loader	4	0xc00	cold-loader-sd.json	0x73b028
+88	execcpu	2	0x1000	cold-driver-workers-sd.json	0x6b0764
+89	execcpu	2	0x1000	cold-driver-workers-sd.json	0x6b0764
+90	execcpu	2	0x1000	cold-driver-workers-sd.json	0x6b0764
+91	execcpu	2	0x1000	cold-driver-workers-sd.json	0x6b0764
+92	execcpu	2	0x1000	cold-driver-workers-sd.json	0x6b0764
 102	idle	15	0x400	cold-start-up-sd.json	0x69cdf8
 104	root	1	0x400	cold-start-up-sd.json	0x69cdf8
 84	DRAW	14	0x400	cold-ui-measure-sd.json	-
