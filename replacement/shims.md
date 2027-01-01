@@ -1924,6 +1924,15 @@ Classification: `module`. [Declarations](ui_session/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## usb
+
+The camera on USB: the bus, the memory readback on the control endpoint, and the picture transfer protocol, reading only. A crate without unsafe code that no image links; the stock addresses in its comments name the code each rule was read from.
+
+Classification: `module`. [Declarations](usb/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## validator
 
 The area-3 record validator replacement and its stock-ABI adapter.

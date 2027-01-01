@@ -3,7 +3,7 @@
 -- parsed and validated before any camera operation starts. The route window
 -- list is the second document shape: a RAM window list the host derives from a
 -- probe-routes phase-1 capture.
-module FujiAF.PlanDocument (readPlanFile, parseReadPlan, readRoutePlanFile, parseRoutePlan, privateRegular) where
+module FujiAF.PlanDocument (readPlanFile, parseReadPlan, readRoutePlanFile, parseRoutePlan, readOwnedPlanFile, privateRegular) where
 
 import Control.Exception (bracket, bracketOnError)
 import Control.Monad (forM, unless)
@@ -24,8 +24,8 @@ import System.Posix.IO
 import System.Posix.User (getEffectiveUserID)
 import FujiAF.JSON (decodeStrictIntegers)
 import FujiAF.Read
-import FujiAF.Routes (RouteWindow(..), routePlanDocumentCap, validateRoutePlan)
-import FujiAF.Transport (safeIdentifier, hexDigest)
+import FujiAF.Routes (RouteWindow(..), routePlanDocumentCap, validateWindowPlan)
+import FujiAF.Transport (safeIdentifier, hexDigest, ownedReadCeilingBytes)
 import qualified FujiAF.Broker as P
 
 require :: Bool -> String -> IO ()
@@ -137,21 +137,31 @@ readPlanFile path = do
 -- one RAM window list, indices equal to positions, 8-digit lowercase hex
 -- addresses. The derivation's cursor cell leads the list.
 parseRoutePlan :: Value -> IO [RouteWindow]
-parseRoutePlan v = do
+parseRoutePlan = parseWindowPlan readWindowLength
+
+parseWindowPlan :: Int -> Value -> IO [RouteWindow]
+parseWindowPlan longest v = do
   _ <- closed v "windows"
   entries <- list (field v "windows") 1 planWindowCap
   windows <- forM entries $ \entry -> do
     _ <- closed entry "index address length purpose"
     index <- integer (field entry "index") 0 (planWindowCap-1)
     at <- address (field entry "address") 8
-    bytes <- integer (field entry "length") 1 readWindowLength
+    bytes <- integer (field entry "length") 1 longest
     purpose <- string (field entry "purpose")
     pure (RouteWindow index at bytes purpose)
-  either P.reject pure (validateRoutePlan windows)
+  either P.reject pure (validateWindowPlan longest windows)
   pure windows
 
 readRoutePlanFile :: FilePath -> IO [RouteWindow]
-readRoutePlanFile path = do
+readRoutePlanFile = readWindowPlanFile readWindowLength
+
+-- The same document with windows of up to one owned-firmware read.
+readOwnedPlanFile :: FilePath -> IO [RouteWindow]
+readOwnedPlanFile = readWindowPlanFile ownedReadCeilingBytes
+
+readWindowPlanFile :: Int -> FilePath -> IO [RouteWindow]
+readWindowPlanFile longest path = do
   bytes <- privateRegular "plan" path routePlanDocumentCap
   value <- either P.reject pure (decodeStrictIntegers bytes)
-  parseRoutePlan value
+  parseWindowPlan longest value

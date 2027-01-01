@@ -350,7 +350,7 @@ pub enum Register {
     ChannelControl(Channel), ChannelInitialize(Channel), ChannelFlags(Channel), ChannelReset(Channel),
     ChannelAddress(Channel), ChannelLength(Channel),
     ChannelStatus(Channel), ResetPulse, ControllerEnable, ControllerDisconnect,
-    BusState, SetupPacket, SetupPacketHigh, ReceivedLength, OutData, InStatus,
+    BusState, SetupPacket, ReceivedLength, OutData, InStatus,
 }
 impl Register {
     pub const fn address(self) -> u32 {
@@ -377,8 +377,7 @@ impl Register {
             Self::ControllerEnable => 0xfff54090,
             Self::ControllerDisconnect => 0xfff54008,
             Self::BusState => 0xfff54018,
-            Self::SetupPacket => 0xfff55188,
-            Self::SetupPacketHigh => 0xfff5518c,
+            Self::SetupPacket => 0xfff54188,
             Self::ReceivedLength => 0xfff54184,
             Self::OutData => 0xfff54194,
             Self::InStatus => 0xfff541f4,

@@ -49,9 +49,17 @@ impl irq_control::Backend for Interrupts {
 }
 
 #[derive(Default)]
-struct Device { words: BTreeMap<u32, u32>, link: bool, clock: Vec<ClockLevel>, interrupt_resets: u32, fifo: Vec<(Register, u32)> }
+struct Device { words: BTreeMap<u32, u32>, link: bool, clock: Vec<ClockLevel>, interrupt_resets: u32, fifo: Vec<(Register, u32)>, setup: VecDeque<u32> }
+impl Device {
+    fn deliver_setup(&mut self, packet: [u8; 8]) {
+        self.setup = packet.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+    }
+}
 impl ControllerIo for Device {
-    fn read32(&mut self, register: Register) -> u32 { *self.words.get(&register.address()).unwrap_or(&0) }
+    fn read32(&mut self, register: Register) -> u32 {
+        if register == Register::SetupPacket { return self.setup.pop_front().unwrap_or(0); }
+        *self.words.get(&register.address()).unwrap_or(&0)
+    }
     fn read16(&mut self, register: Register) -> u16 { self.read32(register) as u16 }
     fn write32(&mut self, register: Register, value: u32) {
         if register == Register::InterruptReset { self.interrupt_resets += 1; }
@@ -791,8 +799,7 @@ fn pump_transfer_reset_reinitializes_the_endpoint_registers() {
 
 fn vendor_setup(root: &mut ControllerRoot<'_, Idle>, bench: &mut Bench<'_, '_>) {
     root.usb.set_event_mask([0, 0, 0]);
-    bench.start.io.write32(Register::SetupPacket, u32::from_le_bytes([0x40, 0x01, 0x34, 0x12]));
-    bench.start.io.write32(Register::SetupPacketHigh, u32::from_le_bytes([0x78, 0x56, 0x0c, 0x00]));
+    bench.start.io.deliver_setup([0x40, 0x01, 0x34, 0x12, 0x78, 0x56, 0x0c, 0x00]);
     set_pending(bench, 13);
     bench.post(Queue36Event::TransportStatus, &[]);
     drive(root, bench);
@@ -847,8 +854,7 @@ fn a_standard_setup_packet_leaves_the_session_inactive() {
     with_bench(|root, bench| {
         activate(root, bench, 3);
         root.usb.set_event_mask([0, 0, 0]);
-        bench.start.io.write32(Register::SetupPacket, u32::from_le_bytes([0x00, 0x09, 0x00, 0x00]));
-        bench.start.io.write32(Register::SetupPacketHigh, u32::from_le_bytes([0x00, 0x00, 0x00, 0x00]));
+        bench.start.io.deliver_setup([0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
         set_pending(bench, 13);
         bench.post(Queue36Event::TransportStatus, &[]);
         drive(root, bench);
@@ -928,8 +934,7 @@ fn one_pump_pass_applies_a_control_packet_transfer_and_bulk_in_sequence() {
         activate(root, bench, 3);
         root.usb.set_event_mask([0, 0, 0]);
         root.usb.set_control_frame([0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0]);
-        bench.start.io.write32(Register::SetupPacket, u32::from_le_bytes([0x40, 0x01, 0x34, 0x12]));
-        bench.start.io.write32(Register::SetupPacketHigh, u32::from_le_bytes([0x78, 0x56, 0x0c, 0x00]));
+        bench.start.io.deliver_setup([0x40, 0x01, 0x34, 0x12, 0x78, 0x56, 0x0c, 0x00]);
         set_pending(bench, 13);
         set_pending(bench, 0);
         set_pending(bench, 18);

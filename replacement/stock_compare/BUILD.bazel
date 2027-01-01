@@ -16,6 +16,16 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 
+sh_binary(
+    name = "wrong-versions",
+    srcs = ["wrong-versions.sh"],
+    data = [
+        ":rlib",
+        ":unicorn-library",
+        "@lab_xm1_rust//:bin/rustc",
+    ],
+)
+
 filegroup(
     name = "shim-catalog-data",
     srcs = ["BUILD.bazel", "shims.json"],

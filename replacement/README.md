@@ -1093,6 +1093,56 @@ bazel-bin/replacement/hdmi/hdmi-image-compare-bin private-data/sessions/20261025
 
 `replacement/stock_compare` holds what these comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
 
+## USB
+
+`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. `replacement/usb_readback` links the readback.
+
+- `port.rs` has the controller's registers and the packet buffer, stock `0xd7ae94` to `0xd7d154`.
+- `descriptors.rs` has the two devices a computer may see: `04cb:ff80` release `5a01` with the memory readback alone, and the camera `04cb:02b6` release `5a02` with the readback beside it.
+- `control.rs` reads a request on the control endpoint, `readback.rs` the areas and the identity.
+- `device.rs` drives cable, bus, control endpoint and transfers. Every wait has a limit; stock waits for a channel to stop without one, `0xd7c13c`.
+- `ptp.rs` has the 13 picture transfer operations that read, and the delete, which it always refuses as stock does on a write-protected card (`0x200e`). Every other operation is refused as not supported, among them `0x100f`, which formats the card in stock.
+- `copy.rs` serves a session from the card: it lists `DCIM`, sends files from two buffers and gives the camera back at the end. `list.rs` and `thumbnail.rs` belong to it. It is in no image yet.
+
+The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
+
+| `bRequest` | `wValue`, `wIndex` | Answer |
+| --- | --- | --- |
+| `0x49` | 0, 0 | 32 bytes: `XM1READ1`, build, longest read, reads answered, refused and aborted, 0 |
+| `0x54` | 0, 0 | the readable areas, start and end of each |
+| `0x4d` | address, low and high half | `wLength` bytes of memory, at most 4096 |
+
+`transport/`'s `read-owned` is the computer's side.
+
+`usb-compare` runs stock's functions in Unicorn and compares register writes, packets and which requests are accepted. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/usb:all
+bazel-bin/replacement/usb/usb-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
+### Copying to a computer
+
+`replacement/usb/computer` runs the descriptors and the copy task as a USB device in software, in a virtual machine whose disk stays in the current folder until it is deleted. gphoto2 or KDE's file manager copies from it, and the machine prints one line per check. Copying is tested on Linux; macOS and Windows are not tested.
+
+```sh
+nix-build replacement/usb/computer/vm.nix
+nix-build replacement/usb/computer/vm.nix --arg desktop true
+TMPDIR=$PWD result/bin/run-xm1-usb-computer-vm -nographic
+```
+
+### Readback alone
+
+`replacement/usb_readback` (USB1) puts the driver with the readback alone into the image. A computer sees `04cb:ff80` and can read memory; stock's USB services do not answer.
+
+- `usb-readback.ld` holds the changed places. Stock's reset of the controller, `0xd7b2bc`, starts the driver, and stock's own code is told that no cable is there. The switch-off, the menus and the stop of a USB session see that too.
+- `entries.S` has the copy loop and a filter in front of the fault dispatcher. An abort in one of the loop's two loads ends the read, and the computer gets a refusal. Every other fault goes on to stock unchanged.
+- `src/lib.rs` has the interrupt, a timer every 10 ms and the readable areas. The overlays' window `[0x1100000, 0x1460000)` is not readable.
+
+```sh
+devenv shell -- host-build build //replacement/usb_readback:all
+```
+
 ## Clock and power chip
 
 `replacement/clock_chip` (crate `xm1_clock_chip`) is the owned clock and power unit (#188). `:in-place-image` puts it over stock's bodies in `[0x656788, 0x656a34)` and `[0x6a5634, 0x6a6124)`, with `image/stock.rs` as the binding; the stage step is `cold-clock-chip`. The persistence guard's word at `0x6a59b8` stays in front of its writes.

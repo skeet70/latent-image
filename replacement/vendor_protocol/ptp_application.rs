@@ -7,7 +7,7 @@ use super::ptp_types::{BatteryLevel, PtpCommand, PtpOperationCode, PtpPropertyCo
 pub enum ApplicationOperation {
     DeviceInformation, OpenSession, CloseSession, StorageIdentifiers, StorageInformation,
     ObjectCount, ObjectHandles, ObjectInformation, Object, Thumbnail, DeleteObject,
-    SendObjectInformation, SendObject, InitiateCapture, PropertyDescriptor, PropertyValue,
+    SendObjectInformation, SendObject, FormatStore, PropertyDescriptor, PropertyValue,
     SetPropertyValue, PartialObject, VendorSendObjectInformation, VendorSendObject,
     VendorObjectData, ObjectPropertiesSupported, ObjectPropertyDescriptor,
     ObjectPropertyValue, ObjectPropertyList,
@@ -21,7 +21,7 @@ impl ApplicationOperation {
             0x1007 => Self::ObjectHandles, 0x1008 => Self::ObjectInformation,
             0x1009 => Self::Object, 0x100a => Self::Thumbnail, 0x100b => Self::DeleteObject,
             0x100c => Self::SendObjectInformation, 0x100d => Self::SendObject,
-            0x100f => Self::InitiateCapture, 0x1014 => Self::PropertyDescriptor,
+            0x100f => Self::FormatStore, 0x1014 => Self::PropertyDescriptor,
             0x1015 => Self::PropertyValue, 0x1016 => Self::SetPropertyValue,
             0x101b => Self::PartialObject, 0x900c => Self::VendorSendObjectInformation,
             0x900d => Self::VendorSendObject, 0x901d => Self::VendorObjectData,

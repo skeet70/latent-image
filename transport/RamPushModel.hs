@@ -201,6 +201,7 @@ newModel failWriteReply = do
               (bytes,failNow) <- response request count
               when failNow (P.reject "injected write-reply loss")
               check ("fake reply length for "++show request) (length bytes == count)
-              pure (count,bytes))
+              pure (count,bytes)
+            P.ControlRead {} -> P.reject "control read in a stock session")
         (\_ _ -> advance) (\_ -> advance) (\_ -> advance)
   pure (Model api memory writes internal freed identity config writeReplies writeFailures installStatus spinReport clock)
