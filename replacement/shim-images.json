@@ -3129,7 +3129,7 @@
         "xm1_lens_zoom_known",
         "xm1_lens_zoom_places"
       ],
-      "expected_sha256": "faf4524c034ad6c810b8813110fe97eb6eab3a452065811500c72182183113f9"
+      "expected_sha256": "695f7eab9f2e2d835792a22ebf2d90de94d936d1630ecdede9cb26052908f0ca"
     },
     {
       "id": "//replacement/lens_data:in-place-image",

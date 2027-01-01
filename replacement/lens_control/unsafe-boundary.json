@@ -4,6 +4,10 @@
   ],
   "boundary_files": [
     {
+      "path": "src/doors.rs",
+      "reason": "What the rest of the camera calls, and the creation of the task."
+    },
+    {
       "path": "src/stock.rs",
       "reason": "The entries stock calls, the functions its services call back, the memory it shares, core 0's tick and the fault path's word."
     }
