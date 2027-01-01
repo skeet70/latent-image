@@ -186,7 +186,7 @@ bindColdFileService input = do
   finish <- unique "__fixed_body_end"
   let (body, retired) = partition (within start finish) sections
       code = filter E.sectionExecutable body
-      executableStart address = any (\s -> low s <= address && toInteger address < end s) code
+      executableStart address = any (\s -> low s <= address && toInteger address < end s) (code ++ filter E.sectionExecutable areaCode)
       functions = Set.fromList [E.symbolValue s | s <- E.elfSymbols elf, E.symbolKind s == E.FunctionSymbol,
         E.symbolSection s /= E.Undefined, executableStart (E.symbolValue s)]
       veneerSymbols = [(E.symbolValue s, (name, E.symbolSize s)) | s <- symbols,
