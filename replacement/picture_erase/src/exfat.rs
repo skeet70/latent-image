@@ -6,18 +6,25 @@ use crate::filesystem_catalog::{next_set, rest_of_set, CatalogError, Cursor, Dam
 use crate::filesystem_exfat_save::{bitmap_of, next_runs, owners, Extent, Owner, Run};
 use crate::filesystem_file_cpu::ExfatAllocation;
 use crate::filesystem_format::{Cluster, Layout};
-use crate::filesystem_permit::{Card, Insertions};
+use crate::filesystem_permit::{Card, Insertions, SECTOR};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::TablePages;
 use crate::filesystem_writer::give_back;
 use crate::identity::ShortName;
 
-/// As `erase::find`. A damaged entry set is passed over: what it owns still counts in [`is_own`].
+/// Whether a card's name is this one, its dot in the same place.
+fn is_named(units: &[u16], name: ShortName) -> bool {
+    let (stem, extension) = (name.0[..8].trim_ascii_end(), name.0[8..].trim_ascii_end());
+    let dot: &[u8] = if extension.is_empty() { b"" } else { b"." };
+    units.iter().map(|unit| u8::try_from(*unit).map_or(0, |byte| byte.to_ascii_uppercase())).eq([stem, dot, extension].into_iter().flatten().copied())
+}
+
+/// As `erase::find`. A damaged entry set is passed over: what can be read of it still counts in [`is_own`].
 #[inline(never)]
 pub(crate) fn find(io: &mut impl SectorIo, layout: &Layout, mut folder: Cursor, name: ShortName, found: &mut Found, entry: &mut Entry) -> Result<bool, Fault> {
     let (mut seen, mut damaged) = (false, 0);
     while next_set(io, layout, &mut folder, &mut Damaged::Count(&mut damaged), entry)? {
-        if entry.name.padded() != Some(name.0) {
+        if !is_named(entry.name.units(), name) {
             continue;
         }
         if seen {
@@ -48,6 +55,10 @@ pub(crate) fn is_own(io: &mut impl SectorIo, layout: &Layout, marks: &mut Marks<
     if alone || cfg!(picture_erase_control_shared_ignored) { Ok(()) } else { Err(Fault::Damaged(Damage::Shared)) }
 }
 
+fn clusters_in(runs: &[Run]) -> impl Iterator<Item = Cluster> + '_ {
+    runs.iter().flat_map(|run| run.first.0..run.first.0 + run.count).map(Cluster)
+}
+
 #[inline(never)]
 fn mark(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, mut rest: Extent, marks: &mut Marks<'_>, runs: &mut [Run]) -> Result<(), Fault> {
     if rest.bytes == 0 && rest.first.0 != 0 {
@@ -55,7 +66,7 @@ fn mark(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, mut r
     }
     while rest.bytes != 0 {
         let count = next_runs(io, layout, bitmap, &mut rest, runs).map_err(of_chain)?;
-        if !runs[..count].iter().flat_map(|run| run.first.0..run.first.0 + run.count).all(|cluster| marks.set(Cluster(cluster))) {
+        if !clusters_in(&runs[..count]).all(|cluster| marks.set(cluster)) {
             return Err(Fault::Damaged(Damage::Chain));
         }
     }
@@ -66,10 +77,14 @@ fn mark(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, mut r
 #[inline(never)]
 fn is_alone(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, own: EntryLocation, marks: &Marks<'_>, tables: &mut TablePages) -> Result<bool, CatalogError> {
     let own = Owner::File(own);
+    let volume = u64::from(layout.clusters) * u64::from(layout.cluster_sectors) * SECTOR as u64;
     owners(io, layout, bitmap, tables, |card, owner, extent| match owner {
         owner if owner == own => Ok(true),
-        // The way into the middle of a chain is `uncrossed`'s to find.
-        Owner::File(_) if extent.chained => Ok(!marks.has(extent.first)),
+        // A damaged file counts as far as it can be read.
+        Owner::File(_) => match card.all(Extent { bytes: extent.bytes.min(volume), ..extent }, |_, cluster| Ok(!marks.has(cluster))) {
+            Err(CatalogError::CorruptChain) => Ok(true),
+            read => read,
+        },
         _ => card.all(extent, |_, cluster| Ok(!marks.has(cluster))),
     })
 }
@@ -82,14 +97,17 @@ pub(crate) fn uncrossed(io: &mut impl SectorIo, layout: &Layout, marks: &mut Mar
     if single { Ok(()) } else { Err(CardFault::Damaged) }
 }
 
-/// Gives back the clusters of the file in `found`, whose name is gone, from its start.
+/// Gives back the marked clusters of the file in `found`, whose name is gone, from its start.
 #[inline(never)]
-pub(crate) fn free(card: &mut impl Card, layout: &Layout, insertions: Insertions, workspace: &mut Workspace) -> Space {
+pub(crate) fn free(card: &mut impl Card, layout: &Layout, insertions: Insertions, marks: &Marks<'_>, workspace: &mut Workspace) -> Space {
     let Workspace { found, runs, page, compared, .. } = workspace;
     let Ok(bitmap) = bitmap_of(card, layout) else { return Space::Kept };
     let mut rest = found.extent;
     while rest.bytes != 0 {
         let Ok(count) = next_runs(card, layout, &bitmap, &mut rest, runs) else { return Space::Kept };
+        if !clusters_in(&runs[..count]).all(|cluster| marks.has(cluster)) {
+            return Space::Kept;
+        }
         let given = give_back(card, layout, insertions, &bitmap, &runs[..count], page, compared);
         if card.stop().stopped() {
             return Space::CardDamaged;

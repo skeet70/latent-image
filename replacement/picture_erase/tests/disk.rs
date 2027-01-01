@@ -50,6 +50,8 @@ pub enum Fault {
     /// Unreadable from this write on.
     Unreadable { at: usize },
     ReadError { sector: u32 },
+    /// After write `at` these bytes of the card hold something else.
+    Turned { at: usize, places: [usize; 2], value: [u8; 2] },
     /// After write `at` another card is in the camera. `other_card` then holds this one.
     Swapped { at: usize },
 }
@@ -445,6 +447,13 @@ impl SectorIo for Disk {
         }
         self.before_last = Some((sector.0, old));
         self.sector_mut(sector.0).copy_from_slice(bytes);
+        if let Some(Fault::Turned { at, places, value }) = self.fault {
+            if at == now {
+                for place in places {
+                    self.bytes[place..place + 2].copy_from_slice(&value);
+                }
+            }
+        }
         if let Some(Fault::Swapped { at }) = self.fault {
             if at == now {
                 self.insertions += 1;

@@ -752,6 +752,31 @@ fn a_damaged_file_of_a_pair_is_said_before_the_first_write() {
 }
 
 #[test]
+fn only_the_pictures_own_other_file_goes_with_it() {
+    let mut disk = pair(FatKind::Fat16);
+    let mut session = Session::new(&mut disk);
+    let shown = session.identify_with(&mut disk, b"DSCF0001JPG", Partner::Goes).unwrap();
+    let other = session.identify_with(&mut disk, &RAW, Partner::Goes).unwrap();
+    let volume = Volume { layout: &session.mounted.layout, card: Insertions(1) };
+    let outcome = erase_shown(&mut disk, &volume, GOOD, &shown, Some(&other), DamagedChain::Refuse, &mut session.marks, &mut session.workspace);
+    assert_eq!((outcome, disk.writes.len()), (Outcome { answer: Answer::Changed, returned: 0 }, 0));
+}
+
+#[test]
+fn a_chain_that_reads_differently_after_the_name_is_gone_frees_no_other_picture() {
+    let mut disk = pair(FatKind::Fat16);
+    let links = [0, 1].map(|table| (disk.fat_start + table * disk.fat_sectors) as usize * 512 + 60 * 2);
+    let mut session = Session::new(&mut disk);
+    let jpeg = session.identify_with(&mut disk, &JPEG, Partner::Goes).unwrap();
+    // Cluster 59 is the first picture.
+    disk.fault = Some(Fault::Turned { at: 0, places: links, value: [59, 0] });
+    let volume = Volume { layout: &session.mounted.layout, card: Insertions(1) };
+    let result = erase_picture(&mut disk, &volume, GOOD, &jpeg, Partner::Goes, DamagedChain::Refuse, &mut session.marks, &mut session.workspace);
+    assert_eq!(result, Ok(Space::Kept));
+    assert_ne!(disk.get(0, 59), 0);
+}
+
+#[test]
 fn a_cut_leaves_the_jpeg_of_a_pair_until_the_raw_is_gone() {
     for kind in KINDS {
         let mut finished = pair(kind);
