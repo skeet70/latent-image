@@ -197,7 +197,9 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
 | `//replacement/loaded_areas:in-place-image` | loaded_areas | Not in a frozen image. A trial over KD5b. |
+| `//replacement/output_task:in-place-image` | output_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
+| `//replacement/usb_readback:usb-readback-image` | usb_readback | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/live_view:image` | live_view | Not in a frozen image. A trial of block C. |
@@ -918,6 +920,7 @@ Classification: `linked`. [Declarations](lamps/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output, capture, service and key code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/lamps:in-place-image` (Export, 4 symbols, 0 definite references) |
 | The timer, output, configuration, task, mask and log calls in `src/stock.rs` | trampoline into retained stock | timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74, interrupt mask 0x42574, 0x4257c, the front light's state 0x89f780 | partly | the driver links the time crate and an owned timer output | required | unestablished | `//replacement/lamps:in-place-image` (Import, 12 symbols, 0 definite references) |
+
 ## lens_control
 
 Lens control's task: its messages, the machines of the lens's requests, what moves, and the readings after a movement, over stock's bodies.
@@ -996,28 +999,6 @@ Classification: `linked`. [Declarations](lens_transport/shims.json).
 | `Callbacks` C-ABI struct and callback registration in `src/abi.rs` | callback registry for guest words | stock callers that pass function pointers and context words | no | callers use the typed completion sink | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. `Callbacks` C-ABI struct and callback registration in `src/abi.rs` |
 | `lens_actor_request`, `lens_actor_wake`, `lens_actor_timer`, `lens_actor_device_callback` and the fixed stock addresses in `src/actor_abi.rs`, built only with feature `native-actor` and placed by `native/actor.ld` | stock-ABI export | the native comparison harness, not stock firmware | no | the actor is compared with stock through its owned interface in a linked image | required | unestablished | `//replacement/lens_transport:actor` (Export, 4 symbols, 0 definite references) |
 
-## live_view
-
-Live view, half press and shot of task 48 behind branches at their stock entries.
-
-Classification: `reference-only`. [Declarations](live_view/shims.json).
-
-| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Twenty-three branches at stock's entries: message handlers and interrupt callbacks | stock-ABI export | task 48's message tables; stock's restart calls the readout's start through this unit | no | task 48's message tables are owned | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`. |
-| The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
-| Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
-| Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
-## loaded_areas
-
-Image 6's areas on a start from the SD card.
-
-Classification: `reference-only`. [Declarations](loaded_areas/shims.json).
-
-| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| The start, the two questions and the load command at stock's addresses | stock-ABI export | the start-up code, the menus and playback, Task 60 | no | their callers are owned | required | unestablished | reference-only: `areas.ld` holds the four entries at stock's addresses. |
-| The areas' table at `0x61c1b0` and their lists of starts | guest-memory layout view | stock's tasks in image 6 | no | the tasks are owned | required | unestablished | reference-only: `Area` has stock's offsets. |
 ## lens_watch
 
 The task that powers, identifies and polls the lens, over stock's bodies and in stock's memory.
@@ -1031,6 +1012,30 @@ Classification: `linked`. [Declarations](lens_watch/shims.json).
 | The questions to the lens in `src/stock.rs` | trampoline into retained stock | hold_pin 0x6b8194, wait_for_edge 0x6b8284, use_tables 0x6b94a0, ask_725c 0x6b9f30, ask_page 0x6ba3d8, give_page 0x6ba44c, ask_7202 0x6ba648, ask_7217 0x6bcbec, ask_7216 0x6bcc78, ask_7215 0x6bcd04, ask_7214 0x6bcd90, ask_7211 0x6bcf44, ask_7210 0x6bcfd0, ask_720f 0x6bd088, ask_720e 0x6bd140, ask_720d 0x6bd1f8, ask_720c 0x6bd2a8, ask_7209 0x6bd45c, ask_7208 0x6bd4e8, ask_7207 0x6bd5b4, ask_suspend 0x6bd680, ask_resume 0x6bd71c, ask_close 0x6bd8d0, ask_open 0x6bd934 | partly | the link takes typed requests from the watch | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 24 symbols, 0 definite references) |
 | The lens's value and class functions in `src/stock.rs` | trampoline into retained stock | watch_value 0x6c5b54, forget_value 0x6c5bd8, note_error 0x6c6024, version 0x6c65dc, forget_class 0x6c69f4, accepted 0x6c6abc, named 0x6a2cf0, stop_stabilizer 0x6b7850 | no | the lens's status readers are owned | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 8 symbols, 0 definite references) |
 | `Watch`, `Public`, `Camera`, `Description`, `Class` and `LastLens` over stock's memory | guest-memory layout view | the lens's status readers, the link, the interface and the USB readers of the attach | partly | no stock reader is left and the watch has storage of its own | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 8 symbols, 0 definite references) |
+
+## live_view
+
+Live view, half press and shot of task 48 behind branches at their stock entries.
+
+Classification: `reference-only`. [Declarations](live_view/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Twenty-three branches at stock's entries: message handlers and interrupt callbacks | stock-ABI export | task 48's message tables; stock's restart calls the readout's start through this unit | no | task 48's message tables are owned | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`. |
+| The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
+| Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
+| Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
+
+## loaded_areas
+
+Image 6's areas on a start from the SD card.
+
+Classification: `reference-only`. [Declarations](loaded_areas/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The start, the two questions and the load command at stock's addresses | stock-ABI export | the start-up code, the menus and playback, Task 60 | no | their callers are owned | required | unestablished | reference-only: `areas.ld` holds the four entries at stock's addresses. |
+| The areas' table at `0x61c1b0` and their lists of starts | guest-memory layout view | stock's tasks in image 6 | no | the tasks are owned | required | unestablished | reference-only: `Area` has stock's offsets. |
 
 ## loader_orchestration
 
@@ -1158,6 +1163,17 @@ Classification: `module`. [Declarations](next_name/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## output_task
+
+Task 40, the output modes, at its stock entries.
+
+Classification: `reference-only`. [Declarations](output_task/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The task's 10 entries at stock's addresses | stock-ABI export | the display code of `0x6cede4` to `0x6d192c` | no | their callers are owned | required | unestablished | reference-only: `output.ld` places a branch at each entry. |
+| Kernel calls, the display's clock, the formatter, the panel's switch and the plane's setters | trampoline into retained stock | stock's services and drivers | no | the services and drivers are owned | required | unestablished | reference-only: The link script gives the addresses. |
 
 ## owned_menu
 
@@ -2042,6 +2058,18 @@ Classification: `module`. [Declarations](usb/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## usb_readback
+
+USB1: the owned USB driver with the memory readback alone. Stock's driver, its queue and its tasks stay and are told that no cable is there.
+
+Classification: `reference-only`. [Declarations](usb_readback/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the changed places at 0x0073ae10, 0x00d7b2bc, 0x00d7b98c and 0x00ec812c | veneer or carrier at a stock address | stock's USB driver and its two looks at the cable outside of it | no | stock's USB code leaves the image | required | unestablished | reference-only: the changed places at 0x0073ae10, 0x00d7b2bc, 0x00d7b98c and 0x00ec812c. stock's USB driver and its two looks at the cable outside of it. stock's USB code leaves the image |
+| the fault word at 0x0061c8c4 | veneer or carrier at a stock address | image 4's prefetch and data entries, and the fault dispatcher at 0x00040cac | no | the data entry is owned and knows the copy loop | required | unestablished | reference-only: the fault word at 0x0061c8c4. image 4's prefetch and data entries, and the fault dispatcher at 0x00040cac. the data entry is owned and knows the copy loop |
+| the stock addresses in `usb-readback.ld` | trampoline into retained stock | the retained clock, interrupt, timer, delay, mask and cache services | no | the unit links the owned services directly | required | unestablished | reference-only: the stock addresses in `usb-readback.ld`. the retained clock, interrupt, timer, delay, mask and cache services. the unit links the owned services directly |
 
 ## validator
 

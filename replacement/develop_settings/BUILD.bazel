@@ -103,3 +103,9 @@ haskell_test(
         "//host:bytestring",
     ],
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

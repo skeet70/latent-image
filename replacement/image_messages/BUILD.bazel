@@ -23,3 +23,9 @@ xm1_rust_host_test(
     crate_name = "xm1_image_messages",
     data = _MODULES + glob(["recordings/*.tsv"]),
 )
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
