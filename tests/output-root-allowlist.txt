@@ -54,3 +54,5 @@ replacement/startup_artifact/Replacement/StartupArtifact/Adapters.hs
 replacement/startup_artifact/Replacement/StartupArtifact/Footprint/Image5Init.hs
 replacement/startup_artifact/Replacement/StartupArtifact/Joins.hs
 replacement/startup_artifact/Replacement/StartupArtifact/Stage.hs
+transport/Big45StockTest.hs
+transport/FujiAF/Big45Stock.hs

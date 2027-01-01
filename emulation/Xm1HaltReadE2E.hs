@@ -194,7 +194,11 @@ run options = do
         digest <- sha256Hex <$> sha256File path
         require (length windows == count && digest == expected) message
   case optSdBoot options of
-    Just (NativeGate InstallerComparison _) -> require (length windows == 11) "native SD gate requires one 11-window plan"
+    Just (NativeGate InstallerComparison _) ->
+      if length windows == 11
+        then pure ()
+        else requirePlan 18 "97938a6d2037fe08cd1b0b9823ec21160d410fe00527b421c8217d8eb9f9122e"
+          "native SD gate requires an 11-window plan or the pinned 18-window diagnostic plan"
     Just (NativeGate ApplicationStartup _) ->
       requirePlan 5 "97969770f7ce0a4ba0f0481479fa53f5b1614837041e2353942f3d1cbf9cb1b1"
         "native application gate requires the exact reviewed five-window plan"
