@@ -13,7 +13,11 @@ pub(super) struct Clip {
     chained: bool,
     /// The folder entry as it stands on the card, on exFAT the whole set.
     name: Option<[u8; SET]>,
+    /// Where the next write goes instead of the end.
+    place: Option<u32>,
 }
+/// A clip before an append.
+pub(super) struct Before { runs: usize, last_count: u32, room: u64, size: u64, joined: u32, free: Free }
 impl Clip {
     fn joined(&self) -> u32 { self.before + self.joined }
 }
@@ -29,7 +33,7 @@ impl PictureWriter {
             let bits = FreeBits::widest(card, &file.layout, bits.bitmap(), &mut self.pages).map_err(|error| catalog_error(card, file.insertions, error))?;
             file.free = Free::Bits(bits);
         }
-        file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None });
+        file.clip = Some(Clip { first: Cluster(0), before: 0, joined: 0, last: None, chained: false, name: None, place: None });
         self.open = Some(file);
         Ok(())
     }
@@ -39,9 +43,43 @@ impl PictureWriter {
     /// Whether the clip has its name on the card.
     pub fn is_named(&self) -> bool { self.open.as_ref().and_then(|file| file.clip.as_ref()).is_some_and(|clip| clip.name.is_some()) }
 
+    /// The place of the next [`Self::write_next`]: a sector's start inside the clip. A commit gives it up, and so does `None`.
+    pub fn seek(&mut self, offset: Option<u32>) -> Result<(), SaveError> {
+        let file = self.open.as_mut().ok_or(SaveError::NotOpen)?;
+        let clip = file.clip.as_mut().ok_or(SaveError::NotOpen)?;
+        clip.place = offset.filter(|offset| *offset as usize % SECTOR == 0 && u64::from(*offset) < file.size);
+        clip.place.map(|_| ()).ok_or(SaveError::Unsupported)
+    }
+
+    /// Appends, or writes in place after a [`Self::seek`]: whole sectors, a single one with its read-back.
+    pub fn write_next(&mut self, card: &mut impl Card, bytes: &[u8]) -> Result<(), SaveError> {
+        let place = self.open.as_mut().and_then(|file| file.clip.as_mut()).and_then(|clip| clip.place.take());
+        match (place, <&Page>::try_from(bytes)) {
+            (None, _) => self.write(card, bytes),
+            (Some(place), Ok(sector)) => self.overwrite_sector(card, place, sector),
+            (Some(place), Err(_)) => self.overwrite(card, place, bytes),
+        }
+    }
+
+    pub(super) fn before_append(&self) -> Option<Before> {
+        let file = self.open.as_ref()?;
+        let last_count = file.runs.checked_sub(1).map_or(0, |last| self.runs[last].count);
+        Some(Before { runs: file.runs, last_count, room: file.room, size: file.size, joined: file.clip.as_ref()?.joined(), free: file.free })
+    }
+
+    /// After an append for which the card had no room: the clip goes on without it. An append that joined clusters in between
+    /// cannot be taken back. The open sector's bytes from before are still in `tail`.
+    pub(super) fn go_back(&mut self, before: Before) {
+        let Some(file) = &mut self.open else { return };
+        if file.clip.as_ref().is_none_or(|clip| clip.joined() != before.joined) { return; }
+        (file.runs, file.room, file.size, file.free, file.failed) = (before.runs, before.room, before.size, before.free, None);
+        if let Some(last) = before.runs.checked_sub(1) { self.runs[last].count = before.last_count; }
+    }
+
     /// Everything appended so far belongs to the named file afterwards. The order: data, the new clusters' own chain, the link
     /// to them, name and length.
     pub fn commit(&mut self, card: &mut impl Card, stamp: impl Into<Stamp>) -> Result<(), SaveError> {
+        if let Some(clip) = self.open.as_mut().and_then(|file| file.clip.as_mut()) { clip.place = None; }
         self.in_clip(card, |writer, card, file| writer.commit_open(card, file, stamp.into()))
     }
 

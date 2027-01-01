@@ -147,6 +147,7 @@ fn is_empty(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster) -> Result
 }
 
 /// Goes once over the volume's clusters, and never hands one out twice.
+#[derive(Clone, Copy)]
 pub(crate) struct FreeBits {
     bitmap: ExfatAllocation,
     next: u32,

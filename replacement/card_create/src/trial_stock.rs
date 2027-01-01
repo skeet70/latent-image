@@ -7,6 +7,8 @@ use crate::filesystem_catalog::CLIPS;
 #[link_section = ".state.trial"]
 static mut PATH: OpenPath = *b"A:\\DCIM\\963_FUJI\\DSCF0100.MOV\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 const LAST_DIGIT: usize = 24;
+/// Stock's letter for the volume on the card (`0x7021b0`).
+const CARD_LETTER: u32 = 0x91_8848;
 /// The first statuses that are not 0 of the open, of what follows and of the close, and the files written.
 #[link_section = ".state.trial"]
 #[export_name = "picture_trial"]
@@ -44,6 +46,7 @@ pub(super) fn after_a_picture() {
     unsafe {
         let seen = &mut *addr_of_mut!(SEEN);
         let Some(index) = (1..=load(FILE_COUNT)).find(|index| load(file(*index)) == FREE) else { return };
+        (*addr_of_mut!(PATH))[0] = byte(CARD_LETTER);
         (*addr_of_mut!(PATH))[LAST_DIGIT] += 1;
         seen[0] |= xm1_picture_open(addr_of!(PATH), b'w'.into(), index, 1);
         if seen[0] != 0 {

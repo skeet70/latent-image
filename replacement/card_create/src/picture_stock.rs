@@ -483,15 +483,15 @@ unsafe extern "C" fn xm1_picture_write(index: u32, source: *const u8, length: u3
         return unsafe { picture_stock_write(index, source, length, raw) };
     }
     let (result, count) = if length == 0 {
+        clip::forget_place();
         (Raw::NothingToWrite, 0)
     } else {
         // SAFETY: the client's buffer of `length` bytes. The volume cannot change without a start of a card.
         let (writer, mut card) = unsafe { parts(Volume(0)) };
         match clip::write(writer, &mut card, unsafe { core::slice::from_raw_parts(source, length as usize) }) {
             Ok(()) => (Raw::Done, length),
-            Err(error) => {
-                let result = Raw::from(error);
-                if !clip::is_named(writer) {
+            Err(result) => {
+                if writer.has_failed() && !clip::is_named(writer) {
                     current_lost(result as u32);
                 }
                 (result, 0)

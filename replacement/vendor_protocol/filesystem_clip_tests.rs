@@ -204,3 +204,62 @@ fn the_open_sector_takes_no_overwrite_and_the_clip_goes_on() {
     writer.close_clip().unwrap();
     assert!(on_card(&card, layout) == Some([filled(700, 1), filled(900, 3)].concat()));
 }
+
+#[test]
+fn a_place_holds_for_one_write_and_not_across_a_commit() {
+    for kind in CardKind::ALL {
+        let (mut card, layout) = card(kind);
+        let mut io = Medium::new(&mut card, None);
+        let mut writer = PictureWriter::new();
+        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+        let mut expected = filled(4000, 1);
+        writer.write_next(&mut io, &expected).unwrap();
+        for (at, bytes) in [(512, filled(SECTOR, 2)), (1024, filled(3 * SECTOR, 3))] {
+            writer.seek(Some(at)).unwrap();
+            writer.write_next(&mut io, &bytes).unwrap();
+            expected[at as usize..][..bytes.len()].copy_from_slice(&bytes);
+            let next = filled(700, 4);
+            writer.write_next(&mut io, &next).unwrap();
+            expected.extend(next);
+        }
+        writer.seek(Some(512)).unwrap();
+        writer.commit(&mut io, WRITTEN).unwrap();
+        for refused in [Some(513), Some(1 << 20), None] {
+            writer.seek(Some(512)).unwrap();
+            assert_eq!(writer.seek(refused), Err(SaveError::Unsupported));
+        }
+        writer.write_next(&mut io, &filled(2048, 5)).unwrap();
+        expected.extend(filled(2048, 5));
+        writer.commit(&mut io, WRITTEN).unwrap();
+        writer.close_clip().unwrap();
+        assert!(on_card(&card, layout) == Some(expected), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_clip_goes_on_without_the_append_that_the_card_has_no_room_for() {
+    for kind in CardKind::ALL {
+        let (mut card, layout) = card(kind);
+        card.resize((layout.data_start.0 + layout.clusters * u32::from(layout.cluster_sectors)) as usize * SECTOR, 0);
+        let room = free_clusters(&card, &layout).len() * layout.cluster_sectors as usize * SECTOR;
+        let mut io = Medium::new(&mut card, None);
+        let mut writer = PictureWriter::new();
+        writer.open(&mut io, CARD, layout, FOLDER, NAME, None).and_then(|()| writer.begin_clip(&mut io)).unwrap();
+        let mut expected = filled(4196, 1);
+        writer.write(&mut io, &expected).unwrap();
+        writer.commit(&mut io, WRITTEN).unwrap();
+        let piece = filled(3001, 2);
+        writer.write(&mut io, &piece).unwrap();
+        expected.extend(&piece);
+        assert_eq!(writer.write(&mut io, &filled(room, 3)), Err(SaveError::Full), "{kind:?}");
+        let last = filled(2 * layout.cluster_sectors as usize * SECTOR + 5, 4);
+        writer.write(&mut io, &last).unwrap();
+        expected.extend(&last);
+        writer.commit(&mut io, WRITTEN).unwrap();
+        writer.seek(Some(0)).unwrap();
+        writer.write_next(&mut io, &filled(2048, 6)).unwrap();
+        expected[..2048].copy_from_slice(&filled(2048, 6));
+        writer.close_clip().unwrap();
+        assert!(on_card(&card, layout) == Some(expected), "{kind:?}");
+    }
+}
