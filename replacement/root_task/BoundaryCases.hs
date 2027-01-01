@@ -67,8 +67,9 @@ spec body entry recordAddress (Case name stop overrides _ registers) = CaseSpec
   , caseEntry = addr entry
   , caseExit = addr sentinel
   , caseRegions = [ram ("code-" ++ show pc) pc ReadExecute image | (pc,image) <- code] ++
-      [ram "receipt" (recordAddress + 0x40000000) ReadWrite initial,
-       ram "stack" (stackTop - 1024) ReadWrite (B.replicate 1024 0xa5),
+       [ram "receipt" (recordAddress + 0x40000000) ReadWrite initial,
+        ram "core0-tick" 0x400c0800 ReadOnly (U.putWord32 0),
+        ram "stack" (stackTop - 1024) ReadWrite (B.replicate 1024 0xa5),
        ram "registration-token" 0x96ca4c ReadWrite (U.putWord32 0x12561000)]
   , caseFunctions = [(addr pc, fromIntegral (B.length image)) | (pc,image) <- code, pc /= sentinel]
   , caseInitial = [(N.Sp,stackTop),(N.Lr,sentinel),(N.Cpsr,0x13),(N.R12,0)]
@@ -111,12 +112,19 @@ main = getArgs >>= \args -> case args of
     observed <- loadObservedBatch runner batch
     unless (map fst observed == map (CaseId . caseId) specs) (H.failH "Root boundary case order differs")
     forM_ (zip3 cases specs observed) $ \(Case name _ _ expected _, test, (_, outcome)) -> do
-      let decoded = lookup receiptId (N.nativeMemory outcome) >>= \bytes -> Just (decodeBoundary bytes bytes)
+      let decoded = do
+            bytes <- lookup receiptId (N.nativeMemory outcome)
+            pure (decodeBoundary bytes bytes)
           badRegisters = [(reg, N.lookupRegister reg outcome, value) | (reg,value) <- caseExpectedRegisters test,
                           N.lookupRegister reg outcome /= Just value]
           cpsr = N.lookupRegister N.Cpsr outcome
+          matchesReceipt actual = observedReceipt actual == expected
+            && all (maybe True (== Tick 0))
+              (concatMap (\ticks -> [entryTick ticks, returnTick ticks])
+                [modeTicks actual, submissionTicks actual, registrationTicks actual, cleanupTicks actual])
       H.ensure (N.nativeStatus outcome == caseExpectedStatus test && null badRegisters
-        && maybe False ((== 0x13) . (`mod` 512)) cpsr && decoded == Just (Right expected))
+        && maybe False ((== 0x13) . (`mod` 512)) cpsr
+        && maybe False (either (const False) matchesReceipt) decoded)
         (name ++ ": " ++ show (N.nativeStatus outcome, badRegisters, cpsr, decoded))
       putStrLn (name ++ ": pass")
   _ -> H.failH "usage: root-boundary-cases RUNNER BODY SYMBOLS SCRATCH_DIR"

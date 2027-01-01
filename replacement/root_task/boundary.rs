@@ -4,6 +4,8 @@ use core::sync::atomic::{fence, AtomicU32, Ordering::{Relaxed, Release}};
 
 use super::{CleanupStatus, InitStatus, RetainedStatus, RootMode, TokenOutput};
 
+const TICK: u32 = 0x400c_0800;
+
 #[repr(u32)]
 pub(super) enum Phase {
     Entered = 1,
@@ -46,22 +48,24 @@ struct Receipt {
     registration_status: Sample,
     registration_token: Sample,
     cleanup_status: Sample,
+    ticks: [Sample; 8],
     reserved: [u32; 3],
     committed: AtomicU32,
 }
 
-const _: () = assert!(size_of::<Receipt>() == 64 && offset_of!(Receipt, committed) == 60);
+const _: () = assert!(size_of::<Receipt>() == 128 && offset_of!(Receipt, committed) == 124);
 
 #[no_mangle]
 #[link_section = ".data.root_boundary"]
 static XM1_ROOT_BOUNDARY: Receipt = Receipt {
-    schema: 0x3142_5452,
+    schema: 0x3242_5452,
     intent: AtomicU32::new(0),
     init_refusal: Sample::ABSENT,
     mode: Sample::ABSENT,
     registration_status: Sample::ABSENT,
     registration_token: Sample::ABSENT,
     cleanup_status: Sample::ABSENT,
+    ticks: [Sample::ABSENT; 8],
     reserved: [0; 3],
     committed: AtomicU32::new(0),
 };
@@ -79,6 +83,10 @@ impl Receipt {
         let sequence = phase as u32;
         self.intent.store(sequence, Relaxed);
         fence(Release);
+        if let Some(tick) = self.ticks.get(sequence.wrapping_sub(Phase::ModeInFlight as u32) as usize) {
+            // SAFETY: loader A publishes this aligned tick before dispatching Root104.
+            tick.write(unsafe { read_volatile(TICK as *const u32) });
+        }
         payload(self);
         self.committed.store(sequence, Release);
     }

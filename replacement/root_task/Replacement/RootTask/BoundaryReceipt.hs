@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.BoundaryReceipt
   ( Receipt(..), Phase(..), Mode(..), Submission(..), Registration(..), Cleanup(..), Refusal(..)
+  , TimedReceipt(..), CallTicks(..), Tick(..)
   , receiptBytes, initialReceipt, decodeBoundary, receiptValue
   ) where
 
@@ -32,29 +33,44 @@ data Receipt = Receipt
   , cleanup :: Cleanup
   } deriving (Eq, Show)
 
+newtype Tick = Tick Word32 deriving (Eq, Show)
+
+data CallTicks = CallTicks
+  { entryTick :: Maybe Tick
+  , returnTick :: Maybe Tick
+  } deriving (Eq, Show)
+
+data TimedReceipt = TimedReceipt
+  { observedReceipt :: Receipt
+  , modeTicks :: CallTicks
+  , submissionTicks :: CallTicks
+  , registrationTicks :: CallTicks
+  , cleanupTicks :: CallTicks
+  } deriving (Eq, Show)
+
 data Refusal = WrongExtent | Unpaired | WrongSchema | Uncommitted | WrongSequence | WrongPayload
   deriving (Eq, Show)
 
 receiptBytes :: Int
-receiptBytes = 64
+receiptBytes = 128
 
 schema :: Word32
-schema = 0x31425452
+schema = 0x32425452
 
 initialReceipt :: B.ByteString
 initialReceipt = U.putWord32 schema <> B.replicate (receiptBytes - 4) 0
 
-decodeBoundary :: B.ByteString -> B.ByteString -> Either Refusal Receipt
+decodeBoundary :: B.ByteString -> B.ByteString -> Either Refusal TimedReceipt
 decodeBoundary low high = do
   unless (B.length low == receiptBytes && B.length high == receiptBytes) (Left WrongExtent)
   unless (low == high) (Left Unpaired)
   let w n = U.word32At low (4 * n)
-      seqNo = w 15
+      seqNo = w 31
       sample n expected
         | expected && w (n + 1) == complement (w n) = Right (w n)
         | not expected && w n == 0 && w (n + 1) == 0 = Right 0
         | otherwise = Left WrongPayload
-  unless (w 0 == schema && all ((== 0) . w) [12 .. 14]) (Left WrongSchema)
+  unless (w 0 == schema && all ((== 0) . w) [28 .. 30]) (Left WrongSchema)
   unless (seqNo /= 0 && w 1 == seqNo) (Left Uncommitted)
   unless (seqNo <= 1 + fromIntegral (fromEnum (maxBound :: Phase))) (Left WrongSequence)
   let step = toEnum (fromIntegral seqNo - 1)
@@ -65,31 +81,45 @@ decodeBoundary low high = do
   token <- sample 8 (step >= RegistrationReturned)
   cleanupRaw <- sample 10 (step == CleanupReturned)
   unless ((not initFailed || initRaw /= 0) && (step <= ModeReturned || modeRaw /= 0)) (Left WrongPayload)
-  pure Receipt
-    { phase = step
-    , initRefusal = if initFailed then Just (fromIntegral initRaw) else Nothing
-    , mode = case compare step ModeReturned of
-        LT | step == ModeInFlight -> ModePending
-           | otherwise -> ModeAbsent
-        _ | modeRaw == 0 -> AlternateMode
-          | otherwise -> LaterMode modeRaw
-    , submission = case compare step LaterInFlight of
-        LT -> SubmissionAbsent
-        EQ -> SubmissionPending
-        GT -> SubmissionHandback
-    , registration = case compare step RegistrationReturned of
-        LT | step == RegistrationInFlight -> RegistrationPending
-           | otherwise -> RegistrationAbsent
-        _ -> RegistrationReturn (fromIntegral registrationRaw) token
-    , cleanup = case compare step CleanupRequested of
-        LT -> CleanupAbsent
-        EQ -> CleanupPending
-        GT -> CleanupHandback (fromIntegral cleanupRaw)
-    }
+  let tick boundary =
+        let present = step >= boundary
+            offset = 12 + 2 * (fromEnum boundary - fromEnum ModeInFlight)
+        in (\raw -> if present then Just (Tick raw) else Nothing) <$> sample offset present
+      callTicks entry handback = CallTicks <$> tick entry <*> tick handback
+      observed = Receipt
+        { phase = step
+        , initRefusal = if initFailed then Just (fromIntegral initRaw) else Nothing
+        , mode = case compare step ModeReturned of
+            LT | step == ModeInFlight -> ModePending
+               | otherwise -> ModeAbsent
+            _ | modeRaw == 0 -> AlternateMode
+              | otherwise -> LaterMode modeRaw
+        , submission = case compare step LaterInFlight of
+            LT -> SubmissionAbsent
+            EQ -> SubmissionPending
+            GT -> SubmissionHandback
+        , registration = case compare step RegistrationReturned of
+            LT | step == RegistrationInFlight -> RegistrationPending
+               | otherwise -> RegistrationAbsent
+            _ -> RegistrationReturn (fromIntegral registrationRaw) token
+        , cleanup = case compare step CleanupRequested of
+            LT -> CleanupAbsent
+            EQ -> CleanupPending
+            GT -> CleanupHandback (fromIntegral cleanupRaw)
+        }
+  TimedReceipt observed <$> callTicks ModeInFlight ModeReturned <*> callTicks LaterInFlight LaterHandback
+    <*> callTicks RegistrationInFlight RegistrationReturned <*> callTicks CleanupRequested CleanupReturned
 
-receiptValue :: Receipt -> Value
-receiptValue receipt = object
+receiptValue :: TimedReceipt -> Value
+receiptValue timed = object
   [ "sequence" .= (fromEnum (phase receipt) + 1)
+  , "clock" .= ("core0-kernel-tick" :: String)
+  , "ticks" .= object
+      [ "mode" .= callTickValue (modeTicks timed)
+      , "later_submission" .= callTickValue (submissionTicks timed)
+      , "registration" .= callTickValue (registrationTicks timed)
+      , "cleanup" .= callTickValue (cleanupTicks timed)
+      ]
   , "phase" .= phaseName (phase receipt)
   , "init_refusal_raw_status" .= initRefusal receipt
   , "mode" .= (case mode receipt of
@@ -114,6 +144,13 @@ receiptValue receipt = object
       CleanupHandback raw -> object ["state" .= ("returned" :: String), "raw_status" .= raw])
   ]
   where
+    receipt = observedReceipt timed
+    callTickValue ticks = object
+      [ "entry_tick" .= fmap rawTick (entryTick ticks)
+      , "return_tick" .= fmap rawTick (returnTick ticks)
+      ]
+    rawTick (Tick raw) = raw
+
     state :: String -> Value
     state label = object ["state" .= label]
     phaseName :: Phase -> String

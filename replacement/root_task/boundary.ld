@@ -12,4 +12,4 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }
 }
 ASSERT(xm1_root_task == __fixed_body_start, "Root task entry moved")
-ASSERT(XM1_ROOT_BOUNDARY == ADDR(.data) && SIZEOF(.data) == 64 && SIZEOF(.bss) == 0, "Root boundary receipt must be file-backed")
+ASSERT(XM1_ROOT_BOUNDARY == ADDR(.data) && SIZEOF(.data) == 128 && SIZEOF(.bss) == 0, "Root boundary receipt must be file-backed")

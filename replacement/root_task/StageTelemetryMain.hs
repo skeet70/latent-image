@@ -453,6 +453,7 @@ stageBoundary bodyPath symbolsPath bootPath sysPath = do
     , "entry" .= entry, "callback_entry" .= F.symbolAddress callback
     , "record_address" .= receiptAddress, "record_uncached" .= (receiptAddress + 0x40000000)
     , "record_bytes" .= receiptBytes, "initial_record_sha256" .= sha Boundary.initialReceipt
+    , "clock_address" .= (0x400c0800 :: Word32)
     ])]
 
 stageResidentLoaders :: App.LinkedImage -> App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
