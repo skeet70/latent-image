@@ -395,7 +395,7 @@ enum Source { CpuWrite, CpuRead, CpuFetch, HostRead, HostWrite, ModelBusRead, Mo
 #[derive(Deserialize)]
 struct Row {
     source: Source, core: Option<usize>, pc: Option<u64>, instructions: Option<u64>,
-    address: Option<u64>, physical: u64, value: Option<u64>, before: Option<Vec<u8>>,
+    address: Option<u64>, physical: u64, size: u64, value: Option<u64>, before: Option<Vec<u8>>,
 }
 #[derive(Deserialize)]
 struct Watch { records: Vec<Row>, violation: Option<String> }
@@ -488,6 +488,74 @@ fn classified_physical_watch_records_low_and_high_aliases_on_both_cores() {
     let mut readback = [0; 4];
     machine.session.board.read_physical(0x3000, &mut readback).unwrap();
     assert_eq!(readback, [0xa5, 0x5a, 0, 0]);
+}
+
+#[test]
+fn classified_physical_watch_records_memory_dma_overlaps_after_restore() {
+    use fujimod_emulator::board::{
+        factory::Peripheral,
+        observation::{ViewPolicy, WatchKinds, WatchRange},
+    };
+    use fujimod_emulator_exr2_serial::dma::memory::{BASE, MemoryDma, Options, Wiring};
+
+    const WATCH_START: u64 = 0x3000;
+    const WATCH_END: u64 = 0x3010;
+    const HIGH_ALIAS: u64 = 0x4000_0000;
+
+    let mut graph = fixture_graph(0x8000, RamViews::AliasedWithDecoder);
+    graph.processors[1].released = false;
+    graph.peripherals.push(Peripheral { core: 0, address: BASE, physical: BASE, size: 0x1000 });
+    graph.dma_mappings.push(BusMapping { address: HIGH_ALIAS, ..BusMapping::ram(0, 0x8000) });
+    let mut bus = Bus::new(Mode::Strict);
+    bus.register(BASE, 0x40, Box::new(MemoryDma::new(
+        Options::default(), Wiring { base: BASE, routes: Default::default() },
+    ).unwrap())).unwrap();
+    let mut board = graph.build(
+        factory::Options { engine: factory::Engine::Unicorn, translation_cache_bytes: 1 << 20 },
+        bus, None,
+    ).unwrap();
+    board.set_execution_policy(ExecutionPolicy::Exact).unwrap();
+    let code = [0xe5810000u32, 0xe5812004, 0xe5813008, 0xe581402c, 0xe5815028, 0xeafffffe];
+    let code: Vec<u8> = code.into_iter().flat_map(u32::to_le_bytes).collect();
+    board.write_physical(0x1000, &code).unwrap();
+    let mut watch = board.memory_watch_begin_classified(
+        vec![WatchRange { start: WATCH_START, end: WATCH_END, kinds: WatchKinds::WRITES }],
+        8, board.mappings().to_vec(), ViewPolicy::Observe,
+    ).unwrap();
+
+    for (address, physical, size, pattern) in [
+        (WATCH_START - 4, WATCH_START - 4, 4, 0x31),
+        (WATCH_START - 4, WATCH_START - 4, 8, 0x42),
+        (HIGH_ALIAS + WATCH_END - 4, WATCH_END - 4, 4, 0x53),
+        (HIGH_ALIAS + WATCH_END - 4, WATCH_END - 4, 8, 0x64),
+        (HIGH_ALIAS + WATCH_END, WATCH_END, 4, 0x75),
+    ] {
+        board.write_physical(0x2800, &[pattern; 32]).unwrap();
+        board.write_register(0, Register::Pc, 0x1000).unwrap();
+        for (register, value) in arm::CORE.iter().zip([0x2800, BASE, address, size, 0x01522400, 1]) {
+            board.write_register(0, *register, value).unwrap();
+        }
+        board.run_until(board.now() + 4, 16).unwrap();
+        let mut written = [0; 8];
+        board.read_physical(physical, &mut written[..size as usize]).unwrap();
+        assert_eq!(&written[..size as usize], &[pattern; 8][..size as usize]);
+    }
+    board.write_physical(WATCH_START - 4, &[0; 24]).unwrap();
+    let mut restored = [0xff; 16];
+    board.read_physical(WATCH_START, &mut restored).unwrap();
+    assert_eq!(restored, [0; 16]);
+
+    let observed: Watch = serde_json::from_value(watch.records.borrow().state()).unwrap();
+    board.memory_watch_end(&mut watch).unwrap();
+    assert!(observed.violation.is_none());
+    assert_eq!(observed.records.into_iter().map(|row|
+        (row.source, row.address, row.physical, row.size, row.core, row.pc)
+    ).collect::<Vec<_>>(), [
+        (Source::ModelBusWrite, Some(WATCH_START - 4), WATCH_START - 4, 8, None, None),
+        (Source::ModelBusWrite, Some(HIGH_ALIAS + WATCH_END - 4), WATCH_END - 4, 4, None, None),
+        (Source::ModelBusWrite, Some(HIGH_ALIAS + WATCH_END - 4), WATCH_END - 4, 8, None, None),
+        (Source::HostWrite, Some(WATCH_START - 4), WATCH_START - 4, 24, None, None),
+    ]);
 }
 
 #[test]
