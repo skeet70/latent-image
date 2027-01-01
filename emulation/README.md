@@ -2902,10 +2902,15 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 - `values` holds answers by command number, in decimal. A command without a row is answered with 0; the focus place, the aperture and the number of profile pages come from the model.
 - `travel` is the first and the last focus place, `top_speed` its fastest drive in steps per second.
 - `stops` `[450, 500, 560, ...]`, f-numbers in hundredths, gives the lens an aperture the camera sets. `focal_lengths` `[280, 350, 500]`, in tenths of a millimetre, gives it a zoom ring; every focal length has the first one's focus places, stops and corrections. Both are written into the profile where stock reads them, and both are experimental: no such lens is recorded.
-- `fault` is `never-answers`, `stays-busy` or `movement-never-ends`, from reset on.
+- `fault` is `never-answers`, `stays-busy`, `movement-never-ends` or `hangs`, from reset on. A lens that hangs is silent with the attention line as it is, and recovers when its supply goes off.
 - `picture` `{"sharp_at": P, "steps_per_pixel": N}` puts grey bars in front of the lens that are sharp while the focus stands at P and lose one pixel of live view to each side for every N steps. Live view, the sensor's samples and the photo of the second-filter scenario show the same blur, and the statistics block's contrast is computed from the live picture. The bars, the blur, the arithmetic of the contrast and equal samples for all colours are choices; exposure and aperture do not change the picture, and during a drive the sensor's samples keep the last place of rest. Stock crosses the travel in about 75 ms, so a search needs a shorter sensor period than the documents' 1,199,832 ticks: with 299,958 it ends within 25 steps of P and a photo follows, with 119,983 within 5 steps and no photo follows. The sensor period of a camera during a search is not known.
 
-The action `lens` of an `observe-native-run` plan takes `attach`, `detach`, `detach-in-page`, `detach-in-word`, `{"fault": ...}` or `{"zoom": INDEX}`. `x_mount_lens` in the result lists every command with its answer, the pages, the movements and the changes of supply and pin 0.7.
+The action `lens` of an `observe-native-run` plan takes `attach`, `detach`, `detach-in-page`, `detach-in-word`, `{"fault": ...}`, `{"zoom": INDEX}` or one of these, which hold once:
+
+- `{"next-movement": ["focus", COURSE]}`, or `"aperture"`, `"start"`. The course is `{"ends-after": MILLISECONDS}`, `"never-ends"`, `"edge-before-order"` (the attention line falls and rises between the choice of the movement and its order), or what happens halfway: `"hangs"`, `"goes-dead"` (silent for good, the line let go) or `"comes-off"`. Courses for one group are taken in order.
+- `{"next-answer": WRONG}`, with `"sum"`, `"command"` (another command's number), `"sequence"`, and, at the next question for the focus place while nothing moves, `"place-missing"` (`-0x8000`) or `"place-outside"`.
+
+`x_mount_lens` in the result lists every command with its answer, the pages, the movements, the declared faults that took place, the changes of supply and pin 0.7, and under `pins` what the camera does with the pins of supply, signal and link.
 
 The words, registers, pins and edges are read in stock's bytes. The description, the profile and the durations of movements were recorded with one lens. The transfer rate, the time of the attention line at the attach, the order of the pages, the end of a drive at command `0x58` and what a lens does with a place outside its travel are choices.
 

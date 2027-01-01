@@ -28,6 +28,9 @@ impl Word {
         Self::summed(0x0800_0000 | u32::from(sequence.0) << 24 | ACKNOWLEDGES | u32::from(id.0) << 6 | if busy { BUSY } else { 0 })
     }
 
+    pub(crate) fn with_wrong_sum(self) -> Self { Self(self.0 ^ 1 << 1) }
+    pub(crate) fn of_another_command(self) -> Self { Self::reply(CommandId(self.id().0 ^ 1), self.value()) }
+
     pub(crate) fn sound(self) -> bool { self == Self::summed(self.0) }
     pub(crate) fn acknowledges(self) -> bool { self.0 & ACKNOWLEDGES != 0 }
     pub(crate) fn accepts(self, reply: Self) -> bool { self.id() == reply.id() && self.0 & NOT_ACCEPTED == 0 }
@@ -38,7 +41,10 @@ impl Word {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(crate) struct Sequence(u8);
-impl Sequence { pub(crate) fn next(self) -> Self { Self((self.0 + 1) & 7) } }
+impl Sequence {
+    pub(crate) fn next(self) -> Self { Self((self.0 + 1) & 7) }
+    pub(crate) fn wrong(self) -> Self { Self(self.0 ^ 4) }
+}
 
 /// A command's number on the wire, with the camera's request that sends it.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]

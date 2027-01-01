@@ -273,6 +273,89 @@ fn a_movement_without_an_end_keeps_the_line_down_while_the_lens_answers() {
     assert_eq!(camera.ask(0x20, 0), 0x4301);
 }
 
+fn change(value: Value) -> Change { serde_json::from_value(value).unwrap() }
+
+#[test]
+fn one_movement_ends_late_and_the_next_in_its_own_time() {
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-movement": ["focus", {"ends-after": 3100}]})));
+    camera.drive(100, 0x7fff);
+    camera.wait(3000 * TICKS_PER_MS);
+    assert!(!camera.attention());
+    camera.wait(110 * TICKS_PER_MS);
+    assert!(camera.attention());
+    camera.drive(0, 0x7fff);
+    camera.wait(100 * TICKS_PER_MS);
+    assert!(camera.attention());
+}
+
+#[test]
+fn a_lens_falls_silent_halfway_with_the_line_down_or_free_and_a_hung_one_recovers_with_its_supply() {
+    for (course, line, recovers) in [("hangs", false, true), ("goes-dead", true, false)] {
+        let mut camera = Camera::new(|_| ()).started();
+        camera.change(change(json!({"next-movement": ["focus", course]})));
+        camera.drive(400, 2000);
+        assert_eq!(camera.ask(0x20, 0), 0x4301, "{course}");
+        camera.wait(1000 * TICKS_PER_MS);
+        assert_eq!((camera.attention(), camera.word(0x800)), (line, u32::MAX), "{course}");
+        camera.store(PINS + 0x80, 0xc000_0000);
+        camera.sequence = 0;
+        let mut camera = camera.started();
+        if recovers { assert_eq!(camera.ask(0x20, 0), 0x301); } else { assert_eq!(camera.word(0x800), u32::MAX); }
+    }
+}
+
+#[test]
+fn a_lens_comes_off_in_the_middle_of_an_aperture_movement_only() {
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-movement": ["aperture", "comes-off"]})));
+    camera.drive(100, 0x7fff);
+    camera.wait(100 * TICKS_PER_MS);
+    assert_eq!(camera.load(PINS + 0x14) & DETECTION_BIT, 0);
+    for (id, value) in [(0xa0, 0x8004), (0x61, 0), (0x62, 0x6000)] { camera.ask(id, value); }
+    camera.wait(100 * TICKS_PER_MS);
+    assert_eq!(camera.load(PINS + 0x14) & DETECTION_BIT, DETECTION_BIT);
+}
+
+#[test]
+fn an_edge_comes_before_the_order_once() {
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-movement": ["focus", "edge-before-order"]})));
+    let edges = camera.edges();
+    for expected in [edges + 2, edges + 2] {
+        camera.ask(0xa0, 0x8002);
+        camera.wait(TICKS_PER_MS);
+        assert_eq!((camera.attention(), camera.edges()), (true, expected));
+    }
+}
+
+#[test]
+fn one_answer_is_wrong_and_the_next_is_right() {
+    let reply = |camera: &mut Camera| { camera.round(0x21, 1); camera.round(0, 0) };
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-answer": "sum"})));
+    let (word, _) = reply(&mut camera);
+    assert_ne!(word, summed(word));
+    camera.sequence = 1;
+    let (word, _) = reply(&mut camera);
+    assert_eq!((word, word >> 6 & 0x1ff), (summed(word), 0x21));
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-answer": "command"})));
+    let (word, _) = reply(&mut camera);
+    assert_eq!((word, word >> 6 & 0x1ff != 0x21), (summed(word), true));
+    let mut camera = Camera::new(|_| ()).started();
+    camera.change(change(json!({"next-answer": "sequence"})));
+    assert_ne!(reply(&mut camera).1 >> 24 & 7, 0);
+    for (wrong, place) in [("place-missing", i16::MIN), ("place-outside", 1435)] {
+        let mut camera = Camera::new(|_| ()).started();
+        camera.drive(100, 0x7fff);
+        camera.change(change(json!({"next-answer": wrong})));
+        assert_ne!(camera.place(), place);
+        camera.wait(100 * TICKS_PER_MS);
+        assert_eq!((camera.place(), camera.place()), (place, 100));
+    }
+}
+
 #[test]
 fn an_aperture_order_ends_on_every_lens_and_moves_one_with_stops() {
     for (stops, order, reported) in [(json!([450, 500, 560]), 2, 0x200), (json!([450, 500, 560]), 31 + 1, 0x100), (Value::Null, 2, 0)] {

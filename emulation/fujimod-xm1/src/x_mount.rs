@@ -19,7 +19,7 @@ use fujimod_emulator_devices::graph::{DeviceGraph, Mapping, validate_mappings};
 use fujimod_emulator_devices::parts::pins::{Pin, Pins};
 use fujimod_emulator_devices::{Cx, Device};
 use fujimod_emulator_exr2_plan::{CoreInterrupts, Resources, Wire};
-use lens::{Lens, Place, Zoom};
+use lens::{Course, Group, Lens, Place, Wrong, Zoom};
 use picture::{InPhase, Picture, PictureOutput};
 pub(crate) use picture::{Seen, Source};
 use port::{CHANNEL_BYTES, PORT, PORT_BYTES, RECEIVE_CHANNEL, Register, SerialPort, TRANSMIT_CHANNEL};
@@ -53,7 +53,13 @@ const CONTACTS: [(Pin, bool); 4] = [(pin(2, 12), true), (pin(13, 8), true), (pin
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum Fault { NeverAnswers, StaysBusy, MovementNeverEnds }
+pub enum Fault {
+    NeverAnswers,
+    StaysBusy,
+    MovementNeverEnds,
+    /// Silent, with the attention line as it is, until the supply goes off.
+    Hangs,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -100,7 +106,15 @@ pub enum Change {
     DetachInWord,
     Fault(Fault),
     Zoom(Zoom),
+    NextMovement(Group, Course),
+    NextAnswer(Wrong),
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum PinUse { Input, Low, High, Function }
+/// The supply, the signal pin and the link's pins.
+const CAMERA_PINS: [Pin; 7] = [SUPPLIES[0], SUPPLIES[1], pin(2, 12), pin(13, 2), pin(13, 5), pin(13, 8), ATTENTION];
 
 struct Model { data: LensData, sets_aperture: bool, zooms: u8, values: BTreeMap<CommandId, u16>, travel: [Place; 2], top_speed: NonZeroU16 }
 
@@ -120,10 +134,12 @@ struct State {
     exposed_at: Option<Place>,
     levels: [bool; 2],
     changes: Vec<(u64, Changed)>,
+    pins: [PinUse; CAMERA_PINS.len()],
+    pin_changes: Vec<(u64, Pin, PinUse)>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Changed { Attached, Detached, DetachedInTransfer, SupplyOn, SupplyOff, AttentionFell, AttentionRose }
+enum Changed { Attached, Detached, DetachedInTransfer, DetachedInMovement, SupplyOn, SupplyOff, AttentionFell, AttentionRose }
 
 /// Stands in the place of `inner`, whose registers it passes on.
 struct XMountLens { inner: Box<dyn Device>, options: Options, model: Model, board: Board, absent: Vec<(Pin, bool)>, state: State }
@@ -137,6 +153,20 @@ impl XMountLens {
         let camera_pulls = pad.direction == Some(1) && pad.latch == Some(0);
         let attention = !camera_pulls && !self.state.lens.pulls_attention(now);
         Ok([(DETECTION, false), (ATTENTION, attention)].into_iter().chain(CONTACTS).collect())
+    }
+
+    fn pin_uses(&self) -> Result<[PinUse; CAMERA_PINS.len()], String> {
+        let mut uses = [PinUse::Input; CAMERA_PINS.len()];
+        for (usage, pin) in uses.iter_mut().zip(CAMERA_PINS) {
+            let pad = self.board.pads.pad_state(pin)?;
+            *usage = match (pad.mux, pad.direction, pad.latch) {
+                (Some(1..), ..) => PinUse::Function,
+                (_, Some(0), _) | (.., None) => PinUse::Input,
+                (.., Some(0)) => PinUse::Low,
+                _ => PinUse::High,
+            };
+        }
+        Ok(uses)
     }
 
     fn supplied(&self) -> Result<bool, String> {
@@ -164,6 +194,10 @@ impl XMountLens {
             self.state.lens.supply(now, supplied);
         }
         self.state.lens.advance(now);
+        for ((usage, before), pin) in self.pin_uses()?.into_iter().zip(&mut self.state.pins).zip(CAMERA_PINS) {
+            if usage != *before { self.state.pin_changes.push((now, pin, usage)); }
+            *before = usage;
+        }
         for (pin, high) in self.pins(now)? {
             if self.board.pads.input_level(pin)? == high { continue; }
             self.board.pads.input(cx, pin, high)?;
@@ -184,7 +218,7 @@ impl XMountLens {
 
     fn settled(&self, now: u64) -> Result<bool, String> {
         let pins = self.pins(now)?.into_iter().map(|(pin, high)| Ok(self.board.pads.input_level(pin)? == high)).collect::<Result<Vec<_>, String>>()?;
-        Ok(pins.into_iter().all(|settled| settled) && self.supplied()? == self.state.lens.supplied() && self.lines()? == self.state.levels)
+        Ok(pins.into_iter().all(|settled| settled) && self.pin_uses()? == self.state.pins && self.supplied()? == self.state.lens.supplied() && self.lines()? == self.state.levels)
     }
 
     fn leaves_at(&self) -> Option<u64> {
@@ -203,6 +237,12 @@ impl XMountLens {
         if self.leaves_at().is_some_and(|at| at <= now) {
             self.state.leaving = None;
             self.detach(now, Changed::DetachedInTransfer);
+        }
+        match self.state.lens.take_halfway(now) {
+            Some(Course::Hangs) => self.state.lens.fail(now, Fault::Hangs),
+            Some(Course::GoesDead) => self.state.lens.fail(now, Fault::NeverAnswers),
+            Some(Course::ComesOff) => self.detach(now, Changed::DetachedInMovement),
+            _ => {}
         }
         if let Some(transfer) = self.state.port.finish(now) {
             let mut sent = vec![0; transfer.bytes];
@@ -244,7 +284,9 @@ impl XMountLens {
             Change::Detach => self.detach(now, Changed::Detached),
             Change::DetachInPage => self.state.leaving = Some(Leaving::InPage),
             Change::DetachInWord => self.state.leaving = Some(Leaving::InWord),
-            Change::Fault(fault) => self.state.lens.fail(fault),
+            Change::Fault(fault) => self.state.lens.fail(now, fault),
+            Change::NextMovement(group, course) => self.state.lens.set_course(group, course),
+            Change::NextAnswer(wrong) => self.state.lens.answer_wrongly(wrong),
             Change::Zoom(zoom) if zoom.0 >= self.model.zooms => return Err(format!("the lens has {} focal lengths", self.model.zooms)),
             Change::Zoom(zoom) => self.state.lens.turn_zoom(zoom),
         }
@@ -358,7 +400,8 @@ fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, op
     let zooms = options.focal_lengths.as_ref().map_or(1, |lengths| lengths.len() as u8);
     let model = Model { data, sets_aperture: options.stops.is_some(), zooms, values: options.values.clone(), travel: options.travel, top_speed: options.top_speed };
     let state = State { lens: Lens::new(options.fault), attached: options.attached, leaving: None, port: SerialPort::default(), claimed: false,
-        picture_due: board.picture.is_some().then_some(0), exposed_at: None, levels: [false; 2], changes: Vec::new() };
+        picture_due: board.picture.is_some().then_some(0), exposed_at: None, levels: [false; 2], changes: Vec::new(),
+        pins: [PinUse::Input; CAMERA_PINS.len()], pin_changes: Vec::new() };
     let place = &mut graph.nodes[id];
     place.mappings.extend(windows);
     let inner = std::mem::replace(&mut place.device, Box::new(crate::face_search::Vacant));
@@ -378,8 +421,8 @@ pub fn apply(session: &mut Session, change: Change) -> Result<(), String> {
 pub fn receipt(session: &Session) -> Result<Option<Value>, String> {
     let Some(&id) = session.nodes.get(NAME) else { return Ok(None) };
     session.board.inspect_device::<XMountLens, _>(id, |device| {
-        let State { lens, attached, port, changes, .. } = &device.state;
-        Ok(json!({"attached": attached, "supplied": lens.supplied(), "place": lens.place(session.board.now()), "transfers": port.transfers(), "changes": changes, "record": lens.record()}))
+        let State { lens, attached, port, changes, pin_changes, .. } = &device.state;
+        Ok(json!({"attached": attached, "supplied": lens.supplied(), "place": lens.place(session.board.now()), "transfers": port.transfers(), "changes": changes, "pins": pin_changes, "record": lens.record()}))
     }).map(Some)
 }
 
