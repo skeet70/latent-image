@@ -1,0 +1,49 @@
+{
+  "unit": "loaded_areas",
+  "summary": "Image 6's areas on a start from the SD card.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "loaded_areas-01",
+      "shim": "The start, the two questions and the load command at stock's addresses",
+      "kind": "stock-ABI export",
+      "other_side": "the start-up code, the menus and playback, Task 60",
+      "owned": "no",
+      "removal": "their callers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/loaded_areas/areas.ld",
+          "requirement": "`areas.ld` holds the four entries at stock's addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "loaded_areas-02",
+      "shim": "The areas' table at `0x61c1b0` and their lists of starts",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's tasks in image 6",
+      "owned": "no",
+      "removal": "the tasks are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/loaded_areas/areas.ld",
+          "requirement": "`Area` has stock's offsets."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

@@ -446,8 +446,8 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
     let levels = |dice: &mut Dice, count: u32| (0..count).flat_map(|_| dice.around(middle, reach).clamp(-350, 250).to_le_bytes()).collect::<Vec<_>>();
     guest.bytes(CHIP_PLANES, &levels(dice, 4 * 12 * 256))?;
     guest.bytes(HISTORIES.0, &levels(dice, 12 * 14))?;
-    let slots = 1 + dice.below(12);
-    guest.bytes(HISTORY_SLOT, &[dice.below(slots) as u8, slots as u8])?;
+    let slots = if dice.once_in(12) { 0 } else { 1 + dice.below(12) };
+    guest.bytes(HISTORY_SLOT, &[dice.below(slots.max(1)) as u8, slots as u8])?;
     let selected_slots = 1 + dice.below(12);
     guest.bytes(SELECTED_SLOT, &[dice.below(selected_slots) as u8, selected_slots as u8])?;
     guest.bytes(SELECTED_SLOT + 2, &levels(dice, 12))?;
@@ -483,7 +483,8 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
         let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
         if let Some((field, small)) = odd { set(field, &word(small)); }
-        set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
+        let unheld = dice.once_in(4);
+        set(0x00, &word(u32::from(call == 0 || unheld || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
         if !recorded_weights {
             set(0xb4, &word(weights));
@@ -534,7 +535,18 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         guest.put(EVALUATION_ANSWER + 0xac, &[u32::from(dice.once_in(3))])?;
         guest.put(EVALUATION_ANSWER + 0xd4, &[u32::from(dice.once_in(5)), u32::from(dice.once_in(5))])?;
         if dice.once_in(3) { guest.put(EVALUATION_BOUNDS, &[dice.below(2), dice.below(EXPOSURE_TIMES), dice.below(EXPOSURE_TIMES)])?; }
+        if unheld {
+            guest.put(EVALUATION_ANSWER + 0xac, &[0])?;
+            guest.put(EVALUATION_ANSWER + 0xd4, &[0, 0])?;
+            guest.put(EVALUATION_BOUNDS, &[0])?;
+        }
         if !take(format!("stream {seed}, call {call}"), guest.call(images.message)?) { return Ok(false); }
+        if dice.once_in(4) {
+            request[..4].fill(0);
+            request[0x3c..0x3e].copy_from_slice(&3000i16.to_le_bytes());
+            guest.bytes(REQUEST, &request)?;
+            if !take(format!("stream {seed}, call {call} again"), guest.call(images.message)?) { return Ok(false); }
+        }
     }
     Ok(true)
 }
@@ -612,7 +624,7 @@ fn recorded(name: &str, pieces: usize, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>
 fn recorded_ends(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> { recorded(&format!("{}-end", message.site), message.ends.len(), path) }
 
 #[derive(Serialize)]
-struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
+struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, stock_unexecuted: Vec<u32>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -720,10 +732,11 @@ fn report() -> Result<bool> {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
     })?.concat();
     let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
+    let stock_unexecuted = (from..to).step_by(4).filter(|address| !seen[0].executed.contains(address)).collect();
     let stopped = stock.iter().filter(|left| !left.returned).count();
     let passed = differences.is_empty() && index == stock.len() && strays[0] == strays[1];
     let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, stopped, stock_stops: seen[0].stops.clone(), differences, strays,
-        stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
+        stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, stock_unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
 }

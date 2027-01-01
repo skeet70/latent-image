@@ -106,6 +106,7 @@
 9	timer	3	0xc00	cold-time-services-sd.json	0x69c648
 34	lcdevf	6	0xc00	stock	0x6d28a8
 34	lcdevf	6	0xc00	cold-panel-task-sd.json	0x6d28a8
+40	graphic	4	0xc00	cold-output-task-sd.json	0x6d2230
 42	soak	14	0x400	cold-root-image-sd.json	-
 43	saclac	5	0x1000	cold-root-image-sd.json	0xef8c90
 42	soak	14	0x400	cold-root-update-sd.json	-

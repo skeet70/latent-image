@@ -55,7 +55,8 @@ module Replacement.RootTask.InPlace
   , kernelWrappers
   , startUp
   , flickerDetector
-  , panelTask
+  , outputTask, panelTask
+  , loadedAreas
   , captureFloor
   , frameMeasurement
   , frameEvaluation
@@ -579,6 +580,28 @@ timerChannels = bare
       , (0x7eab68, 0x64ff38), (0x812a50, 0x64ff60), (0xb7fbe4, 0x650c30), (0xb801a8, 0x6511f4), (0xd69170, 0x650064), (0xf595d0, 0x650540)
       , (0xf595d4, 0x650548), (0xf595d8, 0x65054c), (0xf595dc, 0x650550), (0xf595e0, 0x650554), (0xf5a43c, 0x650fac), (0xf5a440, 0x6513b4)
       , (0xf5a444, 0x6513b8), (0xf5a448, 0x6513bc), (0xfe6970, 0x650064), (0x12c5efc, 0x650418), (0x14285d0, 0x650004) ] }
+-- | Task 40, the output modes (`//replacement/output_task:in-place-image`). Stock's step tables stay and nothing reads them
+-- any more. The word at `0x1096814` is data that only reads as a branch.
+outputTask :: Unit
+outputTask = bare
+  { unitCode = [(0x6d1b3c, 0x6d28a8)]
+  , unitEntries = [0x6d202c, 0x6d2088, 0x6d20a4, 0x6d20dc, 0x6d20fc, 0x6d2230, 0x6d22b8, 0x6d22f0, 0x6d23bc, 0x6d23f0]
+  , unitPointers =
+      [ (0x7cf140, 0x6d2548), (0x7cf14c, 0x6d24b0), (0x7cf164, 0x6d260c), (0x7cf170, 0x6d25f0), (0x7cf17c, 0x6d25c8)
+      , (0x7cf188, 0x6d25a0), (0x7cf194, 0x6d2564), (0x7cf1a0, 0x6d2580), (0x7cf1ac, 0x6d24b0), (0x7cf1c4, 0x6d260c)
+      , (0x7cf1d0, 0x6d25f0), (0x7cf1dc, 0x6d25c8), (0x7cf1e8, 0x6d25a0), (0x7cf1f4, 0x6d2564), (0x7cf200, 0x6d2580)
+      , (0x7cf20c, 0x6d2548), (0x7cf218, 0x6d24b0), (0x7cf230, 0x6d2508), (0x7cf23c, 0x6d24e8), (0x7cf248, 0x6d24b0) ] }
+
+-- | Image 6's areas (`//replacement/loaded_areas:in-place-image`): Task 95 with its queue and calls, the two abort entries
+-- that let a task wait for an area, and the loader's step for image 6. The body of that step, `[0x6a9854, 0x6a9938)`, is the
+-- SD start's own and stays without a caller; it names the trap at `0x73b924`.
+loadedAreas :: Unit
+loadedAreas = bare
+  { unitCode = [(0x61c700, 0x61c8cc), (0x6a9844, 0x6a9854), (0x73b760, 0x73c0d4)]
+  , unitEntries = [0x6a9844, 0x73b7a0, 0x73b834, 0x73b924, 0x73bf64]
+  , unitGuarded = -- the SD start's
+      [ Change 0x6a9844 0xe92d48f0 0xe92d4800, Change 0x6a9848 0xe28db014 0xeb000001, Change 0x6a984c 0xe24dd008 0xe28fe0d8
+      , Change 0x6a9850 0xe3a00006 0xe8bd8800 ] }
 
 -- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
 kernelWrappers :: Unit

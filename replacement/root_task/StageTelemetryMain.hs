@@ -3271,6 +3271,8 @@ coldUnits =
   , coldSilentSound
   , coldFaceSearch
   , coldPanelTask
+  , coldOutputTask
+  , coldLoadedAreas
   , coldImageInput
   , coldImageStatistics
   , coldImageLevels
@@ -3283,7 +3285,7 @@ coldUnits =
   , coldDevelopmentDrivers
   , coldTimerChannels ]
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldSilentSound, coldFaceSearch, coldPanelTask, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs, coldImageParameters, coldImagePage11, coldImageSensorClocks, coldImageSensorSupply, coldWindowConverter, coldDevelopmentDrivers, coldTimerChannels :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds, coldSilentSound, coldFaceSearch, coldPanelTask, coldOutputTask, coldLoadedAreas, coldImageInput, coldImageStatistics, coldImageLevels, coldImageOutputs, coldImageParameters, coldImagePage11, coldImageSensorClocks, coldImageSensorSupply, coldWindowConverter, coldDevelopmentDrivers, coldTimerChannels :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3300,7 +3302,9 @@ coldKeySounds = ColdUnit "cold-key-sounds-sd.json" InPlace.keySounds (const same
 -- Without the key sounds' unit a request would go to a sound task that no longer starts.
 coldSilentSound = ColdUnit "cold-silent-sound-sd.json" InPlace.silentSound (const sameStock) [Report "cold-key-sounds-sd.json"]
 coldFaceSearch = ColdUnit faceSearchReport InPlace.faceSearch (const sameStock) []
+coldOutputTask = ColdUnit "cold-output-task-sd.json" InPlace.outputTask (const sameStock) []
 coldPanelTask = ColdUnit "cold-panel-task-sd.json" InPlace.panelTask (const sameStock) []
+coldLoadedAreas = ColdUnit "cold-loaded-areas-sd.json" InPlace.loadedAreas (const sameStock) []
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
 -- Core 1 runs all three.
@@ -4702,6 +4706,10 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldImageOutputs image4 elf root parentBoot parentSys twin
   ["cold-image-sensor-clocks", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldImageSensorClocks image5 elf root parentBoot parentSys twin
+  ["cold-output-task", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldOutputTask image4 elf root parentBoot parentSys twin
+  ["cold-loaded-areas", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLoadedAreas image4 elf root parentBoot parentSys twin
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
@@ -4849,7 +4857,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off | core1-no-tick | nested-doorbell | irq-leave-open | irq-leave-hang | irq-leave-fault | irq-enter-refused | irq-doorbell-kept | irq-a-leave-open | irq-a-leave-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds | cold-silent-sound | cold-development-drivers | cold-timer-channels | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up | cold-serial-port | cold-panel-task | cold-output-task | cold-loaded-areas | cold-input | cold-clocks | cold-adc | cold-clock-chip | cold-lamps | cold-television | cold-calendar | cold-key-sounds | cold-silent-sound | cold-development-drivers | cold-timer-channels | cold-image-statistics | cold-image-levels | cold-image-outputs) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-image-input | cold-image-parameters | cold-image-page-11 | cold-image-sensor-supply | cold-window-converter) CANONICAL_IMAGE4 IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-evaluation | cold-frame-balance | cold-face-search | cold-image-sensor-clocks) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

@@ -1,0 +1,49 @@
+{
+  "unit": "output_task",
+  "summary": "Task 40, the output modes, at its stock entries.",
+  "classification": "reference-only",
+  "rows": [
+    {
+      "id": "output_task-01",
+      "shim": "The task's 10 entries at stock's addresses",
+      "kind": "stock-ABI export",
+      "other_side": "the display code of `0x6cede4` to `0x6d192c`",
+      "owned": "no",
+      "removal": "their callers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/output_task/output.ld",
+          "requirement": "`output.ld` places a branch at each entry."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "output_task-02",
+      "shim": "Kernel calls, the display's clock, the formatter, the panel's switch and the plane's setters",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's services and drivers",
+      "owned": "no",
+      "removal": "the services and drivers are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/output_task/output.ld",
+          "requirement": "The link script gives the addresses."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

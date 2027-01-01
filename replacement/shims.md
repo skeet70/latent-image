@@ -189,6 +189,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/loaded_areas:in-place-image` | loaded_areas | Not in a frozen image. A trial over KD5b. |
 | `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
@@ -938,6 +939,16 @@ Classification: `reference-only`. [Declarations](live_view/shims.json).
 | The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
 | Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
 | Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
+## loaded_areas
+
+Image 6's areas on a start from the SD card.
+
+Classification: `reference-only`. [Declarations](loaded_areas/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The start, the two questions and the load command at stock's addresses | stock-ABI export | the start-up code, the menus and playback, Task 60 | no | their callers are owned | required | unestablished | reference-only: `areas.ld` holds the four entries at stock's addresses. |
+| The areas' table at `0x61c1b0` and their lists of starts | guest-memory layout view | stock's tasks in image 6 | no | the tasks are owned | required | unestablished | reference-only: `Area` has stock's offsets. |
 
 ## loader_orchestration
 

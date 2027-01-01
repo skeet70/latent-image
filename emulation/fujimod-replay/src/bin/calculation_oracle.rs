@@ -251,7 +251,7 @@ fn difference(name: String, stock: &Left, owned: &Left) -> Option<Difference> {
 struct Reached { statuses: [u32; 6], without_callback: u32, stopped: u32, floors: BTreeSet<u32> }
 
 #[derive(Serialize)]
-struct Report { parent: String, flicker: String, floor: String, messages: usize, reached: Reached, differences: Vec<Difference>, strays: Vec<(u32, u32)>, stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
+struct Report { parent: String, flicker: String, floor: String, messages: usize, reached: Reached, differences: Vec<Difference>, strays: Vec<(u32, u32)>, stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, stock_unexecuted: Vec<u32>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -319,9 +319,11 @@ fn report() -> Result<bool> {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
     })?.concat();
     let unexecuted = code.iter().filter(|(address, word)| !seen.executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
+    let stock_executed = unsafe { &(*guest.context.seen.get()).executed };
+    let stock_unexecuted = EXTENTS.iter().flat_map(|&(from, to)| (from..to).step_by(4)).filter(|address| !stock_executed.contains(address)).collect();
     let passed = differences.is_empty() && strays.is_empty() && index == stock.len();
     let report = Report { parent: sha256(&parent), flicker: sha256(&flicker), floor: sha256(&floor), messages: index, reached, differences, strays: strays.into_iter().collect(),
-        stack: [stock_stack, deepest(&owned)], most_instructions: [stock_longest, seen.longest], faults: trials.len(), missed, unexecuted, passed };
+        stack: [stock_stack, deepest(&owned)], most_instructions: [stock_longest, seen.longest], faults: trials.len(), missed, unexecuted, stock_unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
 }
