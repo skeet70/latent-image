@@ -3,7 +3,7 @@
 use crate::chain::{check, clusters_of, first_cluster, head_digest, meets, start, CardFault, Damage, Fault, Marks, ATTRIBUTES, FOLDER, LONG_NAME};
 use crate::exfat;
 use crate::filesystem_catalog::{Cursor, Entry, EntryLocation, FileSize, EXFAT};
-use crate::filesystem_exfat_save::{Extent, Run};
+use crate::filesystem_exfat_save::{Extent, OpenFolders, Run};
 use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
@@ -107,6 +107,7 @@ pub struct Workspace {
     /// Where exFAT's entry sets are read.
     entry: Entry,
     pub(crate) tables: TablePages,
+    pub(crate) folders: OpenFolders,
     pub(crate) compared: Compared,
     old: Page,
     pub(crate) page: Page,
@@ -115,7 +116,7 @@ pub struct Workspace {
 }
 impl Workspace {
     pub const fn new() -> Self {
-        Self { found: Found::new(), other: Found::new(), entry: Entry::EMPTY, tables: TablePages::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH], runs: [Run { first: Cluster(0), count: 0 }; STRETCH] }
+        Self { found: Found::new(), other: Found::new(), entry: Entry::EMPTY, tables: TablePages::new(), folders: OpenFolders::new(), compared: Compared::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH], runs: [Run { first: Cluster(0), count: 0 }; STRETCH] }
     }
 }
 

@@ -3,7 +3,7 @@
 use crate::chain::{valid, CardFault, Damage, Fault, Marks};
 use crate::erase::{Found, Space, Workspace};
 use crate::filesystem_catalog::{next_set, rest_of_set, CatalogError, Cursor, Damaged, Entry, EntryLocation};
-use crate::filesystem_exfat_save::{bitmap_of, next_runs, owners, Extent, Owner, Run};
+use crate::filesystem_exfat_save::{bitmap_of, next_runs, owners, Extent, OpenFolders, Owner, Run};
 use crate::filesystem_file_cpu::ExfatAllocation;
 use crate::filesystem_format::{Cluster, Layout};
 use crate::filesystem_permit::{Card, Insertions, SECTOR};
@@ -51,7 +51,7 @@ fn of_chain(error: CatalogError) -> Fault {
 pub(crate) fn is_own(io: &mut impl SectorIo, layout: &Layout, marks: &mut Marks<'_>, workspace: &mut Workspace) -> Result<(), Fault> {
     let bitmap = bitmap_of(io, layout)?;
     mark(io, layout, &bitmap, workspace.found.extent, marks, &mut workspace.runs)?;
-    let alone = is_alone(io, layout, bitmap, workspace.found.at, marks, &mut workspace.tables)?;
+    let alone = is_alone(io, layout, bitmap, workspace.found.at, marks, &mut workspace.tables, &mut workspace.folders)?;
     if alone || cfg!(picture_erase_control_shared_ignored) { Ok(()) } else { Err(Fault::Damaged(Damage::Shared)) }
 }
 
@@ -75,10 +75,10 @@ fn mark(io: &mut impl SectorIo, layout: &Layout, bitmap: &ExfatAllocation, mut r
 
 /// Whether no marked cluster belongs to anything but the file at `own`.
 #[inline(never)]
-fn is_alone(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, own: EntryLocation, marks: &Marks<'_>, tables: &mut TablePages) -> Result<bool, CatalogError> {
+fn is_alone(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, own: EntryLocation, marks: &Marks<'_>, tables: &mut TablePages, folders: &mut OpenFolders) -> Result<bool, CatalogError> {
     let own = Owner::File(own);
     let volume = u64::from(layout.clusters) * u64::from(layout.cluster_sectors) * SECTOR as u64;
-    owners(io, layout, bitmap, tables, |card, owner, extent| match owner {
+    owners(io, layout, bitmap, tables, folders, |card, owner, extent| match owner {
         owner if owner == own => Ok(true),
         // A damaged file counts as far as it can be read.
         Owner::File(_) => match card.all(Extent { bytes: extent.bytes.min(volume), ..extent }, |_, cluster| Ok(!marks.has(cluster))) {
@@ -91,9 +91,9 @@ fn is_alone(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, ow
 
 /// Whether no cluster belongs to two of the files, folders and the volume itself.
 #[inline(never)]
-pub(crate) fn uncrossed(io: &mut impl SectorIo, layout: &Layout, marks: &mut Marks<'_>, tables: &mut TablePages) -> Result<(), CardFault> {
+pub(crate) fn uncrossed(io: &mut impl SectorIo, layout: &Layout, marks: &mut Marks<'_>, tables: &mut TablePages, folders: &mut OpenFolders) -> Result<(), CardFault> {
     let bitmap = bitmap_of(io, layout)?;
-    let single = owners(io, layout, bitmap, tables, |card, _, extent| card.all(extent, |_, cluster| Ok(valid(layout, cluster) && marks.set(cluster))))?;
+    let single = owners(io, layout, bitmap, tables, folders, |card, _, extent| card.all(extent, |_, cluster| Ok(valid(layout, cluster) && marks.set(cluster))))?;
     if single { Ok(()) } else { Err(CardFault::Damaged) }
 }
 

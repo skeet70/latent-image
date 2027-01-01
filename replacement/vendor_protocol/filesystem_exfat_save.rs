@@ -412,6 +412,12 @@ const TABLE: usize = 2;
 #[derive(Clone, Copy)]
 struct Place { cluster: Cluster, entry: u32, left: u64, chained: bool }
 
+/// The folders that [`owners`] is in. Too large for Task 28's stack.
+pub(crate) struct OpenFolders([Place; DEPTH]);
+impl OpenFolders {
+    pub(crate) const fn new() -> Self { Self([Place { cluster: Cluster(0), entry: 0, left: 0, chained: false }; DEPTH]) }
+}
+
 pub(crate) struct Checked<'a, I> { io: &'a mut I, layout: &'a Layout, bitmap: ExfatAllocation, pages: &'a mut TablePages, held: [Option<Sector>; 3], bits: Option<(u32, Sector)> }
 impl<I: SectorIo> Checked<'_, I> {
     fn after(&mut self, cluster: Cluster) -> Result<Option<Cluster>, CatalogError> {
@@ -478,13 +484,13 @@ pub(crate) enum Owner {
 /// Whether the bitmap calls every cluster in use that a file, a folder or the volume itself owns. A bitmap sector torn by a
 /// supply cut fails here, and nothing else on the card tells of it.
 #[inline(never)]
-pub(crate) fn check(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages) -> Result<bool, CatalogError> {
-    owners(io, layout, bitmap, pages, |card, _, extent| card.all(extent, |card, cluster| card.used(cluster)))
+pub(crate) fn check(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages, open: &mut OpenFolders) -> Result<bool, CatalogError> {
+    owners(io, layout, bitmap, pages, open, |card, _, extent| card.all(extent, |card, cluster| card.used(cluster)))
 }
 
 /// Whether everything on the card that owns clusters passes. An entry set without its checksum counts as well.
 #[inline(always)]
-pub(crate) fn owners<I: SectorIo>(io: &mut I, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages, mut passes: impl FnMut(&mut Checked<'_, I>, Owner, Extent) -> Result<bool, CatalogError>) -> Result<bool, CatalogError> {
+pub(crate) fn owners<I: SectorIo>(io: &mut I, layout: &Layout, bitmap: ExfatAllocation, pages: &mut TablePages, OpenFolders(open): &mut OpenFolders, mut passes: impl FnMut(&mut Checked<'_, I>, Owner, Extent) -> Result<bool, CatalogError>) -> Result<bool, CatalogError> {
     let mut card = Checked { io, layout, bitmap, pages, held: [None; 3], bits: None };
     let cluster_bytes = u64::from(layout.cluster_sectors) * SECTOR as u64;
     // The root's length is its chain's.
@@ -495,7 +501,7 @@ pub(crate) fn owners<I: SectorIo>(io: &mut I, layout: &Layout, bitmap: ExfatAllo
         if root.bytes / cluster_bytes > u64::from(layout.clusters) { return Err(CatalogError::CorruptChain); }
     }
     if !passes(&mut card, Owner::Volume, root)? { return Ok(false); }
-    let mut open = [Place { cluster: layout.root, entry: 0, left: root.bytes / ENTRY as u64, chained: true }; DEPTH];
+    open[0] = Place { cluster: layout.root, entry: 0, left: root.bytes / ENTRY as u64, chained: true };
     let mut depth = 1;
     while depth != 0 {
         let Some((entry, at)) = card.next(&mut open[depth - 1])? else { depth -= 1; continue };

@@ -3,7 +3,7 @@
 //! has. Until then every cluster it took is free on the card.
 
 use crate::filesystem_catalog::{cluster_sector, next_cluster, Catalog, CatalogError, Drive, EntryLocation, EntryName, FatTimestamp, MediaPath, NameSearch, CLIPS, EXFAT};
-use crate::filesystem_exfat_save::{bitmap_of, bitmap_sector, bitmap_sectors, check, holds_links, room, set, table_sectors, Extent, Folder, FreeBits, Room, Run, Times, Use, SET};
+use crate::filesystem_exfat_save::{bitmap_of, bitmap_sector, bitmap_sectors, check, holds_links, room, OpenFolders, set, table_sectors, Extent, Folder, FreeBits, Room, Run, Times, Use, SET};
 use crate::filesystem_file_cpu::{ExfatAllocation, FileError};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_permit::{forget_free_count, Card, Cause, Compared, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
@@ -144,6 +144,7 @@ pub struct PictureWriter {
     wanted: EntryName,
     search: NameSearch,
     pages: TablePages,
+    folders: OpenFolders,
     runs: [Run; MAX_RUNS],
     /// The picture's last `size % SECTOR` bytes.
     tail: Page,
@@ -155,7 +156,7 @@ impl Default for PictureWriter { fn default() -> Self { Self::new() } }
 impl PictureWriter {
     pub const fn new() -> Self {
         Self {
-            open: None, checked: None, looked: Looked { name: [0; 11], last: None, exfat: None, found: None }, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
+            open: None, checked: None, looked: Looked { name: [0; 11], last: None, exfat: None, found: None }, taken: 0, folder: MediaPath::root(Drive::A), dcim: MediaPath::root(Drive::A), wanted: EntryName::EMPTY, search: NameSearch::new(), pages: TablePages::new(), folders: OpenFolders::new(), runs: [Run { first: Cluster(0), count: 0 }; MAX_RUNS],
             tail: [0; SECTOR], compared: Compared::new(), batch: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; BATCH],
         }
     }
@@ -457,7 +458,7 @@ impl PictureWriter {
     /// Once for each card that is put in.
     fn check_bitmap(&mut self, card: &mut impl Card, layout: &Layout, insertions: Insertions, bitmap: ExfatAllocation) -> Result<(), SaveError> {
         if self.checked == Some(insertions) { return Ok(()); }
-        if !check(card, layout, bitmap, &mut self.pages).map_err(|error| catalog_error(card, insertions, error))? { return Err(SaveError::NeedsCheck); }
+        if !check(card, layout, bitmap, &mut self.pages, &mut self.folders).map_err(|error| catalog_error(card, insertions, error))? { return Err(SaveError::NeedsCheck); }
         self.checked = Some(insertions);
         Ok(())
     }
