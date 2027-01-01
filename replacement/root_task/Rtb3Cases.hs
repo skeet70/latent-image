@@ -30,10 +30,12 @@ spin = 0xeafffffe
 traceBase :: Word32
 traceBase = 0x40802000
 
+data TimerCut = ConstantTimer | CountResetAfterFirstReservation
+
 data Case = Case
   { caseName :: String, overrides :: [(Word32, [Word32])], traceEnabled :: Word32
   , initialCount :: Word32, published :: Int, completed :: Int, expectedStop :: R.Stop
-  , markers :: [(Int, R.Outcome)], expectedStatus :: N.RunnerStatus
+  , markers :: [(Int, R.Outcome)], expectedStatus :: N.RunnerStatus, timerCut :: TimerCut
   }
 
 written :: Word32 -> R.Outcome
@@ -41,7 +43,7 @@ written slot = R.MarkerWritten 12345 slot 0
 
 normal :: Case
 normal = Case "later-written" [] 1 0 120 120 R.CleanupReturned
-  [(3, written (traceBase + 0x24)), (119, written (traceBase + 0x30))] N.Returned
+  [(3, written (traceBase + 0x24)), (119, written (traceBase + 0x30))] N.Returned ConstantTimer
 
 cases :: [Case]
 cases =
@@ -50,20 +52,23 @@ cases =
            , completed = 119, expectedStop = R.CleanupIntent, expectedStatus = N.InstructionBudget }
   , normal { caseName = "resource-ignored-nonzero", overrides = [(resourceEntry, [0xe3e00004, handback])] }
   , Case "init-a-refused" [(initA, [0xe3e00006, handback])] 1 0 108 108 R.InitARefused
-      [(3, written (traceBase + 0x24))] N.InstructionBudget
+      [(3, written (traceBase + 0x24))] N.InstructionBudget ConstantTimer
   , Case "init-b-refused" [(initB, [0xe3e00006, handback])] 1 0 109 109 R.InitBRefused
-      [(3, written (traceBase + 0x24))] N.InstructionBudget
+      [(3, written (traceBase + 0x24))] N.InstructionBudget ConstantTimer
   , Case "alternate" [(modeEntry, [0xe3a00000, handback])] 1 0 120 120 R.AlternateHalt
-      [(3, written (traceBase + 0x24))] N.InstructionBudget
+      [(3, written (traceBase + 0x24))] N.InstructionBudget ConstantTimer
   , Case "alternate-config-writes" [(modeEntry, [0xe3a00000, handback]), (queryEntry, [0xe3a00001, handback])]
-      1 0 124 124 R.AlternateHalt [(3, written (traceBase + 0x24))] N.InstructionBudget
-  , Case "platform-intent-only" [(platform, [spin])] 1 0 1 0 R.Running [] N.InstructionBudget
+      1 0 124 124 R.AlternateHalt [(3, written (traceBase + 0x24))] N.InstructionBudget ConstantTimer
+  , Case "platform-intent-only" [(platform, [spin])] 1 0 1 0 R.Running [] N.InstructionBudget ConstantTimer
   , normal { caseName = "marker-disabled", traceEnabled = 0
            , markers = [(3, R.MarkerDisabled 0), (119, R.MarkerDisabled 0)] }
   , normal { caseName = "marker-full", initialCount = 0x1540
            , markers = [(3, R.MarkerFull 0x1540), (119, R.MarkerFull 0x1540)] }
   , normal { caseName = "marker-last-slot", initialCount = 0x153f
            , markers = [(3, written (traceBase + 0x24 + 12 * 0x153f)), (119, R.MarkerFull 0x1540)] }
+  , normal { caseName = "count-reset-after-reservation", timerCut = CountResetAfterFirstReservation
+           , markers = [(3, R.MarkerWritten 0 (traceBase + 0x24) 0)
+                       , (119, R.MarkerWritten 1 (traceBase + 0x24) 0)] }
   ]
 
 addr :: Word32 -> N.GuestAddress
@@ -91,8 +96,10 @@ expectedSlots selected = foldl' writeSlot (B.replicate (0x10000 - 0x24) 0) (mark
     writeSlot slots _ = slots
 
 expectedCount :: Case -> Word32
-expectedCount selected = initialCount selected
-  + fromIntegral (length [() | (_, R.MarkerWritten _ _ _) <- markers selected])
+expectedCount selected = case timerCut selected of
+  ConstantTimer -> initialCount selected
+    + fromIntegral (length [() | (_, R.MarkerWritten _ _ _) <- markers selected])
+  CountResetAfterFirstReservation -> 1
 
 stubWords :: Word32 -> [Word32]
 stubWords pc
@@ -132,7 +139,7 @@ spec boot selected = CaseSpec
       , ram "trace-prefix" traceBase ReadWrite (B.replicate 0x20 0)
       , ram "trace-count" (traceBase + 0x20) ReadWrite (U.putWord32 (initialCount selected))
       , ram "trace-slots" (traceBase + 0x24) ReadWrite (B.replicate (0x10000 - 0x24) 0)
-      , ram "timer-count" 0xfff91000 ReadOnly (U.putWord32 12345)
+      , timerRegion
       , ram "core0-tick" 0x400c0800 ReadOnly (U.putWord32 0)
       , ram "stack" (stackTop - 1024) ReadWrite (B.replicate 1024 0xa5)
       , ram "registration-token" 0x96ca4c ReadWrite (U.putWord32 0x12561000)
@@ -156,6 +163,11 @@ spec boot selected = CaseSpec
     entry = 0x00aca420
     sentinel = 0x32000000
     preserved = [(reg, 0x12340000 + fromIntegral (fromEnum reg)) | reg <- [N.R4 .. N.R11]]
+    timerRegion = case timerCut selected of
+      ConstantTimer -> ram "timer-count" 0xfff91000 ReadOnly (U.putWord32 12345)
+      CountResetAfterFirstReservation ->
+        withCountingTimer 1 12346 [TimerStore 1 (addr (traceBase + 0x20)) 0]
+          (ram "timer-count" 0xfff91000 ReadOnly (U.putWord32 12345))
     slice :: Word32 -> Int -> B.ByteString
     slice address size = B.take size (B.drop (fromIntegral address) boot)
 
