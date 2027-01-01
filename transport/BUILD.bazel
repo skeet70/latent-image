@@ -261,6 +261,7 @@ haskell_binary(
     deps = [
         ":big45-stock-core",
         "//host:base",
+        "//host:directory",
     ],
 )
 

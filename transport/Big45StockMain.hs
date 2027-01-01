@@ -1,7 +1,9 @@
 module Main where
 
 import Control.Exception (SomeException, catch, displayException)
+import Control.Monad (unless)
 import FujiAF.Big45Stock (EpochSeconds(..), Mode(..), productionPaths, runStock)
+import System.Directory (canonicalizePath)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
@@ -36,6 +38,10 @@ badArgs = hPutStrLn stderr usage >> exitFailure
 execute :: FilePath -> FilePath -> Mode -> FilePath -> IO ()
 execute root offline mode result = do
   runResult <- lookupEnv "XM1_RUN_RESULT"
-  if runResult == Just result
-    then runStock (productionPaths root offline result) mode
-    else hPutStrLn stderr "big45-stock: RESULT must equal XM1_RUN_RESULT" >> exitFailure
+  unless (runResult == Just result) $
+    hPutStrLn stderr "big45-stock: RESULT must equal XM1_RUN_RESULT" >> exitFailure
+  actualRoot <- canonicalizePath root
+  validatorRoot <- canonicalizePath "/var/home/murph/Code/latent-image"
+  unless (actualRoot == validatorRoot) $
+    hPutStrLn stderr "big45-stock: inherited validators require the main checkout" >> exitFailure
+  runStock (productionPaths root offline result) mode

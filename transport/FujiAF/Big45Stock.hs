@@ -21,10 +21,12 @@ import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listD
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>), isAbsolute)
 import System.IO (IOMode(..), hFlush, stdout, withBinaryFile, withFile)
-import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.Files (deviceID, fileID, fileMode, getFileStatus)
+import System.Posix.Types (DeviceID, FileID)
 import System.Process (CreateProcess(..), StdStream(..), createProcess, proc, waitForProcess)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
+import Text.Read (readMaybe)
 
 newtype EpochSeconds = EpochSeconds Integer
   deriving (Eq, Show)
@@ -40,12 +42,27 @@ data StockPaths = StockPaths
   , usbTree :: FilePath
   , usbPort :: FilePath
   , portWaitNanoseconds :: Word64
+  , monotonicNanos :: IO Word64
   , resultDirectory :: FilePath
   , inputPins :: [Pin]
+  }
+
+data PreInputs = PreInputs
+  { receiptPath :: FilePath
+  , receiptDigest :: ReceiptDigest
+  , preArchive :: FilePath
   } deriving (Eq, Show)
 
+data ReadyMode = ReadyPre EpochSeconds | ReadyPost EpochSeconds FilePath (Maybe FilePath) PreInputs
+  deriving (Eq, Show)
+
+newtype UsbBus = UsbBus Integer deriving (Eq, Show)
+newtype UsbDevice = UsbDevice Integer deriving (Eq, Show)
+data CameraAttachment = CameraAttachment FileID DeviceID UsbBus UsbDevice
+  deriving (Eq, Show)
+
 productionPaths :: FilePath -> FilePath -> FilePath -> StockPaths
-productionPaths root offline result = StockPaths root offline "/sys/bus/usb/devices" "5-2" (20 * 1000000000) result pins
+productionPaths root offline result = StockPaths root offline "/sys/bus/usb/devices" "5-2" (20 * 1000000000) getMonotonicTimeNSec result pins
   where
     scratch = root </> "private-data/scratch"
     bundle = scratch </> "KD1Compose/inputs/kd1-acfd51da"
@@ -85,7 +102,7 @@ sha256File path = withBinaryFile path ReadMode (go SHA.init)
 require :: Bool -> String -> IO ()
 require condition message = unless condition (throwIO (userError message))
 
-checkInputs :: StockPaths -> Mode -> IO ()
+checkInputs :: StockPaths -> Mode -> IO ReadyMode
 checkInputs paths mode = do
   require (all isAbsolute [workspace paths, offlineChecker paths, resultDirectory paths, usbTree paths]) "BIG45 stock paths must be absolute"
   present <- doesDirectoryExist (resultDirectory paths)
@@ -100,16 +117,28 @@ checkInputs paths mode = do
     modeBits <- (.&. 0o777) . fileMode <$> getFileStatus path
     require (modeBits == 0o600 || modeBits == 0o400) ("BIG45 stock plan mode is not private: " ++ path)
   case mode of
-    Pre _ -> pure ()
-    Post _ before image -> do
+    Pre on -> pure (ReadyPre on)
+    Post on before image -> do
       require (isAbsolute before) "BIG45 precheck directory must be absolute"
-      forM_ ["stock-pre-receipt.json", "log-map", "archive-path.txt", "settings"] $ \name -> do
-        exists <- doesPathExist (before </> name)
-        require exists ("BIG45 precheck input missing: " ++ name)
+      forM_ ["stock-pre-receipt.json", "archive-path.txt"] $ \name -> do
+        exists <- doesFileExist (before </> name)
+        require exists ("BIG45 precheck file missing: " ++ name)
+      forM_ ["log-map", "settings"] $ \name -> do
+        exists <- doesDirectoryExist (before </> name)
+        require exists ("BIG45 precheck directory missing: " ++ name)
       forM_ image $ \path -> do
         require (isAbsolute path) "BIG45 image read directory must be absolute"
         exists <- doesDirectoryExist path
         require exists "BIG45 image read directory does not exist"
+      let receipt = before </> "stock-pre-receipt.json"
+      digest <- ReceiptDigest . T.pack <$> sha256File receipt
+      archive <- trim <$> readFile (before </> "archive-path.txt")
+      require (isAbsolute archive) "BIG45 precheck archive path must be absolute"
+      exists <- doesDirectoryExist archive
+      require exists "BIG45 precheck archive directory does not exist"
+      pure (ReadyPost on before image (PreInputs receipt digest archive))
+  where
+    trim = dropWhileEnd isSpace . dropWhile isSpace
 
 isCamera :: FilePath -> IO Bool
 isCamera node = do
@@ -121,26 +150,50 @@ isCamera node = do
     pure (v == "04cb" && p == "ff80")
   where trim = dropWhileEnd isSpace . dropWhile isSpace
 
-waitForCamera :: StockPaths -> IO ()
-waitForCamera paths = do
+serviceCameras :: StockPaths -> IO [FilePath]
+serviceCameras paths = do
+  nodes <- listDirectory (usbTree paths)
+  filterM (isCamera . (usbTree paths </>)) nodes
+
+captureAttachment :: StockPaths -> IO CameraAttachment
+captureAttachment paths = do
+  found <- serviceCameras paths
+  require (found == [usbPort paths]) "BIG45 stock service camera is not alone at the selected port"
   let port = usbTree paths </> usbPort paths
-  already <- isCamera port
-  require (not already) "BIG45 stock camera was attached before arming"
+      numeric name = do
+        contents <- readFile (port </> name)
+        case readMaybe contents of
+          Just n | n > (0 :: Integer) -> pure n
+          _ -> throwIO (userError ("BIG45 stock invalid USB " ++ name))
+  status <- getFileStatus port
+  bus <- UsbBus <$> numeric "busnum"
+  device <- UsbDevice <$> numeric "devnum"
+  pure (CameraAttachment (fileID status) (deviceID status) bus device)
+
+waitForCamera :: StockPaths -> IO CameraAttachment
+waitForCamera paths = do
+  preattached <- serviceCameras paths
+  require (null preattached) "BIG45 stock camera was attached before arming"
   putStrLn "READY BIG45 stock read" >> hFlush stdout
-  start <- getMonotonicTimeNSec
-  let loop = do
-        attached <- isCamera port
+  start <- monotonicNanos paths
+  let beforeDeadline = do
+        now <- monotonicNanos paths
+        require (now - start < portWaitNanoseconds paths) "BIG45 stock no service port within 20 seconds"
+      loop = do
+        attached <- isCamera (usbTree paths </> usbPort paths)
+        beforeDeadline
         if attached then do
-          nodes <- listDirectory (usbTree paths)
-          cameras <- length <$> filterM (isCamera . (usbTree paths </>)) nodes
-          require (cameras == 1) "BIG45 stock found multiple service cameras"
-          putStrLn "PORT_ATTACHED"
-        else do
-          now <- getMonotonicTimeNSec
-          require (now - start < portWaitNanoseconds paths) "BIG45 stock no service port within 20 seconds"
-          threadDelay 50000
-          loop
+          identity <- captureAttachment paths
+          beforeDeadline
+          putStrLn "PORT_ATTACHED" >> hFlush stdout
+          pure identity
+        else threadDelay 50000 >> loop
   loop
+
+requireAttachment :: StockPaths -> CameraAttachment -> IO ()
+requireAttachment paths admitted = do
+  current <- captureAttachment paths
+  require (current == admitted) "BIG45 stock service camera attachment changed"
 
 runLogged :: FilePath -> [String] -> FilePath -> IO ()
 runLogged executable args logPath = do
@@ -179,7 +232,7 @@ instance Aeson.FromJSON Restoration where
 
 runStock :: StockPaths -> Mode -> IO ()
 runStock paths mode = do
-  checkInputs paths mode
+  ready <- checkInputs paths mode
   let scratch = workspace paths </> "private-data/scratch"
       bundle = scratch </> "KD1Compose/inputs/kd1-acfd51da"
       settings = scratch </> "APP1Stage/inputs/app1b-stock-reads"
@@ -191,36 +244,36 @@ runStock paths mode = do
       camera = big3 </> "read-tool/camera-61caa149"
       result = resultDirectory paths
       output name = result </> name
-      readRam name plan = runLogged camera ["read-ram", plan, output name] (output (name ++ ".log"))
       script name path args = runLogged "bash" (path:args) (output name)
-  let EpochSeconds on = case mode of Pre epoch -> epoch; Post epoch _ _ -> epoch
+  let EpochSeconds on = case ready of ReadyPre epoch -> epoch; ReadyPost epoch _ _ _ -> epoch
   now <- floor <$> getPOSIXTime
   require (on < now && now - on < 3600) "BIG45 stock ON time is outside the one-hour window"
-  waitForCamera paths
+  admitted <- waitForCamera paths
+  let readRam name plan = do
+        requireAttachment paths admitted
+        runLogged camera ["read-ram", plan, output name] (output (name ++ ".log"))
+        requireAttachment paths admitted
   readRam "g1" g1
   writeFile (output "archive-path.txt") (output "g1" ++ "\n")
   readRam "preread" (bundle </> "preread-plan.json")
   readRam "log-map" (bundle </> "log-map-plan.json")
-  case mode of
-    Pre _ -> do
+  case ready of
+    ReadyPre _ -> do
       runLogged (offlineChecker paths) ["check-body-b-stock-pre", g1, manifest, output "g1"] (output "stock-pre-receipt.json")
-      script "conditions.txt" (bundle </> "session-conditions") ["check", bundle </> "conditions.json", output "preread"]
-      script "log-map.txt" (bundle </> "session-conditions") ["log-map", "show", output "log-map"]
-    Post _ before _ -> do
-      let receipt = before </> "stock-pre-receipt.json"
-      digest <- ReceiptDigest . T.pack <$> sha256File receipt
-      preArchive <- trim <$> readFile (before </> "archive-path.txt")
-      require (isAbsolute preArchive) "BIG45 precheck archive path must be absolute"
-      runLogged (offlineChecker paths) ["check-body-b-stock-restoration", g1, manifest, receipt, T.unpack (case digest of ReceiptDigest d -> d), preArchive, output "g1"] (output "restoration.json")
+      runLogged (bundle </> "session-conditions") ["check", bundle </> "conditions.json", output "preread"] (output "conditions.txt")
+      runLogged (bundle </> "session-conditions") ["log-map", "show", output "log-map"] (output "log-map.txt")
+    ReadyPost _ before _ inputs -> do
+      let ReceiptDigest digest = receiptDigest inputs
+      runLogged (offlineChecker paths) ["check-body-b-stock-restoration", g1, manifest, receiptPath inputs, T.unpack digest, preArchive inputs, output "g1"] (output "restoration.json")
       restorationBytes <- B.readFile (output "restoration.json")
       restoration <- either (throwIO . userError) pure (Aeson.eitherDecodeStrict' restorationBytes)
-      require (restorationScope restoration == RestorationByteMatch && precheckDigest restoration == digest) "BIG45 stock restoration receipt mismatch"
-      script "conditions.txt" (bundle </> "session-conditions") ["check", bundle </> "conditions.json", output "preread"]
-      script "log-map.txt" (bundle </> "session-conditions") ["log-map", "compare", before </> "log-map", output "log-map"]
+      require (restorationScope restoration == RestorationByteMatch && precheckDigest restoration == receiptDigest inputs) "BIG45 stock restoration receipt mismatch"
+      runLogged (bundle </> "session-conditions") ["check", bundle </> "conditions.json", output "preread"] (output "conditions.txt")
+      runLogged (bundle </> "session-conditions") ["log-map", "compare", before </> "log-map", output "log-map"] (output "log-map.txt")
   readRam "settings" (settings </> "settings-plan.json")
-  case mode of
-    Pre _ -> pure ()
-    Post _ before image -> case image of
+  case ready of
+    ReadyPre _ -> pure ()
+    ReadyPost _ before image _ -> case image of
       Just imageRead -> script "settings.txt" (big3 </> "settings-check.sh") [big3 </> "settings-menu-q.txt", imageRead, before </> "settings", output "settings"]
       Nothing -> script "settings.txt" (big3 </> "settings-check.sh") ["/dev/null", output "settings", before </> "settings", before </> "settings"]
   readRam "r0" (big1 </> "r0-stock-plan.json")
@@ -230,5 +283,3 @@ runStock paths mode = do
   script "tick.txt" (big2 </> "tick-check.sh") [output "tick", show on, show (end :: Integer)]
   readFile (output "tick.txt") >>= putStr
   putStrLn "ALL BIG45 STOCK READS DONE"
-  where
-    trim = dropWhileEnd isSpace . dropWhile isSpace
