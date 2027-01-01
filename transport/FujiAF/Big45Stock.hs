@@ -88,7 +88,7 @@ productionPaths root offline result =
     (do
       actual <- sha256File boundReaderPath
       require (ExpectedDigest actual == boundReaderDigest) "BIG45 bound reader digest differs from the reviewed host input"
-      throwIO (userError "BIG45 held: Linux usbdev_open can autoresume a replacement before opened-FD identity proof"))
+      throwIO (userError "BIG45 held: kernel usbdev_open can autoresume a replacement; terminal closure remains unqualified"))
     (ReaderExecutable boundReaderPath)
   where
     selectedPort = "5-2"
