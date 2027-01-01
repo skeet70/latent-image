@@ -1,11 +1,11 @@
 use input::{Key, Tick};
 
-/// Two seconds, stock's time where its setting is 0.
 pub const HOLD_TICKS: u32 = 200;
+pub(crate) const MENU_HOLD_TICKS: u32 = 200;
 
 /// Keys whose hold is something else than their press. They act on release.
 pub(crate) const fn has_hold(key: Key) -> bool {
-    matches!(key, Key::MenuOk | Key::DispBack | Key::Q | Key::Fn)
+    matches!(key, Key::DispBack | Key::Q | Key::Fn)
 }
 
 /// The key with a hold that went down last.

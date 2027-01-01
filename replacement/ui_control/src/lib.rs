@@ -11,7 +11,7 @@ pub use hold::HOLD_TICKS;
 pub use playback::{PlaybackControls, PlayerCommand, Toward};
 pub use shutter::{ShutterCommands, ShutterPath, ShutterRelay};
 
-use hold::{has_hold, Holding};
+use hold::{has_hold, Holding, MENU_HOLD_TICKS};
 use input::{Dial, Direction, InputEvent, InputKind, Key, KeyChange, KeySet, ModePosition, Snapshot, Tick};
 use settings_table::{PropertyId, StoredCode};
 use ui_screens::{Bank, BankAction, BankSlot, ClockField, DateTime, Group, Line, LiveMarks, MenuFocus, Row, Store, ControlFocus, Editor, Effect, ExcludedPosition, Exposure, FocusArea, FocusMode, OpenTile, Settings, Shooting, Tile, WhiteBalance, ColorShift, Shifted, FocalLength, LensLength, EntryName, NamePlace};
@@ -93,6 +93,7 @@ pub struct Controller {
     group_left_on: Group,
     marks: LiveMarks,
     holding: Holding,
+    menu_down: Option<Tick>,
     /// Down since before the interface could see them; they do nothing until released.
     stale: KeySet,
 }
@@ -143,6 +144,7 @@ impl Controller {
             group_left_on: Group::Exposure,
             marks,
             holding: Holding::Nothing,
+            menu_down: None,
             stale: snapshot.keys,
         }
     }
@@ -180,16 +182,12 @@ impl Controller {
     pub fn poll(&mut self, now: Tick) -> Option<Command> {
         match self.holding.expired(now) {
             Some(Key::Q) => Some(Command::ToggleSunlight),
-            Some(Key::MenuOk) => {
-                self.leave();
-                Some(Command::OpenMenu)
-            }
             _ => None,
         }
     }
 
     /// `snapshot` is read after lost events only.
-    pub fn handle(&mut self, event: InputEvent, camera: &Camera, snapshot: impl FnOnce() -> Snapshot) -> Option<Command> {
+    pub fn handle(&mut self, event: InputEvent, camera: Option<&Camera>, snapshot: impl FnOnce() -> Snapshot) -> Option<Command> {
         let shoots = self.shoots();
         match event.kind {
             InputKind::Shutter(shutter) => {
@@ -202,6 +200,7 @@ impl Controller {
                 let snapshot = snapshot();
                 self.stale = snapshot.keys;
                 self.holding = Holding::Nothing;
+                self.menu_down = None;
                 self.mode = snapshot.mode.or(self.mode);
                 self.leave();
                 None
@@ -215,16 +214,56 @@ impl Controller {
                 None
             }
             InputKind::Flash(_) => None,
-            InputKind::Turn { dial, direction, steps } if shoots => self.turn(dial, signed(direction, steps.get()), camera),
+            InputKind::Turn { dial, direction, steps } if shoots => self.turn(dial, signed(direction, steps.get()), camera?),
             InputKind::Turn { .. } => None,
-            InputKind::Key(key, change) => match self.acts(key, change, event.at) {
-                Some(change) if shoots => match self.place {
-                    Place::Menu(focus) if key != Key::Play => self.menu_key(focus, key, camera),
-                    _ => self.key(key, change, camera),
-                },
-                Some(KeyChange::Pressed) if key == Key::Play => Some(Command::OpenPlayback),
-                _ => None,
-            },
+            InputKind::Key(Key::MenuOk, change) => self.menu_edge(change, event.at, camera),
+            InputKind::Key(key, change) => {
+                let change = self.acts(key, change, event.at)?;
+                match (shoots, self.place) {
+                    (true, Place::Menu(focus)) if key != Key::Play => self.menu_key(focus, key, camera?),
+                    (true, _) => self.key(key, change, camera?),
+                    (false, _) if key == Key::Play && change == KeyChange::Pressed => Some(Command::OpenPlayback),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn menu_edge(&mut self, change: KeyChange, at: Tick, camera: Option<&Camera>) -> Option<Command> {
+        if self.stale.contains(Key::MenuOk) {
+            if change == KeyChange::Released {
+                self.stale = self.stale.without(Key::MenuOk);
+            }
+            return None;
+        }
+        let down = match change {
+            KeyChange::Pressed => {
+                self.menu_down.get_or_insert(at);
+                return None;
+            }
+            KeyChange::Repeated => return None,
+            KeyChange::Released => self.menu_down.take()?,
+        };
+        if !self.shoots() {
+            return None;
+        }
+        // The interface may run after both edges have arrived.
+        let held = at.since(down);
+        if held >= 1 << 31 {
+            return None;
+        }
+        if held >= MENU_HOLD_TICKS {
+            self.leave();
+            return Some(Command::OpenMenu);
+        }
+        match self.place {
+            Place::LiveView if camera.is_some_and(|camera| camera.magnified) => Some(Command::Magnify),
+            Place::LiveView => {
+                self.place = Place::Menu(MenuFocus::Group(self.group_left_on));
+                None
+            }
+            Place::Menu(focus) => self.menu_key(focus, Key::MenuOk, camera?),
+            _ => self.key(Key::MenuOk, KeyChange::Pressed, camera?),
         }
     }
 
@@ -379,7 +418,6 @@ impl Controller {
             Place::LiveView if !repeated && camera.magnified => return Some(Command::Magnify),
             Place::LiveView if !repeated => match key {
                 Key::Q => self.focus(match settings.shooting { Shooting::Custom { .. } => Tile::Bank, _ => self.left_on.tile() }),
-                Key::MenuOk => self.place = Place::Menu(MenuFocus::Group(self.group_left_on)),
                 Key::Up => self.place = Place::FocusArea(camera.focus_area),
                 Key::Right => self.open(settings, Tile::WhiteBalance),
                 Key::Down => self.open(settings, Tile::Drive),

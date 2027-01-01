@@ -62,7 +62,7 @@ impl Bench {
             _ => [None, None],
         };
         let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, magnified: self.magnified, clock: self.clock, bank: Some(bank()), store: Store::Kept, stored: &|_| self.stored };
-        let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
+        let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, Some(&camera), || self.snapshot);
         Outcome { shutter, command }
     }
     fn press(&mut self, key: Key) -> Option<Command> {
@@ -297,21 +297,34 @@ fn a_push_of_the_sub_dial_magnifies_in_manual_focus_only_and_any_key_ends_it() {
 }
 
 #[test]
-fn holding_menu_opens_stocks_menu() {
+fn releasing_menu_after_two_seconds_opens_stocks_menu_once() {
     let mut bench = Bench::at_a();
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
-    bench.now += HOLD_TICKS;
-    assert_eq!(bench.controller.poll(Tick(bench.now)), Some(Command::OpenMenu));
-    assert_eq!(bench.view(), View::LiveView);
+    bench.now += 200;
+    assert_eq!(bench.controller.poll(Tick(bench.now)), None);
+    assert_eq!(bench.send(InputKind::Key(Key::MenuOk, KeyChange::Released)).command, Some(Command::OpenMenu));
     assert_eq!(bench.send(InputKind::Key(Key::MenuOk, KeyChange::Released)).command, None);
     assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
+fn a_short_menu_press_stays_short_if_settings_or_the_release_arrive_late() {
+    for duration in [0, 199] {
+        let mut bench = Bench::at_a();
+        let down = InputEvent { at: Tick(bench.now), kind: InputKind::Key(Key::MenuOk, KeyChange::Pressed) };
+        bench.controller.handle(down, None, || bench.snapshot);
+        assert_eq!(bench.controller.poll(Tick(bench.now + 250)), None);
+        bench.now += duration;
+        assert_eq!(bench.send(InputKind::Key(Key::MenuOk, KeyChange::Released)).command, None);
+        assert!(matches!(bench.view(), View::Menu(MenuFocus::Group(_))));
+    }
 }
 
 #[test]
 fn a_late_release_event_is_still_a_hold() {
     let mut bench = Bench::at_a();
     bench.press(Key::Q);
-    for key in [Key::DispBack, Key::MenuOk, Key::Q] {
+    for key in [Key::DispBack, Key::Q] {
         let before = bench.view();
         bench.send(InputKind::Key(key, KeyChange::Pressed));
         bench.now += HOLD_TICKS;

@@ -358,16 +358,31 @@ impl Session {
                 _ => {}
             }
         }
-        let Some(settings) = self.settings(body) else { return };
-        let store = self.store(body, event.at);
+        let settings = self.settings(body);
+        let get = |property| body.property(property);
+        let camera = settings.as_ref().map(|settings| Camera {
+            settings,
+            focus_area: focus_area(body),
+            magnified: body.stock_screen() == StockScreen::Magnified,
+            clock: body.clock(),
+            bank: body.bank(),
+            store: self.store(body, event.at),
+            stored: &get,
+        });
         let Some(controller) = &mut self.controller else { return };
-        let camera = Camera { settings: &settings, focus_area: focus_area(body), magnified: body.stock_screen() == StockScreen::Magnified, clock: body.clock(), bank: body.bank(), store, stored: &|property| body.property(property) };
-        let command = controller.handle(event, &camera, || snapshot(body.mode()));
-        if let Some(command) = command {
-            if command == Command::KeepSettings {
-                self.keep_asked = Some(event.at);
+        let command = controller.handle(event, camera.as_ref(), || snapshot(body.mode()));
+        match command {
+            Some(Command::OpenMenu) => body.request(Request::OpenMenu),
+            Some(Command::OpenPlayback) => body.request(Request::OpenPlayback),
+            Some(command) => {
+                if command == Command::KeepSettings {
+                    self.keep_asked = Some(event.at);
+                }
+                if let Some(settings) = settings {
+                    perform(body, &settings, command, &mut self.measurement);
+                }
             }
-            perform(body, &settings, command, &mut self.measurement);
+            None => {}
         }
     }
 

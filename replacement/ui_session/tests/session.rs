@@ -794,7 +794,8 @@ fn the_self_timer_is_shown_and_stock_has_every_control_while_it_runs() {
 fn holding_menu_gives_stock_the_display_until_its_menu_closes() {
     let mut bench = Bench::new(ModePosition::Program);
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
-    bench.now.0 += ui_control::HOLD_TICKS;
+    bench.now.0 += 200;
+    bench.send(InputKind::Key(Key::MenuOk, KeyChange::Released));
     bench.settle();
     assert_eq!(bench.camera.screens, Screens::default());
     bench.camera.properties.insert(WHITE_BALANCE, StoredCode(1));
