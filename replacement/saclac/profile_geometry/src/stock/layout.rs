@@ -64,6 +64,27 @@ pub mod geometry {
     pub const RESET_ZERO_WORDS: [Location; 2] = [at(GeometryService, 0xcc), at(GeometryService, 0xd4)];
     pub const RESET_ZERO_HALVES: [Location; 2] = [at(GeometryService, 0xd0), at(GeometryService, 0xd2)];
     pub const LIMIT: Location = at(GeometryService, 0x8);
+    pub const LEVEL_GRID: Location = at(GeometryService, 0x4);
+    pub const SOURCE: Location = at(GeometryService, 0xc);
+    /// What the running search was asked.
+    pub const ASKED_RECORD_KIND: Location = at(GeometryService, 0x10);
+    pub const ASKED_PLAIN_STILL: Location = at(GeometryService, 0x14);
+    pub const PERCENT: Location = at(GeometryService, 0x18);
+    pub const ASKED_BUFFER: Location = at(GeometryService, 0x1c);
+    pub const ASKED_SIZE: [Location; 2] = [at(GeometryService, 0x20), at(GeometryService, 0x24)];
+    pub const SEARCHED_PROFILE: Location = at(GeometryService, 0x28);
+    pub const ASKED_PROFILE: Location = at(GeometryService, 0x34);
+    pub const COMPLETION: Location = at(GeometryService, 0x40);
+    pub const CANCELLED: Location = at(GeometryService, 0x44);
+    /// The requests to the face module, one entry for each source.
+    pub const REQUESTS: Location = ENTRIES;
+    pub const DARKNESS: Location = RESET_ZERO_WORDS[0];
+    pub const PICTURES_WITHOUT_FACE: Location = RESET_ZERO_HALVES[0];
+    pub const CONTRAST: Location = RESET_ZERO_HALVES[1];
+    pub const DARK_SUBJECT: Location = RESET_ZERO_WORDS[1];
+    /// Seven words each: both thresholds, then base gain, share, percent, adjustment and gain from +0xc.
+    pub const VIEW_REPORT: Location = at(GeometryOperation, 0x8);
+    pub const STILL_REPORT: Location = at(GeometryOperation, 0x28);
     /// Width then height in ten-thousandths; the area windows scale by it.
     pub const WINDOW_SCALE: [Location; 2] = [at(GeometryService, 0x2c), at(GeometryService, 0x30)];
     pub const UNIT_SCALE: [Location; 2] = [at(GeometryService, 0x38), at(GeometryService, 0x3c)];
@@ -73,6 +94,8 @@ pub mod geometry {
     /// The configured halfwords a reset takes into the snapshot.
     pub const SNAPSHOT_CONFIGURED: [(Location, u32); 2] = [(at(GeometryOperation, 0x10), 0xa02a), (at(GeometryOperation, 0x30), 0xa02c)];
     pub const SELECTION: Location = at(GeometryOperation, 0x48);
+    /// The bytes from `SELECTION` that a reset clears.
+    pub const SELECTION_BYTES: u16 = 24;
 }
 
 /// The byte counts 0xed87b0 clears.
@@ -465,6 +488,7 @@ pub mod status {
     /// Five bytes: a word and a halfword.
     pub const TRIPLET: Location = at(Status, 0x3c);
     pub const TRACKING_ARMED: Location = at(Status, 0x8c);
+    pub const PICTURE_FORMAT: Location = at(Status, 0x50);
     pub const TRACKED_INDEX: Location = at(Status, 0x90);
     pub const SCAN_PROFILE: Location = at(Status, 0x94);
     pub const TRACKING_HELD: Location = at(Status, 0x98);
@@ -562,6 +586,13 @@ pub mod display {
     pub const QUAD: Location = at(Display, 0x38);
     pub const SCALE_LAYOUT: Location = at(Display, 0x40);
     pub const CONFIGURATION_BITS: Location = at(Display, 0x58);
+    pub const SCALE_MODE: Location = at(Display, 0x18);
+    pub const SCALE_FORMAT: Location = at(Display, 0x50);
+    pub const OPACITY: Location = at(Display, 0x54);
+    pub const WATCH: Location = at(Display, 0x5c);
+    pub const WATCHER: Location = at(Display, 0x8c);
+    pub const RESET_WORDS: [Location; 6] = [PENDING, at(Display, 0x28), SELECTED_VALUE, at(Display, 0x60), SELECTION, at(Display, 0x8)];
+    pub const RESET_BYTES: [(Location, u8); 5] = [(at(Display, 0x20), 0), (at(Display, 0x30), 1), (at(Display, 0x4), 0), (at(Display, 0x5), 0), (at(Display, 0x6), 0)];
 }
 
 pub mod policy {
@@ -573,6 +604,8 @@ pub mod policy {
     pub const CONFIGURATION_BYTES: u16 = 0x1260;
     /// The stages the scan configuration hands back once rebuilt.
     pub const RESTORED_STAGES: Location = at(Policy, 0x160);
+    /// The hold the compilation of a scan names.
+    pub const HOLDER: Location = at(Policy, 0xec);
     /// The scan slot the last scan record was computed for.
     pub const SLOT: Location = at(Policy, 0x0);
     /// The status pair each scan record was computed from, primary then secondary.
@@ -677,4 +710,120 @@ pub mod diagnostics {
     pub const VALUE: Location = at(Diagnostics, 0x40);
     /// Non-zero shows the fixed label instead of the description.
     pub const FIXED: Location = at(Diagnostics, 0x48);
+}
+
+/// The word 0xee8bc0 sets for the capture and 0xee8be4 gives back.
+pub const AUXILIARY_SETTING: Location = at(Block::Dump, 0x170);
+
+/// The first operation: the display pair, first picture before second.
+pub mod display_pair {
+    use super::at;
+    use crate::memory::{Block::Controller, Block::Counters, Block::Work, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x104);
+    pub const DELIVERED: Location = at(Controller, 0x108);
+    pub const DESCRIPTION: Location = at(Controller, 0x110);
+    pub const COMMON_RECORD: Location = at(Controller, 0x120);
+    pub const START_RECORDS: [Location; 2] = [at(Controller, 0x1ac), at(Controller, 0x238)];
+    pub const FIELD_COUNT: Location = at(Controller, 0x2f4);
+    /// The stages of the frame that is running which are done.
+    pub const DONE_STAGES: Location = at(Controller, 0x2f8);
+    /// The scan index of the last complete frame.
+    pub const SHOWN_INDEX: Location = at(Counters, 0xc);
+    /// Within each scan record, from its buffer fields on.
+    pub const OUTPUTS: [Location; 2] = [at(Work, 0x44), at(Work, 0x7c)];
+    pub const ENDED_CLEARED: Location = at(Work, 0x634);
+}
+
+/// The second operation: the pair taken during readout.
+pub mod readout_pair {
+    use super::at;
+    use crate::memory::{Block::Controller, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x304);
+    pub const DELIVERED: Location = at(Controller, 0x308);
+    pub const DESCRIPTION: Location = at(Controller, 0x310);
+    pub const START_RECORD: Location = at(Controller, 0x320);
+    pub const DONE_PICTURES: Location = at(Controller, 0x4f4);
+    pub const ENDED_STAGES: Location = at(Controller, 0x4f8);
+    pub const STAGES: Location = at(Controller, 0x4fc);
+}
+
+/// The primary operation: the raw frame's request, buffers and start record.
+pub mod primary {
+    use super::at;
+    use crate::memory::{Block::Controller, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x8);
+    /// The buffer the frame that is running fills, and the one after it.
+    pub const FILLING: Location = at(Controller, 0xc);
+    pub const FOLLOWING: Location = at(Controller, 0x10);
+    /// Lines, then samples per line.
+    pub const SIZE: [Location; 2] = [at(Controller, 0x14), at(Controller, 0x18)];
+    pub const NEXT_SIZE: [Location; 2] = [at(Controller, 0x1c), at(Controller, 0x20)];
+
+    /// The record 0xd9f0b0 takes; its first word is 1 for packed samples.
+    pub const START_RECORD: Location = at(Controller, 0x24);
+    pub const TRANSFER_SETTING: Location = at(Controller, 0x28);
+    pub const BYPASS: Location = at(Controller, 0x2c);
+    pub const RECORD_KIND: Location = at(Controller, 0x30);
+    pub const EXPONENT: Location = at(Controller, 0x34);
+    pub const RECORD_CLEARED: Location = at(Controller, 0x38);
+    pub const BUFFER: Location = at(Controller, 0x3c);
+    pub const BUFFER_BYTES: Location = at(Controller, 0x40);
+    pub const LINE_GAP: Location = at(Controller, 0x44);
+    pub const FRAME_COMPLETION: Location = at(Controller, 0x48);
+    pub const NEXT_EXPONENT: Location = at(Controller, 0x4c);
+    pub const NEXT_BUFFER: Location = at(Controller, 0x50);
+    pub const NEXT_BUFFER_BYTES: Location = at(Controller, 0x54);
+    pub const NEXT_LINE_GAP: Location = at(Controller, 0x58);
+    pub const MAGNIFICATION: Location = at(Controller, 0x84);
+    pub const GRADE: Location = at(Controller, 0x88);
+
+    pub const REQUEST: Location = at(Controller, 0xb4);
+    pub const LINE_STRIDE: Location = at(Controller, 0xcc);
+    pub const BLOCKS: [Location; 2] = [at(Controller, 0xd8), at(Controller, 0xd9)];
+    /// The frames still to come; all ones without a limit.
+    pub const FRAMES_LEFT: Location = at(Controller, 0xec);
+    pub const FRAME_BYTES: Location = at(Controller, 0xf0);
+    pub const RECORD_FORMAT: Location = at(Controller, 0xf8);
+    pub const RAW_RECORD: u32 = 1;
+}
+
+/// The third operation and the statistics channel it runs.
+pub mod third {
+    use super::at;
+    use crate::memory::{Block::Controller, Block::Policy, Block::Work, Location};
+
+    pub const COMPLETION: Location = at(Controller, 0x504);
+    /// A count byte, then ten windows of four words from +4.
+    pub const FIXED: Location = at(Controller, 0x570);
+    pub const ALIGNMENT_LEVEL: Location = at(Controller, 0x6c0);
+    /// The buffer the next frame fills, and the one the last frame filled.
+    pub const TARGET: Location = at(Controller, 0x850);
+    pub const DELIVERED: Location = at(Controller, 0x854);
+    pub const START_RECORD: Location = at(Controller, 0x858);
+    pub const START_RECORD_BYTES: u16 = 0x8c;
+    pub const TARGET_BANK: Location = at(Controller, 0xa94);
+    pub const SETTLING_FRAMES: Location = at(Controller, 0xaa4);
+    /// Non-zero while a starter, an update or a stop is at work (0xee0358).
+    pub const CHANGING: Location = at(Controller, 0xac4);
+    /// Top, height, left and width of the profile's rectangle in the channel's units.
+    pub const PROFILE_LIMITS: [Location; 4] = [at(Work, 0x1b0), at(Work, 0x1b2), at(Work, 0x1b4), at(Work, 0x1b6)];
+    /// The filter record 0xd9fce8 fills and 0xd9fbc4 sends, right after the policy block.
+    pub const FILTER: Location = at(Policy, 0x14c4);
+
+    /// The work bits only the channel's functions read.
+    pub mod changes {
+        use super::at;
+        use crate::memory::{Block::Changes, Location};
+
+        pub const fn byte(offset: u16) -> Location { at(Changes, offset) }
+
+        pub const PROFILE_LIMITS: (Location, u8) = (byte(0x0), 0x08);
+        pub const TRACKED_WINDOWS: (Location, u8) = (byte(0x8), 0x08);
+        pub const FIXED_WINDOWS: (Location, u8) = (byte(0x8), 0x10);
+        pub const FILTER: (Location, u8) = (byte(0x8), 0x20);
+        pub const FILTER_COUNT: (Location, u8) = (byte(0x9), 0x02);
+    }
 }

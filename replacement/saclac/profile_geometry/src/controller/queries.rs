@@ -101,7 +101,7 @@ pub struct Windows {
 }
 
 impl Windows {
-    const fn filled(start: u16) -> Self {
+    pub(super) const fn filled(start: u16) -> Self {
         let span = Span { start, length: 1 };
         Self { rows: [span; WINDOWS], columns: [span; WINDOWS] }
     }
@@ -313,7 +313,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         band
     }
 
-    fn write_windows(&mut self, at: Location, windows: &Windows) {
+    pub(super) fn write_windows(&mut self, at: Location, windows: &Windows) {
         for (index, (row, column)) in windows.rows.iter().zip(&windows.columns).enumerate() {
             let offset = 4 * index as u16;
             self.memory.write_u16(at.plus(offset), row.start);
@@ -324,7 +324,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xedff0c.
-    fn fixed_windows(&mut self, framing: &Framing, request: Option<&FixedWindows>) -> Windows {
+    pub(crate) fn fixed_windows(&mut self, framing: &Framing, request: Option<&FixedWindows>) -> Windows {
         let mut windows = Windows::filled(1);
         if let Some(request) = request {
             let count = request.count.min(WINDOWS as u8) as usize;
@@ -348,7 +348,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// The tracked windows and their row and column counts (0xedfa7c).
-    fn tracked_windows(&mut self, framing: &Framing, request: Option<&ExtendedRequest>) -> (Windows, [u8; 2]) {
+    pub(crate) fn tracked_windows(&mut self, framing: &Framing, request: Option<&ExtendedRequest>) -> (Windows, [u8; 2]) {
         let mut windows = Windows::filled(0);
         let mut counts = [1, 1];
         if let Some((tracking, gains)) = request.and_then(|request| Some((request.tracking?, [request.grid.first_gain, request.grid.second_gain]))) {

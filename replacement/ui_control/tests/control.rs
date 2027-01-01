@@ -1,6 +1,7 @@
 use core::num::NonZeroU8;
 use input::*;
 use ui_control::*;
+use settings_table::{image_size, StoredCode};
 use ui_drawing::Short;
 use ui_screens::*;
 
@@ -11,11 +12,11 @@ fn settings(shooting: Shooting) -> Settings {
     Settings {
         shooting,
         gain: Gain::new(Sensitivity::Fixed(iso("400")), DynamicRange::Dr200).expect("an allowed range"),
-        auto_iso: AutoIso::new(iso("200"), iso("800"), ShutterSpeed::named("1/60").expect("a shutter speed")),
+        auto_iso: Some(AutoIso::new(iso("200"), iso("800"), ShutterSpeed::named("1/60").expect("a shutter speed"))),
         white_balance: WhiteBalance::Auto,
         focus: FocusMode::Area,
         metering: Metering::Multi,
-        release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO } },
+        release: Release::Single { flash: Flash { mode: FlashMode::Auto, compensation: Stops::ZERO, lever: Lever::Raised } },
         film: FilmSimulation::Provia,
         format: ImageFormat::Jpeg { size: ImageSize::Large, aspect: Aspect::ThreeTwo, quality: JpegQuality::Fine, with_raw: false },
     }
@@ -37,25 +38,29 @@ struct Bench {
     relay: ShutterRelay,
     settings: Settings,
     fault: bool,
+    /// Every property's code.
+    stored: StoredCode,
+    clock: Option<DateTime>,
+    magnified: bool,
     now: u32,
     snapshot: Snapshot,
 }
 
 impl Bench {
     fn new(shooting: Shooting, snapshot: Snapshot) -> Self {
-        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, now: 1000, snapshot }
+        Self { controller: Controller::new(Tick(1000), snapshot), relay: ShutterRelay::new(), settings: settings(shooting), fault: false, stored: StoredCode(0), clock: None, magnified: false, now: 1000, snapshot }
     }
     fn at_a() -> Self {
         Self::new(Shooting::Dial(aperture_priority()), QUIET)
     }
     fn send(&mut self, kind: InputKind) -> Outcome {
-        let blocked = self.fault || !self.controller.shoots();
+        let path = if self.fault || !self.controller.shoots() { ShutterPath::Held } else { ShutterPath::FromHalf };
         let shutter = match kind {
-            InputKind::Shutter(event) => self.relay.event(event, blocked),
+            InputKind::Shutter(event) => self.relay.event(event, path),
             InputKind::Lost => self.relay.recover(self.snapshot.shutter),
             _ => [None, None],
         };
-        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, fn_tile: Some(Tile::Sensitivity) };
+        let camera = Camera { settings: &self.settings, focus_area: FocusArea::CENTRE, magnified: self.magnified, clock: self.clock, bank: Some(bank()), store: Store::Kept, stored: &|_| self.stored };
         let command = self.controller.handle(InputEvent { at: Tick(self.now), kind }, &camera, || self.snapshot);
         Outcome { shutter, command }
     }
@@ -74,6 +79,14 @@ impl Bench {
     fn focused(&self) -> Option<Tile> {
         match self.view() { View::Control(focus) => Some(focus.tile()), _ => None }
     }
+}
+
+/// Entries at the first and the third place.
+fn bank() -> Bank {
+    let mut names = [None; Bank::CAPACITY];
+    names[0] = Some(Short::default().text("One"));
+    names[2] = Some(Short::default());
+    Bank::new(names, BankSlot::new(0), None)
 }
 
 fn exposure(thirds: i8) -> Option<Command> {
@@ -96,11 +109,11 @@ fn q_opens_the_control_screen_where_it_was_left() {
 
 #[test]
 fn at_c_q_and_one_turn_switch_the_bank_entry() {
-    let bank = Bank::new(&["One", "Two"].map(|name| Short::default().text(name)), 0).expect("a bank");
+    let bank = bank();
     let mut bench = Bench::new(Shooting::Custom { bank, exposure: aperture_priority() }, Snapshot { mode: Some(ModePosition::Custom), ..QUIET });
     bench.press(Key::Q);
     let command = bench.turn(Dial::Main, Direction::Right, 1);
-    assert_eq!(command, Some(Command::Apply(Editor::Bank(bank.stepped(bank.current(), 1)), Effect::Alone)));
+    assert_eq!(command, Some(Command::Apply(Editor::Bank(BankSlot::new(2).expect("a place")), Effect::Alone)));
     bench.send(InputKind::Mode(ModePosition::Aperture));
     assert_ne!(bench.focused(), Some(Tile::Bank));
 }
@@ -124,7 +137,7 @@ fn an_editor_applies_on_ok_only() {
     bench.press(Key::DispBack);
     assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));
     bench.press(Key::MenuOk);
-    bench.press(Key::Right);
+    bench.turn(Dial::Sub, Direction::Right, 2);
     let command = bench.press(Key::MenuOk);
     assert!(matches!(command, Some(Command::Apply(Editor::WhiteBalance(value), Effect::Alone)) if value != WhiteBalance::Auto));
     assert_eq!(bench.view(), View::Control(ControlFocus::Tile(Tile::WhiteBalance)));
@@ -180,10 +193,111 @@ fn holding_q_switches_sunlight_mode_once() {
 }
 
 #[test]
-fn holding_menu_opens_stocks_menu_and_a_press_does_not() {
+fn a_press_opens_the_menu_and_its_rows_change_on_a_turn_or_on_ok() {
     let mut bench = Bench::at_a();
-    assert_eq!(bench.press(Key::MenuOk), None);
-    bench.press(Key::Q);
+    bench.stored = image_size::LARGE;
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Image)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Setting(Row::ImageSize))));
+    let smaller = Some(Command::Set(Row::ImageSize, image_size::MEDIUM));
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), None, "L is the largest");
+    assert_eq!(bench.turn(Dial::Main, Direction::Left, 1), smaller);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.press(Key::Left), None);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Setting(Row::ImageSize))));
+    bench.press(Key::MenuOk);
+    bench.press(Key::Left);
+    assert_eq!(bench.press(Key::MenuOk), smaller);
+    bench.press(Key::DispBack);
+    bench.press(Key::DispBack);
+    assert_eq!(bench.view(), View::LiveView);
+    bench.press(Key::MenuOk);
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Group(Group::Image)));
+}
+
+#[test]
+fn the_clock_is_set_on_ok_and_a_day_too_many_becomes_the_month_s_last() {
+    let mut bench = Bench::at_a();
+    bench.clock = DateTime::new(27, 1, 31, 23, 59, 42);
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    bench.press(Key::MenuOk);
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 1);
+    bench.press(Key::Right);
+    bench.press(Key::Up);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetClock(DateTime::new(28, 2, 29, 23, 59, 0).expect("a leap day"))));
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Line(Line::Clock)));
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Sub, Direction::Right, 9);
+    bench.turn(Dial::Main, Direction::Right, 1);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SetClock(DateTime::new(27, 1, 31, 23, 0, 0).expect("a time"))));
+}
+
+#[test]
+fn an_empty_place_of_the_bank_can_only_be_filled() {
+    let mut bench = Bench::at_a();
+    let place = |index| BankSlot::new(index).expect("a place");
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    for key in [Key::MenuOk, Key::Down, Key::MenuOk] {
+        bench.press(key);
+    }
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Bank(place(0))));
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 9);
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::ChangeBank(place(0), BankAction::Clear)));
+    bench.press(Key::Down);
+    bench.press(Key::MenuOk);
+    bench.turn(Dial::Main, Direction::Right, 9);
+    assert_eq!(bench.press(Key::MenuOk), None, "a name first");
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::SaveEntry(place(1), EntryName::BLANK)));
+    assert_eq!(bench.view(), View::Menu(MenuFocus::Bank(place(1))));
+}
+
+#[test]
+fn a_set_is_saved_under_the_name_that_was_turned_in() {
+    let mut bench = Bench::at_a();
+    bench.press(Key::MenuOk);
+    while bench.view() != View::Menu(MenuFocus::Group(Group::Camera)) {
+        bench.turn(Dial::Sub, Direction::Right, 1);
+    }
+    for key in [Key::MenuOk, Key::Down, Key::MenuOk, Key::Down, Key::MenuOk, Key::MenuOk] {
+        bench.press(key);
+    }
+    bench.turn(Dial::Main, Direction::Right, 1);
+    bench.press(Key::Right);
+    bench.press(Key::Up);
+    bench.press(Key::Up);
+    bench.turn(Dial::Sub, Direction::Right, 1);
+    bench.press(Key::Down);
+    let Some(Command::SaveEntry(slot, name)) = bench.press(Key::MenuOk) else { panic!("a save") };
+    assert_eq!((slot.index(), name.letters()), (1, &b"AB."[..]));
+}
+
+#[test]
+fn a_push_of_the_sub_dial_magnifies_in_manual_focus_only_and_any_key_ends_it() {
+    let mut bench = Bench::at_a();
+    assert_eq!(bench.press(Key::SubDial), None);
+    bench.settings.focus = FocusMode::Manual;
+    assert_eq!(bench.press(Key::SubDial), Some(Command::Magnify));
+    bench.magnified = true;
+    assert_eq!(bench.turn(Dial::Main, Direction::Right, 1), exposure(1));
+    assert_eq!(bench.press(Key::MenuOk), Some(Command::Magnify));
+    assert_eq!(bench.view(), View::LiveView);
+}
+
+#[test]
+fn holding_menu_opens_stocks_menu() {
+    let mut bench = Bench::at_a();
     bench.send(InputKind::Key(Key::MenuOk, KeyChange::Pressed));
     bench.now += HOLD_TICKS;
     assert_eq!(bench.controller.poll(Tick(bench.now)), Some(Command::OpenMenu));
@@ -350,4 +464,36 @@ fn play_opens_playback_from_every_shooting_screen() {
         }
         assert_eq!(bench.press(Key::Play), Some(Command::OpenPlayback));
     }
+}
+
+#[test]
+fn the_sub_dial_goes_from_a_hundred_pictures_to_the_magnified_one_and_back() {
+    let turn = |direction| InputKind::Turn { dial: Dial::Sub, direction, steps: NonZeroU8::MIN };
+    let page = |size| PlayerDisplay::Page(ui_screens::Page { size, first: 0, failed: [0; 4] });
+    let playing = |display, level| Playing {
+        display,
+        file: PictureFile::default(),
+        place: 0,
+        count: 200,
+        zoom: Zoom { level, levels: 3, moves: [1; 4] },
+        exposed: Exposed::default(),
+        histogram: None,
+        erase: None,
+    };
+    let mut controls = PlaybackControls::default();
+    let mut on = |display, level, input| controls.handle(input, &playing(display, level), false);
+    let (nine, hundred) = (page(PageSize::Nine), page(PageSize::Hundred));
+    use PlayerCommand::*;
+    assert_eq!(on(hundred, 0, turn(Direction::Left)), None);
+    assert_eq!(on(hundred, 0, turn(Direction::Right)), Some(Page(PageSize::Nine, 0)));
+    assert_eq!(on(nine, 0, turn(Direction::Right)), Some(Single));
+    assert_eq!(on(PlayerDisplay::Photo, 0, turn(Direction::Right)), Some(ZoomIn));
+    assert_eq!(on(PlayerDisplay::Photo, 1, turn(Direction::Left)), Some(ZoomOut));
+    assert_eq!(on(PlayerDisplay::Photo, 0, turn(Direction::Left)), Some(Page(PageSize::Nine, 0)));
+    assert_eq!(on(nine, 0, turn(Direction::Left)), Some(Page(PageSize::Hundred, 0)));
+    let down = InputKind::Key(Key::Down, KeyChange::Repeated);
+    assert_eq!(on(hundred, 0, down), Some(Page(PageSize::Hundred, 10)));
+    assert_eq!(on(PlayerDisplay::Photo, 1, down), Some(Move(Toward::Down)));
+    assert_eq!(on(PlayerDisplay::Photo, 0, InputKind::Key(Key::MenuOk, KeyChange::Pressed)), None, "this player cannot erase");
+    assert_eq!(controls.dialog, PlaybackDialog::None);
 }

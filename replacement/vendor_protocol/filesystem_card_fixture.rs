@@ -117,7 +117,7 @@ impl Card {
             CardKind::Fat12 => (2000, 1, 6, 2, ROOT_ENTRIES),
             CardKind::Fat16 => (5000, 1, 20, 2, ROOT_ENTRIES),
             CardKind::Fat32 => (70_000, 32, 547, 2, 0),
-            CardKind::ExFat => (3000, 24, 24, 1, 0),
+            CardKind::ExFat => (5000, 24, 40, 1, 0),
         };
         let fat_start = partition + reserved;
         let root_start = fat_start + tables * fat_sectors;

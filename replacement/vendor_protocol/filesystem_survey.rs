@@ -12,7 +12,7 @@ pub struct FolderNumber(pub u16);
 pub struct FileNumber(pub u16);
 
 /// An 8.3 name in capitals, padded with spaces.
-type Padded = [u8; 11];
+pub(crate) type Padded = [u8; 11];
 
 const OWN_SUFFIX: &[u8] = b"_FUJI";
 /// `0x713264` takes them from a table in RAM. Read here from the camera's own files.
@@ -26,12 +26,12 @@ fn number(digits: &[u8]) -> Option<u16> {
     digits.iter().try_fold(0, |number, digit| digit.is_ascii_digit().then(|| number * 10 + u16::from(digit - b'0')))
 }
 
-fn folder_number(name: &Padded) -> Option<(FolderNumber, bool)> {
+pub(crate) fn folder_number(name: &Padded) -> Option<(FolderNumber, bool)> {
     let number = number(&name[..3]).filter(|&number| number >= 100)?;
     (name[3..8].iter().all(free_character) && name[8..] == *b"   ").then_some((FolderNumber(number), name[3..8] == *OWN_SUFFIX))
 }
 
-fn file_number(name: &Padded) -> Option<FileNumber> {
+pub(crate) fn file_number(name: &Padded) -> Option<FileNumber> {
     let number = number(&name[4..8]).filter(|&number| number > 0)?;
     (name[..4].iter().all(free_character) && EXTENSIONS.contains(&&name[8..])).then_some(FileNumber(number))
 }

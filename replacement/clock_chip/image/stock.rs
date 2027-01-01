@@ -37,20 +37,22 @@ extern "C" {
     fn xm1_clock_chip_acknowledge_start();
 }
 
-/// Read over USB, but for the first word and the flags.
+/// Read over USB, but for the kind and the flags.
 #[repr(C)]
 struct State {
     /// Stock's kind of start plus one, 0 before the first question.
-    start: u32,
+    start: u16,
+    most_polls: u16,
     transfers: u32,
     silent: u32,
     /// Counts of the tick timer.
     longest_wait: u32,
-    most_polls: u32,
+    /// Stock's: the start status without bits 2 and 3. The start-up journal keeps it.
+    start_status: u32,
     /// Stock's two-wire bus clears them.
     bus_done: [u32; 2],
 }
-const _: () = assert!(0x89_f814 + core::mem::offset_of!(State, bus_done) == 0x89_f828);
+const _: () = assert!(0x89_f814 + core::mem::offset_of!(State, start_status) == 0x89_f824 && 0x89_f814 + core::mem::offset_of!(State, bus_done) == 0x89_f828);
 
 macro_rules! state {
     ($($field:tt)+) => { (&raw mut xm1_clock_chip_state.$($field)+) };
@@ -90,7 +92,7 @@ impl Link for Serial {
             *state!(transfers) += 1;
             *state!(silent) += u32::from(done.is_err());
             *state!(longest_wait) = waited.counts.max(*state!(longest_wait));
-            *state!(most_polls) = waited.polls.max(*state!(most_polls));
+            *state!(most_polls) = waited.polls.min(u16::MAX.into()).max((*state!(most_polls)).into()) as u16;
             // Waits without a limit while the serial port is busy.
             xm1_clock_chip_serial_stop(self.handle);
             done.map(|_| received as u8).map_err(|_| Silent)
@@ -117,7 +119,9 @@ extern "C" fn xm1_clock_chip_write(field: u32, value: u32, keep: u32) -> i32 {
 extern "C" fn xm1_clock_chip_kind(again: u32) -> u32 {
     unsafe {
         if again != 0 || *state!(start) == 0 {
-            let status = Status(read_volatile(BOOT_STATUS as *const u32) as u8);
+            let word = read_volatile(BOOT_STATUS as *const u32);
+            *state!(start_status) = word & 0xf3;
+            let status = Status(word as u8);
             xm1_clock_chip_acknowledge_start();
             *state!(start) = 1 + match start(status, BootPins(read_volatile(BOOT_PINS as *const u32))) {
                 Start::SetUpChip => 0,
@@ -127,7 +131,7 @@ extern "C" fn xm1_clock_chip_kind(again: u32) -> u32 {
                 Start::SwitchOff => 4,
             };
         }
-        *state!(start) - 1
+        u32::from(*state!(start)) - 1
     }
 }
 

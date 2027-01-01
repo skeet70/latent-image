@@ -375,7 +375,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "79986d64c1dc45924a24e392a0484d68503d62261f645510a2e045d7e118a30c"
+      "expected_sha256": "0f801ccb66de8c382c1e06efef1b40e779f795d17ba5dd09f21df90dccf59dff"
     },
     {
       "id": "//replacement/clock_chip:in-place-sets-clock-image",
@@ -403,7 +403,7 @@
         "xm1_clock_chip_unmask",
         "xm1_clock_chip_yield"
       ],
-      "expected_sha256": "2abd067820affa2205bf5d8bbe700c92573cbf484c01a09e2e67f226b26d2551"
+      "expected_sha256": "3e32b2a8c7e7b508f35c33aefc3f31d0ac7ed78525d65e06efa435c4530cc8cb"
     },
     {
       "id": "//replacement/clocks:in-place-image",
@@ -642,6 +642,94 @@
         "xm1_original_font_icon_weights",
         "xm1_original_font_icon_width",
         "xm1_pipeline_debug_kernel_error",
+        "xm1_pictures_default_rectangle",
+        "xm1_pictures_exposure_block_a",
+        "xm1_pictures_exposure_block_b",
+        "xm1_pictures_exposure_block_c",
+        "xm1_pictures_exposure_block_d",
+        "xm1_pictures_exposure_block_e",
+        "xm1_pictures_exposure_levels",
+        "xm1_pictures_exposure_record",
+        "xm1_pictures_exposure_sensitivity",
+        "xm1_pictures_exposure_settings",
+        "xm1_pictures_exposure_time_block",
+        "xm1_pictures_pool_at",
+        "xm1_pictures_pool_give_back",
+        "xm1_pictures_pool_keep",
+        "xm1_pictures_pool_next",
+        "xm1_pictures_pool_owned",
+        "xm1_pictures_pool_size",
+        "xm1_pictures_pool_take",
+        "xm1_pictures_record_closes",
+        "xm1_pictures_record_levels",
+        "xm1_pictures_record_number",
+        "xm1_pictures_small_image_at",
+        "xm1_pictures_small_image_take",
+        "xm1_pictures_start_exposure",
+        "xm1_pictures_settings_to_state",
+        "xm1_pictures_state_defaults",
+        "xm1_pictures_setting_3258",
+        "xm1_pictures_setting_3240",
+        "xm1_pictures_setting_3244",
+        "xm1_pictures_setting_3248",
+        "xm1_pictures_setting_3250",
+        "xm1_pictures_setting_690",
+        "xm1_pictures_oldest_multiple",
+        "xm1_pictures_exposure_head",
+        "xm1_pictures_expand_origin",
+        "xm1_pictures_recognised_scene",
+        "xm1_pictures_new_exposure",
+        "xm1_pictures_exposure_from_first",
+        "xm1_pictures_take_exposure_head",
+        "xm1_pictures_take_exposure_tail",
+        "xm1_pictures_new_block_a",
+        "xm1_pictures_new_block_b",
+        "xm1_pictures_new_block_c",
+        "xm1_pictures_new_block_d",
+        "xm1_pictures_new_block_e",
+        "xm1_pictures_new_block_f",
+        "xm1_pictures_new_block_g",
+        "xm1_pictures_new_block_h",
+        "xm1_pictures_new_block_i",
+        "xm1_pictures_take_background",
+        "xm1_pictures_background_of",
+        "xm1_pictures_clear_background",
+        "xm1_pictures_take_group",
+        "xm1_pictures_move_on",
+        "xm1_pictures_pool_unused",
+        "xm1_pictures_pool_free",
+        "xm1_pictures_stop_faces",
+        "xm1_pictures_exposure_goes_on",
+        "xm1_pictures_run_operation",
+        "xm1_pictures_end_wait",
+        "xm1_pictures_capture_messages",
+        "xm1_pictures_event_4",
+        "xm1_pictures_event_157",
+        "xm1_pictures_event_158",
+        "xm1_pictures_event_159",
+        "xm1_pictures_event_161",
+        "xm1_pictures_event_162",
+        "xm1_pictures_event_168",
+        "xm1_pictures_event_175",
+        "xm1_pictures_event_196_may",
+        "xm1_pictures_event_196",
+        "xm1_pictures_event_198",
+        "xm1_pictures_event_200",
+        "xm1_pictures_event_202",
+        "xm1_pictures_event_208",
+        "xm1_pictures_event_209",
+        "xm1_pictures_wait_in_background",
+        "xm1_pictures_take_exposure_data",
+        "xm1_pictures_share_exposure_data",
+        "xm1_pictures_free_request_block",
+        "xm1_pictures_detector_reset",
+        "xm1_pictures_detector_run",
+        "xm1_pictures_detector_wanted",
+        "xm1_pictures_live_detector_stop",
+        "xm1_pictures_profile_in_use",
+        "xm1_pictures_small_image_give_back",
+        "xm1_pictures_review_decide",
+        "xm1_pictures_sensor_faces",
         "xm1_pipeline_objects_free",
         "xm1_stock_61d59c",
         "xm1_stock_61d5f0",
@@ -650,7 +738,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "adecc46b1019cd6f7de8136b33d9322ba5c1c901734224569b729270d146728d"
+      "expected_sha256": "86ea99e6c5f74bd8388016ec4ec57e1a2fc1963c38e6df0b031fa2003e159ad4"
     },
     {
       "id": "//replacement/display_scanout:display-scanout",
@@ -694,7 +782,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
+      "expected_sha256": "94fe023767d935368c2f54bf727cff1959285979978a0dedc84f68ffa71faa2b"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
@@ -716,7 +804,42 @@
         "exif_fill",
         "exif_string_length"
       ],
-      "expected_sha256": "8a52c3b7012a901486ffb7934303cbc993635803a50b7e321c19287004d73f09"
+      "expected_sha256": "e847933b23d063c31372f9f460fc8db232b04378315525ed3a4eb62492b18107"
+    },
+    {
+      "id": "//replacement/face_search:in-place-image",
+      "elf": "replacement/face_search/in-place-image.elf",
+      "units": [
+        "face_search"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/face_search/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_faces_attach",
+        "xm1_faces_await_assets",
+        "xm1_faces_close_gate",
+        "xm1_faces_configuration",
+        "xm1_faces_current_task",
+        "xm1_faces_detach",
+        "xm1_faces_enter_critical",
+        "xm1_faces_held",
+        "xm1_faces_hold",
+        "xm1_faces_leave_critical",
+        "xm1_faces_load_classifiers",
+        "xm1_faces_open_gate",
+        "xm1_faces_post",
+        "xm1_faces_receive",
+        "xm1_faces_set_clock",
+        "xm1_faces_settle_memory",
+        "xm1_faces_sleep_ticks",
+        "xm1_faces_ticks",
+        "xm1_faces_timer_cancel",
+        "xm1_faces_timer_start"
+      ],
+      "expected_sha256": "fc391ce9926efaa014155d5e2dbb2b6ad8ad29155260fb8687a1d8b3d8c8e073"
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
@@ -974,6 +1097,182 @@
       "expected_sha256": "c6d69197bdc28e89c8e448b88c75e7d1693e33282d33048e8667cfee078c410e"
     },
     {
+      "id": "//replacement/image_input:in-place-image",
+      "elf": "replacement/image_input/in-place-image.elf",
+      "units": [
+        "image_input"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_input/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_input_allocate_handle",
+        "xm1_image_input_attach_interrupt",
+        "xm1_image_input_clean_cache",
+        "xm1_image_input_configure_planes",
+        "xm1_image_input_detach_interrupt",
+        "xm1_image_input_enter_critical",
+        "xm1_image_input_leave_critical"
+      ],
+      "expected_sha256": "4cf1539cf23d99c8ccdf1c969297ab3d0374cffb6d83b1d6855c1005a99f1e88"
+    },
+    {
+      "id": "//replacement/image_levels:in-place-image",
+      "elf": "replacement/image_levels/in-place-image.elf",
+      "units": [
+        "image_levels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_levels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_levels_enter_critical",
+        "xm1_image_levels_leave_critical"
+      ],
+      "expected_sha256": "c3303359a25847925695edaaca264411654ec1227dc8d7326347efc9a2a5cbf6"
+    },
+    {
+      "id": "//replacement/image_outputs:in-place-image",
+      "elf": "replacement/image_outputs/in-place-image.elf",
+      "units": [
+        "image_outputs"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_outputs/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_outputs_allocate_handle",
+        "xm1_image_outputs_attach_interrupt",
+        "xm1_image_outputs_detach_interrupt",
+        "xm1_image_outputs_enter_critical",
+        "xm1_image_outputs_leave_critical"
+      ],
+      "expected_sha256": "101b84c0abaa5f54df88d4948163e11cb31b35b992e6d83fd1491071a3a65ded"
+    },
+    {
+      "id": "//replacement/image_page_11:in-place-image",
+      "elf": "replacement/image_page_11/in-place-image.elf",
+      "units": [
+        "image_page_11"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_page_11/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "7ee5f1da08058ef2544dd8522cba315a285f8d525d455e57b0d00a59150a2c3a"
+    },
+    {
+      "id": "//replacement/image_parameters:in-place-image",
+      "elf": "replacement/image_parameters/in-place-image.elf",
+      "units": [
+        "image_parameters"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_parameters/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_parameters_acquire",
+        "xm1_image_parameters_choose",
+        "xm1_image_parameters_compute_16",
+        "xm1_image_parameters_compute_17",
+        "xm1_image_parameters_compute_19a",
+        "xm1_image_parameters_compute_19b",
+        "xm1_image_parameters_compute_20a",
+        "xm1_image_parameters_compute_20b",
+        "xm1_image_parameters_compute_21",
+        "xm1_image_parameters_compute_22",
+        "xm1_image_parameters_compute_23",
+        "xm1_image_parameters_compute_24",
+        "xm1_image_parameters_compute_25",
+        "xm1_image_parameters_compute_26",
+        "xm1_image_parameters_compute_27",
+        "xm1_image_parameters_compute_28",
+        "xm1_image_parameters_compute_29a",
+        "xm1_image_parameters_compute_29b",
+        "xm1_image_parameters_compute_29c",
+        "xm1_image_parameters_compute_29d",
+        "xm1_image_parameters_compute_29e",
+        "xm1_image_parameters_compute_29f",
+        "xm1_image_parameters_compute_30",
+        "xm1_image_parameters_compute_last_30",
+        "xm1_image_parameters_release",
+        "xm1_image_parameters_snapshot"
+      ],
+      "expected_sha256": "4249cb84488481f6788d1a292ec013788ea3678d8712b85eb24896e673691913"
+    },
+    {
+      "id": "//replacement/image_sensor_clocks:in-place-image",
+      "elf": "replacement/image_sensor_clocks/in-place-image.elf",
+      "units": [
+        "image_sensor_clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_clocks_close_gate",
+        "xm1_image_sensor_clocks_configuration",
+        "xm1_image_sensor_clocks_enter_critical",
+        "xm1_image_sensor_clocks_leave_critical",
+        "xm1_image_sensor_clocks_open_gate",
+        "xm1_image_sensor_clocks_request_level",
+        "xm1_image_sensor_clocks_set_av_clock"
+      ],
+      "expected_sha256": "e6e445aa6c414e55667d3ac576633849b57dd55ae9a7b03218af5e1514bcbe12"
+    },
+    {
+      "id": "//replacement/image_sensor_supply:in-place-image",
+      "elf": "replacement/image_sensor_supply/in-place-image.elf",
+      "units": [
+        "image_sensor_supply"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_sensor_supply/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_sensor_supply_enter_critical",
+        "xm1_image_sensor_supply_leave_critical",
+        "xm1_image_sensor_supply_run_list",
+        "xm1_image_sensor_supply_start_clock",
+        "xm1_image_sensor_supply_stop_clock"
+      ],
+      "expected_sha256": "dd0a120b0252f0e3125dcb8da8e5af40850c3d9bc4518eb78e4210c79ee2f5ef"
+    },
+    {
+      "id": "//replacement/image_statistics:in-place-image",
+      "elf": "replacement/image_statistics/in-place-image.elf",
+      "units": [
+        "image_statistics"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/image_statistics/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_image_statistics_allocate_handle",
+        "xm1_image_statistics_attach_interrupt",
+        "xm1_image_statistics_detach_interrupt",
+        "xm1_image_statistics_enter_critical",
+        "xm1_image_statistics_leave_critical"
+      ],
+      "expected_sha256": "862eaf60c71cea7c5e96c264f5e90fe0e18ecd92a15a8eecea55474c098e92b8"
+    },
+    {
       "id": "//replacement/input_driver:in-place-image",
       "elf": "replacement/input_driver/in-place-image.elf",
       "units": [
@@ -1159,7 +1458,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "4cb968084afba99a03784c8d0c1983ab528cad51784bab56417ab86b333f361d"
+      "expected_sha256": "2b68e74466c7f398eefc262076274fcb3f6fdd06e393a4cb69b3a3a29bac5f2f"
     },
     {
       "id": "//replacement/loader_orchestration:loader-a-orchestration-image",
@@ -2061,7 +2360,7 @@
         "sfm_unregister",
         "sfm_write"
       ],
-      "expected_sha256": "7c750912809f2e50199345afbcbe9814c89e1cc4c53d1378fa5369f8aa889d91"
+      "expected_sha256": "a97b3b8af36cb170c02cef929a89114e2e002cd477ad50752f55ec64457d40ba"
     },
     {
       "id": "//replacement/secondary_stage:secondary-stage-image",
@@ -2146,6 +2445,29 @@
         "xm1_serial_wait"
       ],
       "expected_sha256": "90572b0c4ab080e960beb9b438b423849637bee978d049a8556f9a305486fbfb"
+    },
+    {
+      "id": "//replacement/serial_port:exchange-image",
+      "elf": "replacement/serial_port/exchange-image.elf",
+      "units": [
+        "serial_port"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/serial_port/exchange.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_serial_dma_close",
+        "xm1_serial_dma_finish",
+        "xm1_serial_dma_program",
+        "xm1_serial_dma_start",
+        "xm1_serial_dma_stop",
+        "xm1_serial_mask",
+        "xm1_serial_table",
+        "xm1_serial_unmask"
+      ],
+      "expected_sha256": "dc2dfb94762a1c4a5d29bb0cace138c7e9f56299fd06873c666827e7f6bd289b"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-image",
@@ -2269,6 +2591,20 @@
         "xm1_stock_custom_reset_modes"
       ],
       "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
+    },
+    {
+      "id": "//replacement/silent_sound:in-place-image",
+      "elf": "replacement/silent_sound/in-place-image.elf",
+      "units": [
+        "silent_sound"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/silent_sound/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "6f3e9e5b4a82995ceadb56117e81dad95f61a1a29513f29dc765c15e61286498"
     },
     {
       "id": "//replacement/startup_dispatch:startup-dispatch-image",
@@ -2584,6 +2920,67 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
+    },
+    {
+      "id": "//replacement/development_drivers:in-place-image",
+      "elf": "replacement/development_drivers/in-place-image.elf",
+      "units": [
+        "development_drivers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/development_drivers/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "a0d281e179d9096d275cdff939e0da173e922745b86916e053b179500ea6d64a"
+    },
+    {
+      "id": "//replacement/timer_channels:in-place-image",
+      "elf": "replacement/timer_channels/in-place-image.elf",
+      "units": [
+        "timer_channels"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/timer_channels/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_timer_channels_allocate_handle",
+        "xm1_timer_channels_attach_interrupt",
+        "xm1_timer_channels_detach_interrupt",
+        "xm1_timer_channels_enter_critical",
+        "xm1_timer_channels_leave_critical"
+      ],
+      "expected_sha256": "a569a7346de6edc36c3ccb9e3c8d9a44283a824e43dcfa5ac866049272634462"
+    },
+    {
+      "id": "//replacement/window_converter:in-place-image",
+      "elf": "replacement/window_converter/in-place-image.elf",
+      "units": [
+        "window_converter"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/window_converter/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_window_converter_attach",
+        "xm1_window_converter_close_gate",
+        "xm1_window_converter_detach",
+        "xm1_window_converter_enter_critical",
+        "xm1_window_converter_gate",
+        "xm1_window_converter_give_back",
+        "xm1_window_converter_leave_critical",
+        "xm1_window_converter_open_gate",
+        "xm1_window_converter_request_level",
+        "xm1_window_converter_state",
+        "xm1_window_converter_take",
+        "xm1_window_converter_write_back_cache"
+      ],
+      "expected_sha256": "7d13cf27355820ca7e0245c90ee94fee43dffb1c228ad42fa549348858201a51"
     },
     {
       "id": "//replacement/witness:idle-park",
@@ -3211,6 +3608,296 @@
         "xm1_stock_current_task"
       ],
       "expected_sha256": "c23dd81653aeeb09d2a5cea404adf1e02e13195f69d70c5cb3c2119189a97f2a"
+    },
+    {
+      "id": "//replacement/lens_link:in-place-image",
+      "elf": "replacement/lens_link/in-place-image.elf",
+      "units": [
+        "lens_link"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_link/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_commands",
+        "xm1_lens_current_task",
+        "xm1_lens_driver_states",
+        "xm1_lens_driver_steps",
+        "xm1_lens_enter_critical",
+        "xm1_lens_leave_critical",
+        "xm1_lens_link_states",
+        "xm1_lens_link_steps",
+        "xm1_lens_port_close",
+        "xm1_lens_port_exchange",
+        "xm1_lens_port_open",
+        "xm1_lens_port_start",
+        "xm1_lens_port_stop",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_registers",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_request_level",
+        "xm1_lens_ring",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_task_memory",
+        "xm1_lens_timer_close",
+        "xm1_lens_timer_open",
+        "xm1_lens_timer_start",
+        "xm1_lens_timer_stop",
+        "xm1_lens_version",
+        "xm1_lens_words"
+      ],
+      "expected_sha256": "0c2cbac63da71fe6a61e4516c9d585beb02328a89f5603f16089950995dc185e"
+    },
+    {
+      "id": "//replacement/lens_power:compare-image",
+      "elf": "replacement/lens_power/compare-image.elf",
+      "units": [
+        "lens_power"
+      ],
+      "classification": "qualification",
+      "contracts": [
+        "replacement/lens_power/compare.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_power_delay",
+        "xm1_lens_power_mask",
+        "xm1_lens_power_unmask"
+      ],
+      "expected_sha256": "23b535aea7ca3ea57ad5304b7f6dee34c1cb0c2c823ecf18bdcfaad1bc98b0cf"
+    },
+    {
+      "id": "//replacement/lens_control:in-place-image",
+      "elf": "replacement/lens_control/in-place-image.elf",
+      "units": [
+        "lens_control"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_control/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_along",
+        "xm1_lens_answers",
+        "xm1_lens_aperture_kind",
+        "xm1_lens_ask_aperture",
+        "xm1_lens_ask_iris",
+        "xm1_lens_ask_place",
+        "xm1_lens_ask_switches",
+        "xm1_lens_ask_unknown",
+        "xm1_lens_ask_zoom",
+        "xm1_lens_busy",
+        "xm1_lens_current_task",
+        "xm1_lens_distance",
+        "xm1_lens_distance_kind",
+        "xm1_lens_distance_width",
+        "xm1_lens_far_place",
+        "xm1_lens_focus_context",
+        "xm1_lens_forget_events",
+        "xm1_lens_forget_iris",
+        "xm1_lens_forget_value",
+        "xm1_lens_forget_zoom",
+        "xm1_lens_free",
+        "xm1_lens_goes_alone",
+        "xm1_lens_good_places",
+        "xm1_lens_has_distance",
+        "xm1_lens_hold_pin",
+        "xm1_lens_idle",
+        "xm1_lens_inbox",
+        "xm1_lens_iris",
+        "xm1_lens_iris_ready",
+        "xm1_lens_jobs",
+        "xm1_lens_keep_lens",
+        "xm1_lens_kept_lens",
+        "xm1_lens_last_drive",
+        "xm1_lens_machines",
+        "xm1_lens_mask",
+        "xm1_lens_movements",
+        "xm1_lens_no_distance",
+        "xm1_lens_notify",
+        "xm1_lens_order_class",
+        "xm1_lens_phase",
+        "xm1_lens_place_at_zoom",
+        "xm1_lens_place_for_scale",
+        "xm1_lens_program_version",
+        "xm1_lens_range",
+        "xm1_lens_rate_for",
+        "xm1_lens_read_zoom",
+        "xm1_lens_receive",
+        "xm1_lens_rooms",
+        "xm1_lens_runtime",
+        "xm1_lens_same_lens",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_show_place",
+        "xm1_lens_slept",
+        "xm1_lens_stop_group",
+        "xm1_lens_stop_index",
+        "xm1_lens_stop_number",
+        "xm1_lens_taken",
+        "xm1_lens_tell_zoom",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_told",
+        "xm1_lens_travel",
+        "xm1_lens_unmask",
+        "xm1_lens_wait_at_rest",
+        "xm1_lens_wait_events",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_wanted_place",
+        "xm1_lens_watch_iris",
+        "xm1_lens_watch_value",
+        "xm1_lens_watch_zoom",
+        "xm1_lens_way_in_limits",
+        "xm1_lens_with_play",
+        "xm1_lens_zoom_first",
+        "xm1_lens_zoom_has_parts",
+        "xm1_lens_zoom_index",
+        "xm1_lens_zoom_known",
+        "xm1_lens_zoom_places"
+      ],
+      "expected_sha256": "faf4524c034ad6c810b8813110fe97eb6eab3a452065811500c72182183113f9"
+    },
+    {
+      "id": "//replacement/lens_data:in-place-image",
+      "elf": "replacement/lens_data/in-place-image.elf",
+      "units": [
+        "lens_data"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_data/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_page_count",
+        "xm1_lens_copy",
+        "xm1_lens_current_task",
+        "xm1_lens_data_directory",
+        "xm1_lens_data_loading",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_forget_events",
+        "xm1_lens_leave_critical",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_pause_polling",
+        "xm1_lens_prepare_calibration",
+        "xm1_lens_profile_unreadable",
+        "xm1_lens_public",
+        "xm1_lens_read_default_profile",
+        "xm1_lens_read_directory",
+        "xm1_lens_read_stored_profile",
+        "xm1_lens_receive",
+        "xm1_lens_refresh_calibration",
+        "xm1_lens_resume_polling",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_settings_address",
+        "xm1_lens_start_task",
+        "xm1_lens_use_new_tables",
+        "xm1_lens_wait_events"
+      ],
+      "expected_sha256": "4ae22b10cecb6aa3b0cd73a598613a185bf6baf26095877070ae3e8cdb40be37"
+    },
+    {
+      "id": "//replacement/lens_requests:in-place-image",
+      "elf": "replacement/lens_requests/in-place-image.elf",
+      "units": [
+        "lens_requests"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_requests/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_current_task",
+        "xm1_lens_moves",
+        "xm1_lens_program_version",
+        "xm1_lens_send"
+      ],
+      "expected_sha256": "eee6ab8bff7252d21da177f5f17125e13fbb75acc79ca13b333cd92636cccbfe"
+    },
+    {
+      "id": "//replacement/lens_watch:in-place-image",
+      "elf": "replacement/lens_watch/in-place-image.elf",
+      "units": [
+        "lens_watch"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/lens_watch/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_lens_accepted",
+        "xm1_lens_ask_7202",
+        "xm1_lens_ask_7207",
+        "xm1_lens_ask_7208",
+        "xm1_lens_ask_7209",
+        "xm1_lens_ask_720c",
+        "xm1_lens_ask_720d",
+        "xm1_lens_ask_720e",
+        "xm1_lens_ask_720f",
+        "xm1_lens_ask_7210",
+        "xm1_lens_ask_7211",
+        "xm1_lens_ask_7214",
+        "xm1_lens_ask_7215",
+        "xm1_lens_ask_7216",
+        "xm1_lens_ask_7217",
+        "xm1_lens_ask_725c",
+        "xm1_lens_ask_close",
+        "xm1_lens_ask_open",
+        "xm1_lens_ask_page",
+        "xm1_lens_ask_resume",
+        "xm1_lens_ask_suspend",
+        "xm1_lens_boot_power",
+        "xm1_lens_camera_page",
+        "xm1_lens_class",
+        "xm1_lens_current_task",
+        "xm1_lens_delay",
+        "xm1_lens_description",
+        "xm1_lens_enter_critical",
+        "xm1_lens_error_event",
+        "xm1_lens_forget_class",
+        "xm1_lens_forget_value",
+        "xm1_lens_give_page",
+        "xm1_lens_hold_pin",
+        "xm1_lens_key",
+        "xm1_lens_last",
+        "xm1_lens_leave_critical",
+        "xm1_lens_mask",
+        "xm1_lens_named",
+        "xm1_lens_note_error",
+        "xm1_lens_notify",
+        "xm1_lens_open_queue",
+        "xm1_lens_public",
+        "xm1_lens_receive",
+        "xm1_lens_register_interrupt",
+        "xm1_lens_release_interrupt",
+        "xm1_lens_second_page",
+        "xm1_lens_send",
+        "xm1_lens_setting",
+        "xm1_lens_start_task",
+        "xm1_lens_stop_stabilizer",
+        "xm1_lens_timer_cancel",
+        "xm1_lens_timer_start",
+        "xm1_lens_unmask",
+        "xm1_lens_use_tables",
+        "xm1_lens_version",
+        "xm1_lens_wait_for_edge",
+        "xm1_lens_watch_memory",
+        "xm1_lens_watch_value"
+      ],
+      "expected_sha256": "66e7058cd56695cc9e6adf57047392d4a2a6a3d8ad015e207d3e01cd5bbe522c"
     }
   ],
   "references": [
@@ -3715,6 +4402,22 @@
       "reason": "Not in a frozen image. KD5a, in trial."
     },
     {
+      "id": "//replacement/loaded_areas:in-place-image",
+      "units": [
+        "loaded_areas"
+      ],
+      "contract": "replacement/loaded_areas/areas.ld",
+      "reason": "Not in a frozen image. A trial over KD5b."
+    },
+    {
+      "id": "//replacement/output_task:in-place-image",
+      "units": [
+        "output_task"
+      ],
+      "contract": "replacement/output_task/output.ld",
+      "reason": "Not in a frozen image. For the fifth composition."
+    },
+    {
       "id": "//replacement/panel_task:in-place-image",
       "units": [
         "panel_task"
@@ -3737,6 +4440,14 @@
       ],
       "contract": "replacement/calculation_messages/floor.ld",
       "reason": "Not in a frozen image. For the fourth composition."
+    },
+    {
+      "id": "//replacement/live_view:image",
+      "units": [
+        "live_view"
+      ],
+      "contract": "replacement/live_view/image.ld",
+      "reason": "Not in a frozen image. A trial of block C."
     },
     {
       "id": "//replacement/frame_measurement:measurement-image",

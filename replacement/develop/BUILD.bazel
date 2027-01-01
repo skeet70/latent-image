@@ -60,7 +60,7 @@ sh_binary(
 
 filegroup(
     name = "relink-sources",
-    srcs = ["standalone.rs", "develop.ld", ":module"] + glob(["*_stock.S"]),
+    srcs = ["standalone.rs", "picture_conditions.rs", "develop.ld", ":module"] + glob(["*_stock.S"]),
 )
 
 # The native stage qualification runs on the bytes of develop-candidate.elf.
@@ -70,11 +70,14 @@ xm1_rust_staticlib(
     crate_name = "xm1_develop",
     rlib_deps = {
         "xm1_callback_core": "//replacement/callback_core:arm",
+        "xm1_develop_settings": "//replacement/develop_settings:arm",
+        "xm1_develop_settings_stock": "//replacement/develop_settings:stock-arm",
         "xm1_kernel": "//replacement/kernel:arm",
         "xm1_application_nand": "//replacement/application_nand:arm",
         "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
     },
     data = [
+        "picture_conditions.rs",
         ":module",
         "//replacement/capture:module",
         "//replacement/save:module",
@@ -248,6 +251,23 @@ filegroup(
     link_script = "picture-order.ld",
     extra_ldflags = ["-Wl,--gc-sections"],
 ) for suffix in ["", "-control"]]
+
+# For `pictures-replay`.
+xm1_rust_staticlib(
+    name = "pictures-rust",
+    src = "pictures/image.rs",
+    crate_name = "xm1_pictures",
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/exposure_request.rs", "src/pipeline/frame_arrival.rs", "src/pipeline/frame_buffers.rs", "src/pipeline/messages.rs", "src/pipeline/new_picture.rs", "src/pipeline/notices.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/pictures.rs", "src/pipeline/shared.rs", "src/pipeline/steps.rs"],
+)
+
+xm1_rust_elf(
+    name = "pictures-image",
+    rust_staticlib = ":pictures-rust",
+    asm_srcs = ["pictures/entry.S"],
+    entry = "xm1_pictures_class",
+    link_script = "pictures/pictures.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
 
 haskell_binary(
     name = "picture-order-suite",

@@ -7,10 +7,10 @@ use super::changes::{Mask, Stage, Subscription, Work};
 use super::{Lifecycle, Operation, OperationState, ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::{Block, Location, Memory};
 use crate::ports::{ConfigurationHolder, HandlerUnit, PipelineChannel, Ports, Stages};
-use crate::stock::layout::{self, cleared, controller as field, dump, policy, work};
+use crate::stock::layout::{self, cleared, controller as field, display, dump, geometry, policy, work};
 
 /// The pipeline channel the second, third and indexed operations and the stage releases name.
-const SHARED_CHANNEL: PipelineChannel = PipelineChannel(2);
+pub(crate) const SHARED_CHANNEL: PipelineChannel = PipelineChannel(2);
 
 /// What starting or stopping the controller reports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +57,19 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         self.set_diagnostic_rate(self.memory.read_u16(layout::status::RATE) as u32);
         self.set_diagnostic_gains(gains);
         self.memory.write_u32(field::INITIALIZED_CLEARED, 0);
+    }
+
+    /// What stock's start-up leaves in the display and face blocks (0xeeb55c, 0xeecbf4).
+    pub fn reset_services(&mut self) {
+        for at in display::RESET_WORDS {
+            self.memory.write_u32(at, 0);
+        }
+        for (at, value) in display::RESET_BYTES {
+            self.memory.write_u8(at, value);
+        }
+        self.clear_geometry_state();
+        self.memory.write_u32(geometry::RUNNING, 0);
+        self.memory.fill(geometry::SELECTION, geometry::SELECTION_BYTES, 0);
     }
 
     fn clear(&mut self, block: Block, bytes: u16) { self.memory.fill(Location::new(block, 0), bytes, 0) }
@@ -233,7 +246,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 
     /// 0xee3c48.
-    fn finish_channel(&mut self) -> Status {
+    pub(crate) fn finish_channel(&mut self) -> Status {
         if !self.operation(Operation::Channel).running() {
             return Err(Refusal::PipelineRefused);
         }
@@ -296,7 +309,7 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
         Ok(())
     }
 
-    fn release_scan_if_quiet(&mut self) {
+    pub(crate) fn release_scan_if_quiet(&mut self) {
         if self.subscription_word(Subscription::ScanConfiguration) != 0
             && self.all_idle(&[Operation::First, Operation::Second, Operation::Third, Operation::Indexed])
         {

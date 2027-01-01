@@ -32,6 +32,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
 | `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
+| `//replacement/face_search:in-place-image` | Production | face_search | 2 | reported |
 | `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | enforced |
 | `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 | reported |
 | `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 | reported |
@@ -43,6 +44,14 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/image5_init:image5-init-image` | Production | image5_init | 3 | reported |
 | `//replacement/image5_load:image5-decoder-image` | Qualification | image5_load | 3 | reported |
 | `//replacement/image5_load:image5-load-image` | Production | image5_load | 3 | reported |
+| `//replacement/image_input:in-place-image` | Production | image_input | 3 | reported |
+| `//replacement/image_levels:in-place-image` | Production | image_levels | 2 | reported |
+| `//replacement/image_outputs:in-place-image` | Production | image_outputs | 2 | reported |
+| `//replacement/image_page_11:in-place-image` | Production | image_page_11 | 1 | reported |
+| `//replacement/image_parameters:in-place-image` | Production | image_parameters | 2 | reported |
+| `//replacement/image_sensor_clocks:in-place-image` | Production | image_sensor_clocks | 2 | reported |
+| `//replacement/image_sensor_supply:in-place-image` | Production | image_sensor_supply | 2 | reported |
+| `//replacement/image_statistics:in-place-image` | Production | image_statistics | 2 | reported |
 | `//replacement/input_driver:in-place-image` | Production | input_driver | 3 | reported |
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
 | `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
@@ -73,8 +82,10 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 | reported |
 | `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 | reported |
 | `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
+| `//replacement/serial_port:exchange-image` | Production | serial_port | 3 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
+| `//replacement/silent_sound:in-place-image` | Production | silent_sound | 1 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
@@ -89,6 +100,9 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/time_services:in-place-image` | Production | kernel, time_services | 13 | reported |
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
+| `//replacement/development_drivers:in-place-image` | Production | development_drivers | 1 | reported |
+| `//replacement/timer_channels:in-place-image` | Production | timer_channels | 2 | reported |
+| `//replacement/window_converter:in-place-image` | Production | window_converter | 2 | reported |
 | `//replacement/witness:idle-park` | Production | witness | 1 | reported |
 | `//replacement/witness:witness-check` | Production | witness | 7 | reported |
 | `//replacement/executable_loading:resident-task60` | Production | executable_loading | 6 | reported |
@@ -112,6 +126,12 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/witness:witness-spin` | Production | witness | 1 | reported |
 | `//replacement/loader_services:loader-a` | Production | loader_services | 2 | reported |
 | `//replacement/loader_services:loader-b` | Production | loader_services | 2 | reported |
+| `//replacement/lens_link:in-place-image` | Production | lens_link | 4 | reported |
+| `//replacement/lens_power:compare-image` | Qualification | lens_power | 1 | reported |
+| `//replacement/lens_control:in-place-image` | Production | lens_control | 5 | reported |
+| `//replacement/lens_data:in-place-image` | Production | lens_data | 5 | reported |
+| `//replacement/lens_requests:in-place-image` | Production | lens_requests | 3 | reported |
+| `//replacement/lens_watch:in-place-image` | Production | lens_watch | 5 | reported |
 
 ## Nonlinked and frozen references
 
@@ -176,9 +196,11 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/record_failure:record-failure-started` | record_failure | Not in a frozen image. KD5a, in trial. |
 | `//replacement/witness:witness-spin-started` | witness | Not in a frozen image. KD5a, in trial. |
 | `//replacement/file_service:cold-file-service-journal-startup-started` | file_service | Not in a frozen image. KD5a, in trial. |
+| `//replacement/loaded_areas:in-place-image` | loaded_areas | Not in a frozen image. A trial over KD5b. |
 | `//replacement/panel_task:in-place-image` | panel_task | Not in a frozen image. For the fifth composition. |
 | `//replacement/calculation_messages:flicker-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
 | `//replacement/calculation_messages:floor-image` | calculation_messages | Not in a frozen image. For the fourth composition. |
+| `//replacement/live_view:image` | live_view | Not in a frozen image. A trial of block C. |
 | `//replacement/frame_measurement:measurement-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:balance-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
 | `//replacement/frame_measurement:evaluation-image` | frame_measurement | Not in a frozen image. For the fourth composition. |
@@ -494,19 +516,29 @@ Classification: `linked`. [Declarations](develop/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `xm1_pipeline_image_*` exports | C-ABI bridge between two owned units | power_lifecycle | yes | power links the pipeline directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1155 symbols, 0 definite references) |
+| `xm1_pipeline_image_*` exports | C-ABI bridge between two owned units | power_lifecycle | yes | power links the pipeline directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1202 symbols, 0 definite references) |
 | `xm1_property_get`/`xm1_property_set` externs | C-ABI bridge between two owned units | property_service | yes | develop links the property service directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references) |
 | `xm1_save_facade` extern | C-ABI bridge between two owned units | save | yes | develop links the save facade directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references) |
 | `rb_capture_*` externs in `src/pipeline` and `develop/src` | C-ABI bridge between two owned units | capture | yes | develop links the capture crate directly and both sides compare with stock in one image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | Shared callback registry and kernel-slot reader in `callback_core`, re-exported by `src/pipeline/callbacks.rs` | callback registry for guest words | stock callback words and the kernel interface block | no | every caller uses typed callbacks and the kernel interface is owned | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
-| `xm1_kernel_console9`, `xm1_kernel_critical_enter` and `xm1_kernel_critical_exit` in `develop.ld` | trampoline into retained stock | loader-A console writer 0x41a34 and cross-core critical pair 0x7235d8/0x7236b0 through the linked property service's kernel backend | no | develop's property service uses owned console and cross-core services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 56 symbols, 0 definite references) |
+| `xm1_kernel_console9`, `xm1_kernel_critical_enter` and `xm1_kernel_critical_exit` in `develop.ld` | trampoline into retained stock | loader-A console writer 0x41a34 and cross-core critical pair 0x7235d8/0x7236b0 through the linked property service's kernel backend | no | develop's property service uses owned console and cross-core services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 144 symbols, 0 definite references) |
 | 1,610 retained `extern "C"` declarations in `src/` (image conversion, blend, finish, chroma, sensor calibration, configuration, diagnostics, tracing) | trampoline into retained stock | stock develop services and device adapters | no | the develop service, sensor/calibration and device paths are owned | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | 43 `*_stock.S` files (`Buffers_stock.S`, `FontOutlineVm_stock.S`, `RedEye_stock.S`, `WarpEngine_stock.S`, and the rest) | retained stock seam in assembly | stock develop bodies kept for comparison and for callers not yet owned | no | the corresponding owned body is qualified and every caller is migrated | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 0 definite references) |
 | `font_core` asset and glyph layout (`src/font_core`, `FontFdl_stock.S`, `FontBuiltin_stock.S`, `FontScripts_stock.S`) | guest-memory layout view | retained stock font resources and text consumers | no | owned assets and every text consumer are owned | required | unestablished | `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references) |
 | `calibration_core` configuration/curve layout (`src/calibration_core`) | guest-memory layout view | retained calibration data and power/vendor consumers | partly | the calibration image and every consumer are owned | required | unestablished | `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references) |
 | `develop.ld`, `services.ld` and `caller_observer.ld` placements | veneer or carrier at a stock address | stock callers of develop stages | no | owned code is reached directly | required | unestablished | `//replacement/develop:develop-candidate` (Publication, 1 symbols, 0 definite references) |
-| Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 554 symbols, 0 definite references) |
-| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 134 definite references) |
+| Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 551 symbols, 0 definite references) |
+| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 133 definite references) |
+
+## development_drivers
+
+Development's register drivers at `0xfff30000`, `0xfff38000` and `0xfff40000`.
+
+Classification: `linked`. [Declarations](development_drivers/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_development_drivers_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's development at 0xda2630, 0xda3b64, 0xda3ff4, 0xda426c, 0xda4430, 0xda24b4 and 0xda24c4 in image 5, and `replacement/develop`'s `SensorRequests_stock.S` | partly | development links the drivers | required | unestablished | `//replacement/development_drivers:in-place-image` (Export, 32 symbols, 0 definite references) |
 
 ## display_scanout
 
@@ -567,6 +599,17 @@ Classification: `linked`. [Declarations](exif_writer/shims.json).
 | `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 34 symbols, 0 definite references) |
 | Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 34 symbols, 0 definite references) |
 | `imports.ld` import stubs | trampoline into retained stock | the retained loader-A byte copy and the image-4 memcpy, strcpy, strncpy, strlen and memset | no | owned memory and string primitives replace them | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Import, 6 symbols, 0 definite references) |
+
+## face_search
+
+Task 55's search for faces over stock's bodies: what the block at 0xfff14000 is told and what its hits mean. Names are not looked for.
+
+Classification: `linked`. [Declarations](face_search/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `image/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's live view, playback and correction, which start a search and ask for its list, and the constructor 0x1066280, which creates the task | partly | every caller uses the session's typed interface | required | unestablished | `//replacement/face_search:in-place-image` (Export, 21 symbols, 0 definite references) |
+| The kernel, timer, interrupt, clock, asset and configuration calls in `image/stock.rs` | trampoline into retained stock | task 0x723cb8, message 0x72503c, 0x725318, critical section 0x7235d8, 0x7236b0, waits 0x723ce8, 0x723ffc, time 0x7257a8, memory barrier 0x42634, configuration 0x69f8fc, how the camera is held 0x6a3a6c, assets 0x73aca4, 0x6aa838, clock 0x6499d0, 0x649c4c, 0x649ddc, interrupt 0x64e918, 0x64eb20, timer 0x69b328, 0x69b7a4 | partly | the search links the kernel's, the time and the clock crates | required | unestablished | `//replacement/face_search:in-place-image` (Import, 20 symbols, 0 definite references) |
 
 ## file_service
 
@@ -699,6 +742,103 @@ Classification: `linked`. [Declarations](image5_load/shims.json).
 | Native resource, clock, route, task, marker and IRQ registration boundaries | trampoline into retained stock | retained RTOS/device services and the two published owned IRQ entry veneers | partly | the retained services and IRQ dispatcher accept direct owned typed interfaces | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Import, 11 symbols, 0 definite references) |
 | Fixed-image body bounds and zero-once private decoder state | veneer or carrier at a stock address | the existing fixed-image first-stage loader | partly | the composed loader and decoder share a typed image/BSS lifetime contract | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Publication, 5 symbols, 0 definite references) |
 
+## image_blocks
+
+What the drivers of the image blocks have in common.
+
+Classification: `module`. [Declarations](image_blocks/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## image_input
+
+The image input block over stock's bodies.
+
+Classification: `linked`. [Declarations](image_input/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_input_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's drivers over the block in image 5, the monitor routes of Task 47, and Root's start-up | partly | the drivers over the block are owned and use the typed requests | required | unestablished | `//replacement/image_input:in-place-image` (Export, 39 symbols, 0 definite references) |
+| The critical section, the handle allocator, the interrupt attachment, the cache clean and the planes' setup in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20, cache clean 0x740e3c, and the planes' setup 0xef1300 of the exposure and readout package | partly | the driver links the kernel and the time services | required | unestablished | `//replacement/image_input:in-place-image` (Import, 7 symbols, 0 definite references) |
+| The `xm1_image_routes_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's exposure and readout sequences of Tasks 43 and 47 in image 5 | partly | the exposure and readout package calls `routes`, `routing`, `timing` and `windows` | required | unestablished | `//replacement/image_input:in-place-image` (Export, 24 symbols, 0 definite references) |
+
+## image_levels
+
+The level block over stock's bodies.
+
+Classification: `linked`. [Declarations](image_levels/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_levels_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's facade over the image blocks at 0xd9ea5c to 0xda02d0 in image 5 | partly | the facade is owned and uses the typed requests | required | unestablished | `//replacement/image_levels:in-place-image` (Export, 33 symbols, 0 definite references) |
+| The critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0 | partly | the driver links the kernel | required | unestablished | `//replacement/image_levels:in-place-image` (Import, 2 symbols, 0 definite references) |
+
+## image_outputs
+
+The output channels over stock's bodies.
+
+Classification: `linked`. [Declarations](image_outputs/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_outputs_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's facade over the image blocks at 0xd9e980 to 0xda0144 in image 5 | partly | the facade is owned and uses the typed requests | required | unestablished | `//replacement/image_outputs:in-place-image` (Export, 30 symbols, 0 definite references) |
+| The critical section, the handle allocator and the interrupt attachment in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20 | partly | the driver links the kernel and the time services | required | unestablished | `//replacement/image_outputs:in-place-image` (Import, 5 symbols, 0 definite references) |
+
+## image_page_11
+
+The block at 0xfff11000 over stock's bodies.
+
+Classification: `linked`. [Declarations](image_page_11/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_page_11_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's readout control at 0x1003ad0, 0x1003c5c, 0x100937c and 0x100965c in image 5 | partly | the readout control is owned and uses `block` | required | unestablished | `//replacement/image_page_11:in-place-image` (Export, 5 symbols, 0 definite references) |
+
+## image_parameters
+
+The parameter registers over stock's bodies.
+
+Classification: `linked`. [Declarations](image_parameters/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_parameters_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's controller of the image pipeline at 0xedc5fc to 0xeef600 in image 5, stock's packer of all groups 0x693c94, and Root's packing of a configuration | partly | the pipeline controller and Root use `fields` and `parts` | required | unestablished | `//replacement/image_parameters:in-place-image` (Export, 38 symbols, 0 definite references) |
+| Stock's copy of the registers, the use of the image blocks, and the bodies that compute the parts of a configuration, in `src/stock.rs` | trampoline into retained stock | register copy 0x14c6b24, use 0xda1b4c and 0xda1d48, choice 0xd64850, and the 21 bodies from 0xd6415c to 0xd663e0 in image 5 | partly | the pipeline controller holds the copy, and live view's configuration is owned | required | unestablished | `//replacement/image_parameters:in-place-image` (Import, 26 symbols, 0 definite references) |
+
+## image_sensor_clocks
+
+The sensor's clocks over stock's bodies.
+
+Classification: `linked`. [Declarations](image_sensor_clocks/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_sensor_clocks_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's list of steps for the sensor's supply at 0x1002ee4 and 0x1002ef4, its readout control at 0x1002280 and 0x100937c, and live view at 0x10299a8 and 0x102a058 in image 5 | partly | the supply's steps and the readout control are owned and use `clocks` | required | unestablished | `//replacement/image_sensor_clocks:in-place-image` (Export, 4 symbols, 0 definite references) |
+| The clock services, the configuration and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, configuration 0x69f8fc, AV clock 0x649ab0, clock levels 0x6499d0, gates 0x649c4c and 0x649ddc | partly | the clocks' unit offers its typed interface and the configuration is owned | required | unestablished | `//replacement/image_sensor_clocks:in-place-image` (Import, 7 symbols, 0 definite references) |
+
+## image_sensor_supply
+
+The sensor's supply over stock's steps and lists.
+
+Classification: `linked`. [Declarations](image_sensor_supply/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_sensor_supply_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's states of the capture's start at 0xfeb180 and 0xfeb1f8 and of the cleaning at 0xffdfa0 and 0xffe194 in image 5, and the timer list's steps | partly | the capture's start and the cleaning are owned and use `supply` | required | unestablished | `//replacement/image_sensor_supply:in-place-image` (Export, 3 symbols, 0 definite references) |
+| The timer list, the sensor's clocks and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, timer list 0x743cb0, clocks 0xef3130 and 0xef325c | partly | the driver links the kernel, the time services and the sensor's clocks | required | unestablished | `//replacement/image_sensor_supply:in-place-image` (Import, 5 symbols, 0 definite references) |
+
+## image_statistics
+
+The statistics block over stock's bodies.
+
+Classification: `linked`. [Declarations](image_statistics/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_image_statistics_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's exposure and focus driver over the block at 0xd9e8b8 to 0xda0350 in image 5, and Root's start-up | partly | the driver over the block is owned and uses the typed requests | required | unestablished | `//replacement/image_statistics:in-place-image` (Export, 46 symbols, 0 definite references) |
+| The critical section, the handle allocator and the interrupt attachment in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20 | partly | the driver links the kernel and the time services | required | unestablished | `//replacement/image_statistics:in-place-image` (Import, 5 symbols, 0 definite references) |
+
 ## input
 
 Event and state types of the keys, dials and shutter button. They present no stock shape; stock's key codes stay in the driver.
@@ -778,6 +918,68 @@ Classification: `linked`. [Declarations](lamps/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, display output, capture, service and key code | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/lamps:in-place-image` (Export, 4 symbols, 0 definite references) |
 | The timer, output, configuration, task, mask and log calls in `src/stock.rs` | trampoline into retained stock | timer 0x69b328, 0x69b7a4, timer output 0x64fbc4, 0x650738, 0x652b90, 0x64fcc0, configuration 0x69f8fc, task 0x723cb8, log 0x726c74, interrupt mask 0x42574, 0x4257c, the front light's state 0x89f780 | partly | the driver links the time crate and an owned timer output | required | unestablished | `//replacement/lamps:in-place-image` (Import, 12 symbols, 0 definite references) |
+## lens_control
+
+Lens control's task: its messages, the machines of the lens's requests, what moves, and the readings after a movement, over stock's bodies.
+
+Classification: `linked`. [Declarations](lens_control/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | the kernel, which starts the task; the rest of stock's lens control; the comparison with stock, which calls the machines one by one | no | the rest of lens control is owned, and the comparison gives messages alone | required | unestablished | `//replacement/lens_control:in-place-image` (Export, 63 symbols, 0 definite references) |
+| Kernel services and timers in `src/stock.rs` | trampoline into retained stock | mask 0x42574, unmask 0x4257c, timer_start 0x69b328, timer_cancel 0x69b7a4, current_task 0x723cb8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, send 0x72503c | partly | the unit links the kernel and timer crates | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 9 symbols, 0 definite references) |
+| The questions, pin 0.7 and the watched values in `src/stock.rs` | trampoline into retained stock | hold_pin 0x6b8194, wait_for_edge 0x6b8284, watch_value 0x6c5b54, forget_value 0x6c5bd8, ask_place 0x744388, ask_aperture 0x7443e4, ask_switches 0x7448d0, iris_ready 0x744b00, watch_zoom 0x744b20, forget_zoom 0x744b64, watch_iris 0x744b84, forget_iris 0x744bc0, iris 0x744be0, ask_zoom 0x744c48, ask_unknown 0x744c6c, ask_iris 0x744c90, wait_at_rest 0x744cb4, read_zoom 0x744d3c | partly | the link and the watch take typed requests | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 18 symbols, 0 definite references) |
+| The lens's tables, settings and what the rest of the camera is told, in `src/stock.rs` | trampoline into retained stock | setting 0x69f8fc, phase 0x6c5b44, program_version 0x6c6744, zoom_has_parts 0x746018, focus_context 0x746054, stop_group 0x7467a4, stop_index 0x746804, stop_number 0x746834, order_class 0x748018, zoom_known 0x74a214, travel 0x74b05c, zoom_index 0x76d9c8, same_lens 0x744ce0, place_for_scale 0x74a76c, wanted_place 0x7670c0, far_place 0x748730, no_distance 0x7503ec, distance 0x74f9a4, has_distance 0x74fa2c, distance_width 0x74e648, distance_kind 0x74fc64, place_at_zoom 0x74bdd4, range 0x74b5fc, taken 0x740d3c, free 0x740d50, busy 0x74046c, idle 0x740404, goes_alone 0x74ca40, tell_zoom 0x740b18, show_place 0x76fb00, keep_lens 0x744cc4 | no | the rest of lens control is owned | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 38 symbols, 0 definite references) |
+| `Runtime`, `Answers`, `Movements`, `Machines`, `Jobs`, `Rooms`, `Inbox`, `Along` and the place kept in sleep over stock's memory, and the fault path's word `0x40b20fc4` | guest-memory layout view | the rest of stock's lens control; the fault path of `replacement/witness` | partly | the unit has storage of its own and arms the fault path by its interface | required | unestablished | `//replacement/lens_control:in-place-image` (Import, 13 symbols, 0 definite references) |
+
+## lens_data
+
+The task that brings a lens's correction profile into the settings bank, over stock's bodies and in stock's memory.
+
+Classification: `linked`. [Declarations](lens_data/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's task start, the start of the camera, the lens watch and the readers of a lens's name | no | the callers use the unit's typed interface | required | unestablished | `//replacement/lens_data:in-place-image` (Export, 6 symbols, 0 definite references) |
+| Kernel, copy and settings services in `src/stock.rs` | trampoline into retained stock | copy 0x4357c, enter_critical 0x7235d8, leave_critical 0x7236b0, current_task 0x723cb8, delay 0x723ce8, wait_events 0x7243a8, notify 0x724558, forget_events 0x724638, open_queue 0x724cdc, send 0x72503c, receive 0x725318, start_task 0x725dd8, setting 0x69f8fc, settings_address 0x6a0010 | partly | the unit links the kernel and settings crates | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 14 symbols, 0 definite references) |
+| The questions to the link and the watch in `src/stock.rs` | trampoline into retained stock | ask_page 0x6ba3d8, ask_page_count 0x6bbdc0, pause_polling 0x6c5a7c, resume_polling 0x6c5aa4, use_new_tables 0x6c5b20 | partly | the link and the watch take typed requests from the load | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+| The flash memory and the calibration in `src/stock.rs` | trampoline into retained stock | read_default_profile 0x6aa1fc, read_stored_profile 0x6ac16c, read_directory 0x6ac1c4, refresh_calibration 0x72c844, prepare_calibration 0x772e70 | partly | the unit links the storage and calibration crates | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+| `Loading`, `Directory` and `Public` over stock's memory | guest-memory layout view | the lens watch, and stock's lens service | partly | the unit has storage of its own and reads the watch by its interface | required | unestablished | `//replacement/lens_data:in-place-image` (Import, 5 symbols, 0 definite references) |
+
+## lens_link
+
+The task, driver and pin of the serial link to the lens over stock's bodies, in stock's memory.
+
+Classification: `linked`. [Declarations](lens_link/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The five entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's task start, lens watch, lens data and lens control | no | the lens watch, data and control use the link's typed interface | required | unestablished | `//replacement/lens_link:in-place-image` (Export, 5 symbols, 0 definite references) |
+| Kernel, message, setting, level and interrupt services in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, current task 0x723cb8, send 0x72503c, receive 0x725318, setting 0x69f8fc, lens version 0x6c65dc, output level 0x64982c, interrupt handlers 0x64e918 and 0x64eb20 | partly | the link links the kernel, settings and interrupt crates | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 10 symbols, 0 definite references) |
+| Port and timer services in `src/stock.rs` | trampoline into retained stock | serial port 0x64a65c, 0x64bd1c, 0x64bf40, 0x64c1cc and 0x64c61c, timer channel 0x64fbc4, 0x64fcc0, 0x64fd68 and 0x652b90 | partly | the link links the serial port and the timer channel crates | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 9 symbols, 0 definite references) |
+| `Task`, `Ring`, `LinkStates`, `LinkSteps`, `Registers`, `Commands`, `States`, `Steps` and `Words` over stock's memory | guest-memory layout view | the lens watch and the USB readers of the link's last states and words | partly | no stock reader is left and the link has storage of its own | required | unestablished | `//replacement/lens_link:in-place-image` (Import, 9 symbols, 0 definite references) |
+
+## lens_power
+
+The lens's supply and contacts. The lens watch links the source; the image is for the comparison with stock.
+
+Classification: `linked`. [Declarations](lens_power/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Interrupt mask and delay in `src/stock.rs` | trampoline into retained stock | mask 0x42574 and 0x4257c, delay 0x723ce8 | partly | the comparison image goes when stock no longer switches the supply | required | unestablished | `//replacement/lens_power:compare-image` (Import, 3 symbols, 0 definite references) |
+
+## lens_requests
+
+The questions and orders to the lens, over stock's builders.
+
+Classification: `linked`. [Declarations](lens_requests/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | the lens watch, the lens data, the stabilizer's and stock's lens control | no | the callers use the typed requests | required | unestablished | `//replacement/lens_requests:in-place-image` (Export, 40 symbols, 0 definite references) |
+| Kernel services and the lens's version in `src/stock.rs` | trampoline into retained stock | current_task 0x723cb8, send 0x72503c, program_version 0x6c6744 | partly | the unit links the kernel crate and the lens's status readers are owned | required | unestablished | `//replacement/lens_requests:in-place-image` (Import, 3 symbols, 0 definite references) |
+| `Moves` in the lens watch's memory | guest-memory layout view | the lens watch, which clears it at its start | partly | the unit has storage of its own | required | unestablished | `//replacement/lens_requests:in-place-image` (Import, 1 symbols, 0 definite references) |
 
 ## lens_transport
 
@@ -793,6 +995,42 @@ Classification: `linked`. [Declarations](lens_transport/shims.json).
 | retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) | trampoline into retained stock | stock RTOS task, queue and IRQ services | no | the RTOS platform owns those services | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. retained task/queue/IRQ externs (`task_create`, `task_delete`, `activate`, `queue_create`, `queue_delete`, `send`, `send_irq`, `receive`, `delay`, `cyclic_*`, `xm1_rtos_irq_*`) |
 | `Callbacks` C-ABI struct and callback registration in `src/abi.rs` | callback registry for guest words | stock callers that pass function pointers and context words | no | callers use the typed completion sink | required | unestablished | reference-only: The registered mechanism remains required; this reference or qualification-only mechanism is not part of the selected linked image. `Callbacks` C-ABI struct and callback registration in `src/abi.rs` |
 | `lens_actor_request`, `lens_actor_wake`, `lens_actor_timer`, `lens_actor_device_callback` and the fixed stock addresses in `src/actor_abi.rs`, built only with feature `native-actor` and placed by `native/actor.ld` | stock-ABI export | the native comparison harness, not stock firmware | no | the actor is compared with stock through its owned interface in a linked image | required | unestablished | `//replacement/lens_transport:actor` (Export, 4 symbols, 0 definite references) |
+
+## live_view
+
+Live view, half press and shot of task 48 behind branches at their stock entries.
+
+Classification: `reference-only`. [Declarations](live_view/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Twenty-three branches at stock's entries: message handlers and interrupt callbacks | stock-ABI export | task 48's message tables; stock's restart calls the readout's start through this unit | no | task 48's message tables are owned | required | unestablished | reference-only: `image.ld` places a branch at each entry and the code in `[0x13c2000, 0x13c8000)`. |
+| The sensor controller, the display planes, the reductions, the aperture, critical sections and message posts | trampoline into retained stock | stock's functions | no | the controller, the picture plane and the kernel interface are linked in one image with this unit | required | unestablished | reference-only: The link script gives the addresses. |
+| Branches of stock's live view that this unit calls under its own conditions | trampoline into retained stock | stock's live view | no | each branch is owned | required | unestablished | reference-only: `Unwritten` in `src/live.rs` names them; the link script gives the addresses. |
+| Task 48's state at `0x16fec34`, its callbacks at `0x16fe9bc`, the overlay's hold and the face search's flags | guest-memory layout view | stock's live view | no | stock's live view is gone | required | unestablished | reference-only: `src/state.rs` keeps stock's layout; its offsets are checked at compile time. |
+## loaded_areas
+
+Image 6's areas on a start from the SD card.
+
+Classification: `reference-only`. [Declarations](loaded_areas/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The start, the two questions and the load command at stock's addresses | stock-ABI export | the start-up code, the menus and playback, Task 60 | no | their callers are owned | required | unestablished | reference-only: `areas.ld` holds the four entries at stock's addresses. |
+| The areas' table at `0x61c1b0` and their lists of starts | guest-memory layout view | stock's tasks in image 6 | no | the tasks are owned | required | unestablished | reference-only: `Area` has stock's offsets. |
+## lens_watch
+
+The task that powers, identifies and polls the lens, over stock's bodies and in stock's memory.
+
+Classification: `linked`. [Declarations](lens_watch/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's task start, the lens's status readers, lens data, the interface and the recording controller | no | the callers use the watch's typed interface | required | unestablished | `//replacement/lens_watch:in-place-image` (Export, 15 symbols, 0 definite references) |
+| Kernel, key, setting, timer and interrupt services in `src/stock.rs` | trampoline into retained stock | mask 0x42574, unmask 0x4257c, enter_critical 0x7235d8, leave_critical 0x7236b0, current_task 0x723cb8, delay 0x723ce8, notify 0x724558, open_queue 0x724cdc, send 0x72503c, receive 0x725318, start_task 0x725dd8, error_event 0x726c74, key 0x6a1b40, setting 0x69f8fc, timer_start 0x69b328, timer_cancel 0x69b7a4, register_interrupt 0x64e918, release_interrupt 0x64eb20 | partly | the watch links the kernel, settings, key and interrupt crates | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 18 symbols, 0 definite references) |
+| The questions to the lens in `src/stock.rs` | trampoline into retained stock | hold_pin 0x6b8194, wait_for_edge 0x6b8284, use_tables 0x6b94a0, ask_725c 0x6b9f30, ask_page 0x6ba3d8, give_page 0x6ba44c, ask_7202 0x6ba648, ask_7217 0x6bcbec, ask_7216 0x6bcc78, ask_7215 0x6bcd04, ask_7214 0x6bcd90, ask_7211 0x6bcf44, ask_7210 0x6bcfd0, ask_720f 0x6bd088, ask_720e 0x6bd140, ask_720d 0x6bd1f8, ask_720c 0x6bd2a8, ask_7209 0x6bd45c, ask_7208 0x6bd4e8, ask_7207 0x6bd5b4, ask_suspend 0x6bd680, ask_resume 0x6bd71c, ask_close 0x6bd8d0, ask_open 0x6bd934 | partly | the link takes typed requests from the watch | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 24 symbols, 0 definite references) |
+| The lens's value and class functions in `src/stock.rs` | trampoline into retained stock | watch_value 0x6c5b54, forget_value 0x6c5bd8, note_error 0x6c6024, version 0x6c65dc, forget_class 0x6c69f4, accepted 0x6c6abc, named 0x6a2cf0, stop_stabilizer 0x6b7850 | no | the lens's status readers are owned | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 8 symbols, 0 definite references) |
+| `Watch`, `Public`, `Camera`, `Description`, `Class` and `LastLens` over stock's memory | guest-memory layout view | the lens's status readers, the link, the interface and the USB readers of the attach | partly | no stock reader is left and the watch has storage of its own | required | unestablished | `//replacement/lens_watch:in-place-image` (Import, 8 symbols, 0 definite references) |
 
 ## loader_orchestration
 
@@ -1512,6 +1750,9 @@ Classification: `linked`. [Declarations](serial_port/shims.json).
 | Kernel, delay, interrupt mask and handle services in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, semaphores 0x724b68 and 0x724c00, delay 0x723ffc, handle allocator 0x65722c, interrupt masks 0x42574 and 0x4257c | partly | the driver links the kernel, time and handle crates | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 8 symbols, 0 definite references) |
 | DMA channel services in `src/stock.rs` | trampoline into retained stock | DMA channel open 0x665304, close 0x665424 and stop 0x665880 | no | the DMA transfer at 0x64c61c and its channel driver are owned | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 3 symbols, 0 definite references) |
 | `Table` in `src/port.rs` over stock's port table 0x409c2644 | guest-memory layout view | the DMA transfer at 0x64c61c and its four end handlers | partly | the DMA transfer is owned and the table moves to the driver's own storage | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 1 symbols, 0 definite references) |
+| `xm1_serial_exchange` in `src/stock.rs`, at 0x64c61c by `exchange.ld` | stock-ABI export | the lens link | yes | the lens link calls the driver's typed interface | required | unestablished | `//replacement/serial_port:exchange-image` (Export, 1 symbols, 0 definite references) |
+| DMA channel and interrupt mask services of the exchange in `src/stock.rs` | trampoline into retained stock | DMA channel program 0x665ac4, start 0x665540, finish 0x665760, stop 0x665880 and close 0x665424, interrupt masks 0x42574 and 0x4257c | partly | the DMA channel driver is owned and linked | required | unestablished | `//replacement/serial_port:exchange-image` (Import, 7 symbols, 0 definite references) |
+| `Table` in `src/port.rs` over stock's port table 0x409c2644, for the exchange | guest-memory layout view | the port functions in `in-place-image` | yes | the exchange and the port functions are one image with storage of its own | required | unestablished | `//replacement/serial_port:exchange-image` (Import, 1 symbols, 0 definite references) |
 
 ## service
 
@@ -1587,6 +1828,16 @@ Classification: `module`. [Declarations](shot_sequence/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `half_press_mode`, `half_press_notifications` and `abort_status` in `src/stock.rs` | guest-memory layout view | words +4 and +0x10 of the command-6 parameter block written by the retained command function `0xef8fa0`, and the capture status word at `0x169d380` | no | the half-press command producer and the capture status writer are owned | required | unestablished | reference-only: The task 43 half-press and live preparation and capture pipeline behind the saclac child contract. Its steps reach peers, records and replies through one `Ports` trait and narrow layer traits that its composition root binds; the crate itself links no stock symbol. Source/model boundary; not linked-image execution or removal acceptance. guest-memory layout view. |
 | `MeasurementProfiles::profile_extent`, bound to `0xef5d44` as `src/capture_stock.rs` names it in `MEASUREMENT_PROFILES` | trampoline into retained stock | the profile geometry's retained `0xef5d44`, which tasks 3 and 7 also reach | no | the profile geometry owns `0xef5d44` and `profile_extent` binds to its Rust function | required | unestablished | reference-only: Source/model boundary; not linked-image execution or removal acceptance. trampoline into retained stock. |
+
+## silent_sound
+
+Immediate answers over stock's sound code.
+
+Classification: `linked`. [Declarations](silent_sound/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's start-up, switch-off, sleep, display output, UI, playback and service code | partly | no caller asks for a sound | required | unestablished | `//replacement/silent_sound:in-place-image` (Export, 24 symbols, 0 definite references) |
 
 ## startup_dispatch
 
@@ -1688,6 +1939,17 @@ Classification: `linked`. [Declarations](time_services/shims.json).
 | Stock memory in `time_services/src/stock.rs` | guest-memory layout view | interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c | partly | no retained code reads these words and the retained allocator no longer holds the handle tables | required | unestablished | `//replacement/time_services:in-place-image` (Layout, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 0 symbols, 13 definite references) |
 
+## timer_channels
+
+The pulse unit at `0xfffa9000` and the periodic timers at `0xfff91000`.
+
+Classification: `linked`. [Declarations](timer_channels/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_timer_channels_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's flash driver, lens waits and pulse services in image 4, NAND's wait 0x6f1440, `replacement/lamps` and `replacement/time_services` | partly | the owners of the channels link the driver | required | unestablished | `//replacement/timer_channels:in-place-image` (Export, 14 symbols, 0 definite references) |
+| The critical section, the handle allocator and the interrupt attachment in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20 | partly | the driver links the kernel and the time services | required | unestablished | `//replacement/timer_channels:in-place-image` (Import, 5 symbols, 0 definite references) |
+
 ## trace
 
 Body-B candidate C1's interface telemetry (#186): the `XM1_TRACE` structure and its recording entries, linked only into the -c1 bank variants, plus host decoders. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.
@@ -1729,7 +1991,7 @@ Classification: `module`. [Declarations](ui_drawing/shims.json).
 
 ## ui_interface
 
-The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
+The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receives at `0xc23214` and `0xc22fe0`. Staged for the emulator only: the stager refuses its image as a parent.
 
 Classification: `module`. [Declarations](ui_interface/shims.json).
 
@@ -1804,6 +2066,17 @@ Classification: `linked`. [Declarations](vendor_protocol/shims.json).
 | `vendor_session_initialize`, `vendor_session_control`, `vendor_session_context_size`, `vendor_session_context_alignment`, `xm1_vendor_usb_task`, `xm1_vendor_usb_interrupt` exports | stock-ABI export | stock USB/session callers | no | every USB/session caller is owned or migrated | required | unestablished | reference-only: USB task and interrupt exports remain component declarations without an existing produced production ELF.; `//replacement/vendor_protocol:session-native` (RetainedEntry, 1 symbols, 0 definite references) |
 | `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services | trampoline into retained stock | stock wireless driver and supplicant tasks | no | the wireless subsystem is owned | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services |
 | filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) | guest-memory layout view | retained stock filesystem, media and metadata services | no | the owned file service and filesystem are qualified | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) |
+
+## window_converter
+
+The converter at `0xfff42000` for its two stock users.
+
+Classification: `linked`. [Declarations](window_converter/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The `xm1_window_converter_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | live view's scaler at 0xeef848, 0xeef8e8, 0xef03b8, 0xef0470, 0xef0594 and 0xda61d8, development at 0xe5f104, 0xe5f45c and 0xda6208, in image 5 | partly | the scaler and development are owned and use `converter` | required | unestablished | `//replacement/window_converter:in-place-image` (Export, 10 symbols, 0 definite references) |
+| The kernel's services, the clocks, stock's state and the critical section in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, semaphore 42 at 0x724b68 and 0x724c00, clock level 0x6499d0, gate 0x649c4c and 0x649ddc, interrupt 59 at 0x64e918 and 0x64eb20, cache 0x42634, state 0x14ce454 and 0x89f740 | partly | the driver links the kernel and the clocks, and development keeps its own part of the state | required | unestablished | `//replacement/window_converter:in-place-image` (Import, 12 symbols, 0 definite references) |
 
 ## witness
 

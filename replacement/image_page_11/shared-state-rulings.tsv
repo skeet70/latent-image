@@ -1,0 +1,2 @@
+from	to	kind	ruling	reason
+0x89f724	0x89f727	A+B	not needed	the block's interrupt handle, which only an entry without a caller stores

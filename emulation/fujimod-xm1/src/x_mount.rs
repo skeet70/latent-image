@@ -4,9 +4,10 @@
 //! Declared: the transfer rate, when the attention line falls and rises at the attach, the order of the pages, the place
 //! after a start, and every answer without a row in `values`.
 
-mod contrast;
 mod lens;
+mod picture;
 mod port;
+mod profile;
 mod wire;
 
 use crate::bridge::sha256;
@@ -17,17 +18,18 @@ use fujimod_emulator_devices::exr2::irq::Inputs;
 use fujimod_emulator_devices::graph::{DeviceGraph, Mapping, validate_mappings};
 use fujimod_emulator_devices::parts::pins::{Pin, Pins};
 use fujimod_emulator_devices::{Cx, Device};
-use fujimod_emulator_exr2_plan::{CoreInterrupts, Resources};
-use contrast::{Contrast, ContrastOutput};
-use fujimod_emulator_imaging::scene::StatisticsFrames;
-use lens::{Lens, Place};
+use fujimod_emulator_exr2_plan::{CoreInterrupts, Resources, Wire};
+use lens::{Lens, Place, Zoom};
+use picture::{InPhase, Picture, PictureOutput};
+pub(crate) use picture::{Seen, Source};
 use port::{CHANNEL_BYTES, PORT, PORT_BYTES, RECEIVE_CHANNEL, Register, SerialPort, TRANSMIT_CHANNEL};
+use profile::{FNumber, FocalLength, LensData};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use wire::{CommandId, Page, PageHeader};
+use wire::CommandId;
 
 const NAME: &str = "x-mount-lens";
 const PORT_NODE: &str = "lens_serial";
@@ -49,21 +51,9 @@ const SUPPLIES: [Pin; 2] = [pin(2, 14), pin(2, 15)];
 /// What stock takes for fitting contacts at `0x6c28f4`.
 const CONTACTS: [(Pin, bool); 4] = [(pin(2, 12), true), (pin(13, 8), true), (pin(13, 2), false), (pin(13, 5), true)];
 
-const DESCRIPTION_BYTES: usize = 0x80;
-const PROFILE_PAGE_BYTES: usize = 0x800;
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Fault { NeverAnswers, StaysBusy, MovementNeverEnds }
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum Kind {
-    #[default]
-    FixedAperture,
-    /// Experimental: no such lens is recorded.
-    ElectronicAperture,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -73,8 +63,12 @@ struct DataFile { path: PathBuf, sha256: String }
 #[serde(deny_unknown_fields)]
 pub struct Options {
     data: DataFile,
+    /// An aperture the camera sets, in place of the recorded lens's fixed one. Experimental: no such lens is recorded.
     #[serde(default)]
-    kind: Kind,
+    stops: Option<Vec<FNumber>>,
+    /// A zoom ring in place of the one focal length. Experimental: no such lens is recorded.
+    #[serde(default)]
+    focal_lengths: Option<Vec<FocalLength>>,
     #[serde(default)]
     values: BTreeMap<CommandId, u16>,
     travel: [Place; 2],
@@ -84,7 +78,16 @@ pub struct Options {
     #[serde(default)]
     fault: Option<Fault>,
     #[serde(default)]
-    contrast: Option<Contrast>,
+    picture: Option<Picture>,
+}
+
+impl Options {
+    pub(crate) fn connect(&self, plan: &mut fujimod_emulator_exr2_plan::Plan) -> Result<Option<Source>, String> {
+        self.picture.map(|picture| picture.connect(plan)).transpose()
+    }
+    pub(crate) fn seen(&self, resources: &Resources) -> Result<Option<Seen>, String> {
+        self.picture.map(|picture| Ok(Seen::new(picture, resources.optical_position(picture::WIRE)?))).transpose()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -96,31 +99,10 @@ pub enum Change {
     DetachInPage,
     DetachInWord,
     Fault(Fault),
+    Zoom(Zoom),
 }
 
-/// The description, the second page and the profile.
-struct LensData(Vec<u8>);
-impl LensData {
-    fn parse(bytes: Vec<u8>) -> Result<Self, String> {
-        let profile = bytes.len().checked_sub(2 * DESCRIPTION_BYTES).filter(|bytes| bytes % PROFILE_PAGE_BYTES == 0).ok_or("the lens data end inside a page")?;
-        // Stock writes past its bank from 129 pages on.
-        if !(4..=128).contains(&(profile / PROFILE_PAGE_BYTES)) { return Err("a lens profile has 4 to 128 pages".into()); }
-        Ok(Self(bytes))
-    }
-    fn profile_pages(&self) -> u16 { ((self.0.len() - 2 * DESCRIPTION_BYTES) / PROFILE_PAGE_BYTES) as u16 }
-    fn page(&self, page: Page, header: PageHeader) -> &[u8] {
-        let (description, rest) = self.0.split_at(DESCRIPTION_BYTES);
-        let (second, profile) = rest.split_at(DESCRIPTION_BYTES);
-        match page {
-            Page::Description => description,
-            Page::Second => second,
-            Page::Camera => &[],
-            Page::Profile => profile.chunks_exact(PROFILE_PAGE_BYTES).nth(header.0.into()).unwrap_or(&[]),
-        }
-    }
-}
-
-struct Model { data: LensData, kind: Kind, values: BTreeMap<CommandId, u16>, travel: [Place; 2], top_speed: NonZeroU16 }
+struct Model { data: LensData, sets_aperture: bool, zooms: u8, values: BTreeMap<CommandId, u16>, travel: [Place; 2], top_speed: NonZeroU16 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 enum Leaving { InPage, InWord }
@@ -133,7 +115,9 @@ struct State {
     port: SerialPort,
     /// DMA channel 2 carries the lens port's program.
     claimed: bool,
-    contrast_due: Option<u64>,
+    picture_due: Option<u64>,
+    /// Where the focus stood when the sensor's samples were made.
+    exposed_at: Option<Place>,
     levels: [bool; 2],
     changes: Vec<(u64, Changed)>,
 }
@@ -142,9 +126,9 @@ struct State {
 enum Changed { Attached, Detached, DetachedInTransfer, SupplyOn, SupplyOff, AttentionFell, AttentionRose }
 
 /// Stands in the place of `inner`, whose registers it passes on.
-struct XMountLens { inner: Box<dyn Device>, options: Options, model: Model, board: Board, absent: Vec<(Pin, bool)>, contrast: Option<ContrastOutput>, state: State }
+struct XMountLens { inner: Box<dyn Device>, options: Options, model: Model, board: Board, absent: Vec<(Pin, bool)>, state: State }
 
-struct Board { pads: Pads, interrupts: Inputs, statistics: Option<StatisticsFrames> }
+struct Board { pads: Pads, interrupts: Inputs, picture: Option<PictureOutput> }
 
 impl XMountLens {
     fn pins(&self, now: u64) -> Result<Vec<(Pin, bool)>, String> {
@@ -211,7 +195,7 @@ impl XMountLens {
 
     fn own_deadline(&self, now: u64) -> Option<u64> {
         if !self.settled(now).unwrap_or(false) { return Some(now); }
-        [self.state.lens.next_change(now), self.state.port.transfer().map(port::Transfer::due), self.leaves_at(), self.state.contrast_due].into_iter().flatten().min()
+        [self.state.lens.next_change(now), self.state.port.transfer().map(port::Transfer::due), self.leaves_at(), self.state.picture_due].into_iter().flatten().min()
     }
 
     fn work(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
@@ -231,9 +215,14 @@ impl XMountLens {
             cx.raise_irq(CORE, TRANSFER_LINE)?;
         }
         self.settle(cx)?;
-        if let (Some(contrast), Some(due)) = (&self.contrast, &mut self.state.contrast_due) && *due <= now {
-            contrast.show(self.state.lens.place(now))?;
-            *due = now + contrast::PERIOD;
+        if let Some(picture) = &self.board.picture {
+            let place = self.state.lens.place(now);
+            picture.follow(place);
+            self.state.picture_due = self.state.lens.drives().then_some(now + picture::PERIOD);
+            if self.state.picture_due.is_none() && self.state.exposed_at != Some(place) {
+                picture.expose()?;
+                self.state.exposed_at = Some(place);
+            }
         }
         Ok(())
     }
@@ -256,6 +245,8 @@ impl XMountLens {
             Change::DetachInPage => self.state.leaving = Some(Leaving::InPage),
             Change::DetachInWord => self.state.leaving = Some(Leaving::InWord),
             Change::Fault(fault) => self.state.lens.fail(fault),
+            Change::Zoom(zoom) if zoom.0 >= self.model.zooms => return Err(format!("the lens has {} focal lengths", self.model.zooms)),
+            Change::Zoom(zoom) => self.state.lens.turn_zoom(zoom),
         }
         Ok(())
     }
@@ -325,14 +316,25 @@ impl Device for XMountLens {
     fn fingerprint(&self) -> Result<Value, String> { Ok(json!({"inner": self.inner.fingerprint()?, "lens": self.state})) }
 }
 
+fn show(graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, source: &Source, seen: Seen, resources: &Resources) -> Result<PictureOutput, String> {
+    let missing = |name: &str| format!("the lens's picture needs {name}");
+    let live = resources.inputs.images.get(&source.live).ok_or_else(|| missing(&source.live))?;
+    let sensor = resources.inputs.sensors.get(&source.sensor).ok_or_else(|| missing(&source.sensor))?;
+    let Some(Wire::PhaseEdges(edges)) = resources.wires.get(&source.edges) else { return Err(missing(&source.edges)) };
+    let clock = &mut graph.nodes[*nodes.get(&source.clock).ok_or_else(|| missing(&source.clock))?].device;
+    let frames = std::mem::replace(clock, Box::new(crate::face_search::Vacant));
+    *clock = Box::new(InPhase::new(frames, edges.clone(), source.period)?);
+    PictureOutput::new(seen, live, sensor.clone())
+}
+
 /// `gpio` names the node of the pins.
-pub(crate) fn install(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Option<&Options>, gpio: &str, resources: &Resources, interrupts: &[CoreInterrupts]) -> Result<(), String> {
+pub(crate) fn install(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Option<&Options>, source: Option<&Source>, gpio: &str, resources: &Resources, interrupts: &[CoreInterrupts]) -> Result<(), String> {
     let Some(options) = options else { return Ok(()) };
     let bytes = std::fs::read(&options.data.path).map_err(|error| format!("{}: {error}", options.data.path.display()))?;
     if sha256(&bytes) != options.data.sha256 { return Err("the lens data differ from their digest".into()); }
     let interrupts = interrupts.iter().find(|controller| controller.core == CORE).ok_or("the lens needs core 0's interrupt controller")?.inputs.clone();
-    let statistics = resources.inputs.statistics.get("live_statistics").map(|frames| StatisticsFrames(frames.0.clone()));
-    install_with(graph, nodes, options.clone(), bytes, Board { pads: resources.pads(gpio)?, interrupts, statistics })
+    let picture = options.seen(resources)?.zip(source).map(|(seen, source)| show(graph, nodes, source, seen, resources)).transpose()?;
+    install_with(graph, nodes, options.clone(), bytes, Board { pads: resources.pads(gpio)?, interrupts, picture })
 }
 
 fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Options, data: Vec<u8>, board: Board) -> Result<(), String> {
@@ -350,14 +352,17 @@ fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, op
     graph.depend_on(id, sources)?;
     let absent = [DETECTION, ATTENTION].into_iter().chain(CONTACTS.map(|(pin, _)| pin))
         .map(|pin| Ok((pin, pin == DETECTION || board.pads.input_level(pin)?))).collect::<Result<_, String>>()?;
-    let contrast = options.contrast.map(|contrast| Ok::<_, String>(ContrastOutput::new(contrast, board.statistics.as_ref().ok_or("the lens's contrast needs live_statistics")?))).transpose()?;
-    let model = Model { data: LensData::parse(data)?, kind: options.kind, values: options.values.clone(), travel: options.travel, top_speed: options.top_speed };
+    let mut data = LensData::parse(data)?;
+    if let Some(stops) = &options.stops { data.set_stops(stops)?; }
+    if let Some(lengths) = &options.focal_lengths { data.set_focal_lengths(lengths)?; }
+    let zooms = options.focal_lengths.as_ref().map_or(1, |lengths| lengths.len() as u8);
+    let model = Model { data, sets_aperture: options.stops.is_some(), zooms, values: options.values.clone(), travel: options.travel, top_speed: options.top_speed };
     let state = State { lens: Lens::new(options.fault), attached: options.attached, leaving: None, port: SerialPort::default(), claimed: false,
-        contrast_due: contrast.is_some().then_some(0), levels: [false; 2], changes: Vec::new() };
+        picture_due: board.picture.is_some().then_some(0), exposed_at: None, levels: [false; 2], changes: Vec::new() };
     let place = &mut graph.nodes[id];
     place.mappings.extend(windows);
     let inner = std::mem::replace(&mut place.device, Box::new(crate::face_search::Vacant));
-    place.device = Box::new(XMountLens { inner, options, model, board, absent, contrast, state });
+    place.device = Box::new(XMountLens { inner, options, model, board, absent, state });
     if nodes.insert(NAME.into(), id).is_some() { return Err(format!("run document uses reserved node name {NAME}")); }
     Ok(())
 }

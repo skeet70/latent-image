@@ -1,14 +1,18 @@
 //! Layouts, in panel pixels, after `reports/modern-ui-proposal.md` section 6.
 
+use crate::entry_name::{EntryName, NamePlace};
+use crate::menu::{ClockField, Group, Line, Menu, MenuFocus, RowLocked};
+use crate::shift::WhiteBalanceShift;
 use crate::state::*;
 use crate::theme::*;
 use crate::stored::{offered, Stored};
 use crate::values::*;
+use xm1_clock_chip::calendar::DateTime;
 use ui_drawing::{Align, Colour, DisplayList, Face, Label, Point, Radius, Rect, Short, Stroke};
 
 const DASH: &str = "\u{2014}";
 
-const fn at(x: i16, y: i16) -> Point {
+pub(crate) const fn at(x: i16, y: i16) -> Point {
     Point { x, y }
 }
 
@@ -19,8 +23,19 @@ impl Screen {
         match self {
             Self::LiveView(view) => view.lay_out(list),
             Self::Control(screen) => control(list, screen),
+            Self::Menu(shown) => menu(list, shown),
+            Self::Playback(shown) => crate::playback::playback(list, shown),
             Self::FocusArea(area) => focus_area(list, *area),
+            Self::Countdown(left) => countdown(list, *left),
+            Self::WhiteBalance(step) => white_balance(list, *step),
             Self::NotInThisVersion(position) => excluded(list, *position),
+            Self::NoSettingsAtC => position_notice(list, "C", "No settings at C yet"),
+            Self::Waiting => {}
+            Self::Storing => {
+                list.fill(Rect::new(610, 6, 104, 32), Radius::new(6), BACKGROUND);
+                list.text(at(700, 30), Align::End, ROW, ACCENT, "SAVING");
+            }
+            Self::Restart(reason) => notice(list, "Restart needed. Switch the camera off.", restart_words(*reason)),
             Self::DialUnknown => notice(list, "Turn the mode dial to a position", "The camera cannot read it yet."),
         }
     }
@@ -34,7 +49,7 @@ impl LiveView {
     }
 }
 
-fn band(list: &mut DisplayList, top: i16, height: i16) {
+pub(crate) fn band(list: &mut DisplayList, top: i16, height: i16) {
     list.fill(Rect::new(0, top, Rect::PANEL.right, height), Radius::SQUARE, BAND);
 }
 
@@ -89,6 +104,14 @@ fn or_dash<T: Choice>(value: Option<T>) -> Label {
     value.map_or(DASH.into(), T::label)
 }
 
+fn iso_words(shooting: &Shooting, sensitivity: Sensitivity) -> Option<Label> {
+    let words = Short::default().text("ISO ").text(iso(sensitivity).as_str());
+    match (shooting, sensitivity) {
+        (Shooting::Automatic { iso_limit, .. }, Sensitivity::Auto { picked: None }) => iso_limit.map(|limit| words.text(" ").text(limit.label().as_str()).into()),
+        _ => Some(words.into()),
+    }
+}
+
 fn iso(sensitivity: Sensitivity) -> Label {
     match sensitivity {
         Sensitivity::Fixed(iso) => iso.label(),
@@ -131,11 +154,18 @@ fn exposure_scale(list: &mut DisplayList, centre: Point, third: i16, value: Opti
 }
 
 /// The band at the bottom of live view.
+/// AUTO and SR+ show a value only once the camera has chosen it.
 fn exposure_line(list: &mut DisplayList, shooting: &Shooting, sensitivity: Sensitivity) {
+    let empty = if matches!(shooting, Shooting::Automatic { .. }) { None } else { Some(Label::from(DASH)) };
+    let shutter = shutter(shooting).map(Choice::label).or(empty);
+    let aperture = aperture(shooting).map(Choice::label).or(empty);
     band(list, 412, 68);
-    list.text(at(24, 456), Align::Start, ITEM, TEXT, or_dash(shutter(shooting)));
-    list.text(at(140, 456), Align::Start, ITEM, TEXT, or_dash(aperture(shooting)));
-    list.text(at(230, 456), Align::Start, ROW, TEXT, Short::default().text("ISO ").text(iso(sensitivity).as_str()));
+    for (left, face, value) in [(24, ITEM, shutter), (140, ITEM, aperture), (230, ROW, iso_words(shooting, sensitivity))] {
+        match value {
+            Some(value) => { list.text(at(left, 456), Align::Start, face, TEXT, value); }
+            None => list.nothing(),
+        }
+    }
 }
 
 const FOCUS_CELL: (i16, i16) = (68, 52);
@@ -160,13 +190,25 @@ fn focus_frame(area: FocusArea) -> Rect {
 
 fn live_view(list: &mut DisplayList, view: &LiveView) {
     match view.readiness {
+        Readiness::Ready { focus, .. } if view.marks == LiveMarks::FrameOnly => {
+            focus_marks(list, focus);
+            if let Some(words) = view.shutter.words() {
+                band(list, 0, 44);
+                list.text(at(700, 30), Align::End, ROW, ACCENT, words);
+            }
+            return;
+        }
         Readiness::Ready { frames, film, focus } => {
+            if view.marks == LiveMarks::ValuesAndLines {
+                guidelines(list, view.guidelines);
+            }
             band(list, 0, 44);
             let mut end = list.text(at(20, 31), Align::Start, ITEM, TEXT, mode_letter(&view.shooting));
             // A state shows only when it is not the default.
-            let entry = match &view.shooting { Shooting::Custom { bank, .. } => Some(Label::from(bank.name(bank.current()))), _ => None };
+            let entry = match &view.shooting { Shooting::Custom { bank, .. } => bank.current_name().map(Label::from), _ => None };
             let film = (film != FilmSimulation::Provia).then(|| film.label());
             let range = match view.gain.range() {
+                _ if matches!(view.shooting, Shooting::Automatic { .. }) => None,
                 DynamicRange::Dr100 => None,
                 DynamicRange::Auto => Some("DR AUTO"),
                 DynamicRange::Dr200 => Some("DR200"),
@@ -182,20 +224,101 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                 Some(_) => { list.text(at(end.x + 18, 30), Align::Start, ROW, ACCENT, "NOT SAVED"); }
                 None => list.nothing(),
             }
-            list.text(at(650, 30), Align::End, ROW, TEXT, Short::default().number(frames.0.into()));
+            let (card, colour) = match (view.shutter.words(), frames.0) {
+                (Some(words), _) => (Short::default().text(words), ACCENT),
+                (None, 0) => (Short::default().number(0), FAULT),
+                (None, left) => (Short::default().number(left.into()), TEXT),
+            };
+            list.text(at(650, 30), Align::End, ROW, colour, card);
             battery(list, at(664, 14), view.battery);
-            match focus {
-                Focus::Auto { area, state } => {
-                    let colour = match state { FocusState::Idle => TEXT, FocusState::Locked => CONFIRMED, FocusState::Failed => FAULT };
-                    list.outline(focus_frame(area), Radius::new(2), Stroke(2), colour);
-                }
-                Focus::Manual => list.nothing(),
-            }
+            focus_marks(list, focus);
         }
         Readiness::Blocked(fault) => fault_banner(list, fault),
     }
     exposure_line(list, &view.shooting, view.gain.sensitivity());
-    exposure_scale(list, at(560, 440), 19, pointer(&view.shooting), TEXT);
+    if !matches!(view.shooting, Shooting::Automatic { .. }) {
+        exposure_scale(list, at(560, 440), 19, pointer(&view.shooting), TEXT);
+    }
+}
+
+fn focus_marks(list: &mut DisplayList, focus: Focus) {
+    match focus {
+        Focus::Auto { area, state } => {
+            let colour = match state { FocusState::Idle => TEXT, FocusState::Locked => CONFIRMED, FocusState::Failed => FAULT };
+            list.outline(focus_frame(area), Radius::new(2), Stroke(2), colour);
+        }
+        Focus::Chosen => {
+            list.fill(Rect::new(342, 239, 36, 2), Radius::SQUARE, TEXT);
+            list.fill(Rect::new(359, 222, 2, 36), Radius::SQUARE, TEXT);
+        }
+        Focus::Overlaid => list.nothing(),
+        Focus::Manual { area, magnified, units, marks } => {
+            if magnified {
+                list.text(at(360, 346), Align::Middle, CAPTION, ACCENT, "MAGNIFIED");
+            } else {
+                list.outline(magnifier_frame(area), Radius::new(2), Stroke(2), TEXT);
+            }
+            distance_bar(list, units, marks);
+        }
+    }
+}
+
+fn guidelines(list: &mut DisplayList, lines: Guidelines) {
+    /// The end of the bar above and the start of the one below.
+    const BARS: (i16, i16) = (44, 412);
+    let (columns, rows): (i16, i16) = match lines {
+        Guidelines::ThreeByThree => (3, 3),
+        Guidelines::SixByFour => (6, 4),
+        Guidelines::HdFrame => {
+            const TOP: i16 = 37;
+            for y in [TOP, Rect::PANEL.bottom - TOP - 1] {
+                list.fill(Rect::new(0, y, Rect::PANEL.right, 1), Radius::SQUARE, GRID_LINE);
+            }
+            return;
+        }
+    };
+    for column in 1..columns {
+        list.fill(Rect::new(Rect::PANEL.right / columns * column, BARS.0, 1, BARS.1 - BARS.0), Radius::SQUARE, GRID_LINE);
+    }
+    for row in 1..rows {
+        list.fill(Rect::new(0, Rect::PANEL.bottom / rows * row, Rect::PANEL.right, 1), Radius::SQUARE, GRID_LINE);
+    }
+}
+
+/// The size stock draws it with.
+fn magnifier_frame(area: FocusArea) -> Rect {
+    const SIZE: (i16, i16) = (180, 120);
+    let cell = focus_frame(area);
+    Rect::new((cell.left + cell.right - SIZE.0) / 2, (cell.top + cell.bottom - SIZE.1) / 2, SIZE.0, SIZE.1)
+}
+
+/// Stock's bar, with the numbers where its pictures `0x6dd` and `0x6dc` have them.
+fn distance_bar(list: &mut DisplayList, units: DistanceUnits, marks: Option<DistanceMarks>) {
+    /// Of the places below.
+    const FULL: i16 = 560;
+    const BAR: Rect = Rect::new(80, 392, FULL, 8);
+    let (numbers, unit): (&[(i16, &'static str)], _) = match units {
+        DistanceUnits::Meters => (&[(10, "0.1"), (66, "0.5"), (152, "1"), (232, "1.5"), (312, "2"), (396, "3"), (462, "5"), (511, "10")], "m"),
+        DistanceUnits::Feet => (&[(10, "0.3"), (84, "2"), (134, "3"), (234, "5"), (330, "7"), (396, "10"), (451, "15"), (506, "30")], "ft"),
+    };
+    band(list, 358, 54);
+    list.text(at(24, 382), Align::Start, CAPTION, SECONDARY, unit);
+    for (place, number) in numbers {
+        list.text(at(BAR.left + place, 382), Align::Middle, CAPTION, TEXT, *number);
+    }
+    list.fill(BAR, Radius::new(2), UNAVAILABLE);
+    let place = |mark: u8| BAR.left + (i32::from(mark) * i32::from(FULL) / DistanceMarks::BAR as i32) as i16;
+    match marks {
+        Some(DistanceMarks { focused, nearest, farthest }) => {
+            let (from, to) = (place(nearest), place(farthest));
+            list.fill(Rect::new(from, BAR.top, (to - from).max(2), BAR.height()), Radius::new(2), SECONDARY);
+            list.fill(Rect::new(place(focused) - 2, BAR.top - 4, 4, BAR.height() + 8), Radius::SQUARE, ACCENT);
+        }
+        None => {
+            list.nothing();
+            list.nothing();
+        }
+    }
 }
 
 fn fault_words(fault: Fault) -> (&'static str, &'static str) {
@@ -207,10 +330,22 @@ fn fault_words(fault: Fault) -> (&'static str, &'static str) {
         Fault::CardError => ("CARD ERROR", "Reinsert or format"),
         Fault::WriteError => ("WRITE ERROR", "Turn off, then on"),
         Fault::FrameNumbersFull => ("FRAME NO. FULL", "Change the card"),
-        Fault::NoLens => ("NO LENS", "Attach a lens"),
+        Fault::NoLens => ("NO LENS", "Attach a lens, or allow shooting without one in the menu"),
         Fault::LensControlError => ("LENS CONTROL ERROR", "Turn off, then on"),
         Fault::LensError => ("LENS ERROR", "Clean the contacts"),
+        Fault::TurnOff => ("CAMERA ERROR", "Turn off, then on"),
         Fault::BatteryExhausted => ("BATTERY EMPTY", "Charge the battery"),
+        Fault::DeviceLost => ("CAMERA ERROR", "No picture was taken. Turn off, then on."),
+        Fault::CardDamaged => ("CARD DAMAGED", "Take the card to a computer. Take no more pictures on it."),
+    }
+}
+
+fn restart_words(reason: RestartReason) -> &'static str {
+    match reason {
+        RestartReason::ShutterFailed => "The shutter failed, and the picture is lost.",
+        RestartReason::PictureLost => "The last picture is lost.",
+        RestartReason::LiveViewLost => "The last picture is saved.",
+        RestartReason::LiveViewSilent => "Live view does not answer.",
     }
 }
 
@@ -264,7 +399,7 @@ const TILES: [TileLayout; 12] = [
 
 fn tile_value(settings: &Settings, tile: Tile) -> Label {
     match tile {
-        Tile::Bank => match &settings.shooting { Shooting::Custom { bank, .. } => bank.name(bank.current()).into(), _ => DASH.into() },
+        Tile::Bank => match &settings.shooting { Shooting::Custom { bank, .. } => bank.current_name().map_or(DASH.into(), Label::from), _ => DASH.into() },
         Tile::WhiteBalance => settings.white_balance.label(),
         Tile::Focus => settings.focus.label(),
         Tile::Aperture => or_dash(aperture(&settings.shooting)),
@@ -273,7 +408,7 @@ fn tile_value(settings: &Settings, tile: Tile) -> Label {
         Tile::Exposure => or_dash(pointer(&settings.shooting)),
         Tile::Metering => settings.metering.label(),
         Tile::Drive => settings.release.drive().label(),
-        Tile::Flash => match settings.release { Release::Single { flash } => flash.mode.label(), Release::Bracket(_) => FlashMode::Suppressed.label() },
+        Tile::Flash => match settings.release { Release::Single { flash } if settings.locked(tile).is_none() => flash.mode.label(), _ => FlashMode::Suppressed.label() },
         Tile::DynamicRange => settings.gain.range().label(),
         Tile::Film => settings.film.label(),
         Tile::Format => settings.format.files().into(),
@@ -339,6 +474,7 @@ fn control(list: &mut DisplayList, screen: &ControlScreen) {
     }
     match screen.card {
         CardStatus::Frames(frames) => list.text(at(650, 38), Align::End, ROW, TEXT, Short::default().text("SD ").number(frames.0.into())),
+        CardStatus::Held(shutter) => list.text(at(650, 38), Align::End, ROW, ACCENT, shutter.words().unwrap_or_default()),
         CardStatus::Fault(fault) => list.text(at(650, 38), Align::End, ROW, FAULT, fault_words(fault).0),
     };
     battery(list, at(664, 22), screen.battery);
@@ -378,7 +514,7 @@ fn not_kept_words(reason: NotKept) -> &'static str {
         NotKept::CardRefused => "The card did not take the settings",
         NotKept::LastChangePending => "The last change is not saved yet",
         NotKept::CardTooSlow => "The card was too slow. Settings load at the next start",
-        NotKept::Other => "Settings are not saved",
+        NotKept::NotAgreed | NotKept::Other => "Settings are not saved",
     }
 }
 
@@ -411,9 +547,12 @@ fn detail(settings: &Settings, tile: Tile, editor: Option<Editor>) -> Option<Lab
             Release::Single { flash } if flash.compensation != Stops::ZERO => Some(flash.compensation.label()),
             _ => None,
         },
-        (Tile::Sensitivity, Some(Editor::Sensitivity(choice))) => (choice == IsoChoice::Auto).then(|| settings.auto_iso.label()),
+        (Tile::Sensitivity, Some(Editor::Sensitivity(choice))) => settings.auto_iso.filter(|_| choice == IsoChoice::Auto).map(AutoIso::label),
         (Tile::Sensitivity, _) => match settings.gain.sensitivity() {
-            Sensitivity::Auto { .. } => Some(settings.auto_iso.label()),
+            Sensitivity::Auto { picked } => match settings.shooting {
+                Shooting::Automatic { iso_limit, .. } if picked.is_none() => iso_limit.map(Iso::label),
+                _ => settings.auto_iso.map(AutoIso::label),
+            },
             Sensitivity::Fixed(_) => None,
         },
         _ => None,
@@ -426,11 +565,11 @@ fn hint(settings: &Settings, focused: Tile, editor: Option<Editor>) -> &'static 
     }
     match settings.locked(focused) {
         None => "\u{25c0} \u{25b6} \u{25b2} \u{25bc} or sub-dial: move   \u{b7}   main dial: change   \u{b7}   OK: open   \u{b7}   BACK: live view",
-        Some(Locked::Automatic(AutomaticProgram::Auto)) => "Set by AUTO. Turn the mode dial to P, S, A or M to choose it.",
-        Some(Locked::Automatic(AutomaticProgram::SceneRecognition)) => "Set by SR+. Turn the mode dial to P, S, A or M to choose it.",
+        Some(Locked::Automatic(program)) => row_locked_words(RowLocked::Automatic(program)),
         Some(Locked::Metered) => "Set by the light meter in this mode.",
         Some(Locked::Manual) => "Manual exposure: the scale shows the difference from the light meter.",
         Some(Locked::Bracket) => "Brackets shoot without flash.",
+        Some(Locked::FlashLowered) => "Raise the flash to choose its mode.",
     }
 }
 
@@ -439,7 +578,7 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
     match editor {
         Editor::Bank(slot) => {
             if let Shooting::Custom { bank, .. } = &settings.shooting {
-                choices_of(list, bank.entries().map(|(entry, name)| (name.into(), entry == slot)));
+                choices_of(list, 280, bank.entries().map(|(entry, name)| (name.into(), entry == slot)));
             }
         }
         Editor::WhiteBalance(value) => choices(list, value),
@@ -449,33 +588,220 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
         Editor::Exposure(value) => choices(list, value),
         Editor::Metering(value) => choices(list, value),
         Editor::Drive(value) => choices(list, value),
-        Editor::Flash(value) => choices(list, value),
+        Editor::Flash(value) => choices_of(list, 280, settings.flash_modes().map(|mode| (mode.label(), mode == value))),
         Editor::DynamicRange(value) => choices(list, value),
         Editor::Film(value) => choices(list, value),
-        Editor::Sensitivity(value) => choices_of(list, IsoChoice::all().map(|choice| (choice.label(), choice == value))),
-        Editor::Format(value) => choices_of(list, value.siblings().into_iter().map(|format| (format.files().into(), format == value))),
+        Editor::Sensitivity(value) => choices_of(list, 280, IsoChoice::all().map(|choice| (choice.label(), choice == value))),
+        Editor::Format(value) => choices_of(list, 280, value.siblings().into_iter().map(|format| (format.files().into(), format == value))),
     }
 }
 
 fn choices<T: Stored>(list: &mut DisplayList, proposed: T) {
-    choices_of(list, offered().map(|choice: T| (choice.label(), choice == proposed)));
+    choices_of(list, 280, offered().map(|choice: T| (choice.label(), choice == proposed)));
 }
 
-fn choices_of(list: &mut DisplayList, choices: impl Iterator<Item = (Label, bool)> + Clone) {
-    const AREA: Rect = Rect::new(16, 280, 688, 66);
-    list.fill(AREA, Radius::new(10), RAISED);
+fn choices_of(list: &mut DisplayList, top: i16, choices: impl Iterator<Item = (Label, bool)> + Clone) {
+    let area = Rect::new(16, top, 688, 66);
+    list.fill(area, Radius::new(10), RAISED);
     let widest = choices.clone().map(|(label, _)| ROW.width(label.as_str())).max().unwrap_or(0);
     let pitch = (widest + 14).max(76);
     let chosen = choices.clone().position(|(_, chosen)| chosen).unwrap_or(0) as i16;
-    let reach = (AREA.width() - pitch) / 2 / pitch;
+    let reach = (area.width() - pitch) / 2 / pitch;
     for (index, (label, is_chosen)) in (0i16..).zip(choices) {
         if (index - chosen).abs() > reach {
             continue;
         }
         let x = 360 + (index - chosen) * pitch;
         let colour = if is_chosen { ACCENT } else { TEXT };
-        list.fill(Rect::new(x - 1, 288, 2, 10), Radius::SQUARE, colour);
-        list.text(at(x, 328), Align::Middle, ROW, colour, label);
+        list.fill(Rect::new(x - 1, top + 8, 2, 10), Radius::SQUARE, colour);
+        list.text(at(x, top + 48), Align::Middle, ROW, colour, label);
+    }
+}
+
+fn menu(list: &mut DisplayList, menu: &Menu) {
+    list.fill(Rect::PANEL, Radius::SQUARE, BACKGROUND);
+    let hint = match menu.focus {
+        MenuFocus::Group(focused) => {
+            menu_groups(list, focused);
+            "\u{25c0} \u{25b6} \u{25b2} \u{25bc} or sub-dial: move   \u{b7}   OK: open   \u{b7}   Q: control screen   \u{b7}   BACK: live view"
+        }
+        MenuFocus::Line(line) => {
+            menu_lines(list, menu, line, None);
+            "\u{25b2} \u{25bc} or sub-dial: move   \u{b7}   main dial: change   \u{b7}   OK: open   \u{b7}   BACK: menu"
+        }
+        MenuFocus::Editing(row, code) => {
+            menu_lines(list, menu, Line::Setting(row), row.word(code));
+            choices_of(list, 380, row.choices().map(|(choice, word)| (word, choice == code)));
+            "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::KeepSettings(keep) => {
+            menu_lines(list, menu, Line::Store, None);
+            choices_of(list, 380, [("NO".into(), !keep), ("KEEP ON THIS CARD".into(), keep)].into_iter());
+            "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: apply   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::BankName(slot, name, place) => {
+            entry_name(list, slot, name, place);
+            "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: letter   \u{b7}   OK: save   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::Shift(shift) => {
+            balance_shift(list, shift);
+            "\u{25c0} \u{25b6} or sub-dial: red   \u{b7}   \u{25b2} \u{25bc} or main dial: blue   \u{b7}   OK: set   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::Clock(field, time) => {
+            clock(list, field, time);
+            "\u{25c0} \u{25b6} or sub-dial: move   \u{b7}   \u{25b2} \u{25bc} or main dial: change   \u{b7}   OK: set the clock   \u{b7}   BACK: cancel"
+        }
+        MenuFocus::Bank(slot) => {
+            bank_entries(list, menu.bank, slot, None);
+            "\u{25b2} \u{25bc} or a dial: move   \u{b7}   OK: save, choose or clear   \u{b7}   BACK: menu"
+        }
+        MenuFocus::BankAction(slot, action) => {
+            bank_entries(list, menu.bank, slot, Some(action));
+            "\u{25c0} \u{25b6} or a dial: choose   \u{b7}   OK: do it   \u{b7}   BACK: cancel"
+        }
+    };
+    list.text(at(360, 464), Align::Middle, CAPTION, SECONDARY, hint);
+}
+
+fn menu_title(list: &mut DisplayList, name: &'static str) {
+    list.text(at(24, 38), Align::Start, ROW, SECONDARY, "MENU");
+    list.text(at(104, 38), Align::Start, ROW, TEXT, name);
+}
+
+fn entry_name(list: &mut DisplayList, slot: BankSlot, name: EntryName, focused: NamePlace) {
+    menu_title(list, Line::Bank.name());
+    list.text(at(360, 160), Align::Middle, ROW, SECONDARY, Short::default().text("NAME FOR C").number(u32::from(slot.index()) + 1));
+    for (index, place) in (0i16..).zip(NamePlace::all()) {
+        let rect = Rect::new(18 + index * 57, 188, 52, 76);
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at((rect.left + rect.right) / 2, rect.top + 48), Align::Middle, ITEM, if place == focused { ACCENT } else { TEXT }, name.letter(place));
+        if place == focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+    list.text(at(360, 310), Align::Middle, CAPTION, SECONDARY, "Left blank, it keeps its name or its number.");
+}
+
+fn balance_shift(list: &mut DisplayList, shift: WhiteBalanceShift) {
+    const STEP: i16 = 18;
+    const HALF: i16 = STEP * WhiteBalanceShift::MOST as i16;
+    const CENTRE: (i16, i16) = (360, 236);
+    const PAD: Rect = Rect::new(CENTRE.0 - HALF - STEP / 2, CENTRE.1 - HALF - STEP / 2, 2 * HALF + STEP, 2 * HALF + STEP);
+    menu_title(list, Line::Shift.name());
+    list.text(at(700, 38), Align::End, ROW, ACCENT, shift.words());
+    list.fill(PAD, TILE_RADIUS, SURFACE);
+    list.fill(Rect::new(CENTRE.0, PAD.top, 1, PAD.height()), Radius::SQUARE, GRID_LINE);
+    list.fill(Rect::new(PAD.left, CENTRE.1, PAD.width(), 1), Radius::SQUARE, GRID_LINE);
+    list.text(at(PAD.right + 14, CENTRE.1 + 7), Align::Start, ROW, SECONDARY, "RED");
+    list.text(at(PAD.left - 14, CENTRE.1 + 7), Align::End, ROW, SECONDARY, "CYAN");
+    list.text(at(CENTRE.0 + 14, PAD.top + 24), Align::Start, ROW, SECONDARY, "BLUE");
+    list.text(at(CENTRE.0 + 14, PAD.bottom - 10), Align::Start, ROW, SECONDARY, "YELLOW");
+    let (x, y) = (CENTRE.0 + i16::from(shift.red()) * STEP, CENTRE.1 - i16::from(shift.blue()) * STEP);
+    list.fill(Rect::new(x - STEP / 2, y - STEP / 2, STEP, STEP), Radius::new(4), ACCENT);
+}
+
+fn clock(list: &mut DisplayList, focused: ClockField, time: DateTime) {
+    menu_title(list, Line::Clock.name());
+    for (index, field) in (0i16..).zip(ClockField::ALL) {
+        let rect = Rect::new(16 + index * 139, 164, 132, 120);
+        let centre = (rect.left + rect.right) / 2;
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at(centre, rect.top + 30), Align::Middle, CAPTION, SECONDARY, field.name());
+        list.text(at(centre, rect.top + 82), Align::Middle, ITEM, if field == focused { ACCENT } else { TEXT }, field.value(time));
+        if field == focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+}
+
+fn bank_entries(list: &mut DisplayList, bank: Option<Bank>, focused: BankSlot, action: Option<BankAction>) {
+    menu_title(list, Line::Bank.name());
+    let Some(bank) = bank else { return };
+    for slot in (0..Bank::CAPACITY as u8).filter_map(BankSlot::new) {
+        let rect = Rect::new(16, 56 + i16::from(slot.index()) * 54, 688, 48);
+        let is_filled = bank.is_filled(slot);
+        let (state, colour) = match action.filter(|_| slot == focused) {
+            Some(BankAction::Save) if is_filled => ("REPLACE BY THE VALUES IN USE", ACCENT),
+            Some(BankAction::Save) => ("SAVE THE VALUES IN USE", ACCENT),
+            Some(BankAction::MakeDefault) => ("LOAD WHEN THE DIAL COMES TO C", ACCENT),
+            Some(BankAction::Clear) => ("CLEAR", FAULT),
+            None if !is_filled => ("EMPTY", UNAVAILABLE),
+            None if bank.default() == Some(slot) => ("LOADED AT C", SECONDARY),
+            None => ("", SECONDARY),
+        };
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at(36, rect.top + 31), Align::Start, ROW, if is_filled { TEXT } else { UNAVAILABLE }, bank.name(slot));
+        list.text(at(684, rect.top + 31), Align::End, ROW, colour, state);
+        if slot == focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+}
+
+fn menu_groups(list: &mut DisplayList, focused: Group) {
+    list.text(at(24, 38), Align::Start, ROW, SECONDARY, "MENU");
+    let tile = |group: Group| {
+        let index = group as i16;
+        let columns = Group::COLUMNS as i16;
+        Rect::new(16 + index % columns * 174, 64 + index / columns * 180, 166, 168)
+    };
+    for group in Group::ALL {
+        let rect = tile(group);
+        let centre = (rect.left + rect.right) / 2;
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at(centre, rect.top + 84), Align::Middle, ROW, if group == focused { ACCENT } else { TEXT }, group.name());
+        list.text(at(centre, rect.top + 112), Align::Middle, CAPTION, SECONDARY, group.contents());
+    }
+    list.outline(tile(focused), TILE_RADIUS, FOCUS_STROKE, ACCENT);
+}
+
+/// The lines in sight, and the reason why the focused one cannot be changed. `proposed` is the value it would get.
+fn menu_lines(list: &mut DisplayList, menu: &Menu, focused: Line, proposed: Option<Label>) {
+    const IN_SIGHT: usize = 6;
+    const PITCH: i16 = 54;
+    menu_title(list, focused.group().name());
+    let count = menu.lines().count();
+    let first = (focused.index() + 1).saturating_sub(IN_SIGHT);
+    for (place, state) in (0i16..).zip(menu.lines().skip(first).take(IN_SIGHT)) {
+        let rect = Rect::new(16, 56 + place * PITCH, 676, 48);
+        let is_focused = state.line == focused;
+        let colour = if state.locked.is_some() { UNAVAILABLE } else { TEXT };
+        let (value, value_colour) = match proposed.filter(|_| is_focused) {
+            Some(value) => (Some(value), ACCENT),
+            None => (state.value, colour),
+        };
+        list.fill(rect, TILE_RADIUS, SURFACE);
+        list.text(at(36, rect.top + 31), Align::Start, ROW, colour, state.line.name());
+        list.text(at(672, rect.top + 31), Align::End, ROW, value_colour, value.unwrap_or(DASH.into()));
+        if is_focused {
+            list.outline(rect, TILE_RADIUS, FOCUS_STROKE, ACCENT);
+        } else {
+            list.nothing();
+        }
+    }
+    if count > IN_SIGHT {
+        let height = PITCH * IN_SIGHT as i16 - 6;
+        let part = |lines: usize| height * lines as i16 / count as i16;
+        list.fill(Rect::new(700, 56, 4, height), Radius::new(2), RAISED);
+        list.fill(Rect::new(700, 56 + part(first), 4, part(IN_SIGHT)), Radius::new(2), SECONDARY);
+    }
+    if let Some(reason) = menu.lines().find(|state| state.line == focused).and_then(|state| state.locked) {
+        list.text(at(36, 414), Align::Start, CAPTION, SECONDARY, row_locked_words(reason));
+    }
+}
+
+fn row_locked_words(reason: RowLocked) -> &'static str {
+    match reason {
+        RowLocked::Automatic(AutomaticProgram::Auto) => "Set by AUTO. Turn the mode dial to P, S, A or M to choose it.",
+        RowLocked::Automatic(AutomaticProgram::SceneRecognition) => "Set by SR+. Turn the mode dial to P, S, A or M to choose it.",
+        RowLocked::NoBank => "This card keeps no settings.",
+        RowLocked::RawOnly => "Raw pictures always have the full size.",
     }
 }
 
@@ -508,8 +834,37 @@ fn excluded(list: &mut DisplayList, position: ExcludedPosition) {
         ExcludedPosition::Scene => "SP",
         ExcludedPosition::Advanced => "Adv.",
     };
-    notice(list, "Not in this version", "Turn the mode dial to another position.");
-    list.text(at(360, 200), Align::Middle, ITEM, TEXT, name);
+    position_notice(list, name, "Not in this version");
+}
+
+fn position_notice(list: &mut DisplayList, position: &'static str, line: &'static str) {
+    notice(list, line, "Turn the mode dial to another position.");
+    list.text(at(360, 200), Align::Middle, ITEM, TEXT, position);
+}
+
+fn countdown(list: &mut DisplayList, SecondsLeft(seconds): SecondsLeft) {
+    band(list, 0, 44);
+    list.text(at(20, 30), Align::Start, ROW, TEXT, "SELF-TIMER");
+    list.text(at(700, 30), Align::End, ROW, TEXT, "BACK: stop");
+    band(list, 380, 100);
+    list.text(at(360, 455), Align::Middle, HERO, ACCENT, Short::default().number(seconds.into()));
+}
+
+fn white_balance(list: &mut DisplayList, step: WhiteBalanceStep) {
+    /// Stock measures here.
+    const FRAME: Rect = Rect::new(196, 122, 360, 236);
+    let (words, keys) = match step {
+        WhiteBalanceStep::Aiming => ("Fill the frame with something white and take a picture of it.", "OK: fine-tune   \u{b7}   BACK: keep the last measurement"),
+        WhiteBalanceStep::Measured => ("Measured. This picture is not saved.", "OK: use it   \u{b7}   BACK: cancel"),
+        WhiteBalanceStep::TooDark => ("Too dark. Nothing was measured.", "Try again with more light or a longer exposure."),
+        WhiteBalanceStep::TooBright => ("Too bright. Nothing was measured.", "Try again with a shorter exposure."),
+    };
+    band(list, 0, 44);
+    list.text(at(20, 30), Align::Start, ROW, TEXT, "CUSTOM WHITE BALANCE");
+    list.outline(FRAME, Radius::new(2), Stroke(3), if step == WhiteBalanceStep::Measured { CONFIRMED } else { TEXT });
+    band(list, 392, 88);
+    list.text(at(360, 430), Align::Middle, ROW, TEXT, words);
+    list.text(at(360, 460), Align::Middle, CAPTION, SECONDARY, keys);
 }
 
 fn notice(list: &mut DisplayList, what: &'static str, remedy: &'static str) {

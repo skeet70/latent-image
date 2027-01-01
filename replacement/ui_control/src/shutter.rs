@@ -7,6 +7,17 @@ pub struct ShutterRelay {
     told: ShutterStage,
 }
 
+/// What a press may do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShutterPath {
+    /// Nothing stands before the button.
+    Open,
+    /// A full press counts only after a half press that Root was told of.
+    FromHalf,
+    /// No press begins or goes further.
+    Held,
+}
+
 /// Up to two shutter events for Root, in order.
 pub type ShutterCommands = [Option<Shutter>; 2];
 
@@ -20,16 +31,22 @@ impl ShutterRelay {
     pub const fn new() -> Self {
         Self { told: ShutterStage::Released }
     }
-    /// A full press counts only after a half press that Root was told of. `blocked` keeps a half press from Root.
-    pub fn event(&mut self, event: Shutter, blocked: bool) -> ShutterCommands {
-        let next = match (event, self.told) {
-            (Shutter::HalfPressed, ShutterStage::Released) if !blocked => ShutterStage::Half,
-            (Shutter::FullPressed, ShutterStage::Half) => ShutterStage::Full,
-            (Shutter::FullReleased, ShutterStage::Full) => ShutterStage::Half,
-            (Shutter::HalfReleased, ShutterStage::Half) => ShutterStage::Released,
-            _ => return [None, None],
+    /// The end of a press that Root was told of always reaches it.
+    pub fn event(&mut self, event: Shutter, path: ShutterPath) -> ShutterCommands {
+        let passes = match event {
+            Shutter::HalfPressed => path != ShutterPath::Held && self.told == ShutterStage::Released,
+            Shutter::FullPressed => path != ShutterPath::Held && self.told == ShutterStage::Half,
+            Shutter::FullReleased => self.told == ShutterStage::Full,
+            Shutter::HalfReleased => self.told != ShutterStage::Released,
         };
-        self.told = next;
+        if !passes && path != ShutterPath::Open {
+            return [None, None];
+        }
+        self.told = match event {
+            Shutter::HalfPressed | Shutter::FullReleased => ShutterStage::Half,
+            Shutter::FullPressed => ShutterStage::Full,
+            Shutter::HalfReleased => ShutterStage::Released,
+        };
         [Some(event), None]
     }
     /// After lost events. An open half contact gives Root a half release even when none is due.

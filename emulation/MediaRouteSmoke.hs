@@ -2134,10 +2134,9 @@ browse recorder bridge names = do
       pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
 -- | In seconds and in kernel ticks.
-browsePause, pictureDelay, browseFrames :: Int
+browsePause, pictureDelay :: Int
 browsePause = 5
 pictureDelay = 100
-browseFrames = 60
 
 kernelTick :: Bridge -> IO Word32
 kernelTick bridge = (`littleWord` 0) <$> readMemory bridge 0x400c0800 4

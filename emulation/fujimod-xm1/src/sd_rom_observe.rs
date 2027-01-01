@@ -1,7 +1,7 @@
 use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, write};
 use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
-use crate::ff80::{Ff80, RendezvousInputs};
+use crate::ff80::{Ff80, LinkSpeed, RendezvousInputs};
 use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey, set_adc};
 use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
@@ -289,8 +289,17 @@ enum Action {
     CableOut { #[serde(default)] cause: bool },
     /// From here on a started USB DMA channel neither finishes nor stops.
     StickUsbChannels,
+    /// Puts the cable in on a link of this speed and enumerates whatever device answers, also after a bus reset.
+    UsbIn { speed: LinkSpeed },
+    /// Sends hexadecimal bytes to the bulk endpoint of the guest's first interface.
+    BulkOut { bytes: String },
+    /// Reads the bulk endpoint until a packet that is not full, or `most` bytes.
+    BulkIn { most: usize },
+    /// Resets the bus after this many bytes from the bulk endpoint.
+    BusReset { #[serde(default)] after_bulk_in: usize },
     /// Fails the next writes that touch a range of the card's sectors; the card stays in.
     WriteFault(WriteFault),
+    CardSlow(Option<CardSlow>),
     /// Runs `ticks` in slices and lists the stretches of slices that each ended with IRQ masked, per core.
     MaskedTime { ticks: u64, slice_ticks: NonZeroU64 },
     /// From the next live frame on the statistics block measures the brightness that the `Scene` in this file declares.
@@ -301,6 +310,11 @@ enum Action {
     /// Puts the run document's lens on, takes it off or gives it a fault.
     Lens(crate::x_mount::Change),
 }
+
+/// How long each write command to the card takes, in board ticks.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct CardSlow { write_ticks: NonZeroU64 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -836,9 +850,29 @@ impl Action {
                 bridge.machine.session.usb_stick_channels(&usb, true)?;
                 json!("declared")
             }
+            Self::UsbIn { speed } => {
+                let enumeration = bridge.plug(*speed).map_err(String::from)?;
+                json!({"device": crate::ff80::encode_hex(&enumeration.device), "configuration": crate::ff80::encode_hex(&enumeration.configuration), "attempts": enumeration.attempts})
+            }
+            Self::BulkOut { bytes } => {
+                let bytes = crate::ff80::decode_hex(bytes)?;
+                bridge.host_bulk_out(&bytes)?;
+                json!({"sent": bytes.len()})
+            }
+            Self::BulkIn { most } => received(&bridge.host_bulk_in(*most)?),
+            Self::BusReset { after_bulk_in } => {
+                let before = if *after_bulk_in == 0 { Vec::new() } else { bridge.host_bulk_in(*after_bulk_in)? };
+                bridge.bus_reset()?;
+                received(&before)
+            }
             Self::WriteFault(fault) => {
                 let node = bridge.machine.session.node(&bridge.machine.document.sd.0)?;
                 bridge.machine.session.board.device_input::<SdHost, _>(node, |host, _| { host.fail_writes(*fault); Ok(()) })?;
+                json!("declared")
+            }
+            Self::CardSlow(slow) => {
+                let node = bridge.machine.session.node(&bridge.machine.document.sd.0)?;
+                bridge.machine.session.board.device_input::<SdHost, _>(node, |host, _| { host.slow_writes(slow.map(|slow| slow.write_ticks)); Ok(()) })?;
                 json!("declared")
             }
             Self::PowerOff { budget_instructions } => {
@@ -869,6 +903,11 @@ struct NativeRunPlan {
     /// A live statistics record that completes while the guest still holds an earlier one is lost; without it the run stops there.
     #[serde(default)]
     statistics_overruns_lost: bool,
+}
+
+/// Bytes from the bulk endpoint, the first 512 in full.
+fn received(bytes: &[u8]) -> Value {
+    json!({"bytes": bytes.len(), "sha256": sha256(bytes), "head": crate::ff80::encode_hex(&bytes[..bytes.len().min(512)])})
 }
 
 /// Keeps the machine as it is after the sample `after`, under `root`. A later run with the same inputs, emulator and samples
@@ -945,7 +984,7 @@ impl NativeRunPlan {
         let last = self.samples.iter().position(|sample| sample.label == checkpoint.after)
             .ok_or_else(|| format!("the checkpoint names the sample {}, which the plan lacks", checkpoint.after))?;
         if self.samples[..=last].iter().any(|sample| matches!(sample.action, Some(Action::TracePosts | Action::Attach | Action::UsbRead(..) | Action::PowerOff { .. }
-            | Action::DropInterrupts { .. } | Action::CardOut(..) | Action::CardIn | Action::ControlRead { .. } | Action::CableOut { .. } | Action::StickUsbChannels | Action::WriteFault(..)
+            | Action::DropInterrupts { .. } | Action::CardOut(..) | Action::CardIn | Action::ControlRead { .. } | Action::CableOut { .. } | Action::StickUsbChannels | Action::UsbIn { .. } | Action::BulkOut { .. } | Action::BulkIn { .. } | Action::BusReset { .. } | Action::WriteFault(..) | Action::CardSlow(..)
             | Action::Trace { .. } | Action::Scene(..) | Action::CountFetches | Action::EndFetchCount))) {
             return Err("a checkpoint holds neither a trace nor a fetch count nor the USB host nor a power-off nor a declared fault or scene".into());
         }
@@ -1325,7 +1364,8 @@ mod tests {
             json!({"label": "live", "after_vector_ticks": 1, "ranges": [], "action": action}));
         for action in [json!({"television-in": {"set": "interlaced-60"}}), json!("television-out"), json!({"image-quality": "fine-raw"}),
             json!({"drop-interrupts": {"line": 111, "count": 3}}), json!({"card-out": {"after-writes": 2}}), json!({"card-out": {"at-write-in": [2049, 8]}}), json!("card-in"),
-            json!({"call": {"at": 4096, "entry": 8192, "arguments": [1]}}), json!({"control-read": {"setup": "c049000000100010"}}), json!({"cable-out": {"cause": true}}), json!("stick-usb-channels")] {
+            json!({"call": {"at": 4096, "entry": 8192, "arguments": [1]}}), json!({"control-read": {"setup": "c049000000100010"}}), json!({"cable-out": {"cause": true}}), json!("stick-usb-channels"),
+            json!({"usb-in": {"speed": "high"}}), json!({"bulk-out": {"bytes": "0c00"}}), json!({"bulk-in": {"most": 512}}), json!({"bus-reset": {"after_bulk_in": 512}}), json!({"bus-reset": {}})] {
             assert!(plan(action).is_ok());
         }
         assert!(plan(json!({"image-quality": "best"})).is_err());

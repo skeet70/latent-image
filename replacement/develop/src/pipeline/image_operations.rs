@@ -281,133 +281,20 @@ pub(super) struct ConversionParameters {
     reserved: [u32; 6],
 }
 
-#[repr(C)]
-struct ConversionCommand {
-    enabled: u32,
-    value: u32,
-    alternate: u32,
-    reserved: [u32; 2],
-    block_shift: u32,
-    mode: u32,
-    zero: u32,
-    offset: u32,
-    unused: [u32; 6],
-    primary: u32,
-}
-
 unsafe extern "C" {
-    fn image_conversion_device_acquire();
-    fn image_conversion_device_release();
-    fn image_conversion_device_reset();
-    fn image_conversion_device_primary(parameters: *const u32);
-    fn image_conversion_device_secondary(parameters: *const u32);
-    fn image_conversion_device_window_primary(command: *const ConversionCommand);
-    fn image_conversion_device_window_secondary(command: *const ConversionCommand);
-    fn image_conversion_device_enable(enabled: u32);
-    fn image_conversion_device_begin(first: u32, second: u32);
+    // `replacement/window_converter` owns the converter for its two users.
+    fn xm1_pipeline_image_conversion_configure(parameters: *const ConversionParameters) -> i32;
+    fn xm1_pipeline_image_conversion_complete();
     fn xm1_develop_enter_critical() -> u32;
     fn xm1_develop_leave_critical(token: u32);
     fn image_conversion_register_interrupt(interrupt: u32, callback: unsafe extern "C" fn(), handle: *mut u32) -> i32;
-    fn image_conversion_release_interrupt(handle: u32) -> i32;
-    fn image_conversion_prepare_clock(first: u32, second: u32) -> u32;
 }
 
 const CONVERSION_STATE: Address32 = Address32(0x014ce454);
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_initialize() -> i32 {
-    unsafe { image_conversion_device_acquire() };
-    for offset in (0..0x44).step_by(4) {
-        unsafe { CONVERSION_STATE.offset(ByteOffset(offset)).write_word(0) };
-    }
-    unsafe { image_conversion_device_reset() }; 1
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_acquire() -> i32 {
-    unsafe { image_conversion_device_acquire(); image_conversion_device_reset() }; 1
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_release() {
-    unsafe { image_conversion_device_release() };
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_finish_primary(parameters: *const u32) {
-    unsafe { image_conversion_device_primary(parameters) };
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_finish_secondary(parameters: *const u32) {
-    unsafe { image_conversion_device_secondary(parameters) };
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_configure(parameters: *const ConversionParameters) -> i32 {
-    let parameters = unsafe { read_volatile(parameters) };
-    if parameters.mode != 3 { halt(); }
-    let block_shift = match parameters.block_size { 16 => 4, 8 => 3, 4 => 2, 2 => 1, _ => 0 };
-    let command = ConversionCommand {
-        enabled: 1, value: parameters.value, alternate: u32::from(parameters.alternate != 0),
-        reserved: [0; 2], block_shift, mode: parameters.mode, zero: 0, offset: parameters.offset,
-        unused: [0; 6], primary: u32::from(parameters.alternate == 0),
-    };
-    if parameters.alternate == 0 {
-        unsafe { image_conversion_device_window_primary(&command) };
-    } else {
-        unsafe { image_conversion_device_window_secondary(&command) };
-    }
-    unsafe { image_conversion_device_enable(1) }; 0
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_begin(first: u32, second: u32) {
-    unsafe { image_conversion_prepare_clock(0, 0); image_conversion_device_begin(first, second) };
-}
-
-#[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_get_parameters(parameters: *mut Address32) {
     unsafe { write_volatile(parameters, CONVERSION_STATE.offset(ByteOffset(8))) };
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_complete() {
-    unsafe { image_conversion_device_reset() };
-    let token = unsafe { xm1_develop_enter_critical() };
-    let callback = unsafe { CONVERSION_STATE.offset(ByteOffset(0x40)).word() };
-    unsafe { CONVERSION_STATE.offset(ByteOffset(0x40)).write_word(0); xm1_develop_leave_critical(token) };
-    if callback != 0 {
-        let callback: unsafe extern "C" fn() = unsafe { core::mem::transmute(callback as usize) };
-        unsafe { callback() };
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_wait() -> i32 {
-    let token = unsafe { xm1_develop_enter_critical() };
-    unsafe { CONVERSION_STATE.offset(ByteOffset(0x40)).write_word(0); xm1_develop_leave_critical(token); image_conversion_device_reset() };
-    if unsafe { CONVERSION_STATE.offset(ByteOffset(4)).word() } == 0 { return 0; }
-    let result = unsafe { image_conversion_release_interrupt(CONVERSION_STATE.word()) };
-    if result == 0 { unsafe { CONVERSION_STATE.offset(ByteOffset(4)).write_word(0) }; }
-    result
-}
-
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn xm1_pipeline_image_conversion_submit(first: *const ConversionParameters, second: *const ConversionParameters, first_mode: u32, second_mode: u32, completed: Option<unsafe extern "C" fn()>) -> i32 {
-    if let Some(callback) = completed {
-        unsafe { CONVERSION_STATE.offset(ByteOffset(0x40)).write_word(callback as usize as u32) };
-        let status = unsafe { image_conversion_register_interrupt(0x3b, xm1_pipeline_image_conversion_complete, CONVERSION_STATE.0 as *mut u32) };
-        if status != 0 { return status; }
-        unsafe { CONVERSION_STATE.offset(ByteOffset(4)).write_word(1) };
-    }
-    let first = unsafe { read_volatile(first) };
-    let status = unsafe { xm1_pipeline_image_conversion_configure(&first) };
-    if status != 0 { return status; }
-    let second = unsafe { read_volatile(second) };
-    let status = unsafe { xm1_pipeline_image_conversion_configure(&second) };
-    if status != 0 { return status; }
-    unsafe { xm1_pipeline_image_conversion_begin(first_mode, second_mode) }; 0
 }
 
 #[unsafe(no_mangle)]

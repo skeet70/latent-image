@@ -1,0 +1,23 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["probe.ld"])
+
+haskell_library(
+    name = "native_cohort",
+    srcs = ["Replacement/NativeCohort.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:bank-allowlist",
+        "//replacement/file_service:native-lib",
+    ],
+)

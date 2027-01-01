@@ -1,5 +1,5 @@
 /* The lamps over stock's bodies in `[0x6a4660, 0x6a5634)` and the front light's `[0x69c77c, 0x69c9f8)`, each entry at its stock
-   address and other bodies where they fit, and their state in stock's `[0x916560, 0x916624)`. */
+   address and other bodies where they fit, and their state in stock's `[0x916560, 0x9165b0)`. */
 ENTRY(xm1_lamps_start)
 
 xm1_lamps_front = 0x89f780;
@@ -23,7 +23,7 @@ MEMORY
   NOTHING (rx) : ORIGIN = 0x6a561c, LENGTH = 0x6a5634 - 0x6a561c
   FRONT (rx) : ORIGIN = 0x69c77c, LENGTH = 0x69c9f8 - 0x69c77c
   BLINK (rx) : ORIGIN = 0x6a4660, LENGTH = 0x6a4c20 - 0x6a4660
-  STATE (rw) : ORIGIN = 0x916560, LENGTH = 0x916624 - 0x916560
+  STATE (rw) : ORIGIN = 0x916560, LENGTH = 0x9165b0 - 0x916560
 }
 
 SECTIONS

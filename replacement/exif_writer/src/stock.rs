@@ -1,5 +1,6 @@
 //! The retained services and the entries the veneers at the stock addresses branch to.
 
+use crate::taken::Taken;
 use crate::writer::{self, callback, Guest, Sources};
 use core::mem::MaybeUninit;
 use core::ptr::{read_volatile, write_volatile};
@@ -233,11 +234,15 @@ pub extern "C" fn xm1_exif_cb_image_records(source: u32, _: u32, cursor: u32, _:
     callback::image_records(&mut Stock, source, cursor, entry)
 }
 
-/// The file machine's call when a name is taken; the numbering image has no room for it.
+/// The file service's answer when a folder takes no file.
+const FOLDER_REFUSED: u32 = 16;
+
+/// The file machine's call when a name is taken or a whole folder refused; the numbering image has no room for it.
 #[no_mangle]
-pub extern "C" fn xm1_exif_number_taken(path: u32) {
+pub extern "C" fn xm1_exif_number_taken(path: u32, refusal: u32) -> u32 {
     let context = Stock.r32(NUMBERING_CONTEXT);
-    crate::taken::number_taken(context, path, |address| Stock.r8(address), |address, value| Stock.w16(address, value))
+    let taken = if refusal == FOLDER_REFUSED { Taken::Folder } else { Taken::Number };
+    crate::taken::number_taken(context, path, taken, |address| Stock.r8(address), |address, value| Stock.w16(address, value)).into()
 }
 
 unsafe extern "C" {

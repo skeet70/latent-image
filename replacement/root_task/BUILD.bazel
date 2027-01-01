@@ -109,6 +109,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":root-task-artifact",
+        ":task-stack",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//emulation:playback-owned-lib",
@@ -145,10 +146,12 @@ haskell_binary(
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
+        ":power-off-delay",
         ":root-image",
         ":render-update",
         ":settings",
         ":kernel-numbers",
+        ":picture-units",
         ":address-names",
         ":place-words",
         ":ui-units",
@@ -488,6 +491,22 @@ haskell_test(
 )
 
 haskell_library(
+    name = "picture-units",
+    srcs = ["Replacement/RootTask/PictureUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
     name = "ui-units",
     srcs = ["Replacement/RootTask/UiUnits.hs"],
     src_strip_prefix = ".",
@@ -585,6 +604,22 @@ haskell_library(
 )
 
 haskell_library(
+    name = "task-stack",
+    srcs = ["Replacement/RootTask/TaskStack.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":address-names",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+        "//host/firmware:stock-stack",
+    ],
+)
+
+haskell_library(
     name = "vectors",
     srcs = ["Replacement/RootTask/Vectors.hs"],
     src_strip_prefix = ".",
@@ -649,6 +684,7 @@ haskell_test(
         ":address-names",
         ":in-place",
         ":nand-guards",
+        ":task-stack",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
@@ -704,6 +740,14 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_library(
+    name = "power-off-delay",
+    srcs = ["Replacement/RootTask/PowerOffDelay.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(

@@ -26,7 +26,7 @@ use fujimod_emulator_ip::sdhci::Clocks;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
 pub const IMPLEMENTATION: &str = "xm1-retained-sd-host";
@@ -438,6 +438,7 @@ pub struct SdHost {
     failing: Option<Failing>,
     pull: Option<CardPull>,
     write_fault: Option<WriteFault>,
+    write_ticks: Option<NonZeroU64>,
     /// A declared fault ended the last PIO write. Until the next command the host drops what is written to the data port.
     write_failed: bool,
 }
@@ -479,6 +480,7 @@ impl SdHost {
             failing: None,
             pull: None,
             write_fault: None,
+            write_ticks: None,
             write_failed: false,
         })
     }
@@ -515,6 +517,11 @@ impl SdHost {
     /// Replaces an earlier declaration. No checkpoint holds it.
     pub fn fail_writes(&mut self, fault: WriteFault) {
         self.write_fault = Some(fault);
+    }
+
+    /// Each later write command takes this long in place of the options' time. No checkpoint holds it.
+    pub fn slow_writes(&mut self, ticks: Option<NonZeroU64>) {
+        self.write_ticks = ticks;
     }
 
     pub fn write_fault_pending(&self) -> bool { self.write_fault.is_some() }
@@ -783,7 +790,11 @@ impl SdHost {
     }
 
     fn schedule(&self, cx: &mut Cx<'_>, request: &mut Request, completion: Completion) -> Result<(), String> {
-        let at = cx.now().checked_add(self.options.transfer_ticks).ok_or("SD deadline overflow")?;
+        self.schedule_in(cx, request, completion, self.options.transfer_ticks)
+    }
+
+    fn schedule_in(&self, cx: &mut Cx<'_>, request: &mut Request, completion: Completion, ticks: u64) -> Result<(), String> {
+        let at = cx.now().checked_add(ticks).ok_or("SD deadline overflow")?;
         request.due = Some((at, completion));
         cx.schedule(at, 0);
         Ok(())
@@ -903,7 +914,11 @@ impl SdHost {
         request.clock = self.clock;
         request.quantity = quantity;
         request.dma_start = address;
-        self.schedule(cx, &mut request, Completion::Transfer)?;
+        let ticks = match request.data {
+            Data::Sectors { write: true, .. } => self.write_ticks.map_or(self.options.transfer_ticks, NonZeroU64::get),
+            _ => self.options.transfer_ticks,
+        };
+        self.schedule_in(cx, &mut request, Completion::Transfer, ticks)?;
         self.request = Some(request);
         self.accept(word);
         Ok(())
@@ -2023,6 +2038,22 @@ mod tests {
         assert_eq!(write_four(&mut rig, 8, 3), 3);
         assert_eq!(held(&rig, 8), [3; 4]);
         assert!(!rig.host.write_fault_pending());
+    }
+
+    #[test]
+    fn a_slow_card_takes_its_time_for_writes_until_it_is_ended() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        rig.host.slow_writes(NonZeroU64::new(250));
+        assert_eq!(write_four(&mut rig, 8, 1) & 2, 0);
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2) & 2, 0);
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2) & 2, 2);
+        assert_eq!(held(&rig, 8), [1; 4]);
+        rig.write(0x30, 2, 0xffff).unwrap();
+        rig.host.slow_writes(None);
+        assert_eq!(write_four(&mut rig, 8, 2) & 2, 2);
     }
 
     #[test]

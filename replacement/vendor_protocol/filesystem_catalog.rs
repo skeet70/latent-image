@@ -25,8 +25,12 @@ fn write_name(value: &str, units: &mut [u16]) -> Result<usize, CatalogError> {
 }
 impl EntryName {
     pub fn parse(value: &str) -> Result<Self, CatalogError> {
-        let mut name = Self { units: [0;255], length: 0 };
-        name.length = write_name(value, &mut name.units)? as u8; Ok(name)
+        let mut name = Self::EMPTY; name.set(value)?; Ok(name)
+    }
+    pub const EMPTY: Self = Self { units: [0;255], length: 0 };
+    /// An error leaves a name that is not `value`.
+    pub fn set(&mut self, value: &str) -> Result<(), CatalogError> {
+        self.units.fill(0); self.length = 0; self.length = write_name(value, &mut self.units)? as u8; Ok(())
     }
     pub fn units(&self) -> &[u16] { &self.units[..usize::from(self.length)] }
     /// The name in capitals as 8.3, padded with spaces, if it fits.
@@ -150,12 +154,18 @@ pub fn next_cluster(io:&mut impl SectorIo,layout:&Layout,cluster:Cluster)->Resul
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Cursor { cluster:Option<Cluster>, fixed_sector:Sector, fixed_entries:u32, index:u32, sectors:u32, remaining:Option<u64>, contiguous:bool, ended:bool }
+pub(crate) struct Cursor { cluster:Option<Cluster>, fixed_sector:Sector, fixed_entries:u32, index:u32, sectors:u32, remaining:Option<u64>, contiguous:bool, ended:bool }
 impl Cursor {
     const NONE:Self=Self {cluster:None,fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:None,contiguous:false,ended:true};
-    fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
-    fn directory(entry:&Entry)->Self { Self {cluster:Some(entry.first_cluster),fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:if entry.contiguous {Some(entry.size.0/32)}else{None},contiguous:entry.contiguous,ended:false} }
-    fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
+    pub(crate) fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
+    /// A FAT folder's clusters.
+    pub(crate) fn chain(first:Cluster)->Self { Self {cluster:Some(first),ended:false,..Self::NONE} }
+    fn directory(entry:&Entry)->Self { Self::folder(entry.first_cluster,entry.size,entry.contiguous) }
+    pub(crate) fn folder(first:Cluster,size:FileSize,contiguous:bool)->Self { Self {remaining:if contiguous {Some(size.0/32)}else{None},contiguous,..Self::chain(first)} }
+    pub(crate) fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
+        let mut raw=[0;32];Ok(self.raw_into(io,layout,&mut raw)?.map(|location|(raw,location)))
+    }
+    fn raw_into(&mut self,io:&mut impl SectorIo,layout:&Layout,raw:&mut [u8;32])->Result<Option<EntryLocation>,CatalogError> {
         if self.ended || self.remaining==Some(0) {return Ok(None);}
         let entries=u32::from(layout.sector_bytes)/32;
         if self.cluster.is_some() && self.index>=entries*u32::from(layout.cluster_sectors) {
@@ -167,9 +177,9 @@ impl Cursor {
         if self.cluster.is_none() && self.index>=self.fixed_entries {self.ended=true;return Ok(None);}
         let first=match self.cluster {Some(cluster)=>cluster_sector(layout,cluster)?,None=>self.fixed_sector};
         let sector=Sector(first.0.checked_add(self.index/entries).ok_or(CatalogError::CorruptChain)?);let offset=(self.index%entries)*32;
-        let mut raw=[0;32];io.read_bytes(sector,offset as usize,&mut raw)?;self.index+=1;
+        io.read_bytes(sector,offset as usize,raw)?;self.index+=1;
         if let Some(left)=&mut self.remaining {*left-=1;}
-        Ok(Some((raw,EntryLocation {sector,offset:offset as u16})))
+        Ok(Some(EntryLocation {sector,offset:offset as u16}))
     }
 }
 fn le16(raw:&[u8],offset:usize)->u16 {u16::from_le_bytes([raw[offset],raw[offset+1]])}
@@ -183,34 +193,60 @@ fn short_name(raw:&[u8;32],name:&mut EntryName) {
         for index in start..end {let mut byte=raw[index];if index==0 && byte==5 {byte=0xe5;}if lower {byte=byte.to_ascii_lowercase();}name.units[usize::from(name.length)]=u16::from(byte);name.length+=1;}
     }
 }
+/// As [`next_entry`] for exFAT. One entry is held at a time, because a camera task's stack is small.
+#[inline(never)]
+pub(crate) fn next_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
+    let mut raw=[0;32];
+    loop {
+        let before=*cursor;
+        match (read_set(io,layout,cursor,&mut raw,entry),&mut *damaged) {
+            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) => {
+                **count+=1;
+                // A damaged count may reach into the next set.
+                *cursor=before;
+                while cursor.raw_into(io,layout,&mut raw)?.is_some() {if raw[0]==0x85 {break;}}
+            }
+            (result,_)=>return result,
+        }
+    }
+}
+fn read_set(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,raw:&mut [u8;32],entry:&mut Entry)->Result<bool,CatalogError> {
+    let add=|sum:u16,byte:&u8|sum.rotate_right(1).wrapping_add(u16::from(*byte));
+    loop {
+        entry.position=*cursor;
+        let Some(location)=cursor.raw_into(io,layout,raw)? else {return Ok(false)};
+        if raw[0]==0 {cursor.ended=true;return Ok(false);}
+        entry.location=location;
+        if raw[0]==0x85 {break;}
+    }
+    entry.delete_position=entry.position;entry.long_count=0;
+    entry.attributes=Attributes(le16(raw,4));entry.created=FatTimestamp(le32(raw,8));entry.modified=FatTimestamp(le32(raw,12));
+    let (count,wanted)=(raw[1],le16(raw,2));if count<2 {return Err(CatalogError::CorruptEntry);}
+    let mut sum=raw[4..].iter().fold(raw[..2].iter().fold(0,add),add);
+    cursor.raw_into(io,layout,raw)?.ok_or(CatalogError::CorruptEntry)?;
+    if raw[0]!=0xc0 {return Err(CatalogError::CorruptEntry);}
+    let length=usize::from(raw[3]);if length==0 || usize::from(count)-1<length.div_ceil(15) {return Err(CatalogError::CorruptEntry);}
+    sum=raw.iter().fold(sum,add);
+    entry.first_cluster=Cluster(le32(raw,20));entry.size=FileSize(le64(raw,24));entry.valid_size=FileSize(le64(raw,8));entry.contiguous=raw[1]&2!=0;
+    let name=&mut entry.name;name.units.fill(0);name.length=raw[3];let mut written=0;
+    for _ in 1..count {
+        cursor.raw_into(io,layout,raw)?.ok_or(CatalogError::CorruptEntry)?;
+        sum=raw.iter().fold(sum,add);
+        if raw[0]==0xc1 {for index in 0..15 {if written<length {name.units[written]=le16(raw,2+2*index);written+=1;}}}
+        else if raw[0]&0xe0!=0xe0 {return Err(CatalogError::CorruptEntry);}
+    }
+    if written!=length || sum!=wanted || entry.valid_size.0>entry.size.0 {return Err(CatalogError::CorruptEntry);}
+    Ok(true)
+}
+
 /// False at the directory's end. `entry` holds an entry only after true.
+#[inline(never)]
 fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut Entry)->Result<bool,CatalogError> {
     let Entry {name,..}=entry;name.units.fill(0xffff);name.length=0;let mut expected=0;let mut checksum=0;let mut delete_position=*cursor;let mut long_count=0;
     loop {
         let position=*cursor;
         let Some((raw,location))=cursor.raw(io,layout)? else {return Ok(false)};
         if raw[0]==0 {cursor.ended=true;return Ok(false);}
-        if layout.kind==FatKind::ExFat {
-            if raw[0]!=0x85 {continue;}
-            let count=raw[1]; if count<2 {return Err(CatalogError::CorruptEntry);}
-            let (stream,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
-            if stream[0]!=0xc0 {return Err(CatalogError::CorruptEntry);}
-            let length=usize::from(stream[3]);if length==0 || usize::from(count)-1<length.div_ceil(15) {return Err(CatalogError::CorruptEntry);}
-            name.units.fill(0);name.length=stream[3];let mut written=0;
-            let mut sum=0u16;for (index,byte) in raw.iter().enumerate() {if index!=2 && index!=3 {sum=sum.rotate_right(1).wrapping_add(u16::from(*byte));}}
-            for byte in stream {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}
-            for _ in 1..count {
-                let (secondary,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
-                for byte in secondary {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}
-                if secondary[0]==0xc1 {for index in 0..15 {if written<length {name.units[written]=le16(&secondary,2+2*index);written+=1;}}}
-                else if secondary[0]&0xe0!=0xe0 {return Err(CatalogError::CorruptEntry);}
-            }
-            if written!=length || sum!=le16(&raw,2) {return Err(CatalogError::CorruptEntry);}
-            if le64(&stream,8)>le64(&stream,24) {return Err(CatalogError::CorruptEntry);}
-            entry.attributes=Attributes(le16(&raw,4));entry.first_cluster=Cluster(le32(&stream,20));entry.size=FileSize(le64(&stream,24));entry.valid_size=FileSize(le64(&stream,8));entry.contiguous=stream[1]&2!=0;
-            entry.location=location;entry.created=FatTimestamp(le32(&raw,8));entry.modified=FatTimestamp(le32(&raw,12));entry.position=position;entry.delete_position=position;entry.long_count=0;
-            return Ok(true);
-        }
         if raw[0]==0xe5 {expected=0;continue;}
         if raw[11]==15 {
             let ordinal=raw[0]&31;if ordinal==0 || ordinal>20 {expected=0;continue;}
@@ -230,27 +266,32 @@ fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,entry:&mut
     }
 }
 
+/// The camera's first photo writer takes FAT cards alone.
+pub(crate) const EXFAT:bool=!cfg!(card_writer)||cfg!(card_exfat);
+/// The camera's photo writer takes no clip.
+pub(crate) const CLIPS:bool=!cfg!(card_writer)||cfg!(card_clips);
 /// What a search does with an exFAT entry set that contradicts itself.
-enum Damaged<'a> {
+pub(crate) enum Damaged<'a> {
     /// The set still owns its clusters and may hold the name.
     Refuse,
     Count(&'a mut u32),
 }
 fn next_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<bool,CatalogError> {
-    loop {
-        let before=*cursor;
-        match (read_entry(io,layout,cursor,entry),&mut *damaged) {
-            (Err(CatalogError::CorruptEntry),Damaged::Count(count)) if layout.kind==FatKind::ExFat => {
-                **count+=1;
-                // A damaged count may reach into the next set.
-                *cursor=before;
-                while let Some((raw,_))=cursor.raw(io,layout)? {if raw[0]==0x85 {break;}}
-            }
-            (result,_)=>return result,
-        }
-    }
+    if EXFAT && layout.kind==FatKind::ExFat {next_set(io,layout,cursor,damaged,entry)} else {read_entry(io,layout,cursor,entry)}
 }
 
+/// Where the other entries of an exFAT entry set lie, and how many there are.
+pub(crate) fn rest_of_set(io:&mut impl SectorIo,layout:&Layout,entry:&Entry,places:&mut [EntryLocation])->Result<usize,CatalogError> {
+    let mut cursor=entry.position;let (raw,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
+    let places=places.get_mut(..usize::from(raw[1])).ok_or(CatalogError::CorruptEntry)?;
+    for place in &mut *places {(_,*place)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;}
+    Ok(places.len())
+}
+
+/// What a search for a name needs. A small task's stack cannot hold it.
+pub struct NameSearch { entry:Entry, short:EntryName }
+impl NameSearch { pub const fn new()->Self {Self {entry:Entry::EMPTY,short:EntryName::EMPTY}} pub fn entry(&mut self)->&mut Entry {&mut self.entry} }
+impl Default for NameSearch { fn default()->Self {Self::new()} }
 pub enum Folder<'a> { Path(&'a MediaPath), Entry(&'a Entry) }
 pub struct Catalog<'a,I:SectorIo> { io:&'a mut I,layout:Layout,drive:Drive }
 impl<'a,I:SectorIo> Catalog<'a,I> {
@@ -259,8 +300,11 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
     }
     pub fn current_drive(&self)->Drive {self.drive}
     fn directory(&mut self,path:&MediaPath,damaged:&mut Damaged<'_>)->Result<Cursor,CatalogError> {
+        self.directory_with(path,damaged,&mut {Entry::EMPTY})
+    }
+    fn directory_with(&mut self,path:&MediaPath,damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<Cursor,CatalogError> {
         if path.drive!=self.drive {return Err(CatalogError::WrongDrive);}
-        let mut entry=Entry::EMPTY;self.descend(path.units(),damaged,&mut entry)
+        self.descend(path.units(),damaged,entry)
     }
     /// The directory `units` names. `entry` is overwritten.
     fn descend(&mut self,units:&[u16],damaged:&mut Damaged<'_>,entry:&mut Entry)->Result<Cursor,CatalogError> {
@@ -389,30 +433,29 @@ impl<I:SectorIo> Catalog<'_,I> {
         }
     }
     /// Whether an entry holds `name` as its long name or as the 8.3 name beside it.
-    fn taken(&mut self,mut directory:Cursor,name:&EntryName)->Result<bool,CatalogError> {
-        let mut entry=Entry::EMPTY;let mut short=EntryName {units:[0;255],length:0};
-        while next_entry(self.io,&self.layout,&mut directory,&mut Damaged::Refuse,&mut entry)? {
+    fn taken(&mut self,mut directory:Cursor,name:&EntryName,NameSearch {entry,short}:&mut NameSearch)->Result<bool,CatalogError> {
+        while next_entry(self.io,&self.layout,&mut directory,&mut Damaged::Refuse,entry)? {
             if same_name(entry.name.units(),name.units()) {return Ok(true);}
             if entry.long_count!=0 {
-                let mut raw=[0;32];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut raw)?;short_name(&raw,&mut short);
+                let mut raw=[0;32];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut raw)?;short_name(&raw,short);
                 if same_name(short.units(),name.units()) {return Ok(true);}
             }
         } Ok(false)
     }
-    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName)->Result<bool,CatalogError> {
-        let directory=self.directory(folder,&mut Damaged::Refuse)?;self.taken(directory,name)
+    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName,search:&mut NameSearch)->Result<bool,CatalogError> {
+        let directory=self.directory_with(folder,&mut Damaged::Refuse,&mut search.entry)?;self.taken(directory,name,search)
     }
     /// The next free place for a plain 8.3 name in a FAT folder. `None` if the folder has to grow for it.
-    pub fn free_entry(&mut self,folder:&MediaPath)->Result<Option<EntryLocation>,CatalogError> {
+    pub fn free_entry(&mut self,folder:&MediaPath,entry:&mut Entry)->Result<Option<EntryLocation>,CatalogError> {
         if self.layout.kind==FatKind::ExFat {return Err(CatalogError::InvalidLayout);}
-        let mut position=self.directory(folder,&mut Damaged::Refuse)?;
+        let mut position=self.directory_with(folder,&mut Damaged::Refuse,entry)?;
         while let Some((raw,at))=position.raw(self.io,&self.layout)? {if matches!(raw[0],0|0xe5) {return Ok(Some(at));}}
         Ok(None)
     }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
         let directory=self.directory(parent,&mut Damaged::Refuse)?;
-        if self.taken(directory,&name)? {return Err(CatalogError::AlreadyExists);}
+        if self.taken(directory,&name,&mut NameSearch::new())? {return Err(CatalogError::AlreadyExists);}
         let exfat=self.layout.kind==FatKind::ExFat;
         let plain=name.plain_short();
         let count=if exfat {2+name.units().len().div_ceil(15)}else if plain.is_some() {1}else{1+name.units().len().div_ceil(13)};
@@ -487,7 +530,7 @@ impl<I:SectorIo> Catalog<'_,I> {
     }
     pub fn delete(&mut self,path:&MediaPath)->Result<(),CatalogError> {
         let entry=self.owned(path)?;if entry.attributes.readonly() {return Err(CatalogError::ReadOnly);}
-        if entry.attributes.directory() {let mut cursor=Cursor::directory(&entry);if read_entry(self.io,&self.layout,&mut cursor,&mut {Entry::EMPTY})? {return Err(CatalogError::DirectoryNotEmpty);}}
+        if entry.attributes.directory() {let mut cursor=Cursor::directory(&entry);if next_entry(self.io,&self.layout,&mut cursor,&mut Damaged::Refuse,&mut {Entry::EMPTY})? {return Err(CatalogError::DirectoryNotEmpty);}}
         let bitmap=self.allocation_bitmap()?;
         let mut cursor=entry.position;let (mut raw,location)=cursor.raw(self.io,&self.layout)?.ok_or(CatalogError::NotFound)?;
         if self.layout.kind==FatKind::ExFat {

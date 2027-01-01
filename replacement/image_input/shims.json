@@ -1,0 +1,149 @@
+{
+  "unit": "image_input",
+  "summary": "The image input block over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "image-input-01",
+      "shim": "The `xm1_image_input_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's drivers over the block in image 5, the monitor routes of Task 47, and Root's start-up",
+      "owned": "partly",
+      "removal": "the drivers over the block are owned and use the typed requests",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_input:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_input_acquire",
+            "xm1_image_input_close_channel",
+            "xm1_image_input_deliver",
+            "xm1_image_input_first_raw_interrupt",
+            "xm1_image_input_open_channel",
+            "xm1_image_input_output_interrupt",
+            "xm1_image_input_pause_raw",
+            "xm1_image_input_read_monitor",
+            "xm1_image_input_read_plane",
+            "xm1_image_input_read_raw_memory",
+            "xm1_image_input_read_readout",
+            "xm1_image_input_read_region",
+            "xm1_image_input_read_stage",
+            "xm1_image_input_redirect_output",
+            "xm1_image_input_release",
+            "xm1_image_input_reset",
+            "xm1_image_input_resume_raw",
+            "xm1_image_input_second_raw_interrupt",
+            "xm1_image_input_select_monitor_source",
+            "xm1_image_input_set_format_bit4",
+            "xm1_image_input_set_offset",
+            "xm1_image_input_set_region_bit7",
+            "xm1_image_input_start_channel",
+            "xm1_image_input_start_up",
+            "xm1_image_input_stop_all",
+            "xm1_image_input_stop_channel",
+            "xm1_image_input_stop_output",
+            "xm1_image_input_stop_plane",
+            "xm1_image_input_submit_plane",
+            "xm1_image_input_write_delivered_format",
+            "xm1_image_input_write_monitor",
+            "xm1_image_input_write_output",
+            "xm1_image_input_write_plane",
+            "xm1_image_input_write_plane_update",
+            "xm1_image_input_write_raw_memory",
+            "xm1_image_input_write_readout",
+            "xm1_image_input_write_region",
+            "xm1_image_input_write_region_control",
+            "xm1_image_input_write_stage"
+          ],
+          "contract": "replacement/image_input/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments, results and error codes; -255 for a reset or a stop the device does not answer."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-input-02",
+      "shim": "The critical section, the handle allocator, the interrupt attachment, the cache clean and the planes' setup in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c, interrupt attach 0x64e918 and detach 0x64eb20, cache clean 0x740e3c, and the planes' setup 0xef1300 of the exposure and readout package",
+      "owned": "partly",
+      "removal": "the driver links the kernel and the time services",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_input:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_image_input_allocate_handle",
+            "xm1_image_input_attach_interrupt",
+            "xm1_image_input_clean_cache",
+            "xm1_image_input_configure_planes",
+            "xm1_image_input_detach_interrupt",
+            "xm1_image_input_enter_critical",
+            "xm1_image_input_leave_critical"
+          ],
+          "contract": "replacement/image_input/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "image-input-03",
+      "shim": "The `xm1_image_routes_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's exposure and readout sequences of Tasks 43 and 47 in image 5",
+      "owned": "partly",
+      "removal": "the exposure and readout package calls `routes`, `routing`, `timing` and `windows`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/image_input:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_image_routes_cancel",
+            "xm1_image_routes_configure_planes",
+            "xm1_image_routes_disable",
+            "xm1_image_routes_finish",
+            "xm1_image_routes_open",
+            "xm1_image_routes_plane_set",
+            "xm1_image_routes_prepare_command",
+            "xm1_image_routes_read_bit31",
+            "xm1_image_routes_read_register",
+            "xm1_image_routes_release_generator",
+            "xm1_image_routes_send_list",
+            "xm1_image_routes_send_prepared",
+            "xm1_image_routes_set_format_bit4",
+            "xm1_image_routes_set_line_length",
+            "xm1_image_routes_start_generator",
+            "xm1_image_routes_stop_generator",
+            "xm1_image_routes_submit_planes",
+            "xm1_image_routes_write_mode",
+            "xm1_image_routes_write_next_period",
+            "xm1_image_routes_write_period",
+            "xm1_image_routes_write_register",
+            "xm1_image_routes_write_routing",
+            "xm1_image_routes_write_sensor_format",
+            "xm1_image_routes_write_sync"
+          ],
+          "contract": "replacement/image_input/in-place.ld",
+          "requirement": "Every entry stock callers branch to, with stock's arguments, results and error codes; 0x86 where the block does not take a setting, for a link that does not end, and for the reading of a sensor register."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

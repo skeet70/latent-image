@@ -1,7 +1,7 @@
 //! The retained services, the dispatcher tables and the functions the veneers at the stock
 //! addresses and the state lists reach.
 
-use crate::machine::{self, Event, Extension, Fault, Guest, Message, Request, Task, Worker, EVENTS, EXTENSIONS};
+use crate::machine::{self, Event, Extension, Fault, Guest, Message, Refusal, Request, Task, Worker, EVENTS, EXTENSIONS};
 use core::ptr::{read_volatile, write_volatile};
 
 extern "C" {
@@ -16,7 +16,7 @@ extern "C" {
     fn sfm_delete(callback: u32, path: u32) -> u32;
     fn sfm_report(class: u32, code: u32);
     fn sfm_prepare_name(name: u32, flags: u32, prefix: u32) -> u32;
-    fn sfm_number_taken(name: u32);
+    fn sfm_number_taken(name: u32, refusal: u32) -> u32;
     fn sfm_set_prefix_mode(mode: u32);
     fn sfm_property(key: u32) -> u32;
     fn sfm_same_string(first: u32, second: u32) -> u32;
@@ -138,8 +138,8 @@ impl Guest for Stock {
             None => unsafe { sfm_prepare_name(name, 0, 0) },
         }
     }
-    fn number_taken(&mut self, name: u32) {
-        unsafe { sfm_number_taken(name) }
+    fn number_taken(&mut self, name: u32, refusal: Refusal) -> bool {
+        unsafe { sfm_number_taken(name, refusal as u32) != 0 }
     }
     fn set_prefix_mode(&mut self, mode: u32) {
         unsafe { sfm_set_prefix_mode(mode) }

@@ -70,7 +70,8 @@ pub(crate) struct Medium<'a> {
     pub(crate) bytes: &'a mut [u8],
     pub(crate) writes: usize,
     fault: Option<(usize, Fault)>,
-    dead: bool,
+    pub(crate) dead: bool,
+    pub(crate) reads: usize,
     pub(crate) stop: CardStop,
     pub(crate) insertions: u32,
 }
@@ -79,11 +80,12 @@ impl permit::Card for Medium<'_> {
     fn stop(&mut self) -> &mut CardStop { &mut self.stop }
 }
 impl<'a> Medium<'a> {
-    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self { Self { bytes, writes: 0, fault, dead: false, stop: CardStop::new(), insertions: 1 } }
+    pub(crate) fn new(bytes: &'a mut [u8], fault: Option<(usize, Fault)>) -> Self { Self { bytes, writes: 0, fault, dead: false, reads: 0, stop: CardStop::new(), insertions: 1 } }
 }
 impl SectorIo for Medium<'_> {
     fn sector_bytes(&self) -> u16 { SECTOR as u16 }
     fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.reads += 1;
         if self.dead { return Err(FormatError::Device(1)); }
         let at = sector.0 as usize * SECTOR;
         // The end of the volume is left out of the bytes.
@@ -93,7 +95,7 @@ impl SectorIo for Medium<'_> {
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
         if self.dead { return Err(FormatError::Device(1)); }
         let at = sector.0 as usize * SECTOR;
-        let target = &mut self.bytes[at..at + bytes.len()];
+        let target = self.bytes.get_mut(at..at + bytes.len()).ok_or(FormatError::Device(2))?;
         let fault = self.fault.filter(|(number, _)| *number == self.writes).map(|(_, fault)| fault);
         self.writes += 1;
         match fault {
@@ -124,8 +126,9 @@ pub(crate) const KINDS: [CardKind; 3] = [CardKind::Fat12, CardKind::Fat16, CardK
 const PHOTO: [u8; 6 * SECTOR + 7] = [0x5a; 6 * SECTOR + 7];
 
 /// The fixture with room for photos past the first table sector.
-pub(crate) fn card(kind: CardKind) -> (Vec<u8>, Layout) {
-    let Card { mut bytes, capacity, .. } = Card::new(kind, 128);
+pub(crate) fn card(kind: CardKind) -> (Vec<u8>, Layout) { card_at(kind, 128) }
+pub(crate) fn card_at(kind: CardKind, partition: u32) -> (Vec<u8>, Layout) {
+    let Card { mut bytes, capacity, .. } = Card::new(kind, partition);
     bytes.resize(bytes.len() + 800 * SECTOR, 0);
     let capacity = SectorCount(capacity);
     let layout = mount(&mut Medium::new(&mut bytes, None), capacity, &FormatControl::new()).unwrap().layout;
@@ -168,6 +171,11 @@ impl Kept {
     pub(crate) fn without(&self, cluster: u32) -> Self {
         let mut kept = self.clone();
         kept.entries.retain(|(entry, _)| *entry != cluster);
+        kept
+    }
+    pub(crate) fn without_data(&self, layout: &Layout, cluster: u32) -> Self {
+        let mut kept = self.clone();
+        kept.data.retain(|(at, _)| *at != cluster_sector(layout, Cluster(cluster)).unwrap().0 as usize * SECTOR);
         kept
     }
 }
@@ -400,6 +408,9 @@ fn a_computers_marks_in_entry_one_close_no_sector_and_each_table_keeps_its_own()
             let after = first_sectors(&card, &layout);
             assert_eq!([after[at], after[SECTOR + at]], [before[at], before[SECTOR + at]]);
             assert_eq!([TableCopy::First, TableCopy::Second].map(|copy| entry(&card, &layout, copy, cluster)), [9; 2]);
+            set_entry(&mut card, &layout, TableCopy::First, cluster + 1, 3);
+            let next = [TableEdit { cluster: Cluster(cluster), from: 9, value: 8 }];
+            assert_eq!(edit_tables(&mut Medium::new(&mut card, None), &layout, &next, &mut TablePages::new()), Err(TableError::CopiesDiffer));
         }
     }
 }

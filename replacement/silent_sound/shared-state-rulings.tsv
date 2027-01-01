@@ -1,0 +1,5 @@
+from	to	kind	ruling	reason
+0x8faef0	0x8faefb	A	not needed	the sound's state word and record, which only its own code registers with the timer service
+0x8faf20	0x8faf23	B	not needed	a received message's body in stock's buffer, which stock's task gave the kernel
+0x8fc7b8	0x8fc7cf	A	not needed	the neighbours of the play list's index `0x8fc7b4`; the retired code writes the index alone
+0x95cb0c	0x95cb0f	B	not needed	a received message's body in stock's buffer, which stock's task gave the kernel

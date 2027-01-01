@@ -1,6 +1,6 @@
 //! The image-5 read-only tables: where they live and how their rows are laid out.
 
-use crate::numeric::FractionTables;
+use crate::numeric::{FractionTables, LinearTable};
 use crate::profile::{
     ClassIndex, ExpansionRatio, GeometryClass, PipelineGroup, ProfileEntry, ProfileHandle, ProfileKind, ProfileRow, ProfileTables,
     QuadGroup, RectangleKind, ScalePair, ScanSlot,
@@ -15,6 +15,7 @@ const TEMPLATE: usize = 0xef6dd4;
 const DEFAULT_PAIR: usize = 0xef6ddc;
 const FRACTIONS: usize = 0xee9ef4;
 const WIDE_FRACTIONS: usize = 0xee9d60;
+const HUNDREDFOLDS: usize = 0xee9dc8;
 const CURVE_KNOTS: usize = 0xef50c4;
 const FEATURE_SCALES: usize = 0xef70b4;
 const ROWS: usize = 0xed7e08;
@@ -146,6 +147,10 @@ impl ProfileTables for StockTables {
         let bytes: [u8; 4] = read(RECORD_CODES + index as usize * 4);
         [u16_at(&bytes, 0), u16_at(&bytes, 2)]
     }
+}
+
+impl LinearTable for StockTables {
+    fn hundredfold(&self, index: u8) -> u8 { read::<1>(HUNDREDFOLDS + index as usize)[0] }
 }
 
 impl FractionTables for StockTables {

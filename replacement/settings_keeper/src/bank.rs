@@ -12,6 +12,8 @@ pub enum Request {
     Save(EntryIndex, Option<EntryName>),
     Clear(EntryIndex),
     MakeDefault(EntryIndex),
+    /// Keep the settings on this card, which has no area yet.
+    KeepOnCard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +118,7 @@ impl Dial {
     #[inline(never)]
     fn serve<const N: usize>(&mut self, notes: &mut Notes<N>, bank: &Bank, body: &mut impl Custom, request: Request, busy: bool, writes: bool, now: Tick) -> Reply {
         match request {
+            Request::KeepOnCard => return Reply::NotNow,
             Request::Use(_) if !self.at_custom || busy => return Reply::NotNow,
             Request::Use(at) => {
                 if notes.entry(bank, at).is_none() {

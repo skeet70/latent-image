@@ -1,16 +1,46 @@
+use crate::menu::Menu;
+use crate::playback::PlaybackScreen;
 use crate::values::*;
+use settings_table::StoredCode;
 use ui_drawing::Short;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
     LiveView(LiveView),
     Control(ControlScreen),
+    Menu(Menu),
+    /// Over the player's pictures.
+    Playback(PlaybackScreen),
     /// Over live view.
     FocusArea(FocusArea),
+    /// Over live view, while the self-timer runs.
+    Countdown(SecondsLeft),
+    /// Over live view, around the measurement of a custom white balance.
+    WhiteBalance(WhiteBalanceStep),
+    /// Over black, or over a picture that is on its way.
+    Waiting,
+    /// Over the pictures just taken, while they go to the card.
+    Storing,
+    /// Nothing but the power switch acts any more.
+    Restart(RestartReason),
     /// The mode dial is on a position this version does not shoot with.
     NotInThisVersion(ExcludedPosition),
+    /// The mode dial is on C, and nothing is kept there or nothing keeps it.
+    NoSettingsAtC,
     /// The mode dial's position is still not known one second after start.
     DialUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SecondsLeft(pub u8);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WhiteBalanceStep {
+    /// The next picture is the measurement.
+    Aiming,
+    Measured,
+    TooDark,
+    TooBright,
 }
 
 /// What sets the exposure. `None` is not metered yet, or an aperture the lens does not report.
@@ -30,7 +60,13 @@ pub enum Shooting {
     /// C, with the bank of named settings.
     Custom { bank: Bank, exposure: Exposure },
     /// The camera sets the exposure and most values.
-    Automatic { program: AutomaticProgram, shutter: Option<ShutterSpeed>, aperture: Option<Aperture> },
+    Automatic {
+        program: AutomaticProgram,
+        shutter: Option<ShutterSpeed>,
+        aperture: Option<Aperture>,
+        /// The highest ISO that AUTO picks. SR+ has none to show.
+        iso_limit: Option<Iso>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,37 +84,87 @@ pub enum ExcludedPosition {
     Advanced,
 }
 
-/// The names of the bank's entries and the one in use.
+/// The entries of the bank at C. An entry without settings has no name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bank {
-    names: [Short; Self::CAPACITY],
-    length: u8,
+    names: [Option<Short>; Self::CAPACITY],
+    /// The entry in use, or where the choice begins.
     current: BankSlot,
+    in_use: bool,
+    /// What the dial loads when it comes to C.
+    default: Option<BankSlot>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BankSlot(u8);
 
+impl BankSlot {
+    /// From 0.
+    pub const fn new(index: u8) -> Option<Self> {
+        if (index as usize) < Bank::CAPACITY { Some(Self(index)) } else { None }
+    }
+    pub const fn index(self) -> u8 {
+        self.0
+    }
+    /// It ends at the first and the last place.
+    pub fn along(self, steps: i8) -> Self {
+        Self(self.0.saturating_add_signed(steps).min(Bank::CAPACITY as u8 - 1))
+    }
+    fn number(self) -> Short {
+        Short::default().text("C").number(u32::from(self.0) + 1)
+    }
+}
+
+/// What the menu does with an entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BankAction {
+    /// The values in use.
+    Save,
+    MakeDefault,
+    Clear,
+}
+
 impl Bank {
     pub const CAPACITY: usize = 7;
 
-    /// `current` counts from 0. `None` for an entry that is not there, or more names than the bank holds.
-    pub fn new(entries: &[Short], current: u8) -> Option<Self> {
-        let mut names = [Short::default(); Self::CAPACITY];
-        names.get_mut(..entries.len())?.copy_from_slice(entries);
-        (usize::from(current) < entries.len()).then_some(Self { names, length: entries.len() as u8, current: BankSlot(current) })
+    /// An empty name becomes the entry's number. `current` is `None` while the values at C are those of no entry.
+    pub fn new(names: [Option<Short>; Self::CAPACITY], current: Option<BankSlot>, default: Option<BankSlot>) -> Self {
+        let mut bank = Self { names, current: BankSlot(0), in_use: false, default };
+        for (index, name) in (0..).zip(&mut bank.names) {
+            if let Some(name) = name.as_mut().filter(|name| name.as_str().is_empty()) {
+                *name = BankSlot(index).number();
+            }
+        }
+        let current = current.filter(|slot| bank.is_filled(*slot));
+        bank.in_use = current.is_some();
+        bank.current = current.or_else(|| bank.slots().next()).unwrap_or(BankSlot(0));
+        bank
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slots().next().is_none()
     }
     pub const fn current(&self) -> BankSlot {
         self.current
     }
-    pub(crate) fn slots(&self) -> impl ExactSizeIterator<Item = BankSlot> + Clone {
-        (0..self.length).map(BankSlot)
+    /// `None` while no entry is in use.
+    pub(crate) fn current_name(&self) -> Option<Short> {
+        self.in_use.then(|| self.name(self.current))
+    }
+    pub(crate) fn default(&self) -> Option<BankSlot> {
+        self.default
+    }
+    pub fn is_filled(&self, slot: BankSlot) -> bool {
+        self.names[usize::from(slot.0)].is_some()
+    }
+    /// The entries with settings.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = BankSlot> + Clone + '_ {
+        (0..Self::CAPACITY as u8).map(BankSlot).filter(|slot| self.is_filled(*slot))
     }
     pub(crate) fn entries(&self) -> impl Iterator<Item = (BankSlot, Short)> + Clone + '_ {
         self.slots().map(|slot| (slot, self.name(slot)))
     }
-    pub(crate) fn name(&self, slot: BankSlot) -> Short {
-        self.names[usize::from(slot.0)]
+    pub fn name(&self, slot: BankSlot) -> Short {
+        self.names[usize::from(slot.0)].unwrap_or_else(|| slot.number())
     }
 }
 
@@ -107,8 +193,44 @@ pub enum NotKept {
     CardRefused,
     LastChangePending,
     CardTooSlow,
+    /// This card can keep them, and the owner has not agreed yet.
+    NotAgreed,
     /// A reason this version has no words for.
     Other,
+}
+
+/// Whether the card in the camera keeps the settings, for the menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Store {
+    Kept,
+    Saving,
+    /// The owner can have them kept.
+    NotAgreed,
+    NotPossible,
+    NotKept,
+}
+
+impl Store {
+    /// `saves` while the store works on the owner's wish.
+    pub const fn read(reason: Option<NotKept>, saves: bool) -> Self {
+        match reason {
+            None => Self::Kept,
+            Some(NotKept::LastChangePending) => Self::Saving,
+            Some(NotKept::NotAgreed) if saves => Self::Saving,
+            Some(NotKept::NotAgreed) => Self::NotAgreed,
+            Some(NotKept::NoPlace) => Self::NotPossible,
+            Some(_) => Self::NotKept,
+        }
+    }
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Kept => "ON THE CARD",
+            Self::Saving => "SAVING",
+            Self::NotAgreed => "NOT ON THIS CARD",
+            Self::NotPossible => "NOT POSSIBLE",
+            Self::NotKept => "NOT SAVED",
+        }
+    }
 }
 
 impl NotKept {
@@ -130,8 +252,47 @@ impl NotKept {
             12 => Self::CardRefused,
             13 => Self::LastChangePending,
             14 => Self::CardTooSlow,
+            15 => Self::NotAgreed,
             _ => Self::Other,
         })
+    }
+}
+
+/// What DISP/BACK leaves on live view.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LiveMarks {
+    #[default]
+    Values,
+    ValuesAndLines,
+    /// The focus frame, and what the owner has to know.
+    FrameOnly,
+}
+
+impl LiveMarks {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Values => Self::ValuesAndLines,
+            Self::ValuesAndLines => Self::FrameOnly,
+            Self::FrameOnly => Self::Values,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Guidelines {
+    #[default]
+    ThreeByThree,
+    SixByFour,
+    HdFrame,
+}
+
+impl Guidelines {
+    pub fn from_code(code: StoredCode) -> Self {
+        match code {
+            settings_table::framing_guideline::GRID_24 => Self::SixByFour,
+            settings_table::framing_guideline::HD_FRAMING => Self::HdFrame,
+            _ => Self::ThreeByThree,
+        }
     }
 }
 
@@ -143,6 +304,9 @@ pub struct LiveView {
     pub battery: Battery,
     pub readiness: Readiness,
     pub not_kept: Option<NotKept>,
+    pub shutter: ShutterRelease,
+    pub marks: LiveMarks,
+    pub guidelines: Guidelines,
 }
 
 /// A fault takes the place of the status line and the focus frame.
@@ -162,7 +326,37 @@ impl FramesLeft {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Focus {
     Auto { area: FocusArea, state: FocusState },
-    Manual,
+    /// The camera's own frame, which the display hardware lays over the screen.
+    Overlaid,
+    /// SR+ chooses the place itself. A cross marks the centre, as stock does.
+    Chosen,
+    /// With the lens's distance bar, and a frame around the part that the magnifier shows.
+    Manual { area: FocusArea, magnified: bool, units: DistanceUnits, marks: Option<DistanceMarks> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DistanceUnits {
+    Meters,
+    Feet,
+}
+
+/// The focused distance and the nearest and the farthest that are sharp, in hundredths of the bar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DistanceMarks {
+    pub(crate) focused: u8,
+    pub(crate) nearest: u8,
+    pub(crate) farthest: u8,
+}
+
+impl DistanceMarks {
+    pub const BAR: u32 = 100;
+
+    /// `None` for a lens that reports no distance: stock then has three zeros, or a value past the bar.
+    pub fn new(focused: u32, nearest: u32, farthest: u32) -> Option<Self> {
+        let marks = [focused, nearest, farthest];
+        (marks.iter().all(|mark| *mark <= Self::BAR) && marks != [0; 3])
+            .then_some(Self { focused: focused as u8, nearest: nearest.min(farthest) as u8, farthest: farthest as u8 })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,6 +402,15 @@ pub enum AreaSize {
     Percent150,
 }
 
+/// Why the picture sequence cannot go on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestartReason {
+    ShutterFailed,
+    PictureLost,
+    LiveViewLost,
+    LiveViewSilent,
+}
+
 /// What stops the shutter, in the words of the owner's manual where it has them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
@@ -221,7 +424,13 @@ pub enum Fault {
     NoLens,
     LensControlError,
     LensError,
+    /// Stock's "TURN OFF THE CAMERA", for faults it does not name.
+    TurnOff,
     BatteryExhausted,
+    /// A part of the image processing that every picture needs did not come back from its reset. Playback stays open.
+    DeviceLost,
+    /// Nothing is written to this card until the next start.
+    CardDamaged,
 }
 
 /// The Control Screen's values. Brackets shoot without flash, so only single shots have a flash mode.
@@ -229,7 +438,8 @@ pub enum Fault {
 pub struct Settings {
     pub shooting: Shooting,
     pub gain: Gain,
-    pub auto_iso: AutoIso,
+    /// `None` where the program sets the ISO.
+    pub auto_iso: Option<AutoIso>,
     pub white_balance: WhiteBalance,
     pub focus: FocusMode,
     pub metering: Metering,
@@ -248,6 +458,14 @@ pub enum Release {
 pub struct Flash {
     pub mode: FlashMode,
     pub compensation: Stops,
+    pub lever: Lever,
+}
+
+/// The built-in flash fires only when it is up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lever {
+    Raised,
+    Lowered,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -270,8 +488,38 @@ impl Release {
     }
 }
 
+/// What a full press does, apart from faults.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShutterRelease {
+    Free,
+    /// The last picture is on its way to the card, and a full press is refused.
+    Saving,
+    /// This image takes no pictures.
+    Off,
+    /// The exposure that the half press chose is longer than a frame of live view.
+    TooSlow,
+    FlashRaised,
+    /// The image's table has no such exposure.
+    NotAllowed,
+}
+
+impl ShutterRelease {
+    pub(crate) const fn words(self) -> Option<&'static str> {
+        match self {
+            Self::Free => None,
+            Self::Saving => Some("SAVING"),
+            Self::Off => Some("SHUTTER OFF"),
+            Self::TooSlow => Some("SHUTTER TOO SLOW"),
+            Self::FlashRaised => Some("LOWER THE FLASH"),
+            Self::NotAllowed => Some("OTHER EXPOSURE"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CardStatus {
+    /// Something besides the card holds a full press back.
+    Held(ShutterRelease),
     Frames(FramesLeft),
     Fault(Fault),
 }
@@ -410,14 +658,16 @@ pub enum Locked {
     Manual,
     /// Brackets shoot without flash.
     Bracket,
+    FlashLowered,
 }
 
 impl Settings {
-    /// The rules this version knows. The per-mode matrix of `0xd52684` adds the rest in UI1.
+    /// Of what the screens offer, stock's table `0x79944c` makes only the flash modes depend on P, S, A and M.
     pub const fn locked(&self, tile: Tile) -> Option<Locked> {
         let exposure = match self.shooting {
             Shooting::Automatic { program, .. } => return match tile {
                 Tile::Bank | Tile::Drive | Tile::Format => None,
+                Tile::Focus if matches!(program, AutomaticProgram::Auto) => None,
                 Tile::Flash => self.flash_locked(),
                 _ => Some(Locked::Automatic(program)),
             },
@@ -433,8 +683,23 @@ impl Settings {
     }
     const fn flash_locked(&self) -> Option<Locked> {
         match self.release {
-            Release::Single { .. } => None,
+            Release::Single { flash: Flash { lever: Lever::Raised, .. } } => None,
+            Release::Single { flash: Flash { lever: Lever::Lowered, .. } } => Some(Locked::FlashLowered),
             Release::Bracket(_) => Some(Locked::Bracket),
         }
+    }
+    /// The flash modes at the dial's position, by stock's table `0x79944c`.
+    pub(crate) fn flash_modes(&self) -> impl Iterator<Item = FlashMode> + Clone {
+        let exposure = match self.shooting {
+            Shooting::Dial(exposure) | Shooting::Custom { exposure, .. } => Some(exposure),
+            Shooting::Automatic { .. } => None,
+        };
+        crate::stored::offered().filter(move |mode| match (mode, exposure) {
+            (FlashMode::Forced, _) | (FlashMode::Rear, Some(_)) | (_, Some(Exposure::Program { .. })) => true,
+            (FlashMode::Auto | FlashMode::Suppressed, None) => true,
+            (FlashMode::Slow | FlashMode::Rear, None) => false,
+            (FlashMode::Slow, Some(exposure)) => matches!(exposure, Exposure::AperturePriority { .. }),
+            (FlashMode::Auto | FlashMode::Suppressed, Some(_)) => false,
+        })
     }
 }

@@ -1,7 +1,9 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | The owned UI's units that are placed in free space of an image: the interface
 -- (`//replacement/ui_interface`), the settings on the card (`//replacement/settings_unit`) and the drawing measurement
 -- (`//replacement/ui_measure`).
-module Replacement.RootTask.UiUnits (interfaceChanges, settingsChanges, StripUse (..), measureChanges) where
+module Replacement.RootTask.UiUnits (interfaceChanges, Capture (..), capture, settingsChanges, StripUse (..), measureChanges) where
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
@@ -14,7 +16,8 @@ import Replacement.RootTask.NandGuards (Change (..), branchTarget, call, jump, w
 import Replacement.RootTask.WitnessPlacement (trapFill)
 
 -- | The linked unit over stock's Wi-Fi code, a branch to it at the frame step, and its receives in the loops of the
--- interface task and the owned application task.
+-- interface task and the owned application task. It holds the shutter where the parent's Root takes the full press and has
+-- no capture.
 interfaceChanges :: E.Elf -> B.ByteString -> Either String [Change]
 interfaceChanges elf parent = do
   frame <- symbolAddress elf "xm1_ui_frame_hook"
@@ -26,18 +29,45 @@ interfaceChanges elf parent = do
   parentReceiveWord <- symbolAddress elf "xm1_ui_parent_receive"
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
+  heldReceive <- maybe (Left "the parent's application task has no receive for held keys") Right (branchTarget applicationHeldReceive (wordAt parent applicationHeldReceive))
+  unless (heldReceive == stockApplicationReceive) (Left "the parent's application task does not call stock's receive for held keys")
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
+  picturesWord <- symbolAddress elf "xm1_ui_takes_pictures"
   placed <- overWifi elf parent (0x12a0000, 0x12e0000)
-    [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)]
+    [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)
+    , (picturesWord, maybe 0 (const 1) (capture parent))]
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application
+  heldCall <- call applicationHeldReceive application
   pure (placed ++ [ Change at (wordAt parent at) word
-                  | (at, word) <- [(frameStep, frameBranch), (interfaceReceive, receiveCall), (applicationReceive, applicationCall)] ])
+                  | (at, word) <- [(frameStep, frameBranch), (interfaceReceive, receiveCall), (applicationReceive, applicationCall)
+                                , (applicationHeldReceive, heldCall)] ])
   where
     frameStep = 0x6d7920
     interfaceReceive = 0x11090bc
     receiveWord = 0xebd87095 -- bl 0x725318
+    -- The loop's other receive, while stock holds keys back for the tasks that take the pictures.
+    applicationHeldReceive = 0xc22fe0
+    stockApplicationReceive = 0xdb5124
+
+-- | What carries out a full press.
+data Capture
+  = StockCapture
+  | OwnedCapture
+  | EmulatedCapture -- ^ Root's, for the emulator. On a camera it takes no picture.
+  deriving (Eq, Show)
+
+-- | Stock's dispatcher, or the capture that Root's image names in 16 characters.
+capture :: B.ByteString -> Maybe Capture
+capture parent
+  | wordAt parent saclacDispatch == 0xe92d4ff0 = Just StockCapture
+  | named "XM1:shot=camera " = Just OwnedCapture
+  | named "XM1:shot=emulate" = Just EmulatedCapture
+  | otherwise = Nothing
+  where
+    saclacDispatch = 0xefca6c
+    named text = not (B.null (snd (B.breakSubstring text parent)))
 
 -- | The receive in the owned application task's loop.
 applicationReceive :: Word32

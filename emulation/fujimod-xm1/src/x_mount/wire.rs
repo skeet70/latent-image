@@ -55,6 +55,8 @@ impl CommandId {
     pub(crate) const PLACE: Self = Self(0x21);
     /// `0x720e`.
     pub(crate) const APERTURE: Self = Self(0x22);
+    /// `0x7210`.
+    pub(crate) const FOCAL_LENGTH: Self = Self(0x24);
     /// `0x7218`.
     pub(crate) const START: Self = Self(0x40);
     /// `0x721a`.

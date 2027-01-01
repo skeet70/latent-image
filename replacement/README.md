@@ -895,13 +895,21 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `replacement/calculation_messages` owns two messages of stock's calculation task (44). `:flicker-image` is `0x3c0c`, the mains flicker detector of every live frame, with its state's start-up; `:floor-image` is `0x3c0e`, a capture's third calculation. Each is linked over the stock code it replaces, with branches at stock's entries. The detector keeps stock's state layout at `0x16d5554`. It leaves out two modes that configuration byte `0x11400` turns on, the on-screen text (bit 1) and the comparison of half-words (bit 2), whose half-words stock never fills.
 
+`stage-root-telemetry cold-photo-file` places the photo's file over an image with `cold-numbering` and the photo writer `cold-card-pictures`: numbering, file machine, EXIF writer, next name and save facade, while stock develops. `cold-development` places `//replacement/develop:develop-image` above it, with a branch at each of stock's entries in `develop/development-entries.tsv`. It refuses a parent without `//replacement/development_drivers`, whose answers it reads, one that has not closed stock's Wi-Fi code (`cold-closed-requests`), that uses `[0x1300000, 0x13a0000)` or whose own code leads there, and an entry that does not hold stock's word. The emulator needs a run document that lists the start address of our still processor in `second_filter_starts`; it is `0x130002c` in every link. Two native programs of `build-support/fujimod-replay.nix` go with it: `pictures-replay LOADER IMAGE4 IMAGE5 PICTURES_ELF STATES OUTPUT_JSON [faults]` asks stock and `//replacement/develop:pictures-image` about drawn pictures and lists stock's instructions that no state reached, and `silent-devices-replay IMAGE4 IMAGE5 DEVELOP_ELF OUTPUT_JSON` runs six operations with a device that never completes.
+
 `stage-root-telemetry cold-flicker-detector` and `cold-capture-floor` place one link each over an image whose receipts name the given Root link. `check-shared-state --whole` runs with `flicker-shared-state.tsv` and `--retired 0xf7e624-0xf7fb04`, or with `floor-shared-state.tsv`, `--retired 0xf4977c-0xf497d0` and `--retired 0xfb1ee4-0xfb236c`.
+
+`replacement/live_view` owns the live view of task 48 on stock's state layout: start and stop, the steady view, the half press without autofocus and the shot, with their interrupt callbacks and messages. `:image` places the code in `[0x13c2000, 0x13c8000)`, which the closed Wi-Fi code left, a branch at each of stock's entries, and a call through the range where stock's restart begins the readout, before it registers a callback: stock's loader opens that range late, and the task waits there. The rare branches stay stock's, called under the unit's own conditions (`Unwritten`). `stage-root-telemetry cold-live-view IMAGE5 ELF PARENT_FFBOOT PARENT_FFSYS TWIN` places it over an image whose receipts name the closed requests.
+
+`bazel run //emulation:live-view-replay -- KERNEL0 IMAGE4 IMAGE5 PLAIN PLAN_JSON RUN_JSON LINK_ELF|- OUTPUT_JSON` runs every recorded call and 200 variations of each through both, entered at stock's addresses, with each callback's stack, an interrupt before every instruction of a handler and single-word faults. A RUN_JSON without running live view is refused.
+
+`replacement/exposure_messages` owns messages of the same task for a half press and a shot. `:evaluation-image` is `0x3c00`, the levels of an exposed frame's cells and faces, over stock's handler and calculation. It takes the 16 by 16 grid that every sender asks for and at most ten faces. `:light-image` is `0x3c11`, a shot's one reading of the light: the number of dark and bright cells, and the factor they give with the exposure's settings. `:white-balance-image` is `0x3c0f`, the white balance measured from the frame's middle. `:correction-image` is `0x3c01`, the level a shot is exposed for, with stock's corrections for the scene and its faces. It also holds the functions that live view's `0x3d00` and `0x3d01` share with it, at stock's addresses and with stock's arguments. `stage-root-telemetry cold-exposure-evaluation`, `cold-exposure-light` and `cold-exposure-correction` place them; `check-shared-state --whole` runs with `evaluation-shared-state.tsv` and `--retired` for each of the unit's extents (`Replacement.RootTask.InPlace`); `message-replay 3c00`, `3c11`, `3c0f` and `3c01` compare them, `3d00-corrections` and `3d01-corrections` the shared functions inside live view's messages.
 
 `replacement/frame_measurement` owns messages 0x3d00 (a live frame's brightness and levels), 0x3d01 (the exposure it asks for next) and 0x3d02 (its white balance), which core 1's Task 45 receives. `:measurement-image`, `:evaluation-image` and `:balance-image` each replace the message's stock body. State, planes and answers keep stock's layout for the focus code. Everything another message also calls stays stock's.
 
-`bazel run //emulation:message-replay -- 3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`. `@STOP` compares 0x3d01 only up to that address.
+`bazel run //emulation:message-replay -- 3c00|3c0c|3d00|3d01[@STOP]|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`. `@STOP` compares 0x3d01 only up to that address.
 
-`message-replay inputs 3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
+`message-replay inputs 3c00|3c0c|3c0e|3d00|3d01|3d02 PARENT_FFBOOT CONFIGURATION RECORDING...` runs stock alone. It lists each word the message reads that the recording does not hold, and each word that differs from the RAM recorded at the message's end (site `3d01-end`).
 
 `stage-root-telemetry cold-frame-measurement`, `cold-frame-evaluation` and `cold-frame-balance` refuse a parent without KD3b, by the marks of domain B's pages. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, `evaluation-shared-state.tsv` and `--retired 0xf7aa88-0xf7e364`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
 
@@ -1027,6 +1035,12 @@ The full-system pair's stock role is the same one-bank image with only the file 
 - Stock lists an exFAT entry set with a wrong checksum. The owned reader passes over it and counts it.
 - Stock refuses FAT32 on a card of 2 GiB or less.
 
+## Picture erase
+
+`replacement/picture_erase` erases one picture from a FAT12, FAT16, FAT32 or exFAT card. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. On exFAT the entries of the set are marked as unused, then the table's entries are cleared, then the bits; a file of 4 GiB or more is refused. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and it shares the photo writer's `CardStop`: after a sector that reads neither as before nor as written, neither of them writes to the card until the next start.
+
+`:tests` and `:exfat-tests` cut, tear and fail every write. `:controls` runs builds with one rule broken, and each must fail its test. `:computer-check` runs `fsck.fat` on the cut FAT cards.
+
 ## Playback machines
 
 The queue-4 playback task (`playcont`, entry `0x1215480`, overlay 47 of the plain image) receives each message and enters the retained machine dispatcher `0x011e8bf8` for one of 95 table-driven machines. For machine `m` the dispatcher reads its event halfword at `0x014ea4ec + 2m` and state halfword at `0x014ea5ac + 2m`, selects the transition at `[0x01216fdc + 4m]` indexed by `event * states[m] + state` (`states` at `0x0121a67c`), calls the action named by the cell's first byte in the action table at `[0x01215510 + 4m]` and returns its result. Each machine's actions form one contiguous overlay-47 extent referenced only by its action table, so a machine is owned by replacing that extent and republishing its table rows; the dispatcher stays stock. On the playback card and PROTECT routes the dispatcher enters machines 0-8, 30, 34, 44-47, 61, 66 and 70, plus 56 and 57 on the final PROTECT OK; a cardless route never enters it.
@@ -1064,6 +1078,16 @@ bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T0
 ```
 
 ## HDMI output
+
+`replacement/face_search` (crate `xm1_face_search`) is the search for faces: the block at `0xfff14000` looks for them, and the crate tells it where and which, and gives the callers the list. `:in-place-image` puts it with Task 55 over stock's bodies in `[0x1064850, 0x10713e4)`, without the block's two tables, the constructor and the task's name; the stage step is `cold-face-search`. Faces have no names: `0x10663d0` and `0x1066418` refuse. A search ends after 500 ms at the latest. A channel to memory that does not stop within 10 ms ends the search until the camera starts anew.
+
+`face-search-compare` runs whole sessions through stock's functions in Unicorn and through the crate, with the same made-up hits, and compares the block's registers at each start, every list and every answer. `face-search-image-compare` does the same with the image from the task's creation, through the entries, and prints how much of the stacks both use. `--unreached=FROM-TO,...` lists stock's code that no case entered.
+
+```sh
+devenv shell -- host-build build //replacement/face_search:all
+bazel-bin/replacement/face_search/face-search-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+bazel-bin/replacement/face_search/face-search-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/face_search/in-place-image.elf 7
+```
 
 `replacement/hdmi` (crate `xm1_hdmi`) is the owned HDMI output (#234). `:in-place-image` puts its driver, from the cable to the picture, over stock's bodies in `[0x6d4834, 0x6d6e70)` and the forwarders in `[0x6ce82c, 0x6ce8f0)`, with `image/stock.rs` as the binding; the stage step is `cold-television`. The sound stays muted. No image links `output.rs` and `placement.rs` yet.
 
@@ -1169,6 +1193,15 @@ bazel-bin/replacement/lamps/lamps-image-compare-bin private-data/sessions/202610
 ```sh
 devenv shell -- host-build build //replacement/key_sounds:all
 bazel-bin/replacement/key_sounds/key-sounds-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/key_sounds/in-place-image.elf 7
+```
+
+## The camera without sound
+
+`replacement/silent_sound:in-place-image` stands over stock's sound code in `[0x6e4a7c, 0x6ed350)`, around the key sounds. Each request gets its answer at once: the start, the release, the change of output, clips, the play list and the stream. A stream says "ready" and "stopped" and never "played a piece", so a caller that waits for its pieces waits forever; stock's service code at `0xdbc260` and `0xdbc41c` does. It is placed only together with the movie unit, because recording takes its sound from this code. The stage step is `cold-silent-sound`, after `cold-key-sounds`. `silent-sound-image-compare` compares the answers with stock's without its sound started.
+
+```sh
+devenv shell -- host-build build //replacement/silent_sound:all
+bazel-bin/replacement/silent_sound/silent-sound-image-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin bazel-bin/replacement/silent_sound/in-place-image.elf 7
 ```
 
 ## Calendar

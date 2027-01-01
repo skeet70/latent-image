@@ -21,6 +21,9 @@ pub fn live_view(compensation: i8) -> LiveView {
             .unwrap_or_else(|_| panic!("ISO 400 allows DR200")),
         battery: Battery::Full,
         not_kept: None,
+        shutter: ShutterRelease::Free,
+        marks: LiveMarks::Values,
+        guidelines: Guidelines::ThreeByThree,
         readiness: Readiness::Ready {
             frames: FramesLeft(412),
             film: FilmSimulation::Velvia,

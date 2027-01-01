@@ -50,6 +50,7 @@ pub fn request() -> Option<Request> {
         }
         3 => Some(Request::Clear(entry)),
         4 => Some(Request::MakeDefault(entry)),
+        5 => Some(Request::KeepOnCard),
         _ => None,
     }
 }

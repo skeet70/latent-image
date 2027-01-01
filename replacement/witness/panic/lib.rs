@@ -6,7 +6,8 @@
 
 use core::arch::asm;
 
-/// Owned unit ids, the value of r0 in a panic's record.
+/// Owned unit ids, the value of r0 in a panic's record. The lamp's frame has six bits for it: a unit from `SECOND_PAGE` on
+/// panics as `SECOND_PAGE_MARK`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Unit {
@@ -50,6 +51,8 @@ pub enum Unit {
     TimeServices = 0x20,
     /// The start of the time services; the line is `xm1_time_services`'s step and status.
     TimeStart = 0x21,
+    SensorClocks = 0x22,
+    SensorSupply = 0x23,
     /// Image 4's start-up phases; the line is `xm1_startup_services`'s step and detail.
     StartUp = 0x24,
     /// The message, handle and delay wrappers.
@@ -57,8 +60,13 @@ pub enum Unit {
     CalculationMessages = 0x26,
     LoaderServices = 0x27,
     FrameMeasurement = 0x28,
+    ExposureMessages = 0x29,
     /// Task 34, the panel.
     PanelTask = 0x2a,
+    SilentSound = 0x2b,
+    FaceSearch = 0x2c,
+    WindowConverter = 0x2d,
+    DevelopmentDrivers = 0x2e,
     SerialPort = 0x30,
     Input = 0x31,
     Clocks = 0x32,
@@ -68,7 +76,23 @@ pub enum Unit {
     Television = 0x36,
     Calendar = 0x37,
     KeySounds = 0x38,
+    ImageInput = 0x39,
+    ImageStatistics = 0x3a,
+    ImageLevels = 0x3b,
+    ImageOutputs = 0x3c,
+    ImagePage11 = 0x3d,
+    ImageParameters = 0x3e,
+    TimerChannels = 0x41,
+    /// Image 6's areas.
+    LoadedAreas = 0x40,
+    OutputTask = 0x42,
 }
+
+pub const SECOND_PAGE: u32 = 0x40;
+/// r0 of a unit on the second page. r1 then holds the unit's number on the page above the line in steps of four, and r2 the
+/// line.
+pub const SECOND_PAGE_MARK: u32 = 0x3f;
+const PAGED_LINE_BITS: u32 = 8;
 
 /// Lines of `Unit::Witness` panics that are not source lines.
 pub mod witness_line {
@@ -84,7 +108,12 @@ pub const SVC_IMMEDIATE: u32 = 0x57_544e;
 
 #[inline(always)]
 pub fn halt(unit: Unit, line: u32) -> ! {
-    unsafe { asm!("svc #{imm}", "b .", imm = const SVC_IMMEDIATE, in("r0") unit as u32, in("r1") line, options(noreturn, nostack)) }
+    let unit = unit as u32;
+    if unit < SECOND_PAGE {
+        unsafe { asm!("svc #{imm}", "b .", imm = const SVC_IMMEDIATE, in("r0") unit, in("r1") line, options(noreturn, nostack)) }
+    }
+    let paged = unit - SECOND_PAGE << PAGED_LINE_BITS | (line / 4).min((1 << PAGED_LINE_BITS) - 1);
+    unsafe { asm!("svc #{imm}", "b .", imm = const SVC_IMMEDIATE, in("r0") SECOND_PAGE_MARK, in("r1") paged, in("r2") line, options(noreturn, nostack)) }
 }
 
 /// Defines the crate's `#[panic_handler]` as `halt(unit, line of the panic)`.

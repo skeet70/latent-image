@@ -1,7 +1,7 @@
 //! What the replays of owned drivers against stock share: guest words, a link's sections and one-word faults.
 use crate::files::read;
-use fujimod_emulator_cpu::{Cpu, Register};
-use std::path::Path;
+use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Register, arm};
+use std::{collections::{BTreeMap, BTreeSet}, ffi::c_void, path::Path, sync::Mutex};
 
 type Result<T, E = String> = std::result::Result<T, E>;
 pub const UNDEFINED: u32 = 0xe7f0def0;
@@ -40,6 +40,62 @@ pub fn on_threads<T: Send>(count: usize, run: impl Fn(usize) -> T + Sync) -> Vec
     done.into_iter().map(|(_, result)| result).collect()
 }
 
+/// Stock's variables: RAM after its tables.
+const VARIABLES: std::ops::Range<u32> = 0x82_0000..0x100_0000;
+/// The first value of each address and whether another one came.
+type Values = BTreeMap<u32, (u32, bool)>;
+
+/// What functions of stock's did in all runs: the instructions they ran and the variables they read.
+#[derive(Default)]
+pub struct Coverage(Mutex<(Values, BTreeSet<u32>)>);
+/// Adds what one guest did when it is dropped. It has to live until the guest's last run.
+pub struct Watched<'a> { coverage: &'a Coverage, cpu: *const dyn Cpu, code: &'a [(u32, u32)], values: Values, ran: BTreeSet<u32> }
+impl Coverage {
+    pub fn watch<'a>(&'a self, cpu: &(dyn Cpu + 'static), code: &'a [(u32, u32)]) -> Result<Box<Watched<'a>>> {
+        let mut watched = Box::new(Watched { coverage: self, cpu, code, values: Values::new(), ran: BTreeSet::new() });
+        let data = (&raw mut *watched).cast();
+        for (start, end) in code { unsafe { cpu.install_hook(Hook::Instruction { callback: ran, data, range: HookRange::Inclusive { begin: u64::from(*start), end: u64::from(end - 1) } })? }; }
+        unsafe { cpu.install_hook(Hook::Memory { callback: noted, data, read: true, write: false, range: HookRange::All })? };
+        Ok(watched)
+    }
+    /// The words no run reached, by stretches: instructions, and the constants between them.
+    pub fn never_ran(&self, code: &[(u32, u32)]) -> Vec<String> {
+        let ran = &self.0.lock().unwrap().1;
+        let mut stretches: Vec<(u32, u32)> = Vec::new();
+        for at in code.iter().flat_map(|(start, end)| (*start..*end).step_by(4)).filter(|at| !ran.contains(at)) {
+            match stretches.last_mut() { Some((_, end)) if *end == at => *end += 4, _ => stretches.push((at, at + 4)) }
+        }
+        stretches.into_iter().map(|(start, end)| format!("{start:x}..{end:x}")).collect()
+    }
+    /// How many variables were read, and those with one value. Such a one may decide a branch no run took.
+    pub fn never_varied(&self) -> (usize, Vec<String>) {
+        let values = &self.0.lock().unwrap().0;
+        (values.len(), values.iter().filter(|(_, (_, varied))| !varied).map(|(at, (value, _))| format!("{at:x} is {value:x}")).collect())
+    }
+}
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        let mut all = self.coverage.0.lock().unwrap();
+        all.1.append(&mut self.ran);
+        for (at, (value, varied)) in std::mem::take(&mut self.values) {
+            let seen = all.0.entry(at).or_insert((value, false));
+            seen.1 |= varied || seen.0 != value;
+        }
+    }
+}
+unsafe fn ran(address: u64, _: u32, data: *mut c_void) { unsafe { &mut *data.cast::<Watched<'_>>() }.ran.insert(address as u32); }
+unsafe fn noted(_: Access, address: u64, size: i32, _: i64, data: *mut c_void) {
+    let watched = unsafe { &mut *data.cast::<Watched<'_>>() };
+    let cpu = unsafe { &*watched.cpu };
+    let address = address as u32 & 0x3fff_ffff;
+    if !VARIABLES.contains(&address) || !get(cpu, arm::PC).is_ok_and(|pc| watched.code.iter().any(|(start, end)| (*start..*end).contains(&pc))) { return; }
+    let mut bytes = [0; 4];
+    if cpu.read_memory(u64::from(address), &mut bytes[..size.clamp(1, 4) as usize]).is_err() { return; }
+    let value = u32::from_le_bytes(bytes);
+    let seen = watched.values.entry(address).or_insert((value, false));
+    seen.1 |= seen.0 != value;
+}
+
 /// The word with its conditional branch inverted, or its store or call dropped.
 pub fn fault(word: u32) -> Option<u32> {
     let (condition, base) = (word >> 28, word >> 16 & 15);
@@ -64,6 +120,24 @@ pub fn sections(bytes: &[u8], extents: &[(u32, u32)]) -> Result<Vec<(u32, Vec<u8
             if size == 0 { continue; }
             if !extents.iter().any(|(start, end)| *start <= address && address + size as u32 <= *end) { return Err(format!("the link leaves its extents at {address:#x}")); }
             found.push((address, bytes.get(offset..offset + size).ok_or("section leaves the ELF")?.to_vec()));
+        }
+    }
+    Ok(found)
+}
+
+/// The names of a 32-bit ELF with their addresses.
+pub fn symbols(bytes: &[u8]) -> Result<Vec<(String, u32)>> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).ok_or("short ELF");
+    let (table, count) = (word(32)? as usize, (word(48)? & 0xffff) as usize);
+    let mut found = Vec::new();
+    for header in (0..count).map(|index| table + 40 * index) {
+        if word(header + 4)? != 2 { continue; }
+        let (offset, size) = (word(header + 16)? as usize, word(header + 20)? as usize);
+        let names = word(table + 40 * word(header + 24)? as usize + 16)? as usize;
+        for symbol in (offset..offset + size).step_by(16) {
+            let name = bytes.get(names + word(symbol)? as usize..).ok_or("short ELF")?;
+            let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+            found.push((String::from_utf8_lossy(name).into_owned(), word(symbol + 4)?));
         }
     }
     Ok(found)
