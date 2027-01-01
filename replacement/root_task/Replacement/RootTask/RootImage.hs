@@ -228,11 +228,14 @@ rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
 -- | Words of stock that change in an image whose Root can take a shot. `0xefbf58` sends 0x3f49 without Root's gate; only the
 -- USB service writes 0x84 and 0xa6 at configuration index 0x80 reach it (`0xdc7564`, `0xdc19a4`). Core 0's start code gives
 -- abort mode's stack `[0x70000a00,0x70000b00)` and its other half to the interrupt stack above: a photo without a lens nests
--- up to 5,152 bytes, 36 more than stock's stack holds, and a fault takes 152.
+-- up to 5,152 bytes, 36 more than stock's stack holds, and a fault takes 152. A start that puts core 0's interrupt stack at
+-- `0x70000800` itself (`0x403b4`, `0x403c0`) gives it 6,140 bytes, and the two words stay as they are.
 shotChanges :: Shot -> B.ByteString -> Either String [Change]
 shotChanges NoShot _ = pure []
-shotChanges _ boot = concat <$> forM [(0xefbf58, 0xe92d4ff0, trapFill), (0x1964, 0xe2477c02, 0xe2477c03), (0x1978, 0xe2477c02, 0xe2477c01)] change
+shotChanges _ boot = concat <$> forM ((0xefbf58, 0xe92d4ff0, trapFill) : [word | not ownStacks, word <- bootRecordStacks]) change
   where
+    bootRecordStacks = [(0x1964, 0xe2477c02, 0xe2477c03), (0x1978, 0xe2477c02, 0xe2477c01)]
+    ownStacks = map (wordAt boot) [0x403b4, 0x403c0] == [0xe3001800, 0xe3471000]
     change (at, old, new)
       | wordAt boot at == new = pure []
       | wordAt boot at == old = pure [Change at old new]

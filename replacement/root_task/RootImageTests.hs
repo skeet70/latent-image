@@ -90,7 +90,9 @@ main = do
            , shotOf (shotLink name True) /= Right wanted]
         ++ ["stock's words in a " ++ show shot ++ " image became " ++ show found
            | (shot, words', wanted) <- [(NoShot, shotStock, Just []), (CameraShot, shotStock, Just shotOwned), (EmulatorShot, shotStock, Just shotOwned)
-               , (CameraShot, shotOwned, Just []), (CameraShot, (0xefbf58, 0) : drop 1 shotStock, Nothing)]
+               , (CameraShot, shotOwned, Just []), (CameraShot, (0xefbf58, 0) : drop 1 shotStock, Nothing)
+               , (CameraShot, shotStock ++ [(0x403b4, 0xe3001800), (0x403c0, 0xe3471000)], Just (take 1 shotOwned))
+               , (CameraShot, shotStock ++ [(0x403b4, 0xe3001800)], Just shotOwned)]
            , let found = either (const Nothing) (Just . map (\change -> (changeAddress change, changeNew change)))
                    (shotChanges shot (image [(at, [word]) | (at, word) <- words']))
            , found /= wanted]
