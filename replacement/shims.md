@@ -47,7 +47,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
 | `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
 | `//replacement/key_sounds:in-place-image` | Production | key_sounds | 1 | reported |
-| `//replacement/movie_task:in-place-image` | Production | movie_task | 2 | reported |
+| `//replacement/movie_task:in-place-image` | Production | movie_task | 3 | reported |
+| `//replacement/movie_task:in-place-safe-from-cuts-image` | Production | movie_task | 3 | reported |
 | `//replacement/movie_machine:in-place-image` | Production | movie_machine | 3 | reported |
 | `//replacement/lamps:in-place-image` | Production | lamps | 2 | reported |
 | `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 | reported |
@@ -952,8 +953,9 @@ Classification: `linked`. [Declarations](movie_task/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The six entries in `src/messages.rs`, at the stock addresses of the clip writer | stock-ABI export | the handlers of `movie_machine`, and stock's callers at 0xe71e74, 0xe7220c and 0xe7237c | partly | `movie_machine` calls them as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Export, 6 symbols, 0 definite references) |
-| The calls in `src/stock.rs` | trampoline into retained stock | stock's machine, timer, interrupt, serial, cache and file services, the stream copy, the thumbnail and the header code that makes the Exif block | partly | the owned kernel, file backend and Exif block give these as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Import, 45 symbols, 0 definite references) |
+| The six entries in `src/messages.rs`, at the stock addresses of the clip writer | stock-ABI export | the handlers of `movie_machine`, and stock's callers at 0xe71e74, 0xe7220c and 0xe7237c | partly | `movie_machine` calls them as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Export, 6 symbols, 0 definite references); `//replacement/movie_task:in-place-safe-from-cuts-image` (Export, 6 symbols, 0 definite references) |
+| The calls in `src/stock.rs` | trampoline into retained stock | stock's machine, timer, interrupt, serial, cache and file services, the stream copy, the thumbnail and the header code that makes the Exif block | partly | the owned kernel, file backend and Exif block give these as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Import, 45 symbols, 0 definite references); `//replacement/movie_task:in-place-safe-from-cuts-image` (Import, 45 symbols, 0 definite references) |
+| The words of `Ended` in `src/messages.rs`, at `0x6eb120` | stock-ABI export | the owned screen code of the recording display | partly | the screen and the file task share the type as Rust | required | unestablished | `//replacement/movie_task:in-place-image` (Export, 1 symbols, 0 definite references); `//replacement/movie_task:in-place-safe-from-cuts-image` (Export, 1 symbols, 0 definite references) |
 
 ## next_name
 

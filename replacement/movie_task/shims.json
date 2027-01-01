@@ -168,6 +168,40 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "movie_task-03",
+      "shim": "The words of `Ended` in `src/messages.rs`, at `0x6eb120`",
+      "kind": "stock-ABI export",
+      "other_side": "the owned screen code of the recording display",
+      "owned": "partly",
+      "removal": "the screen and the file task share the type as Rust",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/movie_task:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_movie_task_ended"
+          ],
+          "contract": "replacement/movie_task/in-place.ld",
+          "requirement": "Two words at 0x6eb120: why the last clip ended, and the number of clips."
+        },
+        {
+          "image": "//replacement/movie_task:in-place-safe-from-cuts-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_movie_task_ended"
+          ],
+          "contract": "replacement/movie_task/in-place.ld",
+          "requirement": "Two words at 0x6eb120: why the last clip ended, and the number of clips."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }
