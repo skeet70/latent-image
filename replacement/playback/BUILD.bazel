@@ -8,6 +8,7 @@ _SOURCES = [
     "jpeg_transaction.rs",
     "jpeg_device.rs",
     "jpeg_consumers.rs",
+    "//replacement/device_reset:device_reset.rs",
     "jpeg-contract.json",
     "BUILD.bazel",
     "contract.json",

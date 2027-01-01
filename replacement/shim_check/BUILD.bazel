@@ -224,6 +224,7 @@ filegroup(
         "//replacement/plain_load:shim-catalog-data",
         "//replacement/playback:shim-catalog-data",
         "//replacement/playback_actor:shim-catalog-data",
+        "//replacement/playback_task:shim-catalog-data",
         "//replacement/player:shim-catalog-data",
         "//replacement/power_lifecycle:shim-catalog-data",
         "//replacement/primary_initializer:shim-catalog-data",

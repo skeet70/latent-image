@@ -2,7 +2,7 @@
 
 use crate::geometry::{Margins, Part, Picture, PictureKind};
 use crate::request::{EdgePadding, FilterTable, ScaleRequest, Turn};
-use crate::view::{Display, Drawing, Source, Step};
+use crate::view::{Display, Drawing, Grid, Source, Step};
 use crate::zoom::{Direction, PartShape, Zoom};
 use crate::{BusAddress, Orientation, Refusal, Rotation, Size};
 
@@ -210,4 +210,34 @@ fn the_scaler_gets_stock_s_words() {
         Ok([0, 1, 0, 0, 1132710912, 640, 640, 432, 0, 0, 1122238464, 640, 0, 0, 320, 216, 0, 0, 0, 19005060])
     );
     assert_eq!(ScaleRequest { target: BusAddress(BACK.0 + 8), ..request }.configuration(&filters, COMPLETED), Err(Refusal::Alignment));
+}
+
+#[test]
+fn a_thumbnail_shows_only_its_photo_inside_its_cell_and_undistorted() {
+    for photo in [Size::new(4896, 3264), Size::new(4896, 2760), Size::new(3264, 3264)] {
+        let preview = picture(Size::new(160, 120), photo);
+        for display in [Display::Standard, Display::Letterbox, Display::Vga, Display::High { fill: false }] {
+            for grid in [Grid::Nine, Grid::Hundred] {
+                let cell = grid.tile(4, display);
+                let steps: Vec<_> = Drawing::tile(&preview, Source::Preview, cell, display, BACK).unwrap().steps().collect();
+                let [Step::Scale(request)] = steps[..] else { panic!("{photo:?} {display:?} {grid:?}: {steps:?}") };
+                let case = format!("{photo:?} {display:?} {grid:?} {request:?}");
+
+                let shown = |start: u32, base: u32, stride: u32| ((start - base) / 2 % stride, (start - base) / 2 / stride);
+                let (left, top) = shown(request.source.0, preview.address.0, request.source_stride);
+                let bars = (120 - (160 * u32::from(photo.height) / u32::from(photo.width)).min(120)) / 2;
+                assert!(left + request.source_width <= 160 && top >= bars && top + request.source_height <= 120 - bars, "{case}");
+
+                let (left, top) = shown(request.target.0, BACK.0, request.target_stride);
+                let (first, size) = ((u32::from(cell.left), u32::from(cell.top)), cell.size);
+                assert!(left >= first.0 && left + request.target_width <= first.0 + u32::from(size.width), "{case}");
+                assert!(top >= first.1 && top + request.target_height <= first.1 + u32::from(size.height), "{case}");
+                assert_eq!((left % 8, request.target_width % 16, request.target_height % 8), (0, 0, 0), "{case}");
+
+                let across = f64::from(request.target_width) / f64::from(request.source_width);
+                let down = f64::from(request.target_height) / f64::from(request.source_height);
+                assert!((across / down - 1.0).abs() < 0.04, "{across} {down} {case}");
+            }
+        }
+    }
 }

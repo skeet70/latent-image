@@ -1,9 +1,8 @@
-use crate::erase::{Count, Deletion, End, Erase, Next};
 use crate::geometry::{Margins, Picture, PictureKind};
 use crate::pieces::PieceKind;
 use crate::request::EdgePadding;
 use crate::session::*;
-use crate::view::{Display, Step, Tile};
+use crate::view::{Display, Grid, Step};
 use crate::zoom::Direction;
 use crate::{BusAddress, Orientation, Size};
 
@@ -47,7 +46,7 @@ impl Camera {
         Self { player: Player::new(Display::Letterbox), request: None, reports: vec![], on_display: None, display_changes: false }
     }
 
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event) {
         for action in self.player.handle(event).iter() {
             match action {
                 Action::Report(report) => self.reports.push(report),
@@ -72,7 +71,7 @@ impl Camera {
         }
     }
 
-    fn command(&mut self, command: Command<'_>) {
+    fn command(&mut self, command: Command) {
         self.event(Event::Command(command));
     }
 
@@ -172,6 +171,71 @@ fn a_picture_appears_as_preview_and_then_in_full() {
     );
 }
 
+/// The scaler requests and buffer changes of stock's PLAY, RIGHT and LEFT in the emulator: source, target, source size,
+/// target size.
+#[test]
+fn opening_and_browsing_submit_what_stock_submitted() {
+    let wide = Size::new(4896, 2760);
+    let read = Header { preview: Some(decoded(Size::new(320, 240), wide)), photo: decoded(wide, wide), ..header() };
+    let mut camera = Camera { player: Player::new(Display::Standard), ..Camera::new() };
+    let mut submitted = vec![];
+    for picture in [PictureId(3), PictureId(1), PictureId(3)] {
+        camera.command(Command::Show(picture));
+        loop {
+            if let Some(Action::Draw(_, Step::Scale(r))) = camera.request {
+                assert_eq!((r.source_stride, r.target_stride), (r.source_width, 720));
+                submitted.push([r.source.0, r.target.0, r.source_width, r.source_height, r.target_width, r.target_height]);
+            }
+            let more = match camera.request {
+                Some(Action::Read(..)) => {
+                    camera.answer(Answer::Read(Ok(read)));
+                    true
+                }
+                _ => camera.succeed(),
+            };
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(camera.on_display, Some(BusAddress(0x42e4_0000)));
+    }
+    let preview = [0x4384_1700, 0x4324_9020, 320, 180, 720, 405];
+    let photo = [0x4383_cc00, 0x42e4_d020, 4896, 2760, 720, 405];
+    assert_eq!(submitted, [preview, photo, preview, photo, preview, photo]);
+}
+
+#[test]
+fn a_photo_that_cannot_be_read_after_its_preview_is_reported_and_the_next_one_works() {
+    let mut camera = Camera::new();
+    camera.command(Command::Show(PictureId(1)));
+    camera.until(|action| matches!(action, Action::Decode(_, _, Image::Photo, _)));
+    camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
+    camera.settle();
+    assert_eq!(camera.last(), Report::CannotDisplay(PictureId(1), Failure::Read(ReadFailure::NoCard)));
+    camera.command(Command::Show(PictureId(2)));
+    camera.settle();
+    assert!(camera.shows(PictureId(2)));
+}
+
+#[test]
+fn an_output_that_stays_the_same_draws_nothing() {
+    let mut camera = Camera::shown(PictureId(1));
+    camera.command(Command::Output(Display::Letterbox));
+    assert_eq!(camera.request, None);
+}
+
+#[test]
+fn playback_opens_again_after_it_was_left() {
+    let mut camera = Camera::shown(PictureId(1));
+    camera.command(Command::Leave);
+    camera.settle();
+    assert_eq!(camera.last(), Report::Left);
+    camera.player.enter(Display::Letterbox, DisplayBuffer::First);
+    camera.command(Command::Show(PictureId(2)));
+    camera.settle();
+    assert!(camera.shows(PictureId(2)));
+}
+
 #[test]
 fn a_picture_counts_as_shown_after_the_second_frame_interrupt() {
     let mut camera = Camera::new();
@@ -231,7 +295,7 @@ fn leaving_ends_after_any_order_of_keys_and_faults() {
         for _ in 0..60 {
             match roll(16) {
                 0 => camera.command(Command::Show(PictureId(roll(3)))),
-                1 => camera.command(Command::ShowPage(&page(4))),
+                1 => camera.command(Command::ShowPage(page(4))),
                 2 => camera.command(Command::ZoomIn),
                 3 => camera.command(Command::ZoomOut),
                 4 => camera.command(Command::ZoomToFocusPoint),
@@ -272,6 +336,7 @@ fn a_damaged_picture_is_reported_and_the_next_one_works() {
     camera.command(Command::Show(FIRST));
     camera.until(is_photo_decode);
     camera.answer(Answer::Decoded(Err(DecodeFailure::Damaged)));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Decode(DecodeFailure::Damaged)));
     camera.command(Command::Show(SECOND));
     camera.settle();
@@ -284,7 +349,8 @@ fn a_picture_larger_than_the_decoder_s_memory_is_never_decoded() {
     camera.command(Command::Show(FIRST));
     let huge = Size::new(8000, 6000);
     camera.answer(Answer::Read(Ok(Header { photo: decoded(huge, huge), ..header() })));
-    assert!(camera.request.is_none());
+    assert!(!camera.request.as_ref().is_some_and(is_decode));
+    camera.settle();
     assert!(matches!(camera.last(), Report::CannotDisplay(FIRST, Failure::Request(_))));
 }
 
@@ -293,6 +359,7 @@ fn a_card_pulled_during_a_read_is_reported() {
     let mut camera = Camera::new();
     camera.command(Command::Show(FIRST));
     camera.answer(Answer::Read(Err(ReadFailure::NoCard)));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Read(ReadFailure::NoCard)));
 }
 
@@ -304,6 +371,7 @@ fn a_silent_decoder_that_resets_is_used_again() {
     camera.answer(Answer::LimitReached);
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Decoder))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::NoAnswer(Device::Decoder)));
     camera.command(Command::Show(FIRST));
     camera.settle();
@@ -317,6 +385,7 @@ fn camera_with_lost_decoder() -> Camera {
     camera.answer(Answer::LimitReached);
     camera.answer(Answer::Reset(Err(Lost)));
     assert!(camera.reports.contains(&Report::DeviceLost(Device::Decoder)));
+    camera.settle();
     camera
 }
 
@@ -325,7 +394,8 @@ fn a_lost_decoder_gets_no_further_request() {
     let mut camera = camera_with_lost_decoder();
     camera.command(Command::Show(SECOND));
     camera.answer(Answer::Read(Ok(header())));
-    assert!(camera.request.is_none());
+    assert!(!camera.request.as_ref().is_some_and(is_decode));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(SECOND, Failure::Unusable(Device::Decoder)));
 }
 
@@ -345,6 +415,7 @@ fn a_silent_scaler_is_reset() {
     camera.answer(Answer::LimitReached);
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Scaler))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::NoAnswer(Device::Scaler)));
 }
 
@@ -396,6 +467,7 @@ fn a_card_pulled_between_two_pieces_frees_the_waiting_decoder() {
     camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
     assert!(matches!(camera.request, Some(Action::Reset(_, Device::Decoder))));
     camera.answer(Answer::Reset(Ok(())));
+    camera.settle();
     assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Read(ReadFailure::NoCard)));
 }
 
@@ -472,15 +544,14 @@ fn zooming_to_the_focus_point_shows_it() {
     assert!(moved.part().left < part.left);
 }
 
-fn page(count: usize) -> Page {
-    let tile = |i: usize| Tile { left: (i % 10 * 64) as u16, top: (i / 10 * 48) as u16, size: Size::new(64, 48) };
-    Page { cells: core::array::from_fn(|i| (i < count).then(|| (PictureId(i as u32), tile(i)))) }
+fn page(pictures: u8) -> Page {
+    Page { grid: if pictures > 9 { Grid::Hundred } else { Grid::Nine }, first: PictureId(0), pictures }
 }
 
 #[test]
 fn a_page_shows_the_other_pictures_around_a_damaged_one() {
     let mut camera = Camera::new();
-    camera.command(Command::ShowPage(&page(9)));
+    camera.command(Command::ShowPage(page(9)));
     camera.until(|action| matches!(action, Action::Decode(_, PictureId(4), ..)));
     camera.answer(Answer::Decoded(Err(DecodeFailure::Damaged)));
     camera.settle();
@@ -490,19 +561,35 @@ fn a_page_shows_the_other_pictures_around_a_damaged_one() {
 #[test]
 fn a_full_page_ends_and_a_key_interrupts_it() {
     let mut camera = Camera::new();
-    camera.command(Command::ShowPage(&page(MOST_TILES)));
+    camera.command(Command::ShowPage(page(100)));
     camera.settle();
     assert_eq!(camera.last(), Report::PageShown);
-    camera.command(Command::ShowPage(&page(MOST_TILES)));
+    camera.command(Command::ShowPage(page(100)));
     camera.command(Command::Show(SECOND));
     camera.settle();
     assert!(camera.shows(SECOND));
 }
 
 #[test]
+fn every_cell_lies_on_the_display_in_steps_the_scaler_takes() {
+    for display in [Display::Standard, Display::Letterbox, Display::Vga, Display::High { fill: false }] {
+        for grid in [Grid::Nine, Grid::Hundred] {
+            for cell in 0..grid.cells() {
+                let tile = grid.tile(cell, display);
+                let lines = if let Display::High { .. } = display { 1080 } else { 480 };
+                assert!(tile.left + tile.size.width <= display.area().width && tile.top + tile.size.height <= lines, "{display:?} {grid:?} {cell}");
+                assert_eq!((tile.left % 8, tile.size.width % 16, tile.size.height % 8), (0, 0, 0), "{display:?} {grid:?} {cell}");
+                let next = grid.tile((cell + 1) % grid.cells(), display);
+                assert!(next.left >= tile.left + tile.size.width || next.left < tile.left, "{display:?} {grid:?} {cell}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_page_starts_on_a_cleared_buffer() {
     let mut camera = Camera::shown(FIRST);
-    camera.command(Command::ShowPage(&page(1)));
+    camera.command(Command::ShowPage(page(1)));
     let Some(Action::Draw(_, Step::Frame { memory, frame })) = camera.request else { panic!("{:?}", camera.request) };
     assert_ne!(Some(memory), camera.on_display);
     let mut pixels = vec![1; 640 * 480 / 2];
@@ -513,7 +600,7 @@ fn a_page_starts_on_a_cleared_buffer() {
 #[test]
 fn a_page_stops_reading_when_the_card_is_gone() {
     let mut camera = Camera::new();
-    camera.command(Command::ShowPage(&page(9)));
+    camera.command(Command::ShowPage(page(9)));
     camera.until(|action| matches!(action, Action::Read(..)));
     camera.answer(Answer::Read(Err(ReadFailure::NoCard)));
     camera.settle();
@@ -527,28 +614,4 @@ fn a_new_output_draws_the_same_picture_again() {
     camera.command(Command::Output(Display::High { fill: false }));
     camera.settle();
     assert!(camera.shows(FIRST));
-}
-
-#[test]
-fn erasing_all_skips_protected_pictures_and_counts_them() {
-    let (mut erase, mut next) = Erase::start((0..3).map(PictureId));
-    while let Next::Delete(picture) = next {
-        next = erase.deleted(picture, if picture == PictureId(1) { Deletion::Protected } else { Deletion::Done });
-    }
-    assert_eq!(next, Next::Ended(End::Finished, Count { erased: 2, protected: 1 }));
-}
-
-#[test]
-fn erasing_stops_at_the_first_failure() {
-    let (mut erase, first) = Erase::start((0..3).map(PictureId));
-    assert_eq!(first, Next::Delete(PictureId(0)));
-    assert_eq!(erase.deleted(PictureId(0), Deletion::Done), Next::Delete(PictureId(1)));
-    assert_eq!(erase.deleted(PictureId(1), Deletion::Failed), Next::Ended(End::Failed(PictureId(1)), Count { erased: 1, protected: 0 }));
-}
-
-#[test]
-fn erasing_stops_between_two_pictures_when_asked() {
-    let (mut erase, _) = Erase::start((0..3).map(PictureId));
-    erase.stop();
-    assert_eq!(erase.deleted(PictureId(0), Deletion::Done), Next::Ended(End::Stopped, Count { erased: 1, protected: 0 }));
 }

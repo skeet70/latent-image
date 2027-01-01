@@ -1,0 +1,129 @@
+{
+  "unit": "playback_task",
+  "summary": "The owned player in stock's queue-4 task: it answers every message of the queue. Stock keeps the receive loop, the file service, the display services and the devices' acquisition.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "playback_task-01",
+      "shim": "the changed call at 0x012154b0",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the receive loop of stock's playback task",
+      "owned": "no",
+      "removal": "the owned player holds the whole task and the loop is its own",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/playback_task:playback-task-image",
+          "kind": "publication",
+          "symbols": [
+            "xm1_playback_task_dispatch"
+          ],
+          "contract": "replacement/playback_task/playback-task.ld",
+          "requirement": "the changed call at 0x012154b0. the receive loop of stock's playback task. the owned player holds the whole task and the loop is its own"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "playback_task-02",
+      "shim": "the stock addresses in `playback-task.ld`",
+      "kind": "trampoline into retained stock",
+      "other_side": "the retained file, card, decoder, scaler, copy-engine, plane, output, timer and notification services",
+      "owned": "no",
+      "removal": "the player links the owned drivers and services directly",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/playback_task:playback-task-image",
+          "kind": "publication",
+          "symbols": [
+            "player_core_signal",
+            "player_catalog_open",
+            "player_files_list",
+            "player_find_named",
+            "player_numbering_device",
+            "player_card_information",
+            "player_card_group",
+            "player_announce_count",
+            "player_announce_kind",
+            "player_announce_group",
+            "player_announce_speed",
+            "player_announce_protection",
+            "player_announce_card",
+            "player_announce_place",
+            "player_output_changes",
+            "player_output_state",
+            "player_output_mode",
+            "player_output_preset",
+            "player_after_frames",
+            "player_planes_enable",
+            "player_external_enable",
+            "player_external_format",
+            "player_panel",
+            "player_plane_window",
+            "player_plane_order",
+            "player_plane_colour",
+            "player_plane_on",
+            "player_plane_buffer",
+            "player_plane_scale",
+            "player_plane_picture",
+            "player_overlay",
+            "player_request_frame_only",
+            "player_notify",
+            "player_send",
+            "player_find",
+            "player_open",
+            "player_position",
+            "player_read",
+            "player_close",
+            "player_file_information",
+            "player_decoder_initialize",
+            "player_decoder_reset_state",
+            "player_decoder_prefix",
+            "player_decoder_start",
+            "player_decoder_restart",
+            "player_decoder_release",
+            "player_timer_start",
+            "player_timer_cancel",
+            "player_configuration",
+            "player_critical_enter",
+            "player_critical_leave",
+            "player_interrupt_acquire",
+            "player_interrupt_release",
+            "player_cache",
+            "player_scaler_claim",
+            "player_scaler_give_back",
+            "player_scaler_clear_interrupts",
+            "player_scaler_configure",
+            "player_scaler_latch",
+            "player_scaler_enable_interrupts",
+            "player_scaler_disable_interrupts",
+            "player_scaler_go",
+            "player_copy_claim",
+            "player_copy_give_back",
+            "player_copy_clear_interrupts",
+            "player_copy_program",
+            "player_copy_enable_interrupts",
+            "player_copy_disable_interrupts",
+            "player_copy_read_status",
+            "player_copy_acknowledge",
+            "player_copy_go",
+            "player_show_mask",
+            "player_request_frame"
+          ],
+          "contract": "replacement/playback_task/playback-task.ld",
+          "requirement": "the stock addresses in `playback-task.ld`. the retained file, card, decoder, scaler, copy-engine, plane, output, timer and notification services. the player links the owned drivers and services directly"
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

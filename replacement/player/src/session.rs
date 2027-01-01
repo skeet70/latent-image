@@ -1,14 +1,21 @@
 //! The player from PLAY to the return to shooting: one request at a time, each with a number and an end.
 
+use crate::border::PixelPair;
 use crate::geometry::Picture;
 use crate::measure::MeasuredArea;
 use crate::pieces::Piece;
-use crate::view::{Display, Drawing, Source, Step, Tile};
+use crate::view::{Display, Drawing, Grid, Source, Step, BLACK, GREY};
 use crate::zoom::{Direction, PartShape, Zoom};
 use crate::{BusAddress, Orientation, Refusal, Size};
 
-/// Stock's two picture buffers.
+/// Stock's two picture buffers. It draws into the second one first.
 const DISPLAY_BUFFERS: [BusAddress; 2] = [BusAddress(0x42e4_0000), BusAddress(0x4323_c000)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayBuffer {
+    First,
+    Second,
+}
 
 /// A buffer leaves the display after the second frame interrupt: the first can fall between two of the plane's
 /// register writes.
@@ -41,17 +48,24 @@ pub struct Header {
     pub focus_point: Option<(u16, u16)>,
 }
 
-pub const MOST_TILES: usize = 100;
-
+/// `pictures` with numbers from `first` on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
-    pub cells: [Option<(PictureId, Tile)>; MOST_TILES],
+    pub grid: Grid,
+    pub first: PictureId,
+    pub pictures: u8,
+}
+
+impl Page {
+    fn picture(&self, cell: u8) -> Option<PictureId> {
+        (cell < self.pictures.min(self.grid.cells())).then(|| PictureId(self.first.0 + u32::from(cell)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command<'a> {
+pub enum Command {
     Show(PictureId),
-    ShowPage(&'a Page),
+    ShowPage(Page),
     ZoomIn,
     ZoomToFocusPoint,
     ZoomOut,
@@ -79,6 +93,7 @@ pub enum Answer {
     Read(Result<Header, ReadFailure>),
     /// The decoder has used up the piece it was given.
     InputNeeded,
+    /// To a `Decode`, an error says that its piece could not be read and the decoder was not started.
     PieceRead(Result<(), ReadFailure>),
     Decoded(Result<(), DecodeFailure>),
     Drawn,
@@ -92,8 +107,8 @@ pub enum Answer {
 pub struct Lost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event<'a> {
-    Command(Command<'a>),
+pub enum Event {
+    Command(Command),
     Answer(RequestNumber, Answer),
     /// The scanout wrote its registers for a frame.
     FrameInterrupt,
@@ -191,8 +206,10 @@ enum Work {
 enum Subject {
     Nothing,
     Picture { id: PictureId, header: Option<Header>, decoded: bool, zoom: Option<Zoom> },
+    /// The display is blanked before the failure is reported.
+    Failed { id: PictureId, failure: Failure },
     /// `cell` is `None` while the page is still blank.
-    Page { cell: Option<usize>, header: Option<Header> },
+    Page { cell: Option<u8>, header: Option<Header> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -262,27 +279,52 @@ fn check_size(picture: &Picture) -> Result<(), Refusal> {
 }
 
 impl Player {
-    pub fn new(display: Display) -> Self {
+    pub const fn new(display: Display) -> Self {
         Self {
             display,
             wanted: Wanted::Nothing,
-            page: Page { cells: [None; MOST_TILES] },
+            page: Page { grid: Grid::Nine, first: PictureId(0), pictures: 0 },
             subject: Subject::Nothing,
             work: Work::Idle,
-            back: 0,
+            back: 1,
             last_number: 0,
-            lost: LostDevices::default(),
+            lost: LostDevices { decoder: false, scaler: false, copy_engine: false },
             stale_answers: 0,
             details: false,
             unmeasured: None,
         }
     }
 
+    /// Starts again after `Report::Left`. Lost devices stay lost. `on_display` is the buffer the display reads now.
+    pub fn enter(&mut self, display: Display, on_display: DisplayBuffer) {
+        self.display = display;
+        self.back = 1 - on_display as usize;
+        self.wanted = Wanted::Nothing;
+        self.subject = Subject::Nothing;
+        self.work = Work::Idle;
+        self.unmeasured = None;
+    }
+
     pub const fn stale_answers(&self) -> u32 {
         self.stale_answers
     }
 
-    pub fn handle(&mut self, event: Event<'_>) -> Actions {
+    /// How far the photo on the display can be magnified, 0 for none.
+    pub fn zoom_levels(&self) -> u8 {
+        match self.subject {
+            Subject::Picture { header: Some(header), .. } => {
+                Zoom::start(header.photo.size, self.part_shape(&header), None).map_or(0, Zoom::levels)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Nothing is under way, so no report follows.
+    pub fn is_idle(&self) -> bool {
+        self.work == Work::Idle
+    }
+
+    pub fn handle(&mut self, event: Event) -> Actions {
         let mut actions = Actions::default();
         match event {
             Event::Command(command) => self.command(command, &mut actions),
@@ -297,7 +339,7 @@ impl Player {
         actions
     }
 
-    fn command(&mut self, command: Command<'_>, actions: &mut Actions) {
+    fn command(&mut self, command: Command, actions: &mut Actions) {
         if self.wanted == Wanted::Leave || self.work == Work::Left {
             return;
         }
@@ -307,15 +349,16 @@ impl Player {
                 actions.push(Action::Report(Report::Loading(picture)));
             }
             Command::ShowPage(page) => {
-                self.page = *page;
+                self.page = page;
                 self.wanted = Wanted::Page;
             }
             Command::Leave => self.wanted = Wanted::Leave,
             Command::Details(details) => self.details = details,
+            Command::Output(display) if display == self.display => {}
             Command::Output(display) => {
                 self.display = display;
                 self.wanted = match (self.wanted, self.subject) {
-                    (Wanted::Nothing, Subject::Picture { id, .. }) => Wanted::Picture(id),
+                    (Wanted::Nothing, Subject::Picture { id, .. } | Subject::Failed { id, .. }) => Wanted::Picture(id),
                     (Wanted::Nothing, Subject::Page { .. }) => Wanted::Page,
                     (Wanted::Zoom(_), Subject::Picture { id, .. }) => Wanted::Picture(id),
                     (wanted, _) => wanted,
@@ -414,11 +457,20 @@ impl Player {
                 }
             },
             Wanted::Page => {
-                self.subject = Subject::Page { cell: None, header: None };
-                let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
-                self.draw_step(Image::Preview, blank, 0, actions);
+                self.start_page(actions);
             }
         }
+    }
+
+    fn start_page(&mut self, actions: &mut Actions) {
+        self.subject = Subject::Page { cell: None, header: None };
+        self.draw_blank(BLACK, actions);
+    }
+
+    #[inline(never)]
+    fn draw_blank(&mut self, colour: PixelPair, actions: &mut Actions) {
+        let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back], colour);
+        self.draw_step(Image::Preview, &blank, 0, actions);
     }
 
     fn measure(&mut self, actions: &mut Actions) {
@@ -438,15 +490,11 @@ impl Player {
         actions.push(Action::Read(number, picture));
     }
 
-    fn cell(&self, cell: usize) -> Option<(PictureId, Tile)> {
-        self.page.cells.get(cell).copied().flatten()
-    }
-
-    fn next_cell(&mut self, last: Option<usize>, actions: &mut Actions) {
+    fn next_cell(&mut self, last: Option<u8>, actions: &mut Actions) {
         let cell = last.map_or(0, |last| last + 1);
         self.subject = Subject::Page { cell: Some(cell), header: None };
-        match self.cell(cell) {
-            Some((picture, _)) => self.read(picture, actions),
+        match self.page.picture(cell) {
+            Some(picture) => self.read(picture, actions),
             None => self.show(Image::Preview, None, actions),
         }
     }
@@ -454,8 +502,8 @@ impl Player {
     fn picture(&self) -> Option<PictureId> {
         match self.subject {
             Subject::Nothing => None,
-            Subject::Picture { id, .. } => Some(id),
-            Subject::Page { cell, .. } => self.cell(cell?).map(|(picture, _)| picture),
+            Subject::Picture { id, .. } | Subject::Failed { id, .. } => Some(id),
+            Subject::Page { cell, .. } => self.page.picture(cell?),
         }
     }
 
@@ -474,7 +522,11 @@ impl Player {
                     self.next_cell(cell, actions);
                 }
             }
-            _ => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
+            _ if failure == Failure::Display => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
+            _ => {
+                self.subject = Subject::Failed { id: picture, failure };
+                self.draw_blank(GREY, actions);
+            }
         }
     }
 
@@ -492,33 +544,39 @@ impl Player {
         actions.push(Action::Decode(number, picture, image, piece));
     }
 
-    fn draw(&mut self, image: Image, actions: &mut Actions) {
+    /// A separate frame: the task has 4 KiB of stack.
+    #[inline(never)]
+    fn drawing(&self, image: Image) -> Option<Result<Drawing, Refusal>> {
         let back = DISPLAY_BUFFERS[self.back];
-        let drawing = match self.subject {
+        match self.subject {
             Subject::Picture { header: Some(header), zoom, .. } => {
                 let (picture, source) = header.image(image);
-                match zoom {
+                Some(match zoom {
                     Some(zoom) => {
                         let shape = self.part_shape(&header);
                         Drawing::zoomed(&picture, zoom.part(), shape, self.display, header.orientation, back)
                     }
                     None => Drawing::single(&picture, source, self.display, header.orientation, back),
-                }
+                })
             }
-            Subject::Page { cell: Some(cell), header: Some(header) } => match self.cell(cell) {
-                Some((_, tile)) => Drawing::tile(&header.image(image).0, tile, self.display, back),
-                None => return,
-            },
-            _ => return,
-        };
-        match drawing {
-            Ok(drawing) => self.draw_step(image, drawing, 0, actions),
-            Err(refusal) => self.fail(Failure::Request(refusal), actions),
+            Subject::Page { cell: Some(cell), header: Some(header) } => {
+                let (picture, source) = header.image(image);
+                Some(Drawing::tile(&picture, source, self.page.grid.tile(cell, self.display), self.display, back))
+            }
+            _ => None,
         }
     }
 
-    fn draw_step(&mut self, image: Image, drawing: Drawing, step: usize, actions: &mut Actions) {
-        let Some(next) = drawing.steps().nth(step) else {
+    fn draw(&mut self, image: Image, actions: &mut Actions) {
+        match self.drawing(image) {
+            Some(Ok(drawing)) => self.draw_step(image, &drawing, 0, actions),
+            Some(Err(refusal)) => self.fail(Failure::Request(refusal), actions),
+            None => {}
+        }
+    }
+
+    fn draw_step(&mut self, image: Image, drawing: &Drawing, step: usize, actions: &mut Actions) {
+        let Some(next) = drawing.step(step) else {
             return match self.subject {
                 Subject::Page { cell, .. } => self.next_cell(cell, actions),
                 _ => self.show(image, drawing.measured(), actions),
@@ -528,7 +586,7 @@ impl Player {
             return self.fail(Failure::Unusable(device), actions);
         }
         let request = self.number();
-        self.work = Work::Drawing { request, image, drawing, step };
+        self.work = Work::Drawing { request, image, drawing: *drawing, step };
         actions.push(Action::Draw(request, next));
     }
 
@@ -545,6 +603,7 @@ impl Player {
                 Ok(()) => self.decoded(image, actions),
                 Err(failure) => self.fail(Failure::Decode(failure), actions),
             },
+            (Work::Decoding(request, ..), Answer::PieceRead(Err(failure))) if request == number => self.fail(Failure::Read(failure), actions),
             (Work::Decoding(request, ..), Answer::LimitReached) if request == number => {
                 self.reset(Device::Decoder, Failure::NoAnswer(Device::Decoder), actions)
             }
@@ -566,13 +625,13 @@ impl Player {
             }
             (Work::Drawing { request, image, drawing, step }, Answer::Drawn) if request == number => {
                 if self.wanted == Wanted::Nothing {
-                    self.draw_step(image, drawing, step + 1, actions);
+                    self.draw_step(image, &drawing, step + 1, actions);
                 } else {
                     self.start(actions);
                 }
             }
             (Work::Drawing { request, drawing, step, .. }, Answer::LimitReached) if request == number => {
-                if let Some(device) = drawing.steps().nth(step).as_ref().and_then(device_of) {
+                if let Some(device) = drawing.step(step).as_ref().and_then(device_of) {
                     self.reset(device, Failure::NoAnswer(device), actions);
                 }
             }
@@ -589,7 +648,7 @@ impl Player {
 
     fn header(&self) -> Option<Header> {
         match self.subject {
-            Subject::Nothing => None,
+            Subject::Nothing | Subject::Failed { .. } => None,
             Subject::Picture { header, .. } | Subject::Page { header, .. } => header,
         }
     }
@@ -654,6 +713,7 @@ impl Player {
         self.work = Work::Idle;
         match self.subject {
             Subject::Picture { id, zoom, .. } => actions.push(Action::Report(Report::Shown { picture: id, image, zoom })),
+            Subject::Failed { id, failure } => actions.push(Action::Report(Report::CannotDisplay(id, failure))),
             _ => actions.push(Action::Report(Report::PageShown)),
         }
         let photo_follows = image == Image::Preview && matches!(self.subject, Subject::Picture { .. });

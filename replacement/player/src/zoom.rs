@@ -74,16 +74,27 @@ pub struct Zoom {
     centre: (u16, u16),
 }
 
+/// A loop, and no recursion here or in `closest`: the task has 4 KiB of stack.
 fn part_size(photo: Size, shape: PartShape, step: u8) -> Option<Size> {
     let smallest = shape.smallest();
-    let mut sizes = MAGNIFICATIONS.iter().filter_map(|&hundredths| {
+    let (mut before, mut last) = (step, None);
+    for hundredths in MAGNIFICATIONS {
         let width = (u32::from(photo.width) * 100 / u32::from(hundredths)) as u16 & !15;
         let size = Size::new(width, shape.height(width));
-        (size.height <= photo.height).then_some(if width <= smallest.width { smallest } else { size })
-    });
-    let size = sizes.nth(usize::from(step))?;
-    let previous = step.checked_sub(1).and_then(|previous| part_size(photo, shape, previous));
-    (previous != Some(smallest)).then_some(size)
+        if size.height > photo.height {
+            continue;
+        }
+        if last == Some(smallest) {
+            return None;
+        }
+        let size = if width <= smallest.width { smallest } else { size };
+        if before == 0 {
+            return Some(size);
+        }
+        before -= 1;
+        last = Some(size);
+    }
+    None
 }
 
 fn within(centre: u16, part: u16, whole: u16) -> u16 {
@@ -106,14 +117,41 @@ impl Zoom {
         if part_size(self.photo, self.shape, step).is_some() { Self { step, ..self } } else { self }
     }
 
-    pub fn closest(self) -> Self {
-        let closer = self.closer();
-        if closer == self { self } else { closer.closest() }
+    pub fn closest(mut self) -> Self {
+        loop {
+            let closer = self.closer();
+            if closer == self {
+                return self;
+            }
+            self = closer;
+        }
     }
 
     /// `None` is the whole photo.
     pub fn farther(self) -> Option<Self> {
         Some(Self { step: self.step.checked_sub(1)?, ..self })
+    }
+
+    /// 1 for the first step; 0 stands for the whole photo.
+    pub const fn level(self) -> u8 {
+        self.step + 1
+    }
+
+    pub fn levels(self) -> u8 {
+        self.closest().level()
+    }
+
+    /// The last one can be shorter than the others.
+    pub fn moves_left(self, direction: Direction, orientation: Orientation) -> u8 {
+        let Part { size, left, top } = self.part();
+        let (across, down) = self.shape.stride();
+        let moves = match direction.in_photo(orientation) {
+            Direction::Up => top.div_ceil(down),
+            Direction::Down => (self.photo.height - size.height - top).div_ceil(down),
+            Direction::Left => left.div_ceil(across),
+            Direction::Right => (self.photo.width - size.width - left).div_ceil(across),
+        };
+        moves.min(u8::MAX.into()) as u8
     }
 
     pub fn moved(self, direction: Direction, orientation: Orientation) -> Self {
@@ -135,5 +173,23 @@ impl Zoom {
             left: within(self.centre.0, size.width, self.photo.width) & !7,
             top: within(self.centre.1, size.height, self.photo.height),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stock's calls of `0x0121b258` and `0x0121b1bc` in an emulated zoom of a 4896x2760 photo.
+    #[test]
+    fn levels_and_moves_are_the_ones_stock_tells_the_interface() {
+        let left = |zoom: Zoom| [Direction::Up, Direction::Down, Direction::Right, Direction::Left].map(|to| zoom.moves_left(to, Orientation::Upright));
+        let first = Zoom::start(Size::new(4896, 2760), PartShape::ThreeToTwo, None).unwrap();
+        assert_eq!((first.level(), first.levels(), left(first)), (1, 19, [1, 1, 7, 7]));
+        let second = first.closer();
+        assert_eq!((second.level(), left(second)), (2, [4, 4, 10, 10]));
+        let right = second.moved(Direction::Right, Orientation::Upright);
+        assert_eq!(left(right), [4, 4, 9, 11]);
+        assert_eq!(left(right.moved(Direction::Down, Orientation::Upright)), [5, 3, 9, 11]);
     }
 }

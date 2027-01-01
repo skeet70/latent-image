@@ -1,0 +1,11 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["device_reset.rs"])
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "device_reset.rs",
+    crate_name = "device_reset",
+)
