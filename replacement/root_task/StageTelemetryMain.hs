@@ -3543,6 +3543,36 @@ stageColdDevelopment image4Path image5Path plainPath facadePath elfPath entriesP
 
 pictureStock :: FilePath -> FilePath -> FilePath -> IO PictureUnits.StockCode
 pictureStock image4Path image5Path plainPath = PictureUnits.StockCode <$> canonicalImage4 image4Path <*> canonicalImage5 image5Path <*> canonicalPlain plainPath
+-- | The shot sequence on a parent with ROOT1's traps, Root's answer for the next picture, the next name's check and a fault path with the limits of `xm1_witness_limits`.
+-- With @control@ the result is marked as no parent for a later stage.
+stagePictureWatch :: Bool -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stagePictureWatch control image5Path elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  image5 <- H.readRegular 0x1000000 image5Path
+  let image5Base = 0xbf1a00
+      stock at = B.take 4 (B.drop (fromIntegral (at - image5Base)) image5)
+      starts = [E.sectionAddress s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      entries = [0xdcb6c0, 0xe00aac] ++ [0xe3bf34, 0xe3bf38 .. 0xe3c0ac]
+      retired = [row | (start, row) <- [(0xe1357c, "0xe1357c 0xe1399c\n"), (0xe139b0, "0xe139b0 0xe14268\n"), (0xe1557c, "0xe1557c 0xe15a3c\n"), (0xe16d34, "0xe16d34 0xe171ec\n"), (0xe17c58, "0xe17c58 0xe17f70\n"), (0xe195a0, "0xe195a0 0xe198b4\n"), (0xe1b410, "0xe1b410 0xe1bac4\n")], start `elem` starts]
+      traps = B.concat (replicate ((0xf9c740 - 0xf99ad0) `div` 4) (U.putWord32 InPlace.bothTrap))
+      -- `xm1_trace_wire::next_shot::ADDRESS`. Root loads it from a literal.
+      nextShot = 0xbf19a8
+      rootImage = [0xb3e000, 0xb3e004 .. nextShot - 4]
+      -- xm1_witness_limits::STAGED_MARKER
+      limitsMarker = 0x534d494c
+      changesOf boot = do
+        let stagedLimits = [Guards.wordAt boot at | at <- [0xb287e4, 0xb287e8 .. 0xb287f4]]
+        unless (any ((== nextShot) . Guards.wordAt boot) rootImage) (Left "the parent's Root gives no answer for the next picture")
+        when (Guards.wordAt boot 0xf08f00 == InPlace.bothTrap) (Left "the parent has no answer whether the next name is free")
+        unless (stagedLimits == [limitsMarker, 6000, 6000, 1500, 200]) (Left "the parent's fault path does not state the limits this unit was made for")
+        old <- InPlace.trapsOver [(image5Base, image5)] (concat retired)
+        placed <- InPlace.linkedInto elf (InPlace.Placed 0xf99ad0 traps traps : [InPlace.Placed at (stock at) (stock at) | at <- entries] ++ old)
+        InPlace.placeOver placed boot
+  H.ensure (all (`elem` starts) [0xdcb6c0, 0xe00aac, 0xe3bf44, 0xf9c720]) "the link has no receive call, notice entry, request handler or restart word"
+  let marked = if control then (controlMarker :) else id
+  stageInPlace (if control then "picture-watch-control-sd.json" else "picture-watch-sd.json") ["elf_sha256" .= sha linked]
+    (fmap marked . changesOf) bootPath sysPath twinPath
 
 -- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
 stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -4756,6 +4786,8 @@ main = getArgs >>= \args -> case args of
     stageColdPhotoFile image4 image5 plain [before, numbering, machine, exif, name, facade] parentBoot parentSys twin
   ["cold-development", image4, image5, plain, facade, elf, entries, parentBoot, parentSys, twin] ->
     stageColdDevelopment image4 image5 plain facade elf entries parentBoot parentSys twin
+  ["picture-watch", image5, elf, parentBoot, parentSys, twin] -> stagePictureWatch False image5 elf parentBoot parentSys twin
+  ["picture-watch-control", image5, elf, parentBoot, parentSys, twin] -> stagePictureWatch True image5 elf parentBoot parentSys twin
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin

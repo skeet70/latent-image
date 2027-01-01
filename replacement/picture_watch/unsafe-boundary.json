@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/stock.rs", "reason": "The recording task's receive and notice entries, retained kernel services, the kernel tick, stock's machine states and the shutter's word."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

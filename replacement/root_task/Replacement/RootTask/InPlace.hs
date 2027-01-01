@@ -3,6 +3,7 @@ module Replacement.RootTask.InPlace
   ( Placed (..)
   , placeOver
   , trapsOver
+  , bothTrap
   , linkedInto
   , trapRuns
   , bothTrap

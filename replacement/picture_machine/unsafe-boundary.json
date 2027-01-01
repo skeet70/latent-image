@@ -1,0 +1,9 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/entries.rs", "reason": "The symbols that the link puts into stock's table of machine 20."},
+    {"path": "src/stock.rs", "reason": "The recording task's memory and stock's functions that machine 20 calls."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

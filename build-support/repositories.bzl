@@ -134,6 +134,8 @@ _FUJIMOD_REPLAY_CRATE = [
     "//emulation:fujimod-replay/src/bin/message_replay.rs",
     "//emulation:fujimod-replay/src/bin/output_replay.rs",
     "//emulation:fujimod-replay/src/bin/panel_replay.rs",
+    "//emulation:fujimod-replay/src/bin/picture_machine_replay.rs",
+    "//emulation:fujimod-replay/src/bin/picture_watch_replay.rs",
     "//emulation:fujimod-replay/src/bin/serial_replay.rs",
     "//emulation:fujimod-replay/src/bin/startup_oracle.rs",
     "//emulation:fujimod-replay/src/bin/time_oracle.rs",
