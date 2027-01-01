@@ -21,6 +21,9 @@ const GUARD_SHA256: &str = "508e0dbd1ca742e89ad282978486d56d4c0b92cbfdd142b5c311
 const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
 const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
 const RTB4_FFBOOT_SHA256: &str = "62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6";
+const RTB4_BANK_START: u64 = 0x00ac_a400;
+const RTB4_RECEIPT_START: u64 = 0x00ad_0000;
+const RTB4_BANK_END: u64 = 0x00ad_1880;
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
     (0xac1848, "task43-entry"), (0xf01bc8, "task43-slot"), (0xf2f6ac, "root-cycle"),
@@ -79,7 +82,7 @@ struct RawGate {
 #[serde(rename_all = "kebab-case")]
 enum CableAtReady { #[default] In, Out }
 
-pub struct Gate { input: RawGate, effects: Spec, role: Role }
+pub struct Gate { input: RawGate, effects: Spec, role: Role, write_views: ViewPolicy }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -164,6 +167,7 @@ impl Gate {
                 return Err("native SD application gate startup journal needs ordered writes on the installer comparison path".into());
             }
         }
+        let mut write_views = ViewPolicy::Observe;
         if input.observe_application_writes {
             let mut ranges: Vec<_> = effects.write_watch_ranges().collect();
             ranges.sort_unstable_by_key(|range| range.start);
@@ -173,10 +177,16 @@ impl Gate {
                     range.end > input.ffboot_bytes.get() as u64
                         || (range.end - range.start > 64
                             && !(input.ffboot_sha256.0 == RTB4_FFBOOT_SHA256
-                                && range.start == 0x00ad_0000 && range.end == 0x00ad_1880))
+                                && matches!((range.start, range.end), (RTB4_RECEIPT_START | RTB4_BANK_START, RTB4_BANK_END))))
                 })
                 || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
                 return Err("native SD application writes need disjoint bounded loaded-memory ranges".into());
+            }
+            if ranges.iter().any(|range| (range.start, range.end) == (RTB4_BANK_START, RTB4_BANK_END)) {
+                if input.application_observation_end != ApplicationObservationEnd::Finish {
+                    return Err("RTB4 reservation observation must continue through finish".into());
+                }
+                write_views = ViewPolicy::Fixed;
             }
         }
         if role == Role::FrozenC1 {
@@ -194,7 +204,7 @@ impl Gate {
                 return Err("frozen C1 gate inputs or trace sites differ".into());
             }
         }
-        Ok(Self { input, effects, role })
+        Ok(Self { input, effects, role, write_views })
     }
 
     pub fn length(&self) -> NonZeroUsize { self.input.ffboot_bytes }
@@ -227,8 +237,7 @@ impl Gate {
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
         self.effects.arm_trace(machine)?;
         let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
-        AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end,
-            self.input.startup_journal.clone())
+        AppWatch::begin(machine, vector, self, writes)
     }
 
     fn observe_detached(&self, bridge: &mut Ff80, app: &AppWatch, output: &Path, before: &mut Value) -> Result<(), String> {
@@ -464,11 +473,10 @@ fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value
 }
 
 impl AppWatch {
-    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>,
-        observation_end: ApplicationObservationEnd, journal: Option<JournalPlan>) -> Result<Self, String> {
+    fn begin(machine: &Machine, vector: ModeOneVector, gate: &Gate, writes: Vec<WatchRange>) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
-        if let Some(plan) = &journal {
+        if let Some(plan) = &gate.input.startup_journal {
             if before.accepted_writes != 0 || before.accepted_write_bytes != 0 || before.pending {
                 return Err("native startup journal is not at its pristine vector state".into());
             }
@@ -480,22 +488,23 @@ impl AppWatch {
                 return Err("native startup journal card differs from its plan".into());
             }
         }
-        let start = length.get();
+        let start = gate.length().get();
         let end = start.next_multiple_of(512);
         let at_vector = snapshot_ranges(machine, &writes)?;
         let mut ranges = writes.clone();
         if end != start {
             ranges.push(WatchRange { start:start as u64, end:end as u64, kinds:WatchKinds::ALL });
         }
-        if role == Role::FrozenC1 {
+        if gate.role == Role::FrozenC1 {
             ranges.push(WatchRange { start:XMTR_ADDRESS, end:XMTR_ADDRESS+4, kinds:WatchKinds::CPU_WRITE });
         }
         let memory = if ranges.is_empty() { None } else {
-            Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
+            Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, gate.write_views)?)
         };
-        machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
-            pre_attach_transactions:None, observation_end, journal, journal_prefix:Vec::new() })
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(gate.role), 100_000)?;
+        Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before,
+            role:gate.role, pre_attach_transactions:None, observation_end:gate.input.application_observation_end,
+            journal:gate.input.startup_journal.clone(), journal_prefix:Vec::new() })
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
