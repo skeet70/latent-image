@@ -15548,5 +15548,53 @@
       {"name":"frame_mismatches_count","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["frame_mismatches_count"],"expected":0},
       {"name":"off_tick_delta","path":"private-data/scratch/main/runs/20270101T113455Z-USB1-repeat-ledger-facts/result/facts.json","pointer":["off_tick_delta"],"expected":-356}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-RTB3-HOST-150",
+    "claim": "The held direct-entry RTB3 Root104 image {{boot}} produces a paired {{windows}}-window emulator USB receipt with {{intents}} intents, {{results}} sealed results and terminal {{stop}}. All {{calls}} directly observed retained calls use the stock 16-byte Root frame. Two owned marker calls and {{stock_calls}} stock marker calls leave four exact shared slots and count 14 at cleanup. Modeled media remained unchanged.",
+    "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, whole-Root parent {{parent}}, FFBOOT {{boot}}, {{bank_bytes}}-byte bounded bank, challenge {{challenge}} and exact 61-window plan SHA-256 {{plan_sha256}}. The cloned linked ELF {{elf_sha256}} and the staged bank match outside the challenge. Eleven linked ARM branches and a deliberately wrong retained-SP case cover the Root/marker behavior. The cold FujiMod result passed this scoped host probe. Device observation scope: {{device_scope}}.",
+    "notes": "Pinned stock bytes set trace enable at 0x00728514 before pointer publication at 0x00728524 and count initialization at 0x00728560; the initializer C at x70view 55436fc85c0560dd252b0410af6f2427fe198cd3 is NONMATCHING. The byte-exact stock function at 0x00ed3dac can reset that count at 0x00ed3dd4 while enabled. Entry snapshots do not prove full buffer extent, pointer lifetime, exclusion of other-core or IRQ readers and writers, or absence of a consumer in the early-enable interval. The owned count reservation to operation publication spans 12 A32 steps versus stock's 10 without an intervening store; the quiet cold route does not close interleavings. Body B execution, independent exact-link review and image-specific electrical charger exclusion remain open.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json",
+      "private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json",
+      "private-data/scratch/main/runs/20270101T155906Z-rtb3-v4-host-census/result/cases.txt",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/decoded.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/session.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/plan.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/plan-pin.txt",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/vector.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/application.json",
+      "private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/device-verdict.json",
+      "private-data/scratch/main/runs/20270101T155500Z-rtb3-pointer-source/result/init.txt",
+      "private-data/scratch/main/runs/20270101T155500Z-rtb3-pointer-source/result/marker.txt",
+      "private-data/scratch/main/runs/20270101T161455Z-rtb3-init-bytes/result/init-asm.txt",
+      "private-data/scratch/main/runs/20270101T161455Z-rtb3-init-bytes/result/source-match.txt",
+      "private-data/scratch/main/runs/20270101T161606Z-rtb3-capture-reset-lookup/result/lookup.txt",
+      "private-data/scratch/main/runs/20270101T161703Z-rtb3-reset-bytes/result/reset-asm.txt",
+      "private-data/scratch/main/runs/20270101T161703Z-rtb3-reset-bytes/result/source-match.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"parent","path":"private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json","pointer":["parent_ffboot_sha256"],"expected":"cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a"},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json","pointer":["ffboot_sha256"],"expected":"65755dc900100bf8095867877bb161304d8849a6c1de643ba0815c71557ad99f"},
+      {"name":"challenge","path":"private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json","pointer":["challenge_hex"],"expected":"9ee3ad0b76833b3c78f7a4154eb6b700"},
+      {"name":"bank_bytes","path":"private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json","pointer":["bank_bytes"],"expected":29824},
+      {"name":"plan_sha256","path":"private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json","pointer":["plan_sha256"],"expected":"749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034"},
+      {"name":"elf_sha256","path":"private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json","pointer":["elf_sha256"],"expected":"3a418b081321e67a3e4d0ef0a4fdc059685d9f70bf29f4835feaab42f0026bda"},
+      {"name":"bank_only_delta","path":"private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json","pointer":["bank_only_delta"],"expected":true},
+      {"name":"link_equals_staged_outside_challenge","path":"private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json","pointer":["link_equals_staged_outside_challenge"],"expected":true},
+      {"name":"staged_challenge_matches_manifest","path":"private-data/scratch/main/runs/20270101T160909Z-rtb3-link-packet/result/review-link.json","pointer":["staged_challenge_matches_manifest"],"expected":true},
+      {"name":"passed","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["host_probe_passed"],"expected":true},
+      {"name":"windows","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["usb_windows"],"expected":61},
+      {"name":"intents","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["intents"],"expected":120},
+      {"name":"results","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["results"],"expected":119},
+      {"name":"stop","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["stop"],"expected":"CleanupIntent"},
+      {"name":"calls","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["retained_direct_entries"],"expected":118},
+      {"name":"stock_calls","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["stock_shared_marker_entries"],"expected":2},
+      {"name":"media","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["modeled_media_unchanged"],"expected":true},
+      {"name":"device_scope","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["device_scope"],"expected":"selected emulator store hooks only"}
+    ]
   }
 ]

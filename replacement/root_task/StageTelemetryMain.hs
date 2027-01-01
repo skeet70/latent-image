@@ -23,7 +23,7 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified JournalTable as Table
 import Numeric (showHex)
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
 import qualified PlaybackJournal as Journal
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
@@ -40,6 +40,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.BoundaryReceipt as Boundary
+import qualified Replacement.RootTask.Rtb3Receipt as Rtb3
 import qualified Replacement.RootTask.DomainB as DomainB
 import qualified Replacement.RootTask.PrimaryInterrupts as PrimaryInterrupts
 import qualified Replacement.RootTask.HeldLoops as Loops
@@ -70,7 +71,7 @@ import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
 import qualified Replacement.Witness.HeldLoops as HeldLoops
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath (takeDirectory, (</>))
@@ -454,6 +455,83 @@ stageBoundary bodyPath symbolsPath bootPath sysPath = do
     , "record_address" .= receiptAddress, "record_uncached" .= (receiptAddress + 0x40000000)
     , "record_bytes" .= receiptBytes, "initial_record_sha256" .= sha Boundary.initialReceipt
     , "clock_address" .= (0x400c0800 :: Word32)
+    ])]
+
+stageRtb3 :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageRtb3 bodyPath symbolsPath bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  let parentDigest = "cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      base = Layout.imageBase
+      bodyStart = base + Layout.headerBytes
+      challengeAddress = 0x00acffe0
+      receiptAddress = 0x00ad0000
+      endAddress = 0x00ad1880
+      oldBytes = 928
+      challengeOffset = fromIntegral (challengeAddress - bodyStart)
+      receiptOffset = fromIntegral (receiptAddress - bodyStart)
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest)
+    "RTB3 staging requires the reviewed whole-Root SD pair"
+  body <- H.readRegular (fromIntegral (Layout.imageLimit - bodyStart)) bodyPath
+  names <- H.readRegular 0x400000 symbolsPath >>= checked . F.parseSymbols
+  let symbol = checked . F.lookupSymbol names
+      address name = F.symbolAddress <$> symbol name
+  first <- address "__fixed_body_start"
+  end <- address "__fixed_body_end"
+  bssFirst <- address "__fixed_bss_start"
+  bssEnd <- address "__fixed_bss_end"
+  textEnd <- address "__rtb3_text_end"
+  entry <- address "xm1_root_task"
+  callback <- symbol "root_periodic_callback"
+  tokenAddress <- address "root_periodic_context"
+  registrationEntry <- address "xm1_app_register_callback"
+  challenge <- symbol "XM1_RTB3_CHALLENGE"
+  receipt <- symbol "XM1_RTB3"
+  H.ensure (first == bodyStart && entry == bodyStart && B.take 4 body == atOffset parent entry 4
+    && textEnd <= challengeAddress && end == endAddress && bssFirst == end && bssEnd == end
+    && B.length body == fromIntegral (end - first))
+    "RTB3 moved Root entry or spilled its bounded bank"
+  H.ensure (F.symbolAddress callback == 0x69cc18 && F.symbolSize callback == 0
+    && tokenAddress == 0x96ca4c && registrationEntry == 0x725424
+    && all (isLeft . F.lookupSymbol names) ["xm1_root_callback_witness", "XM1_ROOT_MILESTONES", "XM1_TRACE"])
+    "RTB3 changed the stock callback or linked another recorder"
+  H.ensure (F.symbolAddress challenge == challengeAddress && F.symbolSize challenge == 16
+    && F.symbolAddress receipt == receiptAddress && F.symbolSize receipt == fromIntegral Rtb3.receiptBytes
+    && atOffset body challengeOffset 16 == B.replicate 16 0
+    && atOffset body (challengeOffset + 16) 16 == B.replicate 16 0
+    && atOffset body receiptOffset Rtb3.receiptBytes == Rtb3.initialReceipt)
+    "RTB3 challenge or file-backed receipt is not zeroed"
+  nonce <- withBinaryFile "/dev/urandom" ReadMode (`B.hGet` 16)
+  H.ensure (B.length nonce == 16 && B.any (/= 0) nonce) "RTB3 challenge source is empty"
+  let hexByte byte = let digits = showHex byte "" in if length digits == 1 then '0' : digits else digits
+      nonceHex = concatMap hexByte (B.unpack nonce)
+      patchedBody = B.take (fromIntegral challengeOffset) body <> nonce <> B.drop (fromIntegral challengeOffset + 16) body
+      build = R.crc32 (atOffset parent (base + 16) 4 <> patchedBody)
+  H.ensure (build /= U.word32At (atOffset parent base 32) 16) "RTB3 build ID matches parent"
+  bank <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss bssFirst bssEnd) patchedBody)
+  H.ensure (B.length bank == 0x7480) "RTB3 bank extent moved"
+  let previous = atOffset parent base (B.length bank)
+  H.ensure (U.word32At previous 8 == fromIntegral oldBytes && B.all (== 0) (B.drop oldBytes previous))
+    "RTB3 extends into occupied parent data"
+  boot <- composeChanges parent [(base, previous, bank)]
+  _ <- checked (Charger.prove boot)
+  root <- canonicalizePath "."
+  let used = root </> "private-data" </> "sessions" </> "rtb3-challenges"
+  createDirectoryIfMissing True used
+  reused <- doesDirectoryExist (used </> nonceHex)
+  H.ensure (not reused) "RTB3 challenge was already staged"
+  createDirectory (used </> nonceHex)
+  writeColdStage bootPath sys boot [("root-rtb3-sd.json", object
+    [ "card_use" .= ("review-required" :: String), "parent_ffboot_sha256" .= parentDigest
+    , "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sysDigest, "body_sha256" .= sha patchedBody
+    , "bank_base" .= base, "bank_bytes" .= B.length bank, "changed_extent_bytes" .= B.length bank
+    , "build_id" .= build, "entry" .= entry, "callback_entry" .= F.symbolAddress callback
+    , "challenge_address" .= challengeAddress, "challenge_hex" .= nonceHex
+    , "record_address" .= receiptAddress, "record_uncached" .= (receiptAddress + 0x40000000)
+    , "record_bytes" .= Rtb3.receiptBytes, "initial_record_sha256" .= sha Rtb3.initialReceipt
+    , "site_dictionary_revision" .= (1 :: Int), "clock_address" .= (0x400c0800 :: Word32)
+    , "timer_count_address" .= (0xfff91000 :: Word32)
     ])]
 
 stageResidentLoaders :: App.LinkedImage -> App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -4481,6 +4559,8 @@ main = getArgs >>= \args -> case args of
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
   ["root-boundary", body, symbols, parentBoot, parentSys] -> stageBoundary body symbols parentBoot parentSys
   "root-boundary" : _ -> H.failH "usage: stage-root-telemetry root-boundary BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
+  ["root-rtb3", body, symbols, parentBoot, parentSys] -> stageRtb3 body symbols parentBoot parentSys
+  "root-rtb3" : _ -> H.failH "usage: stage-root-telemetry root-rtb3 BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
   "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
   "root-task1" : rest -> stageTask1 StockInitializers rest
   "root-startup" : rest -> stageStartup WithoutReceipt rest
@@ -4508,6 +4588,7 @@ main = getArgs >>= \args -> case args of
     stageWith _ _ = H.failH (unlines
       ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-boundary BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry root-rtb3 BODY SYMBOLS PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"

@@ -9,9 +9,14 @@ import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Int (Int32)
 import Data.Word (Word16, Word32)
 import qualified FujiAF.Host as H
+import qualified FujiAF.UpdateContainer as U
+import Numeric (readHex, showHex)
+import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.RootTask.BoundaryReceipt as Boundary
+import qualified Replacement.RootTask.Rtb3Receipt as Rtb3
 import qualified Replacement.Trace.Layout as T
 import System.Environment (getArgs)
+import System.FilePath ((</>))
 import Task60Publication (Copies(..), decodeColdTask60, decodePostedTask60)
 
 newtype RootSite = RootSite Word16 deriving (Eq)
@@ -25,6 +30,27 @@ data Call = Returned Entry ReturnedR0 | InFlight Entry
 data Link = Link { traceBase :: Word32, buildId :: Word32 }
 instance FromJSON Link where
   parseJSON = withObject "Root trace link" $ \o -> Link <$> o .: "trace_address" <*> o .: "build_id"
+
+newtype Rtb3Build = Rtb3Build Word32
+data Rtb3Link = Rtb3Link Rtb3Build B.ByteString
+
+instance FromJSON Rtb3Link where
+  parseJSON = withObject "RTB3 staged link" $ \o -> do
+    build <- Rtb3Build <$> o .: "build_id"
+    encoded <- o .: "challenge_hex"
+    challenge <- either fail pure (decodeChallenge encoded)
+    pure (Rtb3Link build challenge)
+
+decodeChallenge :: String -> Either String B.ByteString
+decodeChallenge text
+  | length text /= 32 = Left "RTB3 challenge is not 16 bytes"
+  | otherwise = B.pack <$> go text
+  where
+    go [] = Right []
+    go (a : b : remaining) = case readHex [a, b] of
+      [(byte, "")] -> (byte :) <$> go remaining
+      _ -> Left "RTB3 challenge contains a non-hex byte"
+    go _ = Left "RTB3 challenge has an incomplete byte"
 
 data Refusal = WrongExtent | WrongHeader | Uncommitted | Loss | WrongInit | WrongRecord | Unpaired
   deriving (Show)
@@ -255,6 +281,7 @@ decodeStartupReceipt bytes = do
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["rtb3-plan"] -> L.putStrLn (encode Rtb3.readPlanValue)
   ["task60-posted-publication", env, ids] -> do
     envelopes <- H.readRegular 216 env
     publications <- H.readRegular 36 ids
@@ -277,6 +304,37 @@ main = getArgs >>= \args -> case args of
     hi <- H.readRegular Boundary.receiptBytes high
     result <- either (H.failH . show) pure (Boundary.decodeBoundary lo hi)
     L.putStrLn (encode (Boundary.receiptValue result))
+  ["rtb3", staged, captureDir] -> do
+    Rtb3Link (Rtb3Build build) nonce <- H.readRegular 65536 staged
+      >>= either H.failH pure . eitherDecodeStrict'
+    let capture window = do
+          let address = Rtb3.windowAddress window
+              digits = showHex address ""
+              filename = "000-" ++ replicate (8 - length digits) '0' ++ digits ++ ".bin"
+              extent = Rtb3.windowLength window
+          bytes <- H.readRegular extent (captureDir </> filename)
+          unless (B.length bytes == extent) (H.failH ("RTB3 USB window differs at " ++ filename))
+          pure bytes
+    bank <- capture (Rtb3.Window 0x40aca400 32 Rtb3.BankIdentity)
+    live <- capture (Rtb3.Window 0x400c0800 4 Rtb3.UsbClock)
+    unless (U.word32At bank 0 == Layout.recordMagic && U.word32At bank 4 == Layout.imageBase
+      && U.word32At bank 8 == 0x7480 && U.word32At bank 16 == build
+      && U.word32At bank 20 == 0x00ad1880 && U.word32At bank 24 == 0x00ad1880)
+      (H.failH "RTB3 bank identity differs from its staged link")
+    case Rtb3.readWindows of
+      highWindow : remainder | length remainder == 53 -> do
+        let (lowChunks, rest) = splitAt 26 remainder
+            (highChunks, lowWindows) = splitAt 26 rest
+        lowWindow <- case lowWindows of
+          [window] -> pure window
+          _ -> H.failH "RTB3 receipt plan moved its final header"
+        highHeader <- capture highWindow
+        lowRows <- B.concat <$> traverse capture lowChunks
+        highRows <- B.concat <$> traverse capture highChunks
+        lowHeader <- capture lowWindow
+        result <- either (H.failH . show) pure (Rtb3.decode build nonce highHeader lowRows highRows lowHeader)
+        L.putStrLn (encode (object ["receipt" .= Rtb3.receiptValue result, "usb_tick" .= U.word32At live 0]))
+      _ -> H.failH "RTB3 receipt plan moved its first header"
   ["milestones", capture] -> do
     bytes <- H.readRegular 64 capture
     result <- either (H.failH . show) pure (decodeMilestones bytes)
@@ -292,4 +350,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | rtb3-plan | rtb3 STAGED_JSON READ_RAM_DIR | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"

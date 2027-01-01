@@ -16,6 +16,66 @@ compile_error!("Root boundary receipts require the task-only variant");
 #[cfg(xm1_root_boundary)]
 mod boundary;
 
+#[cfg(xm1_root_rtb3)]
+mod rtb3;
+#[cfg(xm1_root_rtb3)]
+mod owned_marker;
+
+#[cfg(all(xm1_root_rtb3, any(xm1_root_boundary, xm1_root_milestones, xm1_root_telemetry)))]
+compile_error!("RTB3 is a separate task-only image");
+
+#[cfg(xm1_root_rtb3)]
+macro_rules! record_intent {
+    ($site:ident, []) => { rtb3::intent0(rtb3::Site::$site) };
+    ($site:ident, [$a:expr]) => { rtb3::intent1(rtb3::Site::$site, $a) };
+    ($site:ident, [$a:expr, $b:expr]) => { rtb3::intent2(rtb3::Site::$site, $a, $b) };
+    ($site:ident, [$a:expr, $b:expr, $c:expr]) => { rtb3::intent3(rtb3::Site::$site, $a, $b, $c) };
+}
+macro_rules! observed {
+    ($site:ident, [$($argument:expr),*], $call:expr, void) => {{
+        #[cfg(xm1_root_rtb3)]
+        {
+            record_intent!($site, [$($argument),*]);
+            let result = $call;
+            rtb3::handback(rtb3::Site::$site);
+            result
+        }
+        #[cfg(not(xm1_root_rtb3))]
+        { $call }
+    }};
+    ($site:ident, [$($argument:expr),*], $call:expr, raw) => {{
+        #[cfg(xm1_root_rtb3)]
+        {
+            record_intent!($site, [$($argument),*]);
+            let result = $call;
+            rtb3::raw(rtb3::Site::$site, result.0 as u32);
+            result
+        }
+        #[cfg(not(xm1_root_rtb3))]
+        { $call }
+    }};
+}
+
+#[cfg_attr(xm1_root_rtb3, inline(never))]
+#[cfg_attr(not(xm1_root_rtb3), inline(always))]
+unsafe fn mark(marker: PhaseMarker) {
+    #[cfg(xm1_root_rtb3)]
+    {
+        rtb3::intent1(rtb3::Site::Mark, marker as u32);
+        let result = owned_marker::write(marker as u32);
+        rtb3::marker(result);
+    }
+    #[cfg(not(xm1_root_rtb3))]
+    unsafe { root_mark(marker); }
+}
+#[cfg(xm1_root_rtb3)]
+#[inline(never)]
+unsafe fn mark_initial() { unsafe { mark(PhaseMarker::Initial); } }
+
+#[cfg(xm1_root_rtb3)]
+#[inline(never)]
+unsafe fn mark_later() { unsafe { mark(PhaseMarker::Later); } }
+
 macro_rules! boundary {
     ($name:ident($($arg:expr),*)) => {
         #[cfg(xm1_root_boundary)]
@@ -36,6 +96,7 @@ struct ResourceId(u32);
 enum ResourceMode {
     One = 1,
 }
+#[derive(Clone, Copy)]
 #[repr(u32)]
 enum PhaseMarker {
     Initial = 0x01010000,
@@ -82,6 +143,11 @@ enum CleanupTarget {
 }
 #[repr(transparent)]
 pub struct CleanupStatus(i32);
+#[cfg(xm1_root_rtb3)]
+#[inline(never)]
+fn registration_intent(callback: CallbackHandler, token: TokenOutput) {
+    rtb3::intent(rtb3::Site::RegisterCallback, &[30, 0, callback.0, token.0]);
+}
 
 macro_rules! retained_services {
     ($( $site:literal => fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $result:ty)?; )*) => {
@@ -154,29 +220,35 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
     unsafe {
         milestone!(enter());
         boundary!(phase(boundary::Phase::Entered));
-        root_platform_init();
-        root_runtime_init();
-        root_mark(PhaseMarker::Initial);
-        root_install_table(DataAddress(0x72835c));
+        #[cfg(xm1_root_rtb3)]
+        rtb3::begin();
+        observed!(PlatformInit, [], root_platform_init(), void);
+        observed!(RuntimeInit, [], root_runtime_init(), void);
+        #[cfg(xm1_root_rtb3)]
+        mark_initial();
+        #[cfg(not(xm1_root_rtb3))]
+        mark(PhaseMarker::Initial);
+        observed!(InstallTable, [0x72835c], root_install_table(DataAddress(0x72835c)), void);
 
         milestone!(phase(Step::CreatingResources));
         let mut resource = ResourceId(1);
         while resource.0 != 98 {
-            let _status = root_create_resource(ResourceId(resource.0), ResourceMode::One);
+            let _status = observed!(CreateResource, [resource.0, 1],
+                root_create_resource(ResourceId(resource.0), ResourceMode::One), raw);
             milestone!(resource(ResourceId(resource.0), _status));
             resource.0 += 1;
         }
 
         milestone!(phase(Step::ResourceLoopReturned));
-        root_create_workers();
-        root_init_676054();
-        root_init_662e48();
-        root_init_665224();
-        root_init_649070();
-        root_init_6490dc(InitOption::One);
+        observed!(CreateWorkers, [], root_create_workers(), void);
+        observed!(Init676054, [], root_init_676054(), void);
+        observed!(Init662e48, [], root_init_662e48(), void);
+        observed!(Init665224, [], root_init_665224(), void);
+        observed!(Init649070, [], root_init_649070(), void);
+        observed!(Init6490dc, [1], root_init_6490dc(InitOption::One), void);
         milestone!(phase(Step::CheckingInitA));
         boundary!(phase(boundary::Phase::CheckingInitA));
-        let init_a = root_checked_init_a();
+        let init_a = observed!(CheckedInitA, [], root_checked_init_a(), raw);
         if init_a.0 != 0 {
             boundary!(init_refused(boundary::Phase::InitARefused, init_a));
             milestone!(init_a(init_a));
@@ -185,7 +257,7 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         }
         milestone!(phase(Step::CheckingInitB));
         boundary!(phase(boundary::Phase::CheckingInitB));
-        let init_b = root_checked_init_b();
+        let init_b = observed!(CheckedInitB, [], root_checked_init_b(), raw);
         if init_b.0 != 0 {
             boundary!(init_refused(boundary::Phase::InitBRefused, init_b));
             milestone!(init_b(init_b));
@@ -193,33 +265,39 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
             halt();
         }
 
-        root_init_69f204();
-        root_init_656788();
-        root_init_7262cc();
-        root_install_descriptor(DataAddress(0x726478));
-        root_init_6a5634();
-        root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
+        observed!(Init69f204, [], root_init_69f204(), void);
+        observed!(Init656788, [], root_init_656788(), void);
+        observed!(Init7262cc, [], root_init_7262cc(), void);
+        observed!(InstallDescriptor, [0x726478],
+            root_install_descriptor(DataAddress(0x726478)), void);
+        observed!(Init6a5634, [], root_init_6a5634(), void);
+        observed!(ConfigWrite, [34, 0, 0],
+            root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero), void);
 
         boundary!(phase(boundary::Phase::ModeInFlight));
-        let mode = root_mode();
+        let mode = observed!(Mode, [], root_mode(), raw);
         #[cfg(xm1_root_boundary)]
         let mode = boundary::mode(mode);
         if mode.0 == 0 {
             milestone!(phase(Step::AlternateStartup));
-            if root_config_query(ConfigKey::Index34).0 != 0 {
-                root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
-                root_config_write(ConfigKey::Index31, ConfigValue(60), ConfigOption::Zero);
-                root_config_write(ConfigKey::Index32, ConfigValue(0), ConfigOption::Zero);
-                root_config_write(ConfigKey::Index34, ConfigValue(1), ConfigOption::Zero);
+            if observed!(ConfigQuery, [34], root_config_query(ConfigKey::Index34), raw).0 != 0 {
+                observed!(ConfigWrite, [34, 0, 0],
+                    root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero), void);
+                observed!(ConfigWrite, [31, 60, 0],
+                    root_config_write(ConfigKey::Index31, ConfigValue(60), ConfigOption::Zero), void);
+                observed!(ConfigWrite, [32, 0, 0],
+                    root_config_write(ConfigKey::Index32, ConfigValue(0), ConfigOption::Zero), void);
+                observed!(ConfigWrite, [34, 1, 0],
+                    root_config_write(ConfigKey::Index34, ConfigValue(1), ConfigOption::Zero), void);
             }
-            root_init_6a564c();
-            root_init_6a5c08();
-            root_init_6568ec();
+            observed!(Init6a564c, [], root_init_6a564c(), void);
+            observed!(Init6a5c08, [], root_init_6a5c08(), void);
+            observed!(Init6568ec, [], root_init_6568ec(), void);
             halt();
         }
 
         boundary!(phase(boundary::Phase::LaterInFlight));
-        root_submit_later();
+        observed!(SubmitLater, [], root_submit_later(), void);
         boundary!(phase(boundary::Phase::LaterHandback));
         milestone!(phase(Step::Registering));
         boundary!(phase(boundary::Phase::RegistrationInFlight));
@@ -228,18 +306,25 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         #[cfg(not(xm1_root_milestones))]
         let handler = root_periodic_callback;
         let token = TokenOutput(core::ptr::addr_of!(root_periodic_context) as u32);
+        #[cfg(xm1_root_rtb3)]
+        registration_intent(CallbackHandler(handler as *const () as u32), token);
         let _status = xm1_app_register_callback(
             PeriodTicks(30),
             CallbackMode::Event,
             CallbackHandler(handler as *const () as u32),
             token,
         );
+        #[cfg(xm1_root_rtb3)]
+        rtb3::registration(_status.0, core::ptr::read_volatile(token.0 as *const u32));
         milestone!(registration(_status, token));
         boundary!(registration(_status, token));
-        root_mark(PhaseMarker::Later);
+        #[cfg(xm1_root_rtb3)]
+        mark_later();
+        #[cfg(not(xm1_root_rtb3))]
+        mark(PhaseMarker::Later);
         milestone!(phase(Step::CleanupRequested));
         boundary!(phase(boundary::Phase::CleanupRequested));
-        let status = root_cleanup(CleanupTarget::Current);
+        let status = observed!(Cleanup, [0], root_cleanup(CleanupTarget::Current), raw);
         #[cfg(xm1_root_milestones)]
         let status = milestones::cleanup(status);
         #[cfg(xm1_root_boundary)]

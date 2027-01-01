@@ -73,6 +73,24 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 
+xm1_rust_staticlib(
+    name = "root-rtb3-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["rtb3.rs", "owned_marker.rs"],
+    rustc_flags = ["--cfg", "xm1_root_rtb3"],
+)
+
+xm1_rust_elf(
+    name = "root-rtb3",
+    testonly = True,
+    rust_staticlib = ":root-rtb3-rust",
+    entry = "xm1_root_task",
+    link_script = "rtb3.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
 xm1_rust_elf(
     name = "root-startup-receipt",
     testonly = True,
@@ -127,6 +145,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":boundary-receipt",
+        ":rtb3-receipt",
         ":root-task-artifact",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
@@ -202,6 +221,22 @@ haskell_library(
     deps = ["//host:aeson", "//host:base", "//host:bytestring", "//host:update-container"],
 )
 
+haskell_library(
+    name = "rtb3-receipt",
+    srcs = ["Replacement/RootTask/Rtb3Receipt.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:bytestring", "//host:update-container"],
+)
+
+haskell_test(
+    name = "rtb3-receipt-tests",
+    srcs = ["Rtb3ReceiptTests.hs"],
+    main_file = "Rtb3ReceiptTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":rtb3-receipt", "//host:base", "//host:bytestring", "//host:update-container"],
+)
+
 haskell_test(
     name = "boundary-receipt-tests",
     srcs = ["BoundaryReceiptTests.hs"],
@@ -229,6 +264,25 @@ haskell_binary(
 )
 
 haskell_binary(
+    name = "root-rtb3-cases",
+    testonly = True,
+    srcs = ["Rtb3Cases.hs"],
+    main_file = "Rtb3Cases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":rtb3-receipt",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+haskell_binary(
     name = "root-telemetry-check",
     testonly = True,
     srcs = ["Task60Publication.hs", "TelemetryMain.hs"],
@@ -236,10 +290,14 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":boundary-receipt",
+        ":rtb3-receipt",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:filepath",
         "//host:host-support",
+        "//host:update-container",
+        "//replacement/fixed_image:contract",
         "//replacement/trace:trace-lib",
     ],
 )

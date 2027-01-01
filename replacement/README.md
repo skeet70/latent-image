@@ -1866,6 +1866,14 @@ Scope: Official X-M1 1.50 stock DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122d
 
 <!-- /evidence-record E-XM1-ROOT-BOUNDARY-TIMED-NATIVE-SD-150 -->
 
+<!-- evidence-record E-XM1-ROOT-RTB3-HOST-150 -->
+
+E-XM1-ROOT-RTB3-HOST-150: The held direct-entry RTB3 Root104 image 65755dc900100bf8095867877bb161304d8849a6c1de643ba0815c71557ad99f produces a paired 61-window emulator USB receipt with 120 intents, 119 sealed results and terminal CleanupIntent. All 118 directly observed retained calls use the stock 16-byte Root frame. Two owned marker calls and 2 stock marker calls leave four exact shared slots and count 14 at cleanup. Modeled media remained unchanged.
+
+Scope: Pinned X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, whole-Root parent cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a, FFBOOT 65755dc900100bf8095867877bb161304d8849a6c1de643ba0815c71557ad99f, 29824-byte bounded bank, challenge 9ee3ad0b76833b3c78f7a4154eb6b700 and exact 61-window plan SHA-256 749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034. The cloned linked ELF 3a418b081321e67a3e4d0ef0a4fdc059685d9f70bf29f4835feaab42f0026bda and the staged bank match outside the challenge. Eleven linked ARM branches and a deliberately wrong retained-SP case cover the Root/marker behavior. The cold FujiMod result passed this scoped host probe. Device observation scope: selected emulator store hooks only.
+
+<!-- /evidence-record E-XM1-ROOT-RTB3-HOST-150 -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
