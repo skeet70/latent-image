@@ -8,7 +8,7 @@ use core::num::NonZeroU32;
 use super::changes::Subscription;
 use super::{ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::Memory;
-use crate::ports::{ChannelPorts, ConfigOffset, LineRequest, Ports, Stages};
+use crate::ports::{CaptureControls, ChannelPorts, ConfigOffset, LineRequest, Ports, Stages};
 use crate::profile::ProfileHandle;
 use crate::stock::layout::{controller as field, parameters, AUXILIARY_SETTING};
 
@@ -83,13 +83,15 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     }
 }
 
-impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
+impl<M: Memory, P, T> ProfileGeometry<M, P, T> {
     /// 0xee8bc0.
     pub fn set_auxiliary_setting(&mut self, setting: u32) { self.memory.write_u32(AUXILIARY_SETTING, setting) }
 
     /// 0xee8be4.
     pub fn auxiliary_setting(&self) -> u32 { self.memory.read_u32(AUXILIARY_SETTING) }
+}
 
+impl<M, P: CaptureControls, T> ProfileGeometry<M, P, T> {
     /// 0xee8c18.
     pub fn hold_flash_line(&mut self, held: bool) { self.ports.set_pin_mode(FLASH_PIN, !held as u32) }
 
@@ -100,7 +102,9 @@ impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
             None => LineRequest { line: 1, enabled: 1, fields: 0 },
         });
     }
+}
 
+impl<M: Memory, P: ChannelPorts, T: Tables> ProfileGeometry<M, P, T> {
     /// 0xee40e8.
     pub fn hold_output_stage(&mut self) -> Status {
         if self.memory.read_u32(field::PRIMARY_HOLD) != 0 {

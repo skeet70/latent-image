@@ -1,4 +1,4 @@
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -13,4 +13,36 @@ xm1_rust_rlib(
         "//replacement/saclac/shared",
         "//replacement/saclac_interface:saclac-interface",
     ],
+)
+
+_IMAGE_ENTRIES = [
+    "xm1_p8_set_auxiliary",
+    "xm1_p8_get_auxiliary",
+    "xm1_p8_hold_flash",
+    "xm1_p8_filter_level",
+    "xm1_p8_start_faces",
+    "xm1_p8_start_geometry",
+    "xm1_p8_close_faces",
+    "xm1_p8_white_balance",
+]
+
+xm1_rust_staticlib(
+    name = "image-rust",
+    src = "image/lib.rs",
+    crate_name = "xm1_pipeline_controller_image",
+    data = ["image/ports.rs"],
+    rustc_flags = ["-C", "jump-tables=no", "-C", "overflow-checks=off", "-C", "lto=fat"],
+    rlib_deps = {"xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry"},
+    rlib_search_deps = [
+        "//replacement/saclac/shared",
+        "//replacement/saclac_interface:saclac-interface",
+    ],
+)
+
+xm1_rust_elf(
+    name = "image",
+    rust_staticlib = ":image-rust",
+    entry = "xm1_p8_set_auxiliary",
+    link_script = "image/image.ld",
+    extra_ldflags = ["-Wl,--gc-sections"] + ["-Wl,-u," + entry for entry in _IMAGE_ENTRIES],
 )

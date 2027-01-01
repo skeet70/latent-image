@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_)
+import Control.Monad (foldM, forM, forM_, unless)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -3131,6 +3131,53 @@ stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ 
 stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
 stageInPlace = stageInPlaceListed id
 
+stageColdPipelineController :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPipelineController elfPath bootPath sysPath twinPath = do
+  input <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf input)
+  twin <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha twin == "220e155f7ccbebc6cb839d86ffadfb62bd05be48c500adc0f52025f7b71065ac")
+    "the pipeline controller requires the join2 stock-role twin"
+  let start = 0xf2e754
+      end = 0xf2ef0c
+      sections = sortOn E.sectionAddress [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      bounds s = (E.sectionAddress s, E.sectionAddress s + E.sectionSize s)
+      admitted s = let (a, b) = bounds s in a >= start && a < b && b <= end && a `mod` 4 == 0 && b `mod` 4 == 0
+        && E.sectionType s == 1 && not (E.sectionWritable s)
+      entries =
+        [ (0xee8bc0, 0xe52db004, "xm1_p8_set_auxiliary")
+        , (0xee8be4, 0xe52db004, "xm1_p8_get_auxiliary")
+        , (0xee8c18, 0xe92d4800, "xm1_p8_hold_flash")
+        , (0xedadf0, 0xe92d4830, "xm1_p8_filter_level")
+        , (0xeecc34, 0xe92d4830, "xm1_p8_start_faces")
+        , (0xeeccc0, 0xe92d48f0, "xm1_p8_start_geometry")
+        , (0xeecd94, 0xe92d4800, "xm1_p8_close_faces")
+        , (0xedb574, 0xe92d4800, "xm1_p8_white_balance")
+        ]
+  H.ensure (all admitted sections && and (zipWith (\a b -> snd (bounds a) <= fst (bounds b)) sections (drop 1 sections))
+            && any E.sectionExecutable sections) "the pipeline link must be read-only, aligned and inside its retired extent"
+  let entry (at, prior, name) = do
+        target <- case [E.symbolValue s | s <- E.elfSymbols elf, E.symbolName s == name,
+                       E.symbolKind s == E.FunctionSymbol] of
+          [to] | to `mod` 4 == 0 && any (\s -> E.sectionExecutable s && to >= fst (bounds s) && to < snd (bounds s)) sections -> Right to
+          _ -> Left ("no aligned executable entry for " ++ name)
+        Guards.Change at prior <$> Guards.jump at target
+      body at = case E.wordAt elf at of
+        Just value -> Right (Guards.Change at 0xe7f0def0 value)
+        Nothing -> Left ("the pipeline link lacks a word at 0x" ++ showHex at "")
+  entryChanges <- checked (mapM entry entries)
+  codeChanges <- checked (mapM body [at | s <- sections, let (a, b) = bounds s, at <- [a, a + 4 .. b - 4]])
+  let changes = entryChanges ++ filter (\change -> Guards.changeOld change /= Guards.changeNew change) codeChanges
+      fields = ["elf_sha256" .= sha input, "lens_absent_only" .= True, "extents" .= [(start, end)]]
+  stageInPlaceListed (filter ((`notElem` map Guards.changeAddress codeChanges) . Guards.changeAddress)) "cold-pipeline-controller-sd.json" fields (\parent -> do
+    unless (sha parent == "445dc44a94c5bb0670c5717abc27b65931f02d7cf52698b961e95c814f92f071")
+      (Left "the pipeline controller requires the frozen join2 parent")
+    unless (all (\at -> Guards.wordAt parent at == 0xe7f0def0) [start, start + 4 .. end - 4])
+      (Left "the pipeline controller's retired extent is occupied")
+    forM_ entryChanges $ \change -> unless (Guards.wordAt parent (Guards.changeAddress change) == Guards.changeOld change)
+      (Left ("the pipeline entry has another prior word at 0x" ++ showHex (Guards.changeAddress change) ""))
+    pure changes) bootPath sysPath twinPath
+
 stageInPlaceListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
 stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath = do
   refuseControlParent bootPath
@@ -4011,6 +4058,7 @@ stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath s
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["cold-pipeline-controller", elf, parentBoot, parentSys, twin] -> stageColdPipelineController elf parentBoot parentSys twin
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf] ->
     stageColdMedia Nothing parentBoot parentSys image4 jpegBody jpegElf serviceElf
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf, cardPrefix] ->

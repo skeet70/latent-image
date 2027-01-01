@@ -163,6 +163,11 @@ impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
 
     /// 0xedb574.
     pub fn white_balance(&self) -> [u16; 3] {
-        work::WHITE_BALANCE.map(|at| self.memory.read_u16(at))
+        white_balance(&self.memory)
     }
+}
+
+#[inline(always)]
+pub fn white_balance(memory: &impl Memory) -> [u16; 3] {
+    work::WHITE_BALANCE.map(|at| memory.read_u16(at))
 }

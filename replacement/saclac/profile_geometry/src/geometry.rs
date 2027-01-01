@@ -7,7 +7,7 @@ use crate::controller::queries::Selection;
 use crate::controller::windows::{CropInput, GridRequest};
 use crate::controller::{queries, ProfileGeometry, Refusal, Status, Tables};
 use crate::memory::Memory;
-use crate::ports::{AreaAnswer, ConfigOffset, Ports, StockCode};
+use crate::ports::{AreaAnswer, ConfigOffset, GeometryService, Ports, StockCode};
 use crate::profile::{ProfileHandle, Rectangle};
 use crate::stock::areas::{area_list, AreaList, TransitionAreas};
 use crate::stock::layout::{callbacks, geometry as state};
@@ -76,29 +76,6 @@ pub struct WindowGeometry {
 
 impl<M: Memory, P: Ports, T: Tables> ProfileGeometry<M, P, T> {
     fn service_running(&self) -> bool { self.memory.read_u32(state::RUNNING) != 0 }
-
-    /// 0xeeccc0.
-    pub fn start_geometry(&mut self, mode: u32, selection: u32, record_kind: u32, callback: StockCode) -> Status {
-        if self.service_running() {
-            self.ports.notify_geometry(callback, BUSY);
-            return Err(Refusal::WrongState);
-        }
-        let start = GeometryStart {
-            mode: if mode <= 1 { mode } else { 0 },
-            selection: SELECTIONS.get(selection as usize).copied().unwrap_or(0),
-            kind: match record_kind {
-                51 => 1,
-                52 => 2,
-                _ => 0,
-            },
-        };
-        self.memory.write_u32(state::SELECTION, selection);
-        if !self.ports.start_geometry(&start, callback) {
-            return Err(Refusal::PipelineRefused);
-        }
-        self.memory.write_u32(state::RUNNING, 1);
-        Ok(())
-    }
 
     /// 0xeecddc.
     pub fn reset_geometry(&mut self) -> Status {
@@ -381,5 +358,30 @@ fn rescale(list: &mut AreaList, numerator: u32, denominator: u32) {
     }
     for area in list.present() {
         area.set_extent((numerator.wrapping_mul(area.extent() as u32) / denominator) as u16);
+    }
+}
+
+impl<M: Memory, P: GeometryService, T> ProfileGeometry<M, P, T> {
+    /// 0xeeccc0.
+    pub fn start_geometry(&mut self, mode: u32, selection: u32, record_kind: u32, callback: StockCode) -> Status {
+        if self.memory.read_u32(state::RUNNING) != 0 {
+            self.ports.notify_geometry(callback, BUSY);
+            return Err(Refusal::WrongState);
+        }
+        let start = GeometryStart {
+            mode: if mode <= 1 { mode } else { 0 },
+            selection: SELECTIONS.get(selection as usize).copied().unwrap_or(0),
+            kind: match record_kind {
+                51 => 1,
+                52 => 2,
+                _ => 0,
+            },
+        };
+        self.memory.write_u32(state::SELECTION, selection);
+        if !self.ports.start_geometry(&start, callback) {
+            return Err(Refusal::PipelineRefused);
+        }
+        self.memory.write_u32(state::RUNNING, 1);
+        Ok(())
     }
 }

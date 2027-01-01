@@ -324,6 +324,15 @@ const fn ratio_code(ratio: PairRatio) -> u32 {
     }
 }
 
+impl CaptureControls for StockPorts {
+    fn set_filter_level(&mut self, channel: PipelineChannel, level: u8) -> bool { call(0xd9fc84, [channel.0, level as u32]) == 0 }
+    fn set_pin_mode(&mut self, pin: u32, mode: u32) { call(0x741c7c, [pin, mode]); }
+    fn set_line_request(&mut self, request: LineRequest) {
+        let mut record = [request.line as u32 | (request.enabled as u32) << 24, request.fields as u32];
+        call(0x6d0f6c, [to(&mut record)]);
+    }
+}
+
 impl ChannelPorts for StockPorts {
     fn acquire(&mut self, channel: PipelineChannel, stages: Stages) -> bool { call(0xd9edac, [channel.0, stages.0]) == 0 }
     fn set_alignment(&mut self, alignment: &SensorAlignment) -> bool {
@@ -331,12 +340,6 @@ impl ChannelPorts for StockPorts {
         block[3] = alignment.phase[0] as u32 | (alignment.phase[1] as u32) << 8;
         block[4..8].copy_from_slice(&[ratio_code(alignment.rows), ratio_code(alignment.columns), 1, 0]);
         call(0xda027c, [2, 2, to(&mut block)]) == 0
-    }
-    fn set_filter_level(&mut self, channel: PipelineChannel, level: u8) -> bool { call(0xd9fc84, [channel.0, level as u32]) == 0 }
-    fn set_pin_mode(&mut self, pin: u32, mode: u32) { call(0x741c7c, [pin, mode]); }
-    fn set_line_request(&mut self, request: LineRequest) {
-        let mut record = [request.line as u32 | (request.enabled as u32) << 24, request.fields as u32];
-        call(0x6d0f6c, [to(&mut record)]);
     }
     fn read_filter(&mut self, channel: PipelineChannel, into: Location) { call(0xd9fce8, [channel.0, at(into)]); }
     fn write_filter(&mut self, channel: PipelineChannel, from: Location) -> bool { call(0xd9fbc4, [channel.0, at(from)]) == 0 }
@@ -561,6 +564,11 @@ impl FaceTracker for StockPorts {
     }
 }
 
+impl FaceServiceControl for StockPorts {
+    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool { call(0x10663e0, [kind, callback.0]) == 0 }
+    fn shut_down_faces(&mut self) -> bool { call(0x106635c, []) == 0 }
+}
+
 impl FacePorts for StockPorts {
     fn search_faces(&mut self, request: &SearchRequest) -> bool {
         let SearchLevels { gain, first_threshold, second_threshold } = request.levels;
@@ -570,8 +578,6 @@ impl FacePorts for StockPorts {
         call(0x106636c, [to(&mut block), to(&mut picture), 0xeede5c]) == 0
     }
     fn cancel_face_search(&mut self) -> bool { call(0x106639c, [0xeebb28]) == 0 }
-    fn start_faces(&mut self, kind: u32, callback: StockCode) -> bool { call(0x10663e0, [kind, callback.0]) == 0 }
-    fn shut_down_faces(&mut self) -> bool { call(0x106635c, []) == 0 }
     fn deliver_face_search(&mut self, callback: StockCode, status: u32) { call(callback.0 as usize, [0, status]); }
     fn face_adjustment(&mut self, paired: bool, record_kind: u32, row: u32, adjustment: u32) -> i16 {
         call(0xf5f2d8, [paired as u32, record_kind, row, adjustment]) as i16
