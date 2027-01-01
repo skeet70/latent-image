@@ -177,6 +177,8 @@ impl Lens {
         self.moving.iter().find(|movement| movement.group != Group::Aperture).map_or(self.place, |movement| movement.place(now))
     }
 
+    pub(crate) fn aperture_stop(&self) -> usize { self.stop.0.into() }
+
     pub(crate) fn drives(&self) -> bool { self.moving.iter().any(|movement| movement.group != Group::Aperture && movement.due.is_some()) }
 
     pub(crate) fn fail(&mut self, now: u64, fault: Fault) {

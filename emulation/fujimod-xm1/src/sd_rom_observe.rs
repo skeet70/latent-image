@@ -16,7 +16,6 @@ use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Hook, HookId, HookRange, Register};
 use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
-use fujimod_emulator_exr2_isp_statistics::Block18000;
 use fujimod_emulator_imaging::scene::{StatisticsFrames, StatisticsSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1025,7 +1024,7 @@ fn run_plan(
     }
     let statistics = bridge.machine.session.node("statistics")?;
     if plan.statistics_overruns_lost {
-        bridge.machine.session.board.device_input::<Block18000, _>(statistics, |block, _| { block.drop_overruns(); Ok(()) })?;
+        crate::x_mount::drop_statistics_overruns(&mut bridge.machine.session, statistics)?;
     }
     let mut watch = if plan.watch.is_empty() { None } else {
         let ranges = plan.watch.iter().map(|&(start, bytes)| WatchRange { start, end: start + bytes, kinds: WatchKinds::ALL }).collect();
@@ -1067,7 +1066,7 @@ fn run_plan(
         "lost_interrupts": machine.session.board.lost_interrupts(),
         "supply_ends": machine.session.board.inspect_device::<Clocks, _>(clocks, |clocks| Ok(clocks.supply_ends().to_vec()))?,
         "scene_start": live_statistics(machine)?.course_start(),
-        "lost_statistics": machine.session.board.inspect_device::<Block18000, _>(statistics, |block| Ok(block.dropped_records().to_vec()))?,
+        "lost_statistics": crate::x_mount::inspect_statistics(&machine.session, statistics, |block| Ok(block.dropped_records().to_vec()))?,
         "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
     if let Some(lens) = crate::x_mount::receipt(&machine.session)? { report["x_mount_lens"] = lens; }

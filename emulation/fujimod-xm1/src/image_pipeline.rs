@@ -4,7 +4,6 @@
 //! idle refuses none, so a run's summary flags any refusal.
 use crate::machine::Machine;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
-use fujimod_emulator_exr2_isp_statistics::Block18000;
 use fujimod_emulator_exr2_plan::Plan;
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +33,7 @@ pub fn observe(machine: &Machine) -> Result<ImagePipeline, String> {
         let kind = node.model.kind();
         let counts = match kind {
             "output-channel" => board.inspect_device::<OutputChannel, _>(machine.session.node(&node.name)?, |bank| bank.frame_edges())?,
-            "statistics" => board.inspect_device::<Block18000, _>(machine.session.node(&node.name)?, |block| Ok(block.frame_edges()))?,
+            "statistics" => crate::x_mount::inspect_statistics(&machine.session, machine.session.node(&node.name)?, |block| Ok(block.frame_edges()))?,
             _ => continue,
         };
         nodes.push(NodeEdges { node: node.name, kind: kind.into(), latched: counts.latched, refused: counts.refused, completed: counts.completed });

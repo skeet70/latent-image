@@ -4,7 +4,9 @@
 //! Declared: the transfer rate, when the attention line falls and rises at the attach, the order of the pages, the place
 //! after a start, and every answer without a row in `values`.
 
+mod exposure;
 mod lens;
+mod mosaic;
 mod picture;
 mod port;
 mod profile;
@@ -18,17 +20,22 @@ use fujimod_emulator_devices::exr2::irq::Inputs;
 use fujimod_emulator_devices::graph::{DeviceGraph, Mapping, validate_mappings};
 use fujimod_emulator_devices::parts::pins::{Pin, Pins};
 use fujimod_emulator_devices::{Cx, Device};
+use exposure::{Scenery, SensorTap, WindowTap};
+use fujimod_emulator_exr2_isp_input::ImageInput;
+use fujimod_emulator_exr2_isp_statistics::Block18000;
 use fujimod_emulator_exr2_plan::{CoreInterrupts, Resources, Wire};
 use lens::{Course, Group, Lens, Place, Wrong, Zoom};
+use mosaic::Scene;
 use picture::{InPhase, Picture, PictureOutput};
 pub(crate) use picture::{Seen, Source};
 use port::{CHANNEL_BYTES, PORT, PORT_BYTES, RECEIVE_CHANNEL, Register, SerialPort, TRANSMIT_CHANNEL};
-use profile::{FNumber, FocalLength, LensData};
+use profile::{ApertureValue, FNumber, FocalLength, LensData};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::sync::Arc;
 use wire::CommandId;
 
 const NAME: &str = "x-mount-lens";
@@ -85,14 +92,19 @@ pub struct Options {
     fault: Option<Fault>,
     #[serde(default)]
     picture: Option<Picture>,
+    /// What the picture shows in place of bars of a fixed brightness. Exposure and lens then change it.
+    #[serde(default)]
+    scene: Option<Scene>,
 }
 
 impl Options {
     pub(crate) fn connect(&self, plan: &mut fujimod_emulator_exr2_plan::Plan) -> Result<Option<Source>, String> {
-        self.picture.map(|picture| picture.connect(plan)).transpose()
+        if self.picture.is_none() && self.scene.is_some() { return Err("the lens's scene needs its picture".into()); }
+        self.picture.map(|picture| picture.connect(plan, self.scene.is_some())).transpose()
     }
     pub(crate) fn seen(&self, resources: &Resources) -> Result<Option<Seen>, String> {
-        self.picture.map(|picture| Ok(Seen::new(picture, resources.optical_position(picture::WIRE)?))).transpose()
+        let scenery = self.scene.as_ref().map(Scenery::read).transpose()?.map(Arc::new);
+        self.picture.map(|picture| Ok(Seen::new(picture, resources.optical_position(picture::WIRE)?, scenery))).transpose()
     }
 }
 
@@ -116,7 +128,7 @@ enum PinUse { Input, Low, High, Function }
 /// The supply, the signal pin and the link's pins.
 const CAMERA_PINS: [Pin; 7] = [SUPPLIES[0], SUPPLIES[1], pin(2, 12), pin(13, 2), pin(13, 5), pin(13, 8), ATTENTION];
 
-struct Model { data: LensData, sets_aperture: bool, zooms: u8, values: BTreeMap<CommandId, u16>, travel: [Place; 2], top_speed: NonZeroU16 }
+struct Model { data: LensData, aperture_values: Vec<ApertureValue>, sets_aperture: bool, zooms: u8, values: BTreeMap<CommandId, u16>, travel: [Place; 2], top_speed: NonZeroU16 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 enum Leaving { InPage, InWord }
@@ -257,7 +269,8 @@ impl XMountLens {
         self.settle(cx)?;
         if let Some(picture) = &self.board.picture {
             let place = self.state.lens.place(now);
-            picture.follow(place);
+            let aperture = self.model.aperture_values.get(self.state.lens.aperture_stop()).copied();
+            picture.follow(place, aperture)?;
             self.state.picture_due = self.state.lens.drives().then_some(now + picture::PERIOD);
             if self.state.picture_due.is_none() && self.state.exposed_at != Some(place) {
                 picture.expose()?;
@@ -358,24 +371,42 @@ impl Device for XMountLens {
     fn fingerprint(&self) -> Result<Value, String> { Ok(json!({"inner": self.inner.fingerprint()?, "lens": self.state})) }
 }
 
-fn show(graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, source: &Source, seen: Seen, resources: &Resources) -> Result<PictureOutput, String> {
+fn show(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, source: &Source, seen: &Seen, resources: &Resources) -> Result<PictureOutput, String> {
     let missing = |name: &str| format!("the lens's picture needs {name}");
     let live = resources.inputs.images.get(&source.live).ok_or_else(|| missing(&source.live))?;
     let sensor = resources.inputs.sensors.get(&source.sensor).ok_or_else(|| missing(&source.sensor))?;
     let Some(Wire::PhaseEdges(edges)) = resources.wires.get(&source.edges) else { return Err(missing(&source.edges)) };
     let clock = &mut graph.nodes[*nodes.get(&source.clock).ok_or_else(|| missing(&source.clock))?].device;
     let frames = std::mem::replace(clock, Box::new(crate::face_search::Vacant));
-    *clock = Box::new(InPhase::new(frames, edges.clone(), source.period)?);
-    PictureOutput::new(seen, live, sensor.clone())
+    let Some(scenery) = seen.scenery() else {
+        *clock = Box::new(InPhase::new(frames, edges.clone(), source.period, None)?);
+        return PictureOutput::new(seen.clone(), live, sensor.clone());
+    };
+    let statistics = resources.inputs.statistics.get(&source.statistics).ok_or_else(|| missing(&source.statistics))?;
+    let Some(Wire::FramePeriod(period)) = resources.wires.get(picture::PERIOD_WIRE) else { return Err(missing(picture::PERIOD_WIRE)) };
+    let follower = picture::Follower { scenery: scenery.clone(), period: period.clone(), images: live.clone(), statistics: statistics.clone(), black: source.black };
+    *clock = Box::new(InPhase::new(frames, edges.clone(), source.period, Some(follower))?);
+    let block_id = *nodes.get(&source.block).ok_or_else(|| missing(&source.block))?;
+    let input_id = *nodes.get(&source.input).ok_or_else(|| missing(&source.input))?;
+    let block = &mut graph.nodes[block_id].device;
+    let windows = std::mem::replace(block, Box::new(crate::face_search::Vacant));
+    *block = Box::new(WindowTap::new(windows, scenery.clone())?);
+    let input = &mut graph.nodes[input_id].device;
+    let inner = std::mem::replace(input, Box::new(crate::face_search::Vacant));
+    *input = Box::new(SensorTap::new(inner, seen.clone(), scenery.clone(), period.clone(), sensor.clone(), source.black)?);
+    for (name, id) in [(SensorTap::NAME, input_id), (WindowTap::NAME, block_id)] {
+        if nodes.insert(name.into(), id).is_some() { return Err(format!("run document uses reserved node name {name}")); }
+    }
+    PictureOutput::new(seen.clone(), live, sensor.clone())
 }
 
 /// `gpio` names the node of the pins.
-pub(crate) fn install(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Option<&Options>, source: Option<&Source>, gpio: &str, resources: &Resources, interrupts: &[CoreInterrupts]) -> Result<(), String> {
+pub(crate) fn install(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, options: Option<&Options>, shown: Option<(&Source, &Seen)>, gpio: &str, resources: &Resources, interrupts: &[CoreInterrupts]) -> Result<(), String> {
     let Some(options) = options else { return Ok(()) };
     let bytes = std::fs::read(&options.data.path).map_err(|error| format!("{}: {error}", options.data.path.display()))?;
     if sha256(&bytes) != options.data.sha256 { return Err("the lens data differ from their digest".into()); }
     let interrupts = interrupts.iter().find(|controller| controller.core == CORE).ok_or("the lens needs core 0's interrupt controller")?.inputs.clone();
-    let picture = options.seen(resources)?.zip(source).map(|(seen, source)| show(graph, nodes, source, seen, resources)).transpose()?;
+    let picture = shown.map(|(source, seen)| show(graph, nodes, source, seen, resources)).transpose()?;
     install_with(graph, nodes, options.clone(), bytes, Board { pads: resources.pads(gpio)?, interrupts, picture })
 }
 
@@ -398,7 +429,8 @@ fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, op
     if let Some(stops) = &options.stops { data.set_stops(stops)?; }
     if let Some(lengths) = &options.focal_lengths { data.set_focal_lengths(lengths)?; }
     let zooms = options.focal_lengths.as_ref().map_or(1, |lengths| lengths.len() as u8);
-    let model = Model { data, sets_aperture: options.stops.is_some(), zooms, values: options.values.clone(), travel: options.travel, top_speed: options.top_speed };
+    let aperture_values = if options.scene.is_some() { data.aperture_values()? } else { Vec::new() };
+    let model = Model { aperture_values, data, sets_aperture: options.stops.is_some(), zooms, values: options.values.clone(), travel: options.travel, top_speed: options.top_speed };
     let state = State { lens: Lens::new(options.fault), attached: options.attached, leaving: None, port: SerialPort::default(), claimed: false,
         picture_due: board.picture.is_some().then_some(0), exposed_at: None, levels: [false; 2], changes: Vec::new(),
         pins: [PinUse::Input; CAMERA_PINS.len()], pin_changes: Vec::new() };
@@ -408,6 +440,30 @@ fn install_with(graph: &mut DeviceGraph, nodes: &mut BTreeMap<String, usize>, op
     place.device = Box::new(XMountLens { inner, options, model, board, absent, state });
     if nodes.insert(NAME.into(), id).is_some() { return Err(format!("run document uses reserved node name {NAME}")); }
     Ok(())
+}
+
+pub(crate) fn inspect_statistics<T>(session: &Session, id: usize, inspect: impl FnOnce(&Block18000) -> Result<T, String>) -> Result<T, String> {
+    if session.nodes.get(WindowTap::NAME) == Some(&id) {
+        session.board.inspect_device::<WindowTap, _>(id, |tap| inspect(&tap.inner))
+    } else {
+        session.board.inspect_device::<Block18000, _>(id, inspect)
+    }
+}
+
+pub(crate) fn drop_statistics_overruns(session: &mut Session, id: usize) -> Result<(), String> {
+    if session.nodes.get(WindowTap::NAME) == Some(&id) {
+        session.board.device_input::<WindowTap, _>(id, |tap, _| { tap.inner.drop_overruns(); Ok(()) })
+    } else {
+        session.board.device_input::<Block18000, _>(id, |block, _| { block.drop_overruns(); Ok(()) })
+    }
+}
+
+pub fn input_fingerprint(session: &Session, id: usize) -> Result<Value, String> {
+    if session.nodes.get(SensorTap::NAME) == Some(&id) {
+        session.board.inspect_device::<SensorTap, _>(id, |tap| tap.inner.fingerprint())
+    } else {
+        session.board.inspect_device::<ImageInput, _>(id, Device::fingerprint)
+    }
 }
 
 pub fn apply(session: &mut Session, change: Change) -> Result<(), String> {
@@ -422,7 +478,8 @@ pub fn receipt(session: &Session) -> Result<Option<Value>, String> {
     let Some(&id) = session.nodes.get(NAME) else { return Ok(None) };
     session.board.inspect_device::<XMountLens, _>(id, |device| {
         let State { lens, attached, port, changes, pin_changes, .. } = &device.state;
-        Ok(json!({"attached": attached, "supplied": lens.supplied(), "place": lens.place(session.board.now()), "transfers": port.transfers(), "changes": changes, "pins": pin_changes, "record": lens.record()}))
+        let exposures = device.board.picture.as_ref().and_then(PictureOutput::scenery).map(Scenery::receipt).transpose()?;
+        Ok(json!({"attached": attached, "supplied": lens.supplied(), "place": lens.place(session.board.now()), "transfers": port.transfers(), "changes": changes, "pins": pin_changes, "record": lens.record(), "exposures": exposures}))
     }).map(Some)
 }
 

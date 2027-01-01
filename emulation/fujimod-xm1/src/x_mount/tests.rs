@@ -56,7 +56,7 @@ impl Camera {
         change(&mut options);
         let options: Options = serde_json::from_value(options).unwrap();
         let sensor = Arc::new(Mutex::new(SensorFrames::new(Frame::new(5120, 24, FramePixels::Raw16(vec![0; 5120 * 24])).unwrap())));
-        let seen = options.picture.map(|picture| Seen::new(picture, Position::default()));
+        let seen = options.picture.map(|picture| Seen::new(picture, Position::default(), None));
         let live = ImageFrames::new(ImageLayout { width: 2496, height: 24, stride: 4992 }).unwrap();
         let picture = seen.clone().map(|seen| PictureOutput::new(seen, &live, sensor.clone()).unwrap());
         install_with(&mut graph, &mut nodes, options, data(), Board { pads, interrupts: inputs, picture }).unwrap();
@@ -405,7 +405,7 @@ fn samples_and_photo_are_sharp_at_the_declared_place_and_lose_alike_on_both_side
         camera.drive(target, 0x7fff);
         camera.wait(200 * TICKS_PER_MS);
         let mut row = vec![0; 2 * 4992];
-        camera.seen.as_ref().unwrap().photo(4992, 3264).row(1000, &mut row);
+        camera.seen.as_ref().unwrap().photo(4992, 3264).unwrap().row(1000, &mut row);
         let photo = steepest(row.chunks_exact(4).flat_map(|pixels| [pixels[0].into(), pixels[1].into()]).collect());
         let frame = camera.sensor.lock().unwrap().current.clone();
         let FramePixels::Raw16(samples) = &frame.pixels else { panic!("the sensor has no samples") };

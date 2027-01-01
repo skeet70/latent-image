@@ -1,7 +1,10 @@
 //! Grey bars that are sharp while the focus stands at one declared place. Live view, the sensor's samples and the finished
 //! photo show them with the same blur, and the statistics block's contrast is computed from the live picture.
 
+use super::exposure::Scenery;
 use super::lens::Place;
+use super::mosaic::BlackLevel;
+use super::profile::ApertureValue;
 use crate::machine::TICKS_PER_MS;
 use fujimod_emulator_devices::checkpoint::Checkpoint;
 use fujimod_emulator_devices::{Cx, Device};
@@ -10,16 +13,20 @@ use fujimod_emulator_imaging::exr2_isp::contrast::Arithmetic;
 use fujimod_emulator_imaging::scene::clocked::ClockedFrames;
 use fujimod_emulator_imaging::scene::frames::Pixels;
 use fujimod_emulator_imaging::scene::optics::{Options as Optics, Position};
-use fujimod_emulator_imaging::scene::{Frame, FramePhases, FramePixels, ImageFrames, SensorFramesHandle, StatisticsCadence};
+use fujimod_emulator_imaging::scene::{Frame, FramePhases, FramePixels, ImageFrames, SensorFramesHandle, StatisticsCadence, StatisticsFrames};
+use fujimod_emulator_imaging::timing::FramePeriod;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
+use std::sync::Arc;
 
 pub(crate) const WIRE: &str = "x_mount_focus";
+pub(crate) const PERIOD_WIRE: &str = "x_mount_frame_period";
 /// How often the live picture's blur follows a drive.
 pub(crate) const PERIOD: u64 = TICKS_PER_MS / 4;
 
 const LIVE_WIDTH: usize = 2496;
+const SENSOR_PER_LIVE: usize = 2;
 /// Pixels of the live picture.
 const BAR: usize = 140;
 const MOST_BLUR: u16 = 64;
@@ -39,21 +46,29 @@ pub(crate) struct Picture {
 }
 
 /// The plan's names for what shows the picture.
-pub(crate) struct Source { pub(crate) clock: String, pub(crate) live: String, pub(crate) edges: String, pub(crate) sensor: String, pub(crate) period: u64 }
+pub(crate) struct Source { pub(crate) input: String, pub(crate) clock: String, pub(crate) live: String, pub(crate) statistics: String, pub(crate) block: String, pub(crate) edges: String, pub(crate) sensor: String, pub(crate) period: u64, pub(crate) black: BlackLevel }
 
 impl Picture {
     /// Has the engine blur the live picture at each frame and compute the contrast from it.
-    pub(crate) fn connect(self, plan: &mut Plan) -> Result<Source, String> {
-        let (input, edges, sensor) = plan.nodes.iter().find_map(|node| match &node.model {
-            Model::ImageInput { edges, sensor: Some(sensor), .. } => Some((node.name.clone(), edges.clone(), sensor.frames.clone())),
+    pub(crate) fn connect(self, plan: &mut Plan, stock_sets_the_frames: bool) -> Result<Source, String> {
+        let (input, edges, sensor, black) = plan.nodes.iter_mut().find_map(|node| match &mut node.model {
+            Model::ImageInput { edges, sensor: Some(sensor), frame_period, .. } => {
+                if stock_sets_the_frames { *frame_period = Some(PERIOD_WIRE.into()); }
+                Some((node.name.clone(), edges.clone(), sensor.frames.clone(), sensor.options["black"].as_u64()))
+            }
             _ => None,
         }).ok_or("the lens's picture needs the sensor input")?;
+        let black = if stock_sets_the_frames {
+            plan.wires.insert(PERIOD_WIRE.into(), WireKind::FramePeriod);
+            BlackLevel::from_sensor(black.ok_or("the scene needs the sensor's black level")?)?
+        } else { BlackLevel::default() };
         let mut source = None;
+        let block = plan.nodes.iter().find(|node| matches!(node.model, Model::Statistics { .. })).map(|node| node.name.clone()).ok_or("the lens's picture needs the statistics block")?;
         plan.wires.insert(WIRE.into(), WireKind::OpticalPosition);
         for node in &mut plan.nodes {
             match &mut node.model {
-                Model::ExternalFrames { options, position, images, .. } => {
-                    source = Some(Source { clock: node.name.clone(), live: images.clone(), edges: edges.clone(), sensor: sensor.clone(), period: options.period_ticks });
+                Model::ExternalFrames { options, position, images, statistics, .. } => {
+                    source = Some(Source { input: input.clone(), clock: node.name.clone(), live: images.clone(), statistics: statistics.clone(), block: block.clone(), edges: edges.clone(), sensor: sensor.clone(), period: options.period_ticks, black });
                     options.optics = Some(Optics {
                         target_position: self.sharp_at.0.into(),
                         pulses_per_radius: u32::from(self.steps_per_pixel.get()),
@@ -104,25 +119,37 @@ fn grey(line: &[u8], row: &mut [u8]) {
 }
 
 /// The live picture's clock, one tick behind the sensor's frame. Stock waits for its frames with the sensor stopped too.
-pub(crate) struct InPhase { frames: ClockedFrames, sensor: FramePhases, period: u64, phase: Option<u64> }
+pub(crate) struct InPhase { frames: ClockedFrames, sensor: FramePhases, period: u64, follower: Option<Follower>, followed: Option<Followed> }
+
+/// A scene that changes with the sensor's frames, at the period stock sets.
+pub(crate) struct Follower { pub(crate) scenery: Arc<Scenery>, pub(crate) period: FramePeriod, pub(crate) images: ImageFrames, pub(crate) statistics: StatisticsFrames, pub(crate) black: BlackLevel }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+enum Followed { Phase(u64), Frame(u64) }
 
 impl InPhase {
-    pub(crate) fn new(frames: Box<dyn Device>, sensor: FramePhases, period: u64) -> Result<Self, String> {
+    pub(crate) fn new(frames: Box<dyn Device>, sensor: FramePhases, period: u64, follower: Option<Follower>) -> Result<Self, String> {
         let frames = *(frames as Box<dyn std::any::Any>).downcast::<ClockedFrames>().map_err(|_| "the live picture has another clock")?;
-        Ok(Self { frames, sensor, period, phase: None })
+        Ok(Self { frames, sensor, period, follower, followed: None })
     }
 
-    /// Where in the period the sensor's last frame began, if the live picture is not there yet.
-    fn moved(&self) -> Option<u64> {
+    /// The sensor's last frame, or where in the fixed period it began, if the live picture has not followed it yet.
+    fn moved(&self) -> Option<Followed> {
         let edge = self.sensor.lock().ok()?[0]?;
-        Some(edge.tick % self.period).filter(|phase| self.phase != Some(*phase))
+        let last = if self.follower.is_some() { Followed::Frame(edge.index) } else { Followed::Phase(edge.tick % self.period) };
+        Some(last).filter(|last| self.followed != Some(*last))
     }
 
     fn follow(&mut self, now: u64) -> Result<(), String> {
-        let Some(phase) = self.moved() else { return Ok(()) };
-        self.phase = Some(phase);
+        let Some(last) = self.moved() else { return Ok(()) };
+        self.followed = Some(last);
+        let mut period = self.period;
+        if let Some(follower) = &self.follower {
+            follower.scenery.next_frame(now, &follower.images, &follower.statistics, follower.black)?;
+            period = match *follower.period.lock().map_err(|_| "the sensor's period is poisoned")? { 0 => period, set => set };
+        }
         // A shorter period pulls the next frame forward, the longer one leaves it there.
-        for period in [1, self.period] { self.frames.configure(period, StatisticsCadence::EveryNth { frames: 1 }, now)?; }
+        for period in [1, period] { self.frames.configure(period, StatisticsCadence::EveryNth { frames: 1 }, now)?; }
         Ok(())
     }
 }
@@ -136,30 +163,37 @@ impl Device for InPhase {
         if let Err(error) = self.follow(cx.now()) { return cx.fail(error); }
         self.frames.advance(cx);
     }
-    fn checkpoint(&self) -> Result<Checkpoint, String> { Ok(Checkpoint::encode(self.name(), &self.phase)?.with_children(vec![self.frames.checkpoint()?])) }
+    fn checkpoint(&self) -> Result<Checkpoint, String> { Ok(Checkpoint::encode(self.name(), &self.followed)?.with_children(vec![self.frames.checkpoint()?])) }
     fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
-        saved.decode::<Option<u64>>(self.name())?;
+        saved.decode::<Option<Followed>>(self.name())?;
         let [frames] = saved.children() else { return Err("invalid live picture checkpoint".into()) };
         self.frames.validate_checkpoint(frames)
     }
     fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> {
         self.validate_checkpoint(saved)?;
         self.frames.restore_checkpoint(&saved.children()[0])?;
-        self.phase = saved.decode(self.name())?;
+        self.followed = saved.decode(self.name())?;
         Ok(())
     }
-    fn fingerprint(&self) -> Result<Value, String> { Ok(json!({"frames": self.frames.fingerprint()?, "phase": self.phase})) }
+    fn fingerprint(&self) -> Result<Value, String> { Ok(json!({"frames": self.frames.fingerprint()?, "followed": self.followed})) }
 }
 
 #[derive(Clone)]
-pub(crate) struct Seen { picture: Picture, focus: Position }
+pub(crate) struct Seen { picture: Picture, focus: Position, scenery: Option<Arc<Scenery>> }
 
 impl Seen {
-    pub(crate) fn new(picture: Picture, focus: Position) -> Self { Self { picture, focus } }
+    pub(crate) fn new(picture: Picture, focus: Position, scenery: Option<Arc<Scenery>>) -> Self { Self { picture, focus, scenery } }
 
-    fn place(&self) -> Place { Place(self.focus.value() as i16) }
+    pub(crate) fn place(&self) -> Place { Place(self.focus.value() as i16) }
+    pub(crate) fn scenery(&self) -> Option<&Arc<Scenery>> { self.scenery.as_ref() }
 
-    pub(crate) fn photo(&self, width: usize, height: usize) -> Photo { Photo { lines: self.picture.lines(self.place(), width), height } }
+    /// In photosites.
+    pub(crate) fn still_blur(&self) -> usize { self.picture.blur(self.place()) * SENSOR_PER_LIVE }
+
+    /// None when the camera's own development has to make it from the sensor's samples.
+    pub(crate) fn photo(&self, width: usize, height: usize) -> Option<Photo> {
+        self.scenery.is_none().then(|| Photo { lines: self.picture.lines(self.place(), width), height })
+    }
 }
 
 pub(crate) struct Photo { lines: Vec<Vec<u8>>, height: usize }
@@ -171,14 +205,21 @@ pub(crate) struct PictureOutput { seen: Seen, sensor: SensorFramesHandle }
 
 impl PictureOutput {
     pub(crate) fn new(seen: Seen, live: &ImageFrames, sensor: SensorFramesHandle) -> Result<Self, String> {
-        seen.picture.show_live(live)?;
+        if seen.scenery.is_none() { seen.picture.show_live(live)?; }
         Ok(Self { seen, sensor })
     }
 
-    pub(crate) fn follow(&self, place: Place) { self.seen.focus.publish(place.0.into()); }
+    pub(crate) fn scenery(&self) -> Option<&Scenery> { self.seen.scenery.as_deref() }
+
+    pub(crate) fn follow(&self, place: Place, aperture: Option<ApertureValue>) -> Result<(), String> {
+        self.seen.focus.publish(place.0.into());
+        if let (Some(scenery), Some(aperture)) = (self.scenery(), aperture) { scenery.open_to(aperture)?; }
+        Ok(())
+    }
 
     /// Every colour's photosites get the same samples, of 12 bits.
     pub(crate) fn expose(&self) -> Result<(), String> {
+        if self.seen.scenery.is_some() { return Ok(()); }
         let mut sensor = self.sensor.lock().map_err(|_| "sensor frame poisoned")?;
         let (width, height) = (sensor.current.width, sensor.current.height);
         let lines: Vec<Vec<u16>> = self.seen.picture.lines(self.seen.place(), width).into_iter().map(|line| line.into_iter().map(|level| u16::from(level) << 4).collect()).collect();

@@ -30,11 +30,9 @@ use fujimod_xm1::sd_host::{Backing, MediaImage, SectorAddress, SectorCount};
 use fujimod_xm1::nand_read::{RowAddress, RowCount};
 use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope, CaptureSnapshot, Hit, InstructionCount, PauseId, SiteRead, parse_site_reads, TaskCapture};
 use serde::{Deserialize, Serialize};
-use fujimod_emulator_devices::Device;
 use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
-use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
 use serde_json::{Value, json};
 use std::{
@@ -1108,10 +1106,7 @@ fn image_input_timing(machine: &Machine) -> ImageInputTiming {
     let Ok(node) = machine.session.node("image_input") else {
         return ImageInputTiming::Absent;
     };
-    let fingerprint = match machine.session.board.inspect_device::<ImageInput, _>(
-        node,
-        |device| device.fingerprint(),
-    ) {
+    let fingerprint = match fujimod_xm1::x_mount::input_fingerprint(&machine.session, node) {
         Ok(fingerprint) => fingerprint,
         Err(reason) => return ImageInputTiming::Unsupported { reason },
     };
@@ -2012,10 +2007,7 @@ impl Server {
             }
             Request::ImageInputFingerprint { node } => {
                 let machine = &self.bridge.machine;
-                let fingerprint = machine.session.board.inspect_device::<ImageInput, _>(
-                    machine.session.node(&node.0)?,
-                    |device| device.fingerprint(),
-                )?;
+                let fingerprint = fujimod_xm1::x_mount::input_fingerprint(&machine.session, machine.session.node(&node.0)?)?;
                 json!({"instructions": machine.instructions(), "fingerprint": fingerprint})
             }
             Request::OutputClock { node, ticks } => {

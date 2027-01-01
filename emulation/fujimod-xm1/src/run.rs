@@ -325,14 +325,14 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     let addresses = |list: &[Address]| list.iter().map(|address| address.0).collect();
     let owned = OwnedSites { stores: addresses(&document.second_filter_stores), starts: addresses(&document.second_filter_starts) };
     let seen = document.x_mount_lens.as_ref().map(|lens| lens.seen(&built.resources)).transpose()?.flatten();
-    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario, owned, seen)? {
+    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario, owned, seen.clone())? {
         if nodes.insert(name.into(), id).is_some() {
             return Err(format!("run document uses reserved node name {name}"));
         }
     }
     crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
     crate::image_turn::install(&mut devices, &mut nodes, document.image_turn_ticks)?;
-    crate::x_mount::install(&mut devices, &mut nodes, document.x_mount_lens.as_ref(), source.as_ref(), &document.gpio.0, &built.resources, &built.core_interrupts)?;
+    crate::x_mount::install(&mut devices, &mut nodes, document.x_mount_lens.as_ref(), source.as_ref().zip(seen.as_ref()), &document.gpio.0, &built.resources, &built.core_interrupts)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     // The catalog's peripheral list for this chip lacks the page.

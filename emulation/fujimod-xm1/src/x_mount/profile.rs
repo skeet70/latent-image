@@ -52,11 +52,19 @@ pub(crate) const MOST_STOPS: u8 = 31;
 #[serde(transparent)]
 pub(crate) struct FNumber(u16);
 impl FNumber {
-    /// Nominal f-numbers are named after thirds of a stop.
-    fn aperture_value(self) -> u16 {
-        let thirds = (6.0 * (f64::from(self.0) / 100.0).log2()).round() as u32;
-        (thirds * 1000 / 3) as u16
+    /// The profile uses nominal thirds of a stop.
+    pub(crate) fn aperture_value(self) -> ApertureValue {
+        let thirds = (6.0 * (f64::from(self.0) / 100.0).log2()).round() as i32;
+        ApertureValue(thirds * 1000 / 3)
     }
+}
+ 
+/// APEX aperture in thousandths.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub(crate) struct ApertureValue(i32);
+
+impl ApertureValue {
+    pub(crate) fn transmission(self) -> f64 { (-f64::from(self.0) / 1000.0).exp2() }
 }
 
 /// In tenths of a millimetre.
@@ -97,6 +105,13 @@ impl LensData {
         Ok(&mut self.0[place])
     }
 
+    /// In thousandths, for the first focal length, the widest stop first.
+    pub(crate) fn aperture_values(&mut self) -> Result<Vec<ApertureValue>, String> {
+        let count = self.at(STOP_COUNT, 0, 1)?[0];
+        if !(1..=MOST_STOPS).contains(&count) { return Err("the scene needs a lens with a declared aperture".into()); }
+        Ok(self.at(APERTURE_VALUES, 0, 2 * usize::from(count))?.chunks_exact(2).map(|word| ApertureValue(i16::from_le_bytes([word[0], word[1]]).into())).collect())
+    }
+
     /// Every focal length has the first one's focus places, stops and corrections. After `set_stops`.
     pub(crate) fn set_focal_lengths(&mut self, lengths: &[FocalLength]) -> Result<(), String> {
         if !(2..=MOST_FOCAL_LENGTHS).contains(&lengths.len()) || !lengths.is_sorted_by(|shorter, longer| shorter < longer) {
@@ -122,7 +137,7 @@ impl LensData {
         for (index, stop) in stops.iter().enumerate() {
             let code = known.iter().skip(1).position(|known| known == stop).ok_or_else(|| format!("the profile has no code for f/{}", f64::from(stop.0) / 100.0))? + 1;
             self.at(STOP_CODES, index, 1)?[0] = code as u8;
-            self.at(APERTURE_VALUES, 2 * index, 2)?.copy_from_slice(&stop.aperture_value().to_le_bytes());
+            self.at(APERTURE_VALUES, 2 * index, 2)?.copy_from_slice(&(stop.aperture_value().0 as i16).to_le_bytes());
         }
         for (key, value) in [(STOP_COUNT, count), (FIRST_STOP, 0), (LAST_STOP, count - 1)] { self.at(key, 0, 1)?[0] = value; }
         Ok(())

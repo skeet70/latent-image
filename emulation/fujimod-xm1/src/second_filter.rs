@@ -149,6 +149,8 @@ struct Start {
     picture_sha256: Option<String>,
     /// The samples stored as the RAW result, row by row.
     raw_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sensor_black_words: Option<[u32; 4]>,
 }
 
 impl Start {
@@ -200,6 +202,9 @@ struct Record {
     /// The declared picture's completion, unacknowledged in the status register.
     done: bool,
     due: Option<u64>,
+    /// The model makes the picture from the source samples.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    developing: bool,
     starts: Vec<Start>,
 }
 
@@ -239,7 +244,10 @@ impl DeclaredStill {
         for (word, register) in programmed.iter_mut().zip(PROGRAMMED) {
             *word = self.model.read(cx, register, 4) as u32;
         }
-        let start = Start { cpu: cx.cpu, pc: cx.pc, value, programmed, tick: cx.now(), picture_sha256: None, raw_sha256: None };
+        let sensor_black_words = self.seen.as_ref().and_then(Seen::scenery).map(|_| {
+            [0xfff3_8004, 0xfff3_8008, 0xfff3_800c, 0xfff3_8010].map(|address| self.model.read(cx, address, 4) as u32)
+        });
+        let start = Start { cpu: cx.cpu, pc: cx.pc, value, programmed, tick: cx.now(), picture_sha256: None, raw_sha256: None, sensor_black_words };
         let window = self.model.read(cx, OUTPUT_WINDOW, 4);
         let pitch = self.model.read(cx, OUTPUT_PITCH, 4) & 0xffff;
         let width = picture_width(value);
@@ -250,33 +258,61 @@ impl DeclaredStill {
         if let Err(error) = start.raster().validate(2 * width).and_then(|()| start.raw()) {
             return Self::refuse(cx, START, Some(value), &error);
         }
-        self.record.due = Some(cx.now() + PICTURE_TICKS);
         self.record.filter_set = false;
         self.record.start_word = Some(value);
         self.record.starts.push(start);
+        if sensor_black_words.is_some() {
+            self.model.write(cx, START, 4, 1);
+            if cx.refusal().is_some() { return; }
+            self.record.developing = true;
+            if let Err(error) = self.copy_raw(cx) { cx.fail(error); }
+        } else {
+            self.record.due = Some(cx.now() + PICTURE_TICKS);
+        }
+    }
+
+    fn copy_raw(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        let start = self.record.starts.last_mut().ok_or("a RAW result is due without its START")?;
+        let Some([source, output]) = start.raw()? else { return Ok(()) };
+        let mut samples = vec![0; source.pitch * source.height];
+        cx.ram_read(source.address, &mut samples)?;
+        let mut digest = Sha256::new();
+        for (y, row) in samples.chunks_exact(source.pitch).enumerate() {
+            let row = &row[..packed_bytes(output.width)];
+            cx.ram_write(output.address + (y * output.pitch) as u64, row)?;
+            digest.update(row);
+        }
+        start.raw_sha256 = Some(format!("{:x}", digest.finalize()));
+        Ok(())
+    }
+
+    fn developed(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        if !self.record.developing || self.model.read(cx, STATUS, 4) & 1 == 0 { return Ok(()); }
+        self.record.developing = false;
+        let start = self.record.starts.last_mut().ok_or("a picture is ready without its START")?;
+        let raster = start.raster();
+        let mut row = vec![0; 2 * raster.width];
+        let mut digest = Sha256::new();
+        for y in 0..ROWS {
+            cx.ram_read(raster.address + (y * PITCH) as u64, &mut row)?;
+            digest.update(&row);
+        }
+        start.picture_sha256 = Some(format!("{:x}", digest.finalize()));
+        Ok(())
     }
 
     fn complete(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        self.developed(cx)?;
         if self.record.due.is_none_or(|due| cx.now() < due) {
             return Ok(());
         }
         let index = self.record.starts.len() - 1;
+        self.copy_raw(cx)?;
         let start = self.record.starts.last_mut().ok_or("a declared picture is due without its START")?;
-        if let Some([source, output]) = start.raw()? {
-            let mut samples = vec![0; source.pitch * source.height];
-            cx.ram_read(source.address, &mut samples)?;
-            let mut digest = Sha256::new();
-            for (y, row) in samples.chunks_exact(source.pitch).enumerate() {
-                let row = &row[..packed_bytes(output.width)];
-                cx.ram_write(output.address + (y * output.pitch) as u64, row)?;
-                digest.update(row);
-            }
-            start.raw_sha256 = Some(format!("{:x}", digest.finalize()));
-        }
         let raster = start.raster();
         let mut row = vec![0; 2 * raster.width];
         let mut digest = Sha256::new();
-        let photo = self.seen.as_ref().map(|seen| seen.photo(raster.width, ROWS));
+        let photo = self.seen.as_ref().and_then(|seen| seen.photo(raster.width, ROWS));
         for y in 0..ROWS {
             let address = raster.address + (y * PITCH) as u64;
             match &photo {
