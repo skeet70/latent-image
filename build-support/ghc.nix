@@ -2,7 +2,7 @@
 let
   pkgs = import ./nixpkgs.nix { config = {}; overlays = []; };
 in
-pkgs.haskellPackages.ghcWithPackages (packages: [
+pkgs.haskell.packages.ghc9103.ghcWithPackages (packages: [
   packages.aeson
   packages.attoparsec
   packages.cryptohash-sha256
