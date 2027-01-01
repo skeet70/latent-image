@@ -2,11 +2,11 @@ module Main where
 
 import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (unless)
-import FujiAF.Big45Stock (EpochSeconds(..), Mode(..), productionPaths, runStock)
+import FujiAF.Big45Stock (EpochSeconds(..), Mode(..), Notice(..), OperatorCommand(..), productionPaths, runStock)
 import System.Directory (canonicalizePath)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
-import System.IO (hPutStrLn, stderr)
+import System.IO (hFlush, hPutStrLn, stderr)
 import Text.Read (readMaybe)
 
 usage :: String
@@ -44,4 +44,29 @@ execute root offline mode result = do
   validatorRoot <- canonicalizePath "/var/home/murph/Code/latent-image"
   unless (actualRoot == validatorRoot) $
     hPutStrLn stderr "big45-stock: inherited validators require the main checkout" >> exitFailure
-  runStock (productionPaths root offline result) mode
+  hPutStrLn stderr "Owner: enforce the packet's emergency cuts and the ON + 12-minute hard limit even if this terminal stalls. Never reattach without SITTING_CLOSED and a new go."
+  hPutStrLn stderr "Commands: finish (after normal checks and observations), freeze (screen/key failure with grant open), abort, cut-done (only after physically cutting power)."
+  hFlush stderr
+  runStock (productionPaths actualRoot offline result) mode readOperator showNotice
+
+readOperator :: IO OperatorCommand
+readOperator = do
+  command <- getLine
+  case command of
+    "finish" -> pure Finish
+    "freeze" -> pure Freeze
+    "abort" -> pure Abort
+    "cut-done" -> pure CutReported
+    _ -> hPutStrLn stderr "Unknown command; use finish, freeze, abort, or cut-done." >> readOperator
+
+showNotice :: Notice -> IO ()
+showNotice notice = do
+  hPutStrLn stderr $ case notice of
+    StockPassed -> "STOCK_CHECKS_PASSED: keep USB attached; continue only with the reviewed stock observations."
+    FreezeStarted -> "FREEZE_ATTEMPT: one pinned read-ram; do not wait past the cut deadline."
+    CutRequired reason -> "CUT SUPPLY NOW (do not use the switch). " ++ reason ++ ". Enter cut-done once power is cut, then unplug USB."
+    CutAcknowledged -> "OWNER_REPORTED_SUPPLY_CUT"
+    GroupGone -> "READER_GROUP_GONE"
+    AttachBlocked -> "ATTACH_BLOCKED: no new attachment; report this stop."
+    SittingClosed -> "SITTING_CLOSED: owner reported cut, USB clear, reader group gone. This is not a camera verdict or a go."
+  hFlush stderr

@@ -234,12 +234,24 @@ haskell_binary(
     ],
 )
 
+cc_library(
+    name = "big45-usb-events",
+    srcs = ["big45_usb_events.c"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 haskell_library(
     name = "big45-stock-core",
-    srcs = ["FujiAF/Big45Stock.hs"],
+    srcs = [
+        "FujiAF/Big45Guard.hs",
+        "FujiAF/Big45Stock.hs",
+        "FujiAF/Big45Usb.hs",
+    ],
     ghcopts = _GHCOPTS,
     src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        ":big45-usb-events",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -256,7 +268,7 @@ haskell_library(
 haskell_binary(
     name = "big45-stock",
     srcs = ["Big45StockMain.hs"],
-    ghcopts = _GHCOPTS,
+    ghcopts = _GHCOPTS + ["-threaded"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":big45-stock-core",
@@ -268,7 +280,7 @@ haskell_binary(
 haskell_test(
     name = "big45-stock-tests",
     srcs = ["Big45StockTest.hs"],
-    ghcopts = _GHCOPTS,
+    ghcopts = _GHCOPTS + ["-threaded"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":big45-stock-core",

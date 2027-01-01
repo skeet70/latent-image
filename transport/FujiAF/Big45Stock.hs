@@ -1,29 +1,30 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.Big45Stock
   ( Mode(..), EpochSeconds(..), StockPaths(..), Pin(..), ExpectedDigest(..)
-  , productionPaths, runStock
+  , productionPaths, runStock, module FujiAF.Big45Guard
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
 import Control.Monad (filterM, forM_, unless)
+import FujiAF.Big45Guard
+import FujiAF.Big45Usb (withRemovalWatch)
 import qualified Crypto.Hash.SHA256 as SHA
 import qualified Data.Aeson as Aeson
 import Data.Aeson ((.:))
 import qualified Data.ByteString as B
 import Data.Bits ((.&.))
 import Data.Char (isSpace)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
 import qualified Data.Text as T
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
 import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
-import System.Exit (ExitCode(..))
 import System.FilePath ((</>), isAbsolute)
-import System.IO (IOMode(..), hFlush, stdout, withBinaryFile, withFile)
+import System.IO (IOMode(..), hFlush, stdout, withBinaryFile)
 import System.Posix.Files (deviceID, fileID, fileMode, getFileStatus)
-import System.Posix.Types (DeviceID, FileID)
-import System.Process (CreateProcess(..), StdStream(..), createProcess, proc, waitForProcess)
+import System.Posix.Types (DeviceID, FileID, ProcessGroupID)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Text.Read (readMaybe)
@@ -45,6 +46,10 @@ data StockPaths = StockPaths
   , monotonicNanos :: IO Word64
   , resultDirectory :: FilePath
   , inputPins :: [Pin]
+  , withUsbWatch :: (IO () -> IO ()) -> IO ()
+  , groupReapWindow :: Nanoseconds
+  , ownerReportWindowStock :: Nanoseconds
+  , groupAttestation :: ProcessGroupID -> IO Bool
   }
 
 data PreInputs = PreInputs
@@ -62,8 +67,11 @@ data CameraAttachment = CameraAttachment FileID DeviceID UsbBus UsbDevice
   deriving (Eq, Show)
 
 productionPaths :: FilePath -> FilePath -> FilePath -> StockPaths
-productionPaths root offline result = StockPaths root offline "/sys/bus/usb/devices" "5-2" (20 * 1000000000) getMonotonicTimeNSec result pins
+productionPaths root offline result =
+  StockPaths root offline "/sys/bus/usb/devices" selectedPort (20 * 1000000000) getMonotonicTimeNSec result pins
+    (withRemovalWatch selectedPort) (Nanoseconds 5000000000) (Nanoseconds 30000000000) (const (pure True))
   where
+    selectedPort = "5-2"
     scratch = root </> "private-data/scratch"
     bundle = scratch </> "KD1Compose/inputs/kd1-acfd51da"
     settings = scratch </> "APP1Stage/inputs/app1b-stock-reads"
@@ -170,41 +178,34 @@ captureAttachment paths = do
   device <- UsbDevice <$> numeric "devnum"
   pure (CameraAttachment (fileID status) (deviceID status) bus device)
 
-waitForCamera :: StockPaths -> IO CameraAttachment
-waitForCamera paths = do
+waitForCamera :: Reader -> StockPaths -> IO CameraAttachment
+waitForCamera reader paths = do
   preattached <- serviceCameras paths
   require (null preattached) "BIG45 stock camera was attached before arming"
-  putStrLn "READY BIG45 stock read" >> hFlush stdout
+  requireReading reader
   start <- monotonicNanos paths
-  let beforeDeadline = do
-        now <- monotonicNanos paths
-        require (now - start < portWaitNanoseconds paths) "BIG45 stock no service port within 20 seconds"
-      loop = do
-        attached <- isCamera (usbTree paths </> usbPort paths)
-        beforeDeadline
-        if attached then do
-          identity <- captureAttachment paths
+  identity <- whileAdmitting reader (Nanoseconds (portWaitNanoseconds paths)) $ do
+    putStrLn "READY BIG45 stock read" >> hFlush stdout
+    let beforeDeadline = do
+          now <- monotonicNanos paths
+          require (now - start < portWaitNanoseconds paths) "BIG45 stock no service port within 20 seconds"
+        loop = do
+          requireReading reader
+          attached <- isCamera (usbTree paths </> usbPort paths)
           beforeDeadline
-          putStrLn "PORT_ATTACHED" >> hFlush stdout
-          pure identity
-        else threadDelay 50000 >> loop
-  loop
+          if attached then do
+            attachment <- captureAttachment paths
+            beforeDeadline
+            pure attachment
+          else threadDelay 50000 >> loop
+    loop
+  putStrLn "PORT_ATTACHED" >> hFlush stdout
+  pure identity
 
 requireAttachment :: StockPaths -> CameraAttachment -> IO ()
 requireAttachment paths admitted = do
   current <- captureAttachment paths
   require (current == admitted) "BIG45 stock service camera attachment changed"
-
-runLogged :: FilePath -> [String] -> FilePath -> IO ()
-runLogged executable args logPath = do
-  exists <- doesPathExist logPath
-  require (not exists) ("BIG45 stock output already exists: " ++ logPath)
-  withFile logPath WriteMode $ \handle -> do
-    (_, _, _, child) <- createProcess (proc executable args) { std_out = UseHandle handle, std_err = Inherit }
-    status <- waitForProcess child
-    case status of
-      ExitSuccess -> pure ()
-      ExitFailure code -> throwIO (userError ("BIG45 stock step failed (" ++ show code ++ "): " ++ executable))
 
 newtype ReceiptDigest = ReceiptDigest T.Text
   deriving (Eq, Show)
@@ -230,9 +231,44 @@ instance Aeson.FromJSON Restoration where
     <$> o .: "scope"
     <*> o .: "precheck_receipt_sha256"
 
-runStock :: StockPaths -> Mode -> IO ()
-runStock paths mode = do
-  ready <- checkInputs paths mode
+runStock :: StockPaths -> Mode -> IO OperatorCommand -> (Notice -> IO ()) -> IO ()
+runStock paths mode command notice = do
+  let EpochSeconds on = case mode of Pre epoch -> epoch; Post epoch _ _ -> epoch
+      camera = workspace paths </> "private-data/scratch/KD1Close/big3/read-tool/camera-61caa149"
+      freezePlan = workspace paths </> "private-data/scratch/KD1Compose/inputs/kd1-acfd51da/preread-plan.json"
+      output name = resultDirectory paths </> name
+  start <- getMonotonicTimeNSec
+  now <- getPOSIXTime
+  let remaining = max 0 (min 720 (fromInteger (on + 720) - now))
+      deadline = Nanoseconds (start + floor (remaining * 1000000000))
+      stillClear = do
+        selected <- doesPathExist (usbTree paths </> usbPort paths)
+        if selected then pure False else null <$> serviceCameras paths
+  admitted <- newIORef Nothing
+  let freeze reader = do
+        identity <- readIORef admitted >>= maybe (throwIO (userError "BIG45 freeze has no admitted attachment")) pure
+        requireAttachment paths identity
+        runGroup reader camera ["read-ram", freezePlan, output "freeze"] (output "freeze.log")
+        requireAttachment paths identity
+      normal reader = do
+        require (fromInteger on < now && remaining > 0) "BIG45 stock ON time is outside the 12-minute sitting"
+        ready <- checkInputs paths mode
+        identity <- waitForCamera reader paths
+        writeIORef admitted (Just identity)
+        runReads reader paths ready identity
+  runSitting Sitting
+    { quarantine = workspace paths </> "private-data/scratch/.big45-stock-5-2-quarantine"
+    , limits = Limits deadline (groupReapWindow paths) (ownerReportWindowStock paths)
+    , clock = Nanoseconds <$> getMonotonicTimeNSec
+    , operatorCommand = command
+    , report = notice
+    , withDetachWatch = withUsbWatch paths
+    , usbClear = stillClear
+    , attestGroupGone = groupAttestation paths
+    } normal freeze
+
+runReads :: Reader -> StockPaths -> ReadyMode -> CameraAttachment -> IO ()
+runReads reader paths ready admitted = do
   let scratch = workspace paths </> "private-data/scratch"
       bundle = scratch </> "KD1Compose/inputs/kd1-acfd51da"
       settings = scratch </> "APP1Stage/inputs/app1b-stock-reads"
@@ -244,12 +280,10 @@ runStock paths mode = do
       camera = big3 </> "read-tool/camera-61caa149"
       result = resultDirectory paths
       output name = result </> name
+      runLogged = runGroup reader
       script name path args = runLogged "bash" (path:args) (output name)
-  let EpochSeconds on = case ready of ReadyPre epoch -> epoch; ReadyPost epoch _ _ _ -> epoch
-  now <- floor <$> getPOSIXTime
-  require (on < now && now - on < 3600) "BIG45 stock ON time is outside the one-hour window"
-  admitted <- waitForCamera paths
-  let readRam name plan = do
+      EpochSeconds on = case ready of ReadyPre epoch -> epoch; ReadyPost epoch _ _ _ -> epoch
+      readRam name plan = do
         requireAttachment paths admitted
         runLogged camera ["read-ram", plan, output name] (output (name ++ ".log"))
         requireAttachment paths admitted
@@ -281,5 +315,5 @@ runStock paths mode = do
   readRam "tick" (big2 </> "tick-plan.json")
   end <- floor <$> getPOSIXTime
   script "tick.txt" (big2 </> "tick-check.sh") [output "tick", show on, show (end :: Integer)]
+  requireAttachment paths admitted
   readFile (output "tick.txt") >>= putStr
-  putStrLn "ALL BIG45 STOCK READS DONE"
