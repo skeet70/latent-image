@@ -244,8 +244,11 @@ fn a_failed_fat_publication_stops_the_mount_without_freeing_the_picture() {
         assert_eq!(save(&mut io, layout, name, &data, SECTOR), Err(SaveError::Write));
         let free = free_clusters(io.bytes, &layout).len();
         assert_eq!(initial_free - free, allocated);
+        let writes = io.writes;
         assert_eq!(PictureWriter::new().check(&mut io, CARD, &layout, FOLDER, next), Err(SaveError::Stopped));
+        assert_eq!(io.writes, writes);
         assert_eq!(save(&mut io, layout, next, &data, SECTOR), Err(SaveError::Stopped));
+        assert_eq!(io.writes, writes);
         assert_eq!(free_clusters(io.bytes, &layout).len(), free);
         assert!(found(&card, layout, next).is_none());
         assert_eq!(

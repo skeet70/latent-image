@@ -285,7 +285,7 @@ fn stopped_mount_allows_page_reads_but_refuses_writes_and_pattern_tests() {
     let pages = Pages { first: Sectors(0xfe), count: Sectors(2), buffer: 0xd00000 };
     assert_eq!(port.events, [Event::Transfer(Direction::Read, DEVICE, pages), Event::Complete(CALLBACK_WORD, 0, None)]);
 
-    let mut port = Fake::new().with(0, CALLBACK_WORD).with(4, 1);
+    let mut port = Fake::new().with(0, CALLBACK_WORD).with(8, 1);
     port.writes_stopped = true;
     assert_eq!(pattern_test(&mut port), translated(40));
     assert_eq!(port.events, [Event::Complete(CALLBACK_WORD, translated(40), None)]);
