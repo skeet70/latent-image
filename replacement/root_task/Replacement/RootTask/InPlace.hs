@@ -83,7 +83,7 @@ module Replacement.RootTask.InPlace
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)

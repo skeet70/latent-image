@@ -12,7 +12,7 @@ import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
 import Data.List (find, intercalate, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
-import qualified Data.M.Strict as M
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
