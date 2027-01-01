@@ -1858,6 +1858,14 @@ Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26
 
 <!-- /evidence-record E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150 -->
 
+<!-- evidence-record E-XM1-ROOT-BOUNDARY-TIMED-NATIVE-SD-150 -->
+
+E-XM1-ROOT-BOUNDARY-TIMED-NATIVE-SD-150: A separate timed Root104 image cold-boots through the stock-first native SD route and the exact 11-window read decodes registration status 0 and token 30001, later mode result 1, later task handback and cleanup request. The observed core0 kernel ticks at mode, task submission, registration and cleanup entry are 0, 0, 0 and 0. Its 28 effective task submissions match the unchanged-Root parent; the pinned FujiMod model observes the retained callback, unchanged modeled media and 0 high-energy writes at selected store hooks.
+
+Scope: Official X-M1 1.50 stock DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact timed FFBOOT 13da9f2bd8459692d5920acc3ed41b84156d83b9b94395735d7c38afbdc27f6d against unchanged-Root parent cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a, a 1024-byte owned bank and a 128-byte RTB2 receipt. The native Root diagnostic selector pins the 11-window plan SHA-256 5cd71946d6d45a9dfa72c79e98fa868eea5c6a7de54c121ec66c8aab646da012; wrong-address and missing-window plans refuse before guest execution while the legacy installer route remains available. Eight linked ARM cases cover calls before selection, refusal, alternate mode, in-flight calls and cleanup states.
+
+<!-- /evidence-record E-XM1-ROOT-BOUNDARY-TIMED-NATIVE-SD-150 -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.

@@ -57,7 +57,7 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data NativeRoute = InstallerComparison | ApplicationStartup | Task60Publications | FrozenC1
+data NativeRoute = InstallerComparison | RootBoundaryDiagnostic | ApplicationStartup | Task60Publications | FrozenC1
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -74,11 +74,11 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-application-gate GATE | --native-task60-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-root-boundary-gate GATE | --native-application-gate GATE | --native-task60-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
-  , "Native gates require stop:attached and no composed image or extra actions. The installer comparison needs 11 windows."
-  , "Application startup, Task60 publications and C1 require their exact five-, 13- and 22-window plans."
+  , "Native gates require stop:attached and no composed image or extra actions. Installer comparison accepts 11 or the pinned 18-window plan."
+  , "Root boundary, application startup, Task60 publications and C1 require their exact 11-, five-, 13- and 22-window plans."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -99,6 +99,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--firmware" : v : rest) = go o { optFirmware = Just v } rest
     go o@Options { optSdBoot = Nothing } ("--sd-ram-image" : v : rest) = go o { optSdBoot = Just (SwappedImage v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate InstallerComparison v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-root-boundary-gate" : v : rest) = go o { optSdBoot = Just (NativeGate RootBoundaryDiagnostic v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-application-gate" : v : rest) = go o { optSdBoot = Just (NativeGate ApplicationStartup v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-task60-gate" : v : rest) = go o { optSdBoot = Just (NativeGate Task60Publications v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-c1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FrozenC1 v) } rest
@@ -170,6 +171,7 @@ run options = do
         "native SD gate requires only stop:attached, with no composed image or additional observation requests"
       let (flag, description) = case role of
             InstallerComparison -> ("--native-sd-gate", "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
+            RootBoundaryDiagnostic -> ("--native-sd-gate", "emulated X-M1 1.50 native SD startup with one timed Root boundary read")
             ApplicationStartup -> ("--native-sd-gate", "emulated X-M1 1.50 native SD startup with one Root and application receipt read")
             Task60Publications -> ("--native-sd-gate", "emulated X-M1 1.50 native SD startup with one Task60 publication read")
             FrozenC1 -> ("--native-c1-gate", "emulated X-M1 1.50 frozen C1 native SD startup with one bounded endpoint read")
@@ -199,6 +201,9 @@ run options = do
         then pure ()
         else requirePlan 18 "97938a6d2037fe08cd1b0b9823ec21160d410fe00527b421c8217d8eb9f9122e"
           "native SD gate requires an 11-window plan or the pinned 18-window diagnostic plan"
+    Just (NativeGate RootBoundaryDiagnostic _) ->
+      requirePlan 11 "5cd71946d6d45a9dfa72c79e98fa868eea5c6a7de54c121ec66c8aab646da012"
+        "native Root boundary gate requires the exact pinned eleven-window plan"
     Just (NativeGate ApplicationStartup _) ->
       requirePlan 5 "97969770f7ce0a4ba0f0481479fa53f5b1614837041e2353942f3d1cbf9cb1b1"
         "native application gate requires the exact reviewed five-window plan"
