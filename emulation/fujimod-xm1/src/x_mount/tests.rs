@@ -3,7 +3,10 @@ use crate::machine::TICKS_PER_MS;
 use fujimod_emulator_devices::exr2::gpio::{self, Gpio};
 use fujimod_emulator_devices::exr2::irq::{Arbitration, InterruptController, Options as ControllerOptions, Wiring};
 use fujimod_emulator_devices::test_host::{TestHost, read, write};
-use fujimod_emulator_imaging::scene::StatisticsSpan;
+use fujimod_emulator_imaging::analysis::ImageLayout;
+use fujimod_emulator_imaging::scene::optics::Position;
+use fujimod_emulator_imaging::scene::{Frame, FramePixels, ImageFrames, SensorFrames, SensorFramesHandle};
+use std::sync::{Arc, Mutex};
 
 const PINS: u64 = 0xfff8_9000;
 const CONTROLLER: u64 = 0xfffb_3000;
@@ -25,10 +28,15 @@ impl Device for Words {
     fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> { self.0 = saved.decode("words")?; Ok(()) }
 }
 
-fn data() -> Vec<u8> { (0..2 * 0x80 + 5 * 0x800).map(|index: usize| (index * 7 + index / 256) as u8).collect() }
+const PROFILE_PAGES: u16 = 48;
+fn data() -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..2 * 0x80 + usize::from(PROFILE_PAGES) * 0x800).map(|index: usize| (index * 7 + index / 256) as u8).collect();
+    for (word, number) in bytes[0x100 + 0x530..].chunks_exact_mut(2).zip([255].into_iter().chain((70..=800).step_by(10))) { word.copy_from_slice(&u16::to_le_bytes(number)); }
+    bytes
+}
 
 /// A camera's registers around the lens, driven as stock drives them.
-struct Camera { graph: DeviceGraph, lens: usize, gpio: usize, controller: usize, statistics: StatisticsFrames, host: TestHost, sequence: u32 }
+struct Camera { graph: DeviceGraph, lens: usize, gpio: usize, controller: usize, sensor: SensorFramesHandle, seen: Option<Seen>, host: TestHost, sequence: u32 }
 
 impl Camera {
     fn new(change: impl FnOnce(&mut Value)) -> Self {
@@ -46,10 +54,13 @@ impl Camera {
         let mut nodes = BTreeMap::from([("irq0", controller), ("gpio", gpio), (PORT_NODE, port)].map(|(name, id)| (name.to_owned(), id)));
         let mut options = json!({"data": {"path": "synthetic", "sha256": ""}, "values": {"32": 0x301}, "travel": [-72, 435], "top_speed": 11400, "attached": true});
         change(&mut options);
-        let statistics = StatisticsFrames::new(vec![StatisticsSpan { destination: 2, offset: 0, bytes: vec![9; 16] }]).unwrap();
-        let board = Board { pads, interrupts: inputs, statistics: Some(StatisticsFrames(statistics.0.clone())) };
-        install_with(&mut graph, &mut nodes, serde_json::from_value(options).unwrap(), data(), board).unwrap();
-        let mut camera = Self { graph, lens: nodes[NAME], gpio, controller, statistics, host: TestHost::new(), sequence: 0 };
+        let options: Options = serde_json::from_value(options).unwrap();
+        let sensor = Arc::new(Mutex::new(SensorFrames::new(Frame::new(5120, 24, FramePixels::Raw16(vec![0; 5120 * 24])).unwrap())));
+        let seen = options.picture.map(|picture| Seen::new(picture, Position::default()));
+        let live = ImageFrames::new(ImageLayout { width: 2496, height: 24, stride: 4992 }).unwrap();
+        let picture = seen.clone().map(|seen| PictureOutput::new(seen, &live, sensor.clone()).unwrap());
+        install_with(&mut graph, &mut nodes, options, data(), Board { pads, interrupts: inputs, picture }).unwrap();
+        let mut camera = Self { graph, lens: nodes[NAME], gpio, controller, sensor, seen, host: TestHost::new(), sequence: 0 };
         for (offset, value) in [(0, 0x40), (4, 8), (8, 0x0909_0000), (0x10, 1), (0x14, 1), (0x20, 0x400)] { camera.store(PORT + offset, value); }
         // Rising and falling edges of the attention line, then a high level of the detection line.
         for (offset, value) in [(0x100, 1 << 15), (0x140, 3 << 30), (0x180, 1 << 24), (0x80, 1 << 15 | 1 << 12)] { camera.store(CONTROLLER + offset, value); }
@@ -156,7 +167,7 @@ fn a_supplied_lens_pulls_the_attention_line_once_and_answers_with_running_number
     camera.wait(200 * TICKS_PER_MS);
     assert_eq!((camera.attention(), camera.edges()), (true, 2));
     for _ in 0..9 { assert_eq!(camera.ask(0x20, 0), 0x301); }
-    assert_eq!(camera.ask(0xc0, 0), 5);
+    assert_eq!(camera.ask(0xc0, 0), PROFILE_PAGES);
 }
 
 #[test]
@@ -164,15 +175,15 @@ fn pages_come_with_the_number_asked_before_and_their_sum() {
     let mut camera = Camera::new(|_| ()).started();
     camera.ask(0xc0, 0);
     let mut pages = Vec::new();
-    for next in [1u16, 2, 3, 4, 0xffff, 0xff00] {
+    for next in (1..PROFILE_PAGES).chain([0xffff, 0xff00]) {
         let mut frame = vec![0; 0x803];
         frame[..2].copy_from_slice(&next.to_be_bytes());
         let page = camera.exchange(&frame);
         assert_eq!(page[..0x802].iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)), page[0x802]);
         pages.push(page);
     }
-    assert_eq!(pages.iter().map(|page| u16::from_be_bytes([page[0], page[1]])).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 0xffff]);
-    let profile: Vec<u8> = pages[..5].iter().flat_map(|page| page[2..0x802].to_vec()).collect();
+    assert_eq!(pages.iter().map(|page| u16::from_be_bytes([page[0], page[1]])).collect::<Vec<_>>(), (0..PROFILE_PAGES).chain([0xffff]).collect::<Vec<_>>());
+    let profile: Vec<u8> = pages[..PROFILE_PAGES.into()].iter().flat_map(|page| page[2..0x802].to_vec()).collect();
     assert!(profile == data()[0x100..]);
     camera.ask(0x15, 0);
     let answer = camera.exchange(&[&[0, 0], &[7; 0x80][..], &[0x80]].concat());
@@ -263,31 +274,64 @@ fn a_movement_without_an_end_keeps_the_line_down_while_the_lens_answers() {
 }
 
 #[test]
-fn an_aperture_order_ends_on_every_lens_and_moves_an_electronic_one() {
-    for (kind, stop) in [("electronic-aperture", 0x2500), ("fixed-aperture", 0)] {
-        let mut camera = Camera::new(|options| options["kind"] = json!(kind)).started();
-        for (id, value) in [(0xa0, 0x8004), (0x61, 0), (0x62, 0x25 << 6)] { camera.ask(id, value); }
-        assert_eq!((camera.attention(), camera.ask(0x20, 0)), (false, 0x4301), "{kind}");
+fn an_aperture_order_ends_on_every_lens_and_moves_one_with_stops() {
+    for (stops, order, reported) in [(json!([450, 500, 560]), 2, 0x200), (json!([450, 500, 560]), 31 + 1, 0x100), (Value::Null, 2, 0)] {
+        let mut camera = Camera::new(|options| options["stops"] = stops.clone()).started();
+        for (id, value) in [(0xa0, 0x8004), (0x61, 0), (0x62, 0x6000 | order << 6)] { camera.ask(id, value); }
+        assert_eq!((camera.attention(), camera.ask(0x20, 0)), (false, 0x4301), "{stops}");
         camera.wait(100 * TICKS_PER_MS);
-        assert_eq!((camera.attention(), camera.ask(0x22, 1), camera.ask(0x20, 0)), (true, stop, 0x301), "{kind}");
+        assert_eq!((camera.attention(), camera.ask(0x22, 1), camera.ask(0x20, 0)), (true, reported, 0x301), "{stops}");
     }
 }
 
 #[test]
-fn the_declared_contrast_is_highest_at_its_place_and_leaves_the_brightness_alone() {
-    let mut camera = Camera::new(|options| options["contrast"] = json!({"peak": 200, "half_at": 40, "height": 100_000, "floor": 500})).started();
+fn a_turned_zoom_ring_shows_in_the_status_until_the_camera_asks() {
+    let mut camera = Camera::new(|options| options["focal_lengths"] = json!([280, 350, 500])).started();
+    assert_eq!((camera.ask(0x20, 0), camera.ask(0x24, 1)), (0x301, 0));
+    camera.change(Change::Zoom(Zoom(2)));
+    assert_eq!((camera.ask(0x20, 0), camera.ask(0x24, 1), camera.ask(0x20, 0)), (0x321, 0x200, 0x301));
+}
+
+#[test]
+fn stops_stand_in_the_profile_where_stock_reads_them() {
+    let stops = |numbers: &[u16]| numbers.iter().map(|number| serde_json::from_value(json!(number)).unwrap()).collect::<Vec<FNumber>>();
+    let mut lens = LensData::parse(data()).unwrap();
+    lens.set_stops(&stops(&[450, 560, 800])).unwrap();
+    let pages = lens.profile_pages();
+    let byte = |lens: &LensData, key: usize| {
+        let (page, offset) = if key < 0x3e_2000 { (usize::from(pages) - 4 + (key - 0x3e_0000) / 0x800, key % 0x800) } else { ((key - 0x3e_2000) / 0x800, key % 0x800) };
+        lens.page(wire::Page::Profile, wire::PageHeader(page as u16))[offset]
+    };
+    let half = |lens: &LensData, key: usize| u16::from_le_bytes([byte(lens, key), byte(lens, key + 1)]);
+    assert_eq!([0x3e_0f82, 0x3e_22c8, 0x3e_232d].map(|key| byte(&lens, key)), [3, 0, 2]);
+    assert_eq!([0, 1, 2].map(|stop| half(&lens, 0x3f_2400 + 2 * stop)), [4333, 5000, 6000]);
+    assert_eq!([0, 1, 2].map(|stop| half(&lens, 0x3e_2530 + 2 * usize::from(byte(&lens, 0x3f_4600 + stop)))), [450, 560, 800]);
+    assert!(lens.set_stops(&stops(&[451])).is_err() && lens.set_stops(&[]).is_err());
+    let infinity = half(&lens, 0x3e_0317);
+    lens.set_focal_lengths(&serde_json::from_value::<Vec<FocalLength>>(json!([280, 500])).unwrap()).unwrap();
+    assert_eq!((byte(&lens, 0x3e_0f80), byte(&lens, 0x3e_0002), lens.page(wire::Page::Description, wire::PageHeader(0))[10]), (2, b'Z', b'Z'));
+    assert_eq!([0x3e_2134, 0x3e_21fd].map(|key| [half(&lens, key), half(&lens, key + 2)]), [[280, 500], [420, 750]]);
+    assert_eq!((half(&lens, 0x3e_0317 + 2), byte(&lens, 0x3e_232d + 1), half(&lens, 0x3f_2400 + 62 + 4)), (infinity, 2, 6000));
+}
+
+#[test]
+fn samples_and_photo_are_sharp_at_the_declared_place_and_lose_alike_on_both_sides() {
+    let mut camera = Camera::new(|options| options["picture"] = json!({"sharp_at": 200, "steps_per_pixel": 8})).started();
+    let steepest = |levels: Vec<i32>| levels.windows(2).map(|pair| (pair[1] - pair[0]).abs()).max().unwrap();
     let mut seen = |target: i16| {
         camera.drive(target, 0x7fff);
         camera.wait(200 * TICKS_PER_MS);
-        let frame = camera.statistics.0.lock().unwrap();
-        let bank = |destination| frame.spans.iter().find(|span| span.destination == destination).unwrap().bytes.clone();
-        assert_eq!(bank(2), [9; 16]);
-        assert_eq!(bank(0).len(), 0x800);
-        u32::from_le_bytes(bank(0)[..4].try_into().unwrap())
+        let mut row = vec![0; 2 * 4992];
+        camera.seen.as_ref().unwrap().photo(4992, 3264).row(1000, &mut row);
+        let photo = steepest(row.chunks_exact(4).flat_map(|pixels| [pixels[0].into(), pixels[1].into()]).collect());
+        let frame = camera.sensor.lock().unwrap().current.clone();
+        let FramePixels::Raw16(samples) = &frame.pixels else { panic!("the sensor has no samples") };
+        (photo, steepest(samples[..5120].iter().map(|sample| (sample >> 4).into()).collect()))
     };
-    let values = [0, 120, 160, 200, 240, 400].map(|target| seen(target));
-    assert_eq!((values[2], values[3], values[4]), (50_500, 100_500, 50_500));
-    assert!(values[0] < values[1] && values[1] < values[2] && values[5] < values[4], "{values:?}");
+    let [far, near, sharp, beyond] = [40, 120, 200, 280].map(|target| seen(target));
+    assert_eq!(sharp, (128, 128));
+    assert_eq!(near, beyond);
+    assert!(far.0 < near.0 && near.0 < sharp.0 && far.1 < near.1 && near.1 < sharp.1, "{far:?} {near:?}");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use super::wire::{CommandId, PAGE_TAKEN, Page, PageHeader, RESET, RESET_ANSWER, Sequence, Word};
-use super::{Fault, Kind, LensData, Model, TICKS_PER_SECOND};
+use super::profile::{LensData, MOST_STOPS};
+use super::{Fault, Model, TICKS_PER_SECOND};
 use crate::machine::TICKS_PER_MS;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -19,6 +20,8 @@ const APERTURE: u64 = 20 * TICKS_PER_MS;
 const FIXED_APERTURE: u64 = 5 * TICKS_PER_MS;
 const FULL_SPEED: u16 = 0x7fff;
 const MOVES: u16 = 1 << 14;
+/// Stock asks for the focal length when this bit of the status changes. That a lens clears it at the answer is declared.
+const ZOOMED: u16 = 1 << 5;
 const NOTED: usize = 20_000;
 
 /// A focus place in the lens's own steps.
@@ -26,10 +29,15 @@ const NOTED: usize = 20_000;
 #[serde(transparent)]
 pub(crate) struct Place(pub(crate) i16);
 
-/// An aperture in the code of the camera's order, 64 values.
+/// A stop by its number in the profile, the widest first.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(crate) struct Stop(u8);
+
+/// A focal length by its number in the profile, the shortest first.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Zoom(pub(crate) u8);
 
 /// The group whose movement the attention line shows.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -102,6 +110,8 @@ pub(crate) struct Lens {
     supply: Supply,
     place: Place,
     stop: Stop,
+    zoom: Zoom,
+    zoomed: bool,
     speed: u16,
     shows: Option<Group>,
     moving: Vec<Movement>,
@@ -115,7 +125,7 @@ pub(crate) struct Lens {
 
 impl Lens {
     pub(crate) fn new(fault: Option<Fault>) -> Self {
-        Self { fault, supply: Supply::Off, place: Place(0), stop: Stop::default(), speed: FULL_SPEED, shows: None, moving: Vec::new(), replies: VecDeque::new(),
+        Self { fault, supply: Supply::Off, place: Place(0), stop: Stop::default(), zoom: Zoom::default(), zoomed: false, speed: FULL_SPEED, shows: None, moving: Vec::new(), replies: VecDeque::new(),
             acknowledged: Sequence::default(), round: Round::default(), page: Page::Description, header_before: PageHeader::FIRST, record: Record::default() }
     }
 
@@ -124,9 +134,16 @@ impl Lens {
         self.moving.iter().find(|movement| movement.group != Group::Aperture).map_or(self.place, |movement| movement.place(now))
     }
 
+    pub(crate) fn drives(&self) -> bool { self.moving.iter().any(|movement| movement.group != Group::Aperture && movement.due.is_some()) }
+
     pub(crate) fn fail(&mut self, fault: Fault) {
         self.fault = Some(fault);
         if fault == Fault::MovementNeverEnds { for movement in &mut self.moving { movement.due = None; } }
+    }
+
+    pub(crate) fn turn_zoom(&mut self, to: Zoom) {
+        self.zoomed |= self.zoom != to;
+        self.zoom = to;
     }
 
     pub(crate) fn supplied(&self) -> bool { matches!(self.supply, Supply::On { .. }) }
@@ -136,7 +153,7 @@ impl Lens {
         if on == self.supplied() { return; }
         let place = self.place(now);
         let fresh = Self::new(self.fault);
-        *self = Self { place, stop: self.stop, record: std::mem::take(&mut self.record), supply: if on { Supply::On { since: now } } else { Supply::Off }, ..fresh };
+        *self = Self { place, stop: self.stop, zoom: self.zoom, record: std::mem::take(&mut self.record), supply: if on { Supply::On { since: now } } else { Supply::Off }, ..fresh };
     }
 
     pub(crate) fn advance(&mut self, now: u64) {
@@ -220,12 +237,12 @@ impl Lens {
                 self.begin(now, Group::Focus, to, time);
             }
             CommandId::STOP => {
-                let time = match model.kind {
-                    Kind::FixedAperture => FIXED_APERTURE,
-                    Kind::ElectronicAperture => {
-                        self.stop = Stop((value >> 6 & 0x3f) as u8);
-                        APERTURE
-                    }
+                let time = if model.sets_aperture {
+                    let ordered = (value >> 6 & 0x3f) as u8;
+                    self.stop = Stop(ordered.checked_sub(MOST_STOPS).unwrap_or(ordered));
+                    APERTURE
+                } else {
+                    FIXED_APERTURE
                 };
                 self.begin(now, Group::Aperture, self.place(now), time);
             }
@@ -234,6 +251,7 @@ impl Lens {
             _ => {}
         }
         let answer = self.value(now, id, model);
+        if id == CommandId::FOCAL_LENGTH { self.zoomed = false; }
         if self.record.commands.len() < NOTED { self.record.commands.push(Command { tick: now, id, value, answer }); } else { self.record.commands_not_noted += 1; }
         Word::reply(id, answer)
     }
@@ -241,9 +259,11 @@ impl Lens {
     fn value(&self, now: u64, id: CommandId, model: &Model) -> u16 {
         let given = model.values.get(&id).copied().unwrap_or(0);
         match id {
-            CommandId::STATUS => given | if self.moving.is_empty() { 0 } else { MOVES },
+            CommandId::STATUS => given | if self.moving.is_empty() { 0 } else { MOVES } | if self.zoomed { ZOOMED } else { 0 },
+            // The lower byte is the way to the next focal length.
+            CommandId::FOCAL_LENGTH if model.zooms > 1 => u16::from(self.zoom.0) << 8,
             CommandId::PLACE => self.place(now).0 as u16,
-            CommandId::APERTURE if model.kind == Kind::ElectronicAperture => u16::from(self.stop.0) << 8,
+            CommandId::APERTURE if model.sets_aperture => u16::from(self.stop.0) << 8,
             CommandId::PROFILE => model.data.profile_pages(),
             _ => given,
         }
