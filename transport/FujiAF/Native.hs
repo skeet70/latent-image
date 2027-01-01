@@ -1,12 +1,14 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
-module FujiAF.Native (nativeApi, nativeApiWith, NativeCalls(..)) where
+module FujiAF.Native (nativeApi, admittedNativeApi, parseAdmittedUsb, AdmittedUsb, nativeApiWith, NativeCalls(..)) where
 
 import Control.Concurrent (forkIO, rtsSupportsBoundThreads)
 import Control.Concurrent.MVar
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, unless, when)
+import Data.Char (isDigit)
 import Foreign
 import Foreign.C
+import Text.Read (readMaybe)
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
 import System.Timeout (timeout)
@@ -15,6 +17,7 @@ import qualified FujiAF.Broker as P
 
 foreign import ccall safe "fuji_usb_load" loadUSB :: IO CInt
 foreign import ccall safe "fuji_usb_init" initUSB :: IO CInt
+foreign import ccall safe "fuji_usb_bind_admitted" bindAdmittedUSB :: CULLong -> CULLong -> CUInt -> CUInt -> IO CInt
 foreign import ccall safe "fuji_usb_list" listUSB :: IO CInt
 foreign import ccall unsafe "fuji_usb_path" pathUSB :: CInt -> IO CString
 foreign import ccall unsafe "fuji_usb_field" fieldUSB :: CInt -> CInt -> IO CInt
@@ -25,6 +28,26 @@ foreign import ccall safe "fuji_usb_release" releaseUSB :: IO CInt
 foreign import ccall safe "fuji_usb_close" closeUSB :: IO CInt
 foreign import ccall safe "fuji_usb_exit" exitUSB :: IO CInt
 foreign import ccall safe "fuji_usb_trace" traceUSB :: Ptr Word8 -> CInt -> IO CInt
+
+data AdmittedUsb = AdmittedUsb CULLong CULLong CUInt CUInt
+
+parseAdmittedUsb :: String -> String -> String -> String -> Maybe AdmittedUsb
+parseAdmittedUsb device inode bus address = do
+  sysfsDevice <- decimal device
+  sysfsInode <- decimal inode
+  usbBus <- decimal bus
+  usbAddress <- decimal address
+  if sysfsDevice > 0 && sysfsDevice <= toInteger (maxBound :: CULLong)
+    && sysfsInode > 0 && sysfsInode <= toInteger (maxBound :: CULLong)
+    && usbBus >= 1 && usbBus <= 255
+    && usbAddress >= 1 && usbAddress <= 127
+    then Just (AdmittedUsb (fromInteger sysfsDevice) (fromInteger sysfsInode)
+      (fromInteger usbBus) (fromInteger usbAddress))
+    else Nothing
+  where
+    decimal digits
+      | not (null digits) && length digits <= 20 && all isDigit digits = readMaybe digits
+      | otherwise = Nothing
 
 -- The transport/usb provider's entry points this module marshals through.
 data NativeCalls = NativeCalls
@@ -72,6 +95,13 @@ nativeApi = api { usbInit = \ms -> do
     unless rtsSupportsBoundThreads (P.reject "the native provider needs the threaded RTS; no provider call made")
     usbInit api ms }
   where api = nativeApiWith (NativeCalls loadUSB initUSB listUSB pathUSB fieldUSB openUSB claimUSB transferUSB releaseUSB closeUSB exitUSB traceUSB)
+
+admittedNativeApi :: AdmittedUsb -> UsbApi
+admittedNativeApi (AdmittedUsb device inode bus address) = nativeApi
+  { usbInit = \ms -> do
+      usbInit nativeApi ms
+      within ms (status "bind admitted USB" (bindAdmittedUSB device inode bus address))
+  }
 
 nativeApiWith :: NativeCalls -> UsbApi
 nativeApiWith calls = UsbApi

@@ -1,29 +1,30 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.Big45Stock
-  ( Mode(..), EpochSeconds(..), StockPaths(..), Pin(..), ExpectedDigest(..)
+  ( Mode(..), EpochSeconds(..), StockPaths(..), Pin(..), ExpectedDigest(..), ReaderExecutable(..)
   , productionPaths, runStock, module FujiAF.Big45Guard
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (throwIO)
+import Control.Exception (onException, throwIO, tryJust)
 import Control.Monad (filterM, forM_, unless)
 import FujiAF.Big45Guard
-import FujiAF.Big45Usb (withRemovalWatch)
+import FujiAF.Big45Usb (bootNanoseconds, withRemovalWatch)
 import qualified Crypto.Hash.SHA256 as SHA
 import qualified Data.Aeson as Aeson
 import Data.Aeson ((.:))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Data.Bits ((.&.))
 import Data.Char (isSpace)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
 import qualified Data.Text as T
-import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
-import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>), isAbsolute)
 import System.IO (IOMode(..), hFlush, stdout, withBinaryFile)
-import System.Posix.Files (deviceID, fileID, fileMode, getFileStatus)
+import System.IO.Error (isDoesNotExistError)
+import System.Posix.Files (deviceID, fileID, fileMode, getFileStatus, getSymbolicLinkStatus)
 import System.Posix.Types (DeviceID, FileID, ProcessGroupID)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -32,6 +33,8 @@ import Text.Read (readMaybe)
 newtype EpochSeconds = EpochSeconds Integer
   deriving (Eq, Show)
 newtype ExpectedDigest = ExpectedDigest String
+  deriving (Eq, Show)
+newtype ReaderExecutable = ReaderExecutable FilePath
   deriving (Eq, Show)
 data Mode = Pre EpochSeconds | Post EpochSeconds FilePath (Maybe FilePath)
   deriving (Eq, Show)
@@ -50,6 +53,8 @@ data StockPaths = StockPaths
   , groupReapWindow :: Nanoseconds
   , ownerReportWindowStock :: Nanoseconds
   , groupAttestation :: ProcessGroupID -> IO Bool
+  , verifyReaderBinding :: IO ()
+  , readerExecutable :: ReaderExecutable
   }
 
 data PreInputs = PreInputs
@@ -66,10 +71,25 @@ newtype UsbDevice = UsbDevice Integer deriving (Eq, Show)
 data CameraAttachment = CameraAttachment FileID DeviceID UsbBus UsbDevice
   deriving (Eq, Show)
 
+data AttachmentEvidence = AttachmentStable | CameraReadPending | AttachmentUncertain
+  deriving (Eq)
+
+boundReaderPath :: FilePath
+boundReaderPath = "/nix/store/ws8m5i3ig4lvqdz9zhzk4xinq4bxvlpw-camera-bound"
+
+attachmentArguments :: CameraAttachment -> [String]
+attachmentArguments (CameraAttachment inode device (UsbBus bus) (UsbDevice address)) =
+  [show (toInteger device), show (toInteger inode), show bus, show address]
+
 productionPaths :: FilePath -> FilePath -> FilePath -> StockPaths
 productionPaths root offline result =
-  StockPaths root offline "/sys/bus/usb/devices" selectedPort (20 * 1000000000) getMonotonicTimeNSec result pins
+  StockPaths root offline "/sys/bus/usb/devices" selectedPort (20 * 1000000000) bootNanoseconds result pins
     (withRemovalWatch selectedPort) (Nanoseconds 5000000000) (Nanoseconds 30000000000) (const (pure True))
+    (do
+      actual <- sha256File boundReaderPath
+      require (ExpectedDigest actual == boundReaderDigest) "BIG45 bound reader digest differs from the reviewed host input"
+      throwIO (userError "BIG45 held: Linux usbdev_open can autoresume a replacement before opened-FD identity proof"))
+    (ReaderExecutable boundReaderPath)
   where
     selectedPort = "5-2"
     scratch = root </> "private-data/scratch"
@@ -78,9 +98,10 @@ productionPaths root offline result =
     big1 = scratch </> "KD1Close/big1"
     big2 = scratch </> "KD1Close/big2"
     big3 = scratch </> "KD1Close/big3"
+    boundReaderDigest = ExpectedDigest "22b33a3acac4a90bc47df23e50af6c496ed3f9e1c962d7574079da950af84cc3"
     pins =
       [ Pin offline (ExpectedDigest "346cddeaae7c7a53185a8548f4b841af236688a432fcb7a5329260eca63dc3ab")
-      , Pin (big3 </> "read-tool/camera-61caa149") (ExpectedDigest "61caa14964ff010c094a5e3ff0fdddd3f1b41818501797bf5886a2de7c3fa1b5")
+      , Pin boundReaderPath boundReaderDigest
       , Pin (scratch </> "BodyBPump/inputs/task1-g1-plan.json") (ExpectedDigest "920ca56df8c7467554f7a4ea63eac2139412f622d3083095fa68f3d5b562da07")
       , Pin (scratch </> "BodyBPump/inputs/task1-stock-manifest.tsv") (ExpectedDigest "570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716")
       , Pin (bundle </> "preread-plan.json") (ExpectedDigest "2b7ccceedb0acf3094de97d47fa5e217d6adfa24b1a61bfa1b5fc5d95b26af29")
@@ -112,9 +133,6 @@ require condition message = unless condition (throwIO (userError message))
 
 checkInputs :: StockPaths -> Mode -> IO ReadyMode
 checkInputs paths mode = do
-  require (all isAbsolute [workspace paths, offlineChecker paths, resultDirectory paths, usbTree paths]) "BIG45 stock paths must be absolute"
-  present <- doesDirectoryExist (resultDirectory paths)
-  require present "BIG45 stock result directory does not exist"
   forM_ (inputPins paths) $ \(Pin path expected) -> do
     actual <- sha256File path
     require (ExpectedDigest actual == expected) ("BIG45 stock input digest mismatch: " ++ path)
@@ -148,15 +166,17 @@ checkInputs paths mode = do
   where
     trim = dropWhileEnd isSpace . dropWhile isSpace
 
+unlessMissing :: IO a -> IO (Maybe a)
+unlessMissing action = either (const Nothing) Just <$> tryJust missing action
+  where missing failure = if isDoesNotExistError failure then Just () else Nothing
+
 isCamera :: FilePath -> IO Bool
 isCamera node = do
-  vendor <- doesFileExist (node </> "idVendor")
-  productPresent <- doesFileExist (node </> "idProduct")
-  if not (vendor && productPresent) then pure False else do
-    v <- trim <$> readFile (node </> "idVendor")
-    p <- trim <$> readFile (node </> "idProduct")
-    pure (v == "04cb" && p == "ff80")
-  where trim = dropWhileEnd isSpace . dropWhile isSpace
+  vendor <- unlessMissing (B.readFile (node </> "idVendor"))
+  case vendor of
+    Just v | trim v == "04cb" -> (== "ff80") . trim <$> B.readFile (node </> "idProduct")
+    _ -> pure False
+  where trim = BC.dropWhileEnd isSpace . BC.dropWhile isSpace
 
 serviceCameras :: StockPaths -> IO [FilePath]
 serviceCameras paths = do
@@ -233,33 +253,53 @@ instance Aeson.FromJSON Restoration where
 
 runStock :: StockPaths -> Mode -> IO OperatorCommand -> (Notice -> IO ()) -> IO ()
 runStock paths mode command notice = do
+  verifyReaderBinding paths
+  let ReaderExecutable executable = readerExecutable paths
+  require (all isAbsolute [workspace paths, offlineChecker paths, resultDirectory paths, usbTree paths, executable]) "BIG45 stock paths must be absolute"
+  present <- doesDirectoryExist (resultDirectory paths)
+  require present "BIG45 stock result directory does not exist"
   let EpochSeconds on = case mode of Pre epoch -> epoch; Post epoch _ _ -> epoch
-      camera = workspace paths </> "private-data/scratch/KD1Close/big3/read-tool/camera-61caa149"
+      ReaderExecutable camera = readerExecutable paths
       freezePlan = workspace paths </> "private-data/scratch/KD1Compose/inputs/kd1-acfd51da/preread-plan.json"
       output name = resultDirectory paths </> name
-  start <- getMonotonicTimeNSec
+  start <- bootNanoseconds
   now <- getPOSIXTime
+  admitted <- newIORef Nothing
+  evidence <- newIORef AttachmentStable
   let remaining = max 0 (min 720 (fromInteger (on + 720) - now))
       deadline = Nanoseconds (start + floor (remaining * 1000000000))
+      uncertain = writeIORef evidence AttachmentUncertain
+      verify identity = requireAttachment paths identity `onException` uncertain
+      readChecked reader identity plan destination logPath = do
+        verify identity
+        writeIORef evidence CameraReadPending
+        (runGroup reader camera (["read-ram-admitted"] ++ attachmentArguments identity ++ [plan, destination]) logPath >> verify identity)
+          `onException` uncertain
+        writeIORef evidence AttachmentStable
       stillClear = do
-        selected <- doesPathExist (usbTree paths </> usbPort paths)
-        if selected then pure False else null <$> serviceCameras paths
-  admitted <- newIORef Nothing
-  let freeze reader = do
+        selected <- unlessMissing (getSymbolicLinkStatus (usbTree paths </> usbPort paths))
+        presentCamera <- case selected of
+          Just _ -> pure True
+          Nothing -> not . null <$> serviceCameras paths
+        status <- readIORef evidence
+        pure $ if status /= AttachmentStable then UsbUncertain
+          else if presentCamera then UsbPresent else UsbClear
+      freeze reader = do
         identity <- readIORef admitted >>= maybe (throwIO (userError "BIG45 freeze has no admitted attachment")) pure
-        requireAttachment paths identity
-        runGroup reader camera ["read-ram", freezePlan, output "freeze"] (output "freeze.log")
-        requireAttachment paths identity
+        readChecked reader identity freezePlan (output "freeze") (output "freeze.log")
       normal reader = do
         require (fromInteger on < now && remaining > 0) "BIG45 stock ON time is outside the 12-minute sitting"
         ready <- checkInputs paths mode
         identity <- waitForCamera reader paths
         writeIORef admitted (Just identity)
-        runReads reader paths ready identity
+        runReads reader paths ready (verify identity) (readChecked reader identity)
   runSitting Sitting
-    { quarantine = workspace paths </> "private-data/scratch/.big45-stock-5-2-quarantine"
+    { quarantine = workspace paths </> "private-data/.big45-stock-5-2-quarantine"
+    , terminalReport = output "stock-terminal.json"
+    , legacyQuarantine = Just (workspace paths </> "private-data/scratch/.big45-stock-5-2-quarantine")
+    , beforePermit = readIORef admitted >>= mapM_ verify
     , limits = Limits deadline (groupReapWindow paths) (ownerReportWindowStock paths)
-    , clock = Nanoseconds <$> getMonotonicTimeNSec
+    , clock = Nanoseconds <$> bootNanoseconds
     , operatorCommand = command
     , report = notice
     , withDetachWatch = withUsbWatch paths
@@ -267,8 +307,8 @@ runStock paths mode command notice = do
     , attestGroupGone = groupAttestation paths
     } normal freeze
 
-runReads :: Reader -> StockPaths -> ReadyMode -> CameraAttachment -> IO ()
-runReads reader paths ready admitted = do
+runReads :: Reader -> StockPaths -> ReadyMode -> IO () -> (FilePath -> FilePath -> FilePath -> IO ()) -> IO ()
+runReads reader paths ready verify readChecked = do
   let scratch = workspace paths </> "private-data/scratch"
       bundle = scratch </> "KD1Compose/inputs/kd1-acfd51da"
       settings = scratch </> "APP1Stage/inputs/app1b-stock-reads"
@@ -277,16 +317,12 @@ runReads reader paths ready admitted = do
       big3 = scratch </> "KD1Close/big3"
       g1 = scratch </> "BodyBPump/inputs/task1-g1-plan.json"
       manifest = scratch </> "BodyBPump/inputs/task1-stock-manifest.tsv"
-      camera = big3 </> "read-tool/camera-61caa149"
       result = resultDirectory paths
       output name = result </> name
       runLogged = runGroup reader
       script name path args = runLogged "bash" (path:args) (output name)
       EpochSeconds on = case ready of ReadyPre epoch -> epoch; ReadyPost epoch _ _ _ -> epoch
-      readRam name plan = do
-        requireAttachment paths admitted
-        runLogged camera ["read-ram", plan, output name] (output (name ++ ".log"))
-        requireAttachment paths admitted
+      readRam name plan = readChecked plan (output name) (output (name ++ ".log"))
   readRam "g1" g1
   writeFile (output "archive-path.txt") (output "g1" ++ "\n")
   readRam "preread" (bundle </> "preread-plan.json")
@@ -315,5 +351,5 @@ runReads reader paths ready admitted = do
   readRam "tick" (big2 </> "tick-plan.json")
   end <- floor <$> getPOSIXTime
   script "tick.txt" (big2 </> "tick-check.sh") [output "tick", show on, show (end :: Integer)]
-  requireAttachment paths admitted
+  verify
   readFile (output "tick.txt") >>= putStr

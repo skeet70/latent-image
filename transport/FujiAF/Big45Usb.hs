@@ -1,15 +1,24 @@
 {-# LANGUAGE OverloadedStrings #-}
-module FujiAF.Big45Usb (withRemovalWatch) where
+module FujiAF.Big45Usb (withRemovalWatch, bootNanoseconds) where
 
 import Control.Concurrent (threadWaitRead)
 import Control.Exception (bracket)
 import qualified Data.ByteString.Char8 as B
 import Foreign.C.Error (throwErrnoIfMinus1, throwErrnoIfMinus1RetryMayBlock)
 import Foreign.C.Types (CChar, CInt(..))
-import Foreign.Marshal.Alloc (allocaBytes)
+import Data.Word (Word64)
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Storable (peek)
 import System.Posix.IO (closeFd)
 import System.Posix.Types (Fd(..))
+
+foreign import ccall unsafe "big45_boot_nanoseconds" readBootTime :: Ptr Word64 -> IO CInt
+
+bootNanoseconds :: IO Word64
+bootNanoseconds = alloca $ \nanos -> do
+  _ <- throwErrnoIfMinus1 "reading BIG45 suspend-inclusive clock" (readBootTime nanos)
+  peek nanos
 
 foreign import ccall unsafe "big45_usb_open" openWatch :: IO CInt
 foreign import ccall unsafe "big45_usb_receive" receive :: CInt -> Ptr CChar -> CInt -> IO CInt

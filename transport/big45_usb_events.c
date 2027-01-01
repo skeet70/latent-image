@@ -1,7 +1,17 @@
 #include <errno.h>
 #include <linux/netlink.h>
+#include <stdint.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
+
+int big45_boot_nanoseconds(uint64_t *nanos) {
+    struct timespec time;
+    if (clock_gettime(CLOCK_BOOTTIME, &time) == -1)
+        return -1;
+    *nanos = (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
+    return 0;
+}
 
 int big45_usb_open(void) {
     int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,

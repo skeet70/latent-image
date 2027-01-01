@@ -280,14 +280,18 @@ haskell_binary(
 haskell_test(
     name = "big45-stock-tests",
     srcs = ["Big45StockTest.hs"],
+    args = ["$(location //build-support:scratch-expiry)"],
+    data = ["//build-support:scratch-expiry"],
     ghcopts = _GHCOPTS + ["-threaded"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":big45-stock-core",
         ":test-scratch",
+        "//host:aeson",
         "//host:base",
         "//host:directory",
         "//host:filepath",
+        "//host:process",
         "//host:time",
         "//host:unix",
     ],

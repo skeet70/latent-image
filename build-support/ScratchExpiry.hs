@@ -539,7 +539,8 @@ sweepScratchRoot sweep (WorkspaceRoot root) = do
   case status of
     Just rootStatus | isDirectory rootStatus && not (isSymbolicLink rootStatus) -> do
       entries <- listEntries (sweepCounts sweep) scratch
-      forM_ entries $ \name -> do
+      let sweepable = filter (/= ".big45-stock-5-2-quarantine") entries
+      forM_ sweepable $ \name -> do
         let absolute = scratch </> name
             relative = RelativePath ("private-data/scratch" </> name)
         entryStatus <- lstatMaybe (sweepCounts sweep) absolute
