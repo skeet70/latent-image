@@ -367,12 +367,13 @@ const TARGETS: Message = Message {
 
 /// Core 0's focus messages: a frame's contrast by area, the calculation on a frame, and on the whole search.
 const FOCUS_PIECES: &[u32] = &{
-    let mut pieces = [0x5fed_4000; 91];
+    let mut pieces = [0x5ffe_b000; 92];
     let first = [RECEIVED, 0x16b_665c, 0x16c_0f40, 0x16c_1f40, 0x16d_6058, 0x16d_7058, 0x16d_8058, 0x16f_4630];
     let mut at = 0;
+    // The last piece is what the cells of a frame read.
     while at < 91 {
         // The recorder's buffer, then its results and the contrasts.
-        pieces[at] = if at < 8 { first[at] } else if at < 89 { 0x5fed_4000 + 0x1000 * (at as u32 - 8) } else { 0x5ffe_c000 + 0x1000 * (at as u32 - 89) };
+        if at < 8 { pieces[at] = first[at]; } else if at < 89 { pieces[at] = 0x5fed_4000 + 0x1000 * (at as u32 - 8); } else { pieces[at] = 0x5ffe_c000 + 0x1000 * (at as u32 - 89); }
         at += 1;
     }
     pieces
@@ -390,7 +391,7 @@ const TRACKS: Message = Message {
     entry: 0xf4_935c,
     extents: &[(0xf4_935c, 0xf4_9384), (0xf8_bc10, 0xf8_bcec), (0xf8_c198, 0xf8_c2b0), (0xf8_d620, 0xf8_d754)],
     pieces: FOCUS_PIECES,
-    ends: &[],
+    ends: FOCUS_PIECES,
     compared: &[(RECORDER, RECORDER + 0x6d0), (TRACK_WORDS - 0x40, TRACK_WORDS + 0x6e40), (TRACK_RESULTS, TRACK_RESULTS + 0x1100), (FRAME_CONTRAST, FRAME_CONTRAST + 0x40)],
     unlike: &[],
     unset: None,
@@ -402,8 +403,8 @@ const TRACKS: Message = Message {
     diagnostic: None,
     tones: false,
 };
-const FOCUS: Message = Message { command: "3c04", site: "3c04", entry: 0xf4_9944, extents: &[], streams: 0, stream: |_, _, _, _, _| Ok(true), ..TRACKS };
-const SEARCH: Message = Message { command: "3c05", site: "3c05", entry: 0xf4_98f0, extents: &[], streams: 0, stream: |_, _, _, _, _| Ok(true), ..TRACKS };
+const FOCUS: Message = Message { ends: &[], command: "3c04", site: "3c04", entry: 0xf4_9944, extents: &[], streams: 0, stream: |_, _, _, _, _| Ok(true), ..TRACKS };
+const SEARCH: Message = Message { ends: &[], command: "3c05", site: "3c05", entry: 0xf4_98f0, extents: &[], streams: 0, stream: |_, _, _, _, _| Ok(true), ..TRACKS };
 
 struct Dice(u64);
 impl Dice {
