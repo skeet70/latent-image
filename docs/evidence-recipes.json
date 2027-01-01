@@ -15551,9 +15551,9 @@
   },
   {
     "id": "E-XM1-ROOT-RTB3-HOST-150",
-    "claim": "The held direct-entry RTB3 Root104 image {{boot}} produces a paired {{windows}}-window emulator USB receipt with {{intents}} intents, {{results}} sealed results and terminal {{stop}}. All {{calls}} directly observed retained calls use the stock 16-byte Root frame. Two owned marker calls and {{stock_calls}} stock marker calls leave four exact shared slots and count 14 at cleanup. Modeled media remained unchanged.",
+    "claim": "The held direct-entry RTB3 Root104 image {{boot}} produces a paired {{windows}}-window emulator USB receipt with {{intents}} intents, {{results}} sealed results and terminal {{stop}}. All {{calls}} directly observed retained calls use the stock 16-byte Root frame. Two owned marker calls and {{stock_calls}} stock marker calls leave four exact shared slots and count 14 at cleanup. Modeled media remained unchanged. An injected count reset after the first owned marker's reservation leaves count 1 rather than 2 and the second marker in slot zero in the linked native case; this cut is not established as reachable on Body B.",
     "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, whole-Root parent {{parent}}, FFBOOT {{boot}}, {{bank_bytes}}-byte bounded bank, challenge {{challenge}} and exact 61-window plan SHA-256 {{plan_sha256}}. The cloned linked ELF {{elf_sha256}} and the staged bank match outside the challenge. Eleven linked ARM branches and a deliberately wrong retained-SP case cover the Root/marker behavior. The cold FujiMod result passed this scoped host probe. Device observation scope: {{device_scope}}.",
-    "notes": "Pinned stock bytes set trace enable at 0x00728514 before pointer publication at 0x00728524 and count initialization at 0x00728560; the initializer C at x70view 55436fc85c0560dd252b0410af6f2427fe198cd3 is NONMATCHING. The byte-exact stock function at 0x00ed3dac can reset that count at 0x00ed3dd4 while enabled. Entry snapshots do not prove full buffer extent, pointer lifetime, exclusion of other-core or IRQ readers and writers, or absence of a consumer in the early-enable interval. The owned count reservation to operation publication spans 12 A32 steps versus stock's 10 without an intervening store; the quiet cold route does not close interleavings. Body B execution, independent exact-link review and image-specific electrical charger exclusion remain open.",
+    "notes": "Pinned stock bytes set trace enable at 0x00728514 before pointer publication at 0x00728524 and count initialization at 0x00728560; the initializer C at x70view 55436fc85c0560dd252b0410af6f2427fe198cd3 is NONMATCHING. The adjacent eight-byte owner/depth lock starts at the calculated trace end 0x40a6c7d8, corroborating that boundary but not exclusive buffer backing. The byte-exact stock function at 0x00ed3dac can reset the count at 0x00ed3dd4 while enabled. Byte-identical Image5 code snapshots count at 0x00ed41b8, reloads the pointer at 0x00ed421c and passes it at 0x00ed4250 to an asynchronous FileTask writer; its source reads are deferred and the last read is unobserved. The Image5 reader C is NONMATCHING. The owned count reservation to operation publication spans 12 A32 steps versus stock's 10 without a lock or mask; a synthetic external reset on the first timer read overwrites slot zero in the linked native fixture. Entry snapshots and the quiet cold route do not exclude other-core, IRQ, reset or device accesses across initialization, publication and the last reader access. The host plan gate now hashes the bytes it parsed, but independent release acceptance, Body B execution, #190's exact-image decision, an owner go and electrical charger exclusion remain open.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/runs/20270101T154520Z-rtb3-direct-stage/result/root-rtb3-sd.json",
@@ -15573,7 +15573,24 @@
       "private-data/scratch/main/runs/20270101T161455Z-rtb3-init-bytes/result/source-match.txt",
       "private-data/scratch/main/runs/20270101T161606Z-rtb3-capture-reset-lookup/result/lookup.txt",
       "private-data/scratch/main/runs/20270101T161703Z-rtb3-reset-bytes/result/reset-asm.txt",
-      "private-data/scratch/main/runs/20270101T161703Z-rtb3-reset-bytes/result/source-match.txt"
+      "private-data/scratch/main/runs/20270101T161703Z-rtb3-reset-bytes/result/source-match.txt",
+      "private-data/scratch/main/runs/20270101T163430Z-rtb3-plan-single-open/result/verdict.txt",
+      "private-data/scratch/main/runs/20270101T163430Z-rtb3-plan-single-open/result/plan-opens.log",
+      "private-data/scratch/main/runs/20270101T164011Z-rtb3-trace-reader-bytes/result/reader-asm.txt",
+      "private-data/scratch/main/runs/20270101T164011Z-rtb3-trace-reader-bytes/result/source-match.txt",
+      "private-data/scratch/main/runs/20270101T164029Z-rtb3-trace-neighbor-source/result/recovered-state.txt",
+      "private-data/scratch/main/runs/20270101T164029Z-rtb3-trace-neighbor-source/result/state-struct.txt",
+      "private-data/scratch/main/runs/20270101T162851Z-rtb3-trace-filetask-lookup/result/source.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/source-match.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/queue-asm.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/dispatch-asm.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/source-asm.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/full-asm.txt",
+      "private-data/scratch/main/runs/20270101T164127Z-rtb3-trace-filetask-bytes/result/chunk-asm.txt",
+      "private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json",
+      "private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/baseline-native.json",
+      "private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/injected-native.json",
+      "private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/injected-case.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -15594,6 +15611,11 @@
       {"name":"calls","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["retained_direct_entries"],"expected":118},
       {"name":"stock_calls","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["stock_shared_marker_entries"],"expected":2},
       {"name":"media","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["modeled_media_unchanged"],"expected":true},
+      {"name":"reset_cut","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["status"],"expected":"synthetic_counterexample"},
+      {"name":"baseline_count","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["baseline_count"],"expected":"02000000"},
+      {"name":"injected_count","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["injected_count"],"expected":"01000000"},
+      {"name":"baseline_slot_prefix","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["baseline_slot_prefix"],"expected":"00000101f74400000000000000000111f74400000000000000000000"},
+      {"name":"injected_slot_prefix","path":"private-data/scratch/main/runs/20270101T163902Z-rtb3-reset-cut-packet/result/verdict.json","pointer":["injected_slot_prefix"],"expected":"000001112f7500000000000000000000000000000000000000000000"},
       {"name":"device_scope","path":"private-data/scratch/main/runs/20270101T155926Z-rtb3-v4-cold-sd/result/verdict.json","pointer":["device_scope"],"expected":"selected emulator store hooks only"}
     ]
   }

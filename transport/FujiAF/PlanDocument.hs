@@ -3,7 +3,7 @@
 -- parsed and validated before any camera operation starts. The route window
 -- list is the second document shape: a RAM window list the host derives from a
 -- probe-routes phase-1 capture.
-module FujiAF.PlanDocument (readPlanFile, parseReadPlan, readRoutePlanFile, parseRoutePlan, privateRegular) where
+module FujiAF.PlanDocument (readPlanFile, parseReadPlan, readRoutePlanFile, readRoutePlanFileWithBytes, parseRoutePlan, privateRegular) where
 
 import Control.Exception (bracket, bracketOnError)
 import Control.Monad (forM, unless)
@@ -151,7 +151,11 @@ parseRoutePlan v = do
   pure windows
 
 readRoutePlanFile :: FilePath -> IO [RouteWindow]
-readRoutePlanFile path = do
+readRoutePlanFile path = snd <$> readRoutePlanFileWithBytes path
+
+readRoutePlanFileWithBytes :: FilePath -> IO (B.ByteString, [RouteWindow])
+readRoutePlanFileWithBytes path = do
   bytes <- privateRegular "plan" path routePlanDocumentCap
   value <- either P.reject pure (decodeStrictIntegers bytes)
-  parseRoutePlan value
+  windows <- parseRoutePlan value
+  pure (bytes, windows)

@@ -24,14 +24,14 @@ import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
-import Emulation.Sha256 (sha256File, sha256Hex)
+import Emulation.Sha256 (sha256, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
   ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
   , emulatorIdleTicks, emulatorKey, emulatorPowerOff, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
   , emulatorUsbApi, startEmulator, stopEmulator )
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
-import FujiAF.PlanDocument (readRoutePlanFile)
+import FujiAF.PlanDocument (readRoutePlanFileWithBytes)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
@@ -192,11 +192,11 @@ run options = do
       either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
         (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
-  windows <- maybe (pure []) readRoutePlanFile planPath
-  let requirePlan count expected message = do
-        path <- maybe (ioError (userError message)) pure planPath
-        digest <- sha256Hex <$> sha256File path
-        require (length windows == count && digest == expected) message
+  loadedPlan <- traverse readRoutePlanFileWithBytes planPath
+  let windows = maybe [] snd loadedPlan
+      requirePlan count expected message = do
+        (bytes, _) <- maybe (ioError (userError message)) pure loadedPlan
+        require (length windows == count && sha256Hex (sha256 bytes) == expected) message
   case optSdBoot options of
     Just (NativeGate InstallerComparison _) ->
       if length windows == 11
