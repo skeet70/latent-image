@@ -349,3 +349,4 @@ linked	linked	0x1390000	a table of 16-bit numbers
 0x125f084	0x125f088	0x135fca8	a table of bytes
 0x14453d8	0x14453dc	0x1310158	a table of 16-bit numbers
 0x1446f18	0x1446f1c	0x1350110	a table of 16-bit numbers
+linked	linked	0x1310198	a place on the screen, two 16-bit numbers

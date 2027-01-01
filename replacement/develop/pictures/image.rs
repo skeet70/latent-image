@@ -21,6 +21,8 @@ mod messages;
 mod steps;
 #[path = "../src/pipeline/new_picture.rs"]
 mod new_picture;
+#[path = "../src/pipeline/operation_start.rs"]
+mod operation_start;
 #[path = "../src/pipeline/notices.rs"]
 mod notices;
 #[allow(dead_code)]

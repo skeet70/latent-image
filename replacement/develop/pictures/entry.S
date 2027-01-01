@@ -60,3 +60,5 @@ entry free_frames
 entry free_when_done
 entry next_exposure
 entry new_picture
+entry start_operation
+entry operation_says

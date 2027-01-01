@@ -12,7 +12,6 @@ unsafe extern "C" {
     fn xm1_develop_files_ended(picture: u32);
     fn xm1_pictures_exposure_record(exposure: u32) -> Address32;
     fn xm1_pictures_exposure_goes_on();
-    fn xm1_pictures_run_operation(picture: u32, operation: u32);
     fn xm1_pictures_capture_messages(on: u32);
     fn xm1_pictures_event_4(picture: u32);
     fn xm1_pictures_frame_arrived(picture: u32);
@@ -201,7 +200,7 @@ impl Picture {
         if let Some(operation) = operation(event) {
             let may = self.may_operate(event);
             if may {
-                unsafe { xm1_pictures_run_operation(picture, operation) };
+                Picture(picture).start(operation);
             }
             return may;
         }

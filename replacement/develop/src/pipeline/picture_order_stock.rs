@@ -92,9 +92,9 @@ pub(super) fn postpone(picture: u32, event: u32) {
 }
 
 /// The event of each message: code, kind, operation, event, action.
-const MESSAGES: Address32 = Address32(0x00e8_a928);
-const MESSAGE_ROW: ByteOffset = ByteOffset(20);
-const FROM_OPERATION: u16 = 0x9b00;
+pub(super) const MESSAGES: Address32 = Address32(0x00e8_a928);
+pub(super) const MESSAGE_ROW: ByteOffset = ByteOffset(20);
+pub(super) const FROM_OPERATION: u16 = 0x9b00;
 const OPERATION_ENDED: u32 = 254;
 const ANY_OPERATION: u32 = 51;
 

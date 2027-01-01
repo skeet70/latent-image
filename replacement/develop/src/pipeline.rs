@@ -44,6 +44,7 @@ mod frame_arrival;
 mod frame_buffers;
 mod messages;
 mod new_picture;
+mod operation_start;
 mod notices;
 mod steps;
 mod preparation;

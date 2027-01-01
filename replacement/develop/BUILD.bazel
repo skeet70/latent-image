@@ -257,7 +257,7 @@ xm1_rust_staticlib(
     name = "pictures-rust",
     src = "pictures/image.rs",
     crate_name = "xm1_pictures",
-    data = ["src/pipeline/picture_order.rs", "src/pipeline/exposure_request.rs", "src/pipeline/frame_arrival.rs", "src/pipeline/frame_buffers.rs", "src/pipeline/messages.rs", "src/pipeline/new_picture.rs", "src/pipeline/notices.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/pictures.rs", "src/pipeline/shared.rs", "src/pipeline/steps.rs"],
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/exposure_request.rs", "src/pipeline/frame_arrival.rs", "src/pipeline/frame_buffers.rs", "src/pipeline/messages.rs", "src/pipeline/new_picture.rs", "src/pipeline/operation_start.rs", "src/pipeline/notices.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/pictures.rs", "src/pipeline/shared.rs", "src/pipeline/steps.rs"],
 )
 
 xm1_rust_elf(

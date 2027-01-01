@@ -1450,7 +1450,6 @@
             "xm1_pictures_pool_free",
             "xm1_pictures_stop_faces",
             "xm1_pictures_exposure_goes_on",
-            "xm1_pictures_run_operation",
             "xm1_pictures_end_wait",
             "xm1_pictures_capture_messages",
             "xm1_pictures_event_4",

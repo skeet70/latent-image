@@ -35,9 +35,10 @@ const NO_SERIES: u32 = 0xe754f4;
 const CURRENT_KIND: u32 = 0xe79968;
 const OTHERS: [(u32, u32); 8] = [(0xe74cc8, 120), (0xe754f4, 104), (0xe79968, 52), (0xe7ce9c, 2132), (0xe87114, 176), (0xe885b8, 308), (0xe886ec, 280), (0xe88804, 156)];
 /// What the frame module does with a picture.
-const ACTIONS: [(u32, u32); 20] = [(0xe80e84, 2992), (0xe6dec4, 272), (0xe7befc, 740), (0xe7bd78, 388), (0xe83dc0, 664), (0xe843d4, 4004), (0xe8659c, 1616), (0xe85a4c, 1688), (0xe7d6f0, 3060), (0xe755d0, 100), (0xe7ad80, 2116), (0xe6f280, 460), (0xe6f44c, 460), (0xe76fb8, 432), (0xe77d4c, 560), (0xe79608, 432), (0xe797b8, 432), (0xe7a3ec, 384), (0xe7a9e0, 928), (0xe79da8, 188)];
+const ACTIONS: [(u32, u32); 22] = [(0xe81f58, 180), (0xe6ebf0, 404), (0xe80e84, 2992), (0xe6dec4, 272), (0xe7befc, 740), (0xe7bd78, 388), (0xe83dc0, 664), (0xe843d4, 4004), (0xe8659c, 1616), (0xe85a4c, 1688), (0xe7d6f0, 3060), (0xe755d0, 100), (0xe7ad80, 2116), (0xe6f280, 460), (0xe6f44c, 460), (0xe76fb8, 432), (0xe77d4c, 560), (0xe79608, 432), (0xe797b8, 432), (0xe7a3ec, 384), (0xe7a9e0, 928), (0xe79da8, 188)];
 /// Code of stock that only actions reach, beside the pools and the notices' trace.
-const ACTIONS_HELPERS: [(u32, u32); 33] = [
+const ACTIONS_HELPERS: [(u32, u32); 43] = [
+    (0xe7e438, 460), (0xe81d60, 504), (0xe88c2c, 112), (0xe88b88, 60), (0xe88a70, 56), (0xe88bc0, 100), (0xe6eb0c, 200), (0xe6ea34, 200), (0xe91f48, 184), (0xe92454, 24),
     (0xe80e10, 116), (0xe88d88, 148), (0xe8897c, 192), (0xe71fc8, 28), (0xe6e1d0, 184), (0xe86dec, 28),
     (0xe6dcf0, 56), (0xe6dd28, 92), (0xe6dd84, 112), (0xe6ede4, 384), (0xe6fff4, 88), (0xe75668, 168), (0xe75710, 376), (0xe7953c, 204), (0xe7e2ec, 48), (0xe7b61c, 612), (0xe7ba0c, 572), (0xe7a780, 608), (0xe8730c, 136), (0xe7edd0, 180),
     (0xe84058, 64), (0xe84164, 84), (0xe841b8, 540), (0xe88ed0, 144), (0xe7f324, 36), (0xe6e41c, 88), (0xe79e64, 432), (0xe7a018, 224), (0xe73d70, 176), (0xe79c0c, 408), (0xe7a56c, 532), (0xe87394, 92), (0xe88324, 204)];
@@ -45,6 +46,18 @@ const BEGIN_EVENT: u32 = 0xe843d4;
 const RECEIVE: u32 = 0xe8659c;
 const NEXT_EXPOSURE: u32 = 0xe83dc0;
 const NEW_PICTURE: u32 = 0xe80e84;
+const START_OPERATION: u32 = 0xe81f58;
+/// What its task says of an operation.
+const OPERATION_SAYS: u32 = 0xe6ebf0;
+/// Each operation's context, and what a multiple exposure leaves for its next frame.
+const CONTEXTS: (u32, usize) = (0x157dd40, 201 * 84);
+const CARRIED: (u32, usize) = (0x1583710, 0x1c);
+const CARRIES: u32 = 0x15967b4;
+/// The context that an operation speaks with.
+const SPEAKS: u32 = CONTEXTS.0 + 150 * 84;
+const SEND: u32 = 0x72503c;
+/// Words that stock leaves as they lay on its stack.
+const START_WORDS: usize = 14;
 /// What the program asked for, as a message that is kept.
 const ASKED: (u32, usize) = (0x157dc28, 0x10c);
 /// The series' number, then the part that runs.
@@ -110,9 +123,10 @@ const EXPOSURE_SERVICES: [(u32, usize, Answers); 24] = [
     (0xeb2b5c, 1, Answers::Word), (0xeb2fd8, 1, Answers::Word), (0xeb30f8, 1, Answers::Word), (0xeb3218, 1, Answers::Word), (0xeb3338, 1, Answers::Word), (0xef9064, 15, Answers::Nothing),
 ];
 /// What events and messages call.
-const STEP_SERVICES: [(u32, usize, Answers); 59] = [
+const STEP_SERVICES: [(u32, usize, Answers); 66] = [
     (0xe4e830, 2, Answers::Nothing), (0x72d334, 1, Answers::Nothing), (0x730cc4, 0, Answers::Word), (0x730bac, 0, Answers::Word), (0x730bec, 0, Answers::Word), (0x730c2c, 2, Answers::Word), (0x730c80, 0, Answers::Word), (0x72d730, 0, Answers::Word), (0xe7c7fc, 1, Answers::Picture), (0xeb2838, 1, Answers::Block), (0x7393a8, 1, Answers::Word), (0x739114, 1, Answers::Word), (0xeb26ac, 1, Answers::Word), (0xe6e8bc, 2, Answers::Nothing), (0xeb276c, 1, Answers::Nothing), (0xeb288c, 1, Answers::Nothing), (0xeb2a90, 1, Answers::Nothing), (0xeb2cd0, 1, Answers::Nothing), (0xeb2df0, 1, Answers::Nothing), (0xeb2f0c, 1, Answers::Nothing), (0xeb302c, 1, Answers::Nothing), (0xeb314c, 1, Answers::Nothing), (0xeb338c, 1, Answers::Nothing), (0xeb326c, 1, Answers::Nothing), (0xe88cc0, 1, Answers::Nothing), (0xe87a6c, 1, Answers::Block), (0xe92328, 1, Answers::Nothing), (0xe87b0c, 1, Answers::Nothing),
-    (0xe6daa4, 3, Answers::Nothing), (0xe7ed60, 1, Answers::Nothing), (0xe8d82c, 2, Answers::Nothing), (0xe7a2c4, 0, Answers::Nothing), (0xe81f58, 2, Answers::Nothing), (0xe6e368, 2, Answers::Nothing), (0xe6dfd4, 1, Answers::Nothing), (0xe6f720, 1, Answers::Nothing),
+    (0xe80318, 2, Answers::Nothing), (0xe81a34, 0, Answers::Nothing), (0xe750b8, 1, Answers::Nothing), (0xe7c1e0, 1, Answers::Picture), (0xe7e31c, 2, Answers::Nothing), (0x733dd0, 1, Answers::Word), (0xe91d50, 2, Answers::Nothing), (0xe87dd4, 0, Answers::Nothing),
+    (0xe6daa4, 3, Answers::Nothing), (0xe7ed60, 1, Answers::Nothing), (0xe8d82c, 2, Answers::Nothing), (0xe7a2c4, 0, Answers::Nothing), (0xe6e368, 2, Answers::Nothing), (0xe6dfd4, 1, Answers::Nothing), (0xe6f720, 1, Answers::Nothing),
     (0xe79124, 1, Answers::Nothing), (0xe78b1c, 1, Answers::Nothing),
     (0xe786f4, 1, Answers::Nothing), (0xe7cb78, 1, Answers::Flag), (0xe6ff08, 1, Answers::Nothing), (0xe785b0, 1, Answers::Nothing), (0xe784d4, 1, Answers::Nothing),
     (0xe7498c, 1, Answers::Flag), (0xe73e20, 1, Answers::Nothing), (0xe75888, 1, Answers::Flag), (0xe7e90c, 0, Answers::Nothing), (0xe76580, 1, Answers::Nothing),
@@ -145,13 +159,15 @@ const POOL_KEEP: u32 = 0xe46b68;
 const POOL_GIVE_BACK: u32 = 0xe46090;
 /// Writes the entries nobody has.
 const POOL_UNUSED: u32 = 0xe46f20;
-/// Without an effect here: the report of a missing picture, a missing listener, the current task and a text for a developer, and the critical pair.
-const NOTES: [u32; 6] = [0xe881e8, 0xeb0498, 0xe86d30, 0x726658, 0x7235d8, 0x7236b0];
+/// Without an effect here: the report of a missing picture, a missing listener, a text for a developer, and the critical pair.
+const NOTES: [u32; 5] = [0xe881e8, 0xeb0498, 0x726658, 0x7235d8, 0x7236b0];
 /// Stock keeps one more frame than it has places for, on its stack.
 const OVERFLOW: u32 = 0xe7ab20;
-const SERVICES: [u32; 14] = [POOL_UNUSED, COPY_OF_IMAGE4, COPY, DETECTOR_RUN, DETECTOR_WANTED, LISTENER, POOL_FREE, POOL_SIZE, POOL_NEXT, POOL_AT, POOL_OWNED, POOL_TAKE, POOL_KEEP, POOL_GIVE_BACK];
+const SERVICES: [u32; 17] = [SEND, TASK_OF_ORDER, THIS_TASK, POOL_UNUSED, COPY_OF_IMAGE4, COPY, DETECTOR_RUN, DETECTOR_WANTED, LISTENER, POOL_FREE, POOL_SIZE, POOL_NEXT, POOL_AT, POOL_OWNED, POOL_TAKE, POOL_KEEP, POOL_GIVE_BACK];
 /// Its fast path needs a floating point unit.
 const COPY: u32 = 0x4357c;
+const TASK_OF_ORDER: u32 = 0xe86d30;
+const THIS_TASK: u32 = 0x723cb8;
 const COPY_OF_IMAGE4: u32 = 0x722054;
 const POOLS: u32 = 0x1c0_0000;
 const POOL_BYTES: u32 = 0x1000;
@@ -162,6 +178,8 @@ const SHARED: u32 = 0x157_d484;
 /// Stock's list of awaited events, which ours does not keep.
 const EVENT_LIST: (u32, u32) = (0x15aff70, 0x15b0000);
 
+/// The task that runs the order.
+const ORDER_TASK: u32 = 0x157bdf0;
 const PLACES: u32 = 0x157be10;
 const FLAGS: u32 = 0x157dd34;
 const STATE_BASE: u32 = 0x157dd3c;
@@ -179,7 +197,7 @@ const PICTURES: u32 = 6;
 /// A new picture may take the next one.
 const STATES_HELD: u32 = PICTURES + 1;
 /// What a run may write and what is compared: the records and the pictures' states.
-const COMPARED: [(u32, usize); 18] = [(SERIES_NUMBER, 8), (FRAMES_TAKEN, 4), (PLACES, 1608), (DETECTOR, 0x7a0), (FOUND_FACES, 0x74c), (SETTINGS_WORDS, 0x20), (SMALL_IMAGE, 0x30), FACE_COPIES, (DARK_FRAME_RUNS, 4), (SMALL_IMAGE_PLACE, 4), (BLOCKS, 0x400), (RECORDS, 0x1000), (STATES, (STATE_BYTES * STATES_HELD) as usize), (MESSAGE.0, MESSAGE.1), (MESSAGE_KIND, 4), (SHARED, 0x680), (WANTED, 0x10), (RESULTS, 8)];
+const COMPARED: [(u32, usize); 20] = [CONTEXTS, CARRIED, (SERIES_NUMBER, 8), (FRAMES_TAKEN, 4), (PLACES, 1608), (DETECTOR, 0x7a0), (FOUND_FACES, 0x74c), (SETTINGS_WORDS, 0x20), (SMALL_IMAGE, 0x30), FACE_COPIES, (DARK_FRAME_RUNS, 4), (SMALL_IMAGE_PLACE, 4), (BLOCKS, 0x400), (RECORDS, 0x1000), (STATES, (STATE_BYTES * STATES_HELD) as usize), (MESSAGE.0, MESSAGE.1), (MESSAGE_KIND, 4), (SHARED, 0x680), (WANTED, 0x10), (RESULTS, 8)];
 
 struct Dice(u64);
 impl Dice {
@@ -198,6 +216,12 @@ type Effect = (u32, Vec<u32>);
 /// Words that ran, from `TRACED` on.
 struct Executed(Vec<bool>);
 impl Executed {
+    /// The link's own words that ran.
+    fn take_linked(&mut self) -> Vec<u32> {
+        let first = (LINKED.0 - TRACED.0) / 4;
+        let words = &mut self.0[first as usize..((LINKED.1 - TRACED.0) / 4) as usize];
+        (0..).zip(words).filter_map(|(at, ran)| std::mem::take(ran).then_some(LINKED.0 + 4 * at)).collect()
+    }
     fn insert(&mut self, address: u32) { self.0[((address - TRACED.0) / 4) as usize] = true; }
     fn take(&mut self) -> BTreeSet<u32> { self.0.iter().enumerate().filter(|(_, ran)| **ran).map(|(at, _)| TRACED.0 + 4 * at as u32).collect() }
 }
@@ -246,6 +270,17 @@ fn serve(cpu: &dyn Cpu, state: &mut State, address: u32) -> Result<()> {
         }
         DETECTOR_WANTED => { state.effects.push((address, vec![a])); u32::from(pools.mixed(&[a, address]) % 3 == 0) }
         COPY | COPY_OF_IMAGE4 => { let mut copied = vec![0; c as usize]; cpu.read_memory(b.into(), &mut copied)?; cpu.write_memory(a.into(), &copied)?; a }
+        SEND => {
+            let [head, bytes, data] = words(cpu, b, 12)?[..] else { unreachable!() };
+            if bytes > 0x100 { return Err("a message too long".into()); }
+            let mut given = words(cpu, data, bytes as usize)?;
+            if head & 0xffff == 0x1b00 { given.truncate(START_WORDS); if let Some(frames) = given.get_mut(6) { *frames &= 0xffff; } }
+            given.splice(0..0, [a, head, bytes]);
+            state.effects.push((address, given));
+            u32::from(pools.mixed(&[a, head]) % 4 == 0)
+        }
+        TASK_OF_ORDER => words(cpu, ORDER_TASK, 4)?[0],
+        THIS_TASK => pools.mixed(&[address]),
         POOL_FREE => pools.free(a),
         POOL_SIZE => pools.size,
         POOL_NEXT => { state.asked[0] += 1; pools.at(a, pools.mixed(&[state.asked[0]]) % pools.size) }
@@ -328,6 +363,8 @@ impl Guest {
         self.state.get_mut().reported = false;
         set(cpu, arm::CPSR, 0x13)?;
         for (register, value) in arm::CORE.iter().zip(arguments.iter().copied().chain([0x11111111, 0x22222222, 0x33333333])).take(4) { set(cpu, *register, value)?; }
+        // What the run before left would hide a store that is missing.
+        put(cpu, STACK - 0x600, &[0xd1d1_d1d1; 0x180])?;
         put(cpu, STACK, arguments.get(4..).unwrap_or_default())?;
         set(cpu, arm::CORE[13], STACK)?;
         set(cpu, arm::CORE[14], END)?;
@@ -412,7 +449,7 @@ fn draw(seed: u64, rows: &[Row]) -> Drawn {
             (0x78, if size == 8 { 0 } else { dice.of(&[1, 0xb]) }), (0x644, dice.of(&PROFILES)), (0x4f0, dice.below(4)), (0x578, dice.below(3)), (0x2770, dice.of(&[0, 0, 0, 1])), (0x2774, dice.of(&[0, 0, 0, 1])), (0x277c, dice.of(&[0, 0, 0, 1])),
             (0x322c, dice.below(2)), (0x74c, dice.below(11)), (0x550, dice.of(&[0, 0x96, 0x97, 0x98, 0x99])), (0x5a8, dice.of(&[0, 0, 0, 1, 2])), (0x614, dice.of(&[0, 0, 0, 1])), (0x61c, dice.of(&[0, 0, 0, 1])),
             (0x27a4, dice.below(2)), (0x8c, dice.word() & !0xff | picture), (0x27cc, dice.below(2)), (0x275c, dice.below(2)), (0x600, dice.below(2)),
-            (0x6c0, dice.word()), (0x63c, dice.below(3)), (0x27a8, dice.below(2)),
+            (0x6c0, dice.word()), (0x2740, dice.below(3)), (0x2748, dice.below(3)), (0x323c, dice.word()), (0x27c8, 1), (0x63c, dice.below(3)), (0x27a8, dice.below(2)),
         ] { field(offset, value); }
     }
     for picture in 0..PICTURES {
@@ -421,6 +458,8 @@ fn draw(seed: u64, rows: &[Row]) -> Drawn {
             states[((picture * STATE_BYTES + offset) / 4) as usize] = value;
         }
         if !used { for (offset, value) in [(0x4a8, dice.below(9)), (0x4ac, dice.of(&[0, 0, 1])), (0x4b4, dice.of(&[1, 1, 1, 0xf, 0x19, 0x1a, 0x1d, 0x1e, 0x2c])), (0x578, dice.below(3)), (0x710, dice.word()), (0x5a8, dice.word()), (0x550, dice.word())] { states[((picture * STATE_BYTES + offset) / 4) as usize] = value; } }
+        // What a multiple exposure hands on, and a word that a new picture clears.
+        for offset in [0x2764, 0x66c, 0x71c, 0x720, 0x730, 0x1658, 0x2224, 0x2228, 0x2230, 0x2234, 0x2244] { states[((picture * STATE_BYTES + offset) / 4) as usize] = dice.word(); }
         for offset in (0x424..0x498).step_by(4) { states[((picture * STATE_BYTES + offset) / 4) as usize] = 200 + dice.below(4000); }
         states[((picture * STATE_BYTES + 0x70c) / 4) as usize] = dice.below(2);
         for face in 0..10 {
@@ -451,7 +490,12 @@ fn draw(seed: u64, rows: &[Row]) -> Drawn {
     let exposures = 1 + dice.below(4);
     records[((BEGUN - RECORDS) / 4) as usize] = exposures;
     records[((ENDS_WITH_LEFT - RECORDS) / 4) as usize] = dice.below(3) << (8 * (ENDS_WITH_LEFT % 4));
+    records[((CARRIES - RECORDS) / 4) as usize] = dice.of(&[0, 1, 1]);
     memory.push((RECORDS, records));
+    let taken = dice.below(4);
+    memory.push((CONTEXTS.0, (0..201 * 21).map(|at| if at % 21 == 20 { u32::from(at / 21 < taken) } else { dice.word() }).collect()));
+    memory.push((CARRIED.0, (0..7).map(|_| dice.word()).collect()));
+    memory.push((ORDER_TASK, vec![dice.below(120)]));
     let flag = |dice: &mut Dice| dice.of(&[0u32, 0, 0, 0, 1, 2]);
     memory.push((FLAGS, vec![flag(&mut dice) | flag(&mut dice) << 8]));
     memory.push((STATE_BASE, vec![STATES]));
@@ -536,6 +580,13 @@ fn draw(seed: u64, rows: &[Row]) -> Drawn {
             match entry {
                 // Called with the picture's own class, which the run asks for.
                 NEW_PICTURE => {}
+                START_OPERATION => for operation in [0, 1, 2, 6, 7, 0xb, 0xd, 0x10, 0x12, 0x15, 0x15, 0x1c, 0x1f, 0x20, 0x22, 0x24, 0x27, 0x2c, 0x2e, 0x2f, 0x30, dice.below(40) + 6] { actions.push((entry, vec![picture, operation])); },
+                OPERATION_SAYS => {
+                    for _ in 0..10 {
+                        let (said, near, result, speaks) = (dice.of(rows)[1], dice.below(20), dice.below(10), dice.word());
+                        actions.push((entry, vec![picture, dice.of(&[8, 9, said, said, near]), result, speaks]));
+                    }
+                }
                 TAKE_FRAME => for shutter in 0..2 { actions.push((entry, vec![picture, 0, shutter, RESULTS, RESULTS + 4])); },
                 REQUEST => for shutter in 0..2 { let class = dice.of(&[0, 1, 2, 3, 4]); actions.push((entry, vec![picture, shutter, class])); },
                 BEGIN_EVENT => for _ in 0..40 { let event = if dice.below(3) == 0 { dice.of(&OWN_STEPS) } else { dice.below(EVENTS) }; actions.push((entry, vec![picture, event])); },
@@ -562,6 +613,10 @@ fn act(guest: &mut Guest, drawn: &Drawn, entry: u32, arguments: &[u32]) -> Resul
     guest.restore(&drawn.memory)?;
     match (entry, arguments) {
         (NEW_PICTURE, &[_, _, 1]) => put(&*guest.cpu, BEGUN, &[0])?,
+        (OPERATION_SAYS, &[picture, _, _, speaks]) => {
+            put(&*guest.cpu, SPEAKS, &[STATES + picture * STATE_BYTES, speaks % 51])?;
+            put(&*guest.cpu, SPEAKS + 0x34, &[speaks])?;
+        }
         (RECEIVE, &[_, code, said, operation, length, decoded]) => {
             put(&*guest.cpu, SENT, &[code | 0xa5c3_0000, length, SENT_DATA])?;
             if length >= 20 { put(&*guest.cpu, SENT_DATA + 12, &[said, operation])?; }
@@ -603,6 +658,7 @@ fn act(guest: &mut Guest, drawn: &Drawn, entry: u32, arguments: &[u32]) -> Resul
     };
     let mut arguments = arguments.to_vec();
     if matches!(entry, TAKE_FRAME | TAKE_STILL_BUFFER) { arguments[1] = class; }
+    if entry == OPERATION_SAYS { arguments = vec![SPEAKS, arguments[1], arguments[2]]; }
     if entry == RECEIVE { arguments = vec![SENT]; }
     if entry == ADVANCE { arguments.clear(); }
     if entry == PHASE_CHANGES { arguments.swap(0, 1); }
@@ -624,6 +680,27 @@ fn answers(guest: &mut Guest, drawn: &Drawn) -> Result<Seen> {
     let after = guest.compared()?;
     let done = drawn.actions.iter().map(|(entry, arguments)| act(guest, drawn, *entry, arguments)).collect::<Result<_>>()?;
     Ok((given, after, done))
+}
+
+/// One of a state's questions or actions, by its place.
+#[derive(Clone, Copy)]
+enum Case { Question(usize), Action(usize) }
+/// Whether one question alone gives something else than stock gave.
+fn differs(guest: &mut Guest, drawn: &Drawn, stock: &Seen, case: Case) -> Result<bool> {
+    match case {
+        Case::Question(at) => {
+            guest.restore(&drawn.memory)?;
+            put(&*guest.cpu, EVENT_LIST.0, &[0; 0x24])?;
+            let (entry, arguments) = &drawn.questions[at];
+            let answer = guest.ask(*entry, arguments)?;
+            Ok(stock.0[at].is_some() && (answer != stock.0[at] || guest.compared()? != stock.1))
+        }
+        Case::Action(at) => {
+            let (entry, arguments) = &drawn.actions[at];
+            let done = act(guest, drawn, *entry, arguments)?;
+            Ok(stock.2[at].is_some() && done != stock.2[at])
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -693,14 +770,26 @@ fn report() -> Result<bool> {
     report.owned_never_reached = code.iter().filter(|(at, word)| !owned_ran.contains(at) && fault(*word).is_some()).map(|(at, _)| *at).collect();
     if with_faults && report.different.is_empty() {
         let broken: Vec<_> = code.iter().filter(|(at, _)| owned_ran.contains(at)).filter_map(|(at, word)| fault(*word).map(|word| Mutation { address: *at, word })).collect();
-        let few = states.min(150);
+        // The questions and actions that run each word, and what stock answers to them.
+        let prepared = on_threads(threads, |thread| -> Result<_> {
+            let (mut stock, mut owned) = (Guest::open(images, None, None)?, Guest::open(images, Some(&link), None)?);
+            (thread as u64 + 1..=states.min(150)).step_by(threads).map(|state| {
+                let drawn = draw(state, &rows);
+                let seen = answers(&mut stock, &drawn)?;
+                let cases = (0..drawn.questions.len()).map(Case::Question).chain((0..drawn.actions.len()).map(Case::Action));
+                let ran = cases.map(|case| { differs(&mut owned, &drawn, &seen, case)?; Ok((case, owned.state.get_mut().executed.take_linked())) }).collect::<Result<Vec<_>>>()?;
+                Ok((drawn, seen, ran))
+            }).collect::<Result<Vec<_>>>()
+        }).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect::<Vec<_>>();
+        let mut runs: BTreeMap<u32, Vec<(usize, Case)>> = BTreeMap::new();
+        for (state, (_, _, ran)) in prepared.iter().enumerate() {
+            for (case, words) in ran { for word in words { runs.entry(*word).or_default().push((state, *case)); } }
+        }
         let unnoticed = on_threads(threads, |thread| -> Result<Vec<Mutation>> {
-            let mut stock = Guest::open(images, None, None)?;
-            let expected = (1..=few).map(|state| { let drawn = draw(state, &rows); let seen = answers(&mut stock, &drawn)?; Ok((state, drawn, seen)) }).collect::<Result<Vec<_>>>()?;
             broken.iter().skip(thread).step_by(threads).filter_map(|mutation| {
                 let mut owned = match Guest::open(images, Some(&link), Some(*mutation)) { Ok(guest) => guest, Err(error) => return Some(Err(error)) };
                 // A broken link may also stop or never end.
-                let noticed = expected.iter().any(|(state, drawn, seen)| answers(&mut owned, drawn).map_or(true, |ours| !compare(*state, drawn, seen, &ours).is_empty()));
+                let noticed = runs.get(&mutation.address).into_iter().flatten().any(|&(state, case)| { let (drawn, seen, _) = &prepared[state]; differs(&mut owned, drawn, seen, case).unwrap_or(true) });
                 (!noticed).then_some(Ok(*mutation))
             }).collect()
         }).into_iter().collect::<Result<Vec<_>>>()?.concat();
