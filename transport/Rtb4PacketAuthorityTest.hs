@@ -316,10 +316,7 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
         drained reason
       refused =
         [ ("no-closure", stock, admit (epoch 11) completeNormally drained (pure Nothing), failVerification, A.MissingAttachmentEnd)
-        , ("uncertain-drain", stock, admit (epoch 11) completeNormally
-              (const (pure (R.LeaseEnded R.SoftwareDrainUncertain))) (ended (epoch 11)), failVerification, A.UnhealthyStage)
         , ("diagnostic", stock, admit (epoch 11) diagnostic drained (ended (epoch 11)), failVerification, A.UnhealthyStage)
-        , ("archive-lost", stock, admit (epoch 11) completeNormally (archiveLost "archive-lost") (ended (epoch 11)), failVerification, A.UnhealthyStage)
         , ("stale-pair", stock, normal (epoch 11), const (pure (Just (A.AcceptedPre prior))), A.WrongAcceptedArchive)
         , ("wrong-plan", wrongRole, const (fail "wrong stage plan cannot acquire"), failVerification, A.WrongStageGrant)
         ]
@@ -327,6 +324,18 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
     grant <- A.claimNextStage owner >>= right
     A.completeStage owner grant >>= check name . failed failure
     denied owner
+
+  forM_ [("uncertain-drain", const (pure (R.LeaseEnded R.SoftwareDrainUncertain))),
+         ("failed-drain", const (ioError (userError "fixture drain failed"))),
+         ("archive-lost", archiveLost "archive-lost")] $ \(name, end) -> do
+    let close grant = do
+          check "the owner learns of a failed stage before physical closure" =<< A.stageStopRequested grant
+          ended (epoch 11)
+        acquire grant = admit (epoch 11) completeNormally end (close grant) grant
+    with name (const (route name stock acquire failVerification)) $ \owner -> do
+      grant <- A.claimNextStage owner >>= right
+      A.completeStage owner grant >>= check name . failed A.UnhealthyStage
+      denied owner
 
   slot (root </> "alien") $ \fd -> withPacket reviewed fd (\_ -> fail "alien grant cannot resolve a route") $ \another -> do
     alien <- A.claimNextStage another >>= right

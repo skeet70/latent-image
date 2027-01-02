@@ -117,7 +117,9 @@ fenceLease stopped signal (StageLease stage use descriptor control) =
         revoked <- stopped
         let ending = if revoked then ReadAborted else reason
         when (ending == ReadAborted) signal
-        endLease control ending
+        ended <- endLease control ending `onException` signal
+        when (ended /= LeaseEnded SoftwareDrained) signal
+        pure ended
     }
   where
     stoppedByOwner = StopStage StoppedByOwner

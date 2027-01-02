@@ -10,8 +10,9 @@ module FujiAF.Rtb4PacketAuthority
 
 import Control.Concurrent.MVar (MVar, isEmptyMVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, tryPutMVar)
 import Control.Exception (Handler(..), IOException, bracket, catches, displayException, evaluate, finally, mask, onException, try)
-import Control.Monad (unless, void)
+import Control.Monad (unless, void, when)
 import Data.Bits ((.&.), (.|.))
+import Data.Either (isLeft)
 import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Foreign.C.Error (throwErrnoIfMinus1)
@@ -226,16 +227,22 @@ executeStage grant epochs (StageRoute plan clock archives acquire verify)
         if stopped then pure (Left StageUnavailable) else acquire grant >>= \case
           Left refusal -> pure (Left (AttachmentNotAdmitted refusal))
           Right (AdmittedStage attached issued close) -> do
-            let lease = fenceLease (stageStopRequested grant) (notifyStageStop grant) issued
+            let signal = notifyStageStop grant
+                lease = fenceLease (stageStopRequested grant) signal issued
                 run = do
                   revoked <- stageStopRequested grant
                   if revoked || attached `elem` epochs
                     then abortUnusedLease lease >> pure (Left (if revoked then StageUnavailable else WrongOrReusedAttachment))
                     else Right <$> runReadStage (StageOwner (\_ -> pure (Right lease))) plan clock archives
-            result <- restore run `onException` (abortUnusedLease lease `finally` void close)
+            result <- restore run `onException` ((signal >> abortUnusedLease lease) `finally` void close)
+            let checked = checkReadCapture (grantedStage grant) <$> result
+            when (either (const True) isLeft checked) signal
             ended <- close
-            pure (fmap (\value -> (attached, value, ended)) result)
-      case capture >>= checkCapture (grantedStage grant) of
+            pure $ do
+              identity <- checked
+              checkAttachmentEnd attached ended
+              (attached,) <$> identity
+      case capture of
         Left failure -> pure (Left failure)
         Right (attached, captured) -> do
           stopped <- stageStopRequested grant
@@ -243,19 +250,22 @@ executeStage grant epochs (StageRoute plan clock archives acquire verify)
             accepted <- verify (normalArchive archives)
             pure (nextStage (grantedStage grant) (attached : epochs) captured accepted)
 
-checkCapture :: ReadStage -> (AttachmentEpoch, StageResult, Maybe EndedAttachment)
-  -> Either AuthorityFailure (AttachmentEpoch, ReadArchiveId)
-checkCapture current (attached, result, ended) = do
+checkAttachmentEnd :: AttachmentEpoch -> Maybe EndedAttachment -> Either AuthorityFailure ()
+checkAttachmentEnd attached ended = do
   closure <- maybe (Left MissingAttachmentEnd) Right ended
   case closure of
     CutAndDetached detached retirement -> do
       let proofEpoch = case retirement of DisabledSlot retired -> retired; IsolatedDomain isolated -> isolated
       unless (attached == detached && attached == proofEpoch) (Left WrongOrReusedAttachment)
-  let expectedCount = case current of GuardedRtb4 _ -> 71; _ -> 20
+
+checkReadCapture :: ReadStage -> StageResult -> Either AuthorityFailure ReadArchiveId
+checkReadCapture current result =
   case result of
     StageFinished stage (NormalVerdict (ArchiveCaptured count identity)) (LeaseEnded SoftwareDrained)
-      | stage == current && count == expectedCount -> Right (attached, identity)
+      | stage == current && count == expectedCount -> Right identity
     _ -> Left UnhealthyStage
+  where
+    expectedCount = case current of GuardedRtb4 _ -> 71; _ -> 20
 
 nextStage :: ReadStage -> [AttachmentEpoch] -> ReadArchiveId -> Maybe AcceptedArchive
   -> Either AuthorityFailure (PacketState, PacketProgress)
