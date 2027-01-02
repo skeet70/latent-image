@@ -65,6 +65,8 @@ The stock Linux controls are not a one-attachment fence. USB authorization acts 
 
 The boot-closed development patch has virtual-controller evidence only. It does not yet supply the admitted route or retirement receipt (E-BIG45-XHCI-CLOSED-INGRESS-GUEST).
 
+A proposed 512-byte coherent span covers the inspected stock FF80 descriptor requests and the largest leased reply, 292 bytes. The owner still has to refuse larger requests before publication and retain the span when retirement is uncertain (E-BIG45-XHCI-DMA-DISPOSAL).
+
 The retirement boundary starts before Disable Slot. During disconnect, successful Configure Endpoint can release endpoint rings before `xhci_free_dev`. After an ambiguous Configure Endpoint result, ordinary bandwidth rollback can also free pending replacement rings. Retain both sets until their controller ownership is known. Match the original slot before the Disable Slot completion handler changes device ownership using the event slot. USB-core gives back a request only after unmapping its transfer DMA. A protected route must contain initial descriptor transfers as well as leased reads, so reserving buffers only in the interface driver is too late (E-BIG45-XHCI-DMA-DISPOSAL).
 
 Retaining an unretired slot also requires blocking new Enable Slot and unreviewed teardown for that controller epoch. If a later Enable Slot returns an occupied slot, the allocation refusal calls `xhci_disable_and_free_slot` on it. `xhci_stop` reaches DMA cleanup even when halt or reset fails. Neither restarting allocation nor unbinding is a containment witness (E-BIG45-XHCI-FAILED-EPOCH-TEARDOWN).
