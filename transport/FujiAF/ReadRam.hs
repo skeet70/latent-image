@@ -22,7 +22,7 @@ module FujiAF.ReadRam
   , readRamRequestLength, readRamRequestCap, readRamRequestCount
   , readRamAggregateDeadlineMs, readRamJournalCapBytes
   , readRamArguments, ramCaptureName, gateWindow, readRamDramRanges
-  , runReadRam
+  , runReadRam, runLeasedReadRam
   ) where
 
 import Control.Exception
@@ -31,6 +31,7 @@ import qualified Data.ByteString as B
 import Data.Char (isDigit)
 import Data.IORef
 import Data.List (intercalate, isPrefixOf)
+import Data.Word (Word8)
 import System.FilePath ((</>))
 import FujiAF.Transport
 import FujiAF.Read
@@ -169,18 +170,43 @@ ramCaptureName :: Int -> Int -> String
 ramCaptureName pass address = replicate (3 - length digits) '0' ++ digits ++ "-" ++ probeName address
   where digits = show pass
 
+data ReadLink = Discover !UsbApi | Leased !Descriptors !(P.Transfer -> Int -> IO (Int, [Word8]))
+
 runReadRam :: RamWatch -> Clock -> UsbApi -> FilePath -> IO Int
-runReadRam watch clock api dir = runReadRamCore watch clock api dir `catch` \(e::SomeException) -> do
+runReadRam watch clock api = runRead watch clock (Discover api)
+
+runLeasedReadRam :: RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
+runLeasedReadRam watch clock descriptor submit directory = do
+  unless (watchOperation watch == ReadRamOperation && watchPacing watch == singlePass)
+    (P.reject "A leased read requires a single RAM-only pass")
+  runRead watch clock (Leased descriptor submit) directory
+
+runRead :: RamWatch -> Clock -> ReadLink -> FilePath -> IO Int
+runRead watch clock link dir = runReadRamCore watch clock link dir `catch` \(e::SomeException) -> do
   _ <- try (recordWithin (readRamJournalCapBytes watch) dir "session-uncertain" (take 4096 (displayException e))) :: IO (Either SomeException ())
   throwIO e
 
-runReadRamCore :: RamWatch -> Clock -> UsbApi -> FilePath -> IO Int
-runReadRamCore watch clock api dir = do
+runReadRamCore :: RamWatch -> Clock -> ReadLink -> FilePath -> IO Int
+runReadRamCore watch clock link dir = do
   let windows = watchWindows watch
       Pacing passes intervalMs = watchPacing watch
       captured = dir </> "ram"
+      denied _ = P.reject "A leased read cannot open or release a USB device"
+      api = case link of
+        Discover supplied -> supplied
+        Leased _ submit -> UsbApi denied denied (const denied) (const denied)
+          submit (const denied) denied denied
   s <- newSession clock api dir (readRamJournalCapBytes watch) (readRamAggregateDeadlineMs watch)
-  held <- newHeld
+  (acquire, release) <- case link of
+    Discover _ -> do
+      held <- newHeld
+      pure (descriptors <$> acquireDevice s held, releaseHeld held api)
+    Leased descriptor _ -> pure
+      ( bounded s "borrow-attachment" $ \_ -> do
+          unless (supportedProfile descriptor) (P.reject "The leased USB interface has an unsupported profile")
+          pure descriptor
+      , const (pure ())
+      )
   openedSession <- newIORef Nothing
   completed <- newIORef (0::Int)
   let name = watchOperationName (watchOperation watch)
@@ -189,16 +215,16 @@ runReadRamCore watch clock api dir = do
   ensurePrivateDirectory captured
   mask $ \restore -> do
     result <- try $ restore $ do
-      device <- acquireDevice s held
-      let input = inputEndpoint (descriptors device)
-          output = outputEndpoint (descriptors device)
+      descriptor <- acquire
+      let input = inputEndpoint descriptor
+          output = outputEndpoint descriptor
       _ <- tx s (P.controlTransfer (P.control 0xc0 8 0)) 12
       reply <- tx s (P.BulkIn input 8) 8
       let sid = fromIntegral (reply!!0) + 256*fromIntegral (reply!!1)
           stop label response reason = do
             note s (name++"-stop") (label++";reply="++P.hexBytes response++";"++reason)
             P.reject reason
-      writeIORef openedSession (Just (device,sid))
+      writeIORef openedSession (Just (descriptor,sid))
       unless (drop 2 reply == openReplyTail)
         (stop "open" reply ("the C0 reply tail "++P.hexBytes (drop 2 reply)++" differs from the constant "++P.hexBytes openReplyTail))
       _ <- tx s (P.controlTransfer (P.control 0xd0 32 sid)) 12
@@ -245,13 +271,16 @@ runReadRamCore watch clock api dir = do
     errors <- newIORef ([] :: [String])
     let attempt label action = action `catch` \(e::SomeException) -> modifyIORef' errors (++[label++": "++displayException e])
     opened <- readIORef openedSession
-    attempt "protocol close" $ case opened of
+    let mayClose = case (link, result) of
+          (Leased _ _, Left _) -> False
+          _ -> True
+    when mayClose $ attempt "protocol close" $ case opened of
       Nothing -> note s "cleanup-unavailable" "unknown SID; no invented C4"
-      Just (device,sid) -> do
+      Just (descriptor,sid) -> do
         _ <- tx s (P.controlTransfer (P.control 0xc4 2 sid)) 12
-        _ <- tx s (P.BulkIn (inputEndpoint (descriptors device)) 2) 2
+        _ <- tx s (P.BulkIn (inputEndpoint descriptor) 2) 2
         note s "close-reply" "opaque bytes; stock restoration unobserved"
-    releaseHeld held api (\label action -> attempt label (bounded s label action))
+    release (\label action -> attempt label (bounded s label action))
     failures <- readIORef errors
     sent <- readIORef completed
     case (result,failures) of

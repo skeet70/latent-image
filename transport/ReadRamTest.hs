@@ -7,14 +7,17 @@ import Data.IORef
 import Data.List (isInfixOf)
 import Data.Word (Word8, Word64)
 import System.Directory
+import System.Environment (getArgs)
 import System.FilePath
 import System.IO (readFile')
 import System.Posix.Files (setFileMode)
 import System.Posix.Process (getProcessID)
+import FujiAF.BodyBStockArchive (AcceptedStockPre, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
 import FujiAF.Transport
 import FujiAF.Routes (RouteWindow(..))
 import FujiAF.ReadRam
 import FujiAF.PlanDocument (readRoutePlanFile)
+import qualified FujiAF.Rtb4ReadStage as Stage
 import FujiAF.SHA256 (sha256)
 import qualified FujiAF.Broker as P
 
@@ -126,6 +129,10 @@ delayNs = 6000000000
 runCaseDelayed :: Delay -> Ledger -> Fake -> RamWatch -> FilePath -> IO Run
 runCaseDelayed delay ledger body watch dir = do
   createDirectoryIfMissing True dir
+  runCaseThrough delay ledger body dir (\clock api -> runReadRam watch clock api dir)
+
+runCaseThrough :: Delay -> Ledger -> Fake -> FilePath -> (Clock -> UsbApi -> IO Int) -> IO Run
+runCaseThrough delay ledger body dir capture = do
   pending <- newIORef ReqOpen
   seen <- newIORef ([] :: [Req])
   events <- newIORef []
@@ -202,7 +209,7 @@ runCaseDelayed delay ledger body watch dir = do
       clock = TimedClock readClock (\ms -> do
         modifyIORef' events (++[Paused ms])
         modifyIORef' clockRef (+ fromIntegral ms * 1000000))
-  outcome <- try (runReadRam watch clock api dir)
+  outcome <- try (capture clock api)
   Run outcome <$> readIORef events <*> readIORef cleanup <*> readIORef durable
 
 watchOf :: [RouteWindow] -> Pacing -> RamWatch
@@ -223,6 +230,66 @@ expectStop label run fragment ramSent = do
     (length (ramFrames run) == ramSent)
   check (label++": exactly one protocol close") (closes run == 1)
   check (label++": every host resource released once") (runCleanup run == [Released,Closed,Exited])
+
+closedStageCases :: Ledger -> FilePath -> FilePath -> AcceptedStockPre -> AcceptedStockPre -> IO ()
+closedStageCases ledger root stockPlan firstPre secondPre = do
+  stage <- Stage.prepareStockPre stockPlan
+  let result name = root </> name
+      refusal = Stage.StageOwner (\_ -> pure (Left Stage.NoAdmittedAttachment))
+  refused <- Stage.runNormalStage refusal stage realClock (result "no-lease")
+  absent <- not <$> doesPathExist (result "no-lease")
+  check "no admitted attachment produces no archive" (refused == Stage.NotAdmitted Stage.NoAdmittedAttachment && absent)
+  firstPost <- Stage.prepareStockPost firstPre stockPlan
+  secondPost <- Stage.prepareStockPost secondPre stockPlan
+  let firstPostId = Stage.StockPost (acceptedPrecheckDigest firstPre)
+      secondPostId = Stage.StockPost (acceptedPrecheckDigest secondPre)
+      refusedLease label given expected retry descriptor reason = do
+        ends <- newIORef []
+        lease <- Stage.issueStageLease given descriptor
+          (\_ _ -> error (label ++ ": refused lease attempted a transfer")) $ \end -> do
+            modifyIORef' ends (end :)
+            pure Stage.SoftwareDrainUncertain
+        let owner = Stage.StageOwner (\_ -> pure (Right lease))
+        first <- Stage.runNormalStage owner expected realClock (result label)
+        repeated <- Stage.runNormalStage owner retry realClock (result (label ++ "-reused"))
+        closed <- readIORef ends
+        check (label ++ ": aborts and drains once, without permitting reuse")
+          (first == Stage.RefusedLease reason Stage.SoftwareDrainUncertain
+            && repeated == Stage.NotAdmitted Stage.LeaseAlreadyUsed && closed == [Stage.ReadAborted])
+  check "the two accepted stock prechecks have different digests" (firstPostId /= secondPostId)
+  refusedLease "wrong-stage" firstPostId stage firstPost syntheticDescriptors Stage.LeaseStageMismatch
+  refusedLease "wrong-precheck" secondPostId firstPost secondPost syntheticDescriptors Stage.LeaseStageMismatch
+  refusedLease "crossed-endpoints" Stage.StockPre stage stage
+    syntheticDescriptors {outputEndpoint=0x01} Stage.UnsupportedStockEndpoints
+  completed <- runCaseThrough NoDelay ledger fake (result "owned-stock") $ \clock api -> do
+    lease <- Stage.issueStageLease Stage.StockPre syntheticDescriptors
+      (\packet (Stage.TransferMillis ms) -> usbTransfer api packet ms) $ \reason -> do
+        check "a complete stock capture requests drain without abort" (reason == Stage.ReadComplete)
+        pure Stage.SoftwareDrained
+    let owner = Stage.StageOwner (\_ -> pure (Right lease))
+    first <- Stage.runNormalStage owner stage clock (result "owned-stock")
+    second <- Stage.runNormalStage owner stage clock (result "reused-lease")
+    noSecondArchive <- not <$> doesPathExist (result "reused-lease")
+    check "a stock stage captures 20 windows and reports drain separately"
+      (first == Stage.StageFinished Stage.StockPre (Stage.ArchiveCaptured 20) Stage.SoftwareDrained)
+    check "a spent lease cannot capture a second archive"
+      (second == Stage.NotAdmitted Stage.LeaseAlreadyUsed && noSecondArchive)
+    pure 20
+  check "the leased stage sent only one complete stock read"
+    (either (const False) (== 20) (runOutcome completed) && length (ramFrames completed) == 20 && closes completed == 1)
+  let body = fake { fakeLost = \request _ -> case request of ReqRam _ _ -> True; _ -> False }
+  lost <- runCaseThrough NoDelay ledger body (result "owned-lost") $ \clock api -> do
+    let issue = Stage.issueStageLease Stage.StockPre syntheticDescriptors
+          (\packet (Stage.TransferMillis ms) -> usbTransfer api packet ms) $ \reason -> do
+            check "a lost transfer revokes the reader" (reason == Stage.ReadAborted)
+            pure Stage.SoftwareDrainUncertain
+    lease <- issue
+    outcome <- Stage.runNormalStage (Stage.StageOwner (\_ -> pure (Right lease))) stage clock (result "owned-lost")
+    check "a lost read and unconfirmed drain remain distinct"
+      (case outcome of Stage.StageFinished Stage.StockPre (Stage.ArchiveUncertain _) Stage.SoftwareDrainUncertain -> True; _ -> False)
+    pure 0
+  check "an uncertain leased archive sends no more reads or USB close"
+    (either (const False) (== 0) (runOutcome lost) && length (ramFrames lost) == 1 && closes lost == 0)
 
 main :: IO ()
 main = do
@@ -382,6 +449,25 @@ main = do
   repeatJournal <- readFile (repeatDir </> "journal.v1")
   check "the repeat journal records each pass start"
     (all (\pass -> ("pass="++show pass++";clock-ns=") `isInfixOf` repeatJournal) [0,1,2::Int])
+
+  let leasedDir = root </> "leased"
+  createDirectory leasedDir
+  leased <- runCaseThrough NoDelay ledger fake { fakeGate = 0x00 } leasedDir $ \clock api ->
+    runLeasedReadRam happyWatch clock syntheticDescriptors (usbTransfer api) leasedDir
+  check "a gated leased read stops without opening another USB scope or issuing C4"
+    (isLeft' (runOutcome leased) && null (ramFrames leased) && closes leased == 0 && null (runCleanup leased))
+  invalidStage <- try (Stage.prepareStockPre planPath) :: IO (Either P.BrokerFailure Stage.NormalStage)
+  check "the leased stage refuses a different otherwise valid plan" (isLeft' invalidStage)
+  getArgs >>= \args -> case args of
+    [] -> pure ()
+    ["--stock-prechecks", plan, manifest, receipt, digest, archive, otherReceipt, otherDigest, otherArchive] -> do
+      let accepted path text captures = do
+            digestValue <- either error pure (precheckDigest text)
+            acceptedStockPre plan manifest path digestValue captures
+      firstPre <- accepted receipt digest archive
+      secondPre <- accepted otherReceipt otherDigest otherArchive
+      closedStageCases ledger root plan firstPre secondPre
+    _ -> error "expected optional --stock-prechecks PLAN MANIFEST RECEIPT SHA256 ARCHIVE SECOND_RECEIPT SECOND_SHA256 SECOND_ARCHIVE"
 
   -- No run ever emitted a write: every bulk OUT is the identity request, the
   -- window-0 config read or a 0x200001 function 2 read, and every control is

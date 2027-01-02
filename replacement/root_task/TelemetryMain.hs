@@ -405,7 +405,7 @@ journalEvent :: C.ByteString -> Either String (Maybe ReadRamEvent)
 journalEvent line = case readMaybe (C.unpack line) of
   Just (1 :: Int, "camera" :: String, _ :: String, kind :: String, body :: String) -> case kind of
     "prepared" -> pure (Just (Prepared body))
-    "stage-complete" | body `elem` ["init", "list", "open", "claim", "release", "close", "exit"] ->
+    "stage-complete" | body `elem` ["init", "list", "open", "claim", "release", "close", "exit", "borrow-attachment"] ->
       pure (Just (StageComplete body))
     "identity" -> pure (Just (Identity body))
     "pass-start"
@@ -434,12 +434,15 @@ readNormalArchive directory = do
            ++ ";sha256=" ++ SHA.sha256Hex (SHA.sha256 bytes)
     pure ((address, bytes), RamRead row)
   let count = show (length guardedWindows)
-      expected = [Prepared ("read-ram;windows=" ++ count ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")]
-        ++ map StageComplete ["init", "list", "open", "claim"]
+      expected acquire release = [Prepared ("read-ram;windows=" ++ count ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")]
+        ++ map StageComplete acquire
         ++ [Identity "X-M1", PassZero] ++ map snd captures ++ [CloseReply]
-        ++ map StageComplete ["release", "close", "exit"]
+        ++ map StageComplete release
         ++ [ReadComplete (count ++ " read requests;passes=1;no write sent")]
-  unless ([event | Just event <- events] == expected)
+      ordered = [event | Just event <- events]
+      discovered = expected ["init", "list", "open", "claim"] ["release", "close", "exit"]
+      leased = expected ["borrow-attachment"] []
+  unless (ordered == discovered || ordered == leased)
     (H.failH "RTB4 journal differs from the ordered single-pass archive")
   let windows = M.fromList (map fst captures)
       readWindow address extent = case M.lookup address windows of

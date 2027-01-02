@@ -234,10 +234,11 @@ haskell_binary(
     ],
 )
 
-haskell_binary(
-    name = "body-b-stock-archive",
-    srcs = ["BodyBStockArchiveMain.hs"],
+haskell_library(
+    name = "body-b-stock-archive-core",
+    srcs = ["FujiAF/BodyBStockArchive.hs"],
     ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
     deps = [
         ":camera-core",
         "//broker:core",
@@ -247,6 +248,32 @@ haskell_binary(
         "//host:directory",
         "//host:filepath",
         "//host:transformers",
+        "//host:unix",
+    ],
+)
+
+haskell_binary(
+    name = "body-b-stock-archive",
+    srcs = ["BodyBStockArchiveMain.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":body-b-stock-archive-core",
+        "//broker:core",
+        "//host:base",
+    ],
+)
+
+haskell_library(
+    name = "rtb4-stage-reader",
+    srcs = ["FujiAF/Rtb4ReadStage.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    deps = [
+        ":body-b-stock-archive-core",
+        ":camera-core",
+        "//broker:core",
+        "//host:base",
+        "//host:filepath",
         "//host:unix",
     ],
 )
@@ -513,7 +540,9 @@ haskell_test(
     srcs = ["ReadRamTest.hs"],
     ghcopts = _GHCOPTS,
     deps = [
+        ":body-b-stock-archive-core",
         ":camera-core",
+        ":rtb4-stage-reader",
         "//host:base",
         "//host:bytestring",
         "//broker:core",
