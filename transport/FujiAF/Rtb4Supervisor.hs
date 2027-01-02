@@ -1,6 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4Supervisor
-  ( StockFiles(..), GuardedFiles(..), PacketFiles(..), LegReadiness(..)
+  ( StockFiles(..), GuardedFiles(..), PacketFiles(..), PreparedPacket, preparePacketInputs, LegReadiness(..)
   , ClosureWitness(..), OperatorLeg(..), runSupervisedPacket
   ) where
 
@@ -10,7 +10,9 @@ import Control.Exception (bracket, bracket_, displayException, finally, mask, on
 import Control.Monad (unless, void)
 import Data.Bits ((.&.))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest)
+import FujiAF.BodyBStockArchive
+  ( StockReference, acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, loadStockReference
+  , stockReferencePlan )
 import qualified FujiAF.Broker as P
 import FujiAF.Rtb4CutGuard
 import FujiAF.Rtb4KernelLease (acquireKernelStageLease)
@@ -18,7 +20,7 @@ import FujiAF.Rtb4PacketAuthority
 import FujiAF.Rtb4ReadStage
 import FujiAF.Rtb4XhciOwner
 import FujiAF.Transport (realClock)
-import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive)
+import Replacement.RootTask.Rtb4Archive (ReviewedGuardedImage, acceptedGuardedArchive, prepareReviewedGuardedImage)
 import System.FilePath ((</>), isAbsolute)
 import System.IO.Error (tryIOError)
 import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
@@ -30,6 +32,14 @@ data StockFiles = StockFiles { stockPlanFile :: !FilePath, stockManifestFile :: 
 data GuardedFiles = GuardedFiles
   { guardedPlanFile :: !FilePath, guardedStageFile :: !FilePath, guardedBootFile :: !FilePath, guardedSystemFile :: !FilePath }
 data PacketFiles = PacketFiles !StockFiles !GuardedFiles !FilePath
+data PreparedPacket = PreparedPacket !StockReference !GuardedPlan !ReviewedGuardedImage !FilePath
+
+preparePacketInputs :: PacketFiles -> IO PreparedPacket
+preparePacketInputs (PacketFiles stock guarded root) =
+  PreparedPacket <$> loadStockReference (stockPlanFile stock) (stockManifestFile stock)
+    <*> loadGuardedPlan (guardedPlanFile guarded)
+    <*> prepareReviewedGuardedImage (guardedStageFile guarded) (guardedBootFile guarded) (guardedSystemFile guarded)
+    <*> pure root
 
 data LegReadiness = OriginalAttachmentPresented | LegRefused deriving (Eq, Show)
 
@@ -46,33 +56,28 @@ data OperatorLeg = OperatorLeg
 
 data RequestDelivery = NoticeDelivered !BootTime | NoticeFailed
 
-runSupervisedPacket :: ReviewedPacket -> Fd -> (SpendBoundary -> IO ()) -> XhciOwner -> PacketFiles
+runSupervisedPacket :: ReviewedPacket -> Fd -> (SpendBoundary -> IO ()) -> XhciOwner -> PreparedPacket
   -> (StageGrant -> AttachmentEpoch -> IO (Maybe OperatorLeg)) -> IO (Either AuthorityFailure PacketProgress)
-runSupervisedPacket reviewed slot checkOriginal controller (PacketFiles stock guarded root) prepareOperator = withArchiveRoot root $ \archiveRoot -> do
+runSupervisedPacket reviewed slot checkOriginal controller (PreparedPacket stock guarded image root) prepareOperator = withArchiveRoot root $ \archiveRoot -> do
   baseline <- newIORef Nothing
   chosen <- newIORef Nothing
   let resolve grant = readIORef chosen >>= \case
         Just (current, route) | grant == current -> pure (Just route)
         _ -> pure Nothing
       stageFiles StockPre = do
-        plan <- prepareStockPre (stockPlanFile stock)
         let verify path = do
-              accepted <- acceptStockCapture (stockPlanFile stock) (stockManifestFile stock) path
+              accepted <- acceptStockCapture stock path
               writeIORef baseline (Just accepted)
               pure (Just (AcceptedPre accepted))
-        pure (plan, archives "stock-pre", verify)
+        pure (stockPrePlan (stockReferencePlan stock), archives "stock-pre", verify)
       stageFiles stage = readIORef baseline >>= \case
         Just accepted -> case stage of
-          GuardedRtb4 _ -> do
-            plan <- prepareGuardedRtb4 accepted (guardedPlanFile guarded)
-            let verify path = Just . AcceptedGuarded (acceptedPrecheckDigest accepted) <$>
-                  acceptedGuardedArchive (guardedStageFile guarded) (guardedBootFile guarded) (guardedSystemFile guarded) path
-            pure (plan, archives "guarded", verify)
-          StockPost _ -> do
-            plan <- prepareStockPost accepted (stockPlanFile stock)
-            let verify path = Just . AcceptedRestoration <$>
-                  acceptStockRestoration (stockPlanFile stock) (stockManifestFile stock) accepted path
-            pure (plan, archives "stock-post", verify)
+          GuardedRtb4 _ ->
+            pure (guardedStagePlan accepted guarded, archives "guarded",
+              fmap (Just . AcceptedGuarded (acceptedPrecheckDigest accepted)) . acceptedGuardedArchive image)
+          StockPost _ ->
+            pure (stockPostPlan accepted (stockReferencePlan stock), archives "stock-post",
+              fmap (Just . AcceptedRestoration) . acceptStockRestoration stock accepted)
         Nothing -> P.reject "RTB4 supervisor has no accepted stock baseline"
       archives leg = StageArchives (archiveRoot </> (leg ++ "-normal")) (archiveRoot </> (leg ++ "-freeze"))
       loop authority epoch = claimNextStage authority >>= \case

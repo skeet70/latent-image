@@ -3,6 +3,7 @@ module FujiAF.BodyBStockArchive
   ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, acceptedPrecheckArchive, precheckDigest
   , AcceptedStockRestoration, acceptedRestorationBinding, acceptStockRestoration
   , acceptStockCapture, acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
+  , StockPlan, StockReference, loadStockPlan, stockPlanWatch, loadStockReference, stockReferencePlan
   , LeasedRamCapture(..), verifyLeasedXm1Capture
   ) where
 
@@ -303,7 +304,12 @@ archiveBinding archive = object
   ]
   where ReadArchiveId (JournalDigest journal) (OutgoingDigest outgoing) = capturedArchiveId archive
 
-data StockReference = StockReference RamWatch [String]
+newtype StockPlan = StockPlan { stockPlanWatch :: RamWatch }
+data StockReference = StockReference !StockPlan ![String]
+
+stockReferencePlan :: StockReference -> StockPlan
+stockReferencePlan (StockReference plan _) = plan
+
 newtype ByteOffset = ByteOffset Int
 data StockProjection = WholeWindow | SelectedWords [ByteOffset]
 data StockReading = StockReading RouteWindow Int StockProjection String
@@ -325,19 +331,23 @@ projectWindow WholeWindow bytes = bytes
 projectWindow (SelectedWords offsets) bytes =
   B.concat [B.take 4 (B.drop offset bytes) | ByteOffset offset <- offsets]
 
-loadStockReference :: FilePath -> FilePath -> IO StockReference
-loadStockReference plan manifest = do
+loadStockPlan :: FilePath -> IO StockPlan
+loadStockPlan plan = do
   (bytes, windows) <- readRoutePlanFileWithBytes plan
   checked (require (sha256 bytes == stockPlanHash) "RAM plan digest differs from the pinned plan")
-  watch <- checked (mkRamWatch windows singlePass)
+  StockPlan <$> checked (mkRamWatch windows singlePass)
+
+loadStockReference :: FilePath -> FilePath -> IO StockReference
+loadStockReference plan manifest = do
+  stock <- loadStockPlan plan
   expected <- privateRegular "pinned Body B stock window manifest" manifest 4096
   checked (require (sha256 expected == stockManifestHash) "ordinary-stock RAM manifest digest differs from the pinned sources")
   let rows = lines (C.unpack expected)
-  checked (require (length rows == length windows) "pinned stock manifest window count differs")
-  pure (StockReference watch rows)
+  checked (require (length rows == length (watchWindows (stockPlanWatch stock))) "pinned stock manifest window count differs")
+  pure (StockReference stock rows)
 
 checkedStock :: StockReference -> FilePath -> IO (Archive, [StockReading])
-checkedStock (StockReference watch expected) path = do
+checkedStock (StockReference (StockPlan watch) expected) path = do
   archive <- verifyArchive AnyNativeRead watch path
   let captured = payloads archive
   checked (require (sha256 (configPayload captured) == stockConfigHash) "Body B config window 0 differs from ordinary stock")
@@ -382,9 +392,8 @@ checkPre plan manifest path = do
   (archive, readings) <- checkedStock reference path
   BL.putStr (precheckReceipt archive readings)
 
-acceptStockCapture :: FilePath -> FilePath -> FilePath -> IO AcceptedStockPre
-acceptStockCapture plan manifest path = do
-  reference <- loadStockReference plan manifest
+acceptStockCapture :: StockReference -> FilePath -> IO AcceptedStockPre
+acceptStockCapture reference path = do
   (archive, readings) <- checkedStock reference path
   let digest = PrecheckDigest (sha256 (BL.toStrict (precheckReceipt archive readings)))
   pure (AcceptedStockPre digest archive readings)
@@ -412,9 +421,8 @@ checkedRestoration reference (AcceptedStockPre _ pre readings) postPath = do
   checked (require (projected pre == projected post) "pre/post Body B stock bytes differ")
   pure post
 
-acceptStockRestoration :: FilePath -> FilePath -> AcceptedStockPre -> FilePath -> IO AcceptedStockRestoration
-acceptStockRestoration plan manifest pre postPath = do
-  reference <- loadStockReference plan manifest
+acceptStockRestoration :: StockReference -> AcceptedStockPre -> FilePath -> IO AcceptedStockRestoration
+acceptStockRestoration reference pre postPath = do
   post <- checkedRestoration reference pre postPath
   pure (AcceptedStockRestoration (acceptedPrecheckDigest pre) (capturedArchiveId post))
 

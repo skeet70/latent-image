@@ -13,15 +13,19 @@ import qualified Data.ByteString.Char8 as C
 import Data.Either (lefts, rights)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Word (Word8, Word64)
-import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
+import FujiAF.BodyBStockArchive
+  ( acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, loadStockReference
+  , precheckDigest, stockReferencePlan )
 import qualified FujiAF.Broker as P
 import FujiAF.ReadRam (ramCaptureName)
 import qualified FujiAF.Rtb4CutGuard as Cut
 import qualified FujiAF.Rtb4PacketAuthority as A
 import qualified FujiAF.Rtb4ReadStage as R
+import qualified FujiAF.Rtb4Supervisor as S
 import FujiAF.StoredGate (openReplyTail)
 import FujiAF.Transport (Clock(..), Descriptors(..))
-import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive, guardedFreezeReport, readGuardedRtb4Image)
+import Replacement.RootTask.Rtb4Archive
+  (acceptedGuardedArchive, guardedFreezeReport, prepareReviewedGuardedImage, readGuardedRtb4Image)
 import System.Directory (copyFile, doesPathExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, renameFile)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -199,8 +203,9 @@ freezeControls :: FilePath -> FilePath -> FilePath -> FilePath -> String -> File
 freezeControls root stockPlan manifest receipt hash stockPath fixture = do
   digest <- right (precheckDigest hash)
   pre <- acceptedStockPre stockPlan manifest receipt digest stockPath
-  plan <- R.prepareGuardedRtb4 pre (guardPlanPath fixture)
-  let normal = root </> "never-normal"
+  guarded <- R.loadGuardedPlan (guardPlanPath fixture)
+  let plan = R.guardedStagePlan pre guarded
+      normal = root </> "never-normal"
       frozen = root </> "guarded-freeze"
       journalPath = frozen </> "journal.v1"
       staged = guardStagedPath fixture
@@ -243,7 +248,8 @@ freezeControls root stockPlan manifest receipt hash stockPath fixture = do
         outcome <- try (void action) :: IO (Either IOException ())
         check "unexpected archive acceptance" (either (const True) (const False) outcome)
   report "complete" 71 True
-  rejected (acceptedGuardedArchive staged boot sys frozen)
+  reviewedImage <- prepareReviewedGuardedImage staged boot sys
+  rejected (acceptedGuardedArchive reviewedImage frozen)
   journal <- B.readFile journalPath
   let prefix marker = C.unlines (takeWhile (not . C.isInfixOf marker) (C.lines journal))
       partial = prefix "\"ram-read\",\"pass=0;index=3;"
@@ -268,15 +274,23 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
   reviewed <- packet "full-order"
   digest <- right (precheckDigest hash)
   prior <- acceptedStockPre stockPlan manifest receipt digest stockPath
-  stock <- R.prepareStockPre stockPlan
-  wrongRole <- R.prepareStockPost prior stockPlan
-  let epoch = A.AttachmentEpoch
+  stockReference <- loadStockReference stockPlan manifest
+  guardedPlan <- R.loadGuardedPlan (guardPlanPath guardedFixture)
+  guardedImage <- prepareReviewedGuardedImage (guardStagedPath guardedFixture) (guardBootPath guardedFixture)
+    (guardSystemPath guardedFixture)
+  preflightControls root stockPlan manifest (S.GuardedFiles (guardPlanPath guardedFixture)
+    (guardStagedPath guardedFixture) (guardBootPath guardedFixture) (guardSystemPath guardedFixture))
+  let stockRoute = stockReferencePlan stockReference
+      stock = R.stockPrePlan stockRoute
+      wrongRole = R.stockPostPlan prior stockRoute
+      guardProof = acceptedGuardedArchive guardedImage
+      epoch = A.AttachmentEpoch
       ended attached = pure (Just (A.CutAndDetached attached (A.DisabledSlot attached)))
       drained = const (pure (R.LeaseEnded R.SoftwareDrained))
       with name resolve action = slot (root </> name) $ \fd -> withPacket reviewed fd resolve action
       denied owner = A.claimNextStage owner >>= check "terminal authority grants nothing" . failed A.StageUnavailable
       archive name stage = let path = root </> (name ++ "-" ++ stage) in R.StageArchives path (path ++ "-freeze")
-      accept = fmap (Just . A.AcceptedPre) . acceptStockCapture stockPlan manifest
+      accept = fmap (Just . A.AcceptedPre) . acceptStockCapture stockReference
       timedRoute start name plan acquire verify = do
         clock <- fixtureClock start
         pure (Just (A.StageRoute plan clock (archive name (show (R.stagePlanIdentity plan))) acquire verify))
@@ -294,7 +308,7 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
          ("other-post", OtherPostArchive), ("other-outgoing", OtherGuardOutgoing)] $ \(name, scenario) -> do
     captured <- newIORef Nothing
     let preArchive path = do
-          pre <- acceptStockCapture stockPlan manifest path
+          pre <- acceptStockCapture stockReference path
           writeIORef captured (Just pre)
           when (scenario == Ordered) (writeIORef firstBaseline (Just pre))
           pure (Just (A.AcceptedPre pre))
@@ -305,21 +319,21 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
           R.GuardedRtb4 preDigest -> do
             pre <- getCaptured
             check "only the newly captured precheck can bind the guarded stage" (preDigest == acceptedPrecheckDigest pre && preDigest /= digest)
-            guarded <- R.prepareGuardedRtb4 pre (guardPlanPath guardedFixture)
+            let guarded = R.guardedStagePlan pre guardedPlan
             route name guarded (normal (epoch (if scenario == ReusedEpoch then 11 else 12))) $ \path -> do
-              when (scenario == Ordered) (rejectWrongFrame path)
+              when (scenario == Ordered) (rejectWrongFrame guardProof path)
               verifiedPath <- if scenario == OtherGuardOutgoing then alterOutgoing path else pure path
               accepted <- guardProof verifiedPath
               pure (Just (A.AcceptedGuarded preDigest accepted))
           R.StockPost preDigest -> do
             pre <- getCaptured
             check "the same precheck binds restoration" (preDigest == acceptedPrecheckDigest pre)
-            post <- R.prepareStockPost pre stockPlan
+            let post = R.stockPostPlan pre stockRoute
             route name post (normal (epoch 13)) $ \path -> do
               baseline <- if scenario == OtherPrecheck
                 then readIORef firstBaseline >>= maybe (fail "earlier stock baseline unavailable") pure
                 else pure pre
-              checked <- acceptStockRestoration stockPlan manifest baseline
+              checked <- acceptStockRestoration stockReference baseline
                 (if scenario == OtherPostArchive then archivedPost else path)
               pure (Just (A.AcceptedRestoration checked))
     with name next $ \owner -> do
@@ -498,8 +512,6 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
   where
     wait label action = timeout 2000000 action >>= maybe (fail ("timed out: " ++ label)) pure
     normalArchiveOf (R.StageArchives path _) = path
-    guardProof = acceptedGuardedArchive (guardStagedPath guardedFixture) (guardBootPath guardedFixture)
-      (guardSystemPath guardedFixture)
     editFirstDispatch change bytes = case C.lines bytes of
       first:rest -> case readMaybe (C.unpack first) :: Maybe (Int, String, String, String, String) of
         Just (version, component, tick, event, body) -> do
@@ -507,7 +519,7 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
           pure (C.unlines (C.pack (show (version, component, newTick, event, newBody)) : rest))
         Nothing -> fail "first outgoing event did not parse"
       [] -> fail "missing outgoing dispatch"
-    rejectWrongFrame path = do
+    rejectWrongFrame guardProof path = do
       let outgoing = path </> "outgoing.v1"
       original <- B.readFile outgoing
       wrong <- editFirstDispatch (\tick body -> pure (tick, body ++ "00")) original
@@ -584,6 +596,19 @@ cutControls root = do
         grant <- A.claimNextStage authority >>= right
         action clock authority grant (A.AttachmentEpoch epoch) window
 
+preflightControls :: FilePath -> FilePath -> FilePath -> S.GuardedFiles -> IO ()
+preflightControls root plan manifest guarded = do
+  let stock = S.StockFiles plan manifest
+      attemptPreflight stockFiles guardedFiles =
+        void (S.preparePacketInputs (S.PacketFiles stockFiles guardedFiles root))
+  wrongManifest <- try (attemptPreflight (S.StockFiles plan plan) guarded) :: IO (Either P.BrokerFailure ())
+  check "preflight refuses a substituted stock manifest" (either (const True) (const False) wrongManifest)
+  wrongPlan <- try (attemptPreflight stock (guarded { S.guardedPlanFile = plan })) :: IO (Either P.BrokerFailure ())
+  check "preflight refuses the stock plan for the guarded leg" (either (const True) (const False) wrongPlan)
+  wrongBoot <- try (attemptPreflight stock (guarded { S.guardedBootFile = S.guardedSystemFile guarded }))
+    :: IO (Either IOException ())
+  check "preflight refuses a boot file that does not match the reviewed image" (either (const True) (const False) wrongBoot)
+
 main :: IO ()
 main = do
   tmp <- lookupEnv "TEST_TMPDIR" >>= maybe getTemporaryDirectory pure
@@ -596,5 +621,7 @@ main = do
         stageControls root plan manifest receipt path digest (GuardedFixture guardPlan staged boot sys ram) post
       ["--guarded-freeze", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram] ->
         freezeControls root plan manifest receipt digest path (GuardedFixture guardPlan staged boot sys ram)
-      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN STAGED FFBOOT FFSYS GUARD_RAM POST_ARCHIVE or --guarded-freeze without POST_ARCHIVE"
+      ["--preflight", plan, manifest, guardPlan, staged, boot, sys] ->
+        preflightControls root plan manifest (S.GuardedFiles guardPlan staged boot sys)
+      _ -> fail "expected --stock-precheck, --guarded-freeze, or --preflight PLAN MANIFEST GUARDED_PLAN STAGED FFBOOT FFSYS"
   putStrLn "RTB4 packet authority checks passed"

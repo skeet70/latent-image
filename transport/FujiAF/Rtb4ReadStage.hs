@@ -1,6 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4ReadStage
-  ( ReadStage(..), StagePlan, stagePlanIdentity, prepareStockPre, prepareGuardedRtb4, prepareStockPost
+  ( ReadStage(..), StagePlan, stagePlanIdentity, stockPrePlan, stockPostPlan, GuardedPlan, loadGuardedPlan, guardedStagePlan
   , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, fenceLease, abortUnusedLease, TransferMillis(..), EndLease(..)
   , IdleWindow(..), IdleDecision(..), FreezeSkip(..), StageStop(..), LeasedRead(..)
   , LeaseRefusal(..), ReadVerdict(..), StageVerdict(..), SoftwareDrain(..), LeaseEnd(..)
@@ -12,7 +12,8 @@ import Control.Monad (unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word8)
 import qualified FujiAF.Broker as P
-import FujiAF.BodyBStockArchive (AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, stockEndpointPairSupported)
+import FujiAF.BodyBStockArchive
+  (AcceptedStockPre, PrecheckDigest, StockPlan, acceptedPrecheckDigest, stockEndpointPairSupported, stockPlanWatch)
 import FujiAF.PlanDocument (privateRegular, readRoutePlanFileWithBytes)
 import FujiAF.ReadRam
   ( LeasedRead(..), RamWatch, ReadArchiveId, mkRamWatch, readArchiveIdentity, readRamJournalCapBytes
@@ -30,25 +31,23 @@ data StagePlan = StagePlan !ReadStage !RamWatch
 stagePlanIdentity :: StagePlan -> ReadStage
 stagePlanIdentity (StagePlan stage _) = stage
 
-data PlanIdentity = StockG1 | GuardedReceipt
+newtype GuardedPlan = GuardedPlan RamWatch
 
-prepare :: ReadStage -> PlanIdentity -> FilePath -> IO StagePlan
-prepare stage plan path = do
+loadGuardedPlan :: FilePath -> IO GuardedPlan
+loadGuardedPlan path = do
   (bytes, windows) <- readRoutePlanFileWithBytes path
-  let (digest, count) = case plan of
-        StockG1 -> ("920ca56df8c7467554f7a4ea63eac2139412f622d3083095fa68f3d5b562da07", 20)
-        GuardedReceipt -> ("acee3305ee12f9c2b44ece37b7e7b6ad9b16ca57ebf8e97869dcdbe5979d04f7", 71)
-  unless (length windows == count && sha256 bytes == digest) (P.reject "RTB4 stage plan differs from the reviewed plan")
-  StagePlan stage <$> either P.reject pure (mkRamWatch windows singlePass)
+  unless (length windows == 71 && sha256 bytes == "acee3305ee12f9c2b44ece37b7e7b6ad9b16ca57ebf8e97869dcdbe5979d04f7")
+    (P.reject "RTB4 guarded plan differs from the reviewed plan")
+  GuardedPlan <$> either P.reject pure (mkRamWatch windows singlePass)
 
-prepareStockPre :: FilePath -> IO StagePlan
-prepareStockPre = prepare StockPre StockG1
+stockPrePlan :: StockPlan -> StagePlan
+stockPrePlan = StagePlan StockPre . stockPlanWatch
 
-prepareGuardedRtb4 :: AcceptedStockPre -> FilePath -> IO StagePlan
-prepareGuardedRtb4 accepted = prepare (GuardedRtb4 (acceptedPrecheckDigest accepted)) GuardedReceipt
+guardedStagePlan :: AcceptedStockPre -> GuardedPlan -> StagePlan
+guardedStagePlan accepted (GuardedPlan watch) = StagePlan (GuardedRtb4 (acceptedPrecheckDigest accepted)) watch
 
-prepareStockPost :: AcceptedStockPre -> FilePath -> IO StagePlan
-prepareStockPost accepted = prepare (StockPost (acceptedPrecheckDigest accepted)) StockG1
+stockPostPlan :: AcceptedStockPre -> StockPlan -> StagePlan
+stockPostPlan accepted = StagePlan (StockPost (acceptedPrecheckDigest accepted)) . stockPlanWatch
 
 newtype TransferMillis = TransferMillis Int
 

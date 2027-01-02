@@ -2,11 +2,11 @@
 module Replacement.RootTask.Rtb4Archive
   ( readUnguardedRtb4Image, readGuardedRtb4Image, rtb4Capture, guardedRtb4Plan
   , decodeRtb4Read, decodeGuardedRead, guardedReport, guardedNormalReport, guardedFreezeReport
-  , AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveIdentity
+  , ReviewedGuardedImage, prepareReviewedGuardedImage, AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveIdentity
   ) where
 
 import Control.Exception (catch)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, forM_, unless)
 import Data.Aeson (FromJSON(..), Key, Object, Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
@@ -36,7 +36,8 @@ newtype ImageDigest = ImageDigest String deriving (Eq)
 data Rtb4Link = Rtb4Link Rtb4Build B.ByteString ImageDigest ImageDigest ImageDigest
 newtype UnguardedRtb4Link = UnguardedRtb4Link Rtb4Link
 data GuardedRtb4Link = GuardedRtb4Link Rtb4Link ImageDigest
-data Rtb4Image = Rtb4Image Word32 B.ByteString B.ByteString
+data Rtb4Image = Rtb4Image !Word32 !B.ByteString ![(Wire.Window, B.ByteString)]
+newtype ReviewedGuardedImage = ReviewedGuardedImage Rtb4Image
 
 instance FromJSON Rtb4Link where
   parseJSON = withObject "RTB4 staged link" $ \o -> do
@@ -80,9 +81,9 @@ instance FromJSON GuardedRtb4Link where
 sha256 :: B.ByteString -> String
 sha256 = SHA.sha256Hex . SHA.sha256
 
-readRtb4Image :: Rtb4Link -> FilePath -> FilePath -> IO Rtb4Image
+readRtb4Image :: Rtb4Link -> Maybe ImageDigest -> FilePath -> FilePath -> IO Rtb4Image
 readRtb4Image (Rtb4Link (Rtb4Build build) nonce
-  (ImageDigest expectedBoot) (ImageDigest expectedSys) (ImageDigest expectedBody)) bootPath sysPath = do
+  (ImageDigest expectedBoot) (ImageDigest expectedSys) (ImageDigest expectedBody)) guardDigest bootPath sysPath = do
   boot <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   unless (sha256 boot == expectedBoot && sha256 sys == expectedSys
@@ -96,12 +97,19 @@ readRtb4Image (Rtb4Link (Rtb4Build build) nonce
     && U.word32At boot 0x00aca418 == 0x00ad1880
     && B.take 16 (B.drop 0x00acffe0 boot) == nonce)
     (H.failH "RTB4 staged bank identity or challenge differs")
-  pure (Rtb4Image build nonce boot)
+  forM_ guardDigest $ \(ImageDigest expectedGuard) ->
+    unless (sha256 (B.take 0x4400 (B.drop 0x00acb400 boot)) == expectedGuard)
+      (H.failH "RTB4 linked guard differs from its manifest")
+  identity <- forM Wire.identityWindows $ \w -> do
+    let address = Wire.windowAddress w .&. 0x3fffffff
+        expected = B.copy (B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot))
+    expected `seq` pure (w, expected)
+  pure (Rtb4Image build nonce identity)
 
 readUnguardedRtb4Image :: FilePath -> FilePath -> FilePath -> IO Rtb4Image
 readUnguardedRtb4Image staged bootPath sysPath = do
   UnguardedRtb4Link link <- readLink staged
-  readRtb4Image link bootPath sysPath
+  readRtb4Image link Nothing bootPath sysPath
 
 readLink :: FromJSON a => FilePath -> IO a
 readLink staged = H.readRegular 65536 staged >>= either H.failH pure . eitherDecodeStrict'
@@ -110,11 +118,7 @@ readGuardedRtb4Image :: FilePath -> FilePath -> FilePath -> IO Rtb4Image
 readGuardedRtb4Image staged bootPath sysPath = readLink staged >>= \link -> readGuardedImage link bootPath sysPath
 
 readGuardedImage :: GuardedRtb4Link -> FilePath -> FilePath -> IO Rtb4Image
-readGuardedImage (GuardedRtb4Link link (ImageDigest expectedGuard)) bootPath sysPath = do
-  image@(Rtb4Image _ _ boot) <- readRtb4Image link bootPath sysPath
-  unless (sha256 (B.take 0x4400 (B.drop 0x00acb400 boot)) == expectedGuard)
-    (H.failH "RTB4 linked guard differs from its manifest")
-  pure image
+readGuardedImage (GuardedRtb4Link link digest) = readRtb4Image link (Just digest)
 
 hexAddress :: Word32 -> String
 hexAddress address = let digits = showHex address "" in replicate (8 - length digits) '0' ++ digits
@@ -227,17 +231,15 @@ readNormalArchive directory = do
   unless (events == leased || events == discovered) (H.failH "RTB4 journal differs from the ordered single-pass archive")
   pure (archivedWindow (map fst captures), journal)
 
-checkIdentity :: Rtb4Image -> ReadWindow -> [Wire.Window] -> IO ()
-checkIdentity (Rtb4Image _ _ boot) readWindow = mapM_ $ \w -> do
+checkIdentity :: ReadWindow -> [(Wire.Window, B.ByteString)] -> IO ()
+checkIdentity readWindow = mapM_ $ \(w, expected) -> do
   bytes <- readWindow (Wire.windowAddress w) (Wire.windowLength w)
-  let address = Wire.windowAddress w .&. 0x3fffffff
-      expected = B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot)
   unless (bytes == expected) (H.failH ("RTB4 identity window differs: " ++ show (Wire.windowRole w)))
 
 decodeRtb4Read :: Rtb4Image -> ReadWindow -> IO (Rtb4.Receipt, Word32)
-decodeRtb4Read image@(Rtb4Image build nonce _) readWindow = do
+decodeRtb4Read (Rtb4Image build nonce identity) readWindow = do
   let capture w = readWindow (Wire.windowAddress w) (Wire.windowLength w)
-  checkIdentity image readWindow Wire.identityWindows
+  checkIdentity readWindow identity
   live <- capture Wire.clockWindow
   case Wire.readWindows of
     highWindow : remainder | length remainder == 53 -> do
@@ -287,7 +289,7 @@ freezeEndName FreezeUncertain = "uncertain"
 freezeEndName FreezeComplete = "complete"
 
 guardedFreezeReport :: Rtb4Image -> FilePath -> IO Value
-guardedFreezeReport image directory = do
+guardedFreezeReport image@(Rtb4Image _ _ identity) directory = do
   journal <- readJournal directory
   let (completeRecords, fragment) = C.breakEnd (== '\n') journal
   events <- parseJournal completeRecords
@@ -317,7 +319,7 @@ guardedFreezeReport image directory = do
       (root, guard, tick) <- decodeGuardedRead image readWindow
       pure (Just (guardedReport root guard tick []))
     else do
-      checkIdentity image readWindow (take count Wire.identityWindows)
+      checkIdentity readWindow (take count identity)
       pure Nothing
   pure (object
     [ "scope" .= ("FreezeDiagnosticArchive" :: String)
@@ -337,15 +339,18 @@ guardedFreezeReport image directory = do
 
 newtype AcceptedGuardedArchive = AcceptedGuardedArchive { guardedArchiveIdentity :: ReadArchiveId }
 
-acceptedGuardedArchive :: FilePath -> FilePath -> FilePath -> FilePath -> IO AcceptedGuardedArchive
-acceptedGuardedArchive staged bootPath sysPath directory = do
+prepareReviewedGuardedImage :: FilePath -> FilePath -> FilePath -> IO ReviewedGuardedImage
+prepareReviewedGuardedImage staged bootPath sysPath = do
   link@(GuardedRtb4Link (Rtb4Link _ _ boot sys _) _) <- readLink staged
   unless (boot == ImageDigest "538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"
     && sys == ImageDigest "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e")
     (H.failH "RTB4 archive requires the reviewed guarded image")
+  ReviewedGuardedImage <$> readGuardedImage link bootPath sysPath
+
+acceptedGuardedArchive :: ReviewedGuardedImage -> FilePath -> IO AcceptedGuardedArchive
+acceptedGuardedArchive (ReviewedGuardedImage image) directory = do
   LeasedRamCapture identity payloads <- verifyLeasedXm1Capture (zipWith route [0..] guardedWindows) directory
     `catch` \(BrokerFailure detail) -> H.failH detail
-  image <- readGuardedImage link bootPath sysPath
   _ <- checkedNormal image (archivedWindow (zip (map (fst . windowCoordinates) guardedWindows) payloads))
   pure (AcceptedGuardedArchive identity)
   where

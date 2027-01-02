@@ -381,6 +381,7 @@ haskell_test(
         ":rtb4-cut-guard",
         ":rtb4-packet-authority",
         ":rtb4-stage-reader",
+        ":rtb4-supervisor",
         "//broker:core",
         "//host:aeson",
         "//host:base",

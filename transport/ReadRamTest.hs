@@ -12,7 +12,7 @@ import System.FilePath
 import System.IO (readFile')
 import System.Posix.Files (setFileMode)
 import System.Posix.Process (getProcessID)
-import FujiAF.BodyBStockArchive (AcceptedStockPre, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
+import FujiAF.BodyBStockArchive (AcceptedStockPre, StockPlan, acceptedPrecheckDigest, acceptedStockPre, loadStockPlan, precheckDigest)
 import FujiAF.Transport
 import FujiAF.Routes (RouteWindow(..))
 import FujiAF.ReadRam
@@ -237,8 +237,9 @@ expectStop label run fragment ramSent = do
 
 closedStageCases :: Ledger -> FilePath -> FilePath -> AcceptedStockPre -> AcceptedStockPre -> IO ()
 closedStageCases ledger root stockPlan firstPre secondPre = do
-  stage <- Stage.prepareStockPre stockPlan
-  let result name = root </> name
+  stock <- loadStockPlan stockPlan
+  let stage = Stage.stockPrePlan stock
+      result name = root </> name
       archives name = Stage.StageArchives (result name) (result (name ++ "-freeze"))
       archiveId directory = readArchiveIdentity
         <$> B.readFile (directory </> "journal.v1")
@@ -252,9 +253,9 @@ closedStageCases ledger root stockPlan firstPre secondPre = do
   refused <- run refusal stage realClock "no-lease"
   absent <- not <$> doesPathExist (result "no-lease")
   check "no admitted attachment produces no archive" (refused == Stage.NotAdmitted Stage.NoAdmittedAttachment && absent)
-  firstPost <- Stage.prepareStockPost firstPre stockPlan
-  secondPost <- Stage.prepareStockPost secondPre stockPlan
-  let firstPostId = Stage.StockPost (acceptedPrecheckDigest firstPre)
+  let firstPost = Stage.stockPostPlan firstPre stock
+      secondPost = Stage.stockPostPlan secondPre stock
+      firstPostId = Stage.StockPost (acceptedPrecheckDigest firstPre)
       secondPostId = Stage.StockPost (acceptedPrecheckDigest secondPre)
       refusedLease label given expected retry descriptor reason = do
         ends <- newIORef []
@@ -566,7 +567,7 @@ main = do
     runLeasedReadRam NormalRead happyWatch clock syntheticDescriptors (usbTransfer api) leasedDir
   check "a gated leased read stops without opening another USB scope or issuing C4"
     (isLeft' (runOutcome leased) && null (ramFrames leased) && closes leased == 0 && null (runCleanup leased))
-  invalidStage <- try (Stage.prepareStockPre planPath) :: IO (Either P.BrokerFailure Stage.StagePlan)
+  invalidStage <- try (loadStockPlan planPath) :: IO (Either P.BrokerFailure StockPlan)
   check "the leased stage refuses a different otherwise valid plan" (isLeft' invalidStage)
   getArgs >>= \args -> case args of
     [] -> pure ()
