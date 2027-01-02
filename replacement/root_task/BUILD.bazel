@@ -361,6 +361,28 @@ haskell_binary(
     ],
 )
 
+haskell_library(
+    name = "rtb4-archive",
+    srcs = ["Replacement/RootTask/Rtb4Archive.hs"],
+    src_strip_prefix = ".",
+    visibility = ["//transport:__pkg__"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":rtb4-guard-receipt",
+        ":rtb4-receipt",
+        ":rtb-wire",
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
 haskell_binary(
     name = "root-telemetry-check",
     testonly = True,
@@ -370,14 +392,12 @@ haskell_binary(
     deps = [
         ":boundary-receipt",
         ":rtb3-receipt",
-        ":rtb4-guard-receipt",
+        ":rtb4-archive",
         ":rtb4-receipt",
         ":rtb-wire",
-        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
-        "//host:containers",
         "//host:filepath",
         "//host:host-support",
         "//host:update-container",

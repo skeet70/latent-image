@@ -1,14 +1,16 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.RtbWire
   ( Window(..), WindowRole(..), word, seal, highSeal, identityWindows, clockWindow, readWindows, readPlanValue
+  , decodeChallenge
   ) where
 
 import Data.Aeson (Value, object, (.=))
 import Data.Bits ((.|.), xor)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as B
 import Data.Word (Word32)
 import qualified FujiAF.UpdateContainer as U
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 
 data WindowRole = HighHeaderFirst | LowRows | HighRows | LowHeaderLast
   | BankIdentity | RootEntry | StockMarker | StockCallback | ChargerLeaf | FifoWriter | UsbClock
@@ -43,6 +45,17 @@ readPlanValue = object ["windows" .= zipWith planWindow [0 :: Int ..] (identityW
       , "purpose" .= show (windowRole window)
       ]
     pad digits = replicate (8 - length digits) '0' ++ digits
+
+decodeChallenge :: String -> Either String ByteString
+decodeChallenge text
+  | length text /= 32 = Left "RTB3 challenge is not 16 bytes"
+  | otherwise = B.pack <$> go text
+  where
+    go [] = Right []
+    go (a : b : remaining) = case readHex [a, b] of
+      [(byte, "")] -> (byte :) <$> go remaining
+      _ -> Left "RTB3 challenge contains a non-hex byte"
+    go _ = Left "RTB3 challenge has an incomplete byte"
 
 word :: ByteString -> Int -> Word32
 word bytes index = U.word32At bytes (4 * index)

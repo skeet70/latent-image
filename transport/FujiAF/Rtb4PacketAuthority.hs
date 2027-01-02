@@ -22,12 +22,13 @@ import qualified FujiAF.Broker as P
 import FujiAF.BodyBStockArchive
   ( AcceptedStockPre, AcceptedStockRestoration, PrecheckDigest, acceptedPrecheckArchive
   , acceptedPrecheckDigest, acceptedRestorationBinding )
-import FujiAF.ReadRam (ReadArchiveId)
+import FujiAF.ReadRam (JournalDigest(..), OutgoingDigest(..), ReadArchiveId(..))
 import FujiAF.Rtb4ReadStage
   ( LeaseEnd(..), LeaseRefusal, ReadStage(..), ReadVerdict(..), SoftwareDrain(..)
   , StageArchives(..), StageLease, StageOwner(..), StagePlan, StageResult(..), StageVerdict(..)
   , abortUnusedLease, runReadStage, stagePlanIdentity )
 import FujiAF.Transport (Clock, hexDigest, safeIdentifier)
+import Replacement.RootTask.Rtb4Archive (AcceptedGuardedArchive, guardedArchiveDigests)
 import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
 import System.Posix.IO (closeFd, fdWrite)
 import System.Posix.Types (Fd(..))
@@ -100,7 +101,7 @@ data EndedAttachment = CutAndDetached !AttachmentEpoch !Retirement
   deriving (Eq, Show)
 data AcceptedArchive
   = AcceptedPre !AcceptedStockPre
-  | AcceptedGuarded !PrecheckDigest !ReadArchiveId
+  | AcceptedGuarded !PrecheckDigest !AcceptedGuardedArchive
   | AcceptedRestoration !AcceptedStockRestoration
 
 -- Acquisition and submit must serialize with the owner's independent revocation gate.
@@ -254,8 +255,13 @@ nextStage :: ReadStage -> [AttachmentEpoch] -> ReadArchiveId -> Maybe AcceptedAr
   -> Either AuthorityFailure (PacketState, PacketProgress)
 nextStage current epochs captured archive = case (current, archive) of
   (StockPre, Just (AcceptedPre pre)) | acceptedPrecheckArchive pre == captured -> proceed (GuardedRtb4 (acceptedPrecheckDigest pre))
-  (GuardedRtb4 pre, Just (AcceptedGuarded checked identity)) | checked == pre && identity == captured -> proceed (StockPost pre)
+  (GuardedRtb4 pre, Just (AcceptedGuarded checked identity))
+    | checked == pre && matchesGuardedArchive captured identity -> proceed (StockPost pre)
   (StockPost pre, Just (AcceptedRestoration checked)) | acceptedRestorationBinding checked == (pre, captured) -> Right (Complete, PacketComplete)
   _ -> Left WrongAcceptedArchive
   where
     proceed stage = Right (Ready stage epochs, NextStageReady)
+
+matchesGuardedArchive :: ReadArchiveId -> AcceptedGuardedArchive -> Bool
+matchesGuardedArchive (ReadArchiveId (JournalDigest journal) (OutgoingDigest outgoing)) proof =
+  guardedArchiveDigests proof == (journal, outgoing)

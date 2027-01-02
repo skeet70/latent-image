@@ -291,6 +291,7 @@ haskell_library(
         "//broker:core",
         "//host:base",
         "//host:unix",
+        "//replacement/root_task:rtb4-archive",
     ],
 )
 
@@ -310,6 +311,7 @@ haskell_test(
         "//host:directory",
         "//host:filepath",
         "//host:unix",
+        "//replacement/root_task:rtb4-archive",
     ],
 )
 

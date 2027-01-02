@@ -10,12 +10,13 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeI
 import Data.Word (Word8, Word64)
 import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
 import qualified FujiAF.Broker as P
-import FujiAF.ReadRam (ReadArchiveId, ramCaptureName, readArchiveIdentity)
+import FujiAF.ReadRam (ramCaptureName)
 import qualified FujiAF.Rtb4PacketAuthority as A
 import qualified FujiAF.Rtb4ReadStage as R
 import FujiAF.StoredGate (openReplyTail)
 import FujiAF.Transport (Clock(..), Descriptors(..))
-import System.Directory (doesPathExist, getTemporaryDirectory, removeDirectoryRecursive, renameFile)
+import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive)
+import System.Directory (copyFile, doesPathExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, renameFile)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
@@ -114,16 +115,18 @@ fixtureClock start = do
 descriptor :: Descriptors
 descriptor = Descriptors 1 0 0 255 0 0 0x81 2 512 512 0 1 []
 
-fixtureLease :: FilePath -> R.ReadStage -> (R.IdleWindow -> IO R.IdleDecision)
+fixtureLease :: FilePath -> FilePath -> R.ReadStage -> (R.IdleWindow -> IO R.IdleDecision)
   -> (R.EndLease -> IO R.LeaseEnd) -> IO R.StageLease
-fixtureLease stock stage claim end = do
+fixtureLease stock guardedRam stage claim end = do
   reply <- newIORef []
   let word :: [Word8] -> Int
       word bytes = sum [fromIntegral b * 256^i | (i,b) <- zip [0::Int .. 3] bytes]
       le32 :: Int -> [Word8]
       le32 n = [fromIntegral ((n `div` 256^i) `mod` 256) | i <- [0::Int .. 3]]
       set bytes len = writeIORef reply bytes >> pure (len, [])
-      stockBytes address = B.unpack <$> B.readFile (stock </> "ram" </> (ramCaptureName 0 address ++ ".bin"))
+      ramDirectory = case stage of
+        R.GuardedRtb4 _ -> guardedRam
+        _ -> stock </> "ram"
       request frame
         | frame == P.identityPacket = pure ([0,0,0x15,0] ++ replicate 12 0 ++ [88,0,45,0,77,0,49,0] ++ replicate 104 0)
         | take 4 frame == [2,0,0x1a,0] = do
@@ -132,9 +135,7 @@ fixtureLease stock stage claim end = do
         | take 4 frame == [1,0,0x20,0] = do
             let address = word (take 4 (drop 28 frame))
                 size = word (drop 32 frame)
-            bytes <- case stage of
-              R.GuardedRtb4 _ -> pure (replicate size 0)
-              _ -> stockBytes address
+            bytes <- B.unpack <$> B.readFile (ramDirectory </> (ramCaptureName 0 address ++ ".bin"))
             pure (concatMap le32 [0x200001,0,0,0,2,0,0,address,size] ++ bytes)
         | otherwise = fail "unexpected read frame"
       transfer _ requestTransfer _ = case requestTransfer of
@@ -154,13 +155,18 @@ completeNormally :: R.IdleWindow -> IO R.IdleDecision
 completeNormally R.BeforeNormal = pure R.BeginNormal
 completeNormally R.AfterNormal = pure R.CompleteNormal
 
-archiveId :: FilePath -> IO ReadArchiveId
-archiveId dir = readArchiveIdentity <$> B.readFile (dir </> "journal.v1") <*> B.readFile (dir </> "outgoing.v1")
+data GuardedFixture = GuardedFixture
+  { guardPlanPath :: FilePath
+  , guardStagedPath :: FilePath
+  , guardBootPath :: FilePath
+  , guardSystemPath :: FilePath
+  , guardRamPath :: FilePath
+  }
 
-data RestorationCase = Ordered | ReusedEpoch | OtherPrecheck | OtherPostArchive deriving (Eq)
+data RestorationCase = Ordered | ReusedEpoch | OtherPrecheck | OtherPostArchive | OtherGuardOutgoing deriving (Eq)
 
-stageControls :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> String -> FilePath -> FilePath -> IO ()
-stageControls root stockPlan manifest receipt stockPath hash guardedPlan archivedPost = do
+stageControls :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> String -> GuardedFixture -> FilePath -> IO ()
+stageControls root stockPlan manifest receipt stockPath hash guardedFixture archivedPost = do
   reviewed <- packet "full-order"
   digest <- right (precheckDigest hash)
   prior <- acceptedStockPre stockPlan manifest receipt digest stockPath
@@ -181,13 +187,13 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan archive
         R.GuardedRtb4 _ -> 2000000000
         R.StockPost _ -> 3000000000) name plan
       admit attached claim end closure grant = do
-        lease <- fixtureLease stockPath (A.grantedStage grant) claim end
+        lease <- fixtureLease stockPath (guardRamPath guardedFixture) (A.grantedStage grant) claim end
         pure (Right (A.AdmittedStage attached lease closure))
       normal attached = admit attached completeNormally drained (ended attached)
 
   firstBaseline <- newIORef Nothing
   forM_ [("sequence", Ordered), ("reused-epoch", ReusedEpoch), ("other-precheck", OtherPrecheck),
-         ("other-post", OtherPostArchive)] $ \(name, scenario) -> do
+         ("other-post", OtherPostArchive), ("other-outgoing", OtherGuardOutgoing)] $ \(name, scenario) -> do
     captured <- newIORef Nothing
     let preArchive path = do
           pre <- acceptStockCapture stockPlan manifest path
@@ -201,9 +207,12 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan archive
           R.GuardedRtb4 preDigest -> do
             pre <- getCaptured
             check "only the newly captured precheck can bind the guarded stage" (preDigest == acceptedPrecheckDigest pre && preDigest /= digest)
-            guarded <- R.prepareGuardedRtb4 pre guardedPlan
-            route name guarded (normal (epoch (if scenario == ReusedEpoch then 11 else 12)))
-              (fmap (Just . A.AcceptedGuarded preDigest) . archiveId)
+            guarded <- R.prepareGuardedRtb4 pre (guardPlanPath guardedFixture)
+            route name guarded (normal (epoch (if scenario == ReusedEpoch then 11 else 12))) $ \path -> do
+              verifiedPath <- if scenario == OtherGuardOutgoing then alterOutgoing path else pure path
+              accepted <- acceptedGuardedArchive (guardStagedPath guardedFixture) (guardBootPath guardedFixture)
+                (guardSystemPath guardedFixture) verifiedPath
+              pure (Just (A.AcceptedGuarded preDigest accepted))
           R.StockPost preDigest -> do
             pre <- getCaptured
             check "the same precheck binds restoration" (preDigest == acceptedPrecheckDigest pre)
@@ -220,12 +229,14 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan archive
       check "fresh packet starts at ordinary stock" (A.grantedStage first == R.StockPre)
       A.completeStage owner first >>= check "actual baseline capture admits the guarded stage" . (== Right A.NextStageReady)
       second <- A.claimNextStage owner >>= right
-      if scenario == ReusedEpoch
-        then do
+      case scenario of
+        ReusedEpoch -> do
           A.completeStage owner second >>= check "the prior epoch cannot be used for a new stage" . failed A.WrongOrReusedAttachment
           let path = normalArchiveOf (archive name (show (A.grantedStage second)))
           check "reused epoch produced no capture" . not =<< doesPathExist path
-        else do
+        OtherGuardOutgoing ->
+          A.completeStage owner second >>= check "guarded proof must bind the actual outgoing journal" . failed A.WrongAcceptedArchive
+        _ -> do
           A.completeStage owner second >>= check "guarded capture admits restoration" . (== Right A.NextStageReady)
           third <- A.claimNextStage owner >>= right
           restored <- A.completeStage owner third
@@ -338,6 +349,16 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan archive
       denied owner
   where
     normalArchiveOf (R.StageArchives path _) = path
+    alterOutgoing path = do
+      let changed = path ++ "-different-outgoing"
+      D.createDirectory changed 0o700
+      D.createDirectory (changed </> "ram") 0o700
+      copyFile (path </> "journal.v1") (changed </> "journal.v1")
+      copyFile (path </> "outgoing.v1") (changed </> "outgoing.v1")
+      B.appendFile (changed </> "outgoing.v1") (B.singleton 0)
+      names <- listDirectory (path </> "ram")
+      forM_ names $ \name -> copyFile (path </> "ram" </> name) (changed </> "ram" </> name)
+      pure changed
 
 main :: IO ()
 main = do
@@ -346,7 +367,7 @@ main = do
     spendControls root
     getArgs >>= \case
       [] -> pure ()
-      ["--stock-precheck", plan, manifest, receipt, digest, path, guarded, post] ->
-        stageControls root plan manifest receipt path digest guarded post
-      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN POST_ARCHIVE"
+      ["--stock-precheck", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram, post] ->
+        stageControls root plan manifest receipt path digest (GuardedFixture guardPlan staged boot sys ram) post
+      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN STAGED FFBOOT FFSYS GUARD_RAM POST_ARCHIVE"
   putStrLn "RTB4 packet authority checks passed"

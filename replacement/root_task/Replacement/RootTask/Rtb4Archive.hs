@@ -1,0 +1,269 @@
+{-# LANGUAGE OverloadedStrings #-}
+module Replacement.RootTask.Rtb4Archive
+  ( readUnguardedRtb4Image, readGuardedRtb4Image, rtb4Capture, guardedRtb4Plan
+  , decodeRtb4Read, decodeGuardedRead, guardedReport, guardedNormalReport
+  , AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveDigests
+  ) where
+
+import Control.Monad (forM, unless)
+import Data.Aeson (FromJSON(..), Key, Object, Value, eitherDecodeStrict', object, withObject, (.:), (.=))
+import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (Parser)
+import Data.Bits ((.&.))
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.List (stripPrefix)
+import qualified Data.Map.Strict as M
+import Data.Word (Word32, Word64)
+import qualified Emulation.Sha256 as SHA
+import qualified FujiAF.Host as H
+import qualified FujiAF.UpdateContainer as U
+import Numeric (showHex)
+import qualified Replacement.FixedImage.Layout as Layout
+import qualified Replacement.RootTask.Rtb4GuardReceipt as Guard
+import qualified Replacement.RootTask.Rtb4Receipt as Rtb4
+import qualified Replacement.RootTask.RtbWire as Wire
+import System.FilePath ((</>))
+import Text.Read (readMaybe)
+
+newtype Rtb4Build = Rtb4Build Word32
+newtype ImageDigest = ImageDigest String deriving (Eq)
+data Rtb4Link = Rtb4Link Rtb4Build B.ByteString ImageDigest ImageDigest ImageDigest
+newtype UnguardedRtb4Link = UnguardedRtb4Link Rtb4Link
+data GuardedRtb4Link = GuardedRtb4Link Rtb4Link ImageDigest
+data Rtb4Image = Rtb4Image Word32 B.ByteString B.ByteString
+
+instance FromJSON Rtb4Link where
+  parseJSON = withObject "RTB4 staged link" $ \o -> do
+    build <- Rtb4Build <$> o .: "build_id"
+    encoded <- o .: "challenge_hex"
+    challenge <- either fail pure (Wire.decodeChallenge encoded)
+    markerPolicy <- o .: "marker_policy"
+    unless (markerPolicy == ("retained-stock-void" :: String))
+      (fail "RTB4 staged link has a different marker policy")
+    Rtb4Link build challenge
+      <$> imageDigest o "ffboot_sha256" <*> imageDigest o "ffsys_sha256" <*> imageDigest o "body_sha256"
+
+imageDigest :: Object -> Key -> Parser ImageDigest
+imageDigest o field = do
+  text <- o .: field
+  if length text == 64 && all (`elem` ("0123456789abcdef" :: String)) text
+    then pure (ImageDigest text)
+    else fail "RTB4 staged link has an invalid image digest"
+
+instance FromJSON UnguardedRtb4Link where
+  parseJSON value = withObject "unguarded RTB4 staged link" unguarded value
+    where
+      unguarded o
+        | KM.member "guard_abi_revision" o = fail "guarded RTB4 needs the guard receipt decoder"
+        | otherwise = UnguardedRtb4Link <$> parseJSON value
+
+instance FromJSON GuardedRtb4Link where
+  parseJSON value = withObject "guarded RTB4 staged link" parseGuard value
+    where
+      parseGuard o = do
+        let match field expected = do
+              actual <- o .: field
+              unless (actual == (expected :: Word32)) (fail "RTB4 guard ABI or placement differs")
+        match "guard_abi_revision" 1
+        match "guard_base" 0x00acb400
+        match "guard_extent_bytes" 0x4400
+        match "guard_lanes_address" 0x00acf000
+        match "guard_lane_bytes" 512
+        GuardedRtb4Link <$> parseJSON value <*> imageDigest o "guard_sha256"
+
+sha256 :: B.ByteString -> String
+sha256 = SHA.sha256Hex . SHA.sha256
+
+readRtb4Image :: Rtb4Link -> FilePath -> FilePath -> IO Rtb4Image
+readRtb4Image (Rtb4Link (Rtb4Build build) nonce
+  (ImageDigest expectedBoot) (ImageDigest expectedSys) (ImageDigest expectedBody)) bootPath sysPath = do
+  boot <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  unless (sha256 boot == expectedBoot && sha256 sys == expectedSys
+    && sha256 (B.take 0x7460 (B.drop 0x00aca420 boot)) == expectedBody)
+    (H.failH "RTB4 staged FFBOOT, FFSYS or body differs from its manifest")
+  unless (U.word32At boot 0x00aca400 == Layout.recordMagic
+    && U.word32At boot 0x00aca404 == Layout.imageBase
+    && U.word32At boot 0x00aca408 == 0x7480
+    && U.word32At boot 0x00aca410 == build
+    && U.word32At boot 0x00aca414 == 0x00ad1880
+    && U.word32At boot 0x00aca418 == 0x00ad1880
+    && B.take 16 (B.drop 0x00acffe0 boot) == nonce)
+    (H.failH "RTB4 staged bank identity or challenge differs")
+  pure (Rtb4Image build nonce boot)
+
+readUnguardedRtb4Image :: FilePath -> FilePath -> FilePath -> IO Rtb4Image
+readUnguardedRtb4Image staged bootPath sysPath = do
+  UnguardedRtb4Link link <- readLink staged
+  readRtb4Image link bootPath sysPath
+
+readLink :: FromJSON a => FilePath -> IO a
+readLink staged = H.readRegular 65536 staged >>= either H.failH pure . eitherDecodeStrict'
+
+readGuardedRtb4Image :: FilePath -> FilePath -> FilePath -> IO Rtb4Image
+readGuardedRtb4Image staged bootPath sysPath = readLink staged >>= \link -> readGuardedImage link bootPath sysPath
+
+readGuardedImage :: GuardedRtb4Link -> FilePath -> FilePath -> IO Rtb4Image
+readGuardedImage (GuardedRtb4Link link (ImageDigest expectedGuard)) bootPath sysPath = do
+  image@(Rtb4Image _ _ boot) <- readRtb4Image link bootPath sysPath
+  unless (sha256 (B.take 0x4400 (B.drop 0x00acb400 boot)) == expectedGuard)
+    (H.failH "RTB4 linked guard differs from its manifest")
+  pure image
+
+hexAddress :: Word32 -> String
+hexAddress address = let digits = showHex address "" in replicate (8 - length digits) '0' ++ digits
+
+rtb4Capture :: FilePath -> Word32 -> Int -> IO B.ByteString
+rtb4Capture directory address extent = do
+  let filename = "000-" ++ hexAddress address ++ ".bin"
+  bytes <- H.readRegular extent (directory </> filename)
+  unless (B.length bytes == extent) (H.failH ("RTB4 USB window differs at " ++ filename))
+  pure bytes
+
+data GuardedWindow = RootWindow !Wire.Window | GuardWindow !Guard.Window
+
+guardedWindows :: [GuardedWindow]
+guardedWindows = map RootWindow (Wire.identityWindows ++ Wire.readWindows)
+  ++ map GuardWindow Guard.readWindows ++ [RootWindow Wire.clockWindow]
+
+windowCoordinates :: GuardedWindow -> (Word32, Int)
+windowCoordinates (RootWindow w) = (Wire.windowAddress w, Wire.windowLength w)
+windowCoordinates (GuardWindow w) = (Guard.windowAddress w, Guard.windowLength w)
+
+windowPurpose :: GuardedWindow -> String
+windowPurpose (RootWindow w) = show (Wire.windowRole w)
+windowPurpose (GuardWindow w) = show (Guard.windowRole w)
+
+guardedRtb4Plan :: Value
+guardedRtb4Plan = object ["windows" .= zipWith planWindow [0 :: Int ..] guardedWindows]
+  where
+    planWindow index window =
+      let (address, extent) = windowCoordinates window
+      in object ["index" .= index, "address" .= ("0x" ++ hexAddress address)
+                , "length" .= extent, "purpose" .= windowPurpose window]
+
+data ReadRamEvent
+  = Prepared !String | StageComplete !String | Identity !String | PassZero
+  | RamRead !String | CloseReply | ReadComplete !String | Uncertain
+  deriving (Eq)
+
+journalEvent :: C.ByteString -> Either String (Maybe ReadRamEvent)
+journalEvent line = case readMaybe (C.unpack line) of
+  Just (1 :: Int, "camera" :: String, _ :: String, kind :: String, body :: String) -> case kind of
+    "prepared" -> pure (Just (Prepared body))
+    "stage-complete" | body `elem` ["init", "list", "open", "claim", "release", "close", "exit", "borrow-attachment"] ->
+      pure (Just (StageComplete body))
+    "identity" -> pure (Just (Identity body))
+    "pass-start"
+      | Just clock <- stripPrefix "pass=0;clock-ns=" body
+      , Just (_ :: Word64) <- readMaybe clock -> pure (Just PassZero)
+      | otherwise -> Left "RTB4 journal has an unexpected pass"
+    "ram-read" -> pure (Just (RamRead body))
+    "close-reply" -> pure (Just CloseReply)
+    "read-ram-complete-stock-unverified" -> pure (Just (ReadComplete body))
+    "session-uncertain" -> pure (Just Uncertain)
+    _ -> pure Nothing
+  _ -> Left "invalid RTB4 journal record"
+
+type ReadWindow = Word32 -> Int -> IO B.ByteString
+
+data Acquisition = DiscoveryOrLease | LeasedOnly
+
+readNormalArchive :: Acquisition -> FilePath -> IO (ReadWindow, B.ByteString)
+readNormalArchive acquisition directory = do
+  journal <- H.readRegular (1024 * 1024) (directory </> "journal.v1")
+  unless (C.isSuffixOf "\n" journal) (H.failH "RTB4 journal ends in an incomplete record")
+  events <- either H.failH pure (traverse journalEvent (C.lines journal))
+  captures <- forM (zip [0 :: Int ..] guardedWindows) $ \(index, window) -> do
+    let (address, extent) = windowCoordinates window
+    bytes <- rtb4Capture (directory </> "ram") address extent
+    let row = "pass=0;index=" ++ show index ++ ";address=0x" ++ hexAddress address
+           ++ ";length=" ++ show extent ++ ";purpose=" ++ windowPurpose window ++ ";sha256=" ++ sha256 bytes
+    pure ((address, bytes), RamRead row)
+  let count = show (length guardedWindows)
+      expected acquire release = [Prepared ("read-ram;windows=" ++ count ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")]
+        ++ map StageComplete acquire
+        ++ [Identity "X-M1", PassZero] ++ map snd captures ++ [CloseReply]
+        ++ map StageComplete release
+        ++ [ReadComplete (count ++ " read requests;passes=1;no write sent")]
+      ordered = [event | Just event <- events]
+      discovered = expected ["init", "list", "open", "claim"] ["release", "close", "exit"]
+      leased = expected ["borrow-attachment"] []
+      normal = ordered == leased || case acquisition of
+        DiscoveryOrLease -> ordered == discovered
+        LeasedOnly -> False
+  unless normal (H.failH "RTB4 journal differs from the ordered single-pass archive")
+  let windows = M.fromList (map fst captures)
+      readWindow address extent = case M.lookup address windows of
+        Just bytes | B.length bytes == extent -> pure bytes
+        _ -> H.failH "RTB4 archive window is outside the guarded plan"
+  pure (readWindow, journal)
+
+decodeRtb4Read :: Rtb4Image -> ReadWindow -> IO (Rtb4.Receipt, Word32)
+decodeRtb4Read (Rtb4Image build nonce boot) readWindow = do
+  let capture w = readWindow (Wire.windowAddress w) (Wire.windowLength w)
+  mapM_ (\w -> do
+    bytes <- capture w
+    let address = Wire.windowAddress w .&. 0x3fffffff
+        expected = B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot)
+    unless (bytes == expected) (H.failH ("RTB4 identity window differs: " ++ show (Wire.windowRole w))))
+    Wire.identityWindows
+  live <- capture Wire.clockWindow
+  case Wire.readWindows of
+    highWindow : remainder | length remainder == 53 -> do
+      let (lowChunks, rest) = splitAt 26 remainder
+          (highChunks, lowWindows) = splitAt 26 rest
+      lowWindow <- case lowWindows of
+        [window] -> pure window
+        _ -> H.failH "RTB4 receipt plan moved its final header"
+      highHeader <- capture highWindow
+      lowRows <- B.concat <$> traverse capture lowChunks
+      highRows <- B.concat <$> traverse capture highChunks
+      lowHeader <- capture lowWindow
+      receipt <- either (H.failH . show) pure (Rtb4.decode build nonce highHeader lowRows highRows lowHeader)
+      pure (receipt, U.word32At live 0)
+    _ -> H.failH "RTB4 receipt plan moved its first header"
+
+decodeGuardedRead :: Rtb4Image -> ReadWindow -> IO (Rtb4.Receipt, Guard.Receipt, Word32)
+decodeGuardedRead image readWindow = do
+  (root, tick) <- decodeRtb4Read image readWindow
+  samples <- traverse (\w -> readWindow (Guard.windowAddress w) (Guard.windowLength w)) Guard.readWindows
+  receipt <- either (H.failH . show) pure (Guard.samplesFromReads samples >>= Guard.decode)
+  pure (root, receipt, tick)
+
+guardedReport :: Rtb4.Receipt -> Guard.Receipt -> Word32 -> [(Key, Value)] -> Value
+guardedReport root guard tick extra = object
+  (["receipt" .= Rtb4.receiptValue root, "guard_receipt" .= Guard.receiptValue guard, "usb_tick" .= tick] ++ extra)
+
+checkedNormal :: Acquisition -> Rtb4Image -> FilePath -> IO ((Rtb4.Receipt, Guard.Receipt, Word32), B.ByteString)
+checkedNormal acquisition image directory = do
+  (readWindow, journal) <- readNormalArchive acquisition directory
+  result@(root, receipt, _) <- decodeGuardedRead image readWindow
+  unless (Rtb4.normalCleanup root) (H.failH "RTB4 Root receipt differs from normal cleanup")
+  unless (Guard.normalBoot receipt) (H.failH "RTB4 guard receipt differs from normal boot")
+  pure (result, journal)
+
+guardedNormalReport :: Rtb4Image -> FilePath -> IO Value
+guardedNormalReport image directory = do
+  ((root, receipt, tick), journal) <- checkedNormal DiscoveryOrLease image directory
+  pure (guardedReport root receipt tick
+    ["scope" .= ("NormalJournalArchive" :: String), "journal_sha256" .= sha256 journal])
+
+newtype JournalDigest = JournalDigest String
+newtype OutgoingDigest = OutgoingDigest String
+data AcceptedGuardedArchive = AcceptedGuardedArchive !JournalDigest !OutgoingDigest
+
+guardedArchiveDigests :: AcceptedGuardedArchive -> (String, String)
+guardedArchiveDigests (AcceptedGuardedArchive (JournalDigest journal) (OutgoingDigest outgoing)) = (journal, outgoing)
+
+acceptedGuardedArchive :: FilePath -> FilePath -> FilePath -> FilePath -> IO AcceptedGuardedArchive
+acceptedGuardedArchive staged bootPath sysPath directory = do
+  link@(GuardedRtb4Link (Rtb4Link _ _ boot sys _) _) <- readLink staged
+  unless (boot == ImageDigest "538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"
+    && sys == ImageDigest "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e")
+    (H.failH "RTB4 archive requires the reviewed guarded image")
+  image <- readGuardedImage link bootPath sysPath
+  (_, journal) <- checkedNormal LeasedOnly image directory
+  outgoing <- H.readRegular (1024 * 1024) (directory </> "outgoing.v1")
+  pure (AcceptedGuardedArchive (JournalDigest (sha256 journal)) (OutgoingDigest (sha256 outgoing)))
