@@ -2863,8 +2863,10 @@ main = do
   when (optCaptureObservation options == SecondFilterSaveObservation) $ do
     runValue <- A.eitherDecodeStrict' <$> B.readFile runDocument
     require (case runValue of
-      Right (Object fields) -> KM.lookup "second_filter_scenario" fields == Just (String "second-filter-save-software-v1")
-      _ -> False) "save observation requires the second-filter-save-software-v1 run document scenario"
+      Right (Object fields) -> case KM.lookup "second_filter_scenario" fields of
+        Just (String version) -> version `elem` ["second-filter-save-software-v1", "second-filter-save-software-v2"]
+        _ -> False
+      _ -> False) "save observation requires a second-filter-save-software-v1 or second-filter-save-software-v2 run document"
   composed <- forM (optComposedCapture options) $ \(ComposedCapture elf publications) -> do
     elfBytes <- B.readFile elf
     publicationBytes <- B.readFile publications

@@ -2884,7 +2884,7 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 `"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
 
-Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
+Use the SourceBit0 capture document with `second_filter_scenario` set to `second-filter-save-software-v1` for the historical START refusal or `second-filter-save-software-v2` for the declared result. With the built launchers and readback SDK selected, run:
 
 ```sh
 devenv shell -- run-output exec --label second-filter-stock -- bash -c '
@@ -2905,7 +2905,7 @@ The recipe uses the default card, DAT, NAND and boot ROM fixture paths.
 
 Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls.
 
-The stock capture admits the scenario store and stops at the still-processor START write of `0x01000001` to `0xfff40004` from PC `0x006747dc`. START is a separate guest programming write and stays refused. The route reaches DCF lookup entries but not the DCF write entries, EXIF writers or save file machine. The [stock frontier record](../replacement/README.md#second-filter-save-scenario) gives the observed boundary and run identity (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`).
+The historical v1 stock capture admits the scenario store and stops at the still-processor START write of `0x01000001` to `0xfff40004` from PC `0x006747dc`. The route reaches DCF lookup entries but not the DCF write entries, EXIF writers or save file machine. The [stock frontier record](../replacement/README.md#second-filter-save-scenario) gives the observed boundary and run identity (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`).
 
 ### Native card runs
 
