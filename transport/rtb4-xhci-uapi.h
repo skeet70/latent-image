@@ -34,6 +34,7 @@ struct xhci_rtb4_endpoint {
 };
 
 struct xhci_rtb4_profile {
+	__aligned_u64 epoch;
 	__u8 configuration;
 	__u8 interface_number;
 	__u8 alternate_setting;

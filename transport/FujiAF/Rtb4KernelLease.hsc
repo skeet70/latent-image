@@ -5,7 +5,7 @@ module FujiAF.Rtb4KernelLease (acquireKernelStageLease) where
 #include "rtb4-xhci-uapi.h"
 
 import Control.Concurrent.MVar (modifyMVar, newMVar, withMVar)
-import Control.Exception (bracketOnError, finally, mask_)
+import Control.Exception (finally, mask_, onException)
 import Control.Monad (unless, when)
 import Data.Bits ((.&.))
 import Data.List (partition)
@@ -18,9 +18,9 @@ import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, nullPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import qualified FujiAF.Broker as P
-import FujiAF.Rtb4PacketAuthority (StageGrant, grantedStage, stageStopRequested)
+import FujiAF.Rtb4PacketAuthority (AttachmentEpoch(..), StageGrant, grantedStage, stageStopRequested)
 import FujiAF.Rtb4ReadStage
-  ( EndLease(..), IdleDecision, IdleWindow, LeaseControl(..), LeaseEnd(..)
+  ( EndLease(..), IdleDecision, IdleWindow, LeaseControl(..), LeaseEnd(..), LeaseRefusal(..)
   , SoftwareDrain(..), StageLease, TransferMillis(..), issueStageLease )
 import FujiAF.Transport (Descriptors(..), supportedProfile)
 import System.Posix.Files (fileOwner, getFdStatus, isCharacterDevice)
@@ -35,10 +35,15 @@ ownerIoctl label (Fd fd) operation buffer = fromIntegral <$> throwErrnoIfMinus1 
 data Endpoint = Endpoint
   { address :: !Int, attributes :: !Int, packetBytes :: !Int, interval :: !Int }
 
-readProfile :: Fd -> IO Descriptors
-readProfile fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{alignment struct xhci_rtb4_profile} $ \profile -> do
+readProfile :: AttachmentEpoch -> Fd -> IO (Maybe Descriptors)
+readProfile expected fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{alignment struct xhci_rtb4_profile} $ \profile -> do
   result <- ownerIoctl "RTB4 attachment profile" fd #{const XHCI_RTB4_PROFILE} profile
   unless (result == 0) (P.reject "RTB4 profile returned an unexpected length")
+  epoch <- AttachmentEpoch <$> #{peek struct xhci_rtb4_profile, epoch} profile
+  if epoch == expected then Just <$> parseProfile profile else pure Nothing
+
+parseProfile :: Ptr () -> IO Descriptors
+parseProfile profile = do
   count <- byte (#{peek struct xhci_rtb4_profile, endpoint_count} profile)
   unless (count >= 2 && count <= #{const XHCI_RTB4_MAX_ENDPOINTS}) (P.reject "RTB4 profile has an unsupported endpoint count")
   let endpoints = profile `plusPtr` #{offset struct xhci_rtb4_profile, endpoints}
@@ -104,34 +109,40 @@ exchange fd descriptor transfer (TransferMillis deadline) = do
     reply <- case shape of Input _ -> peekArray actual bytes; _ -> pure []
     pure (actual, reply)
 
-acquireKernelStageLease :: StageGrant -> (IdleWindow -> IO IdleDecision) -> IO StageLease
-acquireKernelStageLease grant idle = mask_ $ do
+acquireKernelStageLease :: StageGrant -> AttachmentEpoch -> (IdleWindow -> IO IdleDecision)
+  -> IO (Either LeaseRefusal StageLease)
+acquireKernelStageLease grant expected idle = mask_ $ do
   requireGrant
-  bracketOnError openOwner closeFd $ \fd -> do
-    status <- getFdStatus fd
-    unless (isCharacterDevice status && fileOwner status == 0)
-      (P.reject "RTB4 owner is not a trusted device node")
-    descriptor <- readProfile fd
-    requireGrant
-    held <- newMVar (Just fd)
-    let submit _ frame duration = withMVar held $ \current -> case current of
-          Nothing -> P.reject "RTB4 kernel lease is closed"
-          Just lease -> do
-            requireGrant
-            result <- exchange lease descriptor frame duration
-            requireGrant
-            pure result
-        end reason = mask_ $ do
-          current <- modifyMVar held (\value -> pure (Nothing, value))
-          case (reason, current) of
-            (ReadComplete, Just lease) -> do
-              (do result <- ownerIoctl "RTB4 owner seal" lease #{const XHCI_RTB4_SEAL} nullPtr
-                  unless (result == 0) (P.reject "RTB4 owner returned an unexpected seal result"))
-                `finally` closeFd lease
-              pure (LeaseEnded SoftwareDrained)
-            (_, Just lease) -> closeFd lease >> pure (LeaseEnded SoftwareDrainUncertain)
-            (_, Nothing) -> pure (LeaseEnded SoftwareDrainUncertain)
-    issueStageLease (grantedStage grant) descriptor (LeaseControl idle submit end)
+  fd <- openFd "/dev/rtb4-owner" ReadWrite defaultFileFlags { cloexec = True, nofollow = True }
+  admitted <- check fd `onException` closeFd fd
+  case admitted of
+    Nothing -> closeFd fd >> pure (Left NoAdmittedAttachment)
+    Just descriptor -> Right <$> provide fd descriptor `onException` closeFd fd
   where
-    openOwner = openFd "/dev/rtb4-owner" ReadWrite defaultFileFlags { cloexec = True, nofollow = True }
     requireGrant = stageStopRequested grant >>= \stopped -> when stopped (P.reject "RTB4 packet stopped")
+    check fd = do
+      status <- getFdStatus fd
+      unless (isCharacterDevice status && fileOwner status == 0)
+        (P.reject "RTB4 owner is not a trusted device node")
+      readProfile expected fd
+    provide fd descriptor = do
+      requireGrant
+      held <- newMVar (Just fd)
+      let submit _ frame duration = withMVar held $ \current -> case current of
+            Nothing -> P.reject "RTB4 kernel lease is closed"
+            Just lease -> do
+              requireGrant
+              result <- exchange lease descriptor frame duration
+              requireGrant
+              pure result
+          end reason = mask_ $ do
+            current <- modifyMVar held (\value -> pure (Nothing, value))
+            case (reason, current) of
+              (ReadComplete, Just lease) -> do
+                (do result <- ownerIoctl "RTB4 owner seal" lease #{const XHCI_RTB4_SEAL} nullPtr
+                    unless (result == 0) (P.reject "RTB4 owner returned an unexpected seal result"))
+                  `finally` closeFd lease
+                pure (LeaseEnded SoftwareDrained)
+              (_, Just lease) -> closeFd lease >> pure (LeaseEnded SoftwareDrainUncertain)
+              (_, Nothing) -> pure (LeaseEnded SoftwareDrainUncertain)
+      issueStageLease (grantedStage grant) descriptor (LeaseControl idle submit end)
