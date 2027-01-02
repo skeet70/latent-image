@@ -564,9 +564,9 @@ Scope: One cold stock s1-s2 route through the media observer and emulator slot, 
 
 <!-- evidence-record E-SECOND-FILTER-V2-STOCK-SAVE-150 -->
 
-E-SECOND-FILTER-V2-STOCK-SAVE-150: On stock X-M1 1.50 under second-filter-save-software-v2, the declared still result lets the ordinary shutter sequence reach the still completion callback, DCF pair writer, EXIF header and storage open. The modeled card accepts 204 writes and its DCIM walk finds one new 787494-byte JPEG with SOI and EOI. The input card image stays unchanged. The guest has no strict stop; the diagnostic exits 3 at its admitted gate.
+E-SECOND-FILTER-V2-STOCK-SAVE-150: Stock X-M1 1.50 and the same DAT with the Rust EXIF writer and save file machine staged in overlay 46 save the same 787494-byte DSCF3096.JPG under second-filter-save-software-v2. Independent FAT extraction and FFmpeg decode agree byte for byte and pixel for pixel (4896x3264); the existing photograph and original card fixture are unchanged. Both roles enter the EXIF and save-machine entry points and the retained DCF post-close step. The two captures match the bridge's filter-write and still-START comparator.
 
-Scope: One cold, lens-absent s1-s2 contact sequence on SourceBit0 and the v2 scenario. The bridge supplies the declared color result and modeled completion. The collector retains 7728 details without drops or pending records, but reports incomplete context.
+Scope: Matched cold, lens-absent s1-s2 contact sequences on SourceBit0. The v2 bridge supplies the declared color result and modeled completion. Each model accepts 204 sector writes. Neither guest reports a strict stop; the diagnostics exit 3 with retained-event RAM-context gaps and no pending or dropped events.
 
 <!-- /evidence-record E-SECOND-FILTER-V2-STOCK-SAVE-150 -->
 
