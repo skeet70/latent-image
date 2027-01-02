@@ -1910,9 +1910,9 @@ Scope: The source bytes agree across the earlier powered attached and detached F
 
 <!-- evidence-record E-RTB4-GUARDED-TASK28-FRESH-ORDER-150 -->
 
-E-RTB4-GUARDED-TASK28-FRESH-ORDER-150: On the guarded RTB4 boot, the linked Root cleanup intent publication precedes the observed Task104 call of stock cleanup. The first Task28 volume-attach request then enters the retained fresh-attach worker; it returns raw 0 at board tick 21496161, before the second attach request. All selected records are core-0 task context, earlier than the modeled USB attach gate can open.
+E-RTB4-GUARDED-TASK28-FRESH-ORDER-150: In the guarded RTB4 boot, Root's cleanup intent precedes the stock cleanup call and Task28's first volume-attach dispatch. The reached initializer changes the device-0 descriptor at 0x42180880 from 0 to 1 at board tick 21496144 and returns 0 to the fresh-attach worker. Task28 returns from the full handler to its dispatch loop at tick 21496442. A different request completes before the second attach. The mounting run accepted 0 SD writes.
 
-Scope: Offline join of linked bytes with observations from the existing cold boot of exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0. The final readback decodes the linked intent-only cleanup row. The stock worker return is matched to the caller's return address and stack pointer.
+Scope: Two cold FujiMod observations of exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0, with matched Task28 call/return context on core 0 and the handler-specific return at 0x71ff08. The earlier readback identifies Root's intent-only cleanup row. The later trace shows the initializer's state publication and matched return, not just the outer worker's unconditional zero.
 
 <!-- /evidence-record E-RTB4-GUARDED-TASK28-FRESH-ORDER-150 -->
 

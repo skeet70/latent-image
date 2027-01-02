@@ -15926,24 +15926,31 @@
   },
   {
     "id": "E-RTB4-GUARDED-TASK28-FRESH-ORDER-150",
-    "claim": "On the guarded RTB4 boot, the linked Root cleanup intent publication precedes the observed Task104 call of stock cleanup. The first Task28 volume-attach request then enters the retained fresh-attach worker; it returns raw {{return_word}} at board tick {{fresh_return}}, before the second attach request. All selected records are core-0 task context, earlier than the modeled USB attach gate can open.",
-    "scope": "Offline join of linked bytes with observations from the existing cold boot of exact FFBOOT {{boot}}. The final readback decodes the linked intent-only cleanup row. The stock worker return is matched to the caller's return address and stack pointer.",
-    "notes": "The guarded trace does not sample both receipt aliases at the worker, observe the outer dispatch return, or establish mount/receipt lifetime for an SD writer. No guest writer executes and no physical release follows from this order.",
+    "claim": "In the guarded RTB4 boot, Root's cleanup intent precedes the stock cleanup call and Task28's first volume-attach dispatch. The reached initializer changes the device-0 descriptor at {{volume_address}} from 0 to 1 at board tick {{mount_tick}} and returns {{mount_result}} to the fresh-attach worker. Task28 returns from the full handler to its dispatch loop at tick {{dispatch_return}}. A different request completes before the second attach. The mounting run accepted {{sd_writes}} SD writes.",
+    "scope": "Two cold FujiMod observations of exact FFBOOT {{boot}}, with matched Task28 call/return context on core 0 and the handler-specific return at 0x71ff08. The earlier readback identifies Root's intent-only cleanup row. The later trace shows the initializer's state publication and matched return, not just the outer worker's unconditional zero.",
+    "notes": "Neither trace grants media ownership, measures idle controller state at the handoff, or binds a physical card generation. A writer cannot carry a lease into another Task28 request, regardless of opcode. No guest writer or camera operation was involved.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/check-rtb4-task28-order.sh",
       "private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/pins.txt",
       "private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/negative.txt",
       "private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/session.json",
-      "private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/decoded.json"
+      "private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/decoded.json",
+      "private-data/scratch/main/inputs/rtb4-task28-mount-witness.sh",
+      "private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/gate.json",
+      "private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/session.json",
+      "private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/media.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
       {"name":"boot","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["ffboot_sha256"],"expected":"538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"},
       {"name":"verdict","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["verdict"],"expected":"guarded-fresh-attach-after-root-intent"},
-      {"name":"fresh_return","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["fresh_return_tick"],"expected":21496161},
-      {"name":"return_word","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["stock_worker_return_word"],"expected":0},
-      {"name":"earliest_attach","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["earliest_enumeration_tick"],"expected":31200000}
+      {"name":"mounted","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["verdict"],"expected":"guarded-task28-fresh-mount-observed"},
+      {"name":"volume_address","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["volume_address"],"expected":"0x42180880"},
+      {"name":"mount_tick","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["ordered","5","tick"],"expected":21496144},
+      {"name":"mount_result","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["mount_return"],"expected":0},
+      {"name":"dispatch_return","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["ordered","8","tick"],"expected":21496442},
+      {"name":"sd_writes","path":"private-data/scratch/main/runs/20270102T055524Z-rtb4-task28-mounted-volume/result/verdict.json","pointer":["accepted_sd_writes"],"expected":0}
     ]
   },
   {
