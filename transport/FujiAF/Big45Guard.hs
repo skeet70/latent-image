@@ -68,7 +68,16 @@ data Slot = Idle | Launching | Running Group
 
 data Completion = Accepted | Aborted deriving (Eq)
 
-data Phase = Normal | Passed | Freezing | Cutting !Nanoseconds !Completion String
+data ReportReadiness = InitialReportPending | InitialReportDurable deriving (Eq)
+
+data Phase = Preparing | Normal | Passed | Freezing | Cutting !Nanoseconds !Completion !ReportReadiness String
+
+reportReadiness :: Phase -> ReportReadiness
+reportReadiness Preparing = InitialReportPending
+reportReadiness Normal = InitialReportDurable
+reportReadiness Passed = InitialReportDurable
+reportReadiness Freezing = InitialReportDurable
+reportReadiness (Cutting _ _ readiness _) = readiness
 
 data State = State !Phase !Slot !(Maybe Nanoseconds)
 
@@ -161,9 +170,9 @@ runClaimed sitting normal freeze = do
       writeTerminal terminalPath Retained (displayException failure)
       report sitting AttachBlocked
       throwIO failure
-    Right () -> writeTerminal terminalPath Retained "sitting not yet closed"
+    Right () -> pure ()
   gate <- newMVar ()
-  state <- newIORef (State Normal Idle Nothing)
+  state <- newIORef (State Preparing Idle Nothing)
   armed <- newEmptyMVar
   wake <- newEmptyMVar
   admission <- newIORef Nothing
@@ -177,8 +186,8 @@ runClaimed sitting normal freeze = do
         due <- readIORef hardLimit
         first <- atomicModifyIORef' state $ \s@(State phase slot ack) -> case phase of
           Cutting{} -> (s, False)
-          Passed | now < due -> (State (Cutting now requested reason) slot ack, True)
-          _ -> (State (Cutting now Aborted reason) slot ack, True)
+          Passed | now < due -> (State (Cutting now requested InitialReportDurable reason) slot ack, True)
+          _ -> (State (Cutting now Aborted (reportReadiness phase) reason) slot ack, True)
         when first (void (tryPutMVar wake ()))
       onFailure label action = do
         result <- try action
@@ -201,7 +210,7 @@ runClaimed sitting normal freeze = do
               let reported = Just (maybe now id ack)
               in case phase of
                 Cutting{} -> (State phase slot reported, ())
-                _ -> (State (Cutting now Aborted "owner reported an early supply cut") slot reported, ())
+                _ -> (State (Cutting now Aborted (reportReadiness phase) "owner reported an early supply cut") slot reported, ())
             void (tryPutMVar wake ())
           Freeze -> do
             now <- clock sitting
@@ -222,15 +231,16 @@ runClaimed sitting normal freeze = do
         when (maybe False (now >=) readyUntil) (stop Aborted "USB admission deadline reached")
         State phase _ _ <- readIORef state
         case phase of
-          Cutting start completion reason -> close start completion reason
+          Cutting start completion readiness reason -> close start completion readiness reason
           _ -> void (timeout 10000 (takeMVar wake)) >> untilCut
-      close start completion reason = do
+      close start completion readiness reason = do
         proof <- newIORef False
         outputFailed <- newIORef False
         pendingOutput <- newIORef (0 :: Int)
         output <- newChan
         let deadline = start `plus` reapWindow limit
             ownerDeadline = start `plus` ownerReportWindow limit
+            durableReport = readiness == InitialReportDurable
             disarm = do
               State _ slot _ <- readIORef state
               case slot of
@@ -271,7 +281,7 @@ runClaimed sitting normal freeze = do
                   (shownReport, shownGone, shownBlock) = shown
               when (reported && not shownReport) (notifyClose CutAcknowledged)
               when (gone && not shownGone) (notifyClose GroupGone)
-              clear <- if reportedBy due && gone && now < ownerDeadline
+              clear <- if durableReport && reportedBy due && gone && now < ownerDeadline
                 then either (const UsbUncertain) id <$> tryIO (usbClear sitting)
                 else pure UsbPresent
               confirmed <- clock sitting
@@ -281,8 +291,10 @@ runClaimed sitting normal freeze = do
               failedMonitor <- readIORef monitorFailed
               let late = reported && not (reportedBy finalDue)
                   uncertain = failedMonitor || clear == UsbUncertain
-                  noClearance = blocked || late || confirmed >= ownerDeadline || failedOutput || uncertain || shownBlock
-                  retain = writeTerminal terminalPath Retained reason >> notifyClose AttachBlocked
+                  noClearance = not durableReport || blocked || late || confirmed >= ownerDeadline || failedOutput || uncertain || shownBlock
+                  retain = do
+                    when durableReport (writeTerminal terminalPath Retained reason)
+                    notifyClose AttachBlocked
               when (noClearance && not shownBlock) retain
               if clear == UsbClear && not noClearance && not waitingOutput then do
                 closed <- tryIO $ mask_ $ do
@@ -296,7 +308,8 @@ runClaimed sitting normal freeze = do
                   Right () -> do
                     notifyClose SittingClosed
                     when (completion == Aborted) (throwIO (userError reason))
-              else if ((late || failedOutput || (uncertain && reported)) && (gone || blocked)) || (blocked && reported) || confirmed >= ownerDeadline then
+              else if ((late || failedOutput || (uncertain && reported)) && (gone || blocked))
+                   || ((blocked || not durableReport) && reported) || confirmed >= ownerDeadline then
                 throwIO (userError (if late then "BIG45 owner cut report missed the deadline; quarantine retained"
                                    else "BIG45 clearance incomplete; quarantine retained"))
               else threadDelay 10000 >> finish (reported, gone, noClearance)
@@ -310,7 +323,15 @@ runClaimed sitting normal freeze = do
         putMVar armed () >> watch >> stop Aborted "USB detached")
         `onException` writeIORef monitorFailed True) $
       bg (onFailure "operator input failed: " operate) $
-        bg (onFailure "stock route failed: " (takeMVar armed >> requireReading reader >> normal reader >> complete)) untilCut
+        bg (onFailure "stock route failed: " $ do
+          takeMVar armed
+          writeTerminal terminalPath Retained "sitting not yet closed"
+          atomicModifyIORef' state $ \s@(State phase slot ack) -> case phase of
+            Preparing -> (State Normal slot ack, ())
+            _ -> (s, ())
+          requireReading reader
+          normal reader
+          complete) untilCut
 
 systemGroupGone :: ProcessGroupID -> IO Bool
 systemGroupGone pgid = do

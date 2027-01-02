@@ -421,6 +421,8 @@ runTests sweeper = do
   ownerWindow 91 AttachBlocked
   stopBeforePermit
   abortDuringReaderBinding
+  preparationRefuses UnwritableReport
+  preparationRefuses UnarmedMonitor
   brokenCutOutput False
   brokenCutOutput True
   monitorUncertainDuringCut
@@ -625,6 +627,34 @@ abortDuringReaderBinding = withFixture $ \fixture -> do
     writeChan commands CutReported
     bounded "closing while reader binding is pending" (takeMVar done)
     cameraReads fixture >>= \observed -> assert (null observed) "pending reader binding reached USB"
+
+data PreparationFailure = UnwritableReport | UnarmedMonitor
+
+preparationRefuses :: PreparationFailure -> IO ()
+preparationRefuses failure = withFixture $ \fixture -> do
+  let paths = route fixture
+      marker = workspace paths </> "private-data/.big45-stock-5-2-quarantine"
+  on <- onTime
+  commands <- newChan
+  notices <- newChan
+  done <- newEmptyMVar
+  opening <- newEmptyMVar
+  let waitForRemoval = takeMVar (usbRemoved fixture)
+      setup use = case failure of
+        UnwritableReport -> createDirectoryIfMissing False (terminalFile fixture) >> use waitForRemoval
+        UnarmedMonitor -> putMVar opening () >> waitForRemoval
+      run = expectStop (runStock paths {withUsbWatch = setup} (Pre on) (readChan commands) (writeChan notices))
+        >> putMVar done ()
+  bracket (forkIO run) killThread $ \_ -> do
+    case failure of
+      UnwritableReport -> pure ()
+      UnarmedMonitor -> bounded "opening detach monitor" (takeMVar opening) >> writeChan commands Abort
+    _ <- nextNotice notices isCut
+    _ <- nextNotice notices (== AttachBlocked)
+    writeChan commands CutReported
+    bounded "closing before initial report admission" (takeMVar done)
+    cameraReads fixture >>= \observed -> assert (null observed) "incomplete preparation permitted a camera read"
+    doesDirectoryExist marker >>= \exists -> assert exists "incomplete preparation released quarantine"
 
 brokenCutOutput :: Bool -> IO ()
 brokenCutOutput stall = withFixture $ \fixture -> do
