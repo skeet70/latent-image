@@ -19,9 +19,6 @@ use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, TransferType}
 use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, EndpointDirection, In, Out, Recipient, TransferError};
 use nusb::{Device, DeviceInfo, Endpoint, ErrorKind, Interface, MaybeFuture};
 
-#[cfg(target_os = "linux")]
-use admission::{Admission, Binding};
-
 mod trace;
 use trace::{Trace, TRACE};
 
@@ -112,8 +109,6 @@ impl Entry {
 struct Session {
     loaded: bool,
     initialized: bool,
-    #[cfg(target_os = "linux")]
-    binding: Binding,
     listing: Option<Vec<(DeviceInfo, Entry)>>,
     /// NUL-terminated listing paths; `fuji_usb_path` hands out pointers into them.
     paths: [[u8; PATH_BYTES]; MAX_DEVICES],
@@ -125,8 +120,6 @@ struct Session {
 static SESSION: Mutex<Session> = Mutex::new(Session {
     loaded: false,
     initialized: false,
-    #[cfg(target_os = "linux")]
-    binding: Binding::Available,
     listing: None,
     paths: [[0; PATH_BYTES]; MAX_DEVICES],
     opened: None,
@@ -165,29 +158,6 @@ pub extern "C" fn fuji_usb_init() -> c_int {
     0
 }
 
-/// Binds the Linux session to one admitted attachment. Call after init and before the first list.
-#[cfg(target_os = "linux")]
-#[no_mangle]
-pub extern "C" fn fuji_usb_bind_admitted(sysfs_dev: u64, sysfs_ino: u64, bus: c_uint, device: c_uint) -> c_int {
-    let mut session = session();
-    if !session.initialized || session.opened.is_some() || !matches!(session.binding, Binding::Available) {
-        return refusal::OPEN;
-    }
-    match Admission::new(sysfs_dev, sysfs_ino, bus, device) {
-        Ok(admission) => {
-            session.binding = Binding::Admitted(admission);
-            0
-        }
-        Err(status) => status,
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[no_mangle]
-pub extern "C" fn fuji_usb_bind_admitted(_sysfs_dev: u64, _sysfs_ino: u64, _bus: c_uint, _device: c_uint) -> c_int {
-    libusb::NOT_SUPPORTED
-}
-
 /// Lists the host's devices and returns their count. Listing again is refused
 /// while a device is open.
 #[no_mangle]
@@ -195,10 +165,6 @@ pub extern "C" fn fuji_usb_list() -> c_int {
     let mut session = session();
     if !session.initialized || session.opened.is_some() {
         return refusal::LIST;
-    }
-    #[cfg(target_os = "linux")]
-    if matches!(session.binding, Binding::Available) {
-        session.binding = Binding::Unbound;
     }
     session.listing = None;
     let devices: Vec<DeviceInfo> = match nusb::list_devices().wait() {
@@ -257,13 +223,7 @@ pub unsafe extern "C" fn fuji_usb_open(path: *const c_char) -> c_int {
     match open_listed(
         listing,
         path,
-        |info| {
-            #[cfg(target_os = "linux")]
-            if let Binding::Admitted(admission) = &session.binding {
-                return admission.open_device(info);
-            }
-            info.open().wait().map_err(|error| error_status(&error))
-        },
+        |info| info.open().wait().map_err(|error| error_status(&error)),
         Device::device_descriptor,
     ) {
         Ok((info, device)) => {
@@ -523,10 +483,6 @@ pub extern "C" fn fuji_usb_close() -> c_int {
 pub extern "C" fn fuji_usb_exit() -> c_int {
     let mut session = session();
     session.listing = None;
-    #[cfg(target_os = "linux")]
-    {
-        session.binding = Binding::Available;
-    }
     session.initialized = false;
     session.loaded = false;
     0
@@ -727,241 +683,6 @@ fn transfer_status(error: TransferError) -> c_int {
         #[cfg(target_os = "linux")]
         TransferError::Unknown(ENOMEM) => libusb::NO_MEM,
         _ => libusb::OTHER,
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod admission {
-    use std::fs::{self, File, OpenOptions};
-    use std::num::NonZeroU8;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    use std::path::Path;
-
-    use nusb::{Device, DeviceInfo, MaybeFuture};
-
-    use super::{c_int, c_uint, error_status, io_status, libusb, refusal};
-
-    pub(super) enum Binding {
-        Available,
-        Unbound,
-        Admitted(Admission),
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Generation {
-        dev: u64,
-        ino: u64,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct Address {
-        bus: NonZeroU8,
-        device: NonZeroU8,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct NodeNumber(u64);
-
-    impl Address {
-        fn new(bus: c_uint, device: c_uint) -> Option<Self> {
-            let bus = NonZeroU8::new(bus.try_into().ok()?)?;
-            let device = NonZeroU8::new(device.try_into().ok()?).filter(|device| device.get() < 128)?;
-            Some(Self { bus, device })
-        }
-
-        fn node_number(self) -> NodeNumber {
-            const USB_DEVICE_MAJOR: u64 = 189;
-            let minor = (u64::from(self.bus.get()) - 1) * 128 + (u64::from(self.device.get()) - 1);
-            // Linux new_encode_dev, as returned by stat.
-            NodeNumber((USB_DEVICE_MAJOR << 8) | (minor & 0xff) | ((minor & !0xff) << 12))
-        }
-    }
-
-    struct OpenNode<F> {
-        file: F,
-        character_device: Option<NodeNumber>,
-    }
-
-    trait Usbfs {
-        type File;
-        type Device;
-
-        fn generation(&self, path: &Path) -> Result<Generation, c_int>;
-        fn open_node(&self, address: Address) -> Result<OpenNode<Self::File>, c_int>;
-        fn initialize(&self, file: Self::File) -> Result<Self::Device, c_int>;
-    }
-
-    struct LinuxUsbfs;
-
-    impl Usbfs for LinuxUsbfs {
-        type File = File;
-        type Device = Device;
-
-        fn generation(&self, path: &Path) -> Result<Generation, c_int> {
-            let metadata = fs::metadata(path).map_err(|error| io_status(&error))?;
-            Ok(Generation { dev: metadata.dev(), ino: metadata.ino() })
-        }
-
-        fn open_node(&self, address: Address) -> Result<OpenNode<File>, c_int> {
-            let path = format!("/dev/bus/usb/{:03}/{:03}", address.bus, address.device);
-            let file = OpenOptions::new().read(true).write(true).open(path).map_err(|error| io_status(&error))?;
-            let metadata = file.metadata().map_err(|error| io_status(&error))?;
-            let character_device = metadata.file_type().is_char_device().then(|| NodeNumber(metadata.rdev()));
-            Ok(OpenNode { file, character_device })
-        }
-
-        fn initialize(&self, file: File) -> Result<Device, c_int> {
-            Device::from_fd(file.into()).wait().map_err(|error| error_status(&error))
-        }
-    }
-
-    pub(super) struct Admission {
-        generation: Generation,
-        address: Address,
-    }
-
-    impl Admission {
-        pub(super) fn new(dev: u64, ino: u64, bus: c_uint, device: c_uint) -> Result<Self, c_int> {
-            let address = Address::new(bus, device).ok_or(libusb::INVALID_PARAM)?;
-            Ok(Self { generation: Generation { dev, ino }, address })
-        }
-
-        pub(super) fn open_device(&self, info: &DeviceInfo) -> Result<Device, c_int> {
-            let address = Address::new(info.busnum().into(), info.device_address().into()).ok_or(refusal::DEVICE_CHANGED)?;
-            self.open(&LinuxUsbfs, info.sysfs_path(), address)
-        }
-
-        fn open<B: Usbfs>(&self, usbfs: &B, sysfs_path: &Path, address: Address) -> Result<B::Device, c_int> {
-            if address != self.address {
-                return Err(refusal::DEVICE_CHANGED);
-            }
-            self.check_generation(usbfs, sysfs_path)?;
-            let node = usbfs.open_node(address)?;
-            if node.character_device != Some(address.node_number()) {
-                return Err(refusal::DEVICE_CHANGED);
-            }
-            self.check_generation(usbfs, sysfs_path)?;
-            // nusb's from_fd issues GET_CONFIGURATION on the owned descriptor.
-            let device = usbfs.initialize(node.file)?;
-            self.check_generation(usbfs, sysfs_path)?;
-            Ok(device)
-        }
-
-        fn check_generation(&self, usbfs: &impl Usbfs, sysfs_path: &Path) -> Result<(), c_int> {
-            if self.generation != usbfs.generation(sysfs_path)? {
-                return Err(refusal::DEVICE_CHANGED);
-            }
-            Ok(())
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use std::cell::Cell;
-        use std::path::Path;
-
-        use super::{c_int, libusb, refusal, Address, Admission, Generation, NodeNumber, OpenNode, Usbfs};
-
-        const A: Generation = Generation { dev: 26, ino: 100 };
-        const B: Generation = Generation { dev: 26, ino: 101 };
-        const USB_NODE: NodeNumber = NodeNumber(0x20bd06); // bus 5, device 7
-
-        enum Replacement {
-            None,
-            BeforeOpen,
-            AtOpen,
-            AfterOpen,
-            DuringInitialization,
-        }
-
-        struct SimulatedPort {
-            replacement: Replacement,
-            attached: Cell<Generation>,
-            node: Option<NodeNumber>,
-            request_recipient: Cell<Option<Generation>>,
-        }
-
-        impl SimulatedPort {
-            fn new(replacement: Replacement, node: Option<NodeNumber>) -> Self {
-                let attached = Cell::new(if matches!(replacement, Replacement::BeforeOpen) { B } else { A });
-                Self { replacement, attached, node, request_recipient: Cell::new(None) }
-            }
-
-            fn open_admitted(&self, listed_bus: u32, listed_device: u32) -> Result<Generation, c_int> {
-                let admission = Admission::new(A.dev, A.ino, 5, 7)?;
-                let listed_address = Address::new(listed_bus, listed_device).ok_or(libusb::INVALID_PARAM)?;
-                admission.open(self, Path::new("5-2"), listed_address)
-            }
-        }
-
-        impl Usbfs for SimulatedPort {
-            type File = Generation;
-            type Device = Generation;
-
-            fn generation(&self, _path: &Path) -> Result<Generation, c_int> {
-                Ok(self.attached.get())
-            }
-
-            fn open_node(&self, _address: Address) -> Result<OpenNode<Generation>, c_int> {
-                if matches!(self.replacement, Replacement::AtOpen) {
-                    self.attached.set(B);
-                }
-                let file = self.attached.get();
-                if matches!(self.replacement, Replacement::AfterOpen) {
-                    self.attached.set(B);
-                }
-                Ok(OpenNode { file, character_device: self.node })
-            }
-
-            fn initialize(&self, file: Generation) -> Result<Generation, c_int> {
-                self.request_recipient.set(Some(file));
-                if matches!(self.replacement, Replacement::DuringInitialization) {
-                    self.attached.set(B);
-                }
-                Ok(file)
-            }
-        }
-
-        #[test]
-        fn unchanged_attachment_opens_the_admitted_device() {
-            let port = SimulatedPort::new(Replacement::None, Some(USB_NODE));
-            assert_eq!(port.open_admitted(5, 7), Ok(A));
-            assert_eq!(port.request_recipient.get(), Some(A));
-        }
-
-        #[test]
-        fn replacement_at_same_port_never_receives_a_request() {
-            for replacement in [Replacement::BeforeOpen, Replacement::AtOpen, Replacement::AfterOpen] {
-                let port = SimulatedPort::new(replacement, Some(USB_NODE));
-                assert_eq!(port.open_admitted(5, 7), Err(refusal::DEVICE_CHANGED));
-                assert_eq!(port.request_recipient.get(), None);
-            }
-        }
-
-        #[test]
-        fn replacement_during_initialization_leaves_no_open_device() {
-            let port = SimulatedPort::new(Replacement::DuringInitialization, Some(USB_NODE));
-            assert_eq!(port.open_admitted(5, 7), Err(refusal::DEVICE_CHANGED));
-            assert_eq!(port.request_recipient.get(), Some(A));
-        }
-
-        #[test]
-        fn different_listed_bus_or_device_numbers_are_refused() {
-            for (bus, device) in [(6, 7), (5, 8)] {
-                let port = SimulatedPort::new(Replacement::None, Some(USB_NODE));
-                assert_eq!(port.open_admitted(bus, device), Err(refusal::DEVICE_CHANGED));
-                assert_eq!(port.request_recipient.get(), None);
-            }
-        }
-
-        #[test]
-        fn different_device_node_or_non_character_file_is_refused() {
-            for node in [Some(NodeNumber(0x20bd07)), None] {
-                let port = SimulatedPort::new(Replacement::None, node);
-                assert_eq!(port.open_admitted(5, 7), Err(refusal::DEVICE_CHANGED));
-                assert_eq!(port.request_recipient.get(), None);
-            }
-        }
     }
 }
 

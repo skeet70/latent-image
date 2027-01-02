@@ -11,7 +11,7 @@ module Main where
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM_, unless)
 import Foreign.C.Types (CInt (..))
-import FujiAF.Native (nativeApi, parseAdmittedUsb)
+import FujiAF.Native (nativeApi)
 import FujiAF.Transport (Candidate, UsbApi (..))
 
 foreign import ccall unsafe "fuji_usb_transfer_size_admitted" sizeAdmitted :: CInt -> CInt -> IO CInt
@@ -33,15 +33,6 @@ inventoryOf label result = either (\e -> error (label++" native listing failed: 
 
 main :: IO ()
 main = do
-  check "admitted USB generation and address parse" (case parseAdmittedUsb "217" "41296" "5" "12" of
-    Just _ -> True
-    Nothing -> False)
-  forM_ [("0","41296","5","12"),("217","0","5","12"),("217","41296","0","12")
-        ,("217","41296","5","0"),("217","41296","5","128"),("217","41296","256","12")
-        ,("18446744073709551616","41296","5","12"),("217","41296","5","-1")
-        ,("217","41296","5","12garbage")] $ \(device,inode,bus,address) ->
-    check ("invalid admitted USB attachment: "++show (device,inode,bus,address))
-      (case parseAdmittedUsb device inode bus address of Nothing -> True; Just _ -> False)
   -- Kinds: 0 control, 1 bulk OUT, 2 bulk IN.
   forM_ [ (2,1,True), (2,0x100000,True), (2,0x100001,False), (2,0,False)
         , (1,292,True), (1,293,False), (1,0x100000,False), (0,12,True), (0,293,False), (0,0x100000,False) ] $ \(kind,size,admitted) -> do
