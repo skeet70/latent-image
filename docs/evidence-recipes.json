@@ -7299,14 +7299,16 @@
   },
   {
     "id": "E-SECOND-FILTER-V2-STOCK-SAVE-150",
-    "claim": "Stock X-M1 1.50 and the same DAT with the Rust EXIF writer and save file machine staged in overlay 46 save the same {{jpeg_bytes}}-byte DSCF3096.JPG under second-filter-save-software-v2. Independent FAT extraction and FFmpeg decode agree byte for byte and pixel for pixel ({{dimensions}}); the existing photograph and original card fixture are unchanged. Both roles enter the EXIF and save-machine entry points and the retained DCF post-close step. The two captures match the bridge's filter-write and still-START comparator.",
-    "scope": "Matched cold, lens-absent s1-s2 contact sequences on SourceBit0. The v2 bridge supplies the declared color result and modeled completion. Each model accepts {{writes}} sector writes. Neither guest reports a strict stop; the diagnostics exit {{exit}} with retained-event RAM-context gaps and no pending or dropped events.",
-    "notes": "Only overlay 46 differs in the linked DAT. DCF, the sensor and still pipeline, and the file-service backend remain stock or modeled; this does not establish full owned capture, physical still/filter behavior, or media durability.",
+    "claim": "Stock X-M1 1.50, the Rust EXIF/save overlay, and the same overlay with Rust DCF numbering save the same {{jpeg_bytes}}-byte DSCF3096.JPG under second-filter-save-software-v2. Independent FAT extraction and FFmpeg decode agree byte for byte and pixel for pixel ({{dimensions}}); the existing photograph and original card fixture are unchanged. The DCF composition enters its post-close worker and matches stock on the inspected changed sector extents. All three captures agree in the bridge's filter-write and still-START comparison.",
+    "scope": "Three matched cold, lens-absent s1-s2 contact sequences on SourceBit0. The v2 bridge supplies the declared color result and modeled completion. Each model accepts {{writes}} sector writes. No guest reports a strict stop; the diagnostics exit {{exit}} with retained-event RAM-context gaps and no pending or dropped events.",
+    "notes": "The DCF run covers one save in an existing folder. The capture producer and file-service backend remain stock or modeled; this does not establish full owned capture, physical still/filter behavior, or media durability.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/runs/20270102T093214Z-second-filter-v2-overlay-pair/result/overlay.json",
       "private-data/scratch/main/runs/20270102T093214Z-second-filter-v2-overlay-pair/result/stock/decoded-frame.txt",
-      "private-data/scratch/main/runs/20270102T093214Z-second-filter-v2-overlay-pair/result/overlay/decoded-frame.txt"
+      "private-data/scratch/main/runs/20270102T093214Z-second-filter-v2-overlay-pair/result/overlay/decoded-frame.txt",
+      "private-data/scratch/main/runs/20270102T094900Z-second-filter-v2-dcf-composition/result/dcf-contract.json",
+      "private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/decoded-frame.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["stock","firmware_sha256"]},
@@ -7318,7 +7320,13 @@
       {"name":"exit","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["route","0","exit"],"expected":3},
       {"name":"same_jpeg","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["same_jpeg"],"expected":true},
       {"name":"same_decoded_frame","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["same_decoded_frame"],"expected":true},
-      {"name":"scenario_match","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["scenario_match"],"expected":true}
+      {"name":"scenario_match","path":"private-data/scratch/main/runs/20270102T093455Z-second-filter-v2-overlay-verdict/result/verdict.json","pointer":["scenario_match"],"expected":true},
+      {"name":"dcf_dat","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"dcf_writes","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["card_writes"],"expected":204},
+      {"name":"dcf_changed_extents_match","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["same_inspected_changed_sector_extents"],"expected":true},
+      {"name":"dcf_jpeg_match","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["same_jpeg_as_stock"],"expected":true},
+      {"name":"dcf_frame_match","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["same_decoded_frame"],"expected":true},
+      {"name":"dcf_scenario_match","path":"private-data/scratch/main/runs/20270102T095024Z-second-filter-v2-dcf-replay/result/verdict.json","pointer":["second_filter_match"],"expected":true}
     ]
   },
   {
