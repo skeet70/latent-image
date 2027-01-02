@@ -16085,17 +16085,24 @@
   },
   {
     "id": "E-KD5B-PERIODIC-COLD-MENU-150",
-    "claim": "The staged image with both owned loader starts and the corrected lamp handoff boots from the X-M1 ROM through virtual SD in FujiMod. Both cores record step {{dispatch}} (first dispatch), and the menu route reaches shooting menu {{menu}} and completes. The retired-code observer reports no hit.",
-    "scope": "One cold positive run of FFBOOT {{boot}} with FFSYS {{system}} and a replayed menu input schedule. The dispatch steps are sampled from the linked start page after the route.",
-    "notes": "Does not establish the missing-peer or missing-Task104 fault paths for this image, full application readiness, hardware timing, physical persistence, or Body B release.",
+    "claim": "The staged image with both owned loader starts and the corrected lamp handoff boots from the X-M1 ROM through virtual SD in FujiMod. Both cores record step {{dispatch}} (first dispatch), and the menu route reaches shooting menu {{menu}} and completes. The retired-code observer reports no hit. The installed primary loader passes all {{handoff_count}} bounded missing-peer and missing-Task104 handoffs. The earlier KD5b image fails only the missing-Task104 handoff with the lamp held across periodic timer wraps.",
+    "scope": "One cold positive run of FFBOOT {{boot}} with FFSYS {{system}} and a replayed menu input schedule. Dispatch steps are sampled from the linked start page. The separate native oracle loads the staged primary loader without overlaying the old hook words. It controls phase results, peer behavior, and timer reads, and stops at the fault reporter's entries.",
+    "notes": "The bounded controls do not establish cold fault paths through reporter execution, lamp output on the body, full application readiness, hardware timing, physical persistence, or Body B release.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/kd5-periodic-cold-menu.sh",
       "private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/card-prefix.sha256",
-      "private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/inputs.sha256"
+      "private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/inputs.sha256",
+      "private-data/scratch/main/inputs/kd5b-installed-handoffs-check.sh",
+      "private-data/scratch/main/runs/20270102T134911Z-kd5b-installed-periodic-handoffs/result/control.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"handoff_boot","path":"private-data/scratch/main/runs/20270102T134911Z-kd5b-installed-periodic-handoffs/result/installed.json","pointer":["ffboot"],"expected":"8a6686f5ba63d2c2e760bd7218cb4a3431684b45191afce68a4baaaf2666cebe"},
+      {"name":"handoff_count","path":"private-data/scratch/main/runs/20270102T134911Z-kd5b-installed-periodic-handoffs/result/installed.json","pointer":["checks"],"operation":"length","expected":6},
+      {"name":"handoffs_passed","path":"private-data/scratch/main/runs/20270102T134911Z-kd5b-installed-periodic-handoffs/result/installed.json","pointer":["passed"],"expected":true},
+      {"name":"earlier_kd5b","path":"private-data/scratch/main/runs/20270102T134954Z-kd5b-before-periodic-handoff-control/result/control.json","pointer":["ffboot"],"expected":"d0dc5754bf89bb2c9460a6f1411154401f98aaccd6b7ca3a5aba7400bf97ea21"},
+      {"name":"earlier_periodic_handoff","path":"private-data/scratch/main/runs/20270102T134954Z-kd5b-before-periodic-handoff-control/result/control.json","pointer":["checks","5","1"],"expected":false},
       {"name":"boot","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["ffboot_sha256"],"expected":"8a6686f5ba63d2c2e760bd7218cb4a3431684b45191afce68a4baaaf2666cebe"},
       {"name":"system","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["ffsys_sha256"],"expected":"c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"},
       {"name":"dispatch","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["primary_step"],"expected":12},
