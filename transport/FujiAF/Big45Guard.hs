@@ -48,6 +48,8 @@ data UsbClearance = UsbClear | UsbPresent | UsbUncertain deriving (Eq)
 
 data Terminal = Closed | Retained
 
+data Monitor = Watching | MonitorFailed | MonitorSealed deriving (Eq)
+
 data Sitting = Sitting
   { quarantine :: FilePath
   , terminalReport :: FilePath
@@ -152,12 +154,14 @@ runSitting sitting normal freeze =
 runClaimed :: Sitting -> (Reader -> IO ()) -> (Reader -> IO ()) -> IO ()
 runClaimed sitting normal freeze = do
   let marker = quarantine sitting
+      closureClaim = marker ++ ".claim"
       terminalPath = terminalReport sitting
   existing <- tryIO (getSymbolicLinkStatus terminalPath)
   case existing of
     Right _ -> throwIO (userError ("BIG45 terminal report already exists: " ++ terminalPath))
     Left failure -> unless (isDoesNotExistError failure) (throwIO failure)
   acquired <- tryIO $ do
+    createDirectory closureClaim
     createDirectory marker
     syncParent marker
     forM_ (legacyQuarantine sitting) $ \old -> do
@@ -176,7 +180,7 @@ runClaimed sitting normal freeze = do
   armed <- newEmptyMVar
   wake <- newEmptyMVar
   admission <- newIORef Nothing
-  monitorFailed <- newIORef False
+  monitor <- newIORef Watching
   hardLimit <- newIORef (powerDeadline (limits sitting))
   let reader = Reader state admission hardLimit gate sitting
       limit = limits sitting
@@ -288,25 +292,32 @@ runClaimed sitting normal freeze = do
               finalDue <- readIORef hardLimit
               waitingOutput <- (/= 0) <$> readIORef pendingOutput
               failedOutput <- readIORef outputFailed
-              failedMonitor <- readIORef monitorFailed
+              failedMonitor <- (== MonitorFailed) <$> readIORef monitor
               let late = reported && not (reportedBy finalDue)
                   uncertain = failedMonitor || clear == UsbUncertain
                   noClearance = not durableReport || blocked || late || confirmed >= ownerDeadline || failedOutput || uncertain || shownBlock
-                  retain = do
-                    when durableReport (writeTerminal terminalPath Retained reason)
-                    notifyClose AttachBlocked
+                  retain = when durableReport (writeTerminal terminalPath Retained reason)
+                    `finally` notifyClose AttachBlocked
+                  requireTimelyClose = do
+                    time <- clock sitting
+                    hard <- readIORef hardLimit
+                    unless (time < ownerDeadline && reportedBy hard)
+                      (throwIO (userError "BIG45 clearance expired during terminal publication"))
               when (noClearance && not shownBlock) retain
               if clear == UsbClear && not noClearance && not waitingOutput then do
                 closed <- tryIO $ mask_ $ do
                   writeTerminal terminalPath Closed reason
-                  published <- clock sitting
-                  publicationLimit <- readIORef hardLimit
-                  unless (published < ownerDeadline && reportedBy publicationLimit)
-                    (throwIO (userError "BIG45 clearance expired during terminal publication"))
-                  failed <- readIORef monitorFailed
-                  when failed (throwIO (userError "BIG45 USB monitor failed during closure"))
+                  requireTimelyClose
                   removeDirectory marker
-                  syncParent marker `onException` (createDirectory marker >> syncParent marker)
+                  (do
+                    syncParent marker
+                    requireTimelyClose
+                    sealed <- atomicModifyIORef' monitor $ \evidence -> case evidence of
+                      Watching -> (MonitorSealed, True)
+                      _ -> (evidence, False)
+                    unless sealed (throwIO (userError "BIG45 USB monitor failed during closure"))
+                    removeDirectory closureClaim)
+                    `onException` (createDirectory marker >> syncParent marker)
                 case closed of
                   Left failure -> retain >> throwIO failure
                   Right () -> do
@@ -325,7 +336,9 @@ runClaimed sitting normal freeze = do
     bg (onFailure "USB monitor failed: " $
       (withDetachWatch sitting $ \watch ->
         putMVar armed () >> watch >> stop Aborted "USB detached")
-        `onException` writeIORef monitorFailed True) $
+        `onException` atomicModifyIORef' monitor (\evidence -> case evidence of
+          MonitorSealed -> (evidence, ())
+          _ -> (MonitorFailed, ()))) $
       bg (onFailure "operator input failed: " operate) $
         bg (onFailure "stock route failed: " $ do
           takeMVar armed

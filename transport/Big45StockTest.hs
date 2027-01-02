@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main where
 
-import Control.Concurrent (Chan, MVar, forkIO, killThread, newChan, newEmptyMVar, putMVar, readChan, takeMVar, threadDelay, writeChan)
+import Control.Concurrent (Chan, MVar, forkIO, killThread, myThreadId, newChan, newEmptyMVar, putMVar, readChan, readMVar, takeMVar, threadDelay, writeChan)
 import Control.Exception (IOException, SomeException, bracket, try)
 import Control.Monad (forM_, unless, when)
 import Data.Aeson ((.:))
@@ -419,7 +419,9 @@ runTests sweeper = do
   ownerWindow 89 SittingClosed
   ownerWindow 90 AttachBlocked
   ownerWindow 91 AttachBlocked
-  ownerWindowExpiresDuringPublication
+  ownerWindowExpiresDuringClosure TerminalPublication
+  ownerWindowExpiresDuringClosure QuarantineRelease
+  monitorFailsDuringQuarantineRelease
   stopBeforePermit
   abortDuringReaderBinding
   preparationRefuses UnwritableReport
@@ -588,16 +590,20 @@ ownerWindow delay expected = withFixture $ \fixture -> do
       Right () -> assert (expected == SittingClosed) "late report passed"
     assertTerminal fixture (if expected == SittingClosed then "closed" else "quarantine-retained-or-uncertain")
 
-ownerWindowExpiresDuringPublication :: IO ()
-ownerWindowExpiresDuringPublication = withFixture $ \fixture -> do
+data ClosureBoundary = TerminalPublication | QuarantineRelease
+
+ownerWindowExpiresDuringClosure :: ClosureBoundary -> IO ()
+ownerWindowExpiresDuringClosure boundary = withFixture $ \fixture -> do
   let marker = workspace (route fixture) </> "quarantine"
   now <- newIORef (Nanoseconds 0)
   commands <- newChan
   notices <- newChan
   done <- newEmptyMVar
   let tick = do
-        closure <- readClosure fixture
-        when (closure == Right "closed") (writeIORef now (Nanoseconds 90))
+        expired <- case boundary of
+          TerminalPublication -> (== Right "closed") <$> readClosure fixture
+          QuarantineRelease -> not <$> doesDirectoryExist marker
+        when expired (writeIORef now (Nanoseconds 90))
         readIORef now
       sitting = Sitting marker (terminalFile fixture) Nothing (pure ()) (Limits (Nanoseconds 200) (Nanoseconds 10) (Nanoseconds 90))
         tick (readChan commands) (writeChan notices)
@@ -610,10 +616,55 @@ ownerWindowExpiresDuringPublication = withFixture $ \fixture -> do
     _ <- nextNotice notices (== GroupGone)
     writeChan commands CutReported
     terminal <- nextNotice notices (\notice -> notice == AttachBlocked || notice == SittingClosed)
-    assert (terminal == AttachBlocked) "a late terminal report released the sitting"
-    bounded "closing late terminal publication" (takeMVar done)
+    assert (terminal == AttachBlocked) "a late closure released the sitting"
+    bounded "stopping a late closure" (takeMVar done)
     assertTerminal fixture "quarantine-retained-or-uncertain"
-    doesDirectoryExist marker >>= \present -> assert present "a late terminal report cleared quarantine"
+    doesDirectoryExist marker >>= \present -> assert present "a late closure cleared quarantine"
+
+monitorFailsDuringQuarantineRelease :: IO ()
+monitorFailsDuringQuarantineRelease = withFixture $ \fixture -> do
+  let marker = workspace (route fixture) </> "quarantine"
+      another = resultDirectory (route fixture) </> "other.json"
+  commands <- newChan
+  notices <- newChan
+  done <- newEmptyMVar
+  releasing <- newEmptyMVar
+  failMonitor <- newEmptyMVar
+  faultSeen <- newEmptyMVar
+  monitorThread <- newEmptyMVar
+  let tick = do
+        current <- myThreadId
+        watcher <- readMVar monitorThread
+        if current == watcher then putMVar faultSeen () else do
+          present <- doesDirectoryExist marker
+          unless present (putMVar releasing () >> takeMVar faultSeen)
+        pure (Nanoseconds 0)
+      watch use = do
+        myThreadId >>= putMVar monitorThread
+        use (takeMVar failMonitor >> fail "monitor lost events")
+      sitting = Sitting marker (terminalFile fixture) Nothing (pure ()) (Limits (Nanoseconds 200) (Nanoseconds 10) (Nanoseconds 90))
+        tick (readChan commands) (writeChan notices) watch (pure UsbClear) (const (pure True))
+      noFreeze = const (fail "unexpected freeze")
+      run = expectStop (runSitting sitting (const (pure ())) noFreeze) >> putMVar done ()
+  bracket (forkIO run) killThread $ \_ -> do
+    _ <- nextNotice notices (== StockPassed)
+    writeChan commands Finish
+    _ <- nextNotice notices isCut
+    _ <- nextNotice notices (== GroupGone)
+    writeChan commands CutReported
+    bounded "waiting for quarantine release" (takeMVar releasing)
+    retryNotices <- newChan
+    let other = sitting {terminalReport = another, report = writeChan retryNotices}
+        otherNormal _ = appendFile (eventFile fixture) "SECOND SITTING\n"
+    bounded "refusing concurrent sitting at quarantine release" $ expectStop (runSitting other otherNormal noFreeze)
+    _ <- nextNotice retryNotices (== AttachBlocked)
+    readFile (eventFile fixture) >>= \events -> assert (null events) "another reader started during quarantine release"
+    putMVar failMonitor ()
+    terminal <- nextNotice notices (\notice -> notice == AttachBlocked || notice == SittingClosed)
+    assert (terminal == AttachBlocked) "a failed USB monitor gave attachment clearance"
+    bounded "closing with failed USB monitor" (takeMVar done)
+    assertTerminal fixture "quarantine-retained-or-uncertain"
+    doesDirectoryExist marker >>= \present -> assert present "a failed USB monitor cleared quarantine"
 
 stopBeforePermit :: IO ()
 stopBeforePermit = withFixture $ \fixture -> do
@@ -790,6 +841,8 @@ exclusiveTerminal = withFixture $ \fixture -> do
     assertTerminal fixture "closed"
     events <- readFile (eventFile fixture)
     assert (null events) "second invocation replaced the first sitting"
+    bounded "starting a separate sitting after successful closure" $
+      runSitting sitting {terminalReport = resultDirectory (route fixture) </> "next.json"} (const (pure ())) noFreeze
 
 publicationFailure :: IO ()
 publicationFailure = withFixture $ \fixture -> do
