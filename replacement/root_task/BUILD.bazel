@@ -371,6 +371,7 @@ haskell_library(
         ":rtb4-guard-receipt",
         ":rtb4-receipt",
         ":rtb-wire",
+        "//broker:core",
         "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
@@ -380,6 +381,8 @@ haskell_library(
         "//host:host-support",
         "//host:update-container",
         "//replacement/fixed_image:contract",
+        "//transport:body-b-stock-archive-core",
+        "//transport:camera-core",
     ],
 )
 

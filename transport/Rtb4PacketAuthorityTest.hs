@@ -30,6 +30,7 @@ import System.Posix.IO (OpenFileFlags(..), OpenMode(..), closeFd, defaultFileFla
 import System.Posix.Temp (mkdtemp)
 import System.Posix.Types (Fd)
 import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 check :: String -> Bool -> IO ()
 check label ok = unless ok (fail label)
@@ -305,9 +306,9 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
             check "only the newly captured precheck can bind the guarded stage" (preDigest == acceptedPrecheckDigest pre && preDigest /= digest)
             guarded <- R.prepareGuardedRtb4 pre (guardPlanPath guardedFixture)
             route name guarded (normal (epoch (if scenario == ReusedEpoch then 11 else 12))) $ \path -> do
+              when (scenario == Ordered) (rejectWrongFrame path)
               verifiedPath <- if scenario == OtherGuardOutgoing then alterOutgoing path else pure path
-              accepted <- acceptedGuardedArchive (guardStagedPath guardedFixture) (guardBootPath guardedFixture)
-                (guardSystemPath guardedFixture) verifiedPath
+              accepted <- guardProof verifiedPath
               pure (Just (A.AcceptedGuarded preDigest accepted))
           R.StockPost preDigest -> do
             pre <- getCaptured
@@ -496,13 +497,34 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
   where
     wait label action = timeout 2000000 action >>= maybe (fail ("timed out: " ++ label)) pure
     normalArchiveOf (R.StageArchives path _) = path
+    guardProof = acceptedGuardedArchive (guardStagedPath guardedFixture) (guardBootPath guardedFixture)
+      (guardSystemPath guardedFixture)
+    editFirstDispatch change bytes = case C.lines bytes of
+      first:rest -> case readMaybe (C.unpack first) :: Maybe (Int, String, String, String, String) of
+        Just (version, component, tick, event, body) -> do
+          (newTick, newBody) <- change tick body
+          pure (C.unlines (C.pack (show (version, component, newTick, event, newBody)) : rest))
+        Nothing -> fail "first outgoing event did not parse"
+      [] -> fail "missing outgoing dispatch"
+    rejectWrongFrame path = do
+      let outgoing = path </> "outgoing.v1"
+      original <- B.readFile outgoing
+      wrong <- editFirstDispatch (\tick body -> pure (tick, body ++ "00")) original
+      result <- (B.writeFile outgoing wrong >> try (void (guardProof path)))
+        `finally` B.writeFile outgoing original
+      check "guarded proof rejects a wrong outgoing frame"
+        (either (const True) (const False) (result :: Either IOException ()))
     alterOutgoing path = do
       let changed = path ++ "-different-outgoing"
+          shift tick body = case readMaybe tick :: Maybe Word64 of
+            Just timestamp -> pure (show (timestamp + 1), body)
+            Nothing -> fail "outgoing event lacks a timestamp"
       D.createDirectory changed 0o700
       D.createDirectory (changed </> "ram") 0o700
       copyFile (path </> "journal.v1") (changed </> "journal.v1")
-      copyFile (path </> "outgoing.v1") (changed </> "outgoing.v1")
-      B.appendFile (changed </> "outgoing.v1") (B.singleton 0)
+      copyFile (path </> "config-000000.bin") (changed </> "config-000000.bin")
+      alternate <- B.readFile (path </> "outgoing.v1") >>= editFirstDispatch shift
+      B.writeFile (changed </> "outgoing.v1") alternate
       names <- listDirectory (path </> "ram")
       forM_ names $ \name -> copyFile (path </> "ram" </> name) (changed </> "ram" </> name)
       pure changed

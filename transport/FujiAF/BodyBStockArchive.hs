@@ -3,6 +3,7 @@ module FujiAF.BodyBStockArchive
   ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, acceptedPrecheckArchive, precheckDigest
   , AcceptedStockRestoration, acceptedRestorationBinding, acceptStockRestoration
   , acceptStockCapture, acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
+  , LeasedRamCapture(..), verifyLeasedXm1Capture
   ) where
 
 import Control.Monad (forM, forM_, unless)
@@ -73,6 +74,8 @@ stockEndpointPairSupported :: (Int, Int) -> Bool
 stockEndpointPairSupported pair = any ((== pair) . bulkEndpoints) stockBulkRoutes
 
 data ArchiveOrigin = ScriptedReplies | UnattestedTransport deriving (Eq)
+data Acquisition = AnyNativeRead | LeasedXm1Read deriving (Eq)
+data LeasedRamCapture = LeasedRamCapture !ReadArchiveId ![B.ByteString]
 
 data Archive = Archive
   { payloads :: RamPayloads
@@ -208,8 +211,8 @@ transfer packet = do
   exactEvent Complete label
   pure bytes
 
-transcript :: [RouteWindow] -> RamPayloads -> Transcript ()
-transcript windows capture = do
+transcript :: Acquisition -> [RouteWindow] -> RamPayloads -> Transcript ()
+transcript acquisition windows capture = do
   let count = show (length windows)
       control code size sid = transfer (P.controlTransfer (P.control code size sid))
   exactEvent Prepared ("read-ram;windows=" ++ count ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")
@@ -217,6 +220,7 @@ transcript windows capture = do
   let leased = case records of
         Event _ Intent "borrow-attachment" : _ -> True
         _ -> False
+  lift (require (acquisition /= LeasedXm1Read || leased) "native RAM archive did not borrow its attachment")
   mapM_ stage (if leased then ["borrow-attachment"] else ["init","list","open","claim"])
   _ <- control 0xc0 8 0
   (inEndpoint, outEndpoint) <- bulkEndpoints <$> openBulkRoute
@@ -232,6 +236,7 @@ transcript windows capture = do
     _ -> Left "native camera session lacks the C0 constant tail"
   productReply <- exchange sid P.identityPacket 128
   productId <- lift (P.decodeProduct productReply)
+  lift (require (acquisition /= LeasedXm1Read || productId == "X-M1") "leased RAM archive identity differs from X-M1")
   exactEvent Identity productId
   configReply <- exchange sid (readRequestFrame gateWindow) readReplyBytes
   config <- lift (B.pack <$> decodeReadReply gateWindow configReply)
@@ -259,8 +264,8 @@ transcript windows capture = do
   extra <- get
   lift (require (null extra) "extra native camera transcript events after completion")
 
-verifyArchive :: RamWatch -> FilePath -> IO Archive
-verifyArchive watch directory = do
+verifyArchive :: Acquisition -> RamWatch -> FilePath -> IO Archive
+verifyArchive acquisition watch directory = do
   capture <- readPayloads watch directory
   names <- sort <$> listDirectory directory
   checked (require (names == ["config-000000.bin","journal.v1","outgoing.v1","ram"]) "native RAM archive has missing or extra top-level files")
@@ -275,10 +280,17 @@ verifyArchive watch directory = do
     let (source, session) = case events of
           Event _ Rehearsal "scripted replies; no camera provider" : rest -> (ScriptedReplies, rest)
           _ -> (UnattestedTransport, events)
-    evalStateT (transcript (watchWindows watch) capture) session
+    require (acquisition /= LeasedXm1Read || source == UnattestedTransport) "scripted replies cannot prove a leased RAM capture"
+    evalStateT (transcript acquisition (watchWindows watch) capture) session
     case events of
       first:_ -> pure (Archive capture source (recordTick first) (recordTick (last events)) (readArchiveIdentity journal outgoing))
       [] -> Left "empty native camera archive"
+
+verifyLeasedXm1Capture :: [RouteWindow] -> FilePath -> IO LeasedRamCapture
+verifyLeasedXm1Capture windows directory = do
+  watch <- checked (mkRamWatch windows singlePass)
+  archive <- verifyArchive LeasedXm1Read watch directory
+  pure (LeasedRamCapture (capturedArchiveId archive) (windowPayloads (payloads archive)))
 
 archiveBinding :: Archive -> Value
 archiveBinding archive = object
@@ -326,7 +338,7 @@ loadStockReference plan manifest = do
 
 checkedStock :: StockReference -> FilePath -> IO (Archive, [StockReading])
 checkedStock (StockReference watch expected) path = do
-  archive <- verifyArchive watch path
+  archive <- verifyArchive AnyNativeRead watch path
   let captured = payloads archive
   checked (require (sha256 (configPayload captured) == stockConfigHash) "Body B config window 0 differs from ordinary stock")
   readings <- forM (zip3 (watchWindows watch) expected (windowPayloads captured)) $ \(w,wanted,bytes) -> do

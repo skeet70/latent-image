@@ -2,9 +2,10 @@
 module Replacement.RootTask.Rtb4Archive
   ( readUnguardedRtb4Image, readGuardedRtb4Image, rtb4Capture, guardedRtb4Plan
   , decodeRtb4Read, decodeGuardedRead, guardedReport, guardedNormalReport, guardedFreezeReport
-  , AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveDigests
+  , AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveIdentity
   ) where
 
+import Control.Exception (catch)
 import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON(..), Key, Object, Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -16,7 +17,11 @@ import Data.List (isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word64)
 import qualified Emulation.Sha256 as SHA
+import FujiAF.BodyBStockArchive (LeasedRamCapture(..), verifyLeasedXm1Capture)
+import FujiAF.Broker (BrokerFailure(..))
 import qualified FujiAF.Host as H
+import FujiAF.ReadRam (ReadArchiveId)
+import FujiAF.Routes (RouteWindow(..))
 import qualified FujiAF.UpdateContainer as U
 import Numeric (showHex)
 import qualified Replacement.FixedImage.Layout as Layout
@@ -175,8 +180,6 @@ journalEvent line = case readMaybe (C.unpack line) of
 
 type ReadWindow = Word32 -> Int -> IO B.ByteString
 
-data Acquisition = DiscoveryOrLease | LeasedOnly
-
 preparedRead :: ArchiveRead -> ReadRamEvent
 preparedRead kind = Prepared (archiveReadName kind ++ ";windows=" ++ count
   ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")
@@ -210,8 +213,8 @@ archivedWindow captured = readWindow
       Just bytes | B.length bytes == extent -> pure bytes
       _ -> H.failH "RTB4 archive window is outside the captured plan"
 
-readNormalArchive :: Acquisition -> FilePath -> IO (ReadWindow, B.ByteString)
-readNormalArchive acquisition directory = do
+readNormalArchive :: FilePath -> IO (ReadWindow, B.ByteString)
+readNormalArchive directory = do
   journal <- readJournal directory
   unless (C.isSuffixOf "\n" journal) (H.failH "RTB4 journal ends in an incomplete record")
   events <- parseJournal journal
@@ -221,10 +224,7 @@ readNormalArchive acquisition directory = do
         ++ map StageComplete release ++ [completedRead NormalArchive]
       discovered = expected ["init", "list", "open", "claim"] ["release", "close", "exit"]
       leased = expected ["borrow-attachment"] []
-      normal = events == leased || case acquisition of
-        DiscoveryOrLease -> events == discovered
-        LeasedOnly -> False
-  unless normal (H.failH "RTB4 journal differs from the ordered single-pass archive")
+  unless (events == leased || events == discovered) (H.failH "RTB4 journal differs from the ordered single-pass archive")
   pure (archivedWindow (map fst captures), journal)
 
 checkIdentity :: Rtb4Image -> ReadWindow -> [Wire.Window] -> IO ()
@@ -265,17 +265,17 @@ guardedReport :: Rtb4.Receipt -> Guard.Receipt -> Word32 -> [(Key, Value)] -> Va
 guardedReport root guard tick extra = object
   (["receipt" .= Rtb4.receiptValue root, "guard_receipt" .= Guard.receiptValue guard, "usb_tick" .= tick] ++ extra)
 
-checkedNormal :: Acquisition -> Rtb4Image -> FilePath -> IO ((Rtb4.Receipt, Guard.Receipt, Word32), B.ByteString)
-checkedNormal acquisition image directory = do
-  (readWindow, journal) <- readNormalArchive acquisition directory
+checkedNormal :: Rtb4Image -> ReadWindow -> IO (Rtb4.Receipt, Guard.Receipt, Word32)
+checkedNormal image readWindow = do
   result@(root, receipt, _) <- decodeGuardedRead image readWindow
   unless (Rtb4.normalCleanup root) (H.failH "RTB4 Root receipt differs from normal cleanup")
   unless (Guard.normalBoot receipt) (H.failH "RTB4 guard receipt differs from normal boot")
-  pure (result, journal)
+  pure result
 
 guardedNormalReport :: Rtb4Image -> FilePath -> IO Value
 guardedNormalReport image directory = do
-  ((root, receipt, tick), journal) <- checkedNormal DiscoveryOrLease image directory
+  (readWindow, journal) <- readNormalArchive directory
+  (root, receipt, tick) <- checkedNormal image readWindow
   pure (guardedReport root receipt tick
     ["scope" .= ("NormalJournalArchive" :: String), "journal_sha256" .= sha256 journal])
 
@@ -335,12 +335,7 @@ guardedFreezeReport image directory = do
     ramRead RamRead{} = True
     ramRead _ = False
 
-newtype JournalDigest = JournalDigest String
-newtype OutgoingDigest = OutgoingDigest String
-data AcceptedGuardedArchive = AcceptedGuardedArchive !JournalDigest !OutgoingDigest
-
-guardedArchiveDigests :: AcceptedGuardedArchive -> (String, String)
-guardedArchiveDigests (AcceptedGuardedArchive (JournalDigest journal) (OutgoingDigest outgoing)) = (journal, outgoing)
+newtype AcceptedGuardedArchive = AcceptedGuardedArchive { guardedArchiveIdentity :: ReadArchiveId }
 
 acceptedGuardedArchive :: FilePath -> FilePath -> FilePath -> FilePath -> IO AcceptedGuardedArchive
 acceptedGuardedArchive staged bootPath sysPath directory = do
@@ -348,7 +343,11 @@ acceptedGuardedArchive staged bootPath sysPath directory = do
   unless (boot == ImageDigest "538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"
     && sys == ImageDigest "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e")
     (H.failH "RTB4 archive requires the reviewed guarded image")
+  LeasedRamCapture identity payloads <- verifyLeasedXm1Capture (zipWith route [0..] guardedWindows) directory
+    `catch` \(BrokerFailure detail) -> H.failH detail
   image <- readGuardedImage link bootPath sysPath
-  (_, journal) <- checkedNormal LeasedOnly image directory
-  outgoing <- H.readRegular (1024 * 1024) (directory </> "outgoing.v1")
-  pure (AcceptedGuardedArchive (JournalDigest (sha256 journal)) (OutgoingDigest (sha256 outgoing)))
+  _ <- checkedNormal image (archivedWindow (zip (map (fst . windowCoordinates) guardedWindows) payloads))
+  pure (AcceptedGuardedArchive identity)
+  where
+    route index window = let (address, extent) = windowCoordinates window
+      in RouteWindow index (fromIntegral address) extent (windowPurpose window)

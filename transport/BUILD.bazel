@@ -239,6 +239,7 @@ haskell_library(
     srcs = ["FujiAF/BodyBStockArchive.hs"],
     ghcopts = _GHCOPTS,
     src_strip_prefix = ".",
+    visibility = ["//replacement/root_task:__pkg__"],
     deps = [
         ":camera-core",
         "//broker:core",
