@@ -2034,6 +2034,14 @@ Scope: One exact guarded FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc54
 
 <!-- /evidence-record E-RTB4-GUARDED-FIXED-BANK-150 -->
 
+<!-- evidence-record E-RTB4-EXACT-CHARGER-OBSERVATION-150 -->
+
+E-RTB4-EXACT-CHARGER-OBSERVATION-150: On exact guarded RTB4 FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0, both stock charger start calls return zero through the unchanged guard. The independent CPU peripheral store observer records 2 charger latch deassertions, 0 slot-3 program attempts and 0 slot-3 enable attempts. The 71-window read finishes with no modeled SD writes or NAND mutation.
+
+Scope: One no-key FujiMod SD boot and read through detached Finish, tick 94320557, with a reset-to-Finish CPU store census. The two entries and returns match caller, arguments, stack and executed guard bytes; the guard agrees at vector and Finish and has no observed store.
+
+<!-- /evidence-record E-RTB4-EXACT-CHARGER-OBSERVATION-150 -->
+
 `root-telemetry-check rtb4-guard-normal STAGED_JSON FFBOOT FFSYS READ_ARCHIVE_DIR` checks the one-pass `journal.v1` against the 71 planned windows and the digests of the captured payloads in `ram/`. A normal result requires Root's `CleanupIntent` with successful in-range registration, the three ordered core-0 guard admissions, and a pristine core 1. It checks an offline archive, not physical attachment identity. `rtb4-guard` still decodes captured RAM without classifying it as the normal route.
 
 `root-telemetry-check rtb4-guard-freeze STAGED_JSON FFBOOT FFSYS READ_ARCHIVE_DIR` reports the verified prefix of a same-lease diagnostic read. It checks only journaled windows, ignores an unterminated final record, and decodes telemetry when all 71 windows are present even if protocol close did not complete. A freeze archive cannot serve as the normal receipt or admit stock restoration.

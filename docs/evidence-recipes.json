@@ -16243,6 +16243,30 @@
     ]
   },
   {
+    "id": "E-RTB4-EXACT-CHARGER-OBSERVATION-150",
+    "claim": "On exact guarded RTB4 FFBOOT {{ffboot}}, both stock charger start calls return zero through the unchanged guard. The independent CPU peripheral store observer records {{deasserting_stores}} charger latch deassertions, {{slot3_program_attempts}} slot-3 program attempts and {{slot3_enable_attempts}} slot-3 enable attempts. The {{windows}}-window read finishes with no modeled SD writes or NAND mutation.",
+    "scope": "One no-key FujiMod SD boot and read through detached Finish, tick {{finish_tick}}, with a reset-to-Finish CPU store census. The two entries and returns match caller, arguments, stack and executed guard bytes; the guard agrees at vector and Finish and has no observed store.",
+    "notes": "The modeled reset pad starts unknown. This is not electrical charger exclusion, a capacitor energy measurement, a measured safe cut duration, transport admission or a #190 decision.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/inputs/rtb4-guarded-charger-observation.sh",
+      "private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/charger-census.json",
+      "private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/charger-stores.jsonl",
+      "private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/session.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"ffboot","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["ffboot"],"expected":"538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"},
+      {"name":"returns","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["core0_returns"],"expected":2},
+      {"name":"deasserting_stores","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["deasserting_stores"],"expected":2},
+      {"name":"slot3_program_attempts","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["slot3_program_attempts"],"expected":0},
+      {"name":"slot3_enable_attempts","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["slot3_enable_attempts"],"expected":0},
+      {"name":"windows","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["windows"],"expected":71},
+      {"name":"finish_tick","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["finish_tick"]},
+      {"name":"electrical_exclusion","path":"private-data/scratch/main/runs/20270102T131045Z-rtb4-guarded-charger-observation/result/verdict.json","pointer":["electrical_exclusion"],"expected":false}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-FIXED-BANK-150",
     "claim": "The fixed physical watch accounts for every write in the guarded RTB4 reservation from the loaded vector through detached Finish. All writers ran on core 0 in Task104 supervisor context at depth zero: {{root_writes}} Root receipt stores and {{lane_writes}} guard lane stores through the high alias, plus {{stack_writes}} stores to the switched guard stack through the low alias. There were {{after_lane}} Root stores after the last guard lane publication and {{after_root}} bank stores after the final Root publication. Replaying the writes against the actual vector bytes reconstructed all {{bank_bytes}} Finish bytes. All {{bank_reads}} bank windows in the ordered {{reads}}-window USB archive matched Finish.",
     "scope": "One exact guarded FFBOOT {{boot}} cold no-key run in pinned FujiMod. The fixed watch covers physical [0xaca400,0xad1880), including the {{tail_ticks}}-tick tail with USB detached. No core-1, IRQ-context, or other bank writer was observed in this run. The guarded digest is admitted for this full range through Finish, not for receipt-only or early-end observation.",
