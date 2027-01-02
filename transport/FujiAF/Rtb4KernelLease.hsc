@@ -44,6 +44,10 @@ peerCode :: PeerKind -> Word8
 peerCode CameraPeer = #{const XHCI_RTB4_CAMERA_PEER}
 peerCode BenchPeer = #{const XHCI_RTB4_BENCH_PEER}
 
+peerDevice :: PeerKind -> FilePath
+peerDevice CameraPeer = "/dev/rtb4-owner"
+peerDevice BenchPeer = "/dev/rtb4-bench-owner"
+
 readProfile :: PeerKind -> AttachmentEpoch -> Fd -> IO (Maybe Descriptors)
 readProfile peer expected fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{alignment struct xhci_rtb4_profile} $ \profile -> do
   result <- ownerIoctl "RTB4 attachment profile" fd #{const XHCI_RTB4_PROFILE} profile
@@ -123,7 +127,7 @@ exchange fd descriptor transfer (TransferMillis deadline) = do
 
 openKernelPeer :: PeerKind -> AttachmentEpoch -> IO (Maybe (Fd, Descriptors))
 openKernelPeer peer expected = mask_ $ do
-  fd <- openFd "/dev/rtb4-owner" ReadWrite defaultFileFlags { cloexec = True, nofollow = True }
+  fd <- openFd (peerDevice peer) ReadWrite defaultFileFlags { cloexec = True, nofollow = True }
   admitted <- check fd `onException` closeFd fd
   case admitted of
     Nothing -> closeFd fd >> pure Nothing
