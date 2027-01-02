@@ -15865,33 +15865,36 @@
   },
   {
     "id": "E-BIG45-OGC-KVM-XHCI-BOOT",
-    "claim": "Under virtual xHCI in an isolated KVM guest, a kernel probe claimed one newly attached, already-active synthetic FTDI interface without a usbfs device-number open. In the normal case the backend received one fixed {{out_bytes}}-byte request and supplied the {{in_bytes}}-byte reply read by the guest. A second read after reopening returned EALREADY. In the removal case, the virtual controller traced the attachment's bulk IN starting and awaiting retry after a NAK before the removal request. With no backend reply, the first read and a later read after reopening returned ENODEV. The guest USB leaf disappeared and the backend received no second request.",
-    "scope": "Packaged OGC kernel {{kernel}} and the exact test module {{module_sha256}}; one QEMU-only {{profile}} attachment per run. The module compares cached USB descriptors, takes an active-only PM reference and claims the interface before issuing its closed bulk pair. Neither run uses host USB passthrough, networking or the camera protocol.",
-    "notes": "The virtual trace identifies outstanding IN work before the removal request, not a controller retirement receipt. No replacement or next-stage ingress decision was exercised. Same-object reset, suspend, acquisition census, installed-host deployment and physical admission remain unqualified.",
+    "claim": "A kernel probe in an isolated KVM guest claimed one active synthetic FTDI attachment without a usbfs device-number open. A healthy run exchanged {{out_bytes}} request bytes and {{in_bytes}} reply bytes, then refused a reopened read with EALREADY. The sole virtual hotplug controller refused a next attachment before closure. After guest detach and a Disable Slot completion matched to the original slot and command TRB, it sent one add command; QEMU claimed the port and the guest identified the second device. With the matching completion withheld from the hotplug controller on an otherwise healthy run, no second add or QEMU port claim occurred. Removing the first device while its bulk IN awaited retry returned ENODEV to the interrupted and reopened reads with no second backend request. Its later matched Disable Slot completion did not reopen admission.",
+    "scope": "QEMU 11.1.0 virtual xHCI, packaged OGC kernel {{kernel}} and exact test module {{module_sha256}}. The initial {{profile}} attachment is the only device offered a data read. The module compares cached descriptors, takes an active-only PM reference and claims the interface before its fixed exchange. The VM has no host USB passthrough, network or camera protocol.",
+    "notes": "The QMP ingress and retirement witness apply to this virtual backend, not a physical USB controller or its DMA resources. No physical ingress isolation, installed-host deployment, in-place reset, suspend, or arbitrary reader-process crash was qualified.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/Rtb4T1GuestProbe/inputs/Kbuild",
       "private-data/scratch/Rtb4T1GuestProbe/inputs/rtb4_t1_probe.c",
-      "private-data/scratch/main/inputs/rtb4-t1-closure/control.pl",
-      "private-data/scratch/main/inputs/rtb4-t1-closure/fixed-pair-vm.sh",
-      "private-data/scratch/main/inputs/rtb4-t1-closure/init",
-      "private-data/scratch/main/inputs/rtb4-t1-closure/read-probe.c",
-      "private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/xhci.log",
-      "private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json"
+      "private-data/scratch/main/inputs/rtb4-t1-ingress/control.pl",
+      "private-data/scratch/main/inputs/rtb4-t1-ingress/fixed-pair-vm.sh",
+      "private-data/scratch/main/inputs/rtb4-t1-ingress/init",
+      "private-data/scratch/main/inputs/rtb4-t1-ingress/read-probe.c",
+      "private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/xhci.log",
+      "private-data/scratch/main/runs/20270102T030134Z-rtb4-t1-fence-no-witness/result/xhci.log",
+      "private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/xhci.log"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
-      {"name":"verdict","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["verdict"],"expected":"fixed-pair-passed"},
-      {"name":"out_bytes","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["backend_out_bytes"],"expected":11},
-      {"name":"in_bytes","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["backend_in_bytes"],"expected":10},
-      {"name":"kernel","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["expected_guest_kernel"],"expected":"7.3.9-ogc1.1.fc45.x86_64"},
-      {"name":"module_sha256","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["module_sha256"],"expected":"4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844"},
-      {"name":"profile","path":"private-data/scratch/main/runs/20270102T025346Z-rtb4-t1-observed-in-fixed-pair/result/verdict.json","pointer":["synthetic_profile"],"expected":"0403:6001 RTB4-T1-SYNTH-A"},
-      {"name":"detach_verdict","path":"private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/verdict.json","pointer":["verdict"],"expected":"detach-refusal-passed"},
-      {"name":"detach_out_bytes","path":"private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/verdict.json","pointer":["backend_out_bytes"],"expected":11},
-      {"name":"detach_in_bytes","path":"private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/verdict.json","pointer":["backend_in_bytes"],"expected":0},
-      {"name":"pending_bulk_in_before_remove","path":"private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/verdict.json","pointer":["virtual_bulk_in_retry_observed_before_remove"],"expected":true},
-      {"name":"detach_module_sha256","path":"private-data/scratch/main/runs/20270102T025344Z-rtb4-t1-observed-in-detach/result/verdict.json","pointer":["module_sha256"],"expected":"4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844"}
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"out_bytes","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["backend_out_bytes"],"expected":11},
+      {"name":"in_bytes","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["backend_in_bytes"],"expected":10},
+      {"name":"kernel","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["expected_guest_kernel"],"expected":"7.3.9-ogc1.1.fc45.x86_64"},
+      {"name":"module_sha256","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["module_sha256"],"expected":"4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844"},
+      {"name":"profile","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["synthetic_profile"],"expected":"0403:6001 RTB4-T1-SYNTH-A"},
+      {"name":"advanced","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["post_retirement_decision"],"expected":"advanced"},
+      {"name":"advanced_port_claims","path":"private-data/scratch/main/runs/20270102T030131Z-rtb4-t1-fence-pass/result/verdict.json","pointer":["virtual_port_claims"],"expected":2},
+      {"name":"missing_witness","path":"private-data/scratch/main/runs/20270102T030134Z-rtb4-t1-fence-no-witness/result/verdict.json","pointer":["post_retirement_decision"],"expected":"missing-retirement"},
+      {"name":"missing_witness_port_claims","path":"private-data/scratch/main/runs/20270102T030134Z-rtb4-t1-fence-no-witness/result/verdict.json","pointer":["virtual_port_claims"],"expected":1},
+      {"name":"interrupted","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["post_retirement_decision"],"expected":"terminal"},
+      {"name":"interrupted_port_claims","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["virtual_port_claims"],"expected":1},
+      {"name":"interrupted_late_witness","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["virtual_disable_slot_completed"],"expected":true},
+      {"name":"pending_bulk_in_before_remove","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["virtual_bulk_in_retry_observed_before_remove"],"expected":true}
     ]
   }
 ]
