@@ -47,6 +47,7 @@ data Site
   | InitializerEntry | InitializerReturn | ReleaseEntry | ReleaseClear | ReleaseReturn | ReleaseInvalid
   | SaveCaller | SaveContinuation | SaveEntry | SaveCompletion | ReleaseCompletion
   | SaveCloseCall | SaveCloseContinuation | SaveStatusCommitted | SaveSignal | ReleaseSignal
+  | SaveWaitCall | SaveWaitReturn
   | PermitCallerA | PermitCallerB | PermitEntry | Resolver
   | StorageDirect | StorageThree | ReleaseRegistration
   deriving (Eq, Ord, Show, Enum, Bounded)
@@ -178,10 +179,13 @@ parseProgram (Source _ stock) runtime metadata = do
               opcode <- wordAt runtime (fromIntegral (pc-low))
               require ProgramMismatch (opcode /= 0 && opcode /= 0xffffffff) "owned symbol has no runtime instruction"
               pure (site,address,Opcode opcode)
-          let completionSites = ownedSaveCompletionSites (Address low) (Address high) completion runtime
+          let interior = ownedSaveCompletionSites (Address low) (Address high) completion runtime
+                ++ ownedSaveWaitSites (Address low) (Address high) entry runtime
               reserved = addresses ++ map fst (M.elems stock)
-              distinct = all (\(_,address,_) -> address `notElem` reserved) completionSites
-              owned = entries ++ if distinct then completionSites else []
+              interiorAddresses = [address | (_,address,_) <- interior]
+              distinct = length (nub interiorAddresses) == length interiorAddresses
+                && all (`notElem` reserved) interiorAddresses
+              owned = entries ++ if distinct then interior else []
           length owned `seq` pure (OwnedProgram (Owned (Address low) (Address high) entry completion release permit owned))
         _ -> refuse ProgramMismatch "owned symbol arity differs"
     _ -> refuse ProgramMismatch "unsupported lifecycle program kind"
@@ -246,6 +250,29 @@ ownedSaveCompletionSites (Address low) (Address high) (Address completion) bytes
   pure [(SaveStatusCommitted, Address (completion + 0x24), Opcode status),
         (SaveSignal, Address (completion + 0x3c), Opcode branch)]
 
+ownedSaveWaitSites :: Address -> Address -> Address -> B.ByteString -> [(Site,Address,Opcode)]
+ownedSaveWaitSites (Address low) (Address high) (Address entry) bytes = fromMaybe [] $ do
+  let at address = do
+        guard (address >= toInteger low && address + 4 <= toInteger high && address `mod` 4 == 0)
+        either (const Nothing) Just (wordAt bytes (fromInteger (address - toInteger low)))
+      facade = toInteger entry
+      helper = facade - 0x158
+      veneer = helper - 0x358
+      call = helper + 0x1c
+      continuation = call + 4
+  body <- traverse at [helper,helper+4..continuation]
+  guard (body ==
+    [0xe92d4e00,0xe28db008,0xe1a00001,0xe3a01000,0xe58d1004,0xe28d1004,0xe3e02000,0xebffff21,0xe59d0004])
+  target <- traverse at [veneer,veneer+4,veneer+8]
+  guard (target == [0xe304c3a8,0xe340c072,0xe12fff1c])
+  phaseOne <- traverse at [facade+0x210,facade+0x214]
+  phaseTwo <- traverse at [facade+0x29c,facade+0x2a0]
+  guard (phaseOne == [0xe3a01030,0xebffff23] && phaseTwo == [0xe3a01010,0xebffff00])
+  request <- at call
+  returned <- at continuation
+  pure [(SaveWaitCall, Address (fromInteger call), Opcode request),
+        (SaveWaitReturn, Address (fromInteger continuation), Opcode returned)]
+
 registrations :: Source -> Program -> [(Site,Address,Opcode)]
 registrations (Source _ sites) program = stock ++ owned
   where
@@ -294,7 +321,8 @@ data Span = Span Address Int RamStatus B.ByteString deriving (Eq, Show)
 data Sample = Sample Tick Context [Span] deriving (Eq, Show)
 data Snapshot = Snapshot Sample [CatalogueRow] deriving (Eq, Show)
 newtype ArmMode = ArmMode Word32 deriving (Eq, Ord, Show)
-data CloseFrame = CloseFrame !Address !Address !ArmMode deriving (Eq, Ord, Show)
+newtype Core = Core Word32 deriving (Eq, Ord, Show)
+data CloseFrame = CloseFrame !Core !Address !Address !ArmMode deriving (Eq, Ord, Show)
 data CallRegisters = CallRegisters !Address !(Maybe CloseFrame) deriving (Eq, Show)
 data Event = Event Site Address [Word32] CallRegisters Sample deriving (Eq, Show)
 
@@ -495,14 +523,26 @@ parseEvent source program raw = do
   _ <- selectRow source sample
   sp <- Address <$> field "sp" raw
   lr <- Address <$> field "lr" raw
+  core <- Core <$> field "core" raw
   cpsr <- field "cpsr" raw
   let Sample _ (Context _ _ fp _ _) _ = sample
-      frame = if cpsr .&. 0x01000020 == 0 then Just (CloseFrame sp (Address fp) (ArmMode (cpsr .&. 0x1f))) else Nothing
+      frame = if cpsr .&. 0x01000020 == 0 then Just (CloseFrame core sp (Address fp) (ArmMode (cpsr .&. 0x1f))) else Nothing
   pure (Event site address registers (CallRegisters lr frame) sample)
 
 data Producer = Producer Address Address deriving (Eq, Show)
 data SaveCall = SaveCall Frame Address deriving (Eq, Show)
 data CloseCall = CloseCalled !Callback !Tick | CloseEntered !Tick
+data WaitPhase = PhaseOneWait | PhaseTwoWait
+data WaitCall = WaitCall !WaitPhase !Task !Address !Tick
+
+waitTaskCell :: WaitPhase -> Address
+waitTaskCell PhaseOneWait = Address 0x155ccb8
+waitTaskCell PhaseTwoWait = Address 0x155ccbc
+
+waitPhaseName :: WaitPhase -> T.Text
+waitPhaseName PhaseOneWait = "phase-one"
+waitPhaseName PhaseTwoWait = "phase-two"
+
 data Observer = Observer
   { nextCursor :: C.Cursor, lastTick :: Maybe Tick, observations :: [Value]
   , observedCounts :: M.Map Site Word64, allocatedSlot :: Maybe (Slot,Frame)
@@ -513,10 +553,11 @@ data Observer = Observer
   , saveOrigin :: Maybe ProgramPath
   , matchedSaveReturns :: Word64
   , closeCalls :: M.Map CloseFrame CloseCall, matchedCallbackReturns :: Word64
+  , waitCalls :: M.Map CloseFrame WaitCall
   , retainedLoss :: Bool, lastPagePending :: Word64, boundaryComplete :: Bool
   }
 initialObserver :: Observer
-initialObserver = Observer C.initialCursor Nothing [] M.empty Nothing [] [] [] [] 0 0 [] 0 Nothing 0 M.empty 0 False 0 False
+initialObserver = Observer C.initialCursor Nothing [] M.empty Nothing [] [] [] [] 0 0 [] 0 Nothing 0 M.empty 0 M.empty False 0 False
 pushObservation :: Tick -> Value -> Observer -> Either Refusal Observer
 pushObservation tick value observer = do
   require EvidenceBoundExceeded (observedDetails observer < 4096) "lifecycle observation limit exceeded"
@@ -557,7 +598,7 @@ observeEvent source program observer (Event site address registers (CallRegister
         Just OwnedPath -> [ownedCallbacks]
         Nothing -> nub [stockCallbacks,ownedCallbacks]
       callbackWord (Callback callback) = addressValue callback
-  require EvidenceBoundExceeded (all (<=64) [length (producers observer),length (initializerFrames observer),length (releaseSlots observer),length (saveCalls observer),length (callbackInputs observer),M.size (closeCalls observer)])
+  require EvidenceBoundExceeded (all (<=64) [length (producers observer),length (initializerFrames observer),length (releaseSlots observer),length (saveCalls observer),length (callbackInputs observer),M.size (closeCalls observer),M.size (waitCalls observer)])
     "lifecycle call nesting exceeds bound"
   case site of
     AllocatorReturn | r0 == 0xffffffff -> record (object ["allocator_exhausted" .= True]) observer {allocatedSlot=Nothing}
@@ -701,6 +742,31 @@ observeEvent source program observer (Event site address registers (CallRegister
         [] -> record (object ["committed_status" .= status,"callback_input_unobserved" .= True]) observer
     SaveSignal -> signal 0x155ccb8 (registers !! 0) (registers !! 1) record
     ReleaseSignal -> signal 0x155ccbc (registers !! 0) (registers !! 1) record
+    SaveWaitCall -> do
+      (frame,out) <- case closeFrame of
+        Just frame@(CloseFrame _ (Address sp) (Address fp) _) | fp >= 8 && sp == fp-8 && sp .&. 3 == 0 ->
+          pure (frame, Address (fp-4))
+        _ -> refuse OutputCellMismatch "save wait has no aligned caller output cell"
+      phase <- case (r0,r2) of
+        (0x30,0xffffffff) | addressValue link == addressValue address + 0x354 -> pure PhaseOneWait
+        (0x10,0xffffffff) | addressValue link == addressValue address + 0x3e0 -> pure PhaseTwoWait
+        _ -> refuse OutputCellMismatch "save wait mask, timeout or phase caller differs from source"
+      initial <- readWord sample out
+      task <- Task <$> readWord sample (waitTaskCell phase)
+      require OutputCellMismatch (addressValue out == r1 && initial == 0 && M.notMember frame (waitCalls observer))
+        "save wait output cell is not a new zeroed caller cell"
+      record (object ["phase" .= waitPhaseName phase,"task" .= taskValue task,"mask" .= r0,"output_cell" .= addressValue out])
+        observer {waitCalls=M.insert frame (WaitCall phase task out tick) (waitCalls observer)}
+    SaveWaitReturn -> case closeFrame >>= (\frame -> (frame,) <$> M.lookup frame (waitCalls observer)) of
+      Just (frame,WaitCall phase task out calledAt) -> do
+        observedTask <- Task <$> readWord sample (waitTaskCell phase)
+        require CallbackTaskMismatch (calledAt < tick && task == observedTask)
+          "save wait return no longer matches the caller task slot"
+        patternWord <- readWord sample out
+        record (object ["phase" .= waitPhaseName phase,"task" .= taskValue task
+          ,"wait_status_word" .= r0,"output_pattern" .= patternWord,"scheduler_delivery_proved" .= False])
+          observer {waitCalls=M.delete frame (waitCalls observer)}
+      Nothing -> record (object ["wait_call_unobserved" .= True,"scheduler_delivery_proved" .= False]) observer
     _ -> record (object ["entry_observed" .= True]) observer
   where
     signal taskAddress actualTask mask record = do

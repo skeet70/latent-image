@@ -61,6 +61,16 @@ impl CaptureScope {
         } } if address.0 % 4 == 0 && (start.0..end.0).contains(&address.0))
     }
 
+    fn save_wait_cell(self, address: Guest, fp: u32) -> Option<Guest> {
+        let Self::SaveLifecycle { program: LifecycleProgram::Owned { save_entry, .. } } = self else {
+            return None;
+        };
+        match save_entry.0.checked_sub(address.0) {
+            Some(0x13c | 0x138) if self.owned_instruction(address) => fp.checked_sub(4).map(Guest),
+            _ => None,
+        }
+    }
+
     fn observes_frame(self, address: Guest) -> bool {
         matches!(address.0,
             0x00e88d88 | 0x00e88e18 | 0x00e80e10 | 0x00e80e3c | 0x00e80e44 |
@@ -274,6 +284,9 @@ pub(super) fn event(
     let observe_frame = scope.observes_frame(address);
     if observe_frame || scope.owned_instruction(address) || matches!(address.0, 0x011d53f8 | 0x011d53fc) {
         ram.view(session, &views, address, 4);
+    }
+    if let Some(out) = scope.save_wait_cell(address, context.r11) {
+        ram.view(session, &views, out, 4);
     }
     if !observe_frame {
         return Ok((ram, context));
