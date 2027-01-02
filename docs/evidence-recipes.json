@@ -7358,7 +7358,7 @@
     "id": "E-SAVE-LIFECYCLE-V2-CALL-RETURN-150",
     "claim": "On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank {{bank}} and task {{task}}. Both reach the registered completion with input {{code}}. The save callers observe return {{return_word}} with output status {{status}} and reach stock release return. Each writes the same {{jpeg_bytes}}-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all {{changed_sectors}} changed sectors. A separate owned-only trace observes committed status {{owned_committed_status}} and the tail branch to signal task {{owned_signal_task}} with mask {{owned_signal_mask}}.",
     "scope": "Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. Independent FAT extraction and FFmpeg decode use each modeled card at the same instruction boundary as its terminal lifecycle snapshot. The separate owned run uses the same capture route and reads the live A32 words at 0x00a885ac and 0x00a885c4, with no retained-event RAM or context gap.",
-    "notes": "The owned status cell already read zero at callback entry. The post-store PC, not the unchanged value alone, witnesses the executed store. The signal's task argument equals the sampled slot. The offline control disarms both sites on a changed store, literal or signal veneer without suppressing callback entry. The signal branch does not establish scheduler delivery, callback return or retirement. Media permission, cancellation, alternate storage and release callbacks remain unqualified. The result is modeled, not produced by a physical sensor or card.",
+    "notes": "The owned status cell already read zero at callback entry. The post-store PC, not the unchanged value alone, witnesses the executed store. The signal's task argument equals the sampled slot. The offline control disarms both sites on a changed store, literal or signal veneer without suppressing callback entry. The byte-exact stock close handler unregisters before invoking the callback it already saved locally. Neither unregister nor the sampled signal branch establishes scheduler delivery, callback return or retirement. Media permission, cancellation, alternate storage and release callbacks remain unqualified. The result is modeled, not produced by a physical sensor or card.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/inputs.sha256",
@@ -7373,7 +7373,8 @@
       "private-data/scratch/main/runs/20270102T175835Z-save-callback-owned-aperture/result/runtime.sha256",
       "private-data/scratch/main/runs/20270102T175835Z-save-callback-owned-aperture/result/trace-sites.json",
       "private-data/scratch/main/runs/20270102T175835Z-save-callback-owned-aperture/result/result.json",
-      "private-data/scratch/main/runs/20270102T175835Z-save-callback-owned-aperture/result/callback-verdict.json"
+      "private-data/scratch/main/runs/20270102T175835Z-save-callback-owned-aperture/result/callback-verdict.json",
+      "private-data/scratch/main/runs/20270102T183506Z-save-close-callback-stock-bytes/result/preimage.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T103707Z-save-lifecycle-v2-card-verdict/result/verdict.json","pointer":["firmware_sha256"]},
