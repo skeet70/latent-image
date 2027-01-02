@@ -2064,6 +2064,14 @@ Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-cont
 
 <!-- /evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 
+<!-- evidence-record E-BIG45-XHCI-ATTACHMENT-LEASE-GUEST -->
+
+E-BIG45-XHCI-ATTACHMENT-LEASE-GUEST: The reserved virtual USB2 owner bound one file description to the admitted FF80 device, refused a second open and a mutating frame, and completed an identity exchange through the reserved xHCI path. All 12 control data and bulk TRBs in the healthy run used one nonzero DMA address. Seal and unplug retired the original slot through its matched Disable Slot event. In the interrupted run a stop returned ESHUTDOWN to the reader before the peer released the pending bulk IN. The matching successful late transfer event left the attempt faulted. Neither run admitted a replacement.
+
+Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the built-in reserved xHCI owner and file-description lease patch. QEMU 11.1.2 with KVM and a local synthetic USB redirection peer at 480 Mb/s with 512-byte bulk endpoints. No firmware, physical USB passthrough or camera.
+
+<!-- /evidence-record E-BIG45-XHCI-ATTACHMENT-LEASE-GUEST -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
