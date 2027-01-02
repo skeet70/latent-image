@@ -73,6 +73,14 @@ The owner physically cuts the dummy supply and enforces emergency limits and the
 
 **Release gates remain open.** BIG45 needs independent review of the exact packet and executable guide, then explicit per-run go. The image starts are not wired into this guard: the normal readers and one-attempt freeze plans must share its process-group admission, guarded phase changes, and cut reporting. Integration must bind the image-stage deadlines to the observed ON, first photo/PLAY, `READ_END`, OFF watch and emergency events, without waiting on `COPY_END`, a verdict, or group reap. USB1 also needs independent review and a per-run go naming its normal and freeze `read-owned` operations; planned powered unplug/replug needs an explicit, proved handoff with no active reader, not a retry. Host tests do not close these gates or authorize card work.
 
+### Guarded RTB4 readback
+
+The RTB4 packet is separate from the held `big45-stock` command. Its host-only reader takes a single attachment lease for each of three ordered stages: stock baseline, guarded receipt, cardless stock restoration. It neither opens a USB device nor falls back to the legacy reader. No production attachment owner is installed.
+
+The [freeze rule](../spec/07-governance-and-handoff.md#33-standing-rules) permits one diagnostic on the same authorized, attached lease while idle, before the normal read starts or after capture completes but before the owner seals it. A freeze while work is pending revokes the lease. After a failed read, detach, lost authority or when the cut is due, skip and record why. Never reconnect, wait for a pending reply to run the diagnostic, or delay the cut for the reader, archive, verifier or cleanup. A diagnostic or skipped freeze ends the packet. Its archive cannot qualify as a normal read.
+
+A successful normal archive does not admit the next stage. The packet also needs agreement with the corresponding offline verifier, software callback drain, supply cut and USB detach, and matching retirement or independent containment of the old attachment. Uncertain closure ends the packet without another attachment. The [attachment owner and physical bench](https://github.com/skeet70/latent-image/issues/240) remain release requirements.
+
 ## Device selection
 
 A run refuses unless exactly one connected device is `04cb:ff80` and carries the supported profile: one configuration, interface 0, alternate setting 0, exactly one bulk IN and one bulk OUT, and at most six non-bulk extra endpoints. Endpoint numbers, packet sizes and intervals are read from the live descriptors; no value is expected or pre-recorded, and no physical path selects the device. Inventory is capped at 64. Zero devices, two eligible devices and an unsupported profile each stop before a handle is opened.
