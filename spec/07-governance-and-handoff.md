@@ -36,15 +36,15 @@ For the RAM push the mechanical payload check is the bank ELF allowlist check `/
 - Do not write guessed values into configuration offsets, GPIOs, regulator registers, lens command mailboxes or boot controls.
 - Never restore another camera's dump onto this body. Keep this body's calibration backup in two verified locations; it exists for the 1.00 adjustment area (E-S03-DURABLE-PRESERVATION) and the 1.50 adjustment area (E-ADJ-BACKUP-GAP-READ-150).
 - Do not deliberately corrupt the owner's only camera to prove recovery.
-- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues. A freeze first gets the freeze read below.
+- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues. A freeze may allow the diagnostic below.
 
 **Freeze read.** The owner set this rule on 2026-12-06, after B3R, where a freeze left no state to read.
 
-- It applies when the camera stops responding during or after a camera operation (frozen screen, keys with no effect) while USB is attached and the run's read grant is open.
-- Before the supply is cut, the camera agent makes one read-only attempt: `read-ram` over the run's declared freeze plan. That is the operation's own record plan if it has one, otherwise its state or pre-read plan, rehearsed offline beforehand like every plan. One attempt with the transport's normal timeout, no retry and no other command.
-- If USB is detached at the freeze, the read is skipped. The rule does not attach to a frozen camera.
-- Either outcome is recorded: a successful read captures the state at the freeze, and a failed or timed-out read is evidence that the CPU or the USB path stopped responding.
-- Every camera-run block names its freeze plan in its stop rules. This standing rule covers the read, so it needs no per-run acceptance; it is an H1 read inside the run's grant and changes nothing on the body.
+- The run's emergency stops and hard cut deadline take precedence. Cut when either requires it, even if a read, verdict, cleanup or host confirmation is pending. The owner does not wait for the model or the terminal to acknowledge the cut.
+- A diagnostic is allowed only on the existing authorized USB attachment while the run's read grant is open and the transport is known idle. Skip it after detach, a failed read, a pending transfer or loss of authority. Never reconnect or wait for pending work to clear for a diagnostic.
+- Make at most one read-only attempt using the freeze plan declared in the run's stop rules. Use the operation's own record, state or pre-read plan, rehearsed offline. The attempt ends by the transport timeout or the cut, whichever comes first. No retry or other command follows.
+- BIG45 and RTB4 use their reviewed attachment-bound reader for the diagnostic. Stop revokes further USB work. A diagnostic, failed read, or uncertain stop cannot admit another stage or authorize a restore read; require the run's independent attachment closure evidence and its authorization before any further attachment.
+- Record the capture, failure or skip reason after the cut if needed. A diagnostic capture is not a normal receipt. This standing rule covers an H1 diagnostic inside an existing grant, not a new attachment or a new operation.
 
 ### 3.4 Standing confirmations
 

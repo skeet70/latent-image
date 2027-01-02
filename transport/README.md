@@ -85,7 +85,7 @@ The owner physically cuts the dummy supply and enforces emergency limits and the
 
 ### Guarded RTB4 readback
 
-The RTB4 packet is separate from the held `big45-stock` command. Its host-only reader takes a single attachment lease for each of three ordered stages: stock baseline, guarded receipt, cardless stock restoration. All three use retained stock USB and refuse an unsupported bulk endpoint pair before any transfer. The reader neither opens a USB device nor falls back to the legacy reader. No production attachment owner is installed.
+The RTB4 packet is separate from the held `big45-stock` command. Its stage reader takes a single attachment lease for each of three ordered stages: stock baseline, guarded receipt, cardless stock restoration. All three use retained stock USB and refuse an unsupported bulk endpoint pair before any transfer. The Linux adapter opens the reserved owner, not a USB device by number. There is no discovery or legacy fallback. No production attachment owner is installed.
 
 The [freeze rule](../spec/07-governance-and-handoff.md#33-standing-rules) permits one diagnostic on the same authorized, attached lease while idle, before the normal read starts or after capture completes but before the owner seals it. A freeze while work is pending revokes the lease. After a failed read, detach, lost authority or when the cut is due, skip and record why. Never reconnect, wait for a pending reply to run the diagnostic, or delay the cut for the reader, archive, verifier or cleanup. A diagnostic or skipped freeze ends the packet. Its archive cannot qualify as a normal read.
 
