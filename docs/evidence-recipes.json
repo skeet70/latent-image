@@ -15790,5 +15790,40 @@
       {"name":"finish_tick","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["finish_tick"],"expected":94272557},
       {"name":"controls","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["controls"],"expected":5}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150",
+    "claim": "A synthetic FAT32 image with an immutable {{seed_bytes}}-byte seed and a distinct preallocated {{output_sectors}}-sector output extent recovered all {{receipt_bytes}} bytes of an observed RTB4 Finish receipt, including {{intents}} intents, {{results}} results and CleanupIntent. The host wrote only the output extent at LBA {{output_lba}}, reopened the regular file, checked every other byte in the fixture prefix and confirmed the FAT file readback. The host decoder refused all {{torn}} incomplete sector prefixes, {{altered}} single-sector corruptions and {{other_refusals}} controls for stale or mixed content, reordered sectors, outside-extent differences and nonblank reuse.",
+    "scope": "The source bytes agree across the earlier powered attached and detached FujiMod Finish receipts for the exact RTB4 image on X-M1 1.50 DAT {{firmware_sha256}}. The host prototype uses synthetic nonbootable boot files and the real receipt, manifest and read-plan identities. A seed binds the layout, build, challenge, generation, read plan and exact charger/FIFO windows; the output binds the seed, complete receipt, padding and final marker. The FAT image has {{card_sectors}} logical sectors; only the generated prefix is materialized. It is a regular file written by the host, not an executable writer route.",
+    "notes": "There is no Task28 producer, PIO test, RTB4 successor, physical card or proof of cut behavior on a card. Offline grammar decoding of the single payload does not provide independent alias evidence. A valid unchanged envelope cannot by itself distinguish another boot on the same card. Safe stock pre/post restoration and tier-1 protection remain separate gates.",
+    "label": "emulated",
+    "status": "established",
+    "topic": "root104-rtb4-offline-sd-receipt-format-fixture",
+    "sources": [
+      "recovery/SdBootCard.hs",
+      "replacement/root_task/Replacement/RootTask/Rtb4Receipt.hs",
+      "replacement/root_task/Replacement/RootTask/RtbWire.hs"
+    ],
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T000421Z-rtb4-card-fixture-input/result/receipt.bin",
+      "private-data/scratch/main/runs/20270102T000421Z-rtb4-card-fixture-input/result/verdict.json",
+      "private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/Rtb4CardFixture.hs",
+      "private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/inputs.txt",
+      "private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"card_sectors","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["card_sectors"],"expected":15126528},
+      {"name":"seed_bytes","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["seed_bytes"],"expected":4096},
+      {"name":"output_sectors","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["output_sectors"],"expected":16},
+      {"name":"output_lba","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["output_lba"],"expected":31600},
+      {"name":"receipt_bytes","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["receipt_bytes"],"expected":6272},
+      {"name":"intents","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["intents"],"expected":120},
+      {"name":"results","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["results"],"expected":119},
+      {"name":"torn","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["torn_sector_prefixes_refused"],"expected":16},
+      {"name":"altered","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["altered_sectors_refused"],"expected":16},
+      {"name":"other_refusals","path":"private-data/scratch/main/runs/20270102T000853Z-rtb4-card-fixture/result/verdict.json","pointer":["binding_and_outside_extent_controls_refused"],"expected":7}
+    ]
   }
 ]

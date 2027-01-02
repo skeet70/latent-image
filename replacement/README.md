@@ -1892,6 +1892,14 @@ Scope: Pinned X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26add
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-BACKUP-SPI1-150 -->
 
+<!-- evidence-record E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150 -->
+
+E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150: A synthetic FAT32 image with an immutable 4096-byte seed and a distinct preallocated 16-sector output extent recovered all 6272 bytes of an observed RTB4 Finish receipt, including 120 intents, 119 results and CleanupIntent. The host wrote only the output extent at LBA 31600, reopened the regular file, checked every other byte in the fixture prefix and confirmed the FAT file readback. The host decoder refused all 16 incomplete sector prefixes, 16 single-sector corruptions and 7 controls for stale or mixed content, reordered sectors, outside-extent differences and nonblank reuse.
+
+Scope: The source bytes agree across the earlier powered attached and detached FujiMod Finish receipts for the exact RTB4 image on X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490. The host prototype uses synthetic nonbootable boot files and the real receipt, manifest and read-plan identities. A seed binds the layout, build, challenge, generation, read plan and exact charger/FIFO windows; the output binds the seed, complete receipt, padding and final marker. The FAT image has 15126528 logical sectors; only the generated prefix is materialized. It is a regular file written by the host, not an executable writer route.
+
+<!-- /evidence-record E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150 -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
