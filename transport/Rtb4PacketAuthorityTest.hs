@@ -308,6 +308,41 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
       check "a returned late lease was closed once" . (== (if duringAcquire then 1 else 0)) =<< readIORef closures
       denied owner
 
+  forM_ [("stop-transfer", True), ("failure-before-drain", False)] $ \(name, explicitStop) -> do
+    submitted <- newEmptyMVar
+    deliver <- newEmptyMVar
+    cleaning <- newEmptyMVar
+    finishDrain <- newEmptyMVar
+    submissions <- newIORef ([] :: [P.Transfer])
+    let acquire grant = do
+          lease <- R.issueStageLease (A.grantedStage grant) descriptor $ R.LeaseControl
+            completeNormally
+            (\_ transfer _ -> do
+              modifyIORef' submissions (transfer :)
+              putMVar submitted ()
+              when explicitStop (readMVar deliver)
+              pure (case transfer of
+                P.ControlWrite _ _ _ _ out | explicitStop -> (length out, [])
+                _ -> (0, [])))
+            (\end -> putMVar cleaning end >> readMVar finishDrain >> drained end)
+          pure (Right (A.AdmittedStage (epoch 11) lease (ended (epoch 11))))
+    with name (const (route name stock acquire failVerification)) $ \owner -> do
+      grant <- A.claimNextStage owner >>= right
+      completion <- newEmptyMVar
+      _ <- forkFinally (A.completeStage owner grant) (putMVar completion)
+      wait "first transfer" (takeMVar submitted)
+      when explicitStop (wait "stop during transfer" (A.stopPacket owner))
+      wait "cut notification" (A.awaitStageStop grant)
+      putMVar deliver ()
+      end <- wait "software drain" (takeMVar cleaning)
+      putMVar finishDrain ()
+      result <- wait "stage return" (takeMVar completion) >>= either throwIO pure
+      check "lease is aborted before stage closure" (end == R.ReadAborted)
+      check "neither stop nor failure permits another request" . (\case [P.ControlWrite _ _ _ _ (0xc0:_)] -> True; _ -> False)
+        =<< readIORef submissions
+      check "stopped or failed capture cannot advance" (failed (if explicitStop then A.StageUnavailable else A.UnhealthyStage) result)
+      denied owner
+
   enteredIdle <- newEmptyMVar
   blocked <- newEmptyMVar
   releases <- newIORef []
@@ -348,6 +383,7 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
       check "a late valid archive cannot undo a stop" (failed A.StageUnavailable observed)
       denied owner
   where
+    wait label action = timeout 2000000 action >>= maybe (fail ("timed out: " ++ label)) pure
     normalArchiveOf (R.StageArchives path _) = path
     alterOutgoing path = do
       let changed = path ++ "-different-outgoing"

@@ -1,14 +1,14 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4ReadStage
   ( ReadStage(..), StagePlan, stagePlanIdentity, prepareStockPre, prepareGuardedRtb4, prepareStockPost
-  , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, abortUnusedLease, TransferMillis(..), EndLease(..)
+  , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, fenceLease, abortUnusedLease, TransferMillis(..), EndLease(..)
   , IdleWindow(..), IdleDecision(..), FreezeSkip(..), StageStop(..), LeasedRead(..)
   , LeaseRefusal(..), ReadVerdict(..), StageVerdict(..), SoftwareDrain(..), LeaseEnd(..)
   , StageResult(..), StageArchives(..), runReadStage
   ) where
 
 import Control.Exception (Handler(..), IOException, catches, displayException, mask, onException)
-import Control.Monad (unless, void)
+import Control.Monad (unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word8)
 import qualified FujiAF.Broker as P
@@ -93,6 +93,30 @@ issueStageLease :: ReadStage -> Descriptors -> LeaseControl -> IO StageLease
 issueStageLease stage descriptor control = do
   use <- newIORef Fresh
   pure (StageLease stage use descriptor control)
+
+fenceLease :: IO Bool -> IO () -> StageLease -> StageLease
+fenceLease stopped signal (StageLease stage use descriptor control) =
+  StageLease stage use descriptor control
+    { claimIdle = \window -> do
+        before <- stopped
+        if before then pure stoppedByOwner else do
+          decision <- claimIdle control window
+          after <- stopped
+          pure (if after then stoppedByOwner else decision)
+    , submitRead = \purpose transfer duration -> do
+        requireActive
+        reply <- submitRead control purpose transfer duration
+        requireActive
+        pure reply
+    , endLease = \reason -> do
+        revoked <- stopped
+        let ending = if revoked then ReadAborted else reason
+        when (ending == ReadAborted) signal
+        endLease control ending
+    }
+  where
+    stoppedByOwner = StopStage StoppedByOwner
+    requireActive = stopped >>= \revoked -> when revoked (P.reject "RTB4 packet stopped")
 
 spendLease :: IORef LeaseUse -> IO LeaseUse
 spendLease use = atomicModifyIORef' use (\previous -> (Spent, previous))

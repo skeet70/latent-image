@@ -3,16 +3,15 @@
 module FujiAF.Rtb4PacketAuthority
   ( ReviewedPacket, reviewedPacket, CameraBody(..)
   , OriginalProvision, SpendBoundary(..), withOriginalProvision, PacketAuthority, startPacket
-  , StageGrant, grantedStage, grantedPacket, stageStopRequested, claimNextStage, completeStage, stopPacket
+  , StageGrant, grantedStage, grantedPacket, stageStopRequested, awaitStageStop, claimNextStage, completeStage, stopPacket
   , AttachmentEpoch(..), EndedAttachment(..), Retirement(..), AcceptedArchive(..), StageRoute(..), AdmittedStage(..)
   , AuthorityFailure(..), PacketProgress(..)
   ) where
 
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
+import Control.Concurrent.MVar (MVar, isEmptyMVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, tryPutMVar)
 import Control.Exception (Handler(..), IOException, bracket, catches, displayException, evaluate, finally, mask, onException, try)
 import Control.Monad (unless, void)
 import Data.Bits ((.&.), (.|.))
-import Data.IORef (IORef, atomicWriteIORef, newIORef, readIORef)
 import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Foreign.C.Error (throwErrnoIfMinus1)
@@ -26,7 +25,7 @@ import FujiAF.ReadRam (JournalDigest(..), OutgoingDigest(..), ReadArchiveId(..))
 import FujiAF.Rtb4ReadStage
   ( LeaseEnd(..), LeaseRefusal, ReadStage(..), ReadVerdict(..), SoftwareDrain(..)
   , StageArchives(..), StageLease, StageOwner(..), StagePlan, StageResult(..), StageVerdict(..)
-  , abortUnusedLease, runReadStage, stagePlanIdentity )
+  , abortUnusedLease, fenceLease, runReadStage, stagePlanIdentity )
 import FujiAF.Transport (Clock, hexDigest, safeIdentifier)
 import Replacement.RootTask.Rtb4Archive (AcceptedGuardedArchive, guardedArchiveDigests)
 import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
@@ -83,7 +82,7 @@ withOriginalProvision packet (Fd fd) checkOriginal route action = mask $ \restor
       owner <- getEffectiveUserID
       pure (isDirectory status && fileOwner status == owner && fileMode status .&. 0o077 == 0)
 
-data StageGrant = StageGrant !Unique !ReviewedPacket !ReadStage !(IORef Bool) deriving (Eq)
+data StageGrant = StageGrant !Unique !ReviewedPacket !ReadStage !(MVar ()) deriving (Eq)
 
 grantedStage :: StageGrant -> ReadStage
 grantedStage (StageGrant _ _ stage _) = stage
@@ -92,7 +91,13 @@ grantedPacket :: StageGrant -> ReviewedPacket
 grantedPacket (StageGrant _ packet _ _) = packet
 
 stageStopRequested :: StageGrant -> IO Bool
-stageStopRequested (StageGrant _ _ _ stopped) = readIORef stopped
+stageStopRequested (StageGrant _ _ _ stopped) = not <$> isEmptyMVar stopped
+
+awaitStageStop :: StageGrant -> IO ()
+awaitStageStop (StageGrant _ _ _ stopped) = readMVar stopped
+
+notifyStageStop :: StageGrant -> IO ()
+notifyStageStop (StageGrant _ _ _ stopped) = void (tryPutMVar stopped ())
 
 newtype AttachmentEpoch = AttachmentEpoch Word64 deriving (Eq, Show)
 data Retirement = DisabledSlot !AttachmentEpoch | IsolatedDomain !AttachmentEpoch
@@ -169,7 +174,7 @@ claimNextStage :: PacketAuthority -> IO (Either AuthorityFailure StageGrant)
 claimNextStage (PacketAuthority packet state _) = modifyMVar state $ \case
   Ready stage epochs -> do
     ident <- newUnique
-    stopped <- newIORef False
+    stopped <- newEmptyMVar
     let grant = StageGrant ident packet stage stopped
     pure (Granted grant epochs, Right grant)
   other -> pure (other, Left StageUnavailable)
@@ -180,8 +185,8 @@ stopPacket (PacketAuthority _ state _) = modifyMVar_ state stopState
 stopState :: PacketState -> IO PacketState
 stopState current = do
   case current of
-    Granted (StageGrant _ _ _ stopped) _ -> atomicWriteIORef stopped True
-    Checking (StageGrant _ _ _ stopped) _ -> atomicWriteIORef stopped True
+    Granted grant _ -> notifyStageStop grant
+    Checking grant _ -> notifyStageStop grant
     _ -> pure ()
   pure Stopped
 
@@ -220,8 +225,9 @@ executeStage grant epochs (StageRoute plan clock archives acquire verify)
         stopped <- stageStopRequested grant
         if stopped then pure (Left StageUnavailable) else acquire grant >>= \case
           Left refusal -> pure (Left (AttachmentNotAdmitted refusal))
-          Right (AdmittedStage attached lease close) -> do
-            let run = do
+          Right (AdmittedStage attached issued close) -> do
+            let lease = fenceLease (stageStopRequested grant) (notifyStageStop grant) issued
+                run = do
                   revoked <- stageStopRequested grant
                   if revoked || attached `elem` epochs
                     then abortUnusedLease lease >> pure (Left (if revoked then StageUnavailable else WrongOrReusedAttachment))
