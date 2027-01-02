@@ -7437,6 +7437,26 @@
     ]
   },
   {
+    "id": "E-DEV1-JOINT-ROM-CAPTURE-150",
+    "claim": "The joined DEV1 FFBOOT {{development}} and reference {{reference}} boot through ROM SD and match {{files_equal}} newly saved JPEG or RAF files and {{frames_equal}} sampled frames across P, S, A and M. Each run leaves the three existing files unchanged, passes the FAT check and reaches the commanded modeled power-off.",
+    "scope": "Offline adjudication of paired FujiMod capture archives. The DEV1 image has {{entries}} development entries over the owned Root, picture watch and card writer. The picture watch and CARD_PICTURES changed intervals outside the header are identical to the reference. The development model uses its own second-filter sites.",
+    "notes": "The comparison is against the joined reference, not all-stock firmware. It does not qualify other timings, failure paths, a live session, or the separate 5b0ee50f startup-only image.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/images.txt",
+      "private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/retained-intervals.tsv",
+      "private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/modes.jsonl"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"development","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/verdict.json","pointer":["development"]},
+      {"name":"reference","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/verdict.json","pointer":["reference"]},
+      {"name":"files_equal","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/verdict.json","pointer":["files_equal"],"expected":16},
+      {"name":"frames_equal","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/verdict.json","pointer":["frames_equal"],"expected":249},
+      {"name":"entries","path":"private-data/scratch/main/runs/20270102T123135Z-dev1-joint-archive-verdict/result/development.json","pointer":["entries"],"expected":796}
+    ]
+  },
+  {
     "id": "E-XM1-STILL-MODE-ZERO-CONTRACT-150",
     "claim": "Stock and linked X-M1 1.50 capture call the {{request_bytes}}-byte geometry request copy with the same source and destination, successfully register subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}, and issue {{filter_count}} identical admitted filter write. The sampled request bytes match. For the mode zero row {{row}}, both sample the same nonzero request+0xc8 word at runtime {{runtime}} plus 0xe8 before it supplies control bit 24. The {{program_count}} sampled raster writes match in order: programmed RAW {{raw_extent}}, pitch word {{raw_pitch}}, and color {{color_extent}}, pitch word {{color_pitch}}. Both refuse START word {{start_value}}, before completion or any SD write command. Stock's subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The archived linked strict-filter request's callback sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
     "scope": "Stock image 4 and 5 bytes checked against x70view {{decomp}}. The matched pair runs ordinary half/full shutter input in FujiMod under the unchanged second-filter-save-software-v1 profile. Observer stock and composed roles retain {{stock_events}} and {{linked_events}} events with no dropped or pending events at the stop. The request snapshot and selected operands are bound, not the copied runtime destination; other RAM contexts are incomplete. The sensor and capture timing are scenario inputs.",

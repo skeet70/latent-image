@@ -596,6 +596,14 @@ Scope: Matched detached FujiMod ROM SD boots with no keys, the same input profil
 
 <!-- /evidence-record E-DEV1-SHOT0-PLACEMENT-150 -->
 
+<!-- evidence-record E-DEV1-JOINT-ROM-CAPTURE-150 -->
+
+E-DEV1-JOINT-ROM-CAPTURE-150: The joined DEV1 FFBOOT 445dc44a94c5bb0670c5717abc27b65931f02d7cf52698b961e95c814f92f071 and reference 147ff353cd0546290e315a25ce51055d880b708a37f2b3436db4c8985830e61e boot through ROM SD and match 16 newly saved JPEG or RAF files and 249 sampled frames across P, S, A and M. Each run leaves the three existing files unchanged, passes the FAT check and reaches the commanded modeled power-off.
+
+Scope: Offline adjudication of paired FujiMod capture archives. The DEV1 image has 796 development entries over the owned Root, picture watch and card writer. The picture watch and CARD_PICTURES changed intervals outside the header are identical to the reference. The development model uses its own second-filter sites.
+
+<!-- /evidence-record E-DEV1-JOINT-ROM-CAPTURE-150 -->
+
 <!-- evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 
 E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. Each writes the same 787494-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all 1548 changed sectors.
