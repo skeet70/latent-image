@@ -42,7 +42,7 @@ preparePacketInputs (PacketFiles stock guarded root) =
 
 data LegReadiness = OriginalAttachmentPresented | LegRefused deriving (Eq, Show)
 
-data ClosureWitness = ClosureWitness !StageGrant !AttachmentEpoch !BootTime !BootTime
+data ClosureWitness = ClosureWitness !StageGrant !AttachmentEpoch !ClosureTiming
 
 data OperatorLeg = OperatorLeg
   { poweredWindow :: !CutWindow
@@ -142,11 +142,11 @@ closeLeg controller cut grant epoch leg notice = awaitCut cut >>= \case
     confirm = readMVar notice >>= \case
       Nothing -> pure Nothing
       Just delivery -> awaitClosureWitness leg >>= \case
-        Just (ClosureWitness witnessedGrant witnessedEpoch supplyCut usbDetached)
-          | witnessedGrant == grant && witnessedEpoch == epoch
-          , cutFollowsNotice delivery supplyCut && supplyCut <= usbDetached && beforeHardCut (poweredWindow leg) supplyCut -> do
+        Just (ClosureWitness witnessedGrant witnessedEpoch timing)
+          | witnessedGrant == grant && witnessedEpoch == epoch -> do
               now <- hostBootTime
-              if usbDetached > now || now >= closureDeadline leg then pure Nothing else retire
+              if now < closureDeadline leg && witnessedClosureInOrder (poweredWindow leg) delivery now timing
+                then retire else pure Nothing
         _ -> pure Nothing
     retire = do
       status <- controllerRetirement controller

@@ -598,13 +598,24 @@ cutControls root = do
 
 cutNoticeControls :: IO ()
 cutNoticeControls = do
+  window <- maybe (fail "invalid test window") pure (Cut.cutWindow (Cut.BootTime 10) (Cut.BootTime 20))
   clock <- newIORef (Cut.BootTime 10)
-  let deliveryCompleted = Cut.BootTime 14
-  delivery <- Cut.deliverCutNotice (readIORef clock) (writeIORef clock deliveryCompleted)
+  delivery <- Cut.deliverCutNotice (readIORef clock) (writeIORef clock (Cut.BootTime 14))
     >>= maybe (fail "successful cut notice has no timestamp") pure
-  check "a cut during delayed delivery cannot advance" (not (Cut.cutFollowsNotice delivery (Cut.BootTime 11)))
-  check "coincident notice and cut times cannot establish order" (not (Cut.cutFollowsNotice delivery deliveryCompleted))
-  check "a cut after confirmed delivery is eligible" (Cut.cutFollowsNotice delivery (Cut.BootTime 15))
+  let interval (earliest, latest) = Cut.timeBounds (Cut.BootTime earliest) (Cut.BootTime latest)
+      eligible now cut detached = maybe False (Cut.witnessedClosureInOrder window delivery (Cut.BootTime now))
+        (Cut.ClosureTiming <$> interval cut <*> interval detached)
+  forM_
+    [ ("cut during notice delivery", 25, (11,11), (17,18), False)
+    , ("cut coincident with notice delivery", 25, (14,14), (17,18), False)
+    , ("cut potentially before notice delivery", 25, (13,15), (17,18), False)
+    , ("cut and detach intervals overlap", 25, (15,18), (17,19), False)
+    , ("cut and detach intervals touch", 25, (15,18), (18,19), False)
+    , ("cut interval reaches hard cut", 25, (16,20), (21,22), False)
+    , ("detach interval has not elapsed", 21, (16,19), (20,22), False)
+    , ("reversed cut interval", 25, (17,16), (18,19), False)
+    , ("ordered intervals after notice and before cutoff", 22, (16,19), (20,22), True)
+    ] $ \(label, now, cut, detached, expected) -> check label (eligible now cut detached == expected)
   clockLost <- Cut.deliverCutNotice (ioError (userError "notice clock unavailable")) (pure ())
   check "a notice without a clock cannot qualify closure" (maybe True (const False) clockLost)
 

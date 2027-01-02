@@ -1,7 +1,8 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4CutGuard
-  ( BootTime(..), hostBootTime, CutWindow, cutWindow, beforeHardCut
-  , DeliveredCutNotice, deliverCutNotice, cutFollowsNotice
+  ( BootTime(..), hostBootTime, CutWindow, cutWindow
+  , DeliveredCutNotice, deliverCutNotice
+  , TimeBounds, timeBounds, ClosureTiming(..), witnessedClosureInOrder
   , ReadPhase(..), ControllerRead(..), CutOwner(..), CutCause(..), FirstRequest(..)
   , CutGuard, withCutGuard, awaitFirstRequest, awaitCut, abortCut, awaitRevocation, cutPending
   ) where
@@ -26,9 +27,6 @@ cutWindow first hard
   | first < hard = Just (CutWindow first hard)
   | otherwise = Nothing
 
-beforeHardCut :: CutWindow -> BootTime -> Bool
-beforeHardCut (CutWindow _ hard) time = time < hard
-
 newtype DeliveredCutNotice = DeliveredCutNotice BootTime
 
 -- The publisher must return only after the notice is available to the operator.
@@ -37,8 +35,23 @@ deliverCutNotice clock publish = do
   publish
   (Just . DeliveredCutNotice <$> clock) `catch` \(_ :: IOException) -> pure Nothing
 
-cutFollowsNotice :: DeliveredCutNotice -> BootTime -> Bool
-cutFollowsNotice (DeliveredCutNotice delivered) cut = delivered < cut
+data TimeBounds = TimeBounds !BootTime !BootTime
+
+-- Inclusive bounds in host BOOTTIME after accounting for witness clock uncertainty.
+timeBounds :: BootTime -> BootTime -> Maybe TimeBounds
+timeBounds earliest latest
+  | earliest <= latest = Just (TimeBounds earliest latest)
+  | otherwise = Nothing
+
+data ClosureTiming = ClosureTiming
+  { supplyCutBounds :: !TimeBounds
+  , usbDetachBounds :: !TimeBounds
+  }
+
+witnessedClosureInOrder :: CutWindow -> DeliveredCutNotice -> BootTime -> ClosureTiming -> Bool
+witnessedClosureInOrder (CutWindow _ hard) (DeliveredCutNotice delivered) now
+  (ClosureTiming (TimeBounds firstCut lastCut) (TimeBounds firstDetach lastDetach)) =
+  delivered < firstCut && lastCut < hard && lastCut < firstDetach && lastDetach <= now
 
 data ReadPhase = AwaitingRead | Submitted | Sealed | Faulted deriving (Eq, Show)
 data ControllerRead = ControllerRead !AttachmentEpoch !ReadPhase deriving (Eq, Show)
