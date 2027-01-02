@@ -15828,15 +15828,16 @@
   },
   {
     "id": "E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150",
-    "claim": "The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries {{requests}} ordered endpoint reads. The Root decoder accepts {{intents}} intents and {{results}} results ending at {{root_stop}}. The separate guard receipt accepts {{core0_records}} exact backup admissions on core 0; core 1 has generation {{core1_generation}}. At detached Finish the model has {{nand_mutations}} NAND mutation operations and {{sd_writes}} accepted SD writes, with both media unchanged.",
+    "claim": "The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries {{requests}} ordered endpoint reads. The Root decoder accepts {{intents}} intents and {{results}} results ending at {{root_stop}}. The separate guard receipt accepts {{core0_records}} exact backup admissions on core 0; core 1 has generation {{core1_generation}}. At detached Finish the model has {{nand_mutations}} NAND mutation operations and {{sd_writes}} accepted SD writes, with both media unchanged. A separate byte comparison on the guarded child confirms the parent's heap ceiling and startup clear instructions, Root program and initial Root record are unchanged; the new guard lanes and stacks start zero inside the parent's unused extent.",
     "scope": "Exact FFBOOT {{ffboot}}, guard binary {{guard_sha256}}, and X-M1 1.50 DAT {{firmware_sha256}}. The three accepted call tuples are the Root backup clear and the two inherited boot status updates; the observed stock entries for all three follow the trampoline. The exact linked guard also passed {{control_count}} synthetic caller controls covering physical program and erase, DMA issuer refusal, exact and wrong-value backup calls, and saturation of the independent guard lanes.",
-    "notes": "The receipt validates a common observation interval, not subsequent activity. Entry forwarding alone does not measure an electrical backup-device effect. Neither this run nor the synthetic controls exercise a physical camera, real USB attachment admission or a guest SD receipt writer.",
+    "notes": "The receipt validates a common observation interval, not subsequent activity. Reservation and initial-byte equality do not transfer the parent's runtime writer census to the guarded image or exclude alias writes by other tasks, IRQs or DMA. Entry forwarding alone does not measure an electrical backup-device effect. Neither this run nor the synthetic controls exercise a physical camera, real USB attachment admission or a guest SD receipt writer.",
     "label": "emulated",
     "status": "established",
     "topic": "root104-rtb4-tier1-guarded-readback",
     "sources": [
       "emulation/Xm1HaltReadE2E.hs",
       "replacement/persistence_guard/src/rtb4_trace.rs",
+      "replacement/root_task/StageRtb4GuardMain.hs",
       "replacement/root_task/TelemetryMain.hs"
     ],
     "camera_state_change": "none",
@@ -15860,7 +15861,10 @@
       {"name":"core1_generation","path":"private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/verdict.json","pointer":["guard","lanes","1","generation"],"expected":0},
       {"name":"nand_mutations","path":"private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/application.json","pointer":["nand_mutating_operations"],"expected":0},
       {"name":"sd_writes","path":"private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/application.json","pointer":["sd_after","accepted_writes"],"expected":0},
-      {"name":"control_count","path":"private-data/scratch/main/runs/20270102T004634Z-rtb4-guard-abi-cases/result/verdict.json","pointer":["passed"],"operation":"length","expected":9}
+      {"name":"control_count","path":"private-data/scratch/main/runs/20270102T004634Z-rtb4-guard-abi-cases/result/verdict.json","pointer":["passed"],"operation":"length","expected":9},
+      {"name":"reservation_verdict","path":"private-data/scratch/main/runs/20270102T030909Z-rtb4-guard-reservation-cutover/result/verdict.json","pointer":["verdict"],"expected":"guarded-reservation-bytes-match"},
+      {"name":"reservation_child","path":"private-data/scratch/main/runs/20270102T030909Z-rtb4-guard-reservation-cutover/result/verdict.json","pointer":["ffboot_sha256"],"expected":"538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"},
+      {"name":"runtime_writer_exclusion","path":"private-data/scratch/main/runs/20270102T030909Z-rtb4-guard-reservation-cutover/result/verdict.json","pointer":["runtime_writer_exclusion"],"expected":false}
     ]
   },
   {
