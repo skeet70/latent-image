@@ -16050,6 +16050,24 @@
     ]
   },
   {
+    "id": "E-BIG45-XHCI-CLOSED-INGRESS-GUEST",
+    "claim": "The boot-closed development patch refused a virtual USB2 mouse presented after the selected xHCI controller registered. QEMU recorded attachment but no port reset, Enable Slot or Address Device, and the guest saw no child. Without the reservation, the same guest kernel reset, allocated, addressed and enumerated the mouse.",
+    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the closed reservation development patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented the mouse after the guest reported ready.",
+    "notes": "No grant, transfer backing, retirement, physical USB qualification, host kernel installation or camera operation. The comparison does not cover pre-kernel USB activity.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/inputs/rtb4-ogc-closed-ingress.patch",
+      "private-data/scratch/main/inputs/rtb4-ogc-closed-ingress-smoke.sh",
+      "private-data/scratch/main/runs/20270102T143438Z-rtb4-ogc-closed-ingress-smoke/result/baseline.xhci",
+      "private-data/scratch/main/runs/20270102T143438Z-rtb4-ogc-closed-ingress-smoke/result/reserved.xhci"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T143438Z-rtb4-ogc-closed-ingress-smoke/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"baseline","path":"private-data/scratch/main/runs/20270102T143438Z-rtb4-ogc-closed-ingress-smoke/result/verdict.json","pointer":["baseline"],"expected":{"attached":true,"reset":true,"enable_slot":true,"address_device":true,"child":true}},
+      {"name":"reserved","path":"private-data/scratch/main/runs/20270102T143438Z-rtb4-ogc-closed-ingress-smoke/result/verdict.json","pointer":["reserved"],"expected":{"attached":true,"reset":false,"enable_slot":false,"address_device":false,"child":false}}
+    ]
+  },
+  {
     "id": "E-BIG45-OGC-KVM-XHCI-BOOT",
     "claim": "A kernel probe in an isolated KVM guest claimed one active synthetic FTDI attachment without a usbfs device-number open. A healthy run exchanged {{out_bytes}} request bytes and {{in_bytes}} reply bytes, then refused a reopened read with EALREADY. The sole virtual hotplug controller refused a next attachment before closure. After guest detach and a Disable Slot completion matched to the original slot and command TRB, it sent one add command; QEMU claimed the port and the guest identified the second device. With the matching completion withheld from the hotplug controller on an otherwise healthy run, no second add or QEMU port claim occurred. Removing the first device while its bulk IN awaited retry returned ENODEV to the interrupted and reopened reads with no second backend request. Its later matched Disable Slot completion did not reopen admission.",
     "scope": "QEMU 11.1.0 virtual xHCI, packaged OGC kernel {{kernel}} and exact test module {{module_sha256}}. The initial {{profile}} attachment is the only device offered a data read. The module compares cached descriptors, takes an active-only PM reference and claims the interface before its fixed exchange. The VM has no host USB passthrough, network or camera protocol.",

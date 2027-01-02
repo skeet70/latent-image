@@ -2056,6 +2056,14 @@ Scope: QEMU 11.1.0 virtual xHCI, packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 an
 
 <!-- /evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->
 
+<!-- evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
+
+E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The boot-closed development patch refused a virtual USB2 mouse presented after the selected xHCI controller registered. QEMU recorded attachment but no port reset, Enable Slot or Address Device, and the guest saw no child. Without the reservation, the same guest kernel reset, allocated, addressed and enumerated the mouse.
+
+Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the closed reservation development patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented the mouse after the guest reported ready.
+
+<!-- /evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
