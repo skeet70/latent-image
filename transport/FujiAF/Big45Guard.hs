@@ -299,6 +299,10 @@ runClaimed sitting normal freeze = do
               if clear == UsbClear && not noClearance && not waitingOutput then do
                 closed <- tryIO $ mask_ $ do
                   writeTerminal terminalPath Closed reason
+                  published <- clock sitting
+                  publicationLimit <- readIORef hardLimit
+                  unless (published < ownerDeadline && reportedBy publicationLimit)
+                    (throwIO (userError "BIG45 clearance expired during terminal publication"))
                   failed <- readIORef monitorFailed
                   when failed (throwIO (userError "BIG45 USB monitor failed during closure"))
                   removeDirectory marker

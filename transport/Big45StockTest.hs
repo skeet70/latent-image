@@ -419,6 +419,7 @@ runTests sweeper = do
   ownerWindow 89 SittingClosed
   ownerWindow 90 AttachBlocked
   ownerWindow 91 AttachBlocked
+  ownerWindowExpiresDuringPublication
   stopBeforePermit
   abortDuringReaderBinding
   preparationRefuses UnwritableReport
@@ -586,6 +587,33 @@ ownerWindow delay expected = withFixture $ \fixture -> do
       Left (_ :: SomeException) -> assert (expected == AttachBlocked) "timely report failed"
       Right () -> assert (expected == SittingClosed) "late report passed"
     assertTerminal fixture (if expected == SittingClosed then "closed" else "quarantine-retained-or-uncertain")
+
+ownerWindowExpiresDuringPublication :: IO ()
+ownerWindowExpiresDuringPublication = withFixture $ \fixture -> do
+  let marker = workspace (route fixture) </> "quarantine"
+  now <- newIORef (Nanoseconds 0)
+  commands <- newChan
+  notices <- newChan
+  done <- newEmptyMVar
+  let tick = do
+        closure <- readClosure fixture
+        when (closure == Right "closed") (writeIORef now (Nanoseconds 90))
+        readIORef now
+      sitting = Sitting marker (terminalFile fixture) Nothing (pure ()) (Limits (Nanoseconds 200) (Nanoseconds 10) (Nanoseconds 90))
+        tick (readChan commands) (writeChan notices)
+        (\watch -> watch (takeMVar (usbRemoved fixture))) (pure UsbClear) (const (pure True))
+      run = expectStop (runSitting sitting (const (pure ())) (const (fail "unexpected freeze"))) >> putMVar done ()
+  bracket (forkIO run) killThread $ \_ -> do
+    _ <- nextNotice notices (== StockPassed)
+    writeChan commands Finish
+    _ <- nextNotice notices isCut
+    _ <- nextNotice notices (== GroupGone)
+    writeChan commands CutReported
+    terminal <- nextNotice notices (\notice -> notice == AttachBlocked || notice == SittingClosed)
+    assert (terminal == AttachBlocked) "a late terminal report released the sitting"
+    bounded "closing late terminal publication" (takeMVar done)
+    assertTerminal fixture "quarantine-retained-or-uncertain"
+    doesDirectoryExist marker >>= \present -> assert present "a late terminal report cleared quarantine"
 
 stopBeforePermit :: IO ()
 stopBeforePermit = withFixture $ \fixture -> do
