@@ -430,6 +430,7 @@ runTests sweeper = do
   brokenCutOutput True
   monitorUncertainDuringCut
   usbProbeFailure
+  usbProbeDeadline
   exclusiveTerminal
   publicationFailure
   agedQuarantines sweeper
@@ -809,6 +810,39 @@ usbProbeFailure = withFixture $ \fixture -> do
   withAttach fixture $ bracket (forkIO run) killThread $ \_ -> do
     bounded "closing with ambiguous USB probe" (takeMVar done)
     assertTerminal fixture "quarantine-retained-or-uncertain"
+
+usbProbeDeadline :: IO ()
+usbProbeDeadline = withFixture $ \fixture -> do
+  let marker = workspace (route fixture) </> "quarantine"
+  now <- newIORef (Nanoseconds 0)
+  commands <- newChan
+  notices <- newChan
+  started <- newEmptyMVar
+  stalled <- newEmptyMVar
+  done <- newEmptyMVar
+  let sitting = Sitting marker (terminalFile fixture) Nothing (pure ())
+        (Limits (Nanoseconds 200) (Nanoseconds 10) (Nanoseconds 90))
+        (readIORef now) (readChan commands) (writeChan notices)
+        (\watch -> watch (takeMVar (usbRemoved fixture)))
+        (putMVar started () >> takeMVar stalled) (const (pure True))
+      run = expectStop (runSitting sitting (const (pure ())) (const (fail "unexpected freeze"))) >> putMVar done ()
+  bracket (forkIO run) killThread $ \_ -> do
+    _ <- nextNotice notices (== StockPassed)
+    writeChan commands Finish
+    _ <- nextNotice notices isCut
+    _ <- nextNotice notices (== GroupGone)
+    writeChan commands CutReported
+    bounded "waiting for the USB clearance probe" (takeMVar started)
+    writeIORef now (Nanoseconds 90)
+    terminal <- nextNotice notices (\notice -> notice == AttachBlocked || notice == SittingClosed)
+    assert (terminal == AttachBlocked) "a pending USB clearance probe released the sitting"
+    bounded "closing while USB clearance is pending" (takeMVar done)
+    assertTerminal fixture "quarantine-retained-or-uncertain"
+    let retry = sitting {terminalReport = resultDirectory (route fixture) </> "retry.json"}
+    bounded "refusing a new sitting while quarantine is retained" $
+      expectStop (runSitting retry (const (pure ())) (const (fail "unexpected freeze")))
+    refused <- nextNotice notices (const True)
+    assert (refused == AttachBlocked) "a second result path bypassed the quarantine"
 
 exclusiveTerminal :: IO ()
 exclusiveTerminal = withFixture $ \fixture -> do

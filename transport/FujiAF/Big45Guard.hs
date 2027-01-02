@@ -4,7 +4,7 @@ module FujiAF.Big45Guard
   , Reader, runSitting, runGroup, requireReading, whileAdmitting, tightenCutDeadline
   ) where
 
-import Control.Concurrent (MVar, forkIO, forkIOWithUnmask, killThread, newChan, newEmptyMVar, newMVar, putMVar, readChan, takeMVar, threadDelay, tryPutMVar, withMVar, writeChan)
+import Control.Concurrent (MVar, forkIO, forkIOWithUnmask, killThread, newChan, newEmptyMVar, newMVar, putMVar, readChan, takeMVar, threadDelay, tryPutMVar, tryTakeMVar, withMVar, writeChan)
 import Control.Exception (IOException, SomeException, bracket, bracketOnError, bracket_, displayException, finally, mask, mask_, onException, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.Aeson (encode, object, (.=))
@@ -45,6 +45,8 @@ data Notice
   deriving (Eq, Show)
 
 data UsbClearance = UsbClear | UsbPresent | UsbUncertain deriving (Eq)
+
+data ClearanceProbe = ProbeIdle | ProbePending
 
 data Terminal = Closed | Retained
 
@@ -242,6 +244,8 @@ runClaimed sitting normal freeze = do
         outputFailed <- newIORef False
         pendingOutput <- newIORef (0 :: Int)
         output <- newChan
+        probeRequested <- newEmptyMVar
+        probeResult <- newEmptyMVar
         let deadline = start `plus` reapWindow limit
             ownerDeadline = start `plus` ownerReportWindow limit
             durableReport = readiness == InitialReportDurable
@@ -274,7 +278,16 @@ runClaimed sitting normal freeze = do
               done <- newEmptyMVar
               writeChan output (putMVar done ())
               void (timeout 100000 (takeMVar done))
-            finish shown = do
+            probe = forever $ do
+              takeMVar probeRequested
+              result <- either (const UsbUncertain) id <$> tryIO (usbClear sitting)
+              putMVar probeResult result
+            pollProbe ProbeIdle = do
+              putMVar probeRequested ()
+              pure (UsbPresent, ProbePending)
+            pollProbe ProbePending =
+              maybe (UsbPresent, ProbePending) (, ProbeIdle) <$> tryTakeMVar probeResult
+            finish shown pendingProbe = do
               now <- clock sitting
               State _ _ cutReported <- readIORef state
               gone <- readIORef proof
@@ -285,9 +298,9 @@ runClaimed sitting normal freeze = do
                   (shownReport, shownGone, shownBlock) = shown
               when (reported && not shownReport) (notifyClose CutAcknowledged)
               when (gone && not shownGone) (notifyClose GroupGone)
-              clear <- if durableReport && reportedBy due && gone && now < ownerDeadline
-                then either (const UsbUncertain) id <$> tryIO (usbClear sitting)
-                else pure UsbPresent
+              (clear, nextProbe) <- if durableReport && reportedBy due && gone && now < ownerDeadline
+                then pollProbe pendingProbe
+                else pure (UsbPresent, pendingProbe)
               confirmed <- clock sitting
               finalDue <- readIORef hardLimit
               waitingOutput <- (/= 0) <$> readIORef pendingOutput
@@ -327,11 +340,12 @@ runClaimed sitting normal freeze = do
                    || ((blocked || not durableReport) && reported) || confirmed >= ownerDeadline then
                 throwIO (userError (if late then "BIG45 owner cut report missed the deadline; quarantine retained"
                                    else "BIG45 clearance incomplete; quarantine retained"))
-              else threadDelay 10000 >> finish (reported, gone, noClearance)
+              else threadDelay 10000 >> finish (reported, gone, noClearance) nextProbe
         void (forkIO disarm)
         notifyClose (CutRequired reason)
         bg (forever (readChan output >>= id)) $
-          finish (False, False, False) `finally` flushNotices
+          bg probe $
+            finish (False, False, False) ProbeIdle `finally` flushNotices
   withSignals (stop Aborted "host interrupted") $
     bg (onFailure "USB monitor failed: " $
       (withDetachWatch sitting $ \watch ->
