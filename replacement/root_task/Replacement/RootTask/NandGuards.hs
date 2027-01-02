@@ -10,6 +10,7 @@ module Replacement.RootTask.NandGuards
   , parseRowSet
   , Change (..)
   , guardChanges
+  , rtb4StockCommandPaths
   , guardsHeld
   , guardsPublished
   , Guard (..)
@@ -185,32 +186,13 @@ guardChanges :: RowSet -> B.ByteString -> Either String [Change]
 guardChanges rows boot = do
   check (B.length boot >= 0x1000000) "the image is shorter than its guarded code"
   check (logClosed boot) "the operation log is open: core 1 could enter a guard through its erase and program paths"
-  forM_ (guardUnit : startupController) $ \(low, high, digest) ->
-    check (sha256Hex (sha256 (slice low high)) == digest) ("[" ++ hex low ++ ", " ++ hex high ++ ") differs from KD1's")
+  checkDigests boot (guardUnit : startupController)
   forM_ (backupGuard : nandGuards) $ \guard' -> do
     check (word (guardEntry guard') == guardStock guard') (guardName guard' ++ " does not hold its stock word")
     check (isRefuser guard') (guardName guard' ++ "'s target is not its refuser")
   check (all (== 0) (B.unpack (slice progressCode progressEnd) ++ B.unpack (slice entryWord (lastWord + 4))))
     "the refusal words or their code would replace nonzero bytes"
-  let into (low, high) = [(pc, target) | (pc, target) <- branches, target >= low && target < high]
-      outside (low, high) = [branch | branch@(pc, _) <- into (low, high), pc < low || pc >= high]
-      expect name expected found = check (found == expected)
-        (name ++ ": " ++ unwords [hex pc ++ "->" ++ hex target | (pc, target) <- found, (pc, target) `notElem` expected ] ++ missing expected found)
-      missing expected found = concat [" missing " ++ hex pc | (pc, target) <- expected, (pc, target) `notElem` found]
-  expect "calls of the command store" [(pc, fst commandStore) | pc <- commandCalls] (outside commandStore)
-  forM_ commandCalls $ \pc -> check (not (packsWrite pc) || any (`holds` pc) nandGuards)
-    ("a program or erase command is packed outside a guarded body at " ++ hex pc)
-  forM_ handLatched $ \(extent, callers) -> expect "calls of the hand-latched command path" [(pc, fst extent) | pc <- callers] (outside extent)
-  expect "branches past a guarded entry" branchLikeData
-    (sortOn fst [branch | guard' <- nandGuards, branch@(_, target) <- outside (guardEntry guard', guardEnd guard'), target /= guardEntry guard'])
-  expect "calls of boot record 1's program routine" [(0x3828, fst bootRecordProgram)] (into bootRecordProgram)
-  expect "branches to that routine's caller" [] (into bootRecordCaller)
-  expect "calls of the identification read" [(pc, fst identification) | (pc, _) <- identificationCalls] (outside identification)
-  forM_ identificationCalls $ \(pc, load) -> check (word (pc - 8) == load) ("the identification read at " ++ hex pc ++ " takes another command")
-  expect "calls of the clock chip's register write" [(pc, fst chipWrite) | pc <- chipWriteCalls] (outside chipWrite)
-  check ([word (channelTable + 8 * row) | row <- [0 .. fromIntegral (length busChannels) - 1]] == busChannels)
-    "the serial bus table at 0x818520 opens other channels"
-  expect "words naming a command or register routine" backupWriterWords pointers
+  checkStockCommandPaths backupWriterWords boot
   published <- forM (guardsOf rows) $ \guard' -> Change (guardEntry guard') (guardStock guard') <$> jump (guardEntry guard') (guardRefuser guard')
   back <- jump progressBranch (refusalRecord + 4)
   hook <- jump refusalRecord progressCode
@@ -242,6 +224,42 @@ guardChanges rows boot = do
     -- A refuser saves r4 and r5 and loads its own index, which selects its entry's address.
     isRefuser guard' = word (guardRefuser guard') == 0xe92d0030 && word (guardRefuser guard' + 48) == 0xe3a00000 .|. guardIndex guard'
       && word (addressTable + 4 * guardIndex guard') == guardEntry guard'
+
+checkDigests :: B.ByteString -> [(Word32, Word32, String)] -> Either String ()
+checkDigests boot = mapM_ $ \(low, high, digest) ->
+  unless (sha256Hex (sha256 (sliceOf boot low high)) == digest) (Left ("[" ++ hex low ++ ", " ++ hex high ++ ") differs from KD1's"))
+
+-- | The frozen RTB4 parent has no KD1 guard-unit pointers.
+rtb4StockCommandPaths :: B.ByteString -> Either String ()
+rtb4StockCommandPaths boot = do
+  unless (B.length boot >= 0x1000000) (Left "the image is shorter than its guarded code")
+  checkDigests boot startupController
+  checkStockCommandPaths [] boot
+
+checkStockCommandPaths :: [(Word32, Word32)] -> B.ByteString -> Either String ()
+checkStockCommandPaths expectedPointers boot = do
+  expect "calls of the command store" [(pc, fst commandStore) | pc <- commandCalls] (outside commandStore)
+  forM_ commandCalls $ \pc -> check (not (packsWrite pc) || any (`holds` pc) nandGuards)
+    ("a program or erase command is packed outside a guarded body at " ++ hex pc)
+  forM_ handLatched $ \(extent, callers) -> expect "calls of the hand-latched command path" [(pc, fst extent) | pc <- callers] (outside extent)
+  expect "branches past a guarded entry" branchLikeData
+    (sortOn fst [branch | guard' <- nandGuards, branch@(_, target) <- outside (guardEntry guard', guardEnd guard'), target /= guardEntry guard'])
+  expect "calls of boot record 1's program routine" [(0x3828, fst bootRecordProgram)] (into bootRecordProgram)
+  expect "branches to that routine's caller" [] (into bootRecordCaller)
+  expect "calls of the identification read" [(pc, fst identification) | (pc, _) <- identificationCalls] (outside identification)
+  forM_ identificationCalls $ \(pc, load) -> check (word (pc - 8) == load) ("the identification read at " ++ hex pc ++ " takes another command")
+  expect "calls of the clock chip's register write" [(pc, fst chipWrite) | pc <- chipWriteCalls] (outside chipWrite)
+  check ([word (channelTable + 8 * row) | row <- [0 .. fromIntegral (length busChannels) - 1]] == busChannels)
+    "the serial bus table at 0x818520 opens other channels"
+  expect "words naming a command or register routine" expectedPointers pointers
+  where
+    check ok message = unless ok (Left message)
+    word = wordAt boot
+    into (low, high) = [(pc, target) | (pc, target) <- branches, target >= low && target < high]
+    outside (low, high) = [branch | branch@(pc, _) <- into (low, high), pc < low || pc >= high]
+    expect name expected found = check (found == expected)
+      (name ++ ": " ++ unwords [hex pc ++ "->" ++ hex target | (pc, target) <- found, (pc, target) `notElem` expected] ++ missing expected found)
+    missing expected found = concat [" missing " ++ hex pc | (pc, target) <- expected, (pc, target) `notElem` found]
     holds guard' pc = guardEntry guard' <= pc && pc < guardEnd guard'
     -- @mov r0, #0x80@ or @mov r0, #0x60@, four words before the call at every packing site.
     packsWrite pc = word (pc - 16) `elem` [0xe3a00080, 0xe3a00060]
