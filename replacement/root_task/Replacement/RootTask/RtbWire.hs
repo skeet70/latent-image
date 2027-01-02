@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.RtbWire
-  ( Window(..), WindowRole(..), word, seal, highSeal, readWindows, readPlanValue
+  ( Window(..), WindowRole(..), word, seal, highSeal, identityWindows, clockWindow, readWindows, readPlanValue
   ) where
 
 import Data.Aeson (Value, object, (.=))
@@ -25,13 +25,17 @@ readWindows = [Window 0x40ad0000 128 HighHeaderFirst]
     chunks base role = [Window (base + fromIntegral (240 * index)) (if index == 25 then 144 else 240) role
                        | index <- [0 :: Int .. 25]]
 
+identityWindows :: [Window]
+identityWindows = [Window 0x40aca400 32 BankIdentity, Window 0x00aca420 16 RootEntry
+  , Window 0x0072872c 120 StockMarker, Window 0x0069cc18 52 StockCallback
+  , Window 0x006b5b40 8 ChargerLeaf, Window 0x0064c5e0 8 FifoWriter]
+
+clockWindow :: Window
+clockWindow = Window 0x400c0800 4 UsbClock
+
 readPlanValue :: Value
-readPlanValue = object ["windows" .= zipWith planWindow [0 :: Int ..] windows]
+readPlanValue = object ["windows" .= zipWith planWindow [0 :: Int ..] (identityWindows ++ readWindows ++ [clockWindow])]
   where
-    windows = [Window 0x40aca400 32 BankIdentity, Window 0x00aca420 16 RootEntry
-      , Window 0x0072872c 120 StockMarker, Window 0x0069cc18 52 StockCallback
-      , Window 0x006b5b40 8 ChargerLeaf, Window 0x0064c5e0 8 FifoWriter]
-      ++ readWindows ++ [Window 0x400c0800 4 UsbClock]
     planWindow index window = object
       [ "index" .= index
       , "address" .= ("0x" ++ pad (showHex (windowAddress window) ""))

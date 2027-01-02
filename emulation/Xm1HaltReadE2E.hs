@@ -82,7 +82,7 @@ usage = unlines
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. Installer comparison accepts 11 or the pinned 18-window plan."
-  , "Root boundary, RTB3/RTB4, application startup, Task60 and C1 require their exact 11-, 61-, five-, 13- and 22-window plans."
+  , "Root boundary, RTB3/RTB4, guarded RTB4, application startup, Task60 and C1 require their exact 11-, 61-, 71-, five-, 13- and 22-window plans."
   , "--rtb4-post-read-idle or --rtb4-post-read-detach runs one emulated second after RTB4 USB readback, respectively"
   , "still attached or with USB detached. Idle replies go in post-read-idle.json; the detach reply goes in post-read-detach.json."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
@@ -227,9 +227,11 @@ run options = do
     Just (NativeGate Rtb3Diagnostic _) ->
       requirePlan 61 "749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034"
         "native RTB3 gate requires the exact pinned sixty-one-window plan"
-    Just (NativeGate Rtb4Diagnostic _) ->
-      requirePlan 61 "749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034"
+    Just (NativeGate Rtb4Diagnostic _) -> case length windows of
+      61 -> requirePlan 61 "749da0381816ee7a0908fd1276c48df6a39178d359fad5b6e92d5d362f4c4034"
         "native RTB4 gate requires the exact pinned sixty-one-window plan"
+      _ -> requirePlan 71 "acee3305ee12f9c2b44ece37b7e7b6ad9b16ca57ebf8e97869dcdbe5979d04f7"
+        "native guarded RTB4 gate requires the exact pinned seventy-one-window plan"
     Just (NativeGate ApplicationStartup _) ->
       requirePlan 5 "97969770f7ce0a4ba0f0481479fa53f5b1614837041e2353942f3d1cbf9cb1b1"
         "native application gate requires the exact reviewed five-window plan"

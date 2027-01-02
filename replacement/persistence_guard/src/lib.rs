@@ -206,11 +206,16 @@ pub trait Sink {
 /// `//replacement/persistence_check` requires exactly these rows in this table.
 #[no_mangle]
 pub static XM1_C1_GUARD_BACKUP_ADMITTED: [[u32; 4]; 4] = [
-    [0x22, 0x00, 0, 0x0069_d210],
+    [0x22, 0x00, 0, ROOT_BACKUP_RETURN],
     [0x05, 0xf0, 0, 0x006a_5c90],
     [0x07, 0x00, 1, 0x006a_5b34],
     [0x07, 0x00, 1, 0x0069_d0c0],
 ];
+
+#[cfg(not(guard_rtb4))]
+const ROOT_BACKUP_RETURN: u32 = 0x0069_d210;
+#[cfg(guard_rtb4)]
+const ROOT_BACKUP_RETURN: u32 = 0x00ac_a62c;
 
 /// The refusal routine's answer that hands the call to stock: the backup trampoline restores the
 /// caller's registers, stack and interrupt mask, replays the displaced `push {r4, r5, r11, lr}` and

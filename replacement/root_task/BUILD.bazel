@@ -264,6 +264,22 @@ haskell_library(
     deps = [":rtb-wire", "//host:aeson", "//host:base", "//host:bytestring"],
 )
 
+haskell_library(
+    name = "rtb4-guard-receipt",
+    srcs = ["Replacement/RootTask/Rtb4GuardReceipt.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":rtb-wire", "//host:aeson", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "rtb4-guard-receipt-tests",
+    srcs = ["Rtb4GuardReceiptTests.hs"],
+    main_file = "Rtb4GuardReceiptTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":rtb4-guard-receipt", "//host:aeson", "//host:base", "//host:bytestring"],
+)
+
 haskell_test(
     name = "rtb3-receipt-tests",
     srcs = ["Rtb3ReceiptTests.hs"],
@@ -354,7 +370,9 @@ haskell_binary(
     deps = [
         ":boundary-receipt",
         ":rtb3-receipt",
+        ":rtb4-guard-receipt",
         ":rtb4-receipt",
+        ":rtb-wire",
         "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
@@ -364,6 +382,31 @@ haskell_binary(
         "//host:update-container",
         "//replacement/fixed_image:contract",
         "//replacement/trace:trace-lib",
+    ],
+)
+
+haskell_binary(
+    name = "stage-rtb4-guard",
+    testonly = True,
+    srcs = ["StageRtb4GuardMain.hs"],
+    main_file = "StageRtb4GuardMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":operation-log",
+        ":rtb4-receipt",
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:unix",
+        "//host:update-container",
+        "//replacement/fixed_image:charger-refusal",
+        "//replacement/fixed_image:contract",
     ],
 )
 

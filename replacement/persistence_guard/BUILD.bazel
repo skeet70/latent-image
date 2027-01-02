@@ -57,6 +57,33 @@ _VARIANTS = {
     for suffix, cfgs in [("", []), ("-late-panel", ["guard_late_panel"]), ("-spin", ["guard_spin_control"])]
 ]
 
+xm1_rust_rlib(
+    name = "arm-rtb4",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/target.rs", "src/rtb4_trace.rs"],
+    out = "arm-rtb4/libxm1_persistence_guard.rlib",
+    rustc_flags = ["--cfg", "guard_rtb4"],
+    tags = ["manual"],
+)
+
+xm1_rust_staticlib(
+    name = "guard-rtb4-rust",
+    src = "rtb4/bank.rs",
+    rlib_deps = {"xm1_persistence_guard": ":arm-rtb4"},
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    tags = ["manual"],
+)
+
+xm1_rust_elf(
+    name = "guard-rtb4",
+    rust_staticlib = ":guard-rtb4-rust",
+    link_script = "rtb4/guard.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
+    tags = ["manual"],
+)
+
 xm1_rust_host_test(
     name = "host-tests",
     src = "src/lib.rs",

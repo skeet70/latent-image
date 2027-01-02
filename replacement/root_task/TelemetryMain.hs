@@ -2,7 +2,8 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Data.Aeson (FromJSON(..), Value, eitherDecodeStrict', encode, object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON(..), Key, Object, Value, eitherDecodeStrict', encode, object, withObject, (.:), (.=))
+import Data.Aeson.Types (Parser)
 import Data.Bits (clearBit, testBit, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
@@ -15,7 +16,9 @@ import Numeric (readHex, showHex)
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.RootTask.BoundaryReceipt as Boundary
 import qualified Replacement.RootTask.Rtb3Receipt as Rtb3
+import qualified Replacement.RootTask.Rtb4GuardReceipt as Guard
 import qualified Replacement.RootTask.Rtb4Receipt as Rtb4
+import qualified Replacement.RootTask.RtbWire as Wire
 import qualified Replacement.Trace.Layout as T
 import System.Environment (getArgs)
 import System.FilePath ((</>))
@@ -38,6 +41,8 @@ newtype Rtb4Build = Rtb4Build Word32
 newtype Rtb4Challenge = Rtb4Challenge B.ByteString
 newtype ImageDigest = ImageDigest String
 data Rtb4Link = Rtb4Link Rtb4Build Rtb4Challenge ImageDigest ImageDigest ImageDigest
+data GuardedRtb4Link = GuardedRtb4Link Rtb4Link ImageDigest
+data Rtb4Image = Rtb4Image Word32 B.ByteString B.ByteString
 
 data Rtb3Link = Rtb3Link Rtb3Build B.ByteString
 
@@ -56,13 +61,29 @@ instance FromJSON Rtb4Link where
     markerPolicy <- o .: "marker_policy"
     unless (markerPolicy == ("retained-stock-void" :: String))
       (fail "RTB4 staged link has a different marker policy")
-    let digest field = do
-          text <- o .: field
-          if length text == 64 && all (`elem` ("0123456789abcdef" :: String)) text
-            then pure (ImageDigest text)
-            else fail "RTB4 staged link has an invalid image digest"
     Rtb4Link build (Rtb4Challenge challenge)
-      <$> digest "ffboot_sha256" <*> digest "ffsys_sha256" <*> digest "body_sha256"
+      <$> imageDigest o "ffboot_sha256" <*> imageDigest o "ffsys_sha256" <*> imageDigest o "body_sha256"
+
+imageDigest :: Object -> Key -> Parser ImageDigest
+imageDigest o field = do
+  text <- o .: field
+  if length text == 64 && all (`elem` ("0123456789abcdef" :: String)) text
+    then pure (ImageDigest text)
+    else fail "RTB4 staged link has an invalid image digest"
+
+instance FromJSON GuardedRtb4Link where
+  parseJSON value = withObject "guarded RTB4 staged link" parseGuard value
+    where
+      parseGuard o = do
+        let match field expected = do
+              actual <- o .: field
+              unless (actual == (expected :: Word32)) (fail "RTB4 guard ABI or placement differs")
+        match "guard_abi_revision" 1
+        match "guard_base" 0x00acb400
+        match "guard_extent_bytes" 0x4400
+        match "guard_lanes_address" 0x00acf000
+        match "guard_lane_bytes" 512
+        GuardedRtb4Link <$> parseJSON value <*> imageDigest o "guard_sha256"
 
 decodeChallenge :: String -> Either String B.ByteString
 decodeChallenge text
@@ -302,10 +323,94 @@ decodeStartupReceipt bytes = do
       ]
     ])
 
+readRtb4Image :: Rtb4Link -> FilePath -> FilePath -> IO Rtb4Image
+readRtb4Image (Rtb4Link (Rtb4Build build) (Rtb4Challenge nonce)
+  (ImageDigest expectedBoot) (ImageDigest expectedSys) (ImageDigest expectedBody)) bootPath sysPath = do
+  boot <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  let digest = SHA.sha256Hex . SHA.sha256
+  unless (digest boot == expectedBoot && digest sys == expectedSys
+    && digest (B.take 0x7460 (B.drop 0x00aca420 boot)) == expectedBody)
+    (H.failH "RTB4 staged FFBOOT, FFSYS or body differs from its manifest")
+  unless (U.word32At boot 0x00aca400 == Layout.recordMagic
+    && U.word32At boot 0x00aca404 == Layout.imageBase
+    && U.word32At boot 0x00aca408 == 0x7480
+    && U.word32At boot 0x00aca410 == build
+    && U.word32At boot 0x00aca414 == 0x00ad1880
+    && U.word32At boot 0x00aca418 == 0x00ad1880
+    && B.take 16 (B.drop 0x00acffe0 boot) == nonce)
+    (H.failH "RTB4 staged bank identity or challenge differs")
+  pure (Rtb4Image build nonce boot)
+
+readGuardedRtb4Image :: FilePath -> FilePath -> FilePath -> IO Rtb4Image
+readGuardedRtb4Image staged bootPath sysPath = do
+  GuardedRtb4Link link (ImageDigest expectedGuard) <- H.readRegular 65536 staged
+    >>= either H.failH pure . eitherDecodeStrict'
+  image@(Rtb4Image _ _ boot) <- readRtb4Image link bootPath sysPath
+  unless (SHA.sha256Hex (SHA.sha256 (B.take 0x4400 (B.drop 0x00acb400 boot))) == expectedGuard)
+    (H.failH "RTB4 linked guard differs from its manifest")
+  pure image
+
+hexAddress :: Word32 -> String
+hexAddress address = let digits = showHex address "" in replicate (8 - length digits) '0' ++ digits
+
+rtb4Capture :: FilePath -> Word32 -> Int -> IO B.ByteString
+rtb4Capture directory address extent = do
+  let filename = "000-" ++ hexAddress address ++ ".bin"
+  bytes <- H.readRegular extent (directory </> filename)
+  unless (B.length bytes == extent) (H.failH ("RTB4 USB window differs at " ++ filename))
+  pure bytes
+
+guardedRtb4Plan :: Value
+guardedRtb4Plan = object ["windows" .= zipWith planWindow [0 :: Int ..] windows]
+  where
+    windows = map rootWindow (Wire.identityWindows ++ Wire.readWindows)
+      ++ map (\w -> (Guard.windowAddress w, Guard.windowLength w, show (Guard.windowRole w))) Guard.readWindows
+      ++ [rootWindow Wire.clockWindow]
+    rootWindow w = (Wire.windowAddress w, Wire.windowLength w, show (Wire.windowRole w))
+    planWindow index (address, extent, purpose) = object
+      ["index" .= index, "address" .= ("0x" ++ hexAddress address), "length" .= extent, "purpose" .= purpose]
+
+decodeRtb4Read :: Rtb4Image -> FilePath -> IO (Rtb4.Receipt, Word32)
+decodeRtb4Read (Rtb4Image build nonce boot) directory = do
+  let capture w = rtb4Capture directory (Wire.windowAddress w) (Wire.windowLength w)
+  mapM_ (\w -> do
+    bytes <- capture w
+    let address = Wire.windowAddress w .&. 0x3fffffff
+        expected = B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot)
+    unless (bytes == expected) (H.failH ("RTB4 identity window differs: " ++ show (Wire.windowRole w))))
+    Wire.identityWindows
+  live <- capture Wire.clockWindow
+  case Wire.readWindows of
+    highWindow : remainder | length remainder == 53 -> do
+      let (lowChunks, rest) = splitAt 26 remainder
+          (highChunks, lowWindows) = splitAt 26 rest
+      lowWindow <- case lowWindows of
+        [window] -> pure window
+        _ -> H.failH "RTB4 receipt plan moved its final header"
+      highHeader <- capture highWindow
+      lowRows <- B.concat <$> traverse capture lowChunks
+      highRows <- B.concat <$> traverse capture highChunks
+      lowHeader <- capture lowWindow
+      receipt <- either (H.failH . show) pure (Rtb4.decode build nonce highHeader lowRows highRows lowHeader)
+      pure (receipt, U.word32At live 0)
+    _ -> H.failH "RTB4 receipt plan moved its first header"
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
   ["rtb3-plan"] -> L.putStrLn (encode Rtb3.readPlanValue)
   ["rtb4-plan"] -> L.putStrLn (encode Rtb4.readPlanValue)
+  ["rtb4-guard-plan", staged, bootPath, sysPath] -> do
+    _ <- readGuardedRtb4Image staged bootPath sysPath
+    L.putStrLn (encode guardedRtb4Plan)
+  ["rtb4-guard", staged, bootPath, sysPath, directory] -> do
+    image <- readGuardedRtb4Image staged bootPath sysPath
+    (root, tick) <- decodeRtb4Read image directory
+    unless (Rtb4.stop root == Rtb4.CleanupIntent || Rtb4.stop root == Rtb4.CleanupReturned)
+      (H.failH "guarded RTB4 Root receipt did not reach cleanup")
+    samples <- traverse (\w -> rtb4Capture directory (Guard.windowAddress w) (Guard.windowLength w)) Guard.readWindows
+    guards <- either (H.failH . show) pure (Guard.samplesFromReads samples >>= Guard.decode)
+    L.putStrLn (encode (object ["receipt" .= Rtb4.receiptValue root, "guard_receipt" .= Guard.receiptValue guards, "usb_tick" .= tick]))
   ["task60-posted-publication", env, ids] -> do
     envelopes <- H.readRegular 216 env
     publications <- H.readRegular 36 ids
@@ -360,57 +465,10 @@ main = getArgs >>= \args -> case args of
         L.putStrLn (encode (object ["receipt" .= Rtb3.receiptValue result, "usb_tick" .= U.word32At live 0]))
       _ -> H.failH "RTB3 receipt plan moved its first header"
   ["rtb4", staged, bootPath, sysPath, captureDir] -> do
-    Rtb4Link (Rtb4Build build) (Rtb4Challenge nonce)
-      (ImageDigest expectedBoot) (ImageDigest expectedSys) (ImageDigest expectedBody) <-
-        H.readRegular 65536 staged >>= either H.failH pure . eitherDecodeStrict'
-    boot <- H.readRegular 0x2000000 bootPath
-    sys <- H.readRegular 4096 sysPath
-    unless (SHA.sha256Hex (SHA.sha256 boot) == expectedBoot
-      && SHA.sha256Hex (SHA.sha256 sys) == expectedSys
-      && SHA.sha256Hex (SHA.sha256 (B.take 0x7460 (B.drop 0x00aca420 boot))) == expectedBody)
-      (H.failH "RTB4 staged FFBOOT, FFSYS or body differs from its manifest")
-    let capture window = do
-          let address = Rtb4.windowAddress window
-              digits = showHex address ""
-              filename = "000-" ++ replicate (8 - length digits) '0' ++ digits ++ ".bin"
-              extent = Rtb4.windowLength window
-          bytes <- H.readRegular extent (captureDir </> filename)
-          unless (B.length bytes == extent) (H.failH ("RTB4 USB window differs at " ++ filename))
-          pure bytes
-        guards = [Rtb4.Window 0x40aca400 32 Rtb4.BankIdentity
-          , Rtb4.Window 0x00aca420 16 Rtb4.RootEntry
-          , Rtb4.Window 0x0072872c 120 Rtb4.StockMarker
-          , Rtb4.Window 0x0069cc18 52 Rtb4.StockCallback
-          , Rtb4.Window 0x006b5b40 8 Rtb4.ChargerLeaf
-          , Rtb4.Window 0x0064c5e0 8 Rtb4.FifoWriter]
-    mapM_ (\window -> do
-      bytes <- capture window
-      let address = Rtb4.windowAddress window .&. 0x3fffffff
-          expected = B.take (Rtb4.windowLength window) (B.drop (fromIntegral address) boot)
-      unless (bytes == expected) (H.failH ("RTB4 guard differs: " ++ show (Rtb4.windowRole window)))) guards
-    live <- capture (Rtb4.Window 0x400c0800 4 Rtb4.UsbClock)
-    unless (U.word32At boot 0x00aca400 == Layout.recordMagic
-      && U.word32At boot 0x00aca404 == Layout.imageBase
-      && U.word32At boot 0x00aca408 == 0x7480
-      && U.word32At boot 0x00aca410 == build
-      && U.word32At boot 0x00aca414 == 0x00ad1880
-      && U.word32At boot 0x00aca418 == 0x00ad1880
-      && B.take 16 (B.drop 0x00acffe0 boot) == nonce)
-      (H.failH "RTB4 staged bank identity or challenge differs")
-    case Rtb4.readWindows of
-      highWindow : remainder | length remainder == 53 -> do
-        let (lowChunks, rest) = splitAt 26 remainder
-            (highChunks, lowWindows) = splitAt 26 rest
-        lowWindow <- case lowWindows of
-          [window] -> pure window
-          _ -> H.failH "RTB4 receipt plan moved its final header"
-        highHeader <- capture highWindow
-        lowRows <- B.concat <$> traverse capture lowChunks
-        highRows <- B.concat <$> traverse capture highChunks
-        lowHeader <- capture lowWindow
-        result <- either (H.failH . show) pure (Rtb4.decode build nonce highHeader lowRows highRows lowHeader)
-        L.putStrLn (encode (object ["receipt" .= Rtb4.receiptValue result, "usb_tick" .= U.word32At live 0]))
-      _ -> H.failH "RTB4 receipt plan moved its first header"
+    link <- H.readRegular 65536 staged >>= either H.failH pure . eitherDecodeStrict'
+    image <- readRtb4Image link bootPath sysPath
+    (receipt, tick) <- decodeRtb4Read image captureDir
+    L.putStrLn (encode (object ["receipt" .= Rtb4.receiptValue receipt, "usb_tick" .= tick]))
   ["milestones", capture] -> do
     bytes <- H.readRegular 64 capture
     result <- either (H.failH . show) pure (decodeMilestones bytes)
@@ -426,4 +484,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | rtb3-plan | rtb3 STAGED_JSON READ_RAM_DIR | rtb4-plan | rtb4 STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | rtb3-plan | rtb3 STAGED_JSON READ_RAM_DIR | rtb4-plan | rtb4 STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | rtb4-guard-plan STAGED_JSON STAGED_FFBOOT STAGED_FFSYS | rtb4-guard STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"

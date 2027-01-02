@@ -5,11 +5,18 @@
 //! `[r0, r1, r2, r3, cpsr, caller sp, r12, lr]`; the caller's stack arguments start at caller sp + 8.
 //! Interrupts stay masked throughout, so one guard stack per core is never entered twice.
 
-use crate::{refuse_at, symbol_is, Frame, Memory, Sink, ENTRIES, GUARD_STACK_BYTES};
+use crate::{refuse_at, symbol_is, Frame, Memory, GUARD_STACK_BYTES};
+#[cfg(not(guard_rtb4))]
+use crate::{Sink, ENTRIES};
+
+#[cfg(guard_rtb4)]
+#[path = "rtb4_trace.rs"]
+mod rtb4_trace;
 
 /// Each core's guard stack: core 0 (CP14 c2,c0,0 reads 0x4003) the first, core 1 the second.
 #[no_mangle]
 #[used]
+#[cfg_attr(guard_rtb4, link_section = ".data.rtb4_guard_stacks")]
 static mut XM1_C1_GUARD_STACKS: [[u64; GUARD_STACK_BYTES / 8]; 2] = [[0; GUARD_STACK_BYTES / 8]; 2];
 
 macro_rules! trampolines {
@@ -237,6 +244,7 @@ impl Memory for Guest {
 
 /// One budgeted trace site per guard: owned counter 32 + `ENTRIES` index, every refusal counted,
 /// the first eight per core per boot in the rings (`xm1_trace::Budgeted`).
+#[cfg(not(guard_rtb4))]
 const BUDGETS: [xm1_trace::Budgeted; ENTRIES.len()] = {
     let mut budgets = [xm1_trace::Budgeted::new(0, 32); ENTRIES.len()];
     let mut index = 0;
@@ -247,12 +255,15 @@ const BUDGETS: [xm1_trace::Budgeted; ENTRIES.len()] = {
     budgets
 };
 
+#[cfg(not(guard_rtb4))]
 fn budget(site: u16) -> xm1_trace::Budgeted {
     BUDGETS.get(usize::from(site.wrapping_sub(ENTRIES[0].site))).copied().unwrap_or(BUDGETS[0])
 }
 
+#[cfg(not(guard_rtb4))]
 struct Trace;
 
+#[cfg(not(guard_rtb4))]
 impl Sink for Trace {
     fn persist_refused_from(&mut self, site: u16, return_address: u32, target: u32, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
         budget(site).persist_refused_from(0, return_address, target, op, record_kind, layer, offset, length);
@@ -285,6 +296,14 @@ pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i
         use xm1_trace_wire::display_progress::*;
         unsafe { core::ptr::write_volatile((ALIAS | (BASE + GUARD_LAST_RESIDUE)) as *mut u32, word(1)); }
     }
+    #[cfg(guard_rtb4)]
+    {
+        let mut trace = rtb4_trace::Trace::begin(index as usize, frame_words.args);
+        let status = refuse_at(index as usize, &frame_words, &mut Guest, &mut trace);
+        trace.finish(status);
+        status
+    }
+    #[cfg(not(guard_rtb4))]
     refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }
 

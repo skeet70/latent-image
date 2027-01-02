@@ -1900,6 +1900,14 @@ Scope: The source bytes agree across the earlier powered attached and detached F
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150 -->
 
+<!-- evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
+
+E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150: The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries 71 ordered endpoint reads. The Root decoder accepts 120 intents and 119 results ending at CleanupIntent. The separate guard receipt accepts 3 exact backup admissions on core 0; core 1 has generation 0. At detached Finish the model has 0 NAND mutation operations and 0 accepted SD writes, with both media unchanged.
+
+Scope: Exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0, guard binary ddfe254321df81620dbef774cb17935fccd423de7c08b13a7d1698e02c3188d2, and X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490. The three accepted call tuples are the Root backup clear and the two inherited boot status updates; the observed stock entries for all three follow the trampoline. The exact linked guard also passed 9 synthetic caller controls covering physical program and erase, DMA issuer refusal, exact and wrong-value backup calls, and saturation of the independent guard lanes.
+
+<!-- /evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
