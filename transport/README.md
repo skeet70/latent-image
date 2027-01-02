@@ -454,6 +454,17 @@ With a valid non-null allocation, the core acquires recursive lock `0x0072b164` 
 
 RAM-alloc, RAM-push, RAM-free and RAM-unload derive each journal cap from the payload's completed transfer path: stage-intent, native-outcome, reply-before-deadline-check and stage-complete lines, acquisition stages, a 65536-byte margin for notes, the stop record and one failing outcome. Aggregate deadlines include four transfers per allocation-hash read, eight per verified runtime chunk and 200 fixed-transfer slots. `press-key` derives its cap the same way from its transfer path: 108 transfers for a dial step, 120 for a two-event gesture and 144 for `shutter`.
 
+### Body B stock baseline and restoration
+
+`//transport:body-b-stock-archive` checks the pinned ordinary-stock precheck and restoration archives without linking the native USB provider. Use the Body B 20-window plan and its reference manifest from the session kit. The plan, manifest, receipt and archive arguments are absolute paths to private files or directories.
+
+```
+body-b-stock-archive check-body-b-stock-pre PLAN MANIFEST PRE_ARCHIVE
+body-b-stock-archive check-body-b-stock-restoration PLAN MANIFEST RECEIPT RECEIPT_SHA256 PRE_ARCHIVE POST_ARCHIVE
+```
+
+Save the precheck JSON and its SHA-256 when accepting the fresh baseline. Restoration regenerates that receipt from the original archive and compares the stock config, 18 whole RAM windows and the pinned words in the two remaining windows with the later archive. Each archive must contain a complete single-pass read transcript with matching payload files. The result binds bytes and archive order only; it does not attest physical attachment, a power cut or restoration outside the checked bytes.
+
 ## What stops a run
 
 Any unexpected reply layout, status, echo, length or product bytes; a short, partial or oversized transfer; a write returning bytes; a fixed 5000 ms per-transfer timeout, 33000 ms for the `commit-f7` trigger's D1 only; an expired aggregate deadline; a device-selection refusal; a journal durability failure; an existing or relative output directory stops the run. The aggregate budgets are 5000 ms times 15 for `identify`, 13 for `end-setting`, `8 + 4 * windows` for `read-config`, `8 + 16 + 8 * 515` for `read-log`, `8 + 16 + 8 * 130` for `probe-bootrom`, `8 + 16 + 8 * 27` for `probe-area2`, `8 + 16 + 8 * 7` for `probe-code`, `8 + 16 + 8 * 6` for `probe-ownership`, `8 + 16 + 4 * requests` for `probe-routes` (3 in phase 1, `1 + 2k` in phase 2), `8 + 16 + 4 * 7` for `probe-straps`, `8 + 16 + 4 * requests` for `dump-ram`, `8 + 4 * 31 + 4 * 1058 + 4 * 2 * 1024` for `read-media`, `8 + 4 * 197` for `arm-auto-act` after acquisition, with a separate 120 s acquisition bound in wait mode, `8 + 4 * 342` plus 33 s for the held trigger reply and 33 s of poll spacing for `commit-f7-enable` and `commit-f7-restore`, `8 + 4 * (2 + requests)` plus the pass pauses for `read-ram`, `8 + 16 + 2 * chunks` for `read-bulk` and `4 + 108`, `4 + 120` or `4 + 144` plus the hold for `press-key` (dial step, two-event gesture, `shutter`). These are provider/session budgets, not a process watchdog. Nothing is retried and no substitute command is sent. Completed captures stay on disk; a stopped `arm-auto-act` may have raw pre-arm replies only in the journal if it stopped before deferred file writes. Gate restore is attempted only after its write was attempted; protocol close uses only a known SID.

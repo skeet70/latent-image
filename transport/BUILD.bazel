@@ -234,6 +234,23 @@ haskell_binary(
     ],
 )
 
+haskell_binary(
+    name = "body-b-stock-archive",
+    srcs = ["BodyBStockArchiveMain.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":camera-core",
+        "//broker:core",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:transformers",
+        "//host:unix",
+    ],
+)
+
 cc_library(
     name = "big45-usb-events",
     srcs = ["big45_usb_events.c"],
