@@ -79,7 +79,7 @@ The RTB4 packet is separate from the held `big45-stock` command. Its host-only r
 
 The [freeze rule](../spec/07-governance-and-handoff.md#33-standing-rules) permits one diagnostic on the same authorized, attached lease while idle, before the normal read starts or after capture completes but before the owner seals it. A freeze while work is pending revokes the lease. After a failed read, detach, lost authority or when the cut is due, skip and record why. Never reconnect, wait for a pending reply to run the diagnostic, or delay the cut for the reader, archive, verifier or cleanup. A diagnostic or skipped freeze ends the packet. Its archive cannot qualify as a normal read.
 
-A successful normal archive does not admit the next stage. The packet also needs agreement with the corresponding offline verifier, software callback drain, supply cut and USB detach, and matching retirement or independent containment of the old attachment. Uncertain closure ends the packet without another attachment. The [attachment owner and physical bench](https://github.com/skeet70/latent-image/issues/240) remain release requirements.
+The offline authority runs the reader on the current grant and checks its capture against the corresponding verifier. Advancement also requires software callback drain, supply cut and USB detach, and matching retirement or independent containment of the old attachment. Uncertain closure ends the packet without another attachment. The physical owner must serialize revocation with submit and cut supply independently of the packet's logical stop. The [attachment owner and physical bench](https://github.com/skeet70/latent-image/issues/240) remain release requirements.
 
 ## Device selection
 

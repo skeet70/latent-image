@@ -1,14 +1,14 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4ReadStage
-  ( ReadStage(..), StagePlan, prepareStockPre, prepareGuardedRtb4, prepareStockPost
-  , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, TransferMillis(..), EndLease(..)
+  ( ReadStage(..), StagePlan, stagePlanIdentity, prepareStockPre, prepareGuardedRtb4, prepareStockPost
+  , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, abortUnusedLease, TransferMillis(..), EndLease(..)
   , IdleWindow(..), IdleDecision(..), FreezeSkip(..), StageStop(..), LeasedRead(..)
   , LeaseRefusal(..), ReadVerdict(..), StageVerdict(..), SoftwareDrain(..), LeaseEnd(..)
   , StageResult(..), StageArchives(..), runReadStage
   ) where
 
 import Control.Exception (Handler(..), IOException, catches, displayException, mask, onException)
-import Control.Monad (unless)
+import Control.Monad (unless, void)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word8)
 import qualified FujiAF.Broker as P
@@ -26,6 +26,9 @@ data ReadStage = StockPre | GuardedRtb4 !PrecheckDigest | StockPost !PrecheckDig
   deriving (Eq, Show)
 
 data StagePlan = StagePlan !ReadStage !RamWatch
+
+stagePlanIdentity :: StagePlan -> ReadStage
+stagePlanIdentity (StagePlan stage _) = stage
 
 data PlanIdentity = StockG1 | GuardedReceipt
 
@@ -91,6 +94,20 @@ issueStageLease stage descriptor control = do
   use <- newIORef Fresh
   pure (StageLease stage use descriptor control)
 
+spendLease :: IORef LeaseUse -> IO LeaseUse
+spendLease use = atomicModifyIORef' use (\previous -> (Spent, previous))
+
+drainLease :: LeaseControl -> EndLease -> IO LeaseEnd
+drainLease control reason = endLease control reason `catches`
+  [ Handler (\(_ :: IOException) -> pure (LeaseEnded SoftwareDrainUncertain))
+  , Handler (\(_ :: P.BrokerFailure) -> pure (LeaseEnded SoftwareDrainUncertain))
+  ]
+
+abortUnusedLease :: StageLease -> IO ()
+abortUnusedLease (StageLease _ use _ control) = mask $ \_ -> spendLease use >>= \case
+  Fresh -> void (drainLease control ReadAborted)
+  Spent -> pure ()
+
 supportedEndpoints :: ReadStage -> Descriptors -> Bool
 supportedEndpoints (GuardedRtb4 _) _ = True
 supportedEndpoints _ descriptor = stockEndpointPairSupported (inputEndpoint descriptor, outputEndpoint descriptor)
@@ -106,11 +123,8 @@ runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
     case grant of
       Left refusal -> pure (NotAdmitted refusal)
       Right (StageLease bound use descriptor control) -> do
-        let drain reason = endLease control reason `catches`
-              [ Handler (\(_ :: IOException) -> pure (LeaseEnded SoftwareDrainUncertain))
-              , Handler (\(_ :: P.BrokerFailure) -> pure (LeaseEnded SoftwareDrainUncertain))
-              ]
-        atomicModifyIORef' use (\previous -> (Spent, previous)) >>= \case
+        let drain = drainLease control
+        spendLease use >>= \case
           Spent -> pure (NotAdmitted LeaseAlreadyUsed)
           Fresh | stage /= bound -> RefusedLease LeaseStageMismatch <$> drain ReadAborted
                 | not (supportedEndpoints stage descriptor) -> RefusedLease UnsupportedStockEndpoints <$> drain ReadAborted

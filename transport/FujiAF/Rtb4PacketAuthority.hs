@@ -3,15 +3,16 @@
 module FujiAF.Rtb4PacketAuthority
   ( ReviewedPacket, reviewedPacket, CameraBody(..)
   , OriginalProvision, SpendBoundary(..), withOriginalProvision, PacketAuthority, startPacket
-  , StageGrant, grantedStage, grantedPacket, claimNextStage, completeStage, stopPacket
-  , AttachmentEpoch(..), EndedAttachment(..), Retirement(..), AcceptedArchive(..), StageEvidence(..)
+  , StageGrant, grantedStage, grantedPacket, stageStopRequested, claimNextStage, completeStage, stopPacket
+  , AttachmentEpoch(..), EndedAttachment(..), Retirement(..), AcceptedArchive(..), StageRoute(..), AdmittedStage(..)
   , AuthorityFailure(..), PacketProgress(..)
   ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
 import Control.Exception (Handler(..), IOException, bracket, catches, displayException, evaluate, finally, mask, onException, try)
-import Control.Monad (unless)
+import Control.Monad (unless, void)
 import Data.Bits ((.&.), (.|.))
+import Data.IORef (IORef, atomicWriteIORef, newIORef, readIORef)
 import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Foreign.C.Error (throwErrnoIfMinus1)
@@ -21,8 +22,10 @@ import qualified FujiAF.Broker as P
 import FujiAF.BodyBStockArchive (AcceptedStockPre, PrecheckDigest, acceptedPrecheckArchive, acceptedPrecheckDigest)
 import FujiAF.ReadRam (ReadArchiveId)
 import FujiAF.Rtb4ReadStage
-  ( LeaseEnd(..), ReadStage(..), ReadVerdict(..), SoftwareDrain(..), StageResult(..), StageVerdict(..) )
-import FujiAF.Transport (hexDigest, safeIdentifier)
+  ( LeaseEnd(..), LeaseRefusal, ReadStage(..), ReadVerdict(..), SoftwareDrain(..)
+  , StageArchives(..), StageLease, StageOwner(..), StagePlan, StageResult(..), StageVerdict(..)
+  , abortUnusedLease, runReadStage, stagePlanIdentity )
+import FujiAF.Transport (Clock, hexDigest, safeIdentifier)
 import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
 import System.Posix.IO (closeFd, fdWrite)
 import System.Posix.Types (Fd(..))
@@ -51,15 +54,15 @@ reviewedPacket body digest attempt
 data SpendBoundary = MarkerCreated | MarkerDurable deriving (Eq, Show)
 
 data OriginalProvision = OriginalProvision
-  !ReviewedPacket !(MVar (Maybe Fd)) !(SpendBoundary -> IO ()) !(StageGrant -> IO (Maybe StageEvidence))
+  !ReviewedPacket !(MVar (Maybe Fd)) !(SpendBoundary -> IO ()) !(StageGrant -> IO (Maybe StageRoute))
 
 takeSlot :: MVar (Maybe Fd) -> IO (Maybe Fd)
 takeSlot slot = modifyMVar slot (\held -> pure (Nothing, held))
 
 -- The supervisor supplies a protected slot and a nonrenewable original grant.
 withOriginalProvision :: ReviewedPacket -> Fd -> (SpendBoundary -> IO ())
-  -> (StageGrant -> IO (Maybe StageEvidence)) -> (OriginalProvision -> IO a) -> IO (Either AuthorityFailure a)
-withOriginalProvision packet (Fd fd) checkOriginal observe action = mask $ \restore -> do
+  -> (StageGrant -> IO (Maybe StageRoute)) -> (OriginalProvision -> IO a) -> IO (Either AuthorityFailure a)
+withOriginalProvision packet (Fd fd) checkOriginal route action = mask $ \restore -> do
   opened <- tryIO (Fd <$> throwErrnoIfMinus1 "pin RTB4 authority directory" (dupAt fd dupCloexec 0))
   case opened of
     Left _ -> pure (Left UnprotectedSlot)
@@ -68,7 +71,7 @@ withOriginalProvision packet (Fd fd) checkOriginal observe action = mask $ \rest
       case inspected of
         Right True -> do
           slot <- newMVar (Just pinned)
-          Right <$> restore (action (OriginalProvision packet slot checkOriginal observe))
+          Right <$> restore (action (OriginalProvision packet slot checkOriginal route))
             `finally` (takeSlot slot >>= mapM_ closeFd)
         _ -> closeFd pinned >> pure (Left UnprotectedSlot)
   where
@@ -77,13 +80,16 @@ withOriginalProvision packet (Fd fd) checkOriginal observe action = mask $ \rest
       owner <- getEffectiveUserID
       pure (isDirectory status && fileOwner status == owner && fileMode status .&. 0o077 == 0)
 
-data StageGrant = StageGrant !Unique !ReviewedPacket !ReadStage deriving (Eq)
+data StageGrant = StageGrant !Unique !ReviewedPacket !ReadStage !(IORef Bool) deriving (Eq)
 
 grantedStage :: StageGrant -> ReadStage
-grantedStage (StageGrant _ _ stage) = stage
+grantedStage (StageGrant _ _ stage _) = stage
 
 grantedPacket :: StageGrant -> ReviewedPacket
-grantedPacket (StageGrant _ packet _) = packet
+grantedPacket (StageGrant _ packet _ _) = packet
+
+stageStopRequested :: StageGrant -> IO Bool
+stageStopRequested (StageGrant _ _ _ stopped) = readIORef stopped
 
 newtype AttachmentEpoch = AttachmentEpoch Word64 deriving (Eq, Show)
 data Retirement = DisabledSlot !AttachmentEpoch | IsolatedDomain !AttachmentEpoch
@@ -95,8 +101,12 @@ data AcceptedArchive
   | AcceptedGuarded !PrecheckDigest !ReadArchiveId
   | AcceptedRestoration !PrecheckDigest !ReadArchiveId
 
--- Supplied by the trusted archive verifier and attachment owner, not by the operation client.
-data StageEvidence = StageEvidence !StageGrant !AttachmentEpoch !StageResult !AcceptedArchive !(Maybe EndedAttachment)
+-- Acquisition and submit must serialize with the owner's independent revocation gate.
+data StageRoute = StageRoute !StagePlan !Clock !StageArchives
+  !(StageGrant -> IO (Either LeaseRefusal AdmittedStage)) !(FilePath -> IO (Maybe AcceptedArchive))
+
+-- The owner observes cut and closure independently of the reader.
+data AdmittedStage = AdmittedStage !AttachmentEpoch !StageLease !(IO (Maybe EndedAttachment))
 
 data PacketState
   = Ready !ReadStage ![AttachmentEpoch]
@@ -105,12 +115,13 @@ data PacketState
   | Complete
   | Stopped
 
-data PacketAuthority = PacketAuthority !ReviewedPacket !(MVar PacketState) !(StageGrant -> IO (Maybe StageEvidence))
+data PacketAuthority = PacketAuthority !ReviewedPacket !(MVar PacketState) !(StageGrant -> IO (Maybe StageRoute))
 
 data AuthorityFailure
   = InvalidPacketBinding | UnprotectedSlot | OriginalGrantConsumed | SpendUncertain !String
-  | StageUnavailable | WrongStageGrant | NoStageEvidence | EvidenceUnavailable !String
-  | UnhealthyStage | WrongAcceptedArchive | MissingAttachmentEnd | WrongOrReusedAttachment
+  | StageUnavailable | WrongStageGrant | NoStageRoute | EvidenceUnavailable !String
+  | AttachmentNotAdmitted !LeaseRefusal | UnhealthyStage | WrongAcceptedArchive
+  | MissingAttachmentEnd | WrongOrReusedAttachment
   deriving (Eq, Show)
 
 data PacketProgress = NextStageReady | PacketComplete deriving (Eq, Show)
@@ -126,7 +137,7 @@ tryAuthorityIO io = (Right <$> io) `catches`
   ]
 
 startPacket :: OriginalProvision -> IO (Either AuthorityFailure PacketAuthority)
-startPacket (OriginalProvision packet slot checkOriginal observe) = mask $ \restore -> do
+startPacket (OriginalProvision packet slot checkOriginal route) = mask $ \restore -> do
   takeSlot slot >>= \case
     Nothing -> pure (Left OriginalGrantConsumed)
     Just pinned -> do
@@ -135,7 +146,7 @@ startPacket (OriginalProvision packet slot checkOriginal observe) = mask $ \rest
         Left failure -> pure (Left (SpendUncertain failure))
         Right () -> do
           state <- newMVar (Ready StockPre [])
-          pure (Right (PacketAuthority packet state observe))
+          pure (Right (PacketAuthority packet state route))
   where
     spend parent@(Fd dir) = withCString "spent" $ \name -> do
       let flags = cloexec .|. create .|. exclusive .|. noFollow .|. writeOnly
@@ -155,56 +166,94 @@ claimNextStage :: PacketAuthority -> IO (Either AuthorityFailure StageGrant)
 claimNextStage (PacketAuthority packet state _) = modifyMVar state $ \case
   Ready stage epochs -> do
     ident <- newUnique
-    let grant = StageGrant ident packet stage
+    stopped <- newIORef False
+    let grant = StageGrant ident packet stage stopped
     pure (Granted grant epochs, Right grant)
   other -> pure (other, Left StageUnavailable)
 
 stopPacket :: PacketAuthority -> IO ()
-stopPacket (PacketAuthority _ state _) = modifyMVar_ state (const (pure Stopped))
+stopPacket (PacketAuthority _ state _) = modifyMVar_ state stopState
+
+stopState :: PacketState -> IO PacketState
+stopState current = do
+  case current of
+    Granted (StageGrant _ _ _ stopped) _ -> atomicWriteIORef stopped True
+    Checking (StageGrant _ _ _ stopped) _ -> atomicWriteIORef stopped True
+    _ -> pure ()
+  pure Stopped
 
 completeStage :: PacketAuthority -> StageGrant -> IO (Either AuthorityFailure PacketProgress)
-completeStage authority@(PacketAuthority _ state observe) grant = mask $ \restore -> do
+completeStage authority@(PacketAuthority _ state route) grant = mask $ \restore -> do
   claimed <- modifyMVar state $ \case
     Granted original epochs | original == grant -> pure (Checking original epochs, Just epochs)
     Complete -> pure (Complete, Nothing)
-    _ -> pure (Stopped, Nothing)
+    other -> (, Nothing) <$> stopState other
   case claimed of
     Nothing -> pure (Left WrongStageGrant)
     Just epochs -> do
       decision <- restore (validate epochs) `onException` stopPacket authority
       modifyMVar state $ \case
-        Checking original _ | original == grant -> case decision of
-          RejectStage failure -> pure (Stopped, Left failure)
+        current@(Checking original _) | original == grant -> case decision of
+          RejectStage failure -> (, Left failure) <$> stopState current
           AcceptStage next progress -> pure (next, Right progress)
         other -> pure (other, Left StageUnavailable)
   where
     validate epochs = do
-      observed <- tryAuthorityIO (observe grant)
+      observed <- tryAuthorityIO $ do
+        stopped <- stageStopRequested grant
+        if stopped then pure (Left StageUnavailable) else route grant >>= \case
+          Nothing -> pure (Left NoStageRoute)
+          Just supplied -> executeStage grant epochs supplied
       evaluate $ case observed of
         Left failure -> RejectStage (EvidenceUnavailable failure)
-        Right Nothing -> RejectStage NoStageEvidence
-        Right (Just evidence) -> case nextStage grant epochs evidence of
-          Left failure -> RejectStage failure
-          Right (next, progress) -> AcceptStage next progress
+        Right (Left failure) -> RejectStage failure
+        Right (Right (next, progress)) -> AcceptStage next progress
 
-nextStage :: StageGrant -> [AttachmentEpoch] -> StageEvidence
-  -> Either AuthorityFailure (PacketState, PacketProgress)
-nextStage grant epochs (StageEvidence witnessed attached result archive ended) = do
-  unless (witnessed == grant) (Left WrongStageGrant)
+executeStage :: StageGrant -> [AttachmentEpoch] -> StageRoute -> IO (Either AuthorityFailure (PacketState, PacketProgress))
+executeStage grant epochs (StageRoute plan clock archives acquire verify)
+  | stagePlanIdentity plan /= grantedStage grant = pure (Left WrongStageGrant)
+  | otherwise = do
+      capture <- mask $ \restore -> do
+        stopped <- stageStopRequested grant
+        if stopped then pure (Left StageUnavailable) else acquire grant >>= \case
+          Left refusal -> pure (Left (AttachmentNotAdmitted refusal))
+          Right (AdmittedStage attached lease close) -> do
+            let run = do
+                  revoked <- stageStopRequested grant
+                  if revoked || attached `elem` epochs
+                    then abortUnusedLease lease >> pure (Left (if revoked then StageUnavailable else WrongOrReusedAttachment))
+                    else Right <$> runReadStage (StageOwner (\_ -> pure (Right lease))) plan clock archives
+            result <- restore run `onException` (abortUnusedLease lease `finally` void close)
+            ended <- close
+            pure (fmap (\value -> (attached, value, ended)) result)
+      case capture >>= checkCapture (grantedStage grant) of
+        Left failure -> pure (Left failure)
+        Right (attached, captured) -> do
+          stopped <- stageStopRequested grant
+          if stopped then pure (Left StageUnavailable) else do
+            accepted <- verify (normalArchive archives)
+            pure (nextStage (grantedStage grant) (attached : epochs) captured accepted)
+
+checkCapture :: ReadStage -> (AttachmentEpoch, StageResult, Maybe EndedAttachment)
+  -> Either AuthorityFailure (AttachmentEpoch, ReadArchiveId)
+checkCapture current (attached, result, ended) = do
   closure <- maybe (Left MissingAttachmentEnd) Right ended
   case closure of
     CutAndDetached detached retirement -> do
       let proofEpoch = case retirement of DisabledSlot retired -> retired; IsolatedDomain isolated -> isolated
-      unless (attached == detached && attached == proofEpoch && attached `notElem` epochs) (Left WrongOrReusedAttachment)
-  let current = grantedStage grant
-      expectedCount = case current of GuardedRtb4 _ -> 71; _ -> 20
-  captured <- case result of
+      unless (attached == detached && attached == proofEpoch) (Left WrongOrReusedAttachment)
+  let expectedCount = case current of GuardedRtb4 _ -> 71; _ -> 20
+  case result of
     StageFinished stage (NormalVerdict (ArchiveCaptured count identity)) (LeaseEnded SoftwareDrained)
-      | stage == current && count == expectedCount -> Right identity
+      | stage == current && count == expectedCount -> Right (attached, identity)
     _ -> Left UnhealthyStage
-  let proceed stage = Right (Ready stage (attached : epochs), NextStageReady)
-  case (current, archive) of
-    (StockPre, AcceptedPre pre) | acceptedPrecheckArchive pre == captured -> proceed (GuardedRtb4 (acceptedPrecheckDigest pre))
-    (GuardedRtb4 pre, AcceptedGuarded checked identity) | checked == pre && identity == captured -> proceed (StockPost pre)
-    (StockPost pre, AcceptedRestoration checked identity) | checked == pre && identity == captured -> Right (Complete, PacketComplete)
-    _ -> Left WrongAcceptedArchive
+
+nextStage :: ReadStage -> [AttachmentEpoch] -> ReadArchiveId -> Maybe AcceptedArchive
+  -> Either AuthorityFailure (PacketState, PacketProgress)
+nextStage current epochs captured archive = case (current, archive) of
+  (StockPre, Just (AcceptedPre pre)) | acceptedPrecheckArchive pre == captured -> proceed (GuardedRtb4 (acceptedPrecheckDigest pre))
+  (GuardedRtb4 pre, Just (AcceptedGuarded checked identity)) | checked == pre && identity == captured -> proceed (StockPost pre)
+  (StockPost pre, Just (AcceptedRestoration checked identity)) | checked == pre && identity == captured -> Right (Complete, PacketComplete)
+  _ -> Left WrongAcceptedArchive
+  where
+    proceed stage = Right (Ready stage epochs, NextStageReady)

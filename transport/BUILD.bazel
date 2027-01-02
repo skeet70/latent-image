@@ -304,6 +304,7 @@ haskell_test(
         ":camera-core",
         ":rtb4-packet-authority",
         ":rtb4-stage-reader",
+        "//broker:core",
         "//host:base",
         "//host:bytestring",
         "//host:directory",

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.BodyBStockArchive
   ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, acceptedPrecheckArchive, precheckDigest
-  , acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
+  , acceptStockCapture, acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
   ) where
 
 import Control.Monad (forM, forM_, unless)
@@ -364,6 +364,13 @@ checkPre plan manifest path = do
   reference <- loadStockReference plan manifest
   (archive, readings) <- checkedStock reference path
   BL.putStr (precheckReceipt archive readings)
+
+acceptStockCapture :: FilePath -> FilePath -> FilePath -> IO AcceptedStockPre
+acceptStockCapture plan manifest path = do
+  reference <- loadStockReference plan manifest
+  (archive, readings) <- checkedStock reference path
+  let digest = PrecheckDigest (sha256 (BL.toStrict (precheckReceipt archive readings)))
+  pure (AcceptedStockPre digest archive readings)
 
 acceptedStockPre :: FilePath -> FilePath -> FilePath -> PrecheckDigest -> FilePath -> IO AcceptedStockPre
 acceptedStockPre plan manifest receipt digest path =

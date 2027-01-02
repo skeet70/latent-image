@@ -1,15 +1,20 @@
 {-# LANGUAGE LambdaCase #-}
 module Main (main) where
 
-import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (bracket, throwIO)
+import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar, throwTo)
+import Control.Exception (AsyncException(ThreadKilled), bracket, fromException, throwIO)
 import Control.Monad ((>=>), forM_, unless, void, when)
 import Data.Either (lefts, rights)
-import qualified Data.ByteString.Char8 as B
-import FujiAF.BodyBStockArchive (AcceptedStockPre, acceptedPrecheckArchive, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
-import FujiAF.ReadRam (readArchiveIdentity)
+import qualified Data.ByteString as B
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Word (Word8)
+import FujiAF.BodyBStockArchive (acceptStockCapture, acceptedPrecheckArchive, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
+import qualified FujiAF.Broker as P
+import FujiAF.ReadRam (ReadArchiveId, ramCaptureName, readArchiveIdentity)
 import qualified FujiAF.Rtb4PacketAuthority as A
 import qualified FujiAF.Rtb4ReadStage as R
+import FujiAF.StoredGate (openReplyTail)
+import FujiAF.Transport (Clock(..), Descriptors(..))
 import System.Directory (doesPathExist, getTemporaryDirectory, removeDirectoryRecursive, renameFile)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -42,7 +47,7 @@ openSlot path = openFd path ReadOnly defaultFileFlags {directory=True,cloexec=Tr
 slot :: FilePath -> (Fd -> IO a) -> IO a
 slot path = bracket (D.createDirectory path 0o700 >> openSlot path) closeFd
 
-withPacket :: A.ReviewedPacket -> Fd -> (A.StageGrant -> IO (Maybe A.StageEvidence))
+withPacket :: A.ReviewedPacket -> Fd -> (A.StageGrant -> IO (Maybe A.StageRoute))
   -> (A.PacketAuthority -> IO a) -> IO a
 withPacket reviewed fd observe work = right =<< A.withOriginalProvision reviewed fd (const (pure ())) observe
   (\initial -> A.startPacket initial >>= right >>= work)
@@ -101,77 +106,209 @@ spendControls root = do
     check "spend stays on the original directory object" =<< doesPathExist (intended </> "spent")
     check "reused descriptor cannot redirect the spend" . not =<< doesPathExist (replacement </> "spent")
 
-healthy :: AcceptedStockPre -> A.StageGrant -> A.AttachmentEpoch -> A.StageEvidence
-healthy pre grant epoch = A.StageEvidence grant epoch result archive
-  (Just (A.CutAndDetached epoch (A.DisabledSlot epoch)))
-  where
-    stage = A.grantedStage grant
-    fixtureIdentity = readArchiveIdentity (B.pack (show stage)) B.empty
-    (count, identity, archive) = case stage of
-      R.StockPre -> (20, acceptedPrecheckArchive pre, A.AcceptedPre pre)
-      R.GuardedRtb4 digest -> (71, fixtureIdentity, A.AcceptedGuarded digest fixtureIdentity)
-      R.StockPost digest -> (20, fixtureIdentity, A.AcceptedRestoration digest fixtureIdentity)
-    result = R.StageFinished stage (R.NormalVerdict (R.ArchiveCaptured count identity)) (R.LeaseEnded R.SoftwareDrained)
+fixtureClock :: IO Clock
+fixtureClock = do
+  tick <- newIORef 1000000000
+  pure (TimedClock (atomicModifyIORef' tick (\now -> (now + 1000000, now))) (const (pure ())))
 
-stageControls :: FilePath -> AcceptedStockPre -> IO ()
-stageControls root pre = do
+descriptor :: Descriptors
+descriptor = Descriptors 1 0 0 255 0 0 0x81 2 512 512 0 1 []
+
+fixtureLease :: FilePath -> R.ReadStage -> (R.IdleWindow -> IO R.IdleDecision)
+  -> (R.EndLease -> IO R.LeaseEnd) -> IO R.StageLease
+fixtureLease stock stage claim end = do
+  reply <- newIORef []
+  let word :: [Word8] -> Int
+      word bytes = sum [fromIntegral b * 256^i | (i,b) <- zip [0::Int .. 3] bytes]
+      le32 :: Int -> [Word8]
+      le32 n = [fromIntegral ((n `div` 256^i) `mod` 256) | i <- [0::Int .. 3]]
+      set bytes len = writeIORef reply bytes >> pure (len, [])
+      stockBytes address = B.unpack <$> B.readFile (stock </> "ram" </> (ramCaptureName 0 address ++ ".bin"))
+      request frame
+        | frame == P.identityPacket = pure ([0,0,0x15,0] ++ replicate 12 0 ++ [88,0,45,0,77,0,49,0] ++ replicate 104 0)
+        | take 4 frame == [2,0,0x1a,0] = do
+            config <- B.unpack <$> B.readFile (stock </> "config-000000.bin")
+            pure (concatMap le32 [0x1a0002,0,0,0,2,1,0,0,256] ++ config)
+        | take 4 frame == [1,0,0x20,0] = do
+            let address = word (take 4 (drop 28 frame))
+                size = word (drop 32 frame)
+            bytes <- case stage of
+              R.GuardedRtb4 _ -> pure (replicate size 0)
+              _ -> stockBytes address
+            pure (concatMap le32 [0x200001,0,0,0,2,0,0,address,size] ++ bytes)
+        | otherwise = fail "unexpected read frame"
+      transfer _ requestTransfer _ = case requestTransfer of
+        P.ControlWrite 0x43 0 0 0 bytes -> case bytes of
+          0xc0:_ -> set ([0x61,0x2b] ++ openReplyTail) (length bytes)
+          0xc4:_ -> set [0x61,0x2b] (length bytes)
+          _ -> pure (length bytes, [])
+        P.BulkOut _ frame -> request frame >>= \bytes -> set bytes (length frame)
+        P.BulkIn _ count -> do
+          bytes <- readIORef reply
+          check "read fixture reply size matches request" (length bytes == count)
+          pure (count, bytes)
+        _ -> fail "unexpected transfer in read fixture"
+  R.issueStageLease stage descriptor (R.LeaseControl claim transfer end)
+
+completeNormally :: R.IdleWindow -> IO R.IdleDecision
+completeNormally R.BeforeNormal = pure R.BeginNormal
+completeNormally R.AfterNormal = pure R.CompleteNormal
+
+archiveId :: FilePath -> IO ReadArchiveId
+archiveId dir = readArchiveIdentity <$> B.readFile (dir </> "journal.v1") <*> B.readFile (dir </> "outgoing.v1")
+
+stageControls :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> String -> FilePath -> IO ()
+stageControls root stockPlan manifest receipt stockPath hash guardedPlan = do
   reviewed <- packet "full-order"
-  let epoch n = A.AttachmentEpoch n
-      digest = acceptedPrecheckDigest pre
-      observe grant = pure . Just $ healthy pre grant $ case A.grantedStage grant of
-        R.StockPre -> epoch 11
-        R.GuardedRtb4 _ -> epoch 12
-        R.StockPost _ -> epoch 13
-      with name observation action = slot (root </> name) $ \fd -> withPacket reviewed fd observation action
+  digest <- right (precheckDigest hash)
+  prior <- acceptedStockPre stockPlan manifest receipt digest stockPath
+  stock <- R.prepareStockPre stockPlan
+  wrongRole <- R.prepareStockPost prior stockPlan
+  let epoch = A.AttachmentEpoch
+      ended attached = pure (Just (A.CutAndDetached attached (A.DisabledSlot attached)))
+      drained = const (pure (R.LeaseEnded R.SoftwareDrained))
+      with name resolve action = slot (root </> name) $ \fd -> withPacket reviewed fd resolve action
       denied owner = A.claimNextStage owner >>= check "terminal authority grants nothing" . failed A.StageUnavailable
-  with "order" observe $ \owner -> do
-    forM_ [(R.StockPre, A.NextStageReady), (R.GuardedRtb4 digest, A.NextStageReady), (R.StockPost digest, A.PacketComplete)] $ \(stage, expected) -> do
-      grant <- A.claimNextStage owner >>= right
-      check "the stage and this attempt's precheck are bound" (A.grantedStage grant == stage)
-      observed <- A.completeStage owner grant >>= right
-      check "valid archive and separate safe attachment end advance exactly once" (observed == expected)
-    denied owner
+      archive name stage = let path = root </> (name ++ "-" ++ stage) in R.StageArchives path (path ++ "-freeze")
+      accept = fmap (Just . A.AcceptedPre) . acceptStockCapture stockPlan manifest
+      route name plan acquire verify = do
+        clock <- fixtureClock
+        pure (Just (A.StageRoute plan clock (archive name (show (R.stagePlanIdentity plan))) acquire verify))
+      admit attached claim end closure grant = do
+        lease <- fixtureLease stockPath (A.grantedStage grant) claim end
+        pure (Right (A.AdmittedStage attached lease closure))
+      normal attached = admit attached completeNormally drained (ended attached)
 
-  let withoutEnd grant = case healthy pre grant (epoch 11) of
-        A.StageEvidence g e r proof _ -> pure (Just (A.StageEvidence g e r proof Nothing))
-      uncertainDrain grant = case healthy pre grant (epoch 11) of
-        A.StageEvidence g e _ proof closure -> pure (Just (A.StageEvidence g e
-          (R.StageFinished R.StockPre (R.NormalVerdict (R.ArchiveCaptured 20 (acceptedPrecheckArchive pre)))
-            (R.LeaseEnded R.SoftwareDrainUncertain)) proof closure))
-      freeze grant = case healthy pre grant (epoch 11) of
-        A.StageEvidence g e _ proof closure -> pure (Just (A.StageEvidence g e
-          (R.StageFinished R.StockPre (R.FreezeVerdict (R.ArchiveCaptured 20 (acceptedPrecheckArchive pre)))
-            (R.LeaseEnded R.SoftwareDrained)) proof closure))
-      differentArchive grant = case healthy pre grant (epoch 11) of
-        A.StageEvidence g e _ proof closure -> pure (Just (A.StageEvidence g e
-          (R.StageFinished R.StockPre (R.NormalVerdict (R.ArchiveCaptured 20 (readArchiveIdentity B.empty B.empty)))
-            (R.LeaseEnded R.SoftwareDrained)) proof closure))
-  forM_ [("no-closure", withoutEnd, A.MissingAttachmentEnd), ("uncertain-drain", uncertainDrain, A.UnhealthyStage),
-         ("diagnostic", freeze, A.UnhealthyStage), ("wrong-archive", differentArchive, A.WrongAcceptedArchive)] $ \(label, observation, wanted) -> with label observation $ \owner -> do
-    grant <- A.claimNextStage owner >>= right
-    A.completeStage owner grant >>= check label . failed wanted
-    denied owner
-
-  alien <- packet "wrong-attempt"
-  slot (root </> "alien") $ \fd -> withPacket alien fd observe $ \different -> do
-    original <- A.claimNextStage different >>= right
-    with "crossed-attempt" (\_ -> observe original) $ \owner -> do
-      grant <- A.claimNextStage owner >>= right
-      A.completeStage owner grant >>= check "valid closure from another attempt cannot advance" . failed A.WrongStageGrant
+  captured <- newIORef Nothing
+  forM_ [("sequence", False), ("reused-epoch", True)] $ \(name, reuse) -> do
+    let preArchive path = do
+          pre <- acceptStockCapture stockPlan manifest path
+          writeIORef captured (Just pre)
+          pure (Just (A.AcceptedPre pre))
+        getCaptured = readIORef captured >>= maybe (fail "guarded stage before current stock capture") pure
+        next grant = case A.grantedStage grant of
+          R.StockPre -> route name stock (normal (epoch 11)) preArchive
+          R.GuardedRtb4 preDigest -> do
+            pre <- getCaptured
+            check "only the newly captured precheck can bind the guarded stage" (preDigest == acceptedPrecheckDigest pre && preDigest /= digest)
+            guarded <- R.prepareGuardedRtb4 pre guardedPlan
+            route name guarded (normal (epoch (if reuse then 11 else 12))) (fmap (Just . A.AcceptedGuarded preDigest) . archiveId)
+          R.StockPost preDigest -> do
+            pre <- getCaptured
+            check "the same precheck binds restoration" (preDigest == acceptedPrecheckDigest pre)
+            post <- R.prepareStockPost pre stockPlan
+            route name post (normal (epoch 13)) $ \path -> do
+              restored <- acceptStockCapture stockPlan manifest path
+              pure (Just (A.AcceptedRestoration preDigest (acceptedPrecheckArchive restored)))
+    with name next $ \owner -> do
+      first <- A.claimNextStage owner >>= right
+      check "fresh packet starts at ordinary stock" (A.grantedStage first == R.StockPre)
+      A.completeStage owner first >>= check "actual baseline capture admits the guarded stage" . (== Right A.NextStageReady)
+      second <- A.claimNextStage owner >>= right
+      if reuse
+        then do
+          A.completeStage owner second >>= check "the prior epoch cannot be used for a new stage" . failed A.WrongOrReusedAttachment
+          let path = normalArchiveOf (archive name (show (A.grantedStage second)))
+          check "reused epoch produced no capture" . not =<< doesPathExist path
+        else do
+          A.completeStage owner second >>= check "guarded capture admits restoration" . (== Right A.NextStageReady)
+          third <- A.claimNextStage owner >>= right
+          A.completeStage owner third >>= check "restoration completes the three-stage packet" . (== Right A.PacketComplete)
       denied owner
 
-  with "reused-epoch" (\grant -> pure (Just (healthy pre grant (epoch 11)))) $ \owner -> do
-    first <- A.claimNextStage owner >>= right
-    _ <- A.completeStage owner first >>= right
-    second <- A.claimNextStage owner >>= right
-    A.completeStage owner second >>= check "an attachment epoch cannot reappear in a later stage" . failed A.WrongOrReusedAttachment
+  let failVerification _ = fail "terminal result must not reach verification"
+      diagnostic R.BeforeNormal = pure R.BeginFreeze
+      diagnostic R.AfterNormal = fail "diagnostic followed a normal capture"
+      refused =
+        [ ("no-closure", stock, admit (epoch 11) completeNormally drained (pure Nothing), failVerification, A.MissingAttachmentEnd)
+        , ("uncertain-drain", stock, admit (epoch 11) completeNormally
+              (const (pure (R.LeaseEnded R.SoftwareDrainUncertain))) (ended (epoch 11)), failVerification, A.UnhealthyStage)
+        , ("diagnostic", stock, admit (epoch 11) diagnostic drained (ended (epoch 11)), failVerification, A.UnhealthyStage)
+        , ("stale-pair", stock, normal (epoch 11), const (pure (Just (A.AcceptedPre prior))), A.WrongAcceptedArchive)
+        , ("wrong-plan", wrongRole, const (fail "wrong stage plan cannot acquire"), failVerification, A.WrongStageGrant)
+        ]
+  forM_ refused $ \(name, plan, acquire, verify, failure) -> with name (const (route name plan acquire verify)) $ \owner -> do
+    grant <- A.claimNextStage owner >>= right
+    A.completeStage owner grant >>= check name . failed failure
     denied owner
 
-  forM_ [("revocation-during-observation", id), ("revocation-during-validation", unsafeInterleaveIO)] $ \(label, defer) -> do
+  slot (root </> "alien") $ \fd -> withPacket reviewed fd (\_ -> fail "alien grant cannot resolve a route") $ \another -> do
+    alien <- A.claimNextStage another >>= right
+    with "crossed-attempt" (\_ -> fail "alien grant cannot resolve a route") $ \owner -> do
+      _ <- A.claimNextStage owner >>= right
+      A.completeStage owner alien >>= check "a grant from another attempt cannot acquire" . failed A.WrongStageGrant
+      denied owner
+
+  forM_ [False, True] $ \duringAcquire -> do
     entered <- newEmptyMVar
     deliver <- newEmptyMVar
-    let receive grant = Just <$> defer (putMVar entered () >> takeMVar deliver >> pure (healthy pre grant (epoch 11)))
-    with label receive $ \owner -> do
+    aborts <- newIORef []
+    closures <- newIORef (0 :: Int)
+    acquisitions <- newIORef (0 :: Int)
+    idleClaims <- newIORef (0 :: Int)
+    submissions <- newIORef (0 :: Int)
+    let name = if duringAcquire then "stop-acquire" else "stop-route"
+        pause = putMVar entered () >> takeMVar deliver
+        path = normalArchiveOf (archive name (show R.StockPre))
+        acquire grant = do
+          modifyIORef' acquisitions (+ 1)
+          when duringAcquire pause
+          check "the acquiring owner sees the logical stop" =<< A.stageStopRequested grant
+          lease <- R.issueStageLease (A.grantedStage grant) descriptor $ R.LeaseControl
+            (\_ -> modifyIORef' idleClaims (+ 1) >> pure R.BeginNormal)
+            (\_ _ _ -> modifyIORef' submissions (+ 1) >> pure (0, []))
+            (\end -> modifyIORef' aborts (end :) >> drained end)
+          pure (Right (A.AdmittedStage (epoch 11) lease (modifyIORef' closures (+ 1) >> ended (epoch 11))))
+        resolve _ = do
+          unless duringAcquire pause
+          route name stock acquire failVerification
+    with name resolve $ \owner -> do
+      grant <- A.claimNextStage owner >>= right
+      completion <- newEmptyMVar
+      _ <- forkFinally (A.completeStage owner grant) (putMVar completion)
+      takeMVar entered
+      stopped <- timeout 2000000 (A.stopPacket owner)
+      putMVar deliver ()
+      check "stop does not wait for acquisition or route resolution" (stopped == Just ())
+      observed <- takeMVar completion >>= either throwIO pure
+      check "late acquisition cannot advance" (failed A.StageUnavailable observed)
+      check "stopped stage never captured" . not =<< doesPathExist path
+      check "a late route never invokes acquisition" . (== (if duringAcquire then 1 else 0)) =<< readIORef acquisitions
+      check "a late lease never claims idle" . (== 0) =<< readIORef idleClaims
+      check "a late lease sends nothing" . (== 0) =<< readIORef submissions
+      check "a returned late lease was aborted once" . (== (if duringAcquire then [R.ReadAborted] else [])) =<< readIORef aborts
+      check "a returned late lease was closed once" . (== (if duringAcquire then 1 else 0)) =<< readIORef closures
+      denied owner
+
+  enteredIdle <- newEmptyMVar
+  blocked <- newEmptyMVar
+  releases <- newIORef []
+  closures <- newIORef (0 :: Int)
+  submits <- newIORef (0 :: Int)
+  let interrupted grant = do
+        lease <- R.issueStageLease (A.grantedStage grant) descriptor $ R.LeaseControl
+          (\_ -> putMVar enteredIdle () >> takeMVar blocked)
+          (\_ _ _ -> modifyIORef' submits (+ 1) >> pure (0, []))
+          (\end -> modifyIORef' releases (end :) >> drained end)
+        pure (Right (A.AdmittedStage (epoch 11) lease (modifyIORef' closures (+ 1) >> ended (epoch 11))))
+  with "interrupted" (const (route "interrupted" stock interrupted failVerification)) $ \owner -> do
+    grant <- A.claimNextStage owner >>= right
+    completion <- newEmptyMVar
+    executing <- forkFinally (A.completeStage owner grant) (putMVar completion)
+    takeMVar enteredIdle
+    throwTo executing ThreadKilled
+    observed <- takeMVar completion
+    check "interrupt propagates after closure" (either ((== Just ThreadKilled) . fromException) (const False) observed)
+    check "interrupt aborts the lease once" . (== [R.ReadAborted]) =<< readIORef releases
+    check "interrupt closes the attachment once" . (== 1) =<< readIORef closures
+    check "interrupt at first idle sends nothing" . (== 0) =<< readIORef submits
+    denied owner
+
+  forM_ [("stop-observe", id), ("stop-validate", unsafeInterleaveIO)] $ \(name, defer) -> do
+    entered <- newEmptyMVar
+    deliver <- newEmptyMVar
+    let verify path = defer (putMVar entered () >> takeMVar deliver >> accept path)
+    with name (const (route name stock (normal (epoch 11)) verify)) $ \owner -> do
       grant <- A.claimNextStage owner >>= right
       completion <- newEmptyMVar
       _ <- forkFinally (A.completeStage owner grant) (putMVar completion)
@@ -180,8 +317,10 @@ stageControls root pre = do
       putMVar deliver ()
       check "stop does not wait for evidence or its validation" (stopped == Just ())
       observed <- takeMVar completion >>= either throwIO pure
-      check "a late valid receipt cannot undo a stop" (failed A.StageUnavailable observed)
+      check "a late valid archive cannot undo a stop" (failed A.StageUnavailable observed)
       denied owner
+  where
+    normalArchiveOf (R.StageArchives path _) = path
 
 main :: IO ()
 main = do
@@ -190,9 +329,7 @@ main = do
     spendControls root
     getArgs >>= \case
       [] -> pure ()
-      ["--stock-precheck", plan, manifest, receipt, digest, path] -> do
-        checkedDigest <- right (precheckDigest digest)
-        pre <- acceptedStockPre plan manifest receipt checkedDigest path
-        stageControls root pre
-      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE"
+      ["--stock-precheck", plan, manifest, receipt, digest, path, guarded] ->
+        stageControls root plan manifest receipt path digest guarded
+      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN"
   putStrLn "RTB4 packet authority checks passed"
