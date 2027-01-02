@@ -3801,8 +3801,26 @@ stageColdMachines image4Path plainPath unitPath elfPath bootPath sysPath twinPat
   unit <- H.readRegular 0x100000 unitPath >>= checked . Overlay.parseUnit
   input <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf input)
-  placed <- checked (InPlace.playbackPlaced plain unit elf)
+  placed <- checked (InPlace.overlayPlaced plain [(unit, elf)])
   stageApp1 "cold-machines-sd.json" (("elf_sha256" .= sha input) : placedFields placed) image4 (InPlace.placeOver placed) bootPath sysPath twinPath
+
+stageColdSaveOverlay :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdSaveOverlay plainPath exifUnit exifElf saveUnit saveElf bootPath sysPath = do
+  plain <- canonicalPlain plainPath
+  (exif, exifFields) <- link "exif_writer" exifUnit exifElf
+  (save, saveFields) <- link "save_file_machine" saveUnit saveElf
+  placed <- checked (InPlace.overlayPlaced plain [exif, save])
+  stageInPlace "cold-save-overlay-sd.json" (("links" .= [exifFields, saveFields]) : placedFields placed)
+    (InPlace.placeOver placed) bootPath sysPath bootPath
+  where
+    link expected unitPath elfPath = do
+      manifest <- H.readRegular 0x100000 unitPath
+      unit <- checked (Overlay.parseUnit manifest)
+      H.ensure (Overlay.unitName unit == expected && Overlay.unitOverlay unit == Overlay.Overlay46)
+        ("the save stage needs overlay 46 unit " ++ expected)
+      bytes <- H.readRegular 0x100000 elfPath
+      elf <- checked (E.parseElf bytes)
+      pure ((unit, elf), object ["unit" .= expected, "unit_sha256" .= sha manifest, "elf_sha256" .= sha bytes])
 
 placedFields :: [InPlace.Placed] -> [Pair]
 placedFields placed =
@@ -4511,6 +4529,8 @@ main = getArgs >>= \args -> case args of
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
+  ["cold-save-overlay", plain, exifUnit, exifElf, saveUnit, saveElf, parentBoot, parentSys] ->
+    stageColdSaveOverlay plain exifUnit exifElf saveUnit saveElf parentBoot parentSys
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
   "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
@@ -4663,4 +4683,5 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-control PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
-      ,"       stage-root-telemetry cold-media PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF [PREPARED_CARD_PREFIX]"])
+      ,"       stage-root-telemetry cold-media PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF [PREPARED_CARD_PREFIX]"
+      ,"       stage-root-telemetry cold-save-overlay CANONICAL_PLAIN EXIF_UNIT EXIF_ELF SAVE_UNIT SAVE_ELF PARENT_FFBOOT PARENT_FFSYS"])

@@ -7,7 +7,7 @@ module Replacement.RootTask.InPlace
   , trapRuns
   , closedStart
   , numberingPlaced
-  , playbackPlaced
+  , overlayPlaced
   , cardReadExtents
   , cardReadPlaced
   , applyChanges
@@ -166,12 +166,11 @@ numberingPlaced image4 elf symbols = do
         | (a, byte) <- zip [extentStart extent ..] (B.unpack (slice staged extent))]
   pure [Placed (extentStart extent) (slice image4 extent) (trapped extent) | extent <- Numbering.extents]
 
--- | The playback machines (`//replacement/playback_actor`) over the plain image: the unit's extents and table rows.
-playbackPlaced :: B.ByteString -> Plain.Unit -> E.Elf -> Either String [Placed]
-playbackPlaced plain unit elf = do
-  (staged, _) <- either (Left . show) Right (Plain.stagePlain plain [(unit, elf)])
+overlayPlaced :: B.ByteString -> [(Plain.Unit, E.Elf)] -> Either String [Placed]
+overlayPlaced plain units = do
+  (staged, _) <- either (Left . show) Right (Plain.stagePlain plain units)
   let slice bytes (Plain.Span start end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - Plain.plainBase)) bytes)
-  pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | s <- Plain.unitSpans unit]
+  pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | (unit, _) <- units, s <- Plain.unitSpans unit]
 
 -- | A branch at a site into a range, end exclusive, and what it does there.
 data Branch = Branch {branchSite :: Word32, branchInto :: (Word32, Word32), branchDoes :: String}

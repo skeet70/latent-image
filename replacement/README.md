@@ -578,6 +578,16 @@ Scope: Matched cold boots with the same FFSYS, run document, button plan and mod
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-SAVE-150 -->
 
+`stage-root-telemetry cold-save-overlay CANONICAL_PLAIN EXIF_UNIT EXIF_ELF SAVE_UNIT SAVE_ELF PARENT_FFBOOT PARENT_FFSYS` stages both save units on a guarded ROM SD parent. Each extent must still hold the canonical plain-image bytes. The parent remains the comparison image. This stage leaves image 4, including its settings and numbering code, unchanged and emits an emulator-only receipt.
+
+<!-- evidence-record E-SHOT0-SAVE-OVERLAY-BOUNDARY-150 -->
+
+E-SHOT0-SAVE-OVERLAY-BOUNDARY-150: The SHOT0 child c608f8f5f3e9378aac3194e98abcc896f72614835b331c3883d09e7193bb1b11 cold-boots with the Rust EXIF writer and save file machine staged over stock overlay-46 bytes. Its 15305 changed FFBOOT bytes are confined to the declared overlay extents and image header. The SHOT0 parent and child both reach the end of the modeled shutter route without a still START, a save entry or a new file. All three existing photos are unchanged.
+
+Scope: Matched ROM SD boots from SHOT0 parent 10eef7bb7905a0597a917c01535d3d8abe251f3fc32f1962bcc70c9cc65272e2 with the same FFSYS, modeled card contents outside the boot files, v2 run document and contact plan. Both touch the same journal sector ranges; their changed-sector payloads differ. A second staging pass on the already changed child refuses the non-stock preimage.
+
+<!-- /evidence-record E-SHOT0-SAVE-OVERLAY-BOUNDARY-150 -->
+
 <!-- evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 
 E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. Each writes the same 787494-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all 1548 changed sectors.
