@@ -1323,6 +1323,14 @@ Scope: One cold positive run of FFBOOT 8a6686f5ba63d2c2e760bd7218cb4a3431684b451
 
 <!-- /evidence-record E-KD5B-PERIODIC-COLD-MENU-150 -->
 
+<!-- evidence-record E-FOURTH-COMPOSITION-ROM-CONTROLS-150 -->
+
+E-FOURTH-COMPOSITION-ROM-CONTROLS-150: The fourth composition FFBOOT 7fed0342ce622c77be537b35a716a33c158580cda00432decf74ac013ace7552 reaches generation 5 and play-complete on the archived PLAY and MENU routes with no retired-code hit. The armed fault control issues the expected 110 stores in order and releases power. The armed-reset control issues 41 non-lamp stores and retains power. When core 0 is held, all 850 lamp stores after core 1 takes over come from core 1.
+
+Scope: Offline adjudication of exact FujiMod archives. The assembled link includes both owned loaders and vectors, clock chip, lamp, calendar, television, key sounds, five calculation units and switch-off. In the separate external-supply diagnostics, a one-byte mode-selection change forces external supply in both roles. The switch unit reaches state 13 and releases the modeled hold from live view, playback, live view returned from playback, and during measurement. Without the unit the three paired routes keep the hold at standby state 12 and stop on an unmodeled read.
+
+<!-- /evidence-record E-FOURTH-COMPOSITION-ROM-CONTROLS-150 -->
+
 ## The kernel log and the mailbox services
 
 `replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.

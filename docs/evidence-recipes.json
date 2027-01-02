@@ -16100,6 +16100,27 @@
     ]
   },
   {
+    "id": "E-FOURTH-COMPOSITION-ROM-CONTROLS-150",
+    "claim": "The fourth composition FFBOOT {{boot}} reaches generation 5 and play-complete on the archived PLAY and MENU routes with no retired-code hit. The armed fault control issues the expected {{armed_stores}} stores in order and releases power. The armed-reset control issues {{reset_stores}} non-lamp stores and retains power. When core 0 is held, all {{held_lamp_stores}} lamp stores after core 1 takes over come from core 1.",
+    "scope": "Offline adjudication of exact FujiMod archives. The assembled link includes both owned loaders and vectors, clock chip, lamp, calendar, television, key sounds, five calculation units and switch-off. In the separate external-supply diagnostics, a one-byte mode-selection change forces external supply in both roles. The switch unit reaches state 13 and releases the modeled hold from live view, playback, live view returned from playback, and during measurement. Without the unit the three paired routes keep the hold at standby state 12 and stop on an unmodeled read.",
+    "notes": "The fault injections and forced supply selector are diagnostic images. The standby control does not model an actual standby wake. No physical power or USB behavior, camera run, or new release is established.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/composition.json",
+      "private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/route.jsonl",
+      "private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/powered-off.jsonl",
+      "private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/images.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["boot"]},
+      {"name":"armed_stores","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["armed_stores"],"expected":110},
+      {"name":"reset_stores","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["reset_stores"],"expected":41},
+      {"name":"held_lamp_stores","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["held_lamp_stores"],"expected":850},
+      {"name":"physical_admission","path":"private-data/scratch/main/runs/20270102T123824Z-fourth-composition-archive-verdict/result/verdict.json","pointer":["physical_admission"],"expected":false}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-TASK28-FRESH-ORDER-150",
     "claim": "In the guarded RTB4 boot, Root's cleanup intent precedes the stock cleanup call and Task28's first volume-attach dispatch. The reached initializer changes the device-0 descriptor at {{volume_address}} from 0 to 1 at board tick {{mount_tick}} and returns {{mount_result}} to the fresh-attach worker. Task28 returns from the full handler to its dispatch loop at tick {{dispatch_return}}. A different request completes before the second attach. The mounting run accepted {{sd_writes}} SD writes.",
     "scope": "Two cold FujiMod observations of exact FFBOOT {{boot}}, with matched Task28 call/return context on core 0 and the handler-specific return at 0x71ff08. The earlier readback identifies Root's intent-only cleanup row. The later trace shows the initializer's state publication and matched return, not just the outer worker's unconditional zero.",
