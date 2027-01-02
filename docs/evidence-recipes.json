@@ -16078,9 +16078,9 @@
   },
   {
     "id": "E-BIG45-XHCI-ATTACHMENT-LEASE-GUEST",
-    "claim": "The reserved virtual USB2 owner bound one file description to the admitted FF80 device, refused a second open and a mutating frame, and completed an identity exchange through the reserved xHCI path. All {{arena_trbs}} control data and bulk TRBs in the healthy run used one nonzero DMA address. Seal and unplug retired the original slot through its matched Disable Slot event. In the interrupted run a stop returned ESHUTDOWN to the reader before the peer released the pending bulk IN. The matching successful late transfer event left the attempt faulted. Neither run admitted a replacement.",
-    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the built-in reserved xHCI owner and file-description lease patch. QEMU 11.1.2 with KVM and a local synthetic USB redirection peer at 480 Mb/s with 512-byte bulk endpoints. No firmware, physical USB passthrough or camera.",
-    "notes": "Quarantine refuses controller commands, including the cancellation commands a blocking USB-core drain would require. The faulted reader can return without that drain; pending URB ownership survives until callback and the coherent arena stays reserved. The late event is not a faulted-epoch retirement receipt or proof of physical DMA containment. The packet reader, independent cut and physical ingress and teardown remain unqualified.",
+    "claim": "The reserved virtual USB2 owner bound one file description to the admitted FF80 device and refused a second open and a mutating frame in the identity control. The native Haskell reader took its cached endpoint profile through the same file description and captured the config and {{native_windows}} synthetic RAM windows of the stock precheck plan. All {{native_arena_trbs}} control data and bulk TRBs in the healthy native run used one nonzero DMA address. Seal and unplug retired the original slot through its matched Disable Slot event. With a pending bulk IN, abort returned before the peer replied and the native stage reported uncertain drain. The matching successful late transfer event left the attempt faulted. Neither run admitted a replacement.",
+    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the built-in reserved xHCI owner and file-description lease patch. QEMU 11.1.2 with KVM and a local synthetic USB redirection peer at 480 Mb/s with 512-byte bulk endpoints. The independent synthetic peer served fixture bytes, not a stock baseline. No firmware, physical USB passthrough or camera.",
+    "notes": "Quarantine refuses controller commands, including the cancellation commands a blocking USB-core drain would require. The faulted reader can return without that drain; pending URB ownership survives until callback and the coherent arena stays reserved. The late event is not a faulted-epoch retirement receipt or proof of physical DMA containment. The native run covers one stage, not the three-stage packet, independent cut, physical ingress or teardown.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/inputs/rtb4-ogc-reader-owner.patch",
@@ -16095,13 +16095,30 @@
       "private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/normal.peer",
       "private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/hold.serial",
       "private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/hold.xhci",
-      "private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/hold.peer"
+      "private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/hold.peer",
+      "private-data/scratch/main/inputs/rtb4-ogc-native-stage-owner.patch",
+      "private-data/scratch/main/inputs/rtb4-ogc-native-stage.config",
+      "private-data/scratch/main/inputs/rtb4-ogc-haskell-guest/bzImage",
+      "private-data/scratch/main/inputs/rtb4-kernel-guest-smoke",
+      "private-data/scratch/main/inputs/Rtb4KernelGuestMain.hs",
+      "private-data/scratch/main/inputs/rtb4-ogc-stage-smoke.sh",
+      "private-data/scratch/main/inputs/rtb4-usbredir-stage-peer.rs",
+      "private-data/scratch/BodyBPump/inputs/task1-g1-plan.json",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/normal.serial",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/hold.serial",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/normal.peer",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/hold.peer",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/normal.xhci",
+      "private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/hold.xhci"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
       {"name":"normal","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["normal"],"expected":{"identity":true,"retirement":"retired","matched_disable_slot":true,"replacement_enumerated":false,"arena_trbs":12}},
       {"name":"interrupted","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["interrupted"],"expected":{"bulk_in_held":true,"stop_visible_before_reply":true,"successful_late_event":true,"retirement":"fault","replacement_enumerated":false}},
-      {"name":"arena_trbs","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["normal","arena_trbs"]}
+      {"name":"native_normal","path":"private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/verdict.json","pointer":["normal"],"expected":{"native_config_reads":1,"native_ram_windows":20,"first_window_bytes_checked":248,"retirement":"retired","matched_disable_slot":true,"replacement_enumerated":false,"arena_trbs":96}},
+      {"name":"native_interrupted","path":"private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/verdict.json","pointer":["interrupted"],"expected":{"bulk_in_held":true,"native_return_before_reply":true,"software_drain":"uncertain","successful_late_event":true,"retirement":"fault","replacement_enumerated":false}},
+      {"name":"native_windows","path":"private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/verdict.json","pointer":["normal","native_ram_windows"]},
+      {"name":"native_arena_trbs","path":"private-data/scratch/main/runs/20270102T160432Z-rtb4-native-stage-wire/result/verdict.json","pointer":["normal","arena_trbs"]}
     ]
   },
   {

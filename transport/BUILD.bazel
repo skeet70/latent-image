@@ -296,6 +296,30 @@ haskell_library(
     ],
 )
 
+cc_library(
+    name = "rtb4-xhci-uapi",
+    hdrs = ["rtb4-xhci-uapi.h"],
+    includes = ["."],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+haskell_library(
+    name = "rtb4-kernel-stage-lease",
+    srcs = ["FujiAF/Rtb4KernelLease.hsc"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":camera-core",
+        ":rtb4-packet-authority",
+        ":rtb4-stage-reader",
+        ":rtb4-xhci-uapi",
+        "//broker:core",
+        "//host:base",
+        "//host:unix",
+    ],
+)
+
 haskell_test(
     name = "rtb4-packet-authority-tests",
     srcs = ["Rtb4PacketAuthorityTest.hs"],
