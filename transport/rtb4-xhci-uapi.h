@@ -33,6 +33,11 @@ struct xhci_rtb4_endpoint {
 	__u8 reserved;
 };
 
+enum xhci_rtb4_peer_kind {
+	XHCI_RTB4_CAMERA_PEER = 1,
+	XHCI_RTB4_BENCH_PEER,
+};
+
 struct xhci_rtb4_profile {
 	__aligned_u64 epoch;
 	__u8 configuration;
@@ -42,7 +47,7 @@ struct xhci_rtb4_profile {
 	__u8 interface_subclass;
 	__u8 interface_protocol;
 	__u8 endpoint_count;
-	__u8 reserved;
+	__u8 peer_kind;
 	struct xhci_rtb4_endpoint endpoints[XHCI_RTB4_MAX_ENDPOINTS];
 };
 

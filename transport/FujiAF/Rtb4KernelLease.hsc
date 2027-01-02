@@ -40,7 +40,10 @@ readProfile expected fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{
   result <- ownerIoctl "RTB4 attachment profile" fd #{const XHCI_RTB4_PROFILE} profile
   unless (result == 0) (P.reject "RTB4 profile returned an unexpected length")
   epoch <- AttachmentEpoch <$> #{peek struct xhci_rtb4_profile, epoch} profile
-  if epoch == expected then Just <$> parseProfile profile else pure Nothing
+  peerKind <- #{peek struct xhci_rtb4_profile, peer_kind} profile :: IO Word8
+  if epoch == expected && peerKind == #{const XHCI_RTB4_CAMERA_PEER}
+    then Just <$> parseProfile profile
+    else pure Nothing
 
 parseProfile :: Ptr () -> IO Descriptors
 parseProfile profile = do
