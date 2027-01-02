@@ -578,6 +578,14 @@ Scope: Matched cold boots with the same FFSYS, run document, button plan and mod
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-SAVE-150 -->
 
+<!-- evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
+
+E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, both the retained and RAM-linked Rust save facade enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. The linked facade and callback entries are distinct from stock and match the installed package.
+
+Scope: Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. The observer samples the status commit in the stock callback but has no equivalent site in the Rust callback.
+
+<!-- /evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
+
 <!-- evidence-record E-XM1-STILL-MODE-ZERO-CONTRACT-150 -->
 
 E-XM1-STILL-MODE-ZERO-CONTRACT-150: Stock and linked X-M1 1.50 capture call the 240-byte geometry request copy with the same source and destination, successfully register subscriber 0x00da2630 through descriptor 54 on IRQ61, and issue 1 identical admitted filter write. The sampled request bytes match. For the mode zero row 0x00da52c0, both sample the same nonzero request+0xc8 word at runtime 0x014ce0dc plus 0xe8 before it supplies control bit 24. The 7 sampled raster writes match in order: programmed RAW 4952x3288, pitch word 5120, and color 4896x3264, pitch word 4992. Both refuse START word 0x01000001, before completion or any SD write command. Stock's subscriber reads and writes back status 0xfff40084 and dispatches the copied callback. The archived linked strict-filter request's callback sends event 16 to the task waiting on mask 48.
