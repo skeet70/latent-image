@@ -139,9 +139,8 @@ abortUnusedLease (StageLease _ use _ control) = mask $ \_ -> spendLease use >>= 
   Fresh -> void (drainLease control ReadAborted)
   Spent -> pure ()
 
-supportedEndpoints :: ReadStage -> Descriptors -> Bool
-supportedEndpoints (GuardedRtb4 _) _ = True
-supportedEndpoints _ descriptor = stockEndpointPairSupported (inputEndpoint descriptor, outputEndpoint descriptor)
+supportedEndpoints :: Descriptors -> Bool
+supportedEndpoints descriptor = stockEndpointPairSupported (inputEndpoint descriptor, outputEndpoint descriptor)
 
 captureErrors :: IO a -> IO (Either CaptureFailure a)
 captureErrors operation = (Right <$> operation) `catches`
@@ -164,7 +163,7 @@ runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
         spendLease use >>= \case
           Spent -> pure (NotAdmitted LeaseAlreadyUsed)
           Fresh | stage /= bound -> RefusedLease LeaseStageMismatch <$> drain ReadAborted
-                | not (supportedEndpoints stage descriptor) -> RefusedLease UnsupportedStockEndpoints <$> drain ReadAborted
+                | not (supportedEndpoints descriptor) -> RefusedLease UnsupportedStockEndpoints <$> drain ReadAborted
           Fresh -> do
             let directory NormalRead = normal
                 directory FreezeRead = frozen

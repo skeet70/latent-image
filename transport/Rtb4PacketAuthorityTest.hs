@@ -210,7 +210,16 @@ freezeControls root stockPlan manifest receipt hash stockPath fixture = do
         check "freeze ends without a normal close grant" (reason == R.ReadAborted)
         pure (R.LeaseEnded R.SoftwareDrained)
   clock <- fixtureClock 2000000000
-  lease <- fixtureLease stockPath (guardRamPath fixture) (R.stagePlanIdentity plan) claim end
+  let candidate = R.stagePlanIdentity plan
+      crossed = descriptor {outputEndpoint = 0x01}
+      archives = R.StageArchives normal frozen
+  unsupported <- R.issueStageLease candidate crossed
+    (R.LeaseControl claim (\_ _ _ -> fail "unsupported endpoints sent a transfer") end)
+  let refused = R.StageOwner (const (pure (Right unsupported)))
+  R.runReadStage refused plan clock archives >>= check "guarded capture refuses crossed bulk endpoints"
+    . (== R.RefusedLease R.UnsupportedStockEndpoints (R.LeaseEnded R.SoftwareDrained))
+  check "refused guarded lease leaves no archive" . not =<< ((||) <$> doesPathExist normal <*> doesPathExist frozen)
+  lease <- fixtureLease stockPath (guardRamPath fixture) candidate claim end
   result <- R.runReadStage (R.StageOwner (\_ -> pure (Right lease))) plan clock (R.StageArchives normal frozen)
   check "a full guarded freeze is still a diagnostic capture" (case result of
     R.StageFinished _ (R.FreezeVerdict (R.ArchiveCaptured 71 _)) (R.LeaseEnded R.SoftwareDrained) -> True
