@@ -22,7 +22,7 @@ module FujiAF.ReadRam
   , readRamRequestLength, readRamRequestCap, readRamRequestCount
   , readRamAggregateDeadlineMs, readRamJournalCapBytes
   , readRamArguments, ramCaptureName, gateWindow, readRamDramRanges
-  , runReadRam, runLeasedReadRam
+  , LeasedRead(..), runReadRam, runLeasedReadRam
   ) where
 
 import Control.Exception
@@ -170,16 +170,18 @@ ramCaptureName :: Int -> Int -> String
 ramCaptureName pass address = replicate (3 - length digits) '0' ++ digits ++ "-" ++ probeName address
   where digits = show pass
 
-data ReadLink = Discover !UsbApi | Leased !Descriptors !(P.Transfer -> Int -> IO (Int, [Word8]))
+data LeasedRead = NormalRead | FreezeRead deriving (Eq, Show)
+
+data ReadLink = Discover !UsbApi | Leased !LeasedRead !Descriptors !(P.Transfer -> Int -> IO (Int, [Word8]))
 
 runReadRam :: RamWatch -> Clock -> UsbApi -> FilePath -> IO Int
 runReadRam watch clock api = runRead watch clock (Discover api)
 
-runLeasedReadRam :: RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
-runLeasedReadRam watch clock descriptor submit directory = do
+runLeasedReadRam :: LeasedRead -> RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
+runLeasedReadRam purpose watch clock descriptor submit directory = do
   unless (watchOperation watch == ReadRamOperation && watchPacing watch == singlePass)
     (P.reject "A leased read requires a single RAM-only pass")
-  runRead watch clock (Leased descriptor submit) directory
+  runRead watch clock (Leased purpose descriptor submit) directory
 
 runRead :: RamWatch -> Clock -> ReadLink -> FilePath -> IO Int
 runRead watch clock link dir = runReadRamCore watch clock link dir `catch` \(e::SomeException) -> do
@@ -194,22 +196,24 @@ runReadRamCore watch clock link dir = do
       denied _ = P.reject "A leased read cannot open or release a USB device"
       api = case link of
         Discover supplied -> supplied
-        Leased _ submit -> UsbApi denied denied (const denied) (const denied)
+        Leased _ _ submit -> UsbApi denied denied (const denied) (const denied)
           submit (const denied) denied denied
   s <- newSession clock api dir (readRamJournalCapBytes watch) (readRamAggregateDeadlineMs watch)
   (acquire, release) <- case link of
     Discover _ -> do
       held <- newHeld
       pure (descriptors <$> acquireDevice s held, releaseHeld held api)
-    Leased descriptor _ -> pure
-      ( bounded s "borrow-attachment" $ \_ -> do
+    Leased purpose descriptor _ -> pure
+      ( bounded s (if purpose == FreezeRead then "borrow-freeze-attachment" else "borrow-attachment") $ \_ -> do
           unless (supportedProfile descriptor) (P.reject "The leased USB interface has an unsupported profile")
           pure descriptor
       , const (pure ())
       )
   openedSession <- newIORef Nothing
   completed <- newIORef (0::Int)
-  let name = watchOperationName (watchOperation watch)
+  let name = case link of
+        Leased FreezeRead _ _ -> "freeze-read-ram"
+        _ -> watchOperationName (watchOperation watch)
   note s "prepared" (name++";windows="++show (length windows)++";passes="++show passes
                      ++";interval-ms="++show intervalMs++";read-requests="++show (readRamRequestCount watch)++";writes=none")
   ensurePrivateDirectory captured
@@ -272,7 +276,7 @@ runReadRamCore watch clock link dir = do
     let attempt label action = action `catch` \(e::SomeException) -> modifyIORef' errors (++[label++": "++displayException e])
     opened <- readIORef openedSession
     let mayClose = case (link, result) of
-          (Leased _ _, Left _) -> False
+          (Leased _ _ _, Left _) -> False
           _ -> True
     when mayClose $ attempt "protocol close" $ case opened of
       Nothing -> note s "cleanup-unavailable" "unknown SID; no invented C4"

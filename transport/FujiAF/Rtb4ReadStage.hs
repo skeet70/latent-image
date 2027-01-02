@@ -1,8 +1,10 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4ReadStage
-  ( ReadStage(..), NormalStage, prepareStockPre, prepareGuardedRtb4, prepareStockPost
-  , StageOwner(..), StageLease, issueStageLease, TransferMillis(..), EndLease(..)
-  , LeaseRefusal(..), ReadVerdict(..), SoftwareDrain(..), StageResult(..), runNormalStage
+  ( ReadStage(..), StagePlan, prepareStockPre, prepareGuardedRtb4, prepareStockPost
+  , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, TransferMillis(..), EndLease(..)
+  , IdleWindow(..), IdleDecision(..), FreezeSkip(..), StageStop(..), LeasedRead(..)
+  , LeaseRefusal(..), ReadVerdict(..), StageVerdict(..), SoftwareDrain(..), LeaseEnd(..)
+  , StageResult(..), StageArchives(..), runReadStage
   ) where
 
 import Control.Exception (Handler(..), IOException, catches, displayException, mask, onException)
@@ -12,7 +14,7 @@ import Data.Word (Word8)
 import qualified FujiAF.Broker as P
 import FujiAF.BodyBStockArchive (AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, stockEndpointPairSupported)
 import FujiAF.PlanDocument (readRoutePlanFileWithBytes)
-import FujiAF.ReadRam (RamWatch, mkRamWatch, runLeasedReadRam, singlePass)
+import FujiAF.ReadRam (LeasedRead(..), RamWatch, mkRamWatch, runLeasedReadRam, singlePass)
 import FujiAF.SHA256 (sha256)
 import FujiAF.Transport (Clock, Descriptors, inputEndpoint, outputEndpoint)
 import System.FilePath (isAbsolute)
@@ -21,86 +23,127 @@ import System.Posix.Directory (createDirectory)
 data ReadStage = StockPre | GuardedRtb4 !PrecheckDigest | StockPost !PrecheckDigest
   deriving (Eq, Show)
 
-data NormalStage = NormalStage !ReadStage !RamWatch
+data StagePlan = StagePlan !ReadStage !RamWatch
 
 data PlanIdentity = StockG1 | GuardedReceipt
 
-prepare :: ReadStage -> PlanIdentity -> FilePath -> IO NormalStage
+prepare :: ReadStage -> PlanIdentity -> FilePath -> IO StagePlan
 prepare stage plan path = do
   (bytes, windows) <- readRoutePlanFileWithBytes path
   let (digest, count) = case plan of
         StockG1 -> ("920ca56df8c7467554f7a4ea63eac2139412f622d3083095fa68f3d5b562da07", 20)
         GuardedReceipt -> ("acee3305ee12f9c2b44ece37b7e7b6ad9b16ca57ebf8e97869dcdbe5979d04f7", 71)
   unless (length windows == count && sha256 bytes == digest) (P.reject "RTB4 stage plan differs from the reviewed plan")
-  NormalStage stage <$> either P.reject pure (mkRamWatch windows singlePass)
+  StagePlan stage <$> either P.reject pure (mkRamWatch windows singlePass)
 
-prepareStockPre :: FilePath -> IO NormalStage
+prepareStockPre :: FilePath -> IO StagePlan
 prepareStockPre = prepare StockPre StockG1
 
-prepareGuardedRtb4 :: AcceptedStockPre -> FilePath -> IO NormalStage
+prepareGuardedRtb4 :: AcceptedStockPre -> FilePath -> IO StagePlan
 prepareGuardedRtb4 accepted = prepare (GuardedRtb4 (acceptedPrecheckDigest accepted)) GuardedReceipt
 
-prepareStockPost :: AcceptedStockPre -> FilePath -> IO NormalStage
+prepareStockPost :: AcceptedStockPre -> FilePath -> IO StagePlan
 prepareStockPost accepted = prepare (StockPost (acceptedPrecheckDigest accepted)) StockG1
 
 newtype TransferMillis = TransferMillis Int
 
 data EndLease = ReadComplete | ReadAborted deriving (Eq, Show)
 data SoftwareDrain = SoftwareDrained | SoftwareDrainUncertain deriving (Eq, Show)
+data FreezeSkip = FreezeDuringRead | FreezeAfterFailure | FreezeDetached | FreezeAuthorityLost | FreezeCutDue
+  deriving (Eq, Show)
+data LeaseEnd = LeaseEnded !SoftwareDrain | LeaseEndedAfterSkippedFreeze !FreezeSkip !SoftwareDrain
+  deriving (Eq, Show)
 data LeaseRefusal = NoAdmittedAttachment | LeaseStageMismatch | LeaseAlreadyUsed | UnsupportedStockEndpoints
   deriving (Eq, Show)
+data IdleWindow = BeforeNormal | AfterNormal deriving (Eq, Show)
+data StageStop = StoppedByOwner | InvalidIdleDecision | IdleClaimUncertain !String | FreezeSkipped !FreezeSkip
+  deriving (Eq, Show)
+data IdleDecision = BeginNormal | BeginFreeze | CompleteNormal | StopStage !StageStop deriving (Eq, Show)
 data ReadVerdict = ArchiveCaptured !Int | ArchiveUncertain !String deriving (Eq, Show)
+data StageVerdict = NormalVerdict !ReadVerdict | FreezeVerdict !ReadVerdict | StageStopped !StageStop
+  deriving (Eq, Show)
 data StageResult
   = NotAdmitted !LeaseRefusal
-  | RefusedLease !LeaseRefusal !SoftwareDrain
-  | StageFinished !ReadStage !ReadVerdict !SoftwareDrain
+  | RefusedLease !LeaseRefusal !LeaseEnd
+  | StageFinished !ReadStage !StageVerdict !LeaseEnd
   deriving (Eq, Show)
+
+data StageArchives = StageArchives { normalArchive :: !FilePath, freezeArchive :: !FilePath }
 
 newtype StageOwner = StageOwner (ReadStage -> IO (Either LeaseRefusal StageLease))
 
 data LeaseUse = Fresh | Spent
 
-data StageLease = StageLease
-  !ReadStage !(IORef LeaseUse) !Descriptors
-  !(P.Transfer -> TransferMillis -> IO (Int, [Word8]))
-  !(EndLease -> IO SoftwareDrain)
+-- The owner serializes idle claims, submit and revocation. CompleteNormal seals further claims.
+-- A freeze during pending work revokes immediately; ending revokes before drain and reports any intervening stop.
+data LeaseControl = LeaseControl
+  { claimIdle :: IdleWindow -> IO IdleDecision
+  , submitRead :: LeasedRead -> P.Transfer -> TransferMillis -> IO (Int, [Word8])
+  , endLease :: EndLease -> IO LeaseEnd
+  }
 
--- The owner issues this after binding the stage to the active interface. Submit linearizes with revocation; finish revokes before waiting for drain.
-issueStageLease :: ReadStage -> Descriptors -> (P.Transfer -> TransferMillis -> IO (Int, [Word8]))
-  -> (EndLease -> IO SoftwareDrain) -> IO StageLease
-issueStageLease stage descriptor submit finish = do
+data StageLease = StageLease !ReadStage !(IORef LeaseUse) !Descriptors !LeaseControl
+
+issueStageLease :: ReadStage -> Descriptors -> LeaseControl -> IO StageLease
+issueStageLease stage descriptor control = do
   use <- newIORef Fresh
-  pure (StageLease stage use descriptor submit finish)
+  pure (StageLease stage use descriptor control)
 
 supportedEndpoints :: ReadStage -> Descriptors -> Bool
 supportedEndpoints (GuardedRtb4 _) _ = True
 supportedEndpoints _ descriptor = stockEndpointPairSupported (inputEndpoint descriptor, outputEndpoint descriptor)
 
-runNormalStage :: StageOwner -> NormalStage -> Clock -> FilePath -> IO StageResult
-runNormalStage (StageOwner acquire) (NormalStage stage watch) clock directory = do
-  unless (isAbsolute directory) (P.reject "The RTB4 stage archive path must be absolute")
+runReadStage :: StageOwner -> StagePlan -> Clock -> StageArchives -> IO StageResult
+runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
+  let normal = normalArchive archives
+      frozen = freezeArchive archives
+  unless (isAbsolute normal && isAbsolute frozen && normal /= frozen)
+    (P.reject "RTB4 needs separate absolute normal and freeze archive paths")
   mask $ \restore -> do
     grant <- acquire stage
     case grant of
       Left refusal -> pure (NotAdmitted refusal)
-      Right (StageLease bound use descriptor submit finish) -> do
-        let drain reason = finish reason `catches`
-              [ Handler (\(_ :: IOException) -> pure SoftwareDrainUncertain)
-              , Handler (\(_ :: P.BrokerFailure) -> pure SoftwareDrainUncertain)
+      Right (StageLease bound use descriptor control) -> do
+        let drain reason = endLease control reason `catches`
+              [ Handler (\(_ :: IOException) -> pure (LeaseEnded SoftwareDrainUncertain))
+              , Handler (\(_ :: P.BrokerFailure) -> pure (LeaseEnded SoftwareDrainUncertain))
               ]
         atomicModifyIORef' use (\previous -> (Spent, previous)) >>= \case
           Spent -> pure (NotAdmitted LeaseAlreadyUsed)
           Fresh | stage /= bound -> RefusedLease LeaseStageMismatch <$> drain ReadAborted
                 | not (supportedEndpoints stage descriptor) -> RefusedLease UnsupportedStockEndpoints <$> drain ReadAborted
           Fresh -> do
-            let readArchive = do
+            let readArchive purpose directory = (do
                   createDirectory directory 0o700
-                  runLeasedReadRam watch clock descriptor (\packet ms -> submit packet (TransferMillis ms)) directory
-            verdict <- (restore (ArchiveCaptured <$> readArchive) `catches`
-              [ Handler (pure . ArchiveUncertain . displayException :: IOException -> IO ReadVerdict)
-              , Handler (\(P.BrokerFailure detail) -> pure (ArchiveUncertain detail))
-              ]) `onException` drain ReadAborted
-            drained <- drain $ case verdict of
-              ArchiveCaptured _ -> ReadComplete
-              ArchiveUncertain _ -> ReadAborted
-            pure (StageFinished stage verdict drained)
+                  ArchiveCaptured <$> runLeasedReadRam purpose watch clock descriptor
+                    (\packet ms -> submitRead control purpose packet (TransferMillis ms)) directory
+                  ) `catches`
+                  [ Handler (pure . ArchiveUncertain . displayException :: IOException -> IO ReadVerdict)
+                  , Handler (\(P.BrokerFailure detail) -> pure (ArchiveUncertain detail))
+                  ]
+                idle window = claimIdle control window `catches`
+                  [ Handler (pure . StopStage . IdleClaimUncertain . displayException :: IOException -> IO IdleDecision)
+                  , Handler (\(P.BrokerFailure detail) -> pure (StopStage (IdleClaimUncertain detail)))
+                  ]
+                freeze = FreezeVerdict <$> readArchive FreezeRead frozen
+                normalRead = readArchive NormalRead normal >>= \case
+                  incomplete@ArchiveUncertain{} -> pure (NormalVerdict incomplete)
+                  captured@ArchiveCaptured{} -> idle AfterNormal >>= \case
+                    CompleteNormal -> pure (NormalVerdict captured)
+                    BeginFreeze -> freeze
+                    StopStage reason -> pure (StageStopped reason)
+                    BeginNormal -> pure (StageStopped InvalidIdleDecision)
+                run = idle BeforeNormal >>= \case
+                  BeginNormal -> normalRead
+                  BeginFreeze -> freeze
+                  StopStage reason -> pure (StageStopped reason)
+                  CompleteNormal -> pure (StageStopped InvalidIdleDecision)
+            verdict <- restore run `onException` drain ReadAborted
+            ended <- drain $ case verdict of
+              NormalVerdict ArchiveCaptured{} -> ReadComplete
+              _ -> ReadAborted
+            let terminalVerdict = case (verdict, ended) of
+                  (FreezeVerdict{}, _) -> verdict
+                  (_, LeaseEndedAfterSkippedFreeze why _) -> StageStopped (FreezeSkipped why)
+                  _ -> verdict
+            pure (StageFinished stage terminalVerdict ended)
