@@ -1916,6 +1916,14 @@ Scope: Two cold FujiMod observations of exact FFBOOT 538be635f245919c5f4db6e3151
 
 <!-- /evidence-record E-RTB4-GUARDED-TASK28-FRESH-ORDER-150 -->
 
+<!-- evidence-record E-RTB4-GUARDED-BOOT-STICKY-ABORT-150 -->
+
+E-RTB4-GUARDED-BOOT-STICKY-ABORT-150: The two linked SD lifecycle hooks set the previously clear latch and leave a set latch unchanged, then reach their stock handoffs with the expected register and stack state. On the stable-card cold route neither hook fired: the latch was zero at the loaded vector, the Task28 handler return at board tick 21496442, and detached Finish. The run returned all 71 USB windows with no latch writes and 0 accepted SD writes.
+
+Scope: Emulator-only FFBOOT bed9b45748e73b48191e2c63d9d1e0546207150fd5cdd03e21fae3395841752e with reviewed observer c6c561662f04eea6dc3b4e299a178b0af23150bed19135c69ddb2857fba5e1fa, derived from guarded FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0. The parent run on the same fixture had no activity at seven selected abort, notice and initialized-clear sites and one ordinary Task28 storage power-on before mount. The separate native cases stop at the stock handoffs and cover clear and already-set starting states for both hooks.
+
+<!-- /evidence-record E-RTB4-GUARDED-BOOT-STICKY-ABORT-150 -->
+
 <!-- evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
 
 E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150: The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries 71 ordered endpoint reads. The Root decoder accepts 120 intents and 119 results ending at CleanupIntent. The separate guard receipt accepts 3 exact backup admissions on core 0; core 1 has generation 0. At detached Finish the model has 0 NAND mutation operations and 0 accepted SD writes, with both media unchanged. A separate byte comparison on the guarded child confirms the parent's heap ceiling and startup clear instructions, Root program and initial Root record are unchanged; the new guard lanes and stacks start zero inside the parent's unused extent.

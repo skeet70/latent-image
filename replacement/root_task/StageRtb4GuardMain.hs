@@ -25,9 +25,13 @@ import System.FilePath (dropTrailingPathSeparator, normalise, takeDirectory, (</
 import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.Temp (mkdtemp)
 
-parentDigest, sysDigest :: String
+parentDigest, guardedDigest, sysDigest :: String
 parentDigest = "62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6"
+guardedDigest = "538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"
 sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+
+sdLifecycleDigest :: String
+sdLifecycleDigest = "c6c561662f04eea6dc3b4e299a178b0af23150bed19135c69ddb2857fba5e1fa"
 
 bodyStart, guardBase, guardLanes, guardStacks, guardEnd, challengeAddress, receiptAddress, bankEnd :: Word32
 bodyStart = Layout.imageBase + Layout.headerBytes
@@ -199,6 +203,61 @@ stage guardPath symbolsPath bootPath sysPath outPath = do
   createDirectory (used </> nonceHex)
   publish outDir boot sys manifest
 
+stageSdLifecycle :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageSdLifecycle observerPath symbolsPath bootPath sysPath outPath = do
+  let outDir = dropTrailingPathSeparator (normalise outPath)
+      latch = 0x00acffc0
+      extent = fromIntegral (challengeAddress - guardEnd)
+  requireFresh outDir
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha parent == guardedDigest && sha sys == sysDigest) "SD lifecycle observer requires the exact guarded RTB4 pair"
+  observer <- H.readRegular extent observerPath
+  let observerHash = sha observer
+  H.ensure (observerHash == sdLifecycleDigest) "SD lifecycle observer differs from the reviewed bytes"
+  names <- H.readRegular 0x10000 symbolsPath >>= checked . F.parseSymbols
+  request <- checked (F.lookupSymbol names "xm1_rtb4_note_abort_request")
+  clear <- checked (F.lookupSymbol names "xm1_rtb4_note_initialized_clear")
+  flag <- checked (F.lookupSymbol names "XM1_RTB4_SD_ABORT_SEEN")
+  nonce <- withBinaryFile "/dev/urandom" ReadMode (`B.hGet` challengeBytes)
+  let requestPc = F.symbolAddress request
+      clearPc = F.symbolAddress clear
+      oldObserver = G.sliceOf parent guardEnd challengeAddress
+      oldBody = G.sliceOf parent bodyStart bankEnd
+      oldBuild = G.wordAt parent (Layout.imageBase + 16)
+      oldNonce = G.sliceOf parent challengeAddress (challengeAddress + fromIntegral challengeBytes)
+      body = G.sliceOf parent bodyStart guardEnd <> observer <> nonce <>
+        G.sliceOf parent (challengeAddress + fromIntegral challengeBytes) bankEnd
+      build = R.crc32 (U.putWord32 oldBuild <> body)
+      header = Layout.imageBase + 12
+  H.ensure (B.length observer == extent && B.all (== 0) oldObserver &&
+    F.symbolAddress flag == latch && F.symbolSize flag == 4 &&
+    B.all (== 0) (B.drop (fromIntegral (latch - guardEnd)) observer))
+    "SD lifecycle observer or zero latch leaves the guarded padding"
+  H.ensure (requestPc == guardEnd && F.symbolSize request == 32 &&
+    clearPc == requestPc + F.symbolSize request && F.symbolSize clear == 36 &&
+    B.all (== 0) (G.sliceOf observer (clearPc + F.symbolSize clear - guardEnd) (latch - guardEnd)))
+    "SD lifecycle observer code layout differs"
+  H.ensure (G.callsTo parent 0x71fb60 0x6f5480 && G.wordAt parent 0x6fae5c == 0xe52db004)
+    "SD lifecycle stock preimages differ"
+  H.ensure (G.wordAt parent header == R.crc32 oldBody && build /= oldBuild &&
+    B.length nonce == challengeBytes && B.any (/= 0) nonce && nonce /= oldNonce)
+    "SD lifecycle observer does not bind a distinct valid bank"
+  abortCall <- checked (G.call 0x71fb60 requestPc)
+  clearBranch <- checked (G.jump 0x6fae5c clearPc)
+  boot <- composeEdits parent
+    [ Edit header (G.sliceOf parent header (header + 8)) (U.putWord32 (R.crc32 body) <> U.putWord32 build)
+    , Edit guardEnd oldObserver observer
+    , Edit challengeAddress oldNonce nonce
+    , wordEdit (G.Change 0x71fb60 (G.wordAt parent 0x71fb60) abortCall)
+    , wordEdit (G.Change 0x6fae5c 0xe52db004 clearBranch)
+    ]
+  publish outDir boot sys (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= guardedDigest
+    , "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha sys, "build_id" .= build
+    , "observer_sha256" .= observerHash, "abort_seen_uncached" .= (latch + 0x40000000)
+    ])
+
 requireFresh :: FilePath -> IO ()
 requireFresh path = do
   occupied <- doesPathExist path
@@ -216,4 +275,5 @@ publish outDir boot sys manifest =
 main :: IO ()
 main = H.callerArguments 5 >>= \args -> case args of
   [guard, symbols, boot, sys, outDir] -> stage guard symbols boot sys outDir
-  _ -> H.failH "usage: stage-rtb4-guard GUARD_BIN GUARD_SYMBOLS PARENT_FFBOOT PARENT_FFSYS OUTDIR"
+  ["--observe-sd-lifecycle", observer, symbols, boot, sys, outDir] -> stageSdLifecycle observer symbols boot sys outDir
+  _ -> H.failH "usage: stage-rtb4-guard [--observe-sd-lifecycle] LINKED_BIN LINKED_SYMBOLS PARENT_FFBOOT PARENT_FFSYS OUTDIR"

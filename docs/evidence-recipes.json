@@ -15954,6 +15954,32 @@
     ]
   },
   {
+    "id": "E-RTB4-GUARDED-BOOT-STICKY-ABORT-150",
+    "claim": "The two linked SD lifecycle hooks set the previously clear latch and leave a set latch unchanged, then reach their stock handoffs with the expected register and stack state. On the stable-card cold route neither hook fired: the latch was zero at the loaded vector, the Task28 handler return at board tick {{mount_tick}}, and detached Finish. The run returned all {{windows}} USB windows with no latch writes and {{sd_writes}} accepted SD writes.",
+    "scope": "Emulator-only FFBOOT {{child}} with reviewed observer {{observer}}, derived from guarded FFBOOT {{parent}}. The parent run on the same fixture had no activity at seven selected abort, notice and initialized-clear sites and one ordinary Task28 storage power-on before mount. The separate native cases stop at the stock handoffs and cover clear and already-set starting states for both hooks.",
+    "notes": "Neither observation establishes coverage of every invalidation path, a controller lease, physical card generation, additional interrupt-stack margin or completion of the stock abort paths. The held Body B image is unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T063502Z-rtb4-sd-lifecycle-cases/result/cases.txt",
+      "private-data/scratch/main/runs/20270102T063502Z-rtb4-sd-lifecycle-cases/result/crossed-parent.log",
+      "private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/media.json",
+      "private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/session.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"parent","path":"private-data/scratch/main/runs/20270102T061900Z-rtb4-boot-sticky-abort/result/verdict.json","pointer":["ffboot"],"expected":"538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"},
+      {"name":"parent_abort_hits","path":"private-data/scratch/main/runs/20270102T061900Z-rtb4-boot-sticky-abort/result/verdict.json","pointer":["pre_handoff_abort_activity"],"expected":0},
+      {"name":"native_cases","path":"private-data/scratch/main/runs/20270102T063502Z-rtb4-sd-lifecycle-cases/result/verdict.json","pointer":["verdict"],"expected":"linked-lifecycle-latch-cases-passed"},
+      {"name":"child","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/staged.json","pointer":["ffboot_sha256"],"expected":"bed9b45748e73b48191e2c63d9d1e0546207150fd5cdd03e21fae3395841752e"},
+      {"name":"native_child","path":"private-data/scratch/main/runs/20270102T063502Z-rtb4-sd-lifecycle-cases/result/staged.json","pointer":["ffboot_sha256"],"expected":"bed9b45748e73b48191e2c63d9d1e0546207150fd5cdd03e21fae3395841752e"},
+      {"name":"observer","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/staged.json","pointer":["observer_sha256"],"expected":"c6c561662f04eea6dc3b4e299a178b0af23150bed19135c69ddb2857fba5e1fa"},
+      {"name":"mount_tick","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/verdict.json","pointer":["mount_tick"],"expected":21496442},
+      {"name":"cold_outcome","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/verdict.json","pointer":["verdict"],"expected":"linked-lifecycle-observer-stable-card"},
+      {"name":"windows","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/verdict.json","pointer":["windows"],"expected":71},
+      {"name":"sd_writes","path":"private-data/scratch/main/runs/20270102T063743Z-rtb4-sd-lifecycle-cold/result/verdict.json","pointer":["accepted_sd_writes"],"expected":0}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-FIXED-BANK-150",
     "claim": "The fixed physical watch accounts for every write in the guarded RTB4 reservation from the loaded vector through detached Finish. All writers ran on core 0 in Task104 supervisor context at depth zero: {{root_writes}} Root receipt stores and {{lane_writes}} guard lane stores through the high alias, plus {{stack_writes}} stores to the switched guard stack through the low alias. There were {{after_lane}} Root stores after the last guard lane publication and {{after_root}} bank stores after the final Root publication. Replaying the writes against the actual vector bytes reconstructed all {{bank_bytes}} Finish bytes. All {{bank_reads}} bank windows in the ordered {{reads}}-window USB archive matched Finish.",
     "scope": "One exact guarded FFBOOT {{boot}} cold no-key run in pinned FujiMod. The fixed watch covers physical [0xaca400,0xad1880), including the {{tail_ticks}}-tick tail with USB detached. No core-1, IRQ-context, or other bank writer was observed in this run. The guarded digest is admitted for this full range through Finish, not for receipt-only or early-end observation.",
