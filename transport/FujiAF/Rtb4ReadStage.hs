@@ -67,6 +67,7 @@ data IdleDecision = BeginNormal | BeginFreeze | CompleteNormal | StopStage !Stag
 data ReadVerdict = ArchiveCaptured !Int !ReadArchiveId | ArchiveUncertain !String deriving (Eq, Show)
 data StageVerdict = NormalVerdict !ReadVerdict | FreezeVerdict !ReadVerdict | StageStopped !StageStop
   deriving (Eq, Show)
+
 data StageResult
   = NotAdmitted !LeaseRefusal
   | RefusedLease !LeaseRefusal !LeaseEnd
@@ -81,6 +82,7 @@ data LeaseUse = Fresh | Spent
 
 -- The owner serializes idle claims, submit and revocation. CompleteNormal seals further claims.
 -- A freeze during pending work revokes immediately; ending revokes before drain and reports any intervening stop.
+-- ReadComplete means the normal USB exchange ended, not that the archive was accepted.
 data LeaseControl = LeaseControl
   { claimIdle :: IdleWindow -> IO IdleDecision
   , submitRead :: LeasedRead -> P.Transfer -> TransferMillis -> IO (Int, [Word8])
@@ -88,6 +90,9 @@ data LeaseControl = LeaseControl
   }
 
 data StageLease = StageLease !ReadStage !(IORef LeaseUse) !Descriptors !LeaseControl
+
+newtype CaptureFailure = CaptureFailure String
+data ReadAttempt = Attempted !LeasedRead !(Either CaptureFailure Int) | Stopped !StageStop
 
 issueStageLease :: ReadStage -> Descriptors -> LeaseControl -> IO StageLease
 issueStageLease stage descriptor control = do
@@ -136,6 +141,12 @@ supportedEndpoints :: ReadStage -> Descriptors -> Bool
 supportedEndpoints (GuardedRtb4 _) _ = True
 supportedEndpoints _ descriptor = stockEndpointPairSupported (inputEndpoint descriptor, outputEndpoint descriptor)
 
+captureErrors :: IO a -> IO (Either CaptureFailure a)
+captureErrors operation = (Right <$> operation) `catches`
+  [ Handler (\(failure :: IOException) -> pure (Left (CaptureFailure (displayException failure))))
+  , Handler (\(P.BrokerFailure detail) -> pure (Left (CaptureFailure detail)))
+  ]
+
 runReadStage :: StageOwner -> StagePlan -> Clock -> StageArchives -> IO StageResult
 runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
   let normal = normalArchive archives
@@ -153,40 +164,43 @@ runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
           Fresh | stage /= bound -> RefusedLease LeaseStageMismatch <$> drain ReadAborted
                 | not (supportedEndpoints stage descriptor) -> RefusedLease UnsupportedStockEndpoints <$> drain ReadAborted
           Fresh -> do
-            let readArchive purpose directory = (do
-                  createDirectory directory 0o700
-                  count <- runLeasedReadRam purpose watch clock descriptor
-                    (\packet ms -> submitRead control purpose packet (TransferMillis ms)) directory
-                  let load name = privateRegular "RTB4 archive journal" (directory </> name) (readRamJournalCapBytes watch)
-                  identity <- readArchiveIdentity <$> load "journal.v1" <*> load "outgoing.v1"
-                  pure (ArchiveCaptured count identity)
-                  ) `catches`
-                  [ Handler (pure . ArchiveUncertain . displayException :: IOException -> IO ReadVerdict)
-                  , Handler (\(P.BrokerFailure detail) -> pure (ArchiveUncertain detail))
-                  ]
-                idle window = claimIdle control window `catches`
-                  [ Handler (pure . StopStage . IdleClaimUncertain . displayException :: IOException -> IO IdleDecision)
-                  , Handler (\(P.BrokerFailure detail) -> pure (StopStage (IdleClaimUncertain detail)))
-                  ]
-                freeze = FreezeVerdict <$> readArchive FreezeRead frozen
-                normalRead = readArchive NormalRead normal >>= \case
-                  incomplete@ArchiveUncertain{} -> pure (NormalVerdict incomplete)
-                  captured@ArchiveCaptured{} -> idle AfterNormal >>= \case
-                    CompleteNormal -> pure (NormalVerdict captured)
+            let directory NormalRead = normal
+                directory FreezeRead = frozen
+                readPass purpose = captureErrors $ do
+                  let path = directory purpose
+                  createDirectory path 0o700
+                  runLeasedReadRam purpose watch clock descriptor
+                    (\packet ms -> submitRead control purpose packet (TransferMillis ms)) path
+                idle window = either (\(CaptureFailure detail) -> StopStage (IdleClaimUncertain detail)) id
+                  <$> captureErrors (claimIdle control window)
+                freeze = Attempted FreezeRead <$> readPass FreezeRead
+                normalRead = readPass NormalRead >>= \case
+                  incomplete@Left{} -> pure (Attempted NormalRead incomplete)
+                  captured@Right{} -> idle AfterNormal >>= \case
+                    CompleteNormal -> pure (Attempted NormalRead captured)
                     BeginFreeze -> freeze
-                    StopStage reason -> pure (StageStopped reason)
-                    BeginNormal -> pure (StageStopped InvalidIdleDecision)
+                    StopStage reason -> pure (Stopped reason)
+                    BeginNormal -> pure (Stopped InvalidIdleDecision)
                 run = idle BeforeNormal >>= \case
                   BeginNormal -> normalRead
                   BeginFreeze -> freeze
-                  StopStage reason -> pure (StageStopped reason)
-                  CompleteNormal -> pure (StageStopped InvalidIdleDecision)
-            verdict <- restore run `onException` drain ReadAborted
-            ended <- drain $ case verdict of
-              NormalVerdict ArchiveCaptured{} -> ReadComplete
+                  StopStage reason -> pure (Stopped reason)
+                  CompleteNormal -> pure (Stopped InvalidIdleDecision)
+                bindArchive purpose = \case
+                  Left failure -> pure (archiveFailure failure)
+                  Right count -> do
+                    let load name = privateRegular "RTB4 archive journal"
+                          (directory purpose </> name) (readRamJournalCapBytes watch)
+                    identity <- captureErrors (readArchiveIdentity <$> load "journal.v1" <*> load "outgoing.v1")
+                    pure (either archiveFailure (ArchiveCaptured count) identity)
+                archiveFailure (CaptureFailure detail) = ArchiveUncertain detail
+            attempt <- restore run `onException` drain ReadAborted
+            ended <- drain $ case attempt of
+              Attempted NormalRead Right{} -> ReadComplete
               _ -> ReadAborted
-            let terminalVerdict = case (verdict, ended) of
-                  (FreezeVerdict{}, _) -> verdict
-                  (_, LeaseEndedAfterSkippedFreeze why _) -> StageStopped (FreezeSkipped why)
-                  _ -> verdict
-            pure (StageFinished stage terminalVerdict ended)
+            verdict <- restore $ case (attempt, ended) of
+              (Attempted FreezeRead captured, _) -> FreezeVerdict <$> bindArchive FreezeRead captured
+              (_, LeaseEndedAfterSkippedFreeze why _) -> pure (StageStopped (FreezeSkipped why))
+              (Attempted NormalRead captured, _) -> NormalVerdict <$> bindArchive NormalRead captured
+              (Stopped reason, _) -> pure (StageStopped reason)
+            pure (StageFinished stage verdict ended)

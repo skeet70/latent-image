@@ -309,11 +309,17 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
   let failVerification _ = fail "terminal result must not reach verification"
       diagnostic R.BeforeNormal = pure R.BeginFreeze
       diagnostic R.AfterNormal = fail "diagnostic followed a normal capture"
+      archiveLost name reason = do
+        check "the lease still ends at the normal seal" (reason == R.ReadComplete)
+        let journalPath = normalArchiveOf (archive name (show R.StockPre)) </> "outgoing.v1"
+        renameFile journalPath (journalPath ++ ".displaced")
+        drained reason
       refused =
         [ ("no-closure", stock, admit (epoch 11) completeNormally drained (pure Nothing), failVerification, A.MissingAttachmentEnd)
         , ("uncertain-drain", stock, admit (epoch 11) completeNormally
               (const (pure (R.LeaseEnded R.SoftwareDrainUncertain))) (ended (epoch 11)), failVerification, A.UnhealthyStage)
         , ("diagnostic", stock, admit (epoch 11) diagnostic drained (ended (epoch 11)), failVerification, A.UnhealthyStage)
+        , ("archive-lost", stock, admit (epoch 11) completeNormally (archiveLost "archive-lost") (ended (epoch 11)), failVerification, A.UnhealthyStage)
         , ("stale-pair", stock, normal (epoch 11), const (pure (Just (A.AcceptedPre prior))), A.WrongAcceptedArchive)
         , ("wrong-plan", wrongRole, const (fail "wrong stage plan cannot acquire"), failVerification, A.WrongStageGrant)
         ]

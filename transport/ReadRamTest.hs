@@ -292,6 +292,25 @@ closedStageCases ledger root stockPlan firstPre secondPre = do
     pure 20
   check "the leased stage sent only one complete stock read"
     (either (const False) (== 20) (runOutcome completed) && length (ramFrames completed) == 20 && closes completed == 1)
+  let missing = result "archive-missing-after-exchange"
+  missingArchive <- runCaseThrough NoDelay ledger fake missing $ \clock api -> do
+    lease <- Stage.issueStageLease Stage.StockPre syntheticDescriptors $ Stage.LeaseControl normalDecision (via api) $ \reason -> do
+      check "archive loss after the exchange does not delay ending the lease" (reason == Stage.ReadComplete)
+      renameFile (missing </> "outgoing.v1") (missing </> "displaced-outgoing.v1")
+      pure (Stage.LeaseEnded Stage.SoftwareDrained)
+    let owner = Stage.StageOwner (\_ -> pure (Right lease))
+    outcome <- run owner stage clock "archive-missing-after-exchange"
+    check "a drained lease does not make a missing archive valid"
+      (case outcome of
+        Stage.StageFinished Stage.StockPre (Stage.NormalVerdict Stage.ArchiveUncertain{})
+          (Stage.LeaseEnded Stage.SoftwareDrained) -> True
+        _ -> False)
+    repeated <- run owner stage clock "archive-missing-reused"
+    check "archive loss does not renew the lease" (repeated == Stage.NotAdmitted Stage.LeaseAlreadyUsed)
+    pure 20
+  check "archive loss cannot cause a retry or a freeze read"
+    (either (const False) (== 20) (runOutcome missingArchive)
+      && length (ramFrames missingArchive) == 20 && closes missingArchive == 1)
   let body = fake { fakeLost = \request _ -> case request of ReqRam _ _ -> True; _ -> False }
   lost <- runCaseThrough NoDelay ledger body (result "owned-lost") $ \clock api -> do
     let idle Stage.BeforeNormal = pure Stage.BeginNormal
