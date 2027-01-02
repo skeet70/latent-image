@@ -15741,5 +15741,54 @@
       {"name":"static_map_status","path":"private-data/scratch/main/runs/20270101T231927Z-rtb4-fixed-bank-map-binding/result/map-binding.json","pointer":["status"],"expected":"bound"},
       {"name":"decoder_overlap_count","path":"private-data/scratch/main/runs/20270101T230207Z-rtb4-decoder-and-bus-map-audit/result/decoder-and-bus-maps.json","pointer":["decoder_overlap_count"],"expected":0}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-RTB4-BACKUP-SPI1-150",
+    "claim": "On matched cold FujiMod runs, guarded stock Root and RTB4 make exactly {{backup_writes}} accepted writes on the clocked SPI1 backup route: e800, e012, e012. All write acknowledgments are zero. Both read-modify-write calls in each image consume 0x12 from register 0x60 before writing e012. The {{common_frames}} stock frames match the same prefix in RTB4 by route, control, core, word, disposition and any consumed reply. RTB4 appends a register 0x60 read after modeled USB detach; core-0 task {{extra_read_task}} calls the mask helper from {{extra_read_mask_lr}}, and the model consumes reply 0x12 before Finish. Neither endpoint has a pending shift, queued word or unread reply at Finish. The modeled backup registers and clock seed are unchanged in both roles, independently of unchanged modeled NAND and SD.",
+    "scope": "Pinned X-M1 1.50 DAT {{firmware_sha256}}, archived guarded stock FFBOOT {{stock_ffboot}} and exact RTB4 FFBOOT {{rtb4_ffboot}}. Both roles use the same run document, committed NAND, FFSYS, card geometry, {{usb_windows}} USB windows and {{tail_ticks}} detached board ticks. The opt-in FujiMod gate records accepted and refused CPU MMIO in SPI1 and the two GPIO select ports from reset to Finish, without omitted rows. The observed frame prefix includes the other register file and panel. The serial decoder follows the pinned model's clocked route selection and distinguishes consumed replies, transmit-only completion and FIFO-discarded replies. The extra read submits at board tick {{extra_read_tx_tick}} and consumes RX at {{extra_read_rx_tick}}, before the common Finish tick {{finish_tick}}. The gate refuses a shortened Ready interval. The {{controls}} offline controls refuse one wrong write, both roles making the same wrong write, a refused transaction, pending work, and a changed clock seed.",
+    "notes": "This is scoped write equality, not equality of complete serial traffic or approval of tier 2 beyond the observed route. The extra read does not mutate the modeled register file. Bit 2 in 0x12 is already clear, so the pair does not distinguish a real clear from an unchanged writeback. The model acknowledges writes to external status register 0x60 without applying them to its status input. The SPI2 fault route, delayed or failed reads, shutdown and the higher-level power-switch consumer outside this run are not qualified. No tier-1 write protection or silicon effect follows.",
+    "label": "emulated",
+    "status": "established",
+    "topic": "root104-rtb4-spi1-backup-write-equivalence",
+    "sources": [
+      "emulation/Xm1HaltReadE2E.hs",
+      "emulation/fujimod-xm1/src/bridge.rs",
+      "emulation/fujimod-xm1/src/native_sd_application.rs",
+      "emulation/fujimod-xm1/src/sd_rom_observe.rs",
+      "build-support/fujimod.nix"
+    ],
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270101T235223Z-rtb4-backup-bus-stock/result/backup-bus.json.gz",
+      "private-data/scratch/main/runs/20270101T235223Z-rtb4-backup-bus-stock/result/backup-probe.json",
+      "private-data/scratch/main/runs/20270101T235223Z-rtb4-backup-bus-stock/result/gate.json",
+      "private-data/scratch/main/runs/20270101T235223Z-rtb4-backup-bus-stock/result/inputs.txt",
+      "private-data/scratch/main/runs/20270101T235401Z-rtb4-backup-bus-owned/result/backup-bus.json.gz",
+      "private-data/scratch/main/runs/20270101T235401Z-rtb4-backup-bus-owned/result/backup-probe.json",
+      "private-data/scratch/main/runs/20270101T235401Z-rtb4-backup-bus-owned/result/gate.json",
+      "private-data/scratch/main/runs/20270101T235401Z-rtb4-backup-bus-owned/result/inputs.txt",
+      "private-data/scratch/main/runs/20270101T235401Z-rtb4-backup-bus-owned/result/session.json",
+      "private-data/scratch/main/runs/20270101T235723Z-rtb4-backup-bus-compare/result/compare.json",
+      "private-data/scratch/main/runs/20270101T235723Z-rtb4-backup-bus-compare/result/controls.txt",
+      "private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"verdict","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["verdict"],"expected":"equal-backup-writes-one-extra-completed-status-read"},
+      {"name":"stock_ffboot","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["stock_ffboot"],"expected":"27e832ae78c1771795d561b5ca750c5f326b7bb012ec1843cc69239516011633"},
+      {"name":"rtb4_ffboot","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["rtb4_ffboot"],"expected":"62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6"},
+      {"name":"usb_windows","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["usb_windows"],"expected":61},
+      {"name":"tail_ticks","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["tail_ticks"],"expected":12000000},
+      {"name":"common_frames","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["common_frames"],"expected":1570},
+      {"name":"backup_writes","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["backup_writes"],"expected":3},
+      {"name":"rmw_reply","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["rmw_reply"],"expected":18},
+      {"name":"extra_read_reply","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["extra_read_reply"],"expected":18},
+      {"name":"extra_read_task","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["extra_read_task"],"expected":37},
+      {"name":"extra_read_mask_lr","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["extra_read_mask_lr"],"expected":"0x6a59a0"},
+      {"name":"extra_read_tx_tick","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["extra_read_tx_tick"],"expected":94221767},
+      {"name":"extra_read_rx_tick","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["extra_read_rx_tick"],"expected":94221784},
+      {"name":"finish_tick","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["finish_tick"],"expected":94272557},
+      {"name":"controls","path":"private-data/scratch/main/runs/20270101T235841Z-rtb4-backup-bus-verdict/result/verdict.json","pointer":["controls"],"expected":5}
+    ]
   }
 ]

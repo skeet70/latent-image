@@ -1,13 +1,14 @@
 use crate::attach_boot::Attachment;
-use crate::bridge::{Inputs, menu_value, read, sha256, write};
+use crate::bridge::{CompanionSnapshot, Inputs, menu_value, read, sha256, write};
 use crate::ff80::Ff80;
 use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use crate::reset_observation::Spec;
 use crate::sd_host::{SdHost, SectorAddress, SectorCount};
 use crate::sd_ram_image::{NAND_COMMAND, NandCommand};
-use crate::sd_rom_observe::ModeOneVector;
+use crate::sd_rom_observe::{ModeOneVector, RomInputs, observe_vector_with_backup};
 use fujimod_emulator::board::bus::{Transaction, TransactionBatch};
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
+use fujimod_emulator_exr2_serial::spi::BASE1 as SPI1;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{collections::BTreeMap, num::NonZeroUsize, path::Path};
@@ -40,6 +41,36 @@ enum ApplicationObservationEnd {
     #[default]
     Finish,
 }
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum BackupObservation {
+    #[default]
+    Off,
+    ResetToFinish,
+}
+
+impl BackupObservation {
+    pub(crate) fn ranges(self) -> &'static [(u64, u64)] {
+        const SPI1_START: u64 = SPI1 as u64;
+        match self {
+            Self::Off => &[],
+            Self::ResetToFinish => &[(SPI1_START, SPI1_START + 0x20), (0xfff8_92c0, 0xfff8_9340)],
+        }
+    }
+
+    pub(crate) fn includes(self, row: &Transaction) -> bool {
+        self.ranges().iter().any(|&(start, end)| row.address < end && start < row.address + u64::from(row.size))
+    }
+
+    fn application_limit(self) -> usize {
+        match self {
+            Self::Off => 100_000,
+            Self::ResetToFinish => 200_000,
+        }
+    }
+}
+
 const SD: u64 = 0xfff5_0000;
 const PARTITION_BOOT: SectorAddress = SectorAddress(2048);
 const JOURNAL_SECTORS: u32 = 8;
@@ -69,6 +100,8 @@ struct RawGate {
     observe_application_writes: bool,
     #[serde(default)]
     application_observation_end: ApplicationObservationEnd,
+    #[serde(default)]
+    backup_observation: BackupObservation,
     #[serde(default)]
     cable: CableAtReady,
     #[serde(default)]
@@ -167,6 +200,10 @@ impl Gate {
                 return Err("native SD application gate startup journal needs ordered writes on the installer comparison path".into());
             }
         }
+        if input.backup_observation == BackupObservation::ResetToFinish
+            && (role != Role::InstallerComparison || input.application_observation_end != ApplicationObservationEnd::Finish) {
+            return Err("backup observation requires the native comparison through finish".into());
+        }
         let mut write_views = ViewPolicy::Observe;
         if input.observe_application_writes {
             let mut ranges: Vec<_> = effects.write_watch_ranges().collect();
@@ -229,12 +266,19 @@ impl Gate {
         } else { Err("native SD application card digest differs".into()) }
     }
 
+    pub fn observe_vector(&self, machine: &mut Machine, identities: &RomInputs, receipt: &Path) -> Result<ModeOneVector, String> {
+        observe_vector_with_backup(machine, self.length(), identities, receipt, self.input.backup_observation)
+    }
+
     pub fn begin(&self, machine: &mut Machine, vector: ModeOneVector) -> Result<AppWatch, String> {
         if vector.ffsys_sha256 != self.input.ffsys_sha256.0
             || vector.ffboot_sha256.iter().any(|hash| hash != &self.input.ffboot_sha256.0) {
             return Err("native mode-1 file digests differ before application entry".into());
         }
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
+        if vector.companion.is_some() != (self.input.backup_observation == BackupObservation::ResetToFinish) {
+            return Err("native vector backup observation differs from its gate".into());
+        }
         self.effects.arm_trace(machine)?;
         let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
         AppWatch::begin(machine, vector, self, writes)
@@ -459,6 +503,7 @@ pub struct AppWatch {
     before: CardStatus,
     media_before: (Value, Value),
     role: Role,
+    backup_observation: BackupObservation,
     pre_attach_transactions: Option<TransactionBatch>,
     observation_end: ApplicationObservationEnd,
     journal: Option<JournalPlan>,
@@ -501,15 +546,17 @@ impl AppWatch {
         let memory = if ranges.is_empty() { None } else {
             Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, gate.write_views)?)
         };
-        machine.session.board.transaction_watch_begin(Self::transaction_ranges(gate.role), 100_000)?;
+        let backup_observation = gate.input.backup_observation;
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(gate.role, backup_observation), backup_observation.application_limit())?;
         Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before,
-            role:gate.role, pre_attach_transactions:None, observation_end:gate.input.application_observation_end,
+            role:gate.role, backup_observation, pre_attach_transactions:None, observation_end:gate.input.application_observation_end,
             journal:gate.input.startup_journal.clone(), journal_prefix:Vec::new() })
     }
 
-    fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
+    fn transaction_ranges(role: Role, backup: BackupObservation) -> Vec<(u64, u64)> {
         let mut ranges = vec![(SD + 4, SD + 16), (NAND_COMMAND, NAND_COMMAND + 4)];
         if role == Role::FrozenC1 { ranges.push(GREEN_PORT); }
+        ranges.extend_from_slice(backup.ranges());
         ranges
     }
 
@@ -519,7 +566,7 @@ impl AppWatch {
             && batch.transactions.iter().any(|row| row.operation == "write" && row.accepted && row.cpu == 0
                 && row.address == GREEN_PORT.0 && row.pc == 0x2668 && row.value == 0xffff_000b);
         self.pre_attach_transactions = Some(batch);
-        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role, self.backup_observation), self.backup_observation.application_limit())?;
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
     }
 
@@ -533,7 +580,7 @@ impl AppWatch {
             return Ok(());
         };
         let batch = machine.session.board.transaction_watch_end()?;
-        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role, self.backup_observation), self.backup_observation.application_limit())?;
         let prefix = journal_sequence(sd_register_writes(&batch.transactions), &plan, false)
             .map_err(|reason| format!("native startup journal before attachment: {reason}"));
         self.journal_prefix = match &prefix { Ok(addresses) => addresses.clone(), Err(_) => Vec::new() };
@@ -631,6 +678,11 @@ impl AppWatch {
                 "planned":plan.planned_writes().iter().map(|lba| lba.0).collect::<Vec<_>>(),
                 "observed":observed.iter().map(|lba| lba.0).collect::<Vec<_>>(),
                 "complete":complete,"reason":refusal});
+        }
+        if let Some(companion) = self.vector.companion {
+            let transactions: Vec<_> = batch.transactions.iter().filter(|row| self.backup_observation.includes(row)).collect();
+            report["backup_observation"] = json!({"reset":companion.reset, "rom_transactions":companion.transactions,
+                "application_transactions":transactions, "finish":CompanionSnapshot::capture(machine)?});
         }
         if !self.writes.is_empty() {
             let mut rows = Vec::new();

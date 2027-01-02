@@ -20,7 +20,7 @@ use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_xm1::native_sd_application::Gate as NativeSdGate;
-use fujimod_xm1::sd_rom_observe::{RomInputs, observe_vector};
+use fujimod_xm1::sd_rom_observe::RomInputs;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
@@ -2741,7 +2741,7 @@ fn drive() -> Result<(), String> {
                 None => FirstStart::Default,
             };
             let attached = if let Some((gate, identities)) = &native_sd {
-                let vector = observe_vector(&mut machine, gate.length(), identities, &arguments.output.join("rom-to-vector.json"))?;
+                let vector = gate.observe_vector(&mut machine, identities, &arguments.output.join("rom-to-vector.json"))?;
                 let mut watch = gate.begin(&mut machine, vector)?;
                 let mut bridge = Ff80::new(machine, rendezvous);
                 match gate.attach(&mut bridge, &mut watch, &arguments.output, &mut pre_attach) {

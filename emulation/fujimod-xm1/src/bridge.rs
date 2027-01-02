@@ -67,6 +67,45 @@ pub struct CompanionBackup {
     pub clock: CompanionClock,
 }
 
+#[derive(Deserialize, Serialize)]
+struct SerialActivity {
+    active: usize,
+    channels: Vec<SerialChannelActivity>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SerialChannelActivity {
+    pending: Option<SerialShift>,
+    queued_words: usize,
+    rx: Vec<u16>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SerialShift {
+    word: u16,
+    bits: u8,
+    receive: bool,
+    due: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CompanionSnapshot {
+    tick: u64,
+    instructions: u64,
+    backup: CompanionBackup,
+    controller: SerialActivity,
+}
+
+impl CompanionSnapshot {
+    pub(crate) fn capture(machine: &Machine) -> Result<Self, String> {
+        let node = machine.session.node(BACKUP_NODE)?;
+        let controller = SerialActivity::deserialize(machine.session.board.device_save(node)?)
+            .map_err(|error| format!("{BACKUP_NODE} activity: {error}"))?;
+        Ok(Self { tick: machine.session.board.now(), instructions: machine.instructions(),
+            backup: companion_backup(machine)?, controller })
+    }
+}
+
 pub fn companion_backup(machine: &Machine) -> Result<CompanionBackup, String> {
     let node = machine.session.node(BACKUP_NODE)?;
     let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;

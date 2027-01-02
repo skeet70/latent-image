@@ -1882,6 +1882,16 @@ Scope: Pinned X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26add
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-HOST-150 -->
 
+Native SD comparison gates can set `backup_observation: "reset-to-finish"` to retain SPI1 and the GPIO select-port bus transactions, plus the backup-device and controller state at reset and Finish, in `native-application.json`. The option is off by default and refuses a gate ending at Ready.
+
+<!-- evidence-record E-XM1-ROOT-RTB4-BACKUP-SPI1-150 -->
+
+E-XM1-ROOT-RTB4-BACKUP-SPI1-150: On matched cold FujiMod runs, guarded stock Root and RTB4 make exactly 3 accepted writes on the clocked SPI1 backup route: e800, e012, e012. All write acknowledgments are zero. Both read-modify-write calls in each image consume 0x12 from register 0x60 before writing e012. The 1570 stock frames match the same prefix in RTB4 by route, control, core, word, disposition and any consumed reply. RTB4 appends a register 0x60 read after modeled USB detach; core-0 task 37 calls the mask helper from 0x6a59a0, and the model consumes reply 0x12 before Finish. Neither endpoint has a pending shift, queued word or unread reply at Finish. The modeled backup registers and clock seed are unchanged in both roles, independently of unchanged modeled NAND and SD.
+
+Scope: Pinned X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, archived guarded stock FFBOOT 27e832ae78c1771795d561b5ca750c5f326b7bb012ec1843cc69239516011633 and exact RTB4 FFBOOT 62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6. Both roles use the same run document, committed NAND, FFSYS, card geometry, 61 USB windows and 12000000 detached board ticks. The opt-in FujiMod gate records accepted and refused CPU MMIO in SPI1 and the two GPIO select ports from reset to Finish, without omitted rows. The observed frame prefix includes the other register file and panel. The serial decoder follows the pinned model's clocked route selection and distinguishes consumed replies, transmit-only completion and FIFO-discarded replies. The extra read submits at board tick 94221767 and consumes RX at 94221784, before the common Finish tick 94272557. The gate refuses a shortened Ready interval. The 5 offline controls refuse one wrong write, both roles making the same wrong write, a refused transaction, pending work, and a changed clock seed.
+
+<!-- /evidence-record E-XM1-ROOT-RTB4-BACKUP-SPI1-150 -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.

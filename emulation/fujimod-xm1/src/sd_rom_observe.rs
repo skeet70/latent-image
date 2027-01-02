@@ -1,11 +1,11 @@
-use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, write};
+use crate::bridge::{BACKUP_NODE, BootSource, CompanionSnapshot, Inputs, load_card, read, sha256, write};
 use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
 use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey, set_adc};
 use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
-use crate::native_sd_application::{Gate, JournalPlan};
+use crate::native_sd_application::{BackupObservation, Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
 use crate::sd_host::{Backing, CardPull, DmaAddress, MediaImage, SdHost, WriteFault};
@@ -177,11 +177,17 @@ impl RomInputs {
     }
 }
 
+pub(crate) struct ResetCompanionObservation {
+    pub(crate) reset: CompanionSnapshot,
+    pub(crate) transactions: Vec<Transaction>,
+}
+
 pub struct ModeOneVector {
     pub tick: u64,
     pub ffboot_sha256: [String; 2],
     pub ffsys_sha256: String,
     pub sector_suffix_sha256: String,
+    pub(crate) companion: Option<ResetCompanionObservation>,
 }
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
@@ -207,7 +213,7 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
     let (mut machine, _) = inputs.into_machine()?;
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
-    let vector = observe_vector(&mut machine, gate.length(), &identities, &output.join("rom-to-vector.json"))?;
+    let vector = gate.observe_vector(&mut machine, &identities, &output.join("rom-to-vector.json"))?;
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     gate.observe_startup_journal(&mut bridge, vector, &plan, output)
 }
@@ -1068,6 +1074,11 @@ fn vector_edge(machine: &mut Machine) -> Result<bool, String> {
 }
 
 pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs, receipt: &Path) -> Result<ModeOneVector, String> {
+    observe_vector_with_backup(machine, length, identities, receipt, BackupObservation::Off)
+}
+
+pub(crate) fn observe_vector_with_backup(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs,
+    receipt: &Path, backup: BackupObservation) -> Result<ModeOneVector, String> {
     if machine.instructions() != 0 || length.get() > 32 << 20 {
         return Err("native SD observation requires fresh reset and at most 32 MiB of FFBOOT".into());
     }
@@ -1084,7 +1095,9 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
         .flat_map(|(addr, read)| [addr, addr | 0x8000_0000].map(|pc| (pc, vec![SiteRead::Absolute(read)]))).collect();
     machine.traces.arm_primary(&machine.session, sites)?;
     machine.traces.stop_labels.insert("handoff".into());
-    machine.session.board.transaction_watch_begin(vec![(SD, SD + 16), (HOLD.0, HOLD.0 + 4), (REMAP, REMAP + 4)], 400_000)?;
+    let reset = (backup == BackupObservation::ResetToFinish).then(|| CompanionSnapshot::capture(machine)).transpose()?;
+    let ranges = [(SD, SD + 16), (HOLD.0, HOLD.0 + 4), (REMAP, REMAP + 4)];
+    machine.session.board.transaction_watch_begin(ranges.into_iter().chain(backup.ranges().iter().copied()).collect(), 400_000)?;
     let outcome = machine.run_until(machine.hold_bound(LIMIT_TICKS), Some(LIMIT_TICKS));
     let handoff = machine.traces.hits.last().filter(|hit| hit.site == "handoff" && hit.core == 0);
     let reached = outcome == RunOutcome::Stopped && handoff.is_some() && machine.failure.is_none();
@@ -1134,8 +1147,11 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
     if !valid {
         return Err(machine.failure.clone().unwrap_or_else(|| "ROM observation did not reach an unambiguous mode-1 vector".into()));
     }
+    let companion = reset.map(|reset| ResetCompanionObservation { reset,
+        transactions: batch.transactions.into_iter().filter(|row| backup.includes(row)).collect() });
     let edge = ModeOneVector { tick: machine.session.board.now(), ffboot_sha256: payload.ok_or("vector payload is absent")?,
-        ffsys_sha256: ffsys.ok_or("vector FFSYS is absent")?, sector_suffix_sha256: tail_sha256.ok_or("vector sector suffix is absent")? };
+        ffsys_sha256: ffsys.ok_or("vector FFSYS is absent")?, sector_suffix_sha256: tail_sha256.ok_or("vector sector suffix is absent")?,
+        companion };
     machine.traces.disarm(&machine.session)?;
     machine.traces.stop_labels.clear();
     machine.traces.site_reads.clear();
